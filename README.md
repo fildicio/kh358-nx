@@ -895,6 +895,45 @@ Quicker than the DS's:
 Where the game restarts the console -- leaving Mission Mode for the title,
 the connection error -- the port boots it again in the same window.
 
+## Nintendo Switch
+
+The port also builds as native Switch homebrew (`.nro`, libnx + deko3d,
+60 FPS, 720p handheld / 1080p docked, both screens drawn every frame). The
+host needs only Docker:
+
+```sh
+scripts/build-switch.sh          # → build-switch/khdays.nro
+scripts/package-switch.sh        # → build-switch/package/sdmc/switch/khdays/
+```
+
+Everything -- devkitA64 GCC, libnx, the portlibs, `uam` (deko3d's shader
+compiler) -- is inside the `devkitpro/devkita64` image; the one-time source
+generation (`port/tools/prepare.py`, pure Python) runs on the host. The
+layout on the SD card is the PC's own, under the port's folder:
+
+```
+sdmc:/switch/khdays/
+    khdays.nro
+    data/          ← the game's extracted data, as the PC port's data/
+    mods/ saves/ settings/    ← created as needed
+```
+
+Launch it from hbmenu in full-memory mode (title takeover): the port checks
+for the game's data at boot and tells the player what is missing and why.
+The Switch's diamond is the DS's, button for button (+ is START, − is
+SELECT, L/R are the DS's shoulder buttons), and the touch screen is the
+stylus.
+
+What the Switch build has not yet, said plainly: the PC's settings menu
+(the game's own menus are all there), HD videos (the DS's own movies play),
+multiplayer sessions (linked offline), and the PC's GPU-compose track (the
+CPU reference compose draws every frame instead -- the present itself is
+real deko3d, nothing stubbed). The design, its seams and its gates are
+`PORTING_PLAN.md`; the platform layer lives in `port/host/switch/` and its
+build in `port/switch/`. The Switch build follows the port's own rules: no
+game data is bundled or downloaded, and, as the whole project, it is
+non-commercial and unaffiliated with Disney, Square Enix, or Nintendo.
+
 ## Repository
 
 | Path | What it is |

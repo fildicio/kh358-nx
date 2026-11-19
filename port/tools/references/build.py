@@ -62,7 +62,15 @@ def _init(cache: str, tools: str, arch: str):
     import build as native_build
     from .preprocess import Flags, compiler
 
-    _env = native_build.msvc_env(arch)  # preprocessed as that compiler sees it
+    if os.name == "nt":
+        _env = native_build.msvc_env(arch)  # preprocessed as that compiler sees it
+    else:
+        # No Visual Studio off Windows: the rewrite preprocesses with the GCC family instead
+        # (preprocess.py's fallback), whose output is mapped to the same #line markers and the
+        # same MSVC dialect the parser takes. _MSC_VER is defined so the preprocessor picks the
+        # branches the Windows build does.
+        _env = dict(os.environ)
+        _env["KHDAYS_PREPROCESSOR_MSVC"] = "1929"
     _cl = compiler(_env)
     _flags = Flags.game_side()
     _flags_key = hashlib.sha1("\n".join(_flags.arguments()).encode()).hexdigest()

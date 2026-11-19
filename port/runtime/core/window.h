@@ -18,7 +18,14 @@ extern unsigned char *khdays_window;
  * committed when first touched (memory.c). */
 #define KHDAYS_HEAPS_BASE 0x20000000u
 #define KHDAYS_MAIN_HEAP_END 0x30000000u
+/* The Switch's window is one flat allocation (host/switch/memory_switch.c): its physical memory
+ * is not the PC's 2 GiB of spare address space, and no game or mod has come near a quarter of
+ * that -- half the span, all of it zero until touched. */
+#ifdef KHDAYS_SWITCH
+#define KHDAYS_HEAPS_END 0x40000000u
+#else
 #define KHDAYS_HEAPS_END 0x80000000u
+#endif
 
 /* The headers' heaps: a packed archive's header is named in the game's file handles by 24 bits from
  * 0x01ff8000 (Archive_OpenSubfileByHandle), so it must lie below 0x02ff8000. They sit where the DS's

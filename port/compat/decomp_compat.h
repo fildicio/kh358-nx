@@ -34,9 +34,16 @@ struct khdays_data_init {
     int module;
 };
 #pragma pack(pop)
+#ifdef KHDAYS_SWITCH
+/* GNU ld bounds the whole merged section with its own __start_/__stop_ symbols, so the
+ * records all go into one name; the PC's $m grouping below is its linker's own. */
+#define KHDAYS_DATA_INIT_SECTION "khdi"
+#else
 #pragma section(".khdi$m", read, write)
+#define KHDAYS_DATA_INIT_SECTION ".khdi$m"
+#endif
 #define KHDAYS_DATA_INIT(name, module)                                                                                 \
-    __declspec(allocate(".khdi$m")) struct khdays_data_init khdays_init_##name = {                                     \
+    __declspec(allocate(KHDAYS_DATA_INIT_SECTION)) struct khdays_data_init khdays_init_##name = {                                     \
         (unsigned int)&name, (const void *)&name##__khdays_init, sizeof(name##__khdays_init), module};
 
 /* A call the decomp's C makes with fewer arguments than the ROM passes, where

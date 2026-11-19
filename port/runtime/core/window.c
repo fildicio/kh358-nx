@@ -58,10 +58,21 @@ typedef struct {
     khdays_function_pointer function;
 } FunctionRecord;
 
+#ifdef KHDAYS_SWITCH
+/* GNU ld merges every khfr input section into one contiguous run and bounds it with these
+ * (the PC's $a/$z markers below are its linker's alphabetical grouping, which GNU ld has not). */
+extern const FunctionRecord __start_khfr[] __asm__("__start_khfr");
+extern const FunctionRecord __stop_khfr[] __asm__("__stop_khfr");
+#define KHDAYS_FUNCTIONS_FIRST (__start_khfr)
+#define KHDAYS_FUNCTIONS_LAST (__stop_khfr)
+#else
 #pragma section(".khfr$a", read)
 #pragma section(".khfr$z", read)
 __declspec(allocate(".khfr$a")) static const FunctionRecord first_function = {0, 0};
 __declspec(allocate(".khfr$z")) static const FunctionRecord last_function = {0, 0};
+#define KHDAYS_FUNCTIONS_FIRST (&first_function + 1)
+#define KHDAYS_FUNCTIONS_LAST (&last_function)
+#endif
 
 static FunctionRecord *numbered;
 static size_t numbered_count;
@@ -75,14 +86,14 @@ static int by_reference(const void *a, const void *b)
 static void sort_numbered(void)
 {
     size_t n = 0;
-    for (const FunctionRecord *r = &first_function + 1; r < &last_function; ++r) {
+    for (const FunctionRecord *r = KHDAYS_FUNCTIONS_FIRST; r < KHDAYS_FUNCTIONS_LAST; ++r) {
         n += r->function != NULL;
     }
     numbered = (FunctionRecord *)malloc((n ? n : 1) * sizeof(FunctionRecord));
     if (numbered == NULL) {
         khdays_hal_unimplemented("no memory for the function references' table");
     }
-    for (const FunctionRecord *r = &first_function + 1; r < &last_function; ++r) {
+    for (const FunctionRecord *r = KHDAYS_FUNCTIONS_FIRST; r < KHDAYS_FUNCTIONS_LAST; ++r) {
         if (r->function != NULL) {
             numbered[numbered_count++] = *r;
         }

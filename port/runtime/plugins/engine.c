@@ -104,10 +104,21 @@ typedef struct {
     void *unused;
 } RouteRecord;
 
+#ifdef KHDAYS_SWITCH
+/* GNU ld merges every khrt input section into one contiguous run and bounds it with these
+ * (the PC's $a/$z markers below are its linker's alphabetical grouping, which GNU ld has not). */
+extern const RouteRecord __start_khrt[] __asm__("__start_khrt");
+extern const RouteRecord __stop_khrt[] __asm__("__stop_khrt");
+#define KHDAYS_ROUTES_FIRST (__start_khrt)
+#define KHDAYS_ROUTES_LAST (__stop_khrt)
+#else
 #pragma section(".khrt$a", read)
 #pragma section(".khrt$z", read)
 __declspec(allocate(".khrt$a")) static const RouteRecord first_route = {0};
 __declspec(allocate(".khrt$z")) static const RouteRecord last_route = {0};
+#define KHDAYS_ROUTES_FIRST (&first_route + 1)
+#define KHDAYS_ROUTES_LAST (&last_route)
+#endif
 
 static RouteRecord *routes;
 static size_t route_count;
@@ -121,14 +132,14 @@ static const RouteRecord *route_named(const char *name)
 {
     if (routes == NULL) {
         size_t n = 0;
-        for (const RouteRecord *r = &first_route + 1; r < &last_route; ++r) {
+        for (const RouteRecord *r = KHDAYS_ROUTES_FIRST; r < KHDAYS_ROUTES_LAST; ++r) {
             n += r->name != NULL;
         }
         routes = malloc((n ? n : 1) * sizeof(RouteRecord));
         if (routes == NULL) {
             return NULL;
         }
-        for (const RouteRecord *r = &first_route + 1; r < &last_route; ++r) {
+        for (const RouteRecord *r = KHDAYS_ROUTES_FIRST; r < KHDAYS_ROUTES_LAST; ++r) {
             if (r->name != NULL) {
                 routes[route_count++] = *r;
             }

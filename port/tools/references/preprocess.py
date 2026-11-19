@@ -87,11 +87,10 @@ GCC_MARKER = re.compile(r'^#\s+(\d+)\s+"((?:[^"\\]|\\.)*)"([^\n]*)$', re.M)
 
 EXTERN_DECL = re.compile(r'^extern\s+[\w \t\*]+?\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*;', re.M)
 
-# MSVC's l-value cast (C4213): `*((T *)p)++` reads *(T *)p and advances p by sizeof(T). The C
-# standard (and GCC) has no such thing; the GCC path writes the same with a GNU statement
-# expression, whose value is what was read and whose effect is the same advance.
-CAST_LVALUE_POST = re.compile(
-    r'\*\(\(\s*([A-Za-z_][\w \t]*?)\s*\*\)\s*([A-Za-z_]\w*)\s*\)\s*(\+\+|--)')
+# MSVC's l-value cast (C4213), `*((T *)p)++`, parses as ordinary C (a postfix on a cast-expression,
+# which the parser takes without the type check a compiler makes), so the GCC path leaves it as it
+# is; what the REWRITE then emits for it -- a compound assignment through the cast -- is what GCC
+# refuses, and scripts/normalize-gen-gcc.py rewrites that in the generated tree.
 
 
 def drop_shadowed_externs(text: str) -> str:
@@ -111,20 +110,6 @@ def drop_shadowed_externs(text: str) -> str:
     if not shadowed:
         return text
     return EXTERN_DECL.sub(lambda m: "" if m[1] in shadowed else m[0], text)
-
-
-def gnu_cast_lvalue(text: str) -> str:
-    """The same, written for the GCC family: `*((T *)p)++` as a statement expression."""
-    def rewrite(match: re.Match) -> str:
-        type_name, pointer, op = match[1].strip(), match[2], match[3]
-        advance = "+" if op == "++" else "-"
-        return (
-            "({ __typeof__(&(*((" + type_name + " *)0))) *_khdays_cast = (" + type_name + " *)(" + pointer + ");"
-            " " + pointer + " = (__typeof__(" + pointer + "))((char *)(" + pointer + ") " + advance +
-            " sizeof(" + type_name + ")); *_khdays_cast; })"
-        )
-
-    return CAST_LVALUE_POST.sub(rewrite, text)
 
 
 def _cl_markers(text: str) -> str:
@@ -164,5 +149,4 @@ def preprocess(source: Path, flags: Flags, env: dict[str, str], cl: str | None =
     if not _is_cl(cl):
         r.stdout = _cl_markers(r.stdout)
         r.stdout = drop_shadowed_externs(r.stdout)
-        r.stdout = gnu_cast_lvalue(r.stdout)
     return r.stdout if raw else iso_dialect(r.stdout)

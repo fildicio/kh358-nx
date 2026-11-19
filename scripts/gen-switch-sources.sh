@@ -26,14 +26,17 @@ done
 if ! "${PYTHON}" -c "import pycparser" 2>/dev/null; then
   if [[ ! -f "${ROOT}/build/deps/pycparser/pycparser/__init__.py" ]]; then
     echo "[switch] fetching pycparser (prepare.py's reference emitter)"
-    ROOT="${ROOT}" python3 - <<'PYEOF'
-import io, os, tarfile, urllib.request
+    ROOT="${ROOT}" "${PYTHON}" - <<'PYEOF'
+import io, os, sys, tarfile, urllib.request
 url = "https://github.com/eliben/pycparser/archive/refs/tags/release_v2.23.tar.gz"
 out = os.path.join(os.environ["ROOT"], "build", "deps", "pycparser")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with urllib.request.urlopen(url) as r, tarfile.open(fileobj=io.BytesIO(r.read()), mode="r:gz") as t:
     members = [m for m in t.getmembers() if m.name.startswith("pycparser-release_v2.23/")]
-    t.extractall(os.path.dirname(out), members=members, filter="data")
+    if sys.version_info >= (3, 12):
+        t.extractall(os.path.dirname(out), members=members, filter="data")
+    else:
+        t.extractall(os.path.dirname(out), members=members)
 os.rename(os.path.join(os.path.dirname(out), "pycparser-release_v2.23"), out)
 PYEOF
   fi

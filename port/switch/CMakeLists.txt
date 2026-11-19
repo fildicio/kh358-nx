@@ -1,0 +1,537 @@
+# The Switch build: the same game as port/CMakeLists.txt builds for Windows, on libnx, as an
+# NRO. The portable sources are compiled unchanged (a small windows.h and SDL3 shim stands in
+# for what they ask of those libraries -- port/host/switch/include), and every Windows-only file
+# of the PC build has its own counterpart under port/host/switch. Driven by scripts/build-switch.sh
+# inside the devkitPro Docker image; cmake/toolchains/Switch.cmake picks the compilers.
+cmake_minimum_required(VERSION 3.25)
+project(khdays_switch C CXX ASM)
+
+if(NOT NINTENDO_SWITCH)
+    message(FATAL_ERROR "Use cmake/toolchains/Switch.cmake (scripts/build-switch.sh)")
+endif()
+
+set(KHDAYS_GEN "" CACHE PATH "Output directory of port/tools/prepare.py")
+if(NOT EXISTS "${KHDAYS_GEN}/sources.cmake")
+    message(FATAL_ERROR "KHDAYS_GEN does not hold prepare.py's output: ${KHDAYS_GEN}")
+endif()
+include("${KHDAYS_GEN}/sources.cmake")
+
+set(DECOMP "${CMAKE_CURRENT_SOURCE_DIR}/../../external/khdays-decomp")
+
+# The GCC __declspec mapping is force-included everywhere (portable and rewritten sources alike).
+add_compile_options(
+    $<$<OR:$<COMPILE_LANGUAGE:C>,$<COMPILE_LANGUAGE:CXX>>:-include${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include/khdays_gcc.h>)
+add_compile_options(
+    $<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include/khdays_gcc_cxx.h>)
+
+
+# The C library's portable functions, not MSVC's _s versions of them.
+add_compile_definitions(_CRT_SECURE_NO_WARNINGS)
+# GCC 15 defaults to C23, where `extern f();` takes NO arguments; the decompilation's rewritten
+# sources (and MSVC /std:c17, which they are generated against) take unspecified ones.
+add_compile_options($<$<COMPILE_LANGUAGE:C>:-std=gnu17>)
+# GCC 14+ promotes advisory warnings to errors; the port's portable sources were written against
+# MSVC, where the same are warnings. Both stay warnings here, as on the PC.
+add_compile_options(-Wno-error=incompatible-pointer-types -Wno-error=int-conversion
+    -Wno-error=implicit-function-declaration -Wno-error=return-mismatch)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# --- Third-party sources, the same releases the PC build pins (THIRD_PARTY_NOTICES.md) ---
+include(FetchContent)
+FetchContent_Declare(
+    stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 2c980bb59875b0d32144a71867fbdebb2f77cd20
+)
+FetchContent_MakeAvailable(stb)
+FetchContent_Declare(
+    cgltf
+    GIT_REPOSITORY https://github.com/jkuhlmann/cgltf.git
+    GIT_TAG 85cd62382dfea638278962690cf515023f33ed00
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable(cgltf)
+FetchContent_Declare(
+    dr_libs
+    GIT_REPOSITORY https://github.com/mackron/dr_libs.git
+    GIT_TAG dfe8377631000664666519fdb83da193fd8037f4
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable(dr_libs)
+FetchContent_Declare(
+    pl_mpeg
+    GIT_REPOSITORY https://github.com/phoboslab/pl_mpeg.git
+    GIT_TAG c871f2be022ece7ef4f64230b4fb8e1fb9eb6023
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable(pl_mpeg)
+FetchContent_Declare(
+    lua
+    URL https://www.lua.org/ftp/lua-5.4.9.tar.gz
+    URL_HASH SHA256=2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable(lua)
+file(GLOB khdays_lua_sources "${lua_SOURCE_DIR}/src/*.c")
+list(FILTER khdays_lua_sources EXCLUDE REGEX "/(lua|luac|liolib|ldblib|loadlib|linit)\\.c$")
+add_library(khdays-lua STATIC ${khdays_lua_sources})
+target_include_directories(khdays-lua PUBLIC "${lua_SOURCE_DIR}/src")
+# ufbx, as it is: third-party, not held to the port's warnings.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fetch_ufbx.cmake")
+add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
+
+# --- The menu's font and the pads' button icons, embedded exactly as the PC build does ---
+# ImGui's archive for the menu font only (its own build is the settings menu's, not the Switch's).
+FetchContent_Declare(
+    imgui
+    URL https://github.com/ocornut/imgui/archive/refs/tags/v1.92.9b.tar.gz
+    URL_HASH SHA256=21d8a0a565e85dce943e375db00812c2f3f0ab21f3f0f7964e364a63422d7f99
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR none
+)
+FetchContent_MakeAvailable(imgui)
+
+
+set(KHDAYS_MENU_FONT_DIR "${CMAKE_CURRENT_BINARY_DIR}/menu_font")
+file(READ "${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf" menu_font_hex HEX)
+string(LENGTH "${menu_font_hex}" menu_font_digits)
+math(EXPR menu_font_size "${menu_font_digits} / 2")
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," menu_font_bytes "${menu_font_hex}")
+string(REPEAT "0x[0-9a-f][0-9a-f]," 24 menu_font_line)
+string(REGEX REPLACE "(${menu_font_line})" "\\1\n" menu_font_bytes "${menu_font_bytes}")
+string(CONCAT menu_font_text "/* Generated from ImGui's misc/fonts/Roboto-Medium.ttf (Apache License 2.0,
+"
+              " * THIRD_PARTY_NOTICES.md); the settings menu's font, which the HD text draws. */\n"
+              "static const unsigned char khdays_menu_font[${menu_font_size}] = {\n${menu_font_bytes}\n};\n")
+if(EXISTS "${KHDAYS_MENU_FONT_DIR}/menu_font.h")
+    file(READ "${KHDAYS_MENU_FONT_DIR}/menu_font.h" menu_font_old)
+else()
+    set(menu_font_old "")
+endif()
+if(NOT menu_font_old STREQUAL menu_font_text)
+    file(WRITE "${KHDAYS_MENU_FONT_DIR}/menu_font.h" "${menu_font_text}")
+endif()
+# The gamepads' button icons: Kenney's Input Prompts 1.5, CC0 (THIRD_PARTY_NOTICES.md), the
+# 128-pixel PNGs the port's HD text names its buttons by, embedded as the font is.
+set(KHDAYS_PAD_ICONS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../resources/input_prompts")
+set(KHDAYS_PAD_ICONS
+    "Xbox Series:xbox_button_color_a" "Xbox Series:xbox_button_color_b" "Xbox Series:xbox_button_color_x"
+    "Xbox Series:xbox_button_color_y" "Xbox Series:xbox_lb" "Xbox Series:xbox_rb" "Xbox Series:xbox_lt"
+    "Xbox Series:xbox_rt" "Xbox Series:xbox_stick_l" "Xbox Series:xbox_stick_r" "Xbox Series:xbox_stick_l_press"
+    "Xbox Series:xbox_stick_r_press" "Xbox Series:xbox_dpad_none" "Xbox Series:xbox_dpad_up"
+    "Xbox Series:xbox_dpad_down" "Xbox Series:xbox_dpad_left" "Xbox Series:xbox_dpad_right"
+    "Xbox Series:xbox_dpad_horizontal" "Xbox Series:xbox_dpad_vertical"
+    "Xbox Series:xbox_button_view" "Xbox Series:xbox_button_menu" "Xbox Series:xbox_guide"
+    "Xbox Series:xbox_button_share"
+    "Nintendo Switch:switch_button_a" "Nintendo Switch:switch_button_b" "Nintendo Switch:switch_button_x"
+    "Nintendo Switch:switch_button_y" "Nintendo Switch:switch_button_l" "Nintendo Switch:switch_button_r"
+    "Nintendo Switch:controller_switch_pro")
+string(CONCAT pad_icons_text "/* Generated by port/switch/CMakeLists.txt from Kenney's Input Prompts 1.5 (CC0,\n"
+              " * THIRD_PARTY_NOTICES.md). */\n")
+set(pad_icons_table "")
+set(pad_icon_n 0)
+foreach(icon IN LISTS KHDAYS_PAD_ICONS)
+    string(FIND "${icon}" ":" colon)
+    string(SUBSTRING "${icon}" 0 ${colon} icon_folder)
+    math(EXPR colon "${colon} + 1")
+    string(SUBSTRING "${icon}" ${colon} -1 icon_name)
+    set(icon_file "${KHDAYS_PAD_ICONS_DIR}/${icon_folder}/Double/${icon_name}.png")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${icon_file}")
+    file(READ "${icon_file}" icon_hex HEX)
+    string(LENGTH "${icon_hex}" icon_digits)
+    math(EXPR icon_size "${icon_digits} / 2")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," icon_bytes "${icon_hex}")
+    string(REGEX REPLACE "(${menu_font_line})" "\\1\n" icon_bytes "${icon_bytes}")
+    string(APPEND pad_icons_text "static const unsigned char pad_icon_${pad_icon_n}[${icon_size}] = {\n${icon_bytes}\n};\n")
+    string(APPEND pad_icons_table "    {\"${icon_name}\", pad_icon_${pad_icon_n}, ${icon_size}},\n")
+    math(EXPR pad_icon_n "${pad_icon_n} + 1")
+endforeach()
+string(APPEND pad_icons_text "static const struct { const char *name; const unsigned char *png; unsigned size; } "
+              "khdays_pad_icons[${pad_icon_n}] = {\n${pad_icons_table}};\n")
+if(EXISTS "${KHDAYS_MENU_FONT_DIR}/pad_icons.h")
+    file(READ "${KHDAYS_MENU_FONT_DIR}/pad_icons.h" pad_icons_old)
+else()
+    set(pad_icons_old "")
+endif()
+if(NOT pad_icons_old STREQUAL pad_icons_text)
+    file(WRITE "${KHDAYS_MENU_FONT_DIR}/pad_icons.h" "${pad_icons_text}")
+endif()
+
+# The port's own texts embedded as bytes (the PC build's khdays_embed_text, unchanged).
+function(khdays_embed_text name file)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+    file(READ "${file}" hex HEX)
+    string(LENGTH "${hex}" digits)
+    math(EXPR size "${digits} / 2")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${name}.c" CONTENT
+"/* Generated by port/switch/CMakeLists.txt from ${file}. */
+const unsigned char khdays_${name}[] = {${bytes} 0};
+const unsigned int khdays_${name}_size = ${size}u;
+")
+endfunction()
+set(PORT "${CMAKE_CURRENT_SOURCE_DIR}/..")
+khdays_embed_text(compositions_port "${PORT}/ui/compositions/port_days.txt")
+khdays_embed_text(scenes_port "${PORT}/movies/hd_scenes.txt")
+khdays_embed_text(stop_magic_text "${PORT}/runtime/battle/stop_magic.txt")
+
+# No mods' plugins built in by default (the PC build's KHDAYS_STATIC_PLUGINS, as it stands here).
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/static_plugins.c" CONTENT
+"/* Generated by port/switch/CMakeLists.txt: the mods' native plugins built in. */
+#include <kh/kh_mod.h>
+
+typedef struct KhdaysStaticPlugin {
+    const char *mod_id;
+    KhPluginQuery query;
+} KhdaysStaticPlugin;
+
+const KhdaysStaticPlugin khdays_static_plugins[] = {
+    {0, 0}};
+const int khdays_static_plugin_count = 0;
+" @ONLY)
+
+# --- The present's shaders, compiled with uam (deko3d's) at build time ---
+set(DKSH_DIR "${CMAKE_CURRENT_BINARY_DIR}/dksh")
+file(MAKE_DIRECTORY "${DKSH_DIR}")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present_vert_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert.glsl"
+            --stage vert --output "${DKSH_DIR}/present.vert.dksh"
+            --header "${DKSH_DIR}/present_vert_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: present.vert")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/present.frag.dksh"
+            --header "${DKSH_DIR}/present_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: present.frag")
+add_custom_target(khdays-dksh DEPENDS
+    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh")
+
+# --- The libraries, as the PC build shapes them (port/CMakeLists.txt), portable as they are ---
+add_library(khdays-gpu STATIC ../gpu/gpu2d.c ../gpu/gpu3d.c ../gpu/texdecode.c ../gpu/vram_map.c)
+add_library(khdays-sound STATIC
+    ../sound/archive.c ../sound/bus.c ../sound/categories.c ../sound/channels.c
+    ../sound/mix_ds.c ../sound/mix_pc.c ../sound/render.c ../sound/replace.c
+    ../sound/snd7_alarm.c ../sound/snd7_bank.c ../sound/snd7_channel.c ../sound/snd7_command.c
+    ../sound/snd7_driver.c ../sound/snd7_hw.c ../sound/snd7_os.c ../sound/snd7_seq.c
+    ../sound/snd7_tables.c ../sound/stream_reader.c ../sound/third_party_decoders.c)
+target_include_directories(khdays-sound PRIVATE "${stb_SOURCE_DIR}" "${dr_libs_SOURCE_DIR}")
+add_library(khdays-hud-settings STATIC ../host/app/hud_settings.c)
+target_include_directories(khdays-hud-settings SYSTEM PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include")
+add_library(khdays-gfx STATIC
+    ../gfx/compose_cpu.c ../gfx/describe.c ../gfx/character_shadow.c
+    ../gfx/g3d_geometry.c ../gfx/g3d_interp.c)
+target_link_libraries(khdays-gfx PUBLIC khdays-hud-settings)
+add_library(khdays-kh2-sequence STATIC
+    ../../assets/src/kh2_bar.cpp ../assets/src/kh2_sequence.cpp ../assets/src/dds.cpp
+    ../../assets/src/image.cpp ../gfx/kh2_sequence.cpp ../host/render/kh2_sequence_asset.cpp)
+target_include_directories(khdays-kh2-sequence PUBLIC ../../assets/include)
+target_include_directories(khdays-kh2-sequence PRIVATE "${stb_SOURCE_DIR}")
+add_library(khdays-kh2-gauge STATIC ../ui/kh2_hp_gauge.cpp ../ui/kh2_hp_config.cpp ../ui/kh2_enemy_gauge.cpp)
+target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings)
+add_library(khdays-kh2-portrait STATIC ../ui/kh2_portrait.cpp)
+target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence)
+
+# The game itself: every source the DS build links and the HAL, rewritten with every pointer a
+# reference, at the DS's own struct layout (mwcc's /Zp4: -fpack-struct=4) and warnings off.
+add_library(khdays-game OBJECT ${KHDAYS_REWRITTEN})
+target_include_directories(khdays-game PRIVATE "${PORT}/compat" "${KHDAYS_GEN}")
+# -fpack-struct=4: mwcc's /Zp4 layout the rewritten data relies on. GCC 14+ promotes MSVC's
+# advisory warnings to errors -- an implicit declaration (C4013, resolved by the linker) and a
+# pointer/integer conversion (the rewrite's references ARE integers): both are the rewritten
+# game's own rules, kept as MSVC kept them.
+target_compile_options(khdays-game PRIVATE -fpack-struct=4 -w
+    -Wno-error=implicit-function-declaration -Wno-error=int-conversion
+    -Wno-error=incompatible-pointer-types -Wno-error=discarded-qualifiers
+    -Wno-error=implicit-int -Wno-error=return-mismatch)
+
+# The MobiClip frame decoder as the decomp reconstructed it in portable C++.
+set(MOBICLIP_PORTABLE "${DECOMP}/libs/mobiclip/video/portable")
+add_library(khdays-mobiclip OBJECT
+    "${MOBICLIP_PORTABLE}/mobiclip_frame_core.cpp"
+    "${MOBICLIP_PORTABLE}/mobiclip_reference.cpp")
+target_include_directories(khdays-mobiclip PRIVATE "${MOBICLIP_PORTABLE}")
+
+# --- The NRO's own sources: the PC build's khdays-native list, minus what Windows had and the
+# Switch replaces (port/host/switch), plus the Switch's own host files. ---
+add_executable(khdays_nro
+    $<TARGET_OBJECTS:khdays-game>
+    $<TARGET_OBJECTS:khdays-mobiclip>
+    # runtime: the DS's hardware and firmware, the port's own game side
+    ../runtime/core/arm7.c
+    ../runtime/core/pxi.c
+    ../runtime/core/boot.c
+    ../runtime/core/card.c
+    ../runtime/core/data_init.c
+    ../runtime/core/clock.c
+    ../runtime/input/controls_hooks.c
+    ../runtime/input/walk.c
+    ../runtime/input/input.c
+    ../runtime/input/analog.c
+    ../runtime/input/sequencers.c
+    ../runtime/camera/kh2_camera.c
+    ../runtime/camera/kh2_camera_hooks.c
+    ../runtime/display/character_shadows.c
+    ../runtime/display/display.c
+    ../runtime/display/field_wipe.c
+    ../runtime/display/frame_package.c
+    ../runtime/display/gfx_check.c
+    ../runtime/display/texture_banks.c
+    ../runtime/core/events.c
+    ../runtime/core/language.c
+    ../runtime/menus/newgame.c
+    ../runtime/menus/saveslots.c
+    ../runtime/core/sha1.c
+    ../runtime/menus/autosave.c
+    ../runtime/menus/savelist.c
+    ../runtime/menus/saveworld.c
+    ../runtime/menus/cinelist.c
+    ../runtime/menus/daycard.c
+    ../runtime/net/roomlist.c
+    ../runtime/net/net_session.c
+    ../runtime/net/mp_predict.c
+    ../runtime/net/msg_overflow.c
+    ../runtime/menus/charselect.c
+    ../runtime/menus/select_pages.c
+    ../runtime/menus/camp.c
+    ../runtime/menus/shop.c
+    ../runtime/menus/enemy_viewer.c
+    ../runtime/menus/retry.c
+    ../runtime/menus/mission_start.c
+    ../runtime/scripts/scripts.c
+    ../runtime/scripts/sandbox.c
+    ../runtime/scripts/manifest.c
+    ../runtime/scripts/order.c
+    ../runtime/scripts/folders.cpp
+    ../runtime/mods/list.c
+    ../runtime/mods/days.c
+    ../runtime/mods/zip_read.c
+    ../runtime/scripts/mods_log.c
+    ../runtime/scripts/api_events.c
+    ../runtime/scripts/api_mod.c
+    ../runtime/scripts/api_state.c
+    ../runtime/scripts/api_menus.c
+    ../runtime/scripts/api_actions.c
+    ../runtime/scripts/api_v2.c
+    ../runtime/scripts/api_enemies.c
+    ../runtime/scripts/api_run.c
+    ../runtime/scripts/api_screens.c
+    ../runtime/scripts/api_deck.c
+    ../runtime/scripts/api_time.c
+    ../runtime/scripts/api_memory.c
+    ../runtime/scripts/screens.c
+    ../runtime/scripts/game_link.c
+    ../runtime/scripts/deck_link.c
+    ../runtime/scripts/time_link.c
+    ../runtime/scripts/enemies_link.c
+    ../runtime/scripts/enemy_names.c
+    ../runtime/battle/stop_data.c
+    ../runtime/battle/stop_hold.c
+    ../runtime/battle/stop_magic.c
+    ../runtime/missions/registry.c
+    ../runtime/missions/field_store.c
+    ../runtime/missions/save_part.c
+    ../runtime/missions/tables.c
+    ../runtime/missions/worlds.c
+    ../runtime/rooms/slots.c
+    ../runtime/rooms/added.cpp
+    ../runtime/missions/missions.c
+    ../runtime/characters/registry.c
+    ../runtime/characters/rules.c
+    ../runtime/characters/stats.c
+    ../runtime/characters/forms.c
+    ../runtime/characters/characters.c
+    ../runtime/characters/moveset.c
+    ../runtime/characters/packed.cpp
+    ../runtime/plugins/plugins.c
+    ../runtime/plugins/interfaces.c
+    ../runtime/plugins/engine.c
+    ../runtime/plugins/actors.c
+    ../runtime/plugins/characters.c
+    ../runtime/plugins/combat.c
+    ../runtime/plugins/input.c
+    ../runtime/plugins/parameters.c
+    ../runtime/missions/build.cpp
+    ../../studio/core/missions/mission_build.cpp
+    ../../studio/core/missions/missions.cpp
+    ../../studio/core/missions/mission_db.cpp
+    ../../studio/core/missions/command_names.cpp
+    ../../studio/core/files/containers.cpp
+    ../../studio/core/files/lz.cpp
+    ../../studio/core/files/paths.cpp
+    ../runtime/core/sha256.c
+    ../runtime/core/io_regs.c
+    ../runtime/core/threads.c
+    ../runtime/core/window.c
+    ../runtime/core/game_heap.c
+    ../runtime/core/overlays.c
+    ../runtime/core/rom.cpp
+    ../runtime/core/text_patches.cpp
+    ../runtime/core/runtime.c
+    ../runtime/core/origin.c
+    ../runtime/core/files.c
+    ../runtime/core/session_log.c
+    ../runtime/core/vram.c
+    ../runtime/core/start.c
+    ../runtime/sound/sound.c
+    ../runtime/sound/sound_bridge.c
+    ../runtime/sound/sound_dump.c
+    ../runtime/sound/sound_mods.c
+    ../runtime/movies/video.c
+    ../runtime/movies/video_mod.c
+    ../runtime/movies/movie_hd.c
+    ../runtime/movies/scene_trace.c
+    ../runtime/movies/scene_map.c
+    ../runtime/movies/scenes.c
+    ../runtime/mods/names.cpp
+    ../runtime/mods/fonts.cpp
+    ../runtime/mods/font_raster.cpp
+    ../runtime/mods/font_runtime.cpp
+    ../runtime/mods/textures.c
+    ../runtime/mods/installed.c
+    ../runtime/mods/models.cpp
+    ../runtime/mods/model_load.cpp
+    ../runtime/mods/model_bones.cpp
+    ../runtime/mods/model_kh2_motions.cpp
+    ../runtime/mods/model_own_skeleton.cpp
+    ../runtime/mods/model_hands.cpp
+    ../runtime/mods/room_animation.cpp
+    ../runtime/mods/face.cpp
+    ../runtime/mods/secondary/config.cpp
+    ../runtime/mods/secondary/rig.cpp
+    ../runtime/mods/secondary/collision.cpp
+    ../runtime/mods/secondary/solver.cpp
+    ../runtime/mods/secondary/actor.cpp
+    ../runtime/mods/secondary/days_environment.cpp
+    ../runtime/mods/secondary/model_link.cpp
+    ../runtime/mods/tiles2d.c
+    ../runtime/mods/sheet_colours.c
+    ../runtime/scripts/queue.c
+    ../runtime/scripts/view.c
+    ../runtime/plugins/shown.c
+    ../host/render/two_screens.c
+    ../host/render/png_io.c
+    ../host/screens/ui_font.cpp
+    ../host/screens/ui_text.c
+    ../host/net/net_stub.c
+    # ui: the port's own presentation, described here and composed by the CPU compose
+    ../ui/elements.c
+    ../ui/layout.c
+    ../ui/parts.c
+    ../ui/bg.c
+    ../ui/hud.c
+    ../ui/kh2_hp_hud.cpp
+    ../ui/kh2_enemy_hud.cpp
+    ../ui/heart_points.cpp
+    ../ui/hud_options.cpp
+    ../tools/heart_model_export.cpp
+    ../tools/kh2_object_export.cpp
+    ../../assets/src/kh2_map.cpp
+    ../../assets/src/kh2_room.cpp
+    ../../assets/src/animation.cpp
+    ../ui/kh2_reticles.cpp
+    ../ui/prize_effects.cpp
+    ../ui/prize_effects_model.cpp
+    ../ui/kh2_information.cpp
+    ../ui/kh2_obtained.cpp
+    ../ui/kh2_mission_panel.cpp
+    ../ui/minimap.cpp
+    ../ui/minimap_config.cpp
+    ../ui/kh2_party_hud.cpp
+    ../ui/kh2_hud_labels.cpp
+    ../ui/kh2_portrait_hud.cpp
+    ../ui/character_portraits.cpp
+    ../ui/badges.c
+    ../ui/crowns.c
+    ../ui/mission_list.c
+    ../ui/autosave_notice.cpp
+    ../ui/save_numbers.cpp
+    ../ui/rooms2d.c
+    ../ui/room_icons.cpp
+    ../ui/player_names.cpp
+    ../ui/pause.cpp
+    ../ui/text.c
+    ../ui/button_icons.c
+    ../ui/situation.c
+    ../ui/situation_take.c
+    ../ui/situation_decide.c
+    ../ui/composition.c
+    ../../assets/src/mesh.cpp
+    ../../assets/src/audio.cpp
+    ../../assets/src/gltf_export.cpp
+    ../../assets/src/gltf.cpp
+    ../../assets/src/fbx.cpp
+    ../../assets/src/kh2_mdlx.cpp
+    ../../assets/src/kh2_motion.cpp
+    ../../assets/src/graphics2d.cpp
+    ../../assets/src/cell.cpp
+    ../../assets/src/font.cpp
+    ../../assets/src/message.cpp
+    ../../assets/src/filesystem.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/compositions_port.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/scenes_port.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/stop_magic_text.c"
+    "${CMAKE_CURRENT_BINARY_DIR}/static_plugins.c"
+    "${KHDAYS_GEN}/ds_functions.c"
+    "${KHDAYS_GEN}/ds_names.c"
+    # the Switch's host layer, in the PC build's own files' places
+    ../host/switch/context_switch.c
+    ../host/switch/context_aarch64.S
+    ../host/switch/memory_switch.c
+    ../host/switch/files_switch.c
+    ../host/switch/window_switch.c
+    ../host/switch/present_deko3d.cpp
+    ../host/switch/sound_output_switch.c
+    ../host/switch/profile_switch.c
+    ../host/switch/instance_switch.c
+    ../host/switch/devices_switch.c
+    ../host/switch/movie_hd_stub.c
+    ../host/switch/host_stubs.c
+    ../host/switch/diag_stub.c
+    ../host/switch/io_guard_stub.c
+    ../host/switch/win32_shim.c
+    ../host/switch/switch_sys.c
+    ../host/switch/sdl3_shim.c)
+
+# What the sources include: the shims first (they stand in for <windows.h> and <SDL3/SDL.h>),
+# then the same include paths the PC build gives.
+target_include_directories(khdays_nro PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch"
+    "${KHDAYS_GEN}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/include"
+    "${stb_SOURCE_DIR}" "${cgltf_SOURCE_DIR}" "${pl_mpeg_SOURCE_DIR}" "${ufbx_SOURCE_DIR}"
+    "${KHDAYS_MENU_FONT_DIR}"
+    "${DKSH_DIR}"
+    "${MOBICLIP_PORTABLE}")
+# the studio's mission builder, by its own paths, as the PC build compiles it
+set_source_files_properties(
+    ../runtime/missions/build.cpp ../../studio/core/missions/mission_build.cpp
+    ../../studio/core/missions/missions.cpp ../../studio/core/missions/mission_db.cpp
+    ../../studio/core/missions/command_names.cpp ../../studio/core/files/containers.cpp
+    ../../studio/core/files/lz.cpp ../../studio/core/files/paths.cpp
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/../../studio;${CMAKE_CURRENT_SOURCE_DIR}/../runtime")
+# the frame decoder's state (runtime/movies/video.c)
+set_source_files_properties(../runtime/movies/video.c PROPERTIES
+    INCLUDE_DIRECTORIES "${MOBICLIP_PORTABLE}")
+
+add_dependencies(khdays_nro khdays-dksh)
+target_link_libraries(khdays_nro PRIVATE
+    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait
+    khdays-gfx khdays-gpu khdays-sound
+    deko3d nx)
+# The record sections need nothing here: GNU ld merges each name (khdi/khfr/khrt) into one
+# contiguous run and bounds it with __start_/__stop_ symbols, which the walkers use.
+set_target_properties(khdays_nro PROPERTIES OUTPUT_NAME "khdays" SUFFIX ".elf")

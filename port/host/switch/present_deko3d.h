@@ -1,0 +1,31 @@
+/* The present on the Switch, on deko3d: the interface window_switch.c drives. One thread only. */
+#ifndef KHDAYS_PRESENT_DEKO3D_H
+#define KHDAYS_PRESENT_DEKO3D_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Brings the console's display up: the window's resolution (720p handheld, 1080p docked) is
+ * taken as the console gives it. Returns 0 (and says why on stderr) when it cannot. */
+int khdays_present_init(void);
+
+/* Shows a finished frame: both screens, 256x192 each, 0x00RRGGBB rows, copied. Draws the whole
+ * picture (the two screens over a black backdrop) and waits for the display's refresh. */
+void khdays_present_frame(const void *upper, const void *lower);
+
+/* The display's size, for the input's touch mapping. */
+int khdays_present_width(void);
+int khdays_present_height(void);
+
+/* Where each screen is on the display, in pixels (top-left of each). */
+void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h);
+
+/* Waits until the display is done with everything submitted (nothing after, by design). */
+void khdays_present_stop(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

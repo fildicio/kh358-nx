@@ -67,15 +67,93 @@ class PreprocessError(Exception):
 
 def compiler(env: dict[str, str]) -> str:
     cl = shutil.which("cl", path=env.get("PATH") or env.get("Path"))
-    if cl is None:
-        raise PreprocessError("no cl in the Visual Studio environment")
-    return cl
+    if cl is not None:
+        return cl
+    # Off Windows (the Switch's Docker build, and any non-MSVC host): a GCC-family compiler
+    # preprocesses instead, mapped below to what the parser takes from cl's output.
+    chosen = env.get("KHDAYS_PREPROCESSOR")
+    for candidate in ([chosen] if chosen else []) + ["aarch64-none-elf-gcc", "gcc", "clang"]:
+        found = shutil.which(candidate, path=env.get("PATH") or env.get("Path"))
+        if found is not None:
+            return found
+    raise PreprocessError("no cl in the Visual Studio environment, and no gcc-family preprocessor either")
+
+
+def _is_cl(compiler: str) -> bool:
+    return Path(compiler).name.lower().startswith("cl")
+
+
+GCC_MARKER = re.compile(r'^#\s+(\d+)\s+"((?:[^"\\]|\\.)*)"([^\n]*)$', re.M)
+
+EXTERN_DECL = re.compile(r'^extern\s+[\w \t\*]+?\b([A-Za-z_]\w*)\s*\([^;{}]*\)\s*;', re.M)
+
+# MSVC's l-value cast (C4213): `*((T *)p)++` reads *(T *)p and advances p by sizeof(T). The C
+# standard (and GCC) has no such thing; the GCC path writes the same with a GNU statement
+# expression, whose value is what was read and whose effect is the same advance.
+CAST_LVALUE_POST = re.compile(
+    r'\*\(\(\s*([A-Za-z_][\w \t]*?)\s*\*\)\s*([A-Za-z_]\w*)\s*\)\s*(\+\+|--)')
+
+
+def drop_shadowed_externs(text: str) -> str:
+    """MSVC takes an `extern` declaration before a `static` definition of the same name; the C
+    standard (and GCC, as an error) does not. The decompilation's sources follow MSVC, so on the
+    GCC path the shadowed declarations are dropped -- they said nothing the definition does not
+    (the name is the unit's own from then on)."""
+    decls = list(EXTERN_DECL.finditer(text))
+    if not decls:
+        return text
+    shadowed = set()
+    for m in decls:
+        static_def = re.compile(
+            r'^[ \t]*(?:inline[ \t]+)?static\b[^;{}]*?\b' + re.escape(m[1]) + r'\s*\(', re.M)
+        if static_def.search(text):
+            shadowed.add(m[1])
+    if not shadowed:
+        return text
+    return EXTERN_DECL.sub(lambda m: "" if m[1] in shadowed else m[0], text)
+
+
+def gnu_cast_lvalue(text: str) -> str:
+    """The same, written for the GCC family: `*((T *)p)++` as a statement expression."""
+    def rewrite(match: re.Match) -> str:
+        type_name, pointer, op = match[1].strip(), match[2], match[3]
+        advance = "+" if op == "++" else "-"
+        return (
+            "({ __typeof__(&(*((" + type_name + " *)0))) *_khdays_cast = (" + type_name + " *)(" + pointer + ");"
+            " " + pointer + " = (__typeof__(" + pointer + "))((char *)(" + pointer + ") " + advance +
+            " sizeof(" + type_name + ")); *_khdays_cast; })"
+        )
+
+    return CAST_LVALUE_POST.sub(rewrite, text)
+
+
+def _cl_markers(text: str) -> str:
+    """A GCC-family preprocessor's line markers rewritten as cl's (`#line N "file"`); the
+    built-in pseudo-files are left out, as the sources the text came from are the real ones."""
+
+    def rewrite(match: re.Match) -> str:
+        if match.group(2).startswith("<"):
+            return ""
+        return f'#line {match.group(1)} "{match.group(2)}"'
+
+    return GCC_MARKER.sub(rewrite, text)
 
 
 def preprocess(source: Path, flags: Flags, env: dict[str, str], cl: str | None = None, raw: bool = False) -> str:
     """`source` preprocessed (line markers kept), in ISO C's dialect -- or as
     the preprocessor wrote it, `raw`."""
-    args = [cl or compiler(env), "/nologo", "/E", "/Zp4"] + flags.arguments()
+    cl = cl or compiler(env)
+    if _is_cl(cl):
+        args = [cl, "/nologo", "/E", "/Zp4"] + flags.arguments()
+    else:
+        msvc = env.get("KHDAYS_PREPROCESSOR_MSVC")
+        args = (
+            [cl, "-E"]
+            + [f"-I{p}" for p in flags.includes]
+            + [f"-D{d}" for d in flags.defines]
+            + (["-D_MSC_VER=" + msvc] if msvc else [])
+            + sum([["-include", str(p)] for p in flags.forced], [])
+        )
     if source.suffix == ".cpp":
         raise PreprocessError(f"{source}: C++ is not the type pass's")
     r = subprocess.run(
@@ -83,4 +161,8 @@ def preprocess(source: Path, flags: Flags, env: dict[str, str], cl: str | None =
     )
     if r.returncode:
         raise PreprocessError(f"{source}: the preprocessor failed:\n{r.stderr.strip()[:2000]}")
+    if not _is_cl(cl):
+        r.stdout = _cl_markers(r.stdout)
+        r.stdout = drop_shadowed_externs(r.stdout)
+        r.stdout = gnu_cast_lvalue(r.stdout)
     return r.stdout if raw else iso_dialect(r.stdout)

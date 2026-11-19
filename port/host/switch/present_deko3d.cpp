@@ -18,7 +18,7 @@
 #include <cstdio>
 #include <cstring>
 
-#include "../../render/two_screens.h"
+#include "../render/two_screens.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
 
@@ -53,7 +53,8 @@ struct DkshHeader {
 struct Present {
     dk::UniqueDevice device;
     dk::UniqueQueue queue;
-    dk::UniqueCmdBuf cmdbuf;
+    dk::UniqueCmdBuf static_cmdbuf; /* the framebuffer bind lists and the backdrop, kept for good */
+    dk::UniqueCmdBuf cmdbuf;        /* each frame's own list, cleared and re-recorded */
     dk::UniqueMemBlock pool_images; /* the swapchain's images */
     dk::UniqueMemBlock pool_data;   /* staging, vertices, descriptors, command memory */
     dk::UniqueMemBlock pool_code;   /* the two .dksh modules */
@@ -76,8 +77,9 @@ constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
 constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
 constexpr uint32_t kSamplerOffset = kDescriptorsOffset + 3 * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
-constexpr uint32_t kCmdmemOffset = (kSamplerOffset + DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
-constexpr uint32_t kDataPoolSize = kCmdmemOffset + NumStaging * PerFrameCmdSize;
+constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
+constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
+constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
 
 /* The picture's pieces in display pixels: the DS's stacked pair, kept whole and centred. */
 void picture_rects(float rects[3][4])
@@ -190,6 +192,7 @@ int khdays_present_init(void)
     present.device = dk::DeviceMaker{}.create();
     present.queue = dk::QueueMaker{present.device}.setFlags(DkQueueFlags_Graphics).create();
     present.cmdbuf = dk::CmdBufMaker{present.device}.create();
+    present.static_cmdbuf = dk::CmdBufMaker{present.device}.create();
     if (R_FAILED(nwindowGetDimensions(window, &width, &height)) || width == 0 || height == 0) {
         width = 1280; /* handheld's */
         height = 720;
@@ -204,6 +207,9 @@ int khdays_present_init(void)
     present.pool_data = dk::MemBlockMaker{present.device, (kDataPoolSize + 0xfff) & ~0xfffull}
                             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
                             .create();
+    /* The static lists' command memory is never given back and never cleared (a clear destroys
+     * the lists a cmdbuf made), so it has its own slice of the data pool. */
+    present.static_cmdbuf.addMemory(present.pool_data, kCmdmemStaticOffset, PerFrameCmdSize);
     if (!load_shader(present_vert_dksh, present_vert_dksh_size, present.vertex, code_offset) ||
         !load_shader(present_frag_dksh, present_frag_dksh_size, present.fragment, code_offset)) {
         fprintf(stderr, "present: a shader module would not load\n");
@@ -255,8 +261,8 @@ int khdays_present_init(void)
             at = (at + align - 1) & ~(align - 1);
             present.framebuffers[i].initialize(layout_framebuffer, present.pool_images, at);
             dk::ImageView color_target{present.framebuffers[i]};
-            present.cmdbuf.bindRenderTargets(&color_target);
-            present.framebuffer_lists[i] = present.cmdbuf.finishList();
+            present.static_cmdbuf.bindRenderTargets(&color_target);
+            present.framebuffer_lists[i] = present.static_cmdbuf.finishList();
             images[i] = &present.framebuffers[i];
             at += (uint32_t)size;
         }
@@ -290,13 +296,13 @@ int khdays_present_init(void)
     *backdrop = 0x00000000u; /* BGRA8: opaque black (the fragment makes the alpha one) */
     {
         dk::ImageView backdrop_view{present.backdrop};
-        present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, 3);
-        present.cmdbuf.bindSamplerDescriptorSet(present.pool_data.getGpuAddr() + kSamplerOffset, 1);
-        present.cmdbuf.copyBufferToImage(
+        present.static_cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, 3);
+        present.static_cmdbuf.bindSamplerDescriptorSet(present.pool_data.getGpuAddr() + kSamplerOffset, 1);
+        present.static_cmdbuf.copyBufferToImage(
             {present.pool_data.getGpuAddr() + kStagingOffset, 4, 1}, backdrop_view,
             {0, 0, 0, 1, 1, 1}, 0);
-        present.cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-        present.queue.submitCommands(present.cmdbuf.finishList());
+        present.static_cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        present.queue.submitCommands(present.static_cmdbuf.finishList());
         present.queue.flush();
     }
 
@@ -337,7 +343,7 @@ void khdays_present_frame(const void *upper, const void *lower)
     present.queue.submitCommands(present.framebuffer_lists[image]);
 
     present.cmdbuf.clear();
-    present.cmdbuf.addMemory(present.pool_data, kCmdmemOffset + staging * PerFrameCmdSize,
+    present.cmdbuf.addMemory(present.pool_data, kCmdmemFrameOffset + staging * PerFrameCmdSize,
                              PerFrameCmdSize);
     {
         dk::RasterizerState rasterizer{};

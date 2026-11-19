@@ -135,7 +135,9 @@ int khdays_memory_map(void)
                 (unsigned long long)WINDOW_SIZE);
         return 0;
     }
-    memset(khdays_window, 0, WINDOW_SIZE);
+    /* No clearing of the whole window: the console's memory is demand-paged, so a page never
+     * touched costs nothing physical and still reads zero, which is exactly what the PC's
+     * untouched granules read as. */
     heaps_committed_bytes = 0;
     /* The GBA slot, empty: it reads FFFFh, as on the DSi (GBATEK). The PC's is read-only; the
      * flat window cannot enforce that, and nothing writes to it. */

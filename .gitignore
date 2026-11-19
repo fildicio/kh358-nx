@@ -50,6 +50,9 @@ Thumbs.db
 # Python caches
 __pycache__/
 *.pyc
+# PLY's generated parser tables (made by port/tools on first use)
+port/lextab.py
+port/yacctab.py
 
 # Logs and temporary files
 *.log

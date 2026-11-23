@@ -200,6 +200,12 @@ static u32 name_index(const char *name)
 
 /* --- What the game does -------------------------------------------------------- */
 
+#ifdef KHDAYS_SWITCH
+/* The window thread's heartbeat (events.c's beat lines): the last engine load begun. */
+char khdays_beat_last_file[128];
+unsigned khdays_beat_last_file_serial;
+#endif
+
 void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int compressed)
 {
     char path[112], name[128];
@@ -222,6 +228,12 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
     }
     if (size > room)
         size = room;
+#ifdef KHDAYS_SWITCH
+    /* The window thread's heartbeat (events.c's beat lines): the last engine load begun, named
+     * before any of it is read -- a name that stands still is the load that hung. */
+    snprintf(khdays_beat_last_file, sizeof(khdays_beat_last_file), "%s", name);
+    ++khdays_beat_last_file_serial;
+#endif
     put(key, key + size, name_index(name), 0);
     if (trace) {
         fprintf(stderr, "origin: %s (%u bytes in the ROM%s) loaded at 0x%08x, %u bytes\n", name, bottom - top,

@@ -18,6 +18,10 @@
 #include <string.h>
 #include <unistd.h>
 
+/* present_deko3d.cpp's channel to the SD (extern "C" there): the sound's health beside the
+ * game's, one line every few seconds of the thread's run. */
+void log_present(const char *format, ...);
+
 #define LEAD_MS 30    /* how much sound the queue keeps ahead of the device */
 #define BUFFER_MS 5   /* each audout buffer's span */
 #define BUFFERS 8     /* how many are in flight */
@@ -33,18 +37,31 @@ static pthread_mutex_t ring_lock = PTHREAD_MUTEX_INITIALIZER;
 static int16_t ring[OUT_SAMPLES * BUFFERS * 2];
 static unsigned ring_read, ring_write; /* stereo frames: the ring holds one less than its room */
 
+/* The ring's whole-life counts, for the SD's health line: what went in and what came out
+ * (a gap that grows is the two rates disagreeing, which the ring's fill alone can hide),
+ * what a full ring had to drop, and how often the resampler ran out of held samples (the
+ * music's gaps: a starved pass plays silence where a note should be). */
+static unsigned made_count, took_count, dropped_put, starved_head, starved_tail;
+
+/* The loudest sample the passes since the last health line made (the sound thread's own): a line
+ * that says peak 0 while the game plays is the mix itself silent -- the driver never given any
+ * work -- and one with a peak, unheard, is the device's route or volume instead. */
+static unsigned window_peak;
+
 static void ring_put(const int16_t *frames, int count)
 {
     pthread_mutex_lock(&ring_lock);
     for (int i = 0; i < count; ++i) {
         const unsigned next = (ring_write + 1) % (unsigned)(OUT_SAMPLES * BUFFERS);
         if (next == ring_read) {
+            dropped_put += (unsigned)(count - i);
             break; /* full: the feeder is behind (it never is); the oldest is dropped */
         }
         ring[ring_write * 2] = frames[i * 2];
         ring[ring_write * 2 + 1] = frames[i * 2 + 1];
         ring_write = next;
     }
+    made_count += (unsigned)count;
     pthread_mutex_unlock(&ring_lock);
 }
 
@@ -58,6 +75,7 @@ static int ring_take(int16_t *out, int count)
         ring_read = (ring_read + 1) % (unsigned)(OUT_SAMPLES * BUFFERS);
         ++taken;
     }
+    took_count += (unsigned)taken;
     pthread_mutex_unlock(&ring_lock);
     return taken;
 }
@@ -119,36 +137,66 @@ void khdays_sound_output_mute(int mute)
     atomic_store(&muted, mute != 0);
 }
 
-/* The resample of one buffer: from the ring's 32728 Hz at the clock's rate to the device's. */
+/* The resample of one buffer: from the ring's 32728 Hz at the clock's rate to the device's.
+ * The device only ever reads inside what is held: a starved ring (the game is not making sound
+ * yet) plays silence for the rest of the buffer and resets the position, and the samples a pass
+ * reads past move on. The pass reads `need` samples ahead of the position, the position kept
+ * below one whole sample at each pass's start -- a take that filled hold to OUT_SAMPLES let the
+ * position run to the end of those instead, left no room to take, and starved every other pass,
+ * which played a half of silence each time and dropped what the ring then held back. */
 static void resample(int16_t *out)
 {
-    static int16_t hold[OUT_SAMPLES * 2]; /* what a take found, kept for the next pass */
+    static int16_t hold[2 * (OUT_SAMPLES * 2) * 2]; /* a pass's whole read, whatever the rate */
     static int held;
-    static double position; /* where between held samples the device is */
+    static double position; /* where between held samples the device is, below one whole sample */
     const double step = KHDAYS_SOUND_RATE * khdays_clock_rate() / (double)OUT_RATE;
     const int muted_now = atomic_load_explicit(&muted, memory_order_relaxed);
-    held += ring_take(hold + held * 2, OUT_SAMPLES - held);
+    const int room = (int)(sizeof(hold) / (2 * sizeof(hold[0])));
+    int need;
+    if (position >= 1.0) { /* the last pass read past whole samples: off the front */
+        const int used = (int)position;
+        memmove(hold, hold + used * 2, (size_t)(held - used) * 2 * sizeof(hold[0]));
+        held -= used;
+        position -= used;
+    }
+    need = (int)(position + OUT_SAMPLES * step) + 2 - held;
+    if (need > room - held) {
+        need = room - held;
+    }
+    if (need > 0) {
+        held += ring_take(hold + held * 2, need);
+    }
     if (held == 0) {
+        ++starved_head; /* the whole pass found nothing: the device's own silence for it */
         memset(out, 0, OUT_SAMPLES * 2 * sizeof(out[0]));
+        position = 0.0;
         return;
     }
     for (int i = 0; i < OUT_SAMPLES; ++i) {
         const int whole = (int)position, next = whole + 1;
         const double part = position - whole;
+        if (next >= held) {
+            /* the ring ran dry mid-pass: the rest is silence, the leftovers forgotten */
+            ++starved_tail;
+            memset(out + i * 2, 0, (size_t)(OUT_SAMPLES - i) * 2 * sizeof(out[0]));
+            position = 0.0;
+            held = 0;
+            break;
+        }
         for (int c = 0; c < 2; ++c) {
             const int a = hold[whole * 2 + c];
-            const int b = next < held ? hold[next * 2 + c] : a;
+            const int b = hold[next * 2 + c];
             const double mixed = a + (b - a) * part;
             const int value = muted_now ? 0 : (int)mixed;
             out[i * 2 + c] = (int16_t)(value < -32768 ? -32768 : value > 32767 ? 32767 : value);
         }
         position += step;
-        if (position >= held - 1) {
-            /* the samples past the whole ones are kept for the next pass */
-            const int used = (int)position;
-            memmove(hold, hold + used * 2, (held - used) * 2 * sizeof(hold[0]));
-            held -= used;
-            position -= used;
+    }
+    for (int i = 0; i < OUT_SAMPLES * 2; ++i) {
+        const int sample = out[i];
+        const unsigned loud = sample < 0 ? -(unsigned)sample : (unsigned)sample;
+        if (loud > window_peak) {
+            window_peak = loud;
         }
     }
 }
@@ -159,6 +207,7 @@ static void *sound_thread(void *unused)
 {
     static int16_t frames[BUFFERS][OUT_SAMPLES * 2] __attribute__((aligned(0x1000)));
     int queued = 0, next_buffer = 0;
+    unsigned passed = 0;
     (void)unused;
     if (!khdays_switch_sys_audout_open()) {
         fprintf(stderr, "host: the audio output would not open: the game runs without sound\n");
@@ -183,6 +232,20 @@ static void *sound_thread(void *unused)
             }
         }
         usleep(1000); /* the bridge's millisecond, as the PC's */
+        if (++passed % 3000 == 0) {
+            /* the ring's fill (stereo frames of its whole room), the clock's rate, and the
+             * flow through it since the last line: a ring that keeps running dry is the game
+             * not making sound (its thread busy, its time wrong), a full one with a wrong rate
+             * is the sound it makes played at the wrong speed, made against taken is the two
+             * rates' drift, and the starved and dropped passes are the music's own gaps */
+            const unsigned fill =
+                (ring_write + OUT_SAMPLES * BUFFERS - ring_read) % (unsigned)(OUT_SAMPLES * BUFFERS);
+            log_present("sound: the ring at %u of %d frames, the time at %.3f, made %u took %u, "
+                        "dropped %u, starved %u+%u, peak %u",
+                        fill, OUT_SAMPLES * BUFFERS, khdays_clock_rate(), made_count, took_count,
+                        dropped_put, starved_head, starved_tail, window_peak);
+            window_peak = 0;
+        }
     }
     return NULL;
 }

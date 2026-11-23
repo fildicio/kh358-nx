@@ -44,6 +44,12 @@ int khdays_video_kept(void);
 /* KHDAYS_PROFILE, once a second (events.c): `video: N frames, decode X ms, blit Y ms`. */
 void khdays_video_second(void);
 
+#ifdef KHDAYS_SWITCH
+/* KHDAYS_SWITCH (events.c khdays_beat_line): the movie frames the decoder took and the blit
+ * drew, all told. */
+void khdays_video_counters(unsigned *decoded, unsigned *blitted);
+#endif
+
 /* After an engine's 2D is described (display.c): with the subtitles off, a movie's subtitle layers
  * left out. The movie's engine is set up by Ov024_MobiClip_SetUpMainEngine/SubEngine: the picture in
  * BG3, the subtitles' text in BG0 and its shadow in BG1 and BG2; then BG0-BG2 do not show. */

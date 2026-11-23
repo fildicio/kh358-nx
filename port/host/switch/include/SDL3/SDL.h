@@ -64,6 +64,15 @@ void SDL_LockMutex(SDL_Mutex *mutex);
 void SDL_UnlockMutex(SDL_Mutex *mutex);
 #define SDL_MUTEX_MAXWAIT 0
 
+/* --- Conditions --- (onescreen.c's Moogle-Shop compose thread) --- */
+typedef struct SDL_Condition {
+    pthread_cond_t cond;
+} SDL_Condition;
+SDL_Condition *SDL_CreateCondition(void);
+void SDL_DestroyCondition(SDL_Condition *cond);
+void SDL_SignalCondition(SDL_Condition *cond);
+void SDL_WaitCondition(SDL_Condition *cond, SDL_Mutex *mutex);
+
 /* --- Semaphores --- */
 typedef struct SDL_Semaphore {
     pthread_mutex_t mutex;
@@ -118,6 +127,7 @@ void SDL_UnloadObject(void *handle);
  * name their types -- opaque, used as pointers only. --- */
 typedef union SDL_Event SDL_Event;
 typedef struct SDL_Renderer SDL_Renderer;
+typedef struct SDL_GPUDevice SDL_GPUDevice; /* gfx_render.h's open() names it; never made here */
 typedef struct SDL_Texture SDL_Texture;
 typedef struct SDL_Window SDL_Window;
 typedef struct SDL_FRect {
@@ -171,6 +181,8 @@ Uint32 SDL_GetGamepadID(SDL_Gamepad *gamepad);
 const char *SDL_GetError(void);
 SDL_bool SDL_SetError(const char *fmt, ...);
 void SDL_ClearError(void);
+void SDL_Log(const char *fmt, ...);
+int SDL_snprintf(char *buffer, size_t size, const char *fmt, ...);
 int SDL_clamp(int value, int low, int high);
 SDL_bool SDL_Init(unsigned flags);
 void SDL_Quit(void);

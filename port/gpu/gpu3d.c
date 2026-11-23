@@ -43,8 +43,11 @@ typedef KhdaysG3dPolygon Polygon;
 
 /* --- Rendering ------------------------------------------------------------------ */
 
-#define W 256
 #define H 192
+
+/* The target being drawn, set at each khdays_gpu3d_draw from its KhdaysGpu3d:
+ * 256 the DS's, wider in widescreen. */
+static int W;
 
 typedef struct Pixel {
     uint8_t r, g, b, a; /* 6/6/6 bits, alpha 5 */
@@ -53,9 +56,47 @@ typedef struct Pixel {
     uint8_t mask_run; /* the last polygon drawn here was a shadow mask */
 } Pixel;
 
-static Pixel fb[W * H];
+static Pixel *fb;
+static uint8_t *marked; /* edge_marking's, as fb's */
 static const uint8_t *rio;
 static const KhdaysVramPages *rvram;
+
+/* A drawing's own target (gpu3d.h): its pixels, and its width as W at each
+ * draw. One at a time per thread. */
+struct KhdaysGpu3d {
+    int width;
+    Pixel *fb;
+    uint8_t *marked;
+};
+
+KhdaysGpu3d *khdays_gpu3d_open(int width)
+{
+    KhdaysGpu3d *gpu;
+    if (width < 256 || width > 768 || (width & 1) != 0) {
+        return NULL;
+    }
+    gpu = (KhdaysGpu3d *)calloc(1, sizeof(*gpu));
+    if (gpu == NULL) {
+        return NULL;
+    }
+    gpu->width = width;
+    gpu->fb = (Pixel *)calloc((size_t)width * H, sizeof(*gpu->fb));
+    gpu->marked = (uint8_t *)calloc((size_t)width * H, 1);
+    if (gpu->fb == NULL || gpu->marked == NULL) {
+        khdays_gpu3d_close(gpu);
+        return NULL;
+    }
+    return gpu;
+}
+
+void khdays_gpu3d_close(KhdaysGpu3d *gpu)
+{
+    if (gpu != NULL) {
+        free(gpu->marked);
+        free(gpu->fb);
+        free(gpu);
+    }
+}
 
 static uint16_t io16(uint32_t offset)
 {
@@ -424,8 +465,7 @@ static void edge_marking(void)
     const uint16_t cd = io16(0x354) & 0x7fff;
     const uint32_t clear_depth = (uint32_t)cd * 0x200 + ((cd + 1u) / 0x8000u) * 0x1ff;
     const uint8_t clear_id = (uint8_t)((clear >> 24) & 63);
-    static uint8_t marked[W * H];
-    memset(marked, 0, sizeof(marked));
+    memset(marked, 0, (size_t)W * H);
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
             const Pixel *px = &fb[y * W + x];
@@ -495,10 +535,17 @@ static void fog(uint32_t disp3dcnt, int wbuffer)
     }
 }
 
-void khdays_gpu3d_draw(const KhdaysG3dList *list, const uint8_t *io, const KhdaysVramPages *vram, uint32_t *out)
+void khdays_gpu3d_draw(KhdaysGpu3d *gpu, const KhdaysG3dList *list, const uint8_t *io, const KhdaysVramPages *vram,
+                       uint32_t *out)
 {
     uint32_t disp3dcnt;
     int wbuffer;
+    if (gpu == NULL) {
+        return;
+    }
+    W = gpu->width;
+    fb = gpu->fb;
+    marked = gpu->marked;
     rio = io;
     rvram = vram;
     disp3dcnt = io16(0x60);

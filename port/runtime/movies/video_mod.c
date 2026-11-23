@@ -142,6 +142,10 @@ void khdays_video_movie_opened(int slot, const char *path)
     khdays_movie_hd_stream(slot, path, mod.active != 0);
 }
 
+#ifdef KHDAYS_SWITCH
+void log_present(const char *format, ...); /* host/switch/present_deko3d.cpp: the SD's channel */
+#endif
+
 static void mod_opened(int slot, const char *path)
 {
     const char *base, *dot;
@@ -150,6 +154,9 @@ static void mod_opened(int slot, const char *path)
     u32 offset, size;
     size_t n;
     khdays_log("movie stream %d opened: %s", slot, path != NULL ? path : "(none)");
+#ifdef KHDAYS_SWITCH
+    log_present("movie: stream %d opened: %s", slot, path != NULL ? path : "(none)");
+#endif
     if (path == NULL) {
         return;
     }

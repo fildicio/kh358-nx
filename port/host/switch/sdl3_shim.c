@@ -141,6 +141,39 @@ SDL_bool SDL_WaitSemaphoreTimeout(SDL_Semaphore *sem, Sint32 ms)
     return done ? SDL_TRUE : SDL_FALSE;
 }
 
+/* --- Conditions --- */
+SDL_Condition *SDL_CreateCondition(void)
+{
+    SDL_Condition *cond = (SDL_Condition *)calloc(1, sizeof(*cond));
+    if (cond != NULL && pthread_cond_init(&cond->cond, NULL) != 0) {
+        free(cond);
+        return NULL;
+    }
+    return cond;
+}
+
+void SDL_DestroyCondition(SDL_Condition *cond)
+{
+    if (cond != NULL) {
+        pthread_cond_destroy(&cond->cond);
+        free(cond);
+    }
+}
+
+void SDL_SignalCondition(SDL_Condition *cond)
+{
+    if (cond != NULL) {
+        pthread_cond_signal(&cond->cond);
+    }
+}
+
+void SDL_WaitCondition(SDL_Condition *cond, SDL_Mutex *mutex)
+{
+    if (cond != NULL && mutex != NULL) {
+        pthread_cond_wait(&cond->cond, &mutex->mutex);
+    }
+}
+
 /* --- Threads --- */
 static void *thread_run(void *data)
 {
@@ -382,6 +415,27 @@ SDL_bool SDL_SetError(const char *fmt, ...)
 void SDL_ClearError(void)
 {
     sdl_error[0] = 0;
+}
+
+void SDL_Log(const char *fmt, ...)
+{
+    va_list args;
+
+    va_start(args, fmt);
+    vfprintf(stderr, fmt, args);
+    va_end(args);
+    fputc('\n', stderr);
+}
+
+int SDL_snprintf(char *buffer, size_t size, const char *fmt, ...)
+{
+    va_list args;
+    int written;
+
+    va_start(args, fmt);
+    written = vsnprintf(buffer, size, fmt, args);
+    va_end(args);
+    return written;
 }
 
 int SDL_clamp(int value, int low, int high)

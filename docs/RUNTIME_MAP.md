@@ -2331,9 +2331,18 @@ one at start to see it).
 the game's ends -- the end of `CARDi_RequestStreamCommandCore`, through which
 every backup write, program and erase goes -- a changed chip is written to
 the file whole: a temporary file beside it, flushed to the disk, renamed
-over it (`host/app/files.h`). A crash leaves the old save or the new one; a
-commit that fails leaves the file as it was and is the game's failed save
-(`CARD_RESULT_FAILURE`). The camp menu's Save writes the file twice, once
+over it (`host/app/files.h`; the Switch's card renames only to a free name,
+so there the new file is set beside it as `.new`, the old one removed and
+the new one renamed in -- `host/switch/files_switch.c`). A crash leaves the
+old save or the new one; a commit that fails leaves the file as it was and
+is the game's failed save (`CARD_RESULT_FAILURE`). A failed commit also
+stops the format of a blank chip, which writes its signature and then each
+copy's head, stopping at the first failure (`Ov000_ProbeSaveMedia`): until
+2026-11-23 the Switch's second write of a file failed (the rename over the
+old one), leaving `khdays.sav` with the signature's 32 bytes and the game
+at its unreadable-data screen; such a half-saved format is erased at
+IDENTIFY (`arm7.c`), and the chip formatted anew. The camp menu's Save
+writes the file twice, once
 per copy of the slot the game keeps (the slot's two copies of 0x2018 bytes,
 each signed with SHA-1: `port/tools/save_file.py`), about 2 ms each. The
 file keeps its length or reaches the end of what the game wrote.

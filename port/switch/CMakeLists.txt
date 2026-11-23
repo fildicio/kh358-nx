@@ -421,6 +421,8 @@ add_executable(khdays_nro
     ../runtime/scripts/view.c
     ../runtime/plugins/shown.c
     ../host/render/two_screens.c
+    ../host/render/onescreen.c
+    ../host/render/onescreen_images.c
     ../host/render/png_io.c
     ../host/screens/ui_font.cpp
     ../host/screens/ui_text.c

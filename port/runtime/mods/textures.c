@@ -18,6 +18,12 @@
 #include <string.h>
 #include <windows.h>
 
+#ifdef KHDAYS_SWITCH
+/* The Switch has no console for stderr: present_deko3d.cpp's log_present is the one
+ * line-at-a-time channel to the SD, used here to hear of (and get past) a junk block. */
+void log_present(const char *format, ...);
+#endif
+
 static int env_read;
 static int trace;
 static int env_hd;
@@ -243,17 +249,43 @@ static Replacement *entry(int id)
     return &blocks[k][(unsigned)id - BLOCK * ((1u << k) - 1u)];
 }
 
+/* The Switch build's boot log asks for these (present_deko3d.cpp): whether the blocks are
+ * still the zeroes BSS left them when the display comes up, before the game's own code runs. */
+const void *khdays_textures_blocks_probe(int k)
+{
+    return k >= 0 && k < 32 ? (const void *)blocks[k] : NULL;
+}
+
 /* Entry `n` (the next one, not counted yet) with `name`, its block made if
- * needed. NULL if there is no memory. */
+ * needed. NULL if there is no memory. A block that is not a pointer is junk a
+ * boot stage left there: the SD log hears of it, with every block, that the
+ * hunt for the writer has its clue; a fresh block takes the junk one's place. */
 static Replacement *new_entry(int n, const char *name)
 {
     const unsigned long k = block_of(n);
-    Replacement *e;
-    if (blocks[k] == NULL) {
-        Replacement *block = (Replacement *)calloc((size_t)BLOCK << k, sizeof(Replacement));
-        if (block == NULL)
+    Replacement *e, *block = blocks[k];
+    if (block != NULL && (size_t)block < 0x10000u) {
+#ifdef KHDAYS_SWITCH
+        char slots[32 * 12 + 1];
+        size_t at = 0;
+        for (int i = 0; i < 32; ++i) {
+            at += (size_t)snprintf(slots + at, sizeof(slots) - at, " %llx",
+                                   (unsigned long long)(size_t)blocks[i]);
+        }
+        log_present("textures: block %lu holds %p, not a pointer (entry %d, blocks:%s)",
+                    k, (void *)block, n, slots);
+#endif
+        block = NULL; /* nothing to free: never a heap pointer */
+    }
+    if (block == NULL) {
+        Replacement *fresh = (Replacement *)calloc((size_t)BLOCK << k, sizeof(Replacement));
+        if (fresh == NULL)
             return NULL;
-        blocks[k] = block;
+        blocks[k] = fresh;
+        block = fresh;
+#ifdef KHDAYS_SWITCH
+        log_present("textures: block %lu made at %p", k, (void *)fresh);
+#endif
     }
     e = entry(n);
     e->name = _strdup(name);
@@ -354,6 +386,13 @@ static int add(const char *name, int width, int height, const uint32_t *texels, 
     const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     const int known = find_entry(name, n);
     Replacement *e;
+#ifdef KHDAYS_SWITCH
+    static int logged;
+    if (logged < 4) {
+        ++logged;
+        log_present("textures: entry %d '%s' (blocks0 %p)", n, name, (void *)blocks[0]);
+    }
+#endif
     if (known >= 0)
         return entry(known)->texture.rgba != NULL ? known : -1;
     e = new_entry(n, name);

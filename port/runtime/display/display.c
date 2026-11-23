@@ -655,11 +655,14 @@ static int host_checks(void)
 /* Whether the 2D engines (port/gpu, the reference) draw this frame. When
  * the host draws the port's own 2D, they draw only for what compares with
  * them or takes their pictures: the checks, the recorded packages, the 1x
- * shots, KHDAYS_TRACE_2D. */
+ * shots, KHDAYS_TRACE_2D. Without frame packages (khdays_host_frame_wants is
+ * 0: headless, or a window that shows the two screens as they are, like the
+ * Switch's) no one else composes the screens, so the reference always does --
+ * the parts' elements still need the descriptions captured beside its draw. */
 static int reference_draws(u32 frame, int want)
 {
-    return !(want & KHDAYS_WANT_2D) || host_checks() || khdays_gfx_check_on() || check_composition ||
-           record_dir != NULL || trace_2d != NULL || shot_at(frame);
+    return khdays_host_frame_wants() == 0 || !(want & KHDAYS_WANT_2D) || host_checks() || khdays_gfx_check_on() ||
+           check_composition || record_dir != NULL || trace_2d != NULL || shot_at(frame);
 }
 
 /* Right after the 3D engine drew: puts what it drew, and what it drew it
@@ -1309,6 +1312,16 @@ static void draw_frame(u32 frame, int want, int capture, KhdaysGpuInput *in, LAR
 /* The 3D engine renders during the next frame what it has now: in software, unless the window draws
  * the 3D itself from the list and nothing here needs the software's picture (no recording, check,
  * shot or trace). */
+static KhdaysGpu3d *gpu3d; /* the software 3D's own state (the DS's width) */
+
+static KhdaysGpu3d *gpu3d_ref(void)
+{
+    if (gpu3d == NULL) {
+        gpu3d = khdays_gpu3d_open(KHDAYS_SCREEN_W);
+    }
+    return gpu3d;
+}
+
 static void draw_3d_for_next(u32 frame, int want)
 {
     if ((want & KHDAYS_WANT_3D) && record_dir == NULL && !check_composition && !host_checks() && trace_2d == NULL &&
@@ -1326,7 +1339,7 @@ static void draw_3d_for_next(u32 frame, int want)
         software_3d_off = 0;
         memcpy(before, layer3d, sizeof(layer3d));
         show_list();
-        khdays_gpu3d_draw(khdays_g3d_shown(), khdays_io_host, khdays_vram_pages(), layer3d);
+        khdays_gpu3d_draw(gpu3d_ref(), khdays_g3d_shown(), khdays_io_host, khdays_vram_pages(), layer3d);
         layer3d_list = list3d_serial;
         if (memcmp(before, layer3d, sizeof(layer3d)) != 0) {
             ++layer3d_version; /* the next VBlank shows something new */
@@ -1433,7 +1446,7 @@ static void capture_source_a(u32 cnt, const KhdaysGpuInput *in, const KhdaysGpu2
 {
     const uint32_t *shown3d = layer3d;
     if (software_3d_off || layer3d_list != list3d_serial) {
-        khdays_gpu3d_draw(khdays_g3d_shown(), khdays_io_host, khdays_vram_pages(), capture_layer);
+        khdays_gpu3d_draw(gpu3d_ref(), khdays_g3d_shown(), khdays_io_host, khdays_vram_pages(), capture_layer);
         shown3d = capture_layer;
     }
     if (cnt & (1u << 24)) {

@@ -24,6 +24,10 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+/* memalign's declaration: newlib keeps it in malloc.h, not stdlib.h. Without it the call is an
+ * implicit one, int-typed: the returned heap pointer (above 4 GiB here) is read sign-extended
+ * from its low half, and the first memset below aborts on the bogus window. */
+#include <malloc.h>
 #include <string.h>
 
 #define GRANULE 0x10000u

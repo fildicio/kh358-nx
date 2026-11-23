@@ -15,12 +15,18 @@
 #include <switch.h>
 
 #include <cstddef>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 
 #include "../render/two_screens.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
+
+/* runtime/mods/textures.c: its replacement blocks must still be the zeroes BSS left them when
+ * the display comes up -- one console run met junk in the first at its first texture, so the
+ * boot log says what it sees here, before the game's own code has run. */
+extern "C" const void *khdays_textures_blocks_probe(int k);
 
 namespace {
 
@@ -67,10 +73,33 @@ struct Present {
     dk::Shader vertex, fragment;
     uint32_t width = 1280, height = 720;
     unsigned staging_next = 0;
+    unsigned frames = 0; /* presented; every so often one line of it reaches the SD */
+    uint64_t stage_total[4], stage_max[4]; /* each stage's cost, since the SD's last report of it */
     bool ready = false;
 };
 
 Present present;
+
+/* The SD is the one place this port's words reliably reach: a release deko3d drops the
+ * DK_WARNING lines that carry a GPU fault's reason, and the game run from its shortcut has no
+ * console for stderr either. One line at a time, opened and closed so a crash loses none.
+ * extern "C" that the portable C files can report through it too. */
+extern "C" void log_present(const char *format, ...)
+{
+    va_list args;
+
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fputc('\n', stderr);
+    if (FILE *log = fopen("sdmc:/switch/khdays/present.log", "a")) {
+        va_start(args, format);
+        vfprintf(log, format, args);
+        va_end(args);
+        fputc('\n', log);
+        fclose(log);
+    }
+}
 
 /* Everything the data pool holds, by its offset in it. */
 constexpr uint32_t kStagingOffset = 0;
@@ -216,55 +245,59 @@ int khdays_present_init(void)
         return 0;
     }
 
-    /* the two screens and the backdrop, sampled: the image pool starts with them, then the
-     * swapchain's images (below), each at its layout's own size and alignment */
+    /* the image pool: the two screens and the backdrop, then the swapchain's images, each at its
+     * layout's own size and alignment. The pool is made after every layout is known and sized for
+     * all of it: the window's framebuffers are the most of it (7.4 MB handheld, 16.6 MB docked),
+     * and a pool too small aborts in dkImageInitialize when the images run off its end. */
+    dk::ImageLayout layout_screen, layout_backdrop, layout_framebuffer;
     {
-        dk::ImageLayout layout_screen;
         dk::ImageLayoutMaker{present.device}
             .setFormat(DkImageFormat_BGRA8_Unorm)
             .setDimensions(ScreenW, ScreenH)
             .initialize(layout_screen);
-        const uint64_t size = layout_screen.getSize();
-        const uint32_t align = layout_screen.getAlignment();
-        uint32_t at = 0;
-        present.pool_images = dk::MemBlockMaker{present.device, 0x200000}
-                                  .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-                                  .create();
-        for (int s = 0; s < 2; ++s) {
-            at = (at + align - 1) & ~(align - 1);
-            present.screens[s].initialize(layout_screen, present.pool_images, at);
-            at += (uint32_t)size;
-        }
-        dk::ImageLayout layout_backdrop;
         dk::ImageLayoutMaker{present.device}
             .setFormat(DkImageFormat_BGRA8_Unorm)
             .setDimensions(1, 1)
             .initialize(layout_backdrop);
-        at = (at + layout_backdrop.getAlignment() - 1) & ~(layout_backdrop.getAlignment() - 1);
-        present.backdrop.initialize(layout_backdrop, present.pool_images, at);
-        at += 64;
-    }
-
-    /* the swapchain's images, above the screens in the image pool, each with a list that binds it */
-    {
-        dk::ImageLayout layout_framebuffer;
         dk::ImageLayoutMaker{present.device}
             .setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_HwCompression)
             .setFormat(DkImageFormat_RGBA8_Unorm)
             .setDimensions(width, height)
             .initialize(layout_framebuffer);
-        const uint64_t size = layout_framebuffer.getSize();
-        const uint32_t align = layout_framebuffer.getAlignment();
-        uint32_t at = (uint32_t)(ScreenW * ScreenH * 2 * 4) + 64; /* past the screens and the backdrop */
+    }
+    uint32_t at = 0;
+    const auto place = [&at](const dk::ImageLayout &layout) {
+        at = (at + layout.getAlignment() - 1) & ~(layout.getAlignment() - 1);
+        const uint32_t offset = at;
+        at += (uint32_t)layout.getSize();
+        return offset;
+    };
+    const uint32_t screens_at[2] = {place(layout_screen), place(layout_screen)};
+    const uint32_t backdrop_at = place(layout_backdrop);
+    uint32_t framebuffers_at[NumFramebuffers];
+    for (unsigned i = 0; i < NumFramebuffers; ++i) {
+        framebuffers_at[i] = place(layout_framebuffer);
+    }
+    present.pool_images = dk::MemBlockMaker{present.device,
+                                            (at + DK_MEMBLOCK_ALIGNMENT - 1) & ~(DK_MEMBLOCK_ALIGNMENT - 1)}
+                              .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+                              .create();
+
+    /* the two screens and the backdrop, sampled */
+    for (int s = 0; s < 2; ++s) {
+        present.screens[s].initialize(layout_screen, present.pool_images, screens_at[s]);
+    }
+    present.backdrop.initialize(layout_backdrop, present.pool_images, backdrop_at);
+
+    /* the swapchain's images, each with a list that binds it */
+    {
         const DkImage *images[NumFramebuffers];
         for (unsigned i = 0; i < NumFramebuffers; ++i) {
-            at = (at + align - 1) & ~(align - 1);
-            present.framebuffers[i].initialize(layout_framebuffer, present.pool_images, at);
+            present.framebuffers[i].initialize(layout_framebuffer, present.pool_images, framebuffers_at[i]);
             dk::ImageView color_target{present.framebuffers[i]};
             present.static_cmdbuf.bindRenderTargets(&color_target);
             present.framebuffer_lists[i] = present.static_cmdbuf.finishList();
             images[i] = &present.framebuffers[i];
-            at += (uint32_t)size;
         }
         present.swapchain =
             dk::SwapchainMaker{present.device, nwindowGetDefault(), images, NumFramebuffers}.create();
@@ -312,6 +345,16 @@ int khdays_present_init(void)
         present.queue.signalFence(present.fences[i], true);
     }
     present.queue.flush();
+    /* The staging upload's source address must be asked for as the whole 64 bits a GPU address
+     * is (a truncated one reads another page, and the queue faults); the pools' addresses here
+     * show what the console's own allocator handed out, truncation or not. */
+    log_present("present: %ux%u, gpu: data 0x%llx, images 0x%llx, code 0x%llx",
+                present.width, present.height,
+                (unsigned long long)present.pool_data.getGpuAddr(),
+                (unsigned long long)present.pool_images.getGpuAddr(),
+                (unsigned long long)present.pool_code.getGpuAddr());
+    log_present("present: blocks0 %p, blocks1 %p", khdays_textures_blocks_probe(0),
+                khdays_textures_blocks_probe(1));
     present.ready = true;
     return 1;
 }
@@ -332,27 +375,43 @@ void khdays_present_frame(const void *upper, const void *lower)
     if (!present.ready) {
         return;
     }
+    /* a fault's own report is the next present's abort, which would take this line with it --
+     * asked for here, it is on the SD first */
+    if (present.queue.isInErrorState()) {
+        log_present("present: the queue is in its error state at frame %u", present.frames);
+    }
     present.staging_next = (staging + 1) % NumStaging;
+    uint64_t stage_tick = armGetSystemTick();
+    uint64_t stage_ns[4]; /* fence, acquire, build, put: the window thread's cost of a frame */
     /* the GPU is past this slot's last use, or has never touched it (the fences start signalled) */
     present.queue.waitFence(present.fences[staging]);
+    stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
     memcpy(slot, upper, ScreenBytes);
     memcpy(slot + ScreenBytes, lower, ScreenBytes);
 
     image = present.queue.acquireImage(present.swapchain);
+    stage_ns[1] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
     present.queue.submitCommands(present.framebuffer_lists[image]);
 
     present.cmdbuf.clear();
     present.cmdbuf.addMemory(present.pool_data, kCmdmemFrameOffset + staging * PerFrameCmdSize,
                              PerFrameCmdSize);
     {
+        /* the wrapper's defaults cull back faces with front faces counter-clockwise, and this
+         * picture's quads are wound clockwise in clip space -- with every draw culled, the
+         * freshly zeroed swapchain image presents as pure black. Culling off, as imgui-deko3d
+         * sets it for its own mixed winding. */
         dk::RasterizerState rasterizer{};
+        rasterizer.setCullMode(DkFace_None);
         dk::ColorState color{};
         dk::ColorWriteState color_write{};
         const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
         const DkResHandle screen_handles[2] = {dkMakeTextureHandle(0, 0), dkMakeTextureHandle(1, 0)};
-        const uint32_t staging_gpu = (uint32_t)(present.pool_data.getGpuAddr() + kStagingOffset +
-                                                staging * StagingBytes);
+        const DkGpuAddr staging_gpu = present.pool_data.getGpuAddr() + kStagingOffset +
+                                       staging * StagingBytes;
         const DkShader *const shaders[2] = {&present.vertex, &present.fragment};
         dk::ImageView upper_view{present.screens[0]};
         dk::ImageView lower_view{present.screens[1]};
@@ -374,19 +433,54 @@ void khdays_present_frame(const void *upper, const void *lower)
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &backdrop_handle});
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 0, 0);
 
-        /* both screens uploaded, then drawn, the upper first as the DS has them */
+        /* both screens uploaded, then drawn, the upper first as the DS has them. Each quad binds its
+         * own texture at the shader's one binding, 0 -- bound together at 0 and 1, the lower's
+         * handle sat where the fragment shader never samples it, and both panes showed engine A's
+         * screen (the two-uppers run of 23 Nov 2026) */
         present.cmdbuf.copyBufferToImage({staging_gpu, ScreenW * 4, ScreenH},
                                          upper_view, {0, 0, 0, ScreenW, ScreenH, 1}, 0);
         present.cmdbuf.copyBufferToImage({staging_gpu + ScreenBytes, ScreenW * 4, ScreenH},
                                          lower_view, {0, 0, 0, ScreenW, ScreenH, 1}, 0);
         present.cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {2, screen_handles});
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &screen_handles[0]});
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &screen_handles[1]});
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 12, 0);
 
         present.queue.submitCommands(present.cmdbuf.finishList());
     }
+    stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
     present.queue.signalFence(present.fences[staging], true); /* a signal alone does not submit */
     present.queue.flush();
     present.queue.presentImage(present.swapchain, image);
+    stage_ns[3] = armTicksToNs(armGetSystemTick() - stage_tick);
+    for (int i = 0; i < 4; ++i) {
+        present.stage_total[i] += stage_ns[i];
+        if (stage_ns[i] > present.stage_max[i]) {
+            present.stage_max[i] = stage_ns[i];
+        }
+    }
+    if (++present.frames % 300 == 0) {
+        /* where the window thread's time went since the last line (each stage's average and its
+         * worst, milliseconds) -- a present that takes a few of those is the screen's stall, and
+         * whether the frame had anything in it: every 16th pixel of each screen that is not black,
+         * a sampled count of the whole (all-black is zero, a lit title is thousands) */
+        unsigned upper_lit = 0, lower_lit = 0;
+        for (unsigned i = 0; i < ScreenW * ScreenH; i += 16) {
+            upper_lit += ((const uint32_t *)upper)[i] != 0;
+            lower_lit += ((const uint32_t *)lower)[i] != 0;
+        }
+        log_present("present: %u frames, fence %.1f(%.0f) acquire %.1f(%.0f) build %.1f(%.0f) "
+                    "put %.1f(%.0f) ms, lit %u+%u",
+                    present.frames,
+                    present.stage_total[0] / 3.0e8, present.stage_max[0] / 1.0e6,
+                    present.stage_total[1] / 3.0e8, present.stage_max[1] / 1.0e6,
+                    present.stage_total[2] / 3.0e8, present.stage_max[2] / 1.0e6,
+                    present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
+                    upper_lit, lower_lit);
+        for (int i = 0; i < 4; ++i) {
+            present.stage_total[i] = present.stage_max[i] = 0;
+        }
+    }
 }

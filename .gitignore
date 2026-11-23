@@ -31,6 +31,9 @@ compile_commands.json
 *.sav
 # The player's save and settings (saves/settings.ini)
 /saves/
+# The NRO's icon: the game's official cover, dropped in locally as a 256x256 JPEG. Like the ROM it
+# is never bundled or committed (PORTING_PLAN.md, repo hygiene)
+/port/switch/resources/icon.jpg
 
 # Emulator savestates, RAM dumps and traces (derived from the user's own ROM)
 *.dst

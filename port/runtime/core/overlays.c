@@ -65,6 +65,12 @@ static void read_table(void)
 
 /* FS_StartOverlay ran for overlay `id`: it now holds its range, and any
  * overlay it overlaps is gone. */
+#ifdef KHDAYS_SWITCH
+/* The window thread's heartbeat (events.c's beat lines): the last overlay begun, for the beat's
+ * second line. */
+unsigned khdays_beat_overlay_id, khdays_beat_overlay_loads;
+#endif
+
 void khdays_overlay_started(int id)
 {
     if (count < 0) {
@@ -81,6 +87,10 @@ void khdays_overlay_started(int id)
     }
     overlays[id].loaded = ++loads;
     overlays[id].ended = 0;
+#ifdef KHDAYS_SWITCH
+    khdays_beat_overlay_id = (unsigned)id;
+    khdays_beat_overlay_loads = (unsigned)loads;
+#endif
     if (id == ENEMY_COMMON) {
         /* ov107's slot tables, moved out of its BSS (enemy_overlays.h): empty as its BSS starts */
         memset(KHDAYS_W(KHDAYS_ENEMY_HANDLERS), 0, KHDAYS_ENEMY_SLOTS_END - KHDAYS_ENEMY_HANDLERS);

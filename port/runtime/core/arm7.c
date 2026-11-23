@@ -323,6 +323,14 @@ static u32 backup_device;
 static u32 backup_extent; /* the file's length: as loaded, raised to each write's end */
 static int backup_changed;
 
+/* The Switch has no session log (events.c): the saves' lines go to present.log there */
+#ifdef KHDAYS_SWITCH
+void log_present(const char *format, ...);
+#define backup_log log_present
+#else
+#define backup_log khdays_log
+#endif
+
 static void backup_identify(u32 type)
 {
     long read;
@@ -337,6 +345,17 @@ static void backup_identify(u32 type)
     memset(backup, 0xff, backup_size);
     read = khdays_host_read_file(SAVE_FILE, backup, backup_size);
     backup_extent = read > 0 ? (u32)read : 0;
+    /* the format half saved: its signature's write was, its slot heads' were not (the Switch's
+     * card refused every rename over an old file, host/switch/files_switch.c). The game, finding
+     * its signature, will not format the chip again, and reads its slots as broken ("the save data
+     * is corrupted"). As blank the chip is -- erased -- it formats anew: a whole file is never
+     * shorter than the signature and the first slot's two heads */
+    if (backup_extent > 0 && backup_extent < KHDAYS_SLOTS_START + KHDAYS_SLOT_COPY + 0x20) {
+        backup_log("backup: %s holds %u bytes of a format that was not saved whole: erased, the game formats the chip anew",
+                   SAVE_FILE, backup_extent);
+        memset(backup, 0xff, backup_extent);
+        backup_extent = 0;
+    }
     backup_changed = 0;
     /* the save files beyond the chip's three, and the view the game reads its slots through */
     khdays_slots_attach(backup, backup_size, khdays_host_user_folder());
@@ -372,11 +391,11 @@ int khdays_backup_commit(void)
     if (!ok) {
         fprintf(stderr, "arm7: %s could not be written; the game is told its save failed\n", SAVE_FILE);
         fflush(stderr);
-        khdays_log("backup: %s could not be written; the game is told its save failed", SAVE_FILE);
+        backup_log("backup: %s could not be written; the game is told its save failed", SAVE_FILE);
         return 0;
     }
     backup_changed = 0;
-    khdays_log("backup: %s written whole, %u bytes, in %.1f ms", SAVE_FILE, backup_extent,
+    backup_log("backup: %s written whole, %u bytes, in %.1f ms", SAVE_FILE, backup_extent,
                (double)(khdays_clock_cycles() - start) * 1000.0 / KHDAYS_CLOCK_HZ);
     saved_files();
     khdays_scripts_saved();
@@ -469,6 +488,11 @@ static void card_service(u32 data, u32 err)
         break;
     }
     CARD_CMD(0x00) = result;
+    if (result != 0) {
+        /* the game's format and each of its save actions stop at the first request refused */
+        backup_log("backup: request %u (src 0x%x, dst 0x%x, %u bytes) answered with result %u", data,
+                   CARD_CMD(0x0c), CARD_CMD(0x10), CARD_CMD(0x14), result);
+    }
     khdays_arm7_reply(TAG_FS, data, 1);
 }
 

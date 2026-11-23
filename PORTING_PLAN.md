@@ -109,6 +109,102 @@ same HLSL to DXIL/SPIRV/MSL per backend). The Switch port replaces that whole
 backend with a two-track native stack, with **no stubbed draw calls**: every
 path that draws on the PC has a real Switch counterpart.
 
+**Staged delivery (each milestone runs on its own; `window_switch.c`'s
+`wants`/`widen`/`KHDAYS_HOST_ONE_SCREEN` flip on only when the composer that
+draws them exists — until then the CPU-composed two-screen picture keeps
+working):**
+
+- **M1 — one screen, widescreen** (`onescreen.c` compiled in behind the
+  SDL3 shims; `raster3d.hlsl`'s DS rules as a deko3d vertex+fragment
+  rasterizer — no compute queues on 0.5.0; `onescreen.hlsl`'s assembly as
+  textured quads + fragment rules; 2D from the CPU-composed screens at 1x,
+  upscaled). Flip `khdays_host_frame_wants` to
+  `KHDAYS_WANT_2D|3D|COMPOSITION|SITUATION`, `widen` to the list's width,
+  `khdays_host_graphics_flags` gains `KHDAYS_HOST_ONE_SCREEN` (its fallback
+  pages can wait: with the flag off the game keeps drawing them DS-style).
+  *(2026-11-23: the first half is in the NRO — `onescreen.c` +
+  `onescreen_images.c` compile and link behind the shims, with the camp's
+  and shop's own screens stubbed "none of it" in `host_stubs.c`. Nothing
+  calls them yet, so the port presents exactly as before. The route that
+  the code itself lays out: the window thread software-rasterizes the 3D at
+  342 columns (`gpu3d.h`'s per-thread wide targets), composes the 2D from
+  the package (`compose_cpu.c`, already thread-local), decides the picture
+  (`khdays_onescreen_prepare`), and assembles it with `gfx/onescreen.h`'s
+  `KO_STEPS` — the same C the shader includes, run on the CPU as
+  `tests/onescreen_test.c` runs it; M2 moves the 3D onto the GPU.)*
+  *(2026-11-23, later — the save fix is proven on hardware, and the
+  cutscene is not: the first New Game run says the erased 32-byte chip was
+  formatted anew and grew back through seven whole writes to the full
+  41,144 bytes, but scene 11 (`ov012_opening`, MobiClip) came up black and
+  silent, ~4 s of card reads into it (`4028 ms without a wait`, the DS's
+  own 4,875 ms stretch — the Switch answers the 0x200-byte card reads at
+  DS speed, not the PC's), and skipping it left the field load
+  unfinishing. Every stage of the movie's pipeline is shared code the PC
+  walks play, so the next NRO carries a window-thread heartbeat
+  (`window_switch.c` → `khdays_beat_line` in `events.c`, every 5 s into
+  `present.log`): the scene, the alarm timer's timer-1 IRQs (the movie's
+  frame alarm — its pace carries the picture *and* the kind-3 sound), the
+  movie frames decoded and blitted (`video.c`'s counters, counted even on
+  the `movies = ds` track), and the card's reads all told (`rom.cpp`'s
+  counters — a load that hangs has them standing still). A stream's open
+  says itself (`video_mod.c`). The PC walks' story-walk evidence says what
+  to expect there: alarms and movie flips both advance; whatever of the
+  four stands still on the Switch names the stage to fix. The build note:
+  `build-switch` is configured inside the Docker image at the repository's
+  own path — a host CMake against it poisons the cache (`/opt/devkitpro`
+  exists only in the image); `scripts/build-switch.sh` is the only way in.)*
+  *(2026-11-23, later still — the heartbeat's answer: the movie is not the
+  problem. The day-255 run's beat lines show the whole opening cutscene played
+  (stream `/mv/802.mods` opened, 587 frames decoded and 578 blitted, 597 alarm
+  IRQs pacing them), the day card came up, and the game then died inside
+  scene 2's field load: every count the game's thread feeds frozen — card
+  reads, alarms, its own `game:` lines — while the window and sound threads
+  carried on, a wait nothing wakes, not a slow load. The cutscene's silence is
+  the whole game's: audout cycles buffers from boot yet nothing is heard, so
+  the NRO now tries every device the service lists, sets the opened out's
+  volume (`audoutSetAudioOutVolume`, 6.0.0+) and says which one it opened,
+  and the sound health line gains the mix's peak — `peak 0` while the game
+  plays is the mix itself silent, a peak unheard is the route or volume. For
+  the field's hang the heartbeat grew a second line (`khdays_beat_threads`,
+  `events.c`): the controller's pending scene id, the last overlay
+  `FS_StartOverlay` began, the last engine load `origin` named, and the SDK's
+  thread list — each thread's state and the pc/lr its saved register image
+  stopped at, which the decompilation's symbols turn into the name of the
+  wait to fix. md5 db63912b69245151fc7d3b3dea7f573c.)*
+- **M2 — HD 3D**: the same pipelines at 2–3x targets (1026x576+), the
+  shrink pass (`shrink.hlsl`) for the window's size, smooth scaling.
+- **M3 — HD 2D**: `compose2d.hlsl` as a deko3d pass at scale — sharp HUD,
+  menus, text, HD fonts from the frame package's records (`desc2d`,
+  `mem2d`, elements).
+- **M4 — the PC setup's long tail**: the host-drawn pages (newgame's
+  language pages, charselect), the Moogle Shop's screens composed apart, HD
+  videos + subtitles, HD texture mods (`gpu_hd`), FXAA, smooth-60 pacing
+  (`khdays_present_smooth`).
+- **M1's known widescreen pitfalls — the game hands the window a 4:3
+  picture in four places once the 3D widens past the DS's 256 columns
+  (342 at 16:9). Three are fixed in the Android fork's beta10–12
+  (`sonofskywalker3/khdays-358-android` commits `02a67c8`, `05c8e53`,
+  `fccede18`); the fourth is open there. None can show on the Switch today
+  (`window_switch.c` keeps `widen` at 1.0 and the two-screen picture whole
+  and centred in `picture_rects`), so they are M1's to carry over — as
+  rules, not patches: the commits sit on the fork's kept-copy machinery
+  (`KHDAYS_KEPT_VBLANKS`, capture banks, the 150 ms wait), which is in
+  neither this 0.1.5 base nor upstream's development branch:
+  - a room change's wipe quad covers only the DS's 256 columns — the black
+    beside it in the wide frame is the window's to draw, clamped to the
+    screen (`02a67c8`, `gpu_present.c`'s `draw_wipe`; the 0.1.5
+    `draw_wipe` at line 751 is the pre-fix shape);
+  - at a change of scene engine A drops to the lower screen and the upper
+    keeps a still of its last picture: kept only 4 VBlanks, the DS's 4:3
+    capture then showed between black bars — a whole 8 VBlanks are kept
+    (`05c8e53`), and a camera-blend capture is taken once a package or the
+    blend steps ahead of the game;
+  - that still ends by the clock (150 ms), not by a capture arriving, and is
+    kept only if it was of a whole screen (`fccede18`);
+  - still open there, a test target here: a cut right after a crossfade can
+    show the DS's small 4:3 picture on the widened screen for a few frames
+    — check the M1 path's crossfade cuts before calling it done.
+
 1. **Native deko3d — the game itself (primary track, done first):**
    - Phase 2's present already draws the fully composed DS screens as real
      deko3d textured quads (both screens, every frame, no shortcuts).

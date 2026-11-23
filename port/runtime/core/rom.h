@@ -34,6 +34,11 @@ int khdays_rom_language(int language);
 /* `size` bytes of the ROM at `offset`. */
 void khdays_rom_read(u32 offset, u8 *destination, u32 size);
 
+#ifdef KHDAYS_SWITCH
+/* The card's reads the port has answered, all told, and their bytes (events.c khdays_beat_line). */
+unsigned long long khdays_rom_reads(unsigned long long *bytes);
+#endif
+
 /* A file of the game's filesystem by its path ("/snd/sound_data.sdat", as
  * the FNT names it; a leading / is the root): where the ROM holds it -- the
  * FAT the game reads, a moved mod file's place. 0 if there is none. */

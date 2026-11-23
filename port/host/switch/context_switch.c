@@ -6,6 +6,9 @@
 #include "../app/context.h"
 
 #include <stdlib.h>
+/* memalign's declaration (newlib keeps it in malloc.h, not stdlib.h): without it the call is
+ * implicit, int-typed, and the returned pointer is truncated to its sign-extended low half. */
+#include <malloc.h>
 #include <string.h>
 
 struct KhdaysContext {

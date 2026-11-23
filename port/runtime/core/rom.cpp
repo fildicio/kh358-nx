@@ -511,10 +511,20 @@ extern "C" int khdays_rom_language(int language)
 
 namespace {
 
+#ifdef KHDAYS_SWITCH
+// The card's reads the port has answered, all told (events.c khdays_beat_line): a load that hangs
+// has them standing still, a slow one keeps them moving.
+static unsigned long long switch_rom_reads, switch_rom_bytes;
+#endif
+
 // The regions are read-only once khdays_rom_init has built them, so any
 // thread can read them with a reader of its own.
 void read_rom(KhdaysRomReader &reader, u32 offset, u8 *destination, u32 size)
 {
+#ifdef KHDAYS_SWITCH
+    ++switch_rom_reads;
+    switch_rom_bytes += size;
+#endif
     while (size != 0) {
         // The last region starting at or before offset.
         auto it = std::upper_bound(regions.begin(), regions.end(), offset,
@@ -543,6 +553,16 @@ extern "C" void khdays_rom_read(u32 offset, u8 *destination, u32 size)
     khdays_saveworld_card_read(offset); /* the mission worlds' archives read: the save list's world */
     read_rom(card_reader, offset, destination, size);
 }
+
+#ifdef KHDAYS_SWITCH
+extern "C" unsigned long long khdays_rom_reads(unsigned long long *bytes)
+{
+    if (bytes != nullptr) {
+        *bytes = switch_rom_bytes;
+    }
+    return switch_rom_reads;
+}
+#endif
 
 extern "C" KhdaysRomReader *khdays_rom_reader_new(void)
 {

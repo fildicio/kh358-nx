@@ -13,6 +13,11 @@
 static LARGE_INTEGER decode_start, blit_start;
 static LONGLONG decode_ticks, blit_ticks; /* QueryPerformanceCounter's */
 static u32 frames;
+#ifdef KHDAYS_SWITCH
+/* the game's whole run, for the window thread's beat lines (events.c khdays_beat_line): the
+ * movie's decoder ran, and its blit drew, or neither did and a cutscene's black screen says so */
+static u32 decoded_all, blitted_all;
+#endif
 
 /* KHDAYS_TRACE_VIDEO: each blit destination once (the front buffers the frame alarm hands the
  * decoder). */
@@ -99,6 +104,9 @@ void khdays_video_decode_end(void)
     QueryPerformanceCounter(&now);
     decode_ticks += now.QuadPart - decode_start.QuadPart;
     ++frames;
+#ifdef KHDAYS_SWITCH
+    ++decoded_all;
+#endif
 }
 
 void khdays_video_blit_begin(u32 destination, u32 stride, u32 height)
@@ -204,6 +212,9 @@ void khdays_video_frame_blitted(u32 request)
     int bank;
     u32 offset;
     uint32_t *texels;
+#ifdef KHDAYS_SWITCH
+    ++blitted_all; /* even with movies = ds, where the pixels are the game's own below */
+#endif
     if (khdays_host_graphics_flags() & KHDAYS_HOST_MOVIES_DS) {
         return;
     }
@@ -295,6 +306,16 @@ void khdays_video_second(void)
     frames = 0;
     decode_ticks = blit_ticks = 0;
 }
+
+#ifdef KHDAYS_SWITCH
+/* The movie's decoder and its blit, all told (events.c khdays_beat_line reads them between the
+ * game's waits). */
+void khdays_video_counters(unsigned *decoded, unsigned *blitted)
+{
+    *decoded = decoded_all;
+    *blitted = blitted_all;
+}
+#endif
 
 int khdays_overlay_loaded(int id); /* overlays.c */
 

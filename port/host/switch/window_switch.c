@@ -10,6 +10,7 @@
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
 #include "../../runtime/core/session_log.h"
+#include "../../runtime/display/frame_package.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -17,6 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* present_deko3d.cpp's channel to the SD (extern "C" there): the window thread's own health,
+ * its waits against its presents -- whose cost the present itself reports in the same log. */
+void log_present(const char *format, ...);
 
 #define W 256
 #define H 192
@@ -26,16 +32,28 @@ static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static KhdaysInputSnapshot input;
 static KhdaysPressEdges edges;
 
-/* The frames the game's thread finishes, three deep: the game fills the next one and never
- * waits (the PC's mailbox shape -- a frame the window never got to is dropped); the window
- * takes the newest under the same lock, into a buffer of its own so the game never waits on
- * the present. */
+/* The plain two-screen frames of khdays_host_present (the packages' fallback, and all there is
+ * before khdays_host_start has run): three deep, the game fills the next one and never waits (a
+ * frame the window never got to is dropped); the window takes the newest under the same lock, into
+ * a buffer of its own so the game never waits on the present. */
 static pthread_mutex_t frame_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t mail[3][2 * W * H];
 static int mail_read, mail_write;
 static atomic_int frame_new;
 static void *frame_ready; /* switch_sys.h's event */
 static atomic_int closing;
+
+/* The frame packages the game's thread fills instead (the PC window.c's mailbox): three, so
+ * neither thread ever waits for the other -- the game fills one, the newest finished one waits
+ * in `package_mailbox`, and the window shows the third. `package_mailbox` holds the waiting
+ * package's index, with PACKAGE_FRESH set until the window takes it; only the window clears
+ * PACKAGE_FRESH, so a swap never loses a package either thread holds. */
+enum { PACKAGE_FRESH = 4 };
+static KhdaysFramePackage *frame_packages[3];
+static int package_game;           /* the game thread's */
+static int package_host = 1;       /* the window thread's */
+static atomic_int package_mailbox; /* = 2 at the start */
+static atomic_int host_started;    /* the host is up, and not closed */
 
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
@@ -128,15 +146,51 @@ static void poll_input(void)
 
 /* The window's thread: presents each newest frame at the display's refresh, and keeps the pad
  * and the touch screen read even when the game sends none. */
+static double seconds_now(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;
+}
+
+/* The game's thread sampled between its waits (runtime/core/events.c): the scene it is in, the
+ * alarm timer's IRQs, the movie's decoded and blitted frames, the card's reads -- this thread's
+ * own heartbeat, printed whether or not a frame came, so a game stuck loading or a cutscene that
+ * never begins says which of its pieces stood still. */
+void khdays_beat_line(char *line, int size);
+void khdays_beat_threads(char *line, int size);
+
 static void *window_thread(void *unused)
 {
+    unsigned waits = 0, presents = 0;
+    double beat_at = seconds_now();
     (void)unused;
     for (;;) {
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
+        {
+            const double now = seconds_now();
+            if (now - beat_at >= 5.0) {
+                char line[512];
+                beat_at = now;
+                khdays_beat_line(line, (int)sizeof(line));
+                log_present("beat: %s", line);
+                khdays_beat_threads(line, (int)sizeof(line));
+                log_present("beat2: %s", line);
+            }
+        }
         poll_input();
-        if (atomic_exchange(&frame_new, 0)) {
+        if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
+            /* the newest finished package: the swap hands the one the window held back to the
+             * game, which fills it next (a package the window never got to is dropped) */
+            const KhdaysFramePackage *package;
+            package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+            package = frame_packages[package_host];
+            khdays_present_frame(package->screens[package->upper],
+                                 package->screens[package->upper ^ 1]);
+            ++presents;
+        } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
             pthread_mutex_lock(&frame_lock);
             if (mail_write != mail_read) {
@@ -145,8 +199,15 @@ static void *window_thread(void *unused)
             }
             pthread_mutex_unlock(&frame_lock);
             khdays_present_frame(shown, shown + W * H);
+            ++presents;
         } else {
             khdays_switch_sys_event_wait(frame_ready, 100); /* a tenth of the DS's frames */
+            /* the game mails about sixty frames a second: waits that keep coming with few
+             * presents between them are the mails not reaching this thread (starved), while
+             * a few of them with the present's stages slow is the present itself blocking */
+            if (++waits % 300 == 0) {
+                log_present("window: %u waits, %u presents", waits, presents);
+            }
         }
     }
     khdays_present_stop();
@@ -163,6 +224,19 @@ int khdays_host_start(void)
     if (!khdays_present_init()) {
         return 0;
     }
+    /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
+     * plain two-screen mail above stays as the path before they are up, and the host's fallback */
+    for (int n = 0; n < 3; ++n) {
+        frame_packages[n] = (KhdaysFramePackage *)calloc(1, sizeof(KhdaysFramePackage));
+        if (frame_packages[n] == NULL) {
+            fprintf(stderr, "host: no memory for the frame packages\n");
+            return 0;
+        }
+    }
+    atomic_store(&package_mailbox, 2);
+    atomic_store(&host_started, 1);
+    log_present("window: the frame packages are up, %lu bytes each",
+                (unsigned long)sizeof(KhdaysFramePackage));
     frame_ready = khdays_switch_sys_event_create();
     if (frame_ready == NULL) {
         fprintf(stderr, "host: the window's event would not be made\n");
@@ -190,6 +264,7 @@ void khdays_host_tell_no_data(const char *where, const char *broken)
 void khdays_host_close(void)
 {
     atomic_store(&closing, 1);
+    atomic_store(&host_started, 0); /* accept no more frames */
     khdays_switch_sys_event_set(frame_ready);
 }
 
@@ -210,14 +285,28 @@ void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
     khdays_switch_sys_event_set(frame_ready);
 }
 
-/* No frame packages yet: the game composes both screens itself and hands them over whole. */
 int khdays_host_frame_wants(void)
 {
+    /* Nothing is asked for until the one-screen composer (present_deko3d.cpp's next stage) is
+     * in, and this has to stay 0 while there is none. display.c's rule: a host with wants set
+     * composes both screens itself -- the UI parts (ui/parts.c, on by default with no
+     * KHDAYS_UI to turn them off) add KHDAYS_WANT_2D to the frame's want, and the reference
+     * 2D then stops drawing (reference_draws): with the wants set and no composer here, the
+     * packages went out with screens no one had drawn, the whole-black run of 23 Nov 2026
+     * (present.log's `lit 0+0` against the build before's `lit 3072+3072`). With wants 0 the
+     * reference always composes, as it did before the packages -- the same pixels, drawn into
+     * the frame package that khdays_host_frame_begin still hands out, so the window shows them
+     * from the mailbox instead of the old frame mail: the PC's two-screen mode works this same
+     * way. The composer's stage flips this to the PC's one-screen set (KHDAYS_WANT_2D | 3D |
+     * COMPOSITION | SITUATION, host/render/gpu_present.c's khdays_present_wants), together
+     * with the one-screen drawing of its own. */
     return 0;
 }
 
 float khdays_host_frame_widen(void)
 {
+    /* 342/256 with the one-screen composer (present_deko3d.cpp): the game's thread would swap in
+     * 3D lists wider than the DS's view today, and nothing would draw their sides */
     return 1.0f;
 }
 
@@ -228,17 +317,24 @@ int khdays_host_frame_scale(void)
 
 int khdays_host_graphics_flags(void)
 {
-    return KHDAYS_HOST_MOVIES_DS; /* the DS's own movies; the HD videos' decoder is not the PC's */
+    /* the DS's own movies; the HD videos' decoder is not the PC's. KHDAYS_HOST_ONE_SCREEN comes
+     * with the composer too: with it the game's thread leaves its one-screen fallbacks to the
+     * window (newgame.c's language pages, charselect.c's DS pages), which must then draw them */
+    return KHDAYS_HOST_MOVIES_DS;
 }
 
 KhdaysFramePackage *khdays_host_frame_begin(void)
 {
-    return NULL;
+    return atomic_load(&host_started) && frame_packages[0] != NULL ? frame_packages[package_game] : NULL;
 }
 
 void khdays_host_frame_publish(KhdaysFramePackage *package)
 {
-    (void)package;
+    if (package != frame_packages[package_game]) {
+        return;
+    }
+    package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
+    khdays_switch_sys_event_set(frame_ready);
 }
 
 void khdays_host_input_take(KhdaysInputSnapshot *out)

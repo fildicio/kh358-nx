@@ -10,11 +10,23 @@
 
 #include <stdint.h>
 
-/* `list` (in drawing order) into `out` (256x192: RGB 6 bits each in bits
- * 0-5/8-13/16-21, alpha 0-31 in 24-28) -- what the DS draws of it, without
+/* A drawing's own target and state, so one can run on each thread (the game's
+ * and the window's in the one-screen picture). `width` is the target's width in
+ * pixels: 256 the DS's, wider in widescreen -- even, at most 768 as the 2D
+ * engine's widescreen (gpu2d.h KHDAYS_GPU2D_MAX_COLUMNS) -- the geometry's
+ * widened clip (gfx/g3d.h khdays_g3d_set_widen) covering it; its height the
+ * DS's 192. NULL when the memory cannot be had. */
+typedef struct KhdaysGpu3d KhdaysGpu3d;
+KhdaysGpu3d *khdays_gpu3d_open(int width);
+void khdays_gpu3d_close(KhdaysGpu3d *gpu);
+
+/* `list` (in drawing order) into `out` (`gpu`'s width x 192: RGB 6 bits each in
+ * bits 0-5/8-13/16-21, alpha 0-31 in 24-28) -- what the DS draws of it, without
  * the polygons its RAM would not have held -- with the rendering registers from
  * `io` (0x04000000: DISP3DCNT, the clear colour and depth, the edge colours,
- * the fog, the toon table, the alpha test) and textures from `vram`. */
-void khdays_gpu3d_draw(const KhdaysG3dList *list, const uint8_t *io, const KhdaysVramPages *vram, uint32_t *out);
+ * the fog, the toon table, the alpha test) and textures from `vram`. One
+ * `gpu` at a time. */
+void khdays_gpu3d_draw(KhdaysGpu3d *gpu, const KhdaysG3dList *list, const uint8_t *io, const KhdaysVramPages *vram,
+                       uint32_t *out);
 
 #endif

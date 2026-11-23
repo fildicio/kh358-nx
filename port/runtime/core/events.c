@@ -28,6 +28,21 @@ static u32 vblank_count;
 static u32 presented;
 static u32 dma_at_vblank; /* channel mask */
 
+#ifdef KHDAYS_SWITCH
+/* The Switch build has no session log on its SD: present_deko3d.cpp's log_present is the one
+ * channel there, and the game's thread speaks through it here. The present's own lines say only
+ * what the window's thread drew; these say whether the game's thread reached its VBlanks on
+ * time at all (a VBlank taken late is merged: its picture is skipped, and the screen goes dark
+ * while the game's logic runs on), how many frames it handed the window, and in which scene it
+ * is. */
+void log_present(const char *format, ...);
+static u32 vblanks_shown;   /* the VBlanks whose picture was taken, at their own time */
+static u32 switch_first_vblank;
+static u64 switch_stall_reported;
+static u32 switch_alarm_irqs; /* timer 1's IRQs the alarm timer asked for: the movies' frame alarm,
+                               * whose pace a cutscene's picture and sound both hang on */
+#endif
+
 /* The next timed event on the game's side. The sound's alarms are not among them: the sound thread
  * keeps the ARM7's time, and a reply it has for the game wakes the wait. */
 static u64 next_event(void)
@@ -163,6 +178,9 @@ void khdays_events_update(void)
     const u64 now = khdays_clock_cycles();
     if (alarm_armed && now >= alarm_at) {
         alarm_armed = 0;
+#ifdef KHDAYS_SWITCH
+        ++switch_alarm_irqs;
+#endif
         khdays_io_request_irq(1u << 4); /* timer 1: the SDK's alarm handler */
     }
     if (khdays_g3d_fifo_irq()) {
@@ -173,6 +191,9 @@ void khdays_events_update(void)
          * then the next frame's input is read. */
         if (now < next_vblank + KHDAYS_CYCLES_PER_FRAME) {
             khdays_display_vblank(vblank_count);
+#ifdef KHDAYS_SWITCH
+            ++vblanks_shown;
+#endif
         }
         khdays_input_frame(vblank_count + 1);
         if (IO16(0x004) & 0x0008) { /* DISPSTAT: VBlank IRQ enabled */
@@ -194,6 +215,20 @@ void khdays_events_update(void)
         khdays_clock_vblank(next_vblank); /* the screen's lock */
         ++vblank_count;
         next_vblank += KHDAYS_CYCLES_PER_FRAME;
+#ifdef KHDAYS_SWITCH
+        if (!switch_first_vblank) {
+            switch_first_vblank = 1;
+            log_present("game: the first VBlank came, scene %u", *(const volatile u32 *)KHDAYS_W(0x0204bdb0));
+        }
+        if (vblank_count % 300 == 0) {
+            /* the game thread's pulse: VBlanks whose picture was taken against all that passed,
+             * frames handed the window, VBlanks merged into the one before, the game's scene, and
+             * how fast its time runs against the console's */
+            log_present("game: vblank %u, shown %u, host %u, merged %u, scene %u, rate %.4f",
+                        vblank_count, vblanks_shown, presented, timing_merged,
+                        *(const volatile u32 *)KHDAYS_W(0x0204bdb0), khdays_clock_rate());
+        }
+#endif
         if (vblank_count % 600 == 0 && khdays_timing_on()) {
             timing_report();
         }
@@ -310,6 +345,18 @@ void khdays_runtime_wait(void)
                    (enter - log_wait_end) * 1000.0 / KHDAYS_CLOCK_HZ, *(const volatile u32 *)KHDAYS_W(0x0204bdb0),
                    (unsigned long long)(memory.ullAvailPhys >> 20));
     }
+#ifdef KHDAYS_SWITCH
+    /* The same stall said on the SD whether or not a session log is wanted: the game's thread
+     * busy this long without a wait is a frame its VBlanks were not taken in, and every one it
+     * takes late is a picture the screen never shows. Rate-limited to one line in three
+     * seconds: a game that only waits after long work would say it once per wait. */
+    if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 &&
+        enter - switch_stall_reported > 3ull * KHDAYS_CLOCK_HZ) {
+        switch_stall_reported = enter;
+        log_present("game: %.0f ms without a wait, scene %u", (enter - log_wait_end) * 1000.0 / KHDAYS_CLOCK_HZ,
+                    *(const volatile u32 *)KHDAYS_W(0x0204bdb0));
+    }
+#endif
     for (;;) {
         khdays_events_update();
         if (presented != vblank_count) {
@@ -329,3 +376,63 @@ void khdays_runtime_wait(void)
         khdays_clock_sleep_until_or_woken(next_event());
     }
 }
+
+#ifdef KHDAYS_SWITCH
+/* The window thread's heartbeat (window_switch.c's beat lines), between the game's waits: what the
+ * game's thread has been doing. The scene it is in; the alarm timer's IRQs, which pace a movie's
+ * frames and its sound (a cutscene black and silent with these standing still is the alarm never
+ * firing, not a slow one); the movie frames its decoder took and its blit drew, all told; and the
+ * card's reads the port answered, all told -- a load that hangs has them standing still, a slow
+ * one keeps them moving. The counts are plain words: the game's thread writes them, this reads
+ * them between two of its instructions, as it does the scene itself. */
+void khdays_beat_line(char *line, int size)
+{
+    void khdays_video_counters(unsigned *decoded, unsigned *blitted); /* movies/video.h */
+    unsigned long long khdays_rom_reads(unsigned long long *bytes);   /* core/rom.h */
+    unsigned decoded = 0, blitted = 0;
+    unsigned long long bytes = 0;
+    const unsigned long long reads = khdays_rom_reads(&bytes);
+    if (khdays_window == NULL) {
+        snprintf(line, (size_t)size, "the game's memory is not up");
+        return;
+    }
+    khdays_video_counters(&decoded, &blitted);
+    snprintf(line, (size_t)size, "scene %u, alarms %u, video %u+%u, rom %llu reads %.1f MB",
+             *(const volatile u32 *)KHDAYS_W(0x0204bdb0), switch_alarm_irqs, decoded, blitted, reads,
+             (double)bytes / (1024.0 * 1024.0));
+}
+
+/* The heartbeat's second line, for a load that stops mid-way: the scene the controller means to
+ * load next (its pending id, +0xc while the current one, +8, still reads the old); the last
+ * overlay FS_StartOverlay began and how many began before it; the last engine load origin named
+ * (its serial beside it -- a name that stands still is the load that hung); and the SDK's own
+ * thread list, each thread's id, state (0 waiting, 1 ready) and where its saved register image
+ * stopped -- a thread asleep shows the sleep it sleeps in, its caller beside it, both looked up
+ * in the decompilation's symbols; one still "ready" while nothing runs is spinning in game code.
+ * Read between the game's instructions, as the first line is. */
+void khdays_beat_threads(char *line, int size)
+{
+    extern unsigned khdays_beat_overlay_id, khdays_beat_overlay_loads; /* overlays.c */
+    extern char khdays_beat_last_file[128];                          /* origin.c */
+    extern unsigned khdays_beat_last_file_serial;
+    int at = 0;
+    if (khdays_window == NULL) {
+        snprintf(line, (size_t)size, "the game's memory is not up");
+        return;
+    }
+    at += snprintf(line + at, (size_t)(size - at), "pending %u, overlay %u (#%u), file %u %.100s",
+                   *(const volatile u32 *)KHDAYS_W(0x0204bdb4), khdays_beat_overlay_id,
+                   khdays_beat_overlay_loads, khdays_beat_last_file_serial, khdays_beat_last_file);
+    {
+        const u32 list = *(const volatile u32 *)KHDAYS_W(0x02044338); /* OSi_ThreadInfo.list */
+        u32 t = list;
+        for (int n = 0; t != 0 && n < 8 && size - at > 44; ++n) {
+            const volatile u32 *image = (const volatile u32 *)KHDAYS_W(t); /* OSThread's OSContext */
+            at += snprintf(line + at, (size_t)(size - at), " | t%u s%u pc %08x lr %08x", image[0x6c / 4],
+                           image[0x64 / 4], image[0x40 / 4] - 4u, image[0x3c / 4]);
+            t = *(const volatile u32 *)KHDAYS_W(t + 0x68);
+        }
+    }
+    line[size - 1] = '\0';
+}
+#endif

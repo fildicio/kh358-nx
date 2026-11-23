@@ -3,6 +3,9 @@
 #include "include/switch_sys.h"
 #include "include/windows.h"
 
+/* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card. */
+void log_present(const char *format, ...);
+
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
@@ -92,13 +95,24 @@ int khdays_switch_sys_audout_open(void)
     if (R_FAILED(audoutInitialize()) || R_FAILED(audoutListAudioOuts(names, 4, &count)) || count == 0) {
         return 0;
     }
-    memcpy(own, names, sizeof(own));
-    if (R_FAILED(audoutOpenAudioOut(own, own, sample_rate, channels, &sample_rate, &channels, &format,
-                                    &state)) ||
-        R_FAILED(audoutStartAudioOut())) {
-        return 0;
+    /* Every device the service lists, until one opens -- the first name is not promised to be
+     * the one the player hears (the stereo jack names itself first beside the TV and the
+     * speaker), and the opened name goes to the SD so the choice is seen to have been made. */
+    for (u32 n = 0; n < count; ++n) {
+        if (R_SUCCEEDED(audoutOpenAudioOut(names + n * 0x40, own, sample_rate, channels, &sample_rate,
+                                           &channels, &format, &state))) {
+            float volume = -1.0f;
+            audoutSetAudioOutVolume(1.0f); /* [6.0.0+]; the service's own default is not assumed */
+            audoutGetAudioOutVolume(&volume);
+            log_present("audout: %u listed, opened '%s' at %u Hz, volume %.2f", count, own, sample_rate,
+                        volume);
+            if (R_FAILED(audoutStartAudioOut())) {
+                return 0;
+            }
+            return 1;
+        }
     }
-    return 1;
+    return 0;
 }
 
 int khdays_switch_sys_audout_append(const void *samples, size_t bytes)

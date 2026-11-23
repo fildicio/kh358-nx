@@ -572,6 +572,8 @@ void native_marker_depth()
     std::array<unsigned char, 0x400> io{};
     KhdaysVramPages vram{};
     std::vector<unsigned> expected(256 * 192);
+    KhdaysGpu3d *const gpu3d = khdays_gpu3d_open(256);
+    require(gpu3d != nullptr);
     // raster3d.hlsl gives gpu3d.c's colours exactly; the card's rasterizer blends without truncating at each
     // layer, a channel at most one step from them, and keeps the depth only for what reads it: fog on here
     // (its table all zeros, no colour changes)
@@ -586,7 +588,7 @@ void native_marker_depth()
                 polygons[1].flags = marked ? KHDAYS_G3D_MARKER : 0;
                 io[0x60] = 9;
                 std::memcpy(io.data() + 0x300, p->io3d, 0x100);
-                khdays_gpu3d_draw(&p->list3d, io.data(), &vram, expected.data());
+                khdays_gpu3d_draw(gpu3d, &p->list3d, io.data(), &vram, expected.data());
                 require(khdays_raster3d_rasterize(p.get(), 1, 0));
                 auto got = scene_pixels(1);
                 for (int y = 0; y < 64; ++y)

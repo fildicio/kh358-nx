@@ -37,13 +37,14 @@ inner() {
     exit 1
   fi
 
-  # The NRO itself: the ELF, an icon, and an (empty) RomFS.
+  # The NRO itself: the ELF, and the icon when port/switch/resources/icon.jpg is there (a 256x256
+  # JPEG; not committed, see the plan's repo hygiene). elf2nro takes its options after the two paths.
   ICON="${ROOT}/port/switch/resources/icon.jpg"
   if [[ ! -f "${ICON}" ]]; then
     echo "[switch] no icon at ${ICON}: the NRO gets none" >&2
     elf2nro "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro"
   else
-    elf2nro --icon="${ICON}" "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro"
+    elf2nro "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro" --icon="${ICON}"
   fi
 }
 

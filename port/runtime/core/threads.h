@@ -30,4 +30,22 @@ void khdays_thread_switch(unsigned int context);
 void khdays_thread_trace(const char *what, unsigned int context);
 int khdays_thread_tracing(void);
 
+/* OS_LoadContext parks the running context to run another: the capture below reads the native
+ * return addresses above it (the SDK's wait function, then its own caller) and records them
+ * beside the context's slot, because the register image keeps no pc: a parked thread's words say
+ * where it was made, not where it sleeps. */
+void khdays_thread_parked(void *wait, void *caller);
+
+/* OS_LoadContext's call (hal/sdk_thread.c): no address crosses the references rewrite (it would
+ * turn a native pointer into a DS reference), so the capture reads its own chain, one frame
+ * deeper than OS_LoadContext's. */
+void khdays_thread_park_capture(void);
+
+/* The offsets' anchor (threads.c, the address the rewritten hal's OS_LoadContext runs at): what
+ * the recorded return addresses are measured from, so the built ELF's symbols read them offline. */
+void *khdays_thread_park_anchor(void);
+
+/* The heartbeat's read of a context's last park (events.c): 0 when it never parked. */
+int khdays_thread_park_offsets(unsigned int context, long *wait, long *caller);
+
 #endif

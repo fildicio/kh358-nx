@@ -1,0 +1,449 @@
+/* The one-screen picture on the Switch (host/render/onescreen.c's and gpu_present.c's stage, run on
+ * the CPU): for each frame package the window thread composes both screens from the package's own
+ * records (gfx/compose_cpu.c -- the same code the PC's GPU runs as compose2d), rasterizes engine
+ * A's 3D in software at the widened columns (gpu/gpu3d.c, the reference rasterizer), and runs the
+ * one-screen pass's own steps (gfx/onescreen.h's KO_STEPS, the same C the PC's onescreen.hlsl
+ * includes) into the single picture present_deko3d.cpp draws. Nothing of the game's thread runs
+ * through it: the package is plain data, as the PC's is.
+ *
+ * The stages and their constants are the PC's at 1x (N=1, the DS's own resolution, the display's
+ * scale-up the GPU's): the two sources composed with KDF_SPLIT | KDF_FINE (kd_split: K in bits
+ * 0-23, 1 + F x 254 in bits 24-31), the 3D at the list's widened columns with its middle 256 the
+ * compose reads, the pass per texel of `columns` x 192, the picture in 0x00RRGGBB rows. What the
+ * CPU route keeps out, marked where it shows: the 3D's over-2D polygons (rare, the game over's
+ * orb) drawn as the rest of the 3D, and the screen-blend capture frames drawn from their records
+ * as any other frame.
+ *
+ * One thread only, the window's (window_switch.c); the game's thread may be running the reference
+ * 2D beside it, the one thing each keeps to its own memory. The frame's cost is told to the SD
+ * with the window's own line, for the pacing pass that follows. */
+#include "../render/onescreen.h"
+#include "present_deko3d.h"
+
+#include "../../gfx/describe.h"
+#include "../../gfx/onescreen.h"
+#include "../../gpu/gpu3d.h"
+#include "../../runtime/display/frame_package.h"
+#include "../../runtime/mods/textures.h"
+#include "../../ui/elements.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+void log_present(const char *format, ...);
+
+/* The pass's own C is plain of anything but `uint`, `int` and `float` (docs/RENDERING.md). */
+typedef uint32_t uint;
+
+#define W 256
+#define H 192
+#define MAX_COLUMNS 768 /* gpu2d.h KHDAYS_GPU2D_MAX_COLUMNS */
+
+/* The software 3D's target: one for the window thread, reopened if the picture widens. Its output
+ * (6-bit channels in bits 0-5/8-13/16-21, alpha in 24-28) is what the pass reads at the texel. The
+ * compose reads no 3D of this: the package carries the reference's own 256-wide layer3d. */
+static KhdaysGpu3d *gpu3d;
+static int gpu3d_columns = -1;
+static uint32_t raster3d[MAX_COLUMNS * H];
+
+/* The two sources (kd_split's form) and the picture (0x00RRGGBB). */
+static uint32_t split[2][W * H];
+static uint32_t picture[MAX_COLUMNS * H];
+static uint32_t desc_copy[2][KHDAYS_DESC_WORDS];
+
+/* The situation's composition and the draw it hands the pass; the storage is onescreen.c's own
+ * (valid until the next prepare). */
+static KhdaysComposition composition;
+static KhdaysOneScreenDraw draw;
+static int one_made; /* a picture has been made: the others keep it (makes_picture) */
+
+/* The package's own memory, as the compose reads it: each 16 KB page of each area a pointer into
+ * the package's copy, the palette and the four banks likewise, the elements' records and their
+ * image store shared (ui/elements.h: the game's thread fills, this reads). */
+static KhdaysVramPages pages;
+static KhdaysGfxMemory memory[2];
+
+static void package_pages(const KhdaysFramePackage *p)
+{
+    static const struct {
+        int area, first, count;
+    } areas[] = {
+        {KHDAYS_AREA_ABG, KHDAYS_2D_ABG, 32},      {KHDAYS_AREA_AOBJ, KHDAYS_2D_AOBJ, 16},
+        {KHDAYS_AREA_BBG, KHDAYS_2D_BBG, 8},       {KHDAYS_AREA_BOBJ, KHDAYS_2D_BOBJ, 8},
+        {KHDAYS_AREA_ABGEXT, KHDAYS_2D_ABGEXT, 2}, {KHDAYS_AREA_AOBJEXT, KHDAYS_2D_AOBJEXT, 1},
+        {KHDAYS_AREA_BBGEXT, KHDAYS_2D_BBGEXT, 2}, {KHDAYS_AREA_BOBJEXT, KHDAYS_2D_BOBJEXT, 1},
+    };
+    memset(&pages, 0, sizeof(pages));
+    for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); ++i) {
+        for (int n = 0; n < areas[i].count; ++n) {
+            pages.page[areas[i].area][n] =
+                (uint8_t *)p->mem2d + (size_t)(areas[i].first + n) * KHDAYS_FRAME_VRAM_PAGE;
+        }
+    }
+    for (int n = 0; n < 32; ++n) { /* the 3D texture image slots, 512 KB */
+        pages.page[KHDAYS_AREA_TEX][n] = (uint8_t *)p->tex + (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
+    }
+    for (int n = 0; n < 6; ++n) { /* the palette slots, 96 KB */
+        pages.page[KHDAYS_AREA_TEXPAL][n] = (uint8_t *)p->texpal + (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
+    }
+    for (int e = 0; e < 2; ++e) {
+        memory[e].vram = &pages;
+        memory[e].palette = p->palette2d;
+        memory[e].layer3d = e == 0 ? p->layer3d : NULL; /* the reference's own 256-wide 3D */
+        memory[e].elements = p->elements[e].records;
+        memory[e].element_texels = khdays_ui_texels;
+        memory[e].left_out_cells = p->left_out_cells[e];
+        memory[e].left_out_obj = p->left_out_obj[e];
+    }
+    for (int bank = 0; bank < 4; ++bank) { /* a VRAM display: the four banks, 32 KB each */
+        memory[0].bank[bank] = (uint8_t *)p->mem2d +
+                               (size_t)KHDAYS_2D_VRAM * KHDAYS_FRAME_VRAM_PAGE +
+                               (size_t)bank * 0x8000u;
+    }
+}
+
+/* The pass's shapes and keys, as the PC's shader reads them from its buffers. */
+static const uint32_t *pass_shapes;
+static const uint32_t *pass_keys;
+
+static float as_float(uint u)
+{
+    float f;
+    memcpy(&f, &u, sizeof(f));
+    return f;
+}
+
+/* A source screen's texel at (x, y) DS dots: the nearest of the pass's own (N=1). `split` holds
+ * the engines' compositions; the screens' are the engines the frame put on them (`split_upper`). */
+static int split_upper;
+
+static uint source(int lower, float x, float y)
+{
+    const int tx = x < 0.0f ? 0 : x > (float)(W - 1) ? W - 1 : (int)x;
+    const int ty = y < 0.0f ? 0 : y > (float)(H - 1) ? H - 1 : (int)y;
+    return split[lower != 0 ? split_upper ^ 1 : split_upper][ty * W + tx];
+}
+
+/* An independent image's texel (KOF_IMAGE): the port's image store, the replacement its id names. */
+static uint image_at(uint image, float x, float y)
+{
+    const KhdaysTextureReplacement *const r = khdays_textures_replacement((int)image);
+    if (r == NULL || r->rgba == NULL || x < 0.0f || y < 0.0f || x >= (float)r->width || y >= (float)r->height) {
+        return 0u;
+    }
+    return r->rgba[(uint)y * (uint)r->width + (uint)x];
+}
+
+#define KO_STEPS
+#define KO_FN static inline
+#define KO_SHAPE(i, w) pass_shapes[(i) * KO_WORDS + (w)]
+#define KO_KEY(i) pass_keys[(i)]
+#define KO_ASFLOAT(u) as_float((u))
+#define KO_FLOOR(f) floorf(f)
+#define KO_ABS(i) ((i) < 0 ? -(i) : (i))
+#define KO_SOURCE(lower, x, y) source((lower), (x), (y))
+#define KO_IMAGE(image, x, y) image_at((image), (x), (y))
+#include "../../gfx/onescreen.h"
+
+/* The 3D at the texel, as the pass takes it: 8-bit channels, bit 24 it shows there, bit 25 drawn
+ * over all the 2D (KHDAYS_G3D_OVER_2D -- not tracked by the software rasterizer, the CPU route's
+ * one gap), its alpha in bits 26-30. */
+static uint x3d_at(int has3d, const uint32_t *raster, int columns, int x, int y)
+{
+    uint c, r, g, b;
+    if (has3d == 0) {
+        return 0u;
+    }
+    c = raster[y * columns + x];
+    if (((c >> 24) & 31u) == 0u) {
+        return 0u;
+    }
+    r = c & 63u;
+    g = (c >> 8) & 63u;
+    b = (c >> 16) & 63u;
+    return ((r << 2) | (r >> 4)) | (((g << 2) | (g >> 4)) << 8) | (((b << 2) | (b >> 4)) << 16) | 0x1000000u |
+           (((c >> 24) & 31u) << 26);
+}
+
+/* --- What is behind everything at the texel (onescreen.hlsl's backdrop_at) ------------------- */
+
+typedef struct {
+    float r, g, b, a;
+} Float4;
+
+static float sat(float v)
+{
+    return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+}
+
+static float sat8(float v)
+{
+    return v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v;
+}
+
+static Float4 image_texel(const uint8_t *image, int w, int x, int y)
+{
+    const uint32_t word = *(const uint32_t *)(const void *)(image + ((size_t)y * w + x) * 4);
+    Float4 c;
+    c.r = (float)(word & 255u);
+    c.g = (float)((word >> 8) & 255u);
+    c.b = (float)((word >> 16) & 255u);
+    c.a = (float)((word >> 24) & 255u);
+    return c;
+}
+
+/* The picture at (ix, iy) of its texels (their middles at .5), filtered between the four nearest
+ * within (lo_x, lo_y)-(hi_x, hi_y): as the shader's backdrop_texel. */
+static Float4 backdrop_texel(const KhdaysOneScreenDraw *one, float ix, float iy, int lo_x, int lo_y, int hi_x,
+                             int hi_y)
+{
+    const int x0 = (int)floorf(ix - 0.5f), y0 = (int)floorf(iy - 0.5f);
+    const float fx = ix - 0.5f - (float)x0, fy = iy - 0.5f - (float)y0;
+    const int ax = x0 < lo_x ? lo_x : x0 > hi_x ? hi_x : x0;
+    const int bx = x0 + 1 < lo_x ? lo_x : x0 + 1 > hi_x ? hi_x : x0 + 1;
+    const int ay = y0 < lo_y ? lo_y : y0 > hi_y ? hi_y : y0;
+    const int by = y0 + 1 < lo_y ? lo_y : y0 + 1 > hi_y ? hi_y : y0 + 1;
+    const Float4 c00 = image_texel(one->backdrop, one->backdrop_w, ax, ay);
+    const Float4 c10 = image_texel(one->backdrop, one->backdrop_w, bx, ay);
+    const Float4 c01 = image_texel(one->backdrop, one->backdrop_w, ax, by);
+    const Float4 c11 = image_texel(one->backdrop, one->backdrop_w, bx, by);
+    Float4 out;
+    out.r = (c00.r * (1.0f - fx) + c10.r * fx) * (1.0f - fy) + (c01.r * (1.0f - fx) + c11.r * fx) * fy;
+    out.g = (c00.g * (1.0f - fx) + c10.g * fx) * (1.0f - fy) + (c01.g * (1.0f - fx) + c11.g * fx) * fy;
+    out.b = (c00.b * (1.0f - fx) + c10.b * fx) * (1.0f - fy) + (c01.b * (1.0f - fx) + c11.b * fx) * fy;
+    out.a = (c00.a * (1.0f - fx) + c10.a * fx) * (1.0f - fy) + (c01.a * (1.0f - fx) + c11.a * fx) * fy;
+    return out;
+}
+
+/* An animated picture at (px, py) of its texels: its ground, then each piece over it whose
+ * rectangle holds the point, its atlas texels times its corners' colours blended across it
+ * (KhdaysPiece: rect, texels, four corners of four floats, the blend). */
+static Float4 animated_at(const KhdaysOneScreenDraw *one, float px, float py)
+{
+    Float4 c;
+    c.r = (float)(one->ground & 255u) / 255.0f;
+    c.g = (float)((one->ground >> 8) & 255u) / 255.0f;
+    c.b = (float)((one->ground >> 16) & 255u) / 255.0f;
+    c.a = 1.0f;
+    for (int i = 0; i < one->piece_count; ++i) {
+        const KhdaysPiece *const piece = (const KhdaysPiece *)one->pieces + i;
+        float fx, fy;
+        Float4 s, k;
+        if (px < piece->rect[0] || py < piece->rect[1] || px >= piece->rect[2] || py >= piece->rect[3]) {
+            continue;
+        }
+        fx = (px - piece->rect[0]) / (piece->rect[2] - piece->rect[0]);
+        fy = (py - piece->rect[1]) / (piece->rect[3] - piece->rect[1]);
+        {
+            /* the piece's atlas rectangle, whichever way round its texels run */
+            const float u0 = piece->texels[0] < piece->texels[0] + piece->texels[2]
+                                 ? piece->texels[0]
+                                 : piece->texels[0] + piece->texels[2];
+            const float u1 = piece->texels[0] < piece->texels[0] + piece->texels[2]
+                                 ? piece->texels[0] + piece->texels[2]
+                                 : piece->texels[0];
+            const float v0 = piece->texels[1] < piece->texels[1] + piece->texels[3]
+                                 ? piece->texels[1]
+                                 : piece->texels[1] + piece->texels[3];
+            const float v1 = piece->texels[1] < piece->texels[1] + piece->texels[3]
+                                 ? piece->texels[1] + piece->texels[3]
+                                 : piece->texels[1];
+            s = backdrop_texel(one, piece->texels[0] + fx * piece->texels[2],
+                               piece->texels[1] + fy * piece->texels[3], (int)u0, (int)v0, (int)u1 - 1,
+                               (int)v1 - 1);
+        }
+        {
+            float *const corner = (float *)&k;
+            for (int n = 0; n < 4; ++n) {
+                const float top = piece->corners[n] * (1.0f - fx) + piece->corners[4 + n] * fx;
+                const float bottom = piece->corners[8 + n] * (1.0f - fx) + piece->corners[12 + n] * fx;
+                corner[n] = top * (1.0f - fy) + bottom * fy;
+            }
+        }
+        s.r = sat(s.r / 255.0f * k.r);
+        s.g = sat(s.g / 255.0f * k.g);
+        s.b = sat(s.b / 255.0f * k.b);
+        s.a = sat(s.a / 255.0f * k.a);
+        switch (piece->blend) {
+        case 1u: /* KHDAYS_PIECE_ADD */
+            c.r = sat(c.r + s.r * s.a);
+            c.g = sat(c.g + s.g * s.a);
+            c.b = sat(c.b + s.b * s.a);
+            break;
+        case 2u: /* KHDAYS_PIECE_TAKE */
+            c.r = sat(c.r - s.r * s.a);
+            c.g = sat(c.g - s.g * s.a);
+            c.b = sat(c.b - s.b * s.a);
+            break;
+        default:
+            c.r = c.r * (1.0f - s.a) + s.r * s.a;
+            c.g = c.g * (1.0f - s.a) + s.g * s.a;
+            c.b = c.b * (1.0f - s.a) + s.b * s.a;
+            break;
+        }
+    }
+    return c;
+}
+
+/* What is behind everything at the texel: an animated picture, the backdrop picture filtered
+ * between its four nearest texels, or the frame's own colour (the pass's `backdrop` word). */
+static uint backdrop_at(const KhdaysOneScreenDraw *one, uint frame_colour, int columns, int x, int y)
+{
+    float px, py;
+    if (one->backdrop == NULL || one->backdrop_w <= 0) {
+        return frame_colour;
+    }
+    {
+        /* covering the picture (or inside it: backdrop_fit), its aspect kept, held at its anchor
+         * -- the placement gfx_render.c computes for the shader */
+        const int pw = one->picture_w > 0 ? one->picture_w : one->backdrop_w;
+        const int ph = one->picture_h > 0 ? one->picture_h : one->backdrop_h;
+        const float sw = (float)columns / (float)pw, sh = (float)H / (float)ph;
+        const float s = (sw > sh) != (one->backdrop_fit != 0) ? sw : sh;
+        const float at_x = ((float)columns - (float)pw * s) * one->backdrop_ax;
+        const float at_y = ((float)H - (float)ph * s) * one->backdrop_ay;
+        px = ((float)x + 0.5f - at_x) / s;
+        py = ((float)y + 0.5f - at_y) / s;
+    }
+    if (one->animated) {
+        const Float4 c = animated_at(one, px, py);
+        return (uint)sat8(c.r * 255.0f) | ((uint)sat8(c.g * 255.0f) << 8) | ((uint)sat8(c.b * 255.0f) << 16);
+    }
+    {
+        const Float4 c = backdrop_texel(one, px, py, 0, 0, one->backdrop_w - 1, one->backdrop_h - 1);
+        return (uint)sat8(c.r + 0.5f) | ((uint)sat8(c.g + 0.5f) << 8) | ((uint)sat8(c.b + 0.5f) << 16);
+    }
+}
+
+/* --- The frame ------------------------------------------------------------------------------- */
+
+static double seconds_now(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;
+}
+
+static unsigned timed_frames;
+static double raster_ms, compose_ms, pass_ms; /* the whole-life averages' windows, said every 300 */
+
+/* Makes the one picture into `picture` (`columns` x 192): the two sources split-composed from the
+ * package, the 3D rasterized at the same width, then the pass's steps per texel. */
+static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
+{
+    const int upper = p->upper;
+    const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
+    const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
+    uint32_t masters, frame_colour;
+    const double at_raster = seconds_now();
+
+    package_pages(p);
+    split_upper = upper;
+    if (has3d) {
+        if (gpu3d == NULL || gpu3d_columns != columns) {
+            if (gpu3d != NULL) {
+                khdays_gpu3d_close(gpu3d);
+            }
+            gpu3d = khdays_gpu3d_open(columns);
+            gpu3d_columns = columns;
+        }
+        if (gpu3d != NULL) {
+            khdays_gpu3d_draw(gpu3d, &p->list3d, p->io3d, &pages, raster3d);
+        }
+    }
+    if (!has3d || gpu3d == NULL) {
+        memset(raster3d, 0, sizeof(raster3d));
+    }
+    raster_ms += seconds_now() - at_raster;
+
+    {
+        const double at_compose = seconds_now();
+        for (int e = 0; e < 2; ++e) {
+            memcpy(desc_copy[e], p->desc2d[e], sizeof(desc_copy[e]));
+            desc_copy[e][KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* the pass's sources: gfx_render.c's */
+            khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
+        }
+        compose_ms += seconds_now() - at_compose;
+    }
+
+    masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
+    {
+        /* the frame colour (BGR555) widened to 8-bit channels, as kd_fine does */
+        const uint32_t bd =
+            (one->frame == (int)KOS_UPPER ? desc_upper[KD_BACKDROP] : desc_lower[KD_BACKDROP]) & 0x7fffu;
+        const uint32_t r = bd & 31u, g = (bd >> 5) & 31u, b = (bd >> 10) & 31u;
+        frame_colour = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16);
+    }
+    pass_shapes = one->shapes;
+    pass_keys = one->keys;
+
+    {
+        const double at_pass = seconds_now();
+        const uint rule = (uint)one->rule, shape_count = (uint)one->shape_count;
+        const uint a_upper = upper == 0 ? 1u : 0u;
+        const float half = (float)columns / 2.0f;
+        const int hide = one->hide3d_all != 0;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < columns; ++x) {
+                const uint c =
+                    ko_pixel((float)x + 0.5f, (float)y + 0.5f, 1.0f,
+                             x3d_at(has3d && !hide, raster3d, columns, x, y), shape_count, rule, masters,
+                             backdrop_at(one, frame_colour, columns, x, y), half, a_upper);
+                /* the pass's red-first word to the present's 0x00RRGGBB rows */
+                picture[y * columns + x] = (c & 0xffu) << 16 | (c & 0xff00u) | (c & 0xff0000u) >> 16;
+            }
+        }
+        pass_ms += seconds_now() - at_pass;
+    }
+}
+
+/* The window thread's one-screen frame: the package the newest finished one, taken under the
+ * mailbox's swap (window_switch.c). What the composition says the frame is decides the present's
+ * path: a picture of one screen made here, or both screens self-composed as they are. */
+void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
+{
+    int columns;
+    if (!(p->wants & KHDAYS_WANT_2D) || !(p->wants & KHDAYS_WANT_SITUATION)) {
+        /* the records are not in (the host's own fallback mail, or a host not asking): the
+         * reference's composed screens are what there is */
+        khdays_present_frame(p->screens[p->upper], p->screens[p->upper ^ 1]);
+        return;
+    }
+    {
+        const int wide = (int)lroundf((double)p->list3d.widen * W);
+        columns = wide > W ? wide : W;
+        if (columns > MAX_COLUMNS) {
+            columns = MAX_COLUMNS;
+        }
+        columns &= ~1;
+    }
+    khdays_onescreen_prepare(p, columns, &composition, &draw);
+    if (composition.screens == KHDAYS_SCREENS_UPPER || composition.screens == KHDAYS_SCREENS_LOWER) {
+        if (one_made && !khdays_onescreen_makes_picture(p)) {
+            return; /* this VBlank's 3D is the other screen's: the last picture stays shown */
+        }
+        compose_picture(p, &draw, columns);
+        one_made = 1;
+        khdays_present_one(picture, columns);
+        if (++timed_frames % 300 == 0) {
+            log_present("one: %u pictures, raster %.1f compose %.1f pass %.1f ms each, %d columns, %d shapes",
+                        timed_frames, raster_ms / 300.0 * 1000.0, compose_ms / 300.0 * 1000.0,
+                        pass_ms / 300.0 * 1000.0, columns, draw.shape_count);
+            raster_ms = compose_ms = pass_ms = 0.0;
+        }
+        return;
+    }
+    /* the two screens as they are (side by side, stacked): self-composed, the reference not
+     * drawing them while the wants are on */
+    package_pages(p);
+    {
+        static uint32_t screens[2][W * H];
+        for (int e = 0; e < 2; ++e) {
+            khdays_gfx_compose_cpu(p->desc2d[e], &memory[e], screens[e]);
+        }
+        khdays_present_frame(screens[p->upper], screens[p->upper ^ 1]);
+    }
+}

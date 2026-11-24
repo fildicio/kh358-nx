@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <unistd.h>
 
 /* present_deko3d.cpp's channel to the SD (extern "C" there): the sound's health beside the
@@ -27,6 +28,7 @@ void log_present(const char *format, ...);
 #define BUFFERS 8     /* how many are in flight */
 #define OUT_RATE 48000
 #define OUT_SAMPLES (OUT_RATE * BUFFER_MS / 1000) /* stereo frames in one buffer */
+#define PAGE_SAMPLES (0x1000 / (int)sizeof(int16_t)) /* a whole audout page: what buffer_size names */
 
 static atomic_int paused;
 static atomic_int muted;
@@ -205,7 +207,10 @@ static void resample(int16_t *out)
  * KHDAYS_PROFILE reporting once a second, as the PC's does). */
 static void *sound_thread(void *unused)
 {
-    static int16_t frames[BUFFERS][OUT_SAMPLES * 2] __attribute__((aligned(0x1000)));
+    /* One 0x1000-aligned page per buffer: the service wants each sample buffer aligned as the
+     * audout.h doc says, and the buffers swap whole -- the resample writes a page's first
+     * OUT_SAMPLES stereo frames, the rest is padding. */
+    static int16_t frames[BUFFERS][0x1000 / sizeof(int16_t)] __attribute__((aligned(0x1000)));
     int queued = 0, next_buffer = 0;
     unsigned passed = 0;
     (void)unused;
@@ -214,19 +219,64 @@ static void *sound_thread(void *unused)
         return NULL;
     }
     put_lead(LEAD_MS / BUFFER_MS);
+    if (!khdays_switch_sys_audout_start()) {
+        fprintf(stderr, "host: the audio output would not start: the game runs without sound\n");
+        return NULL;
+    }
+    /* The audio test, asked of the device before the game ever mixes (sdmc:/switch/khdays/audtest,
+     * placed there by hand): one second of a pure 440 Hz at three quarters scale, appended as its
+     * own buffers and waited on like any other sound. The game's mix never touches it, so what
+     * the speakers say at the next boot names the one at fault: the tone unheard is the route
+     * itself (the session open, the service playing, and still nothing out), the tone heard and
+     * then silence after it is the mix. The flag is deleted by the one play: the test never
+     * speaks again on its own. */
+    {
+        static const char *const flag = "sdmc:/switch/khdays/audtest";
+        FILE *const asked = fopen(flag, "rb");
+        if (asked != NULL) {
+            int queued_test = 0;
+            fclose(asked);
+            remove(flag);
+            log_present("audtest: a second of 440 Hz asked of the device, the game not mixing yet");
+            for (unsigned t = 0; t < OUT_RATE; t += OUT_SAMPLES) {
+                for (int i = 0; i < OUT_SAMPLES; ++i) {
+                    const double phase =
+                        2.0 * 3.14159265358979323846 * 440.0 * (double)(t + (unsigned)i) / OUT_RATE;
+                    const int16_t sample = (int16_t)(sin(phase) * 0.75 * 32767.0);
+                    frames[next_buffer][i * 2] = sample;
+                    frames[next_buffer][i * 2 + 1] = sample;
+                }
+                memset(frames[next_buffer] + OUT_SAMPLES * 2, 0,
+                       (size_t)(PAGE_SAMPLES - OUT_SAMPLES * 2) * sizeof(frames[next_buffer][0]));
+                if (queued_test == BUFFERS) {
+                    const int freed = khdays_switch_sys_audout_wait(2);
+                    queued_test = freed >= queued_test ? 0 : queued_test - freed;
+                }
+                if (khdays_switch_sys_audout_append(frames[next_buffer],
+                                                    OUT_SAMPLES * 2 * sizeof(frames[next_buffer][0]))) {
+                    ++queued_test;
+                    next_buffer = (next_buffer + 1) % BUFFERS;
+                }
+            }
+        }
+    }
     for (;;) {
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
         khdays_sound_bridge_advance(khdays_clock_cycles());
         if (queued == BUFFERS) {
-            if (khdays_switch_sys_audout_wait(2)) {
-                --queued;
-            }
+            const int freed = khdays_switch_sys_audout_wait(2);
+            queued = freed >= queued ? 0 : queued - freed;
         }
         if (queued < BUFFERS) {
             resample(frames[next_buffer]);
-            if (khdays_switch_sys_audout_append(frames[next_buffer], sizeof(frames[0]))) {
+            /* the page's tail is padding: buffer_size names the whole page, and whatever the
+             * service makes of it hears silence there, not the pass before */
+            memset(frames[next_buffer] + OUT_SAMPLES * 2, 0,
+                   (size_t)(PAGE_SAMPLES - OUT_SAMPLES * 2) * sizeof(frames[next_buffer][0]));
+            if (khdays_switch_sys_audout_append(frames[next_buffer],
+                                                OUT_SAMPLES * 2 * sizeof(frames[next_buffer][0]))) {
                 ++queued;
                 next_buffer = (next_buffer + 1) % BUFFERS;
             }
@@ -237,13 +287,20 @@ static void *sound_thread(void *unused)
              * flow through it since the last line: a ring that keeps running dry is the game
              * not making sound (its thread busy, its time wrong), a full one with a wrong rate
              * is the sound it makes played at the wrong speed, made against taken is the two
-             * rates' drift, and the starved and dropped passes are the music's own gaps */
+             * rates' drift, and the starved and dropped passes are the music's own gaps. The
+             * service's own view follows: playback advanced and appends refused at the device,
+             * so a mix with a peak unheard is split between a session the service never plays
+             * (its count stands still, its appends fail) and a route past it (all healthy). */
+            unsigned long long played = 0;
+            unsigned in_flight = 0, fails = 0;
             const unsigned fill =
                 (ring_write + OUT_SAMPLES * BUFFERS - ring_read) % (unsigned)(OUT_SAMPLES * BUFFERS);
+            khdays_switch_sys_audout_health(&played, &in_flight, &fails);
             log_present("sound: the ring at %u of %d frames, the time at %.3f, made %u took %u, "
-                        "dropped %u, starved %u+%u, peak %u",
+                        "dropped %u, starved %u+%u, peak %u, played %llu, held %u, fails %u",
                         fill, OUT_SAMPLES * BUFFERS, khdays_clock_rate(), made_count, took_count,
-                        dropped_put, starved_head, starved_tail, window_peak);
+                        dropped_put, starved_head, starved_tail, window_peak, played, in_flight,
+                        fails);
             window_peak = 0;
         }
     }

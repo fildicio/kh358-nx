@@ -56,6 +56,12 @@ void khdays_gfx_compose_cpu(const uint32_t desc[KHDAYS_DESC_WORDS], const Khdays
 void khdays_gfx_compose_cpu_rect(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory, uint32_t *out,
                                  int x0, int y0, int x1, int y1);
 
+/* The same with KDF_SPLIT | KDF_FINE on `desc` (which the caller sets): the 2D apart from the 3D,
+ * K in bits 0-23 and 1 + F x 254 in bits 24-31 -- the one-screen pass's source form
+ * (shaders/onescreen.hlsl's upper2d/lower2d, kd_split). */
+void khdays_gfx_compose_cpu_split(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory,
+                                  uint32_t *out);
+
 /* One pixel as kd_pixel gives it (compose.h): the screen's 6-bit channels,
  * 8-bit with KDF_FINE, or with KDF_SPLIT the 2D apart from the 3D (kd_split);
  * 0 outside the screen. Safe from any thread. */

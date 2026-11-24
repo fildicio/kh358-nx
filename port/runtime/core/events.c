@@ -406,15 +406,16 @@ void khdays_beat_line(char *line, int size)
  * load next (its pending id, +0xc while the current one, +8, still reads the old); the last
  * overlay FS_StartOverlay began and how many began before it; the last engine load origin named
  * (its serial beside it -- a name that stands still is the load that hung); and the SDK's own
- * thread list, each thread's id, state (0 waiting, 1 ready) and where its saved register image
- * stopped -- a thread asleep shows the sleep it sleeps in, its caller beside it, both looked up
- * in the decompilation's symbols; one still "ready" while nothing runs is spinning in game code.
- * Read between the game's instructions, as the first line is. */
+ * thread list, each thread's id, state (0 waiting, 1 ready) and the entry its image was made with
+ * (pc: where a thread was made, never where it sleeps, for OS_SaveContext keeps no pc), beside
+ * its last park -- the offsets from OS_LoadContext (khdays_thread_park_anchor) of the SDK wait
+ * function it sleeps in and the code that called it, both read in the built ELF's symbols. */
 void khdays_beat_threads(char *line, int size)
 {
     extern unsigned khdays_beat_overlay_id, khdays_beat_overlay_loads; /* overlays.c */
     extern char khdays_beat_last_file[128];                          /* origin.c */
     extern unsigned khdays_beat_last_file_serial;
+    int khdays_thread_park_offsets(unsigned int context, long *wait, long *caller); /* threads.h */
     int at = 0;
     if (khdays_window == NULL) {
         snprintf(line, (size_t)size, "the game's memory is not up");
@@ -426,10 +427,16 @@ void khdays_beat_threads(char *line, int size)
     {
         const u32 list = *(const volatile u32 *)KHDAYS_W(0x02044338); /* OSi_ThreadInfo.list */
         u32 t = list;
-        for (int n = 0; t != 0 && n < 8 && size - at > 44; ++n) {
+        for (int n = 0; t != 0 && n < 8 && size - at > 64; ++n) {
             const volatile u32 *image = (const volatile u32 *)KHDAYS_W(t); /* OSThread's OSContext */
-            at += snprintf(line + at, (size_t)(size - at), " | t%u s%u pc %08x lr %08x", image[0x6c / 4],
-                           image[0x64 / 4], image[0x40 / 4] - 4u, image[0x3c / 4]);
+            long wait = 0, caller = 0;
+            if (khdays_thread_park_offsets(t, &wait, &caller)) {
+                at += snprintf(line + at, (size_t)(size - at), " | t%u s%u pc %08x park %+ld,%+ld",
+                               image[0x6c / 4], image[0x64 / 4], image[0x40 / 4] - 4u, wait, caller);
+            } else {
+                at += snprintf(line + at, (size_t)(size - at), " | t%u s%u pc %08x park -",
+                               image[0x6c / 4], image[0x64 / 4], image[0x40 / 4] - 4u);
+            }
             t = *(const volatile u32 *)KHDAYS_W(t + 0x68);
         }
     }

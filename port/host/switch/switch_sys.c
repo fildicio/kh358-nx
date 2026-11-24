@@ -88,50 +88,97 @@ int khdays_switch_sys_touch(int32_t *x, int32_t *y)
 
 int khdays_switch_sys_audout_open(void)
 {
-    static char names[4 * 0x40], own[0x40];
-    u32 count = 0, sample_rate = 48000, channels = 2;
-    PcmFormat format = PcmFormat_Int16;
-    AudioOutState state;
-    if (R_FAILED(audoutInitialize()) || R_FAILED(audoutListAudioOuts(names, 4, &count)) || count == 0) {
+    static char names[4 * 0x40];
+    u32 count = 0;
+    if (R_FAILED(audoutInitialize())) {
         return 0;
     }
-    /* Every device the service lists, until one opens -- the first name is not promised to be
-     * the one the player hears (the stereo jack names itself first beside the TV and the
-     * speaker), and the opened name goes to the SD so the choice is seen to have been made. */
-    for (u32 n = 0; n < count; ++n) {
-        if (R_SUCCEEDED(audoutOpenAudioOut(names + n * 0x40, own, sample_rate, channels, &sample_rate,
-                                           &channels, &format, &state))) {
-            float volume = -1.0f;
-            audoutSetAudioOutVolume(1.0f); /* [6.0.0+]; the service's own default is not assumed */
-            audoutGetAudioOutVolume(&volume);
-            log_present("audout: %u listed, opened '%s' at %u Hz, volume %.2f", count, own, sample_rate,
-                        volume);
-            if (R_FAILED(audoutStartAudioOut())) {
-                return 0;
-            }
-            return 1;
-        }
+    /* audoutInitialize has already opened the device: with an empty name the service takes its
+     * default, and libnx binds the buffer-released event to THAT session. A second
+     * audoutOpenAudioOut -- as this once did, trying each listed name -- would replace the
+     * session the appends go to while the event stayed bound to the first, whose queue is
+     * never touched; the one device this console lists is 'DeviceOut' either way, so the names
+     * are only counted, to say what the service offered. What the default open negotiated
+     * goes with them: the rate, the channels and the format the service actually chose. */
+    (void)audoutListAudioOuts(names, 4, &count);
+    audoutSetAudioOutVolume(1.0f); /* [6.0.0+]; the service's own default is not assumed */
+    {
+        float volume = -1.0f;
+        audoutGetAudioOutVolume(&volume);
+        log_present("audout: %u listed, the default opened at %u Hz, %u channels, format %d, "
+                    "volume %.2f",
+                    count, audoutGetSampleRate(), audoutGetChannelCount(),
+                    (int)audoutGetPcmFormat(), volume);
     }
-    return 0;
+    return 1;
 }
+
+/* The service is started only after the queue holds its lead (the official order, and the one
+ * every working audout user keeps): khdays_switch_sys_audout_start from the sound thread. */
+int khdays_switch_sys_audout_start(void)
+{
+    return R_SUCCEEDED(audoutStartAudioOut());
+}
+
+/* The service knows each buffer by the address of its AudioOutBuffer (the u64 BufferClientPtr
+ * libnx passes along), so one struct per buffer in flight, alive until the buffer is released --
+ * a struct made on the stack would die at return and give every buffer the same id. The sound
+ * thread keeps no more than eight in flight, so eight describe them all. */
+static AudioOutBuffer describe[8];
+static unsigned describe_next;
+static unsigned append_fails;
 
 int khdays_switch_sys_audout_append(const void *samples, size_t bytes)
 {
-    AudioOutBuffer buffer;
-    buffer.next = NULL;
-    buffer.buffer = (void *)samples;
-    buffer.buffer_size = bytes;
-    buffer.data_size = bytes;
-    buffer.data_offset = 0;
-    return R_SUCCEEDED(audoutAppendAudioOutBuffer(&buffer));
+    AudioOutBuffer *const buffer = &describe[describe_next % 8];
+    buffer->next = NULL;
+    buffer->buffer = (void *)samples;
+    /* The audout.h contract: buffer_size names the whole buffer, aligned to 0x1000 -- the pages
+     * the sound thread fills are exactly that, and the service accepted the raw 960-byte span
+     * while every console played silence, so the span it plays is taken as the aligned one.
+     * data_size is what the pass actually made; the page's tail is zeroed with it. */
+    buffer->buffer_size = (bytes + 0xfffull) & ~0xfffull;
+    buffer->data_size = bytes;
+    buffer->data_offset = 0;
+    if (R_FAILED(audoutAppendAudioOutBuffer(buffer))) {
+        ++append_fails;
+        return 0;
+    }
+    ++describe_next;
+    return 1;
 }
 
+/* How many buffers the service gave back (0 when none did in the time); the caller frees as
+ * many, so a wait that returns several is not left half-counted. */
 int khdays_switch_sys_audout_wait(int timeout_ms)
 {
     AudioOutBuffer *released = NULL;
     u32 released_count = 0;
-    return R_SUCCEEDED(audoutWaitPlayFinish(&released, &released_count,
-                                            (u64)timeout_ms * 1000000ull));
+    if (R_FAILED(audoutWaitPlayFinish(&released, &released_count,
+                                       (u64)timeout_ms * 1000000ull))) {
+        return 0;
+    }
+    return released_count > 8 ? 8 : (int)released_count;
+}
+
+/* The health line's own look at the service (the sound thread's line, every few seconds): how
+ * far playback has advanced at the service itself -- a count that stands still while the mix
+ * has a peak names the session, not the route -- how many buffers it holds, and how many
+ * appends it refused. */
+void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_flight,
+                                     unsigned *fails)
+{
+    u64 count = 0;
+    u32 queued = 0;
+    if (played != NULL) {
+        *played = R_SUCCEEDED(audoutGetAudioOutPlayedSampleCount(&count)) ? count : 0;
+    }
+    if (in_flight != NULL) {
+        *in_flight = R_SUCCEEDED(audoutGetAudioOutBufferCount(&queued)) ? queued : 0;
+    }
+    if (fails != NULL) {
+        *fails = append_fails;
+    }
 }
 
 void *khdays_switch_sys_event_create(void)

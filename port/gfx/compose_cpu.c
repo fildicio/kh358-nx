@@ -208,6 +208,31 @@ void khdays_gfx_compose_cpu(const uint32_t desc[KHDAYS_DESC_WORDS], const Khdays
     khdays_gfx_compose_cpu_rect(desc, memory, out, 0, 0, 256, 192);
 }
 
+/* The one-screen picture's sources (Switch's window thread; the PC's GPU composes them on the
+ * card): the screen as kd_pixel gives it with KDF_SPLIT -- the 2D apart from the 3D, 8 bits with
+ * KDF_FINE -- which is K in bits 0-23 and 1 + F x 254 in bits 24-31 (compose.h's kd_split), the
+ * form the one-screen pass's KO_SOURCE reads (shaders/onescreen.hlsl's upper2d/lower2d). */
+void khdays_gfx_compose_cpu_split(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory,
+                                  uint32_t *out)
+{
+    static KD_THREAD uint32_t line_desc[KHDAYS_DESC_WORDS];
+    memcpy(line_desc, desc, sizeof(line_desc));
+    use(line_desc, memory);
+    for (int line = 0; line < 192; ++line) {
+        /* only the sprites on this line: the same pixels, fewer to look at */
+        for (int i = 0; i < 128; ++i) {
+            const uint32_t *s = desc + KD_SPRITES + i * KD_SPRITE_WORDS;
+            const uint32_t box = s[KDS_BOX];
+            const uint32_t dy = ((uint32_t)line - (box & 0xff)) & 0xff;
+            line_desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE] =
+                dy < ((box >> 16) & 0xff) ? s[KDS_SIZE] : s[KDS_SIZE] & ~KDS_SHOWN;
+        }
+        for (int x = 0; x < 256; ++x) {
+            out[line * 256 + x] = kd_pixel(x, line);
+        }
+    }
+}
+
 void khdays_gfx_compose_cpu_rect(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory, uint32_t *out,
                                  int x0, int y0, int x1, int y1)
 {

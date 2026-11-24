@@ -13,6 +13,10 @@ IMAGE="${DEVKIT_IMAGE:-devkitpro/devkita64:latest}"
 GENERATOR="${CMAKE_GENERATOR:-Ninja}"
 JOBS="${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
 GEN_DIR="${GEN_DIR:-${ROOT}/build/port/gen-nx}"
+# What the NRO is called: its NACP's title and author (the homebrew's name under hbmenu's details,
+# and what an NSP forwarder made of it keeps). The version is the repository's VERSION file.
+KHDAYS_NRO_TITLE="${KHDAYS_NRO_TITLE:-Kingdom Hearts 358/2 Days}"
+KHDAYS_NRO_AUTHOR="${KHDAYS_NRO_AUTHOR:-fildicio (Switch port) / Yokimitsuro (khdays-decomp)}"
 
 # Inside the devkitA64 container DEVKITPRO is /opt/devkitpro and uam is on PATH.
 if [[ -x "/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc" ]]; then
@@ -37,15 +41,29 @@ inner() {
     exit 1
   fi
 
-  # The NRO itself: the ELF, and the icon when port/switch/resources/icon.jpg is there (a 256x256
-  # JPEG; not committed, see the plan's repo hygiene). elf2nro takes its options after the two paths.
-  ICON="${ROOT}/port/switch/resources/icon.jpg"
-  if [[ ! -f "${ICON}" ]]; then
-    echo "[switch] no icon at ${ICON}: the NRO gets none" >&2
-    elf2nro "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro"
+  # The thread-local codegen, read off the linked ELF before anything is packed of it
+  # (scripts/check-switch-tls.py: why a -fPIC after the toolchain's -fPIE is a crash at boot, and
+  # the one access the build keeps for the check to look at).
+  python3 "${ROOT}/scripts/check-switch-tls.py" "${BUILD_DIR}/khdays.elf"
+
+  # The NRO itself: the ELF, its icon and its title (the NACP, what an NSP forwarder keeps of the
+  # homebrew). The icon is port/switch/resources/icon.jpg when it is there (a 256x256 JPEG; not
+  # committed, see the plan's repo hygiene). elf2nro takes its options after the two paths.
+  local assets=()
+  local icon="${ROOT}/port/switch/resources/icon.jpg"
+  if [[ -f "${icon}" ]]; then
+    assets+=(--icon="${icon}")
   else
-    elf2nro "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro" --icon="${ICON}"
+    echo "[switch] no icon at ${icon}: the NRO gets none" >&2
   fi
+  if command -v nacptool >/dev/null 2>&1; then
+    nacptool --create "${KHDAYS_NRO_TITLE}" "${KHDAYS_NRO_AUTHOR}" \
+      "$(tr -d '[:space:]' < "${ROOT}/VERSION")" "${BUILD_DIR}/khdays.nacp"
+    assets+=(--nacp="${BUILD_DIR}/khdays.nacp")
+  else
+    echo "[switch] no nacptool in this image: the NRO carries no title or author" >&2
+  fi
+  elf2nro "${BUILD_DIR}/khdays.elf" "${BUILD_DIR}/khdays.nro" ${assets[@]+"${assets[@]}"}
 }
 
 if [[ "${IN_CONTAINER}" == "1" ]]; then

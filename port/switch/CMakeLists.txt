@@ -36,7 +36,16 @@ add_compile_options(-Wno-error=incompatible-pointer-types -Wno-error=int-convers
     -Wno-error=implicit-function-declaration -Wno-error=return-mismatch)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# No CMAKE_POSITION_INDEPENDENT_CODE here. It appends -fPIC after the toolchain's -fPIE, and the last
+# one given wins: the whole port was being compiled as shared-library code. With -mtp=soft (libnx's
+# thread pointer, read through __aarch64_read_tp) GCC 15.2 then miscompiles every _Thread_local access:
+# the address comes out as 2*TP + offset where libnx's local-exec sequence is TP + offset (two adds,
+# :tprel_hi12: and :tprel_lo12_nc:). The first of the port's TLS users to run was the one-screen
+# composer's khdays_gfx_pixel_cpu, and its store to 2*TP was the data abort that took the port down at
+# boot on 24 Nov (crash report 01795511772). -fPIE alone, as cmake/toolchains/Switch.cmake compiles
+# every target, is what the NRO link and libnx expect. host/switch/tls_probe.c holds one TLS access
+# for the build to look at, and scripts/check-switch-tls.py reads the linked ELF (all the thread
+# pointer's call sites, the probe's shape among them) before the NRO is packed.
 
 # --- Third-party sources, the same releases the PC build pins (THIRD_PARTY_NOTICES.md) ---
 include(FetchContent)
@@ -505,7 +514,8 @@ add_executable(khdays_nro
     ../host/switch/io_guard_stub.c
     ../host/switch/win32_shim.c
     ../host/switch/switch_sys.c
-    ../host/switch/sdl3_shim.c)
+    ../host/switch/sdl3_shim.c
+    ../host/switch/tls_probe.c)
 
 # What the sources include: the shims first (they stand in for <windows.h> and <SDL3/SDL.h>),
 # then the same include paths the PC build gives.
@@ -535,6 +545,9 @@ target_link_libraries(khdays_nro PRIVATE
     khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait
     khdays-gfx khdays-gpu khdays-sound
     deko3d nx)
+# Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an
+# undefined-symbol root is what keeps it for scripts/check-switch-tls.py.
+target_link_options(khdays_nro PRIVATE "LINKER:--undefined=khdays_tls_probe")
 # The record sections need nothing here: GNU ld merges each name (khdi/khfr/khrt) into one
 # contiguous run and bounds it with __start_/__stop_ symbols, which the walkers use.
 set_target_properties(khdays_nro PROPERTIES OUTPUT_NAME "khdays" SUFFIX ".elf")

@@ -150,6 +150,11 @@ void picture_one_rect(float rect[4], int columns)
 
 } // namespace
 
+/* The last presented frame's own shape: 0 while (and after) the two screens were presented, else the
+ * one-screen picture's columns. The touch panel's window rect (khdays_present_screen_rect) hangs
+ * off it, so it must say what is actually on the window now. */
+static int one_columns;
+
 int khdays_present_width(void)
 {
     return (int)present.width;
@@ -162,6 +167,21 @@ int khdays_present_height(void)
 
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h)
 {
+    /* One screen: the window holds the composed picture, not the two screens, and the touch panel
+     * maps through this (window_switch.c): what the player can tap is the picture's middle 256 of
+     * its `columns` -- the DS's own width, where the rule draws the screens' 2D (the sides are the
+     * 3D's widened columns). The rect of that slice, in display pixels. */
+    if (one_columns > 0) {
+        float rect[4];
+        picture_one_rect(rect, one_columns);
+        rect[0] += rect[2] * (float)(one_columns - ScreenW) / (2.0f * (float)one_columns);
+        rect[2] *= (float)ScreenW / (float)one_columns;
+        *x = (int)rect[0];
+        *y = (int)rect[1];
+        *w = (int)rect[2];
+        *h = (int)rect[3];
+        return;
+    }
     float rects[3][4];
     picture_rects(rects);
     const int which = screen == 0 ? 1 : 2;
@@ -343,7 +363,9 @@ int khdays_present_init(void)
             ((dk::ImageDescriptor *)at)->initialize(view, false, false);
             at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
         }
-        sampler.setFilter(DkFilter_Linear, DkFilter_Linear);
+        /* Nearest: everything drawn here is DS-resolution texels stretched to the window, and linear
+         * only smears them (24 Nov's verdict: "everything looks blurry"). Crisp pixels instead. */
+        sampler.setFilter(DkFilter_Nearest, DkFilter_Nearest);
         sampler.setWrapMode(DkWrapMode_ClampToEdge, DkWrapMode_ClampToEdge, DkWrapMode_ClampToEdge);
         sampler_descriptor = (dk::SamplerDescriptor *)((uint8_t *)present.pool_data.getCpuAddr() + kSamplerOffset);
         sampler_descriptor->initialize(sampler);
@@ -402,6 +424,7 @@ void khdays_present_frame(const void *upper, const void *lower)
     if (!present.ready) {
         return;
     }
+    one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
     /* a fault's own report is the next present's abort, which would take this line with it --
      * asked for here, it is on the SD first */
     if (present.queue.isInErrorState()) {
@@ -527,6 +550,7 @@ void khdays_present_one(const void *picture, int columns)
     if (!present.ready || columns <= 0 || (unsigned)columns > PictureMaxW) {
         return;
     }
+    one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }

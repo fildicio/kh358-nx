@@ -35,7 +35,9 @@ set(CMAKE_RANLIB        "${SWITCH_TOOLCHAIN_BIN}/aarch64-none-elf-gcc-ranlib${SW
 # -fwrapv: the DS's fixed-point arithmetic relies on signed wraparound that MSVC performs in
 # practice; make it defined for GCC too. -fno-strict-aliasing: the game's memory is reinterpreted
 # through the window constantly.
-set(SWITCH_ARCH_FLAGS "-mtune=cortex-a57 -mtp=soft -fPIE -mcpu=cortex-a57+crc+fp+simd -fsigned-char -fwrapv -fno-strict-aliasing")
+# -fno-omit-frame-pointer: the heartbeat names a parked thread's wait by the return addresses
+# above OS_LoadContext (threads.c's park record), a chain that only reads while frames are kept.
+set(SWITCH_ARCH_FLAGS "-mtune=cortex-a57 -mtp=soft -fPIE -mcpu=cortex-a57+crc+fp+simd -fsigned-char -fwrapv -fno-strict-aliasing -fno-omit-frame-pointer")
 
 # newlib's sys/param.h doesn't define __BYTE_ORDER -- AArch64 on Switch is always little-endian.
 set(CMAKE_C_FLAGS_INIT   "${SWITCH_ARCH_FLAGS} -D__SWITCH__ -D__BYTE_ORDER=1234 -DKHDAYS_SWITCH")

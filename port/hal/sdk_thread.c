@@ -5,6 +5,8 @@
 #include "os_context.h"
 #include "../runtime/core/threads.h"
 
+#include <stdint.h>
+
 extern void CP_SaveContext(void *pContext);
 extern void CPi_RestoreContext(const void *pContext);
 
@@ -41,6 +43,12 @@ int OS_SaveContext(OSContext *context)
 
 void OS_LoadContext(OSContext *context)
 {
+    /* The frames above the capture name the wait the running thread parks in: OSi_RescheduleThread,
+     * then the SDK's wait function, then the code that called it. Recorded for the heartbeat
+     * (the whole build keeps frame pointers, so the chain reads). The capture itself runs on the
+     * port's side (threads.c): a native pointer cannot cross the references rewrite, which turns
+     * one into a DS reference, so only the call crosses. */
+    khdays_thread_park_capture();
     if (khdays_thread_tracing()) {
         khdays_thread_trace("switch to", (u32)context);
     }

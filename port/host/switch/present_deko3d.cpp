@@ -33,8 +33,9 @@ namespace {
 constexpr unsigned NumFramebuffers = 2;
 constexpr unsigned NumStaging = 3; /* the GPU may still be reading one while another is filled */
 constexpr unsigned ScreenW = 256, ScreenH = 192;
+constexpr unsigned PictureMaxW = 768; /* the one-screen picture's widest (KHDAYS_GPU2D_MAX_COLUMNS) */
 constexpr unsigned ScreenBytes = ScreenW * ScreenH * 4;
-constexpr unsigned StagingBytes = 2 * ScreenBytes;
+constexpr unsigned StagingBytes = PictureMaxW * ScreenH * 4; /* one one-picture, wider than two screens */
 constexpr unsigned PerFrameCmdSize = 0x10000;
 
 struct Vertex {
@@ -68,6 +69,7 @@ struct Present {
     DkCmdList framebuffer_lists[NumFramebuffers];
     dk::UniqueSwapchain swapchain;
     dk::Image screens[2]; /* the DS's two screens, 256x192 BGRA8 */
+    dk::Image picture;   /* the one-screen picture, up to PictureMaxW x 192 BGRA8 */
     dk::Image backdrop;   /* 1x1 black, behind them */
     dk::Fence fences[NumStaging] = {};
     dk::Shader vertex, fragment;
@@ -105,7 +107,7 @@ extern "C" void log_present(const char *format, ...)
 constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
 constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
-constexpr uint32_t kSamplerOffset = kDescriptorsOffset + 3 * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+constexpr uint32_t kSamplerOffset = kDescriptorsOffset + 4 * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
 constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
@@ -131,6 +133,19 @@ void picture_rects(float rects[3][4])
     rects[2][1] = oy + layout.lower.y * scale;
     rects[2][2] = layout.lower.w * scale;
     rects[2][3] = layout.lower.h * scale;
+}
+
+/* The one-screen picture's piece in display pixels: its `columns` x 192 content kept whole and
+ * centred (the image holds up to PictureMaxW columns; the quad samples only the content's). */
+void picture_one_rect(float rect[4], int columns)
+{
+    const float scale = present.width / (float)columns < present.height / (float)ScreenH
+                            ? present.width / (float)columns
+                            : present.height / (float)ScreenH;
+    rect[0] = ((float)present.width - columns * scale) / 2.0f;
+    rect[1] = ((float)present.height - ScreenH * scale) / 2.0f;
+    rect[2] = columns * scale;
+    rect[3] = ScreenH * scale;
 }
 
 } // namespace
@@ -245,16 +260,21 @@ int khdays_present_init(void)
         return 0;
     }
 
-    /* the image pool: the two screens and the backdrop, then the swapchain's images, each at its
-     * layout's own size and alignment. The pool is made after every layout is known and sized for
-     * all of it: the window's framebuffers are the most of it (7.4 MB handheld, 16.6 MB docked),
-     * and a pool too small aborts in dkImageInitialize when the images run off its end. */
-    dk::ImageLayout layout_screen, layout_backdrop, layout_framebuffer;
+    /* the image pool: the two screens, the one-screen picture, the backdrop, then the swapchain's
+     * images, each at its layout's own size and alignment. The pool is made after every layout is
+     * known and sized for all of it: the window's framebuffers are the most of it (7.4 MB handheld,
+     * 16.6 MB docked), and a pool too small aborts in dkImageInitialize when the images run off its
+     * end. */
+    dk::ImageLayout layout_screen, layout_picture, layout_backdrop, layout_framebuffer;
     {
         dk::ImageLayoutMaker{present.device}
             .setFormat(DkImageFormat_BGRA8_Unorm)
             .setDimensions(ScreenW, ScreenH)
             .initialize(layout_screen);
+        dk::ImageLayoutMaker{present.device}
+            .setFormat(DkImageFormat_BGRA8_Unorm)
+            .setDimensions(PictureMaxW, ScreenH)
+            .initialize(layout_picture);
         dk::ImageLayoutMaker{present.device}
             .setFormat(DkImageFormat_BGRA8_Unorm)
             .setDimensions(1, 1)
@@ -273,6 +293,7 @@ int khdays_present_init(void)
         return offset;
     };
     const uint32_t screens_at[2] = {place(layout_screen), place(layout_screen)};
+    const uint32_t picture_at = place(layout_picture);
     const uint32_t backdrop_at = place(layout_backdrop);
     uint32_t framebuffers_at[NumFramebuffers];
     for (unsigned i = 0; i < NumFramebuffers; ++i) {
@@ -283,10 +304,11 @@ int khdays_present_init(void)
                               .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
                               .create();
 
-    /* the two screens and the backdrop, sampled */
+    /* the two screens, the one-screen picture and the backdrop, sampled */
     for (int s = 0; s < 2; ++s) {
         present.screens[s].initialize(layout_screen, present.pool_images, screens_at[s]);
     }
+    present.picture.initialize(layout_picture, present.pool_images, picture_at);
     present.backdrop.initialize(layout_backdrop, present.pool_images, backdrop_at);
 
     /* the swapchain's images, each with a list that binds it */
@@ -303,7 +325,7 @@ int khdays_present_init(void)
             dk::SwapchainMaker{present.device, nwindowGetDefault(), images, NumFramebuffers}.create();
     }
 
-    /* the descriptors: the two screens, the backdrop, one sampler */
+    /* the descriptors: the two screens, the backdrop, the one-screen picture, one sampler */
     {
         uint8_t *at = (uint8_t *)present.pool_data.getCpuAddr() + kDescriptorsOffset;
         for (int s = 0; s < 2; ++s) {
@@ -313,6 +335,11 @@ int khdays_present_init(void)
         }
         {
             dk::ImageView view{present.backdrop};
+            ((dk::ImageDescriptor *)at)->initialize(view, false, false);
+            at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+        }
+        {
+            dk::ImageView view{present.picture};
             ((dk::ImageDescriptor *)at)->initialize(view, false, false);
             at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
         }
@@ -479,6 +506,125 @@ void khdays_present_frame(const void *upper, const void *lower)
                     present.stage_total[2] / 3.0e8, present.stage_max[2] / 1.0e6,
                     present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
                     upper_lit, lower_lit);
+        for (int i = 0; i < 4; ++i) {
+            present.stage_total[i] = present.stage_max[i] = 0;
+        }
+    }
+}
+
+/* The one-screen picture (onescreen_switch.c composes it): `columns` x 192 of 0x00RRGGBB rows,
+ * copied and drawn as one quad over the backdrop, kept whole and centred. The image holds up to
+ * PictureMaxW columns; the upload fills only the frame's own, and the quad samples no more than
+ * were filled. Everything else is khdays_present_frame's: the staging cycle, the same lists and
+ * states, the same fence-then-flush. */
+void khdays_present_one(const void *picture, int columns)
+{
+    const unsigned staging = present.staging_next;
+    uint8_t *slot;
+    int image;
+    uint64_t stage_tick = armGetSystemTick();
+    uint64_t stage_ns[4];
+    if (!present.ready || columns <= 0 || (unsigned)columns > PictureMaxW) {
+        return;
+    }
+    if (present.queue.isInErrorState()) {
+        log_present("present: the queue is in its error state at frame %u", present.frames);
+    }
+    present.staging_next = (staging + 1) % NumStaging;
+    present.queue.waitFence(present.fences[staging]);
+    stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
+    memcpy(slot, picture, (size_t)columns * ScreenH * 4);
+
+    image = present.queue.acquireImage(present.swapchain);
+    stage_ns[1] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.submitCommands(present.framebuffer_lists[image]);
+
+    present.cmdbuf.clear();
+    present.cmdbuf.addMemory(present.pool_data, kCmdmemFrameOffset + staging * PerFrameCmdSize,
+                             PerFrameCmdSize);
+    {
+        dk::RasterizerState rasterizer{};
+        rasterizer.setCullMode(DkFace_None);
+        dk::ColorState color{};
+        dk::ColorWriteState color_write{};
+        const DkShader *shaders[2] = {&present.vertex, &present.fragment};
+        const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
+        const DkResHandle picture_handle = dkMakeTextureHandle(3, 0);
+        dk::ImageView picture_view{present.picture};
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        float rect[4];
+        const float u1 = (float)columns / (float)PictureMaxW;
+        float px0, py0, px1, py1, x0, y0, x1, y1;
+        picture_one_rect(rect, columns);
+        present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, shaders});
+        present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
+        present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
+        present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, 4);
+        present.cmdbuf.bindSamplerDescriptorSet(present.pool_data.getGpuAddr() + kSamplerOffset, 1);
+
+        /* the backdrop over what the last frame left (full-screen, offset 0), then the picture
+         * over it (offset 6), each quad its own six corners */
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &backdrop_handle});
+        vertices[0] = Vertex{-1.0f, -1.0f, 0.0f, 0.0f};
+        vertices[1] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[2] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        vertices[3] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[4] = Vertex{1.0f, 1.0f, 1.0f, 1.0f};
+        vertices[5] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 0, 0);
+
+        px0 = rect[0];
+        py0 = rect[1];
+        px1 = rect[0] + rect[2];
+        py1 = rect[1] + rect[3];
+        x0 = px0 / present.width * 2.0f - 1.0f;
+        y0 = 1.0f - py0 / present.height * 2.0f;
+        x1 = px1 / present.width * 2.0f - 1.0f;
+        y1 = 1.0f - py1 / present.height * 2.0f;
+        vertices[6] = Vertex{x0, y0, 0.0f, 0.0f};
+        vertices[7] = Vertex{x1, y0, u1, 0.0f};
+        vertices[8] = Vertex{x0, y1, 0.0f, 1.0f};
+        vertices[9] = Vertex{x1, y0, u1, 0.0f};
+        vertices[10] = Vertex{x1, y1, u1, 1.0f};
+        vertices[11] = Vertex{x0, y1, 0.0f, 1.0f};
+
+        present.cmdbuf.copyBufferToImage({present.pool_data.getGpuAddr() + kStagingOffset + staging * StagingBytes,
+                                          (uint32_t)columns * 4, ScreenH},
+                                         picture_view, {0, 0, 0, (uint32_t)columns, ScreenH, 1}, 0);
+        present.cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
+
+        present.queue.submitCommands(present.cmdbuf.finishList());
+    }
+    stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.signalFence(present.fences[staging], true); /* a signal alone does not submit */
+    present.queue.flush();
+    present.queue.presentImage(present.swapchain, image);
+    stage_ns[3] = armTicksToNs(armGetSystemTick() - stage_tick);
+    for (int i = 0; i < 4; ++i) {
+        present.stage_total[i] += stage_ns[i];
+        if (stage_ns[i] > present.stage_max[i]) {
+            present.stage_max[i] = stage_ns[i];
+        }
+    }
+    if (++present.frames % 300 == 0) {
+        unsigned lit = 0;
+        for (unsigned i = 0; i < (unsigned)columns * ScreenH; i += 16) {
+            lit += ((const uint32_t *)picture)[i] != 0;
+        }
+        log_present("present: %u frames, fence %.1f(%.0f) acquire %.1f(%.0f) build %.1f(%.0f) "
+                    "put %.1f(%.0f) ms, one %u lit",
+                    present.frames,
+                    present.stage_total[0] / 3.0e8, present.stage_max[0] / 1.0e6,
+                    present.stage_total[1] / 3.0e8, present.stage_max[1] / 1.0e6,
+                    present.stage_total[2] / 3.0e8, present.stage_max[2] / 1.0e6,
+                    present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
+                    lit);
         for (int i = 0; i < 4; ++i) {
             present.stage_total[i] = present.stage_max[i] = 0;
         }

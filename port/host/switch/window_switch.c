@@ -24,6 +24,10 @@
  * its waits against its presents -- whose cost the present itself reports in the same log. */
 void log_present(const char *format, ...);
 
+/* The one-screen composer (onescreen_switch.c): takes a finished package and presents it -- one
+ * widescreen picture of the frame, or the two screens the composition lays out. */
+void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
+
 #define W 256
 #define H 192
 
@@ -187,8 +191,7 @@ static void *window_thread(void *unused)
             const KhdaysFramePackage *package;
             package_host = atomic_exchange(&package_mailbox, package_host) & 3;
             package = frame_packages[package_host];
-            khdays_present_frame(package->screens[package->upper],
-                                 package->screens[package->upper ^ 1]);
+            khdays_onescreen_switch_frame(package);
             ++presents;
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
@@ -285,29 +288,42 @@ void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
     khdays_switch_sys_event_set(frame_ready);
 }
 
+/* The one-screen present, on unless the SD flag says no (see khdays_host_frame_wants). */
+static int one_screen_on(void)
+{
+    static int checked = -1;
+    if (checked < 0) {
+        checked = fopen("sdmc:/switch/khdays/twoscreens", "rb") == NULL;
+        if (!checked) {
+            log_present("window: the two-screen present asked of the SD flag");
+        }
+    }
+    return checked;
+}
+
 int khdays_host_frame_wants(void)
 {
-    /* Nothing is asked for until the one-screen composer (present_deko3d.cpp's next stage) is
-     * in, and this has to stay 0 while there is none. display.c's rule: a host with wants set
-     * composes both screens itself -- the UI parts (ui/parts.c, on by default with no
-     * KHDAYS_UI to turn them off) add KHDAYS_WANT_2D to the frame's want, and the reference
-     * 2D then stops drawing (reference_draws): with the wants set and no composer here, the
-     * packages went out with screens no one had drawn, the whole-black run of 23 Nov 2026
-     * (present.log's `lit 0+0` against the build before's `lit 3072+3072`). With wants 0 the
-     * reference always composes, as it did before the packages -- the same pixels, drawn into
-     * the frame package that khdays_host_frame_begin still hands out, so the window shows them
-     * from the mailbox instead of the old frame mail: the PC's two-screen mode works this same
-     * way. The composer's stage flips this to the PC's one-screen set (KHDAYS_WANT_2D | 3D |
-     * COMPOSITION | SITUATION, host/render/gpu_present.c's khdays_present_wants), together
-     * with the one-screen drawing of its own. */
-    return 0;
+    /* The one-screen composer is in (onescreen_switch.c, the window thread's stage): the wants are
+     * the PC's one-screen set (host/render/gpu_present.c's khdays_present_wants with one screen
+     * on: the records, the 3D list, the situation's inputs), and with them set the reference 2D
+     * stops composing the screens itself -- the window composes them from the package's own
+     * records instead, the same code (compose_cpu.c) the PC's GPU runs. A package the composer
+     * cannot take (the fallback mail before the host is up, a want not filled) is presented the
+     * reference's way by khdays_onescreen_switch_frame itself.
+     *
+     * sdmc:/switch/khdays/twoscreens, asked once, keeps the reference's own two-screen present
+     * (the wants 0 the port ran before the composer): a console that shows the composer wrong
+     * needs no rebuild to go back. */
+    return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION)
+                           : 0;
 }
 
 float khdays_host_frame_widen(void)
 {
-    /* 342/256 with the one-screen composer (present_deko3d.cpp): the game's thread would swap in
-     * 3D lists wider than the DS's view today, and nothing would draw their sides */
-    return 1.0f;
+    /* 342 columns at the widescreen 16:9: the game's thread clips its 3D lists to this and the
+     * window composes the picture as wide (onescreen_switch.c, gpu3d.c's target). Without the
+     * one-screen present the lists stay the DS's 256, as the two screens are. */
+    return one_screen_on() ? 342.0f / 256.0f : 1.0f;
 }
 
 int khdays_host_frame_scale(void)
@@ -317,10 +333,10 @@ int khdays_host_frame_scale(void)
 
 int khdays_host_graphics_flags(void)
 {
-    /* the DS's own movies; the HD videos' decoder is not the PC's. KHDAYS_HOST_ONE_SCREEN comes
-     * with the composer too: with it the game's thread leaves its one-screen fallbacks to the
-     * window (newgame.c's language pages, charselect.c's DS pages), which must then draw them */
-    return KHDAYS_HOST_MOVIES_DS;
+    /* the DS's own movies; the HD videos' decoder is not the PC's. One screen: the composer is in,
+     * and the game's one-screen fallback pages (newgame.c's language, charselect.c's DS pages) are
+     * left to the window -- the composition's rules place them (onescreen.c's shapes). */
+    return one_screen_on() ? (KHDAYS_HOST_MOVIES_DS | KHDAYS_HOST_ONE_SCREEN) : KHDAYS_HOST_MOVIES_DS;
 }
 
 KhdaysFramePackage *khdays_host_frame_begin(void)

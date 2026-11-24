@@ -8,6 +8,7 @@
 #include "../../host/app/context.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -45,6 +46,8 @@ void khdays_thread_trace(const char *what, unsigned int context)
 typedef struct Slot {
     u32 context;            /* the OSContext's reference, 0 for a free entry */
     KhdaysContext *running; /* what runs it */
+    const void *park_wait;   /* its last park: the SDK wait function it sleeps in (as an offset */
+    const void *park_caller; /* from khdays_thread_park_anchor) and the code that called it */
 } Slot;
 static Slot *slots;
 static int nslots, room;
@@ -90,6 +93,8 @@ static int free_slot(void)
     }
     slots[nslots].context = 0;
     slots[nslots].running = NULL;
+    slots[nslots].park_wait = NULL;
+    slots[nslots].park_caller = NULL;
     return nslots++;
 }
 
@@ -145,6 +150,71 @@ void khdays_thread_switch(unsigned int context)
         khdays_context_switch(slots[slot].running);
         delete_retired();
     }
+}
+
+void khdays_thread_parked(void *wait, void *caller)
+{
+    const KhdaysContext *const running = khdays_context_current();
+    for (int i = 0; i < nslots; ++i) {
+        if (slots[i].running == running) {
+            slots[i].park_wait = wait;
+            slots[i].park_caller = caller;
+            return;
+        }
+    }
+}
+
+/* OS_LoadContext's park capture. Every path into it is a tail call (OSi_RescheduleThread and the
+ * IRQ return path func_01ff81a0 both end in one, as the built ELF shows), so the frame it owns
+ * already holds the wait's address: its saved return address is the SDK wait function the
+ * parking thread sleeps in, and the frame above that holds the code that called the wait.
+ *
+ * GCC folds __builtin_return_address(N>0) to zero on this target -- the capture built with it
+ * stored nulls and every heartbeat said "park -" -- so the chain is walked by hand: capture's
+ * own frame is entry 0, [x29] is OS_LoadContext's frame. The whole build keeps frame pointers,
+ * so the chain reads; the walk itself must never run with a stack probe below it, which the
+ * capture cannot (it is the first thing OS_LoadContext does).
+ *
+ * The capture itself runs on the port's side (threads.c): a native pointer cannot cross the
+ * references rewrite, which turns one into a DS reference, so only the no-argument call crosses. */
+void khdays_thread_park_capture(void)
+{
+    void *wait, *caller;
+    __asm__ volatile ("ldr x8, [x29]\n\t"            /* OS_LoadContext's frame */
+                      "ldr %[wait], [x8, #8]\n\t"    /* its saved lr: the SDK wait function */
+                      "ldr x8, [x8]\n\t"             /* the wait function's frame */
+                      "ldr %[caller], [x8, #8]\n\t"   /* its saved lr: the code that called it */
+                      : [wait] "=&r"(wait), [caller] "=&r"(caller)
+                      :
+                      : "x8");
+    khdays_thread_parked(wait, caller);
+}
+
+/* The heartbeat's park offsets are measured from here (threads.c prints them, the built ELF's
+ * symbols read them offline). The anchor is the SDK's scheduler function itself (the rewritten
+ * hal's OS_LoadContext, whose native address is stable in the built ELF). */
+extern void OS_LoadContext(OSContext *context);
+void *khdays_thread_park_anchor(void)
+{
+    return (void *)(uintptr_t)&OS_LoadContext;
+}
+
+int khdays_thread_park_offsets(unsigned int context, long *wait, long *caller)
+{
+    const int slot = slot_of(context);
+    if (slot < 0 || slots[slot].park_wait == NULL) {
+        return 0;
+    }
+    {
+        const char *const anchor = (const char *)khdays_thread_park_anchor();
+        if (wait != NULL) {
+            *wait = (long)((const char *)slots[slot].park_wait - anchor);
+        }
+        if (caller != NULL) {
+            *caller = (long)((const char *)slots[slot].park_caller - anchor);
+        }
+    }
+    return 1;
 }
 
 void khdays_threads_reset(void)

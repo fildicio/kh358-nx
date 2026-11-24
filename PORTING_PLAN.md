@@ -171,6 +171,68 @@ working):**
   thread list — each thread's state and the pc/lr its saved register image
   stopped at, which the decompilation's symbols turn into the name of the
   wait to fix. md5 db63912b69245151fc7d3b3dea7f573c.)*
+  *(2026-11-23, night — the beat2 run answered both questions. The audio
+  one first: the mix is NOT silent — `peak 23168` while the cutscene plays —
+  and `audout: 1 listed, opened 'DeviceOut' at 48000 Hz, volume 1.00`, so
+  the failure was in how the port used the service, read straight from
+  libnx's own source: `audoutInitialize` itself opens a default session and
+  binds the buffer-released event to IT, and the port's second
+  `audoutOpenAudioOut` by name replaced the session the appends went to
+  while the event stayed with the first, whose queue is never touched;
+  `audoutAppendAudioOutBuffer` passes the struct's ADDRESS as the buffer
+  id, so the port's stack-made struct gave all eight in-flight buffers one
+  id that died at return; and Start fired before the first buffer was
+  queued. All three fixed in `switch_sys.c`: the default session is the one
+  kept (its negotiated rate/channels/format now in the log line — watch
+  the channels), the descriptors are eight persistent structs, and
+  `audoutStartAudioOut` waits until the lead is queued. The health line
+  gains the service's own view — `played` (`GetAudioOutPlayedSampleCount`),
+  `held` and `fails`: a played count that advances with a peak unheard
+  leaves only the route or the system volume; one that stands still names
+  the session (audren is the fallback then). For the hang: beat2's thread
+  list showed every game thread parked — card `CARDi_TaskThread`, loader
+  `FileLoader_ThreadMain`, `StrmThread`, `JobQueue_WorkerLoop`, idle — all
+  idle, no work asked, `pending 0`; and a discovery: the pc column has
+  only ever shown each thread's ENTRY (every value matches the symbols'
+  entry addresses; `OS_SaveContext` writes no pc — `sdk_thread.c`), so the
+  stuck main thread's wait was never in it. The park is now recorded where
+  it happens: `OS_LoadContext` notes the return addresses above it — the
+  SDK's wait function and its own caller — per thread slot
+  (`khdays_thread_parked`, `threads.c`), and beat2 prints them as offsets
+  from `khdays_thread_park_anchor`; the whole Switch build keeps frame
+  pointers for the chain. Decoding them offline is
+  `scripts/decode-park.sh`: OS_LoadContext's ELF address plus the offset,
+  named in `khdays.elf`'s symbols.)*
+  *(2026-11-24, small hours — the park's second run says the builtins were
+  the flaw: GCC folds `__builtin_return_address(N>0)` to zero on this
+  target (the built capture stored nulls, every heartbeat `park -`), and
+  both ways into `OS_LoadContext` are tail calls anyway, so the frame it
+  owns already holds the wait's own return address. The capture now walks
+  `x29` by hand (`threads.c`), one frame up the SDK's wait function, two
+  its caller, verified in the built ELF's disassembly. The audio went the
+  same way: the mix had its peak, the service its `played` count and zero
+  fails, and still nothing was heard — the one contract the port broke was
+  `AudioOutBuffer`'s, `buffer_size` named the raw 960-byte span instead of
+  the 0x1000-aligned page it must (`switch_sys.c`), and `data_size` carries
+  the span now with the page's tail zeroed. A one-shot test asks the rest
+  of the route: `sdmc:/switch/khdays/audtest` plays a second of pure 440 Hz
+  before the game ever mixes and deletes itself, so the next boot's
+  speakers name the one at fault. And M1's second half is in the NRO:
+  `onescreen_switch.c` (the window thread's stage) composes both screens
+  from the package's records on the CPU (`compose_cpu.c`, the code the
+  PC's GPU runs), rasterizes engine A's 3D in software at the widened 342
+  columns (`gpu3d.c`), runs the one-screen pass's own steps
+  (`gfx/onescreen.h`'s KO_STEPS, the C the PC's compute shader includes)
+  into one widescreen picture, and `present_deko3d.cpp` draws it as a
+  single quad fitted to the display (720p handheld, 1080p docked — the
+  swapchain takes whichever the console gives). The wants are the PC's
+  one-screen set with `KHDAYS_HOST_ONE_SCREEN` on; `sdmc:/switch/khdays/
+  twoscreens` puts the old two-screen present back without a rebuild. The
+  known gaps of the CPU route, marked in the file: over-2D polygons
+  composed as the rest of the 3D, screen-blend capture frames from their
+  records, and the timing line `one:` on the SD names the pacing pass's
+  numbers (the plan's gate: compose ≤ ~8 ms; over that the mailbox shows
+  every other frame, 30 FPS graceful).)*
 - **M2 — HD 3D**: the same pipelines at 2–3x targets (1026x576+), the
   shrink pass (`shrink.hlsl`) for the window's size, smooth scaling.
 - **M3 — HD 2D**: `compose2d.hlsl` as a deko3d pass at scale — sharp HUD,

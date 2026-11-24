@@ -14,6 +14,11 @@ int khdays_present_init(void);
  * picture (the two screens over a black backdrop) and waits for the display's refresh. */
 void khdays_present_frame(const void *upper, const void *lower);
 
+/* Shows the one-screen picture instead: `columns` x 192 of 0x00RRGGBB rows, kept whole and
+ * centred over the backdrop (as wide a fit as the display gives it). One thread only, as
+ * khdays_present_frame. */
+void khdays_present_one(const void *picture, int columns);
+
 /* The display's size, for the input's touch mapping. */
 int khdays_present_width(void);
 int khdays_present_height(void);

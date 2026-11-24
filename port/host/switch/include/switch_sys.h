@@ -38,10 +38,15 @@ void khdays_switch_sys_pad_stick(int which, int32_t *x, int32_t *y);
 int khdays_switch_sys_touch(int32_t *x, int32_t *y);
 
 /* The audio output (audout: PCM16 stereo at 48 kHz). The buffers are the caller's, appended
- * whole; khdays_switch_sys_audout_wait waits for one to come back. */
+ * whole; khdays_switch_sys_audout_wait returns how many came back (0 when none did). The
+ * service is started once the queue holds its lead, and its own view of playback -- played
+ * samples, buffers held, refused appends -- is read for the health line. */
 int khdays_switch_sys_audout_open(void);
+int khdays_switch_sys_audout_start(void);
 int khdays_switch_sys_audout_append(const void *samples, size_t bytes);
 int khdays_switch_sys_audout_wait(int timeout_ms);
+void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_flight,
+                                     unsigned *fails);
 
 /* One MS-style auto-reset event (win32_shim.c's, for the window's own waits). */
 void *khdays_switch_sys_event_create(void);

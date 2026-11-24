@@ -494,6 +494,7 @@ add_executable(khdays_nro
     ../host/switch/files_switch.c
     ../host/switch/window_switch.c
     ../host/switch/present_deko3d.cpp
+    ../host/switch/onescreen_switch.c
     ../host/switch/sound_output_switch.c
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c

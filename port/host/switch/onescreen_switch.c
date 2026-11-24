@@ -25,6 +25,7 @@
 #include "../../gpu/gpu3d.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/mods/textures.h"
+#include "../../runtime/mods/textures.h"
 #include "../../ui/elements.h"
 
 #include <math.h>
@@ -330,6 +331,101 @@ static double seconds_now(void)
 static unsigned timed_frames;
 static double raster_ms, compose_ms, pass_ms; /* the whole-life averages' windows, said every 300 */
 
+/* The field's room change (the package's `field_wipe`): a quad of the world's shape, over the DS's
+ * 256 columns only -- the picture's widened sides would show the room behind the wipe as it runs.
+ * gpu_present.c's find_wipe and draw_wipe, here in the picture's own texels: the quad found in the
+ * frame's 3D list (its texture A5I3, 64 x 32, or its HD replacement's name), black round it over the
+ * picture's whole width, half a texel inside its edge (the texture's border texels are black
+ * anyway). */
+static struct {
+    int on;
+    float x0, y0, x1, y1;
+} wipe, wipe_next;
+
+static int wipe_polygon(const KhdaysG3dPolygon *poly, const KhdaysG3dVertex *v)
+{
+    float x0, x1, y0, y1, w, h;
+    if (poly->count < 3 || (poly->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_MOD)) ||
+        ((poly->tex >> 26) & 7u) != 6u || ((poly->tex >> 20) & 7u) != 3u || ((poly->tex >> 23) & 7u) != 2u) {
+        return 0; /* the shape: A5I3, 64 x 32 */
+    }
+    if (poly->replacement >= 0) {
+        const char *name = khdays_textures_name(poly->replacement);
+        if (name == NULL || strstr(name, "ba/tr/") == NULL || strstr(name, "_wipe") == NULL) {
+            return 0;
+        }
+    }
+    x0 = x1 = v[0].x;
+    y0 = y1 = v[0].y;
+    for (int k = 0; k < poly->count; ++k) {
+        if (fabsf(v[k].w - v[0].w) > 0.5f) {
+            return 0; /* not drawn in screen space */
+        }
+        x0 = fminf(x0, v[k].x);
+        x1 = fmaxf(x1, v[k].x);
+        y0 = fminf(y0, v[k].y);
+        y1 = fmaxf(y1, v[k].y);
+    }
+    w = x1 - x0;
+    h = y1 - y0;
+    if (w < 2.0f || h < 2.0f || fabsf((x0 + x1) / 2 - W / 2.0f) > 1.5f ||
+        fabsf((y0 + y1) / 2 - H / 2.0f) > 1.5f) {
+        return 0; /* the view's middle */
+    }
+    /* 4:3, unless cut at the top and bottom of the view (then wider than it, and centred) */
+    return fabsf(w / h - 4.0f / 3.0f) < 0.04f || (y0 <= 0.5f && y1 >= (float)H - 0.5f && w >= (float)W - 1.0f);
+}
+
+static void find_wipe(const KhdaysG3dList *list)
+{
+    memset(&wipe_next, 0, sizeof(wipe_next));
+    if (list == NULL || list->polys == NULL || list->verts == NULL) {
+        return;
+    }
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *poly = &list->polys[i];
+        const KhdaysG3dVertex *v = poly->first >= 0 && poly->first + poly->count <= list->nverts
+                                       ? &list->verts[poly->first]
+                                       : NULL;
+        if (v == NULL || !wipe_polygon(poly, v)) {
+            continue;
+        }
+        for (int k = 0; k < poly->count; ++k) {
+            if (!wipe_next.on) {
+                wipe_next.x0 = wipe_next.x1 = v[k].x;
+                wipe_next.y0 = wipe_next.y1 = v[k].y;
+                wipe_next.on = 1;
+            }
+            wipe_next.x0 = fminf(wipe_next.x0, v[k].x);
+            wipe_next.x1 = fmaxf(wipe_next.x1, v[k].x);
+            wipe_next.y0 = fminf(wipe_next.y0, v[k].y);
+            wipe_next.y1 = fmaxf(wipe_next.y1, v[k].y);
+        }
+        return; /* the game draws one */
+    }
+}
+
+/* Black outside the wipe's quad, the picture's own texels (`columns` wide, the DS's 256 in its
+ * middle). The top and bottom bands cover whole rows; the side ones the rows between. */
+static void paint_wipe(int columns)
+{
+    const float ds0 = ((float)columns - (float)W) / 2.0f;
+    const float x0 = ds0 + wipe.x0 + 0.5f, x1 = ds0 + wipe.x1 - 0.5f;
+    const float y0 = wipe.y0 + 0.5f, y1 = wipe.y1 - 0.5f;
+    for (int y = 0; y < H; ++y) {
+        if ((float)(y + 1) <= y0 || (float)y >= y1) { /* the top and bottom bands */
+            memset(&picture[y * columns], 0, (size_t)columns * sizeof(picture[0]));
+        } else { /* the side ones */
+            for (int x = 0; x < columns && (float)(x + 1) <= x0; ++x) {
+                picture[y * columns + x] = 0;
+            }
+            for (int x = (int)fmaxf(x1, 0.0f); x < columns; ++x) {
+                picture[y * columns + x] = 0;
+            }
+        }
+    }
+}
+
 /* Makes the one picture into `picture` (`columns` x 192): the two sources split-composed from the
  * package, the 3D rasterized at the same width, then the pass's steps per texel. */
 static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
@@ -358,6 +454,10 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
         memset(raster3d, 0, sizeof(raster3d));
     }
     raster_ms += seconds_now() - at_raster;
+
+    /* The room change's quad, in the list the picture was drawn from, when the field's 3D shows in
+     * it (gpu_present.c's condition: the field's screen, engine A's, its 3D rastered). */
+    find_wipe(has3d && p->field_wipe && one->frame == (int)KOS_UPPER && p->upper == 0 ? &p->list3d : NULL);
 
     {
         const double at_compose = seconds_now();
@@ -397,6 +497,20 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
             }
         }
         pass_ms += seconds_now() - at_pass;
+    }
+
+    /* The quad's cover over the picture this frame made (a picture made is the PC's drawn), the
+     * transitions said once each. */
+    if (wipe_next.on && !wipe.on) {
+        log_present("field wipe: the room change's quad found (%.0f-%.0f x %.0f-%.0f): the widescreen "
+                    "beside it made black",
+                    (double)wipe_next.x0, (double)wipe_next.x1, (double)wipe_next.y0, (double)wipe_next.y1);
+    } else if (!wipe_next.on && wipe.on) {
+        log_present("field wipe: over");
+    }
+    wipe = wipe_next;
+    if (wipe.on) {
+        paint_wipe(columns);
     }
 }
 

@@ -111,8 +111,6 @@ pthread_mutex_t log_file_lock = PTHREAD_MUTEX_INITIALIZER; /* the file's, and th
 bool log_async = false; /* the committer's thread is up: a line waits for it */
 FILE *log_file = nullptr; /* open from the first line to the session's end */
 uint64_t log_committed_at = 0;
-bool log_wanted;               /* present.log is asked for on the card (diagnostics_once set it) */
-bool log_checked = false;      /* the flag was looked for once */
 
 /* One line to the file. */
 void log_line(const char *line)
@@ -133,24 +131,6 @@ void log_line(const char *line)
     log_dirty.store(true);
 }
 
-/* Whether present.log is asked for: sdmc:/switch/khdays/diagnostics_once, looked for once, before the
- * first line, the console's file system being up by then (present_init ran it). Off by default, so a
- * card's file system carries no writes of this port's from a session as it stands; the window's lines
- * still reach stderr. A card that holds the file keeps the file, and has it until the file is
- * removed. */
-bool log_on()
-{
-    if (!log_checked) {
-        FILE *const flag = fopen("sdmc:/switch/khdays/diagnostics_once", "rb");
-        log_checked = true;
-        log_wanted = flag != nullptr;
-        if (flag != nullptr) {
-            fclose(flag);
-        }
-    }
-    return log_wanted;
-}
-
 } // namespace
 
 /* extern "C" that the portable C files can report through it too. */
@@ -163,9 +143,6 @@ extern "C" void log_present(const char *format, ...)
     va_end(args);
     fputc('\n', stderr);
 
-    if (!log_on()) {
-        return; /* the card is not asked for this session's lines (diagnostics_once) */
-    }
     if (!log_async) {
         if (FILE *log = fopen("sdmc:/switch/khdays/present.log", "a")) {
             va_start(args, format);
@@ -207,9 +184,6 @@ extern "C" int khdays_present_log_commit(int force)
     unsigned taken = 0, dropped = 0;
     int committed = 0;
 
-    if (!log_on()) {
-        return 0; /* no file is written this session (diagnostics_once) */
-    }
     pthread_mutex_lock(&log_file_lock);
     pthread_mutex_lock(&log_lock);
     for (; taken < log_count; ++taken) {

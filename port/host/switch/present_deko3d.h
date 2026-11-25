@@ -31,14 +31,7 @@ void khdays_present_stop(void);
 
 /* Puts present.log's lines on the card (log_present's): the waiting ones go to the file each call,
  * and the card is told of them when `force` is not 0, or at most twice a second otherwise. Returns
- * 1 when the card was told.
- *
- * The file itself is asked for: with sdmc:/switch/khdays/diagnostics_once on the card a session's
- * lines go to sdmc:/switch/khdays/present.log as they used to, and without it (the default) nothing
- * of this port writes to the card -- the lines reach stderr alone, and a card that holds no flag
- * is never written, so a session's freeze cannot leave half a file behind. The flag is looked for
- * once, before the first line; present.log is appended to, never emptied, and a card that keeps it
- * keeps it until the file is removed. */
+ * 1 when the card was told. */
 int khdays_present_log_commit(int force);
 
 /* The committer's thread is up (window_switch.c's log_committer): from this on a line of

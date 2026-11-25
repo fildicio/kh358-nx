@@ -1,3 +1,34 @@
+# khdays-port-switch
+
+A **Nintendo Switch** build of [`khdays-port`](https://github.com/Yokimitsuro/khdays-port),
+the native port of **Kingdom Hearts 358/2 Days** made by
+[**Yokimitsuro**](https://github.com/Yokimitsuro).
+
+## Credits
+
+**All the credit for this project goes to [Yokimitsuro](https://github.com/Yokimitsuro)**
+and the [`khdays-port`](https://github.com/Yokimitsuro/khdays-port) and
+[`khdays-decomp`](https://github.com/Yokimitsuro/khdays-decomp) contributors.
+The decompilation, the port, its renderer, sound, mods, tools and every word of
+the documentation below are their work. This fork only adds the Switch platform
+layer (`port/host/switch/`, `port/switch/`, `scripts/*switch*`) on top of it,
+and follows upstream's `development` branch.
+
+If you enjoy it, support the original project: star
+[`khdays-port`](https://github.com/Yokimitsuro/khdays-port) and join its
+[Discord](https://discord.gg/rVeTPhPbsx).
+
+> [!NOTE]
+> Please report **Switch-only** problems in
+> [this fork's issues](https://github.com/fildicio/khdays-port-switch/issues),
+> not upstream: Yokimitsuro's port is the PC one, and the Switch build is not his
+> to fix.
+
+The rest of this file is upstream's README, kept as written (the Switch section
+is this fork's).
+
+---
+
 # khdays-port
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?logo=discord&logoColor=white)](https://discord.gg/rVeTPhPbsx)
@@ -920,8 +951,9 @@ the connection error -- the port boots it again in the same window.
 ## Nintendo Switch
 
 The port also builds as native Switch homebrew (`.nro`, libnx + deko3d,
-60 FPS, 720p handheld / 1080p docked, both screens drawn every frame). The
-host needs only Docker:
+720p handheld / 1080p docked, both screens drawn every frame). The frame rate
+is not yet 60: the CPU compose runs the field at roughly 13-27 FPS until the
+GPU path (deko3d shaders) lands. The host needs only Docker:
 
 ```sh
 scripts/build-switch.sh          # → build-switch/khdays.nro
@@ -940,7 +972,8 @@ sdmc:/switch/khdays/
     mods/ saves/ settings/    ← created as needed
 ```
 
-Launch it from hbmenu in full-memory mode (title takeover): the port checks
+Launch it from hbmenu in full-memory mode (title takeover: hold R while
+starting a game), never from the Album (applet mode): the port checks
 for the game's data at boot and tells the player what is missing and why.
 The Switch's diamond is the DS's, button for button (+ is START, − is
 SELECT, L/R are the DS's shoulder buttons), and the touch screen is the

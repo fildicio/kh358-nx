@@ -1,0 +1,41 @@
+/* The 3D list drawn by the Switch GPU's own rasterizer (native3d_deko3d.c, host/render/gpu_native3d.c's
+ * port): the polygons up to the first it cannot draw, into raster3d_deko3d.c's two targets, which
+ * raster3d.comp then resumes from for the rest. raster3d_deko3d.c's thread only. */
+#ifndef KHDAYS_NATIVE3D_DEKO3D_H
+#define KHDAYS_NATIVE3D_DEKO3D_H
+
+#include <deko3d.h>
+#include <stdint.h>
+
+#include "../../gfx/g3d.h"
+
+/* What a picture is drawn with (gpu_native3d.h's KhdaysNative3dFrame at scale 1, 192 rows). */
+typedef struct KhdaysNative3dNxFrame {
+    int width;    /* the targets' columns */
+    int origin_x; /* the DS column of the targets' first */
+    uint32_t disp3dcnt, swap_params, alpha_ref, clear_color, clear_depth, smooth, fine;
+    uint32_t toon[16];
+} KhdaysNative3dNxFrame;
+
+/* Loads the shaders and makes the targets (`max_columns` x 192) on `device`, and writes the six targets'
+ * image descriptors at `descriptors`, one after another. 0: it cannot (raster3d.comp draws everything). */
+int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor *descriptors);
+
+/* How many of `list`'s polygons it draws (gpu_native3d.h's khdays_native3d_count). */
+int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden);
+
+/* Gets the first `count` polygons of `list` ready to draw, those with a `hidden` flag left out. 0: it cannot
+ * this time (no memory, too many draws for the command memory): raster3d.comp draws the frame. */
+int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden,
+                               const KhdaysNative3dNxFrame *frame);
+
+/* Records the prepared draws into `cmd` from `buffers` (the polygons, the vertices in the DS's columns, the
+ * texture and palette pages, the HD pictures), then the pack into the images `out_color` and `out_attr`.
+ * The handles are the bound descriptor set's; `targets` the first of the six open's descriptors. */
+void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame, const DkBufExtents buffers[4],
+                               uint32_t targets, uint32_t out_color, uint32_t out_attr);
+
+/* The prepared picture's draws (said in raster3d_deko3d.c's timing line). */
+int khdays_native3d_nx_draws(void);
+
+#endif

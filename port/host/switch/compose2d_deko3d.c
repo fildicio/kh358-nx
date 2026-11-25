@@ -133,8 +133,8 @@ static int open_nx(void)
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    nx.screens =
-        khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    nx.screens = khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES + 32u,
+                                      DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.screens == NULL) {
         return 0;
     }
@@ -284,6 +284,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
         dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, 3);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
         for (int e = 0; e < 2; ++e) {
             const int b = e != 0;
@@ -314,6 +315,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
             dkCmdBufCopyImageToBuffer(nx.cmdbuf, &view, &rect, &dst, 0);
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
+                              dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES + 16u);
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
@@ -337,8 +340,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         return 1;
     }
     screens = (const uint8_t *)dkMemBlockGetCpuAddr(nx.screens);
-    armDCacheFlush((void *)screens, 2 * SCREEN_BYTES);
+    armDCacheFlush((void *)screens, 2 * SCREEN_BYTES + 32u);
     memcpy(out_a, screens, SCREEN_BYTES);
     memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
+    {
+        /* the GPU's own time for both engines (reports are {value, timestamp}, 614.4 MHz ticks) */
+        static uint64_t ticks;
+        static uint32_t composed;
+        const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
+        ticks += stamp[3] - stamp[1];
+        if (++composed == 300) {
+            log_present("gpu2d: the GPU's own time %.2f ms each", (double)ticks / 614400.0 / 300.0);
+            ticks = 0;
+            composed = 0;
+        }
+    }
     return 1;
 }

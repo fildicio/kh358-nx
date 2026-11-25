@@ -29,6 +29,8 @@
 #include "raster3d_comp_dksh.h"
 #include "finish3d_comp_dksh.h"
 #include "hd_deko3d.h"
+#include "native3d_deko3d.h"
+#include "switch_sys.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -42,7 +44,10 @@ void log_present(const char *format, ...);
 #define VRAM_PAGES (TEX_PAGES + KHDAYS_FRAME_TEXPAL_BYTES / KHDAYS_FRAME_VRAM_PAGE)
 #define VRAM_BYTES (KHDAYS_FRAME_TEX_BYTES + KHDAYS_FRAME_TEXPAL_BYTES)
 #define FINISHED_BYTES (MAX_COLUMNS * H * 4u)
-#define CMD_BYTES 0x10000u
+#define STAMPS 4 /* the GPU's timestamps after the finished picture, 16 bytes each */
+#define STAMPS_AT FINISHED_BYTES
+#define GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer runs at 614.4 MHz */
+#define CMD_BYTES 0x100000u /* the native 3D's draws too (native3d_deko3d.c MAX_DRAWS) */
 #define DUMMY_BYTES 0x100u
 #define WAIT_NS 100000000ll
 
@@ -69,7 +74,7 @@ typedef struct FinishParams {
 enum {
     AT_RASTER_PARAMS = 0,
     AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
-    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100,
+    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, then the native 3D's six targets */
     AT_DUMMY = AT_DESCRIPTORS + 0x100,
     AT_CMD = 0x1000,
     AT_VRAM = AT_CMD + CMD_BYTES,
@@ -88,7 +93,11 @@ static struct {
     DkFence fence;
     uint32_t vram_version[VRAM_PAGES];
     int vram_valid;
+    int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
+
+#define DESCRIPTORS 8
+#define NATIVE_TARGETS 2 /* the native 3D's first target descriptor */
 
 static uint32_t count[MAX_TILES], cursor[MAX_TILES];
 static uint8_t (*box)[4];
@@ -142,7 +151,8 @@ static int open_nx(void)
         return 0;
     }
     dkQueueMakerDefaults(&queue, nx.device);
-    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    /* graphics too: the native 3D's triangles (its fragment shaders write the depth: no zcull) */
+    queue.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
     queue.perWarpScratchMemorySize = 16 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* raster3d's 5 KB, with room */
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
@@ -151,8 +161,8 @@ static int open_nx(void)
                                    raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    nx.finished =
-        khdays_nx_make_block(nx.device, FINISHED_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    nx.finished = khdays_nx_make_block(nx.device, FINISHED_BYTES + STAMPS * 16u,
+                                       DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.finished == NULL) {
         return 0;
     }
@@ -184,6 +194,12 @@ static int open_nx(void)
         dkImageViewDefaults(&view, &nx.attr);
         dkImageDescriptorInitialize((DkImageDescriptor *)(fixed + AT_DESCRIPTORS + DK_IMAGE_DESCRIPTOR_ALIGNMENT),
                                     &view, true, false);
+        if (khdays_switch_settings()->native3d) {
+            nx.native = khdays_native3d_nx_open(
+                nx.device, MAX_COLUMNS,
+                (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + NATIVE_TARGETS * DK_IMAGE_DESCRIPTOR_ALIGNMENT));
+            log_present("gpu3d: native 3D %s", nx.native ? "on (the GPU's own triangles)" : "would not set up");
+        }
     }
     return 1;
 }
@@ -216,9 +232,9 @@ static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
 }
 
 /* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
- * polygons over it, in order, into tile_list. Returns its words (the starts, the end, then the
- * indices); 0: no memory. */
-static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x)
+ * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list. Returns
+ * its words (the starts, the end, then the indices); 0: no memory. */
+static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first)
 {
     const int tile_count = tiles_x * TILES_Y;
     uint32_t total = 0, need, at;
@@ -229,7 +245,7 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x)
         int tx0, tx1, ty0, ty1;
         box[i][0] = 1;
         box[i][1] = 0; /* empty */
-        if (left_out(list, p)) {
+        if (i < first || left_out(list, p)) {
             continue;
         }
         for (int k = 0; k < p->count; ++k) {
@@ -305,7 +321,8 @@ static void give_up(const char *why)
 /* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
  * GPU's work (the fence wait) and the read back. */
 static struct {
-    uint64_t tiles, upload, gpu, back, entries;
+    uint64_t tiles, upload, gpu, back, entries, native_polys, native_draws;
+    uint64_t native_ticks, raster_ticks, finish_ticks;
     uint32_t draws;
 } timing;
 
@@ -328,10 +345,13 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
     const uint32_t vert_bytes = (uint32_t)list->nverts * (uint32_t)sizeof(KhdaysG3dVertex);
     const uint32_t sequence_bytes = (uint32_t)sizeof(p->sequence3d_images);
-    uint32_t entries, verts_at, tiles_at, sequences_at = 0, lists_bytes;
-    int sequences = 0;
+    /* what raster3d.hlsl leaves out (left_out): the native 3D leaves it out too */
+    const int32_t hidden = KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER;
+    uint32_t entries = 0, verts_at, tiles_at, sequences_at = 0, lists_bytes;
+    int sequences = 0, native = 0, drawn_natively = 0, rest;
+    KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
-    DkGpuAddr fixed_gpu, lists_gpu;
+    DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
     if (nx.state < 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 || list->nverts < 0) {
         return 0;
     }
@@ -353,21 +373,45 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         box_room = list->npolys * 2;
     }
 
+    /* the GPU's own triangles draw the polygons before the first they cannot (native3d_deko3d.h),
+     * raster3d.hlsl the rest from what they drew (all of them without the native 3D) */
+    memset(&frame, 0, sizeof(frame));
+    frame.width = columns;
+    frame.origin_x = -origin;
+    frame.disp3dcnt = p->disp3dcnt;
+    frame.swap_params = list->swap_params;
+    frame.alpha_ref = p->io3d[0x40];
+    frame.clear_color = io32(p->io3d, 0x50);
+    frame.clear_depth = io32(p->io3d, 0x54);
+    for (int i = 0; i < 16; ++i) {
+        frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
+    }
+    uint64_t at = armGetSystemTick();
+    if (nx.native) {
+        drawn_natively = khdays_native3d_nx_count(list, hidden);
+        native = khdays_native3d_nx_prepare(list, drawn_natively, hidden, &frame);
+        drawn_natively = native ? drawn_natively : 0;
+    }
+    rest = !native || drawn_natively < list->npolys;
+
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
-    uint64_t at = armGetSystemTick();
-    entries = build_tiles(list, tiles_x);
+    if (rest) {
+        entries = build_tiles(list, tiles_x, drawn_natively);
+        if (entries == 0) {
+            return 0;
+        }
+    }
     timing.tiles += ticks_since(&at);
     timing.entries += entries;
-    if (entries == 0) {
-        return 0;
-    }
+    timing.native_polys += (uint64_t)drawn_natively;
+    timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
     for (int i = 0; i < list->npolys && !sequences; ++i) {
         sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
     }
     verts_at = ALIGN(poly_bytes, 0x100u);
     tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
-    lists_bytes = tiles_at + entries * 4u;
+    lists_bytes = tiles_at + (entries > 0 ? entries * 4u : 4u);
     if (sequences) {
         sequences_at = ALIGN(lists_bytes, 0x100u);
         lists_bytes = sequences_at + sequence_bytes;
@@ -401,6 +445,7 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     /* the texture and palette pages that changed */
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
+    stamps_gpu = dkMemBlockGetGpuAddr(nx.finished) + STAMPS_AT;
     for (int n = 0; n < VRAM_PAGES; ++n) {
         const uint32_t version = n < TEX_PAGES ? p->tex_version[n] : p->texpal_version[n - TEX_PAGES];
         if (!nx.vram_valid || nx.vram_version[n] != version) {
@@ -433,6 +478,7 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         r.npolys = (uint32_t)list->npolys;
         r.nverts = (uint32_t)list->nverts;
         r.entries = entries;
+        r.resume = (uint32_t)native;
         for (int i = 0; i < 16; ++i) {
             r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
         }
@@ -466,7 +512,7 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         const DkBufExtents inputs[7] = {
             {lists_gpu, poly_bytes > 0 ? poly_bytes : 4u},
             {lists_gpu + verts_at, vert_bytes > 0 ? vert_bytes : 4u},
-            {lists_gpu + tiles_at, entries * 4u},
+            {lists_gpu + tiles_at, entries > 0 ? entries * 4u : 4u},
             {fixed_gpu + AT_VRAM, VRAM_BYTES},
             hd.size != 0 ? hd : dummy, /* the replacements (hd_deko3d.c) */
             sequences ? (DkBufExtents){lists_gpu + sequences_at, sequence_bytes} : dummy,
@@ -479,19 +525,30 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
-        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, 2);
-        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, raster, 1);
-        dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
-        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
-        dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
-        dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
-        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
+        if (native) {
+            /* the polygons, the vertices, the texture and palette pages, the replacements */
+            const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);
+        }
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);
+        if (rest) {
+            dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, raster, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
+            dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
+        }
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 32u);
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, finish, 1);
         dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, &result, 1);
         dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &finish_params, 1);
         dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
         dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 48u);
     }
     timing.upload += ticks_since(&at);
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
@@ -502,13 +559,25 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         return 0;
     }
     timing.gpu += ticks_since(&at);
-    armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), FINISHED_BYTES + STAMPS * 16u);
+    {
+        /* each report is {value, timestamp}; the spans are the GPU's own time, not the wait */
+        const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+        timing.native_ticks += stamp[3] - stamp[1];
+        timing.raster_ticks += stamp[5] - stamp[3];
+        timing.finish_ticks += stamp[7] - stamp[5];
+    }
     memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
-        log_present("gpu3d: tiles %.2f upload %.2f gpu %.2f back %.2f ms each, %d polys, %llu tile entries",
+        log_present("gpu3d: the GPU's own time: native %.2f compute %.2f finish %.2f ms each",
+                    timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
+                    timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
+        log_present("gpu3d: tiles %.2f upload %.2f gpu %.2f back %.2f ms each, %d polys (%llu native in %llu draws), "
+                    "%llu tile entries",
                     ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.gpu), ms_each(timing.back),
-                    list->npolys, (unsigned long long)(timing.entries / 300u));
+                    list->npolys, (unsigned long long)(timing.native_polys / 300u),
+                    (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.entries / 300u));
         memset(&timing, 0, sizeof(timing));
     }
     return 1;

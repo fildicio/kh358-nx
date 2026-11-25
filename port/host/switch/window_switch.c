@@ -440,6 +440,7 @@ int khdays_host_start(void)
         /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
          * present.log: events.c, phases.c */
         setenv("KHDAYS_PROFILE", "1", 1);
+        setenv("KHDAYS_SECONDARY_PROFILE", "1", 1); /* the cloth's cost by step, every ten seconds */
     }
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
      * plain two-screen mail above stays as the path before they are up, and the host's fallback */

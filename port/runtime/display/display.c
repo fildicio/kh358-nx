@@ -4,6 +4,7 @@
 #include "display.h"
 #include "../core/phases.h"
 #include "../core/events.h"
+#include "../core/split.h"
 #include "frame_package.h"
 #include "field_wipe.h"
 #include "../kh2_enemies/shell.h"
@@ -168,8 +169,55 @@ static int same_part(void *mine, const void *now, size_t size)
     return 0;
 }
 
+/* VRAM's banks in slices, compared (and copied where changed) split with the game's helper thread
+ * (split.h): each slice its own answer. */
+enum { SAME_SLICE = 0x4000, SAME_SLICES = 64 };
+static struct {
+    u8 *mine;
+    const u8 *now;
+    size_t size;
+    int same;
+} same_slices[SAME_SLICES];
+
+static void same_some(void *ctx, int begin, int end)
+{
+    (void)ctx;
+    for (int i = begin; i < end; ++i) {
+        same_slices[i].same = same_part(same_slices[i].mine, same_slices[i].now, same_slices[i].size);
+    }
+}
+
+static int same_vram(void)
+{
+    int count = 0, same = 1;
+    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        u8 *mine = last_drawn.vram + khdays_vram_bank_offset[bank];
+        const u8 *now = (const u8 *)khdays_vram_bank(bank);
+        for (size_t at = 0; at < khdays_vram_bank_size[bank]; at += SAME_SLICE) {
+            const size_t left = khdays_vram_bank_size[bank] - at;
+            if (count == SAME_SLICES) {
+                khdays_split(same_some, NULL, count, 4);
+                for (int i = 0; i < count; ++i) {
+                    same &= same_slices[i].same;
+                }
+                count = 0;
+            }
+            same_slices[count].mine = mine + at;
+            same_slices[count].now = now + at;
+            same_slices[count].size = left < SAME_SLICE ? left : SAME_SLICE;
+            ++count;
+        }
+    }
+    khdays_split(same_some, NULL, count, 4);
+    for (int i = 0; i < count; ++i) {
+        same &= same_slices[i].same;
+    }
+    return same;
+}
+
 static int unchanged(void)
 {
+    const unsigned long long same_at = khdays_phase_start();
     int same = last_drawn.valid && !khdays_g3d_swap_pending() && last_drawn.layer3d_version == layer3d_version;
     same &= same_part(last_drawn.io_a, khdays_io_host, sizeof(last_drawn.io_a));
     same &= same_part(last_drawn.io_b, khdays_io_host + 0x1000, sizeof(last_drawn.io_b));
@@ -177,10 +225,8 @@ static int unchanged(void)
     same &= same_part(last_drawn.io3d, khdays_io_host + 0x300, sizeof(last_drawn.io3d));
     same &= same_part(last_drawn.palette, (const u8 *)KHDAYS_W(0x05000000), sizeof(last_drawn.palette));
     same &= same_part(last_drawn.oam, (const u8 *)KHDAYS_W(0x07000000), sizeof(last_drawn.oam));
-    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        same &= same_part(last_drawn.vram + khdays_vram_bank_offset[bank], khdays_vram_bank(bank),
-                          khdays_vram_bank_size[bank]);
-    }
+    same &= same_vram();
+    khdays_phase_end(KHDAYS_PHASE_CAP_SAME, same_at);
     if (same) {
         ++last_drawn.alike;
         return 1;
@@ -541,44 +587,72 @@ static KhdaysFramePackage *package(void)
     return p;
 }
 
-/* Copies one area's pages, as the 3D engine reads them, into `seen`, counting
- * each page whose bytes changed; then copies into `out` the pages it holds an
- * older count of. */
-static void track_pages(int area, uint8_t *seen, uint32_t *version, int pages, uint8_t *out, uint32_t *out_version)
+/* The pages a capture tracks: each copied into its `seen` when its bytes changed (its count raised), then
+ * into the package's `out` when that holds an older count. Listed first, then compared and copied by
+ * track_run, split with the game's helper thread (split.h): each page touches only its own. */
+typedef struct {
+    const uint8_t *now; /* NULL: none mapped, read as zeros */
+    uint8_t *seen, *out;
+    uint32_t *version, *out_version;
+} TrackPage;
+static TrackPage track_list[256];
+static int track_count;
+
+static void track_some(void *ctx, int begin, int end)
 {
     static const uint8_t zero[KHDAYS_FRAME_VRAM_PAGE] = {0};
-    const KhdaysVramPages *vram = khdays_vram_pages();
-    for (int n = 0; n < pages; ++n) {
-        const uint8_t *now = vram->page[area][n] ? vram->page[area][n] : zero;
-        uint8_t *mine = seen + (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
-        if (memcmp(mine, now, KHDAYS_FRAME_VRAM_PAGE) != 0) {
-            memcpy(mine, now, KHDAYS_FRAME_VRAM_PAGE);
-            ++version[n];
+    const TrackPage *list = (const TrackPage *)ctx;
+    for (int i = begin; i < end; ++i) {
+        const TrackPage *t = &list[i];
+        const uint8_t *now = t->now != NULL ? t->now : zero;
+        if (memcmp(t->seen, now, KHDAYS_FRAME_VRAM_PAGE) != 0) {
+            memcpy(t->seen, now, KHDAYS_FRAME_VRAM_PAGE);
+            ++*t->version;
         }
-        if (out_version[n] != version[n]) {
-            memcpy(out + (size_t)n * KHDAYS_FRAME_VRAM_PAGE, mine, KHDAYS_FRAME_VRAM_PAGE);
-            out_version[n] = version[n];
+        if (*t->out_version != *t->version) {
+            memcpy(t->out, t->seen, KHDAYS_FRAME_VRAM_PAGE);
+            *t->out_version = *t->version;
         }
     }
 }
 
-/* The same as track_pages, for `pages` pages of memory at `from` (NULL: none
- * mapped, read as zeros). */
+static void track_run(void)
+{
+    khdays_split(track_some, track_list, track_count, 4);
+    track_count = 0;
+}
+
+static void track_add(const uint8_t *now, uint8_t *seen, uint32_t *version, uint8_t *out, uint32_t *out_version)
+{
+    if (track_count == (int)(sizeof(track_list) / sizeof(track_list[0]))) {
+        track_run();
+    }
+    TrackPage *t = &track_list[track_count++];
+    t->now = now;
+    t->seen = seen;
+    t->out = out;
+    t->version = version;
+    t->out_version = out_version;
+}
+
+/* One area's pages, as the 3D engine reads them, into `seen`; those `out` holds an older count of into
+ * `out` (at track_run). */
+static void track_pages(int area, uint8_t *seen, uint32_t *version, int pages, uint8_t *out, uint32_t *out_version)
+{
+    const KhdaysVramPages *vram = khdays_vram_pages();
+    for (int n = 0; n < pages; ++n) {
+        const size_t at = (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
+        track_add(vram->page[area][n], seen + at, version + n, out + at, out_version + n);
+    }
+}
+
+/* The same as track_pages, for `pages` pages of memory at `from` (NULL: none mapped, read as zeros). */
 static void track_memory(const uint8_t *from, uint8_t *seen, uint32_t *version, int pages, uint8_t *out,
                          uint32_t *out_version)
 {
-    static const uint8_t zero[KHDAYS_FRAME_VRAM_PAGE] = {0};
     for (int n = 0; n < pages; ++n) {
-        const uint8_t *now = from != NULL ? from + (size_t)n * KHDAYS_FRAME_VRAM_PAGE : zero;
-        uint8_t *mine = seen + (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
-        if (memcmp(mine, now, KHDAYS_FRAME_VRAM_PAGE) != 0) {
-            memcpy(mine, now, KHDAYS_FRAME_VRAM_PAGE);
-            ++version[n];
-        }
-        if (out_version[n] != version[n]) {
-            memcpy(out + (size_t)n * KHDAYS_FRAME_VRAM_PAGE, mine, KHDAYS_FRAME_VRAM_PAGE);
-            out_version[n] = version[n];
-        }
+        const size_t at = (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
+        track_add(from != NULL ? from + at : NULL, seen + at, version + n, out + at, out_version + n);
     }
 }
 
@@ -594,11 +668,14 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         {KHDAYS_AREA_ABGEXT, KHDAYS_2D_ABGEXT, 2}, {KHDAYS_AREA_AOBJEXT, KHDAYS_2D_AOBJEXT, 1},
         {KHDAYS_AREA_BBGEXT, KHDAYS_2D_BBGEXT, 2}, {KHDAYS_AREA_BOBJEXT, KHDAYS_2D_BOBJEXT, 1},
     };
+    unsigned long long at_phase = khdays_phase_start();
     for (int e = 0; e < 2; ++e) {
         khdays_gfx_describe(in->io, in->palette, in->oam, e, &latch2d[e], p->desc2d[e]);
         khdays_video_subtitles_out(in->io, e, p->desc2d[e]);
     }
     memcpy(p->palette2d, in->palette, sizeof(p->palette2d));
+    khdays_phase_end(KHDAYS_PHASE_C2_DESCRIBE, at_phase);
+    at_phase = khdays_phase_start();
     for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); ++i) {
         const size_t at = (size_t)areas[i].first * KHDAYS_FRAME_VRAM_PAGE;
         track_pages(areas[i].area, mem2d_seen + at, mem2d_version + areas[i].first, areas[i].pages, p->mem2d + at,
@@ -609,6 +686,9 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         track_memory(in->bank[p->desc2d[0][KD_VRAM] & 3], mem2d_seen + at, mem2d_version + KHDAYS_2D_VRAM, 8,
                      p->mem2d + at, p->mem2d_version + KHDAYS_2D_VRAM);
     }
+    track_run();
+    khdays_phase_end(KHDAYS_PHASE_C2_TRACK, at_phase);
+    at_phase = khdays_phase_start();
     {
         /* a 3D list wider than the DS's view: engine A covers its columns, the HUD goes to the sides. Told
          * every frame, wide or not (0 columns), so that the pieces it remembers are forgotten in between */
@@ -625,7 +705,10 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         khdays_gfx_describe_wide(p->desc2d[0], &memory,
                                  columns > KHDAYS_SCREEN_W && columns <= KHDAYS_GPU2D_MAX_COLUMNS ? columns & ~1 : 0);
     }
+    khdays_phase_end(KHDAYS_PHASE_C2_WIDE, at_phase);
+    at_phase = khdays_phase_start();
     khdays_tiles2d_map(khdays_vram_pages(), mem2d_version, p->hd2d, p->hd2d_version); /* HD 2D from mods */
+    khdays_phase_end(KHDAYS_PHASE_C2_HD2D, at_phase);
     p->wants |= KHDAYS_WANT_2D;
     if (khdays_video_kept()) {
         p->wants |= KHDAYS_WANT_MOVIE; /* a movie's picture is the port's own */
@@ -679,6 +762,7 @@ static int reference_draws(u32 frame, int want)
  * from, into the package of the frame that shows it (the next one). */
 static void capture_3d(KhdaysFramePackage *p)
 {
+    unsigned long long at_phase = khdays_phase_start();
     memcpy(p->layer3d, layer3d, sizeof(layer3d));
     memcpy(p->io3d, khdays_io_host + 0x300, sizeof(p->io3d));
     p->disp3dcnt = IO16(0x060);
@@ -689,6 +773,8 @@ static void capture_3d(KhdaysFramePackage *p)
             said = 1;
         }
     }
+    khdays_phase_end(KHDAYS_PHASE_C3_COPY, at_phase);
+    at_phase = khdays_phase_start();
     khdays_textures_mark(&p->list3d); /* the textures drawn instead (HD graphics) */
     khdays_reticles_commands(&p->list3d, p->sequence3d_images);
     khdays_heart_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT);
@@ -699,8 +785,12 @@ static void capture_3d(KhdaysFramePackage *p)
     p->list3d_serial = list3d_serial;
     p->list3d_time = list3d_time;
     p->list3d_cut = (uint8_t)list3d_cut;
+    khdays_phase_end(KHDAYS_PHASE_C3_MARKS, at_phase);
+    at_phase = khdays_phase_start();
     track_pages(KHDAYS_AREA_TEX, tex_seen, tex_version, TEX_PAGES, p->tex, p->tex_version);
     track_pages(KHDAYS_AREA_TEXPAL, texpal_seen, texpal_version, TEXPAL_PAGES, p->texpal, p->texpal_version);
+    track_run();
+    khdays_phase_end(KHDAYS_PHASE_C3_TRACK, at_phase);
     p->wants = KHDAYS_WANT_3D;
 }
 

@@ -73,6 +73,9 @@ int khdays_ui_scale(void);
  * the upper screen). An element placed on the other screen is drawn in direct colour from its own
  * engine's palettes; one no line places moves with the one it lies inside. */
 void khdays_ui_collect(int wide_margin, int upper);
+/* KHDAYS_PROFILE: the three parts whose elements took longest since the last call ("name ms, ..."; empty
+ * when none), and starts again. */
+void khdays_ui_collect_report(char *out, int size);
 
 /* This frame's records (KE_WORDS words each, the topmost of a slot first):
  * those of the parts that are on (`list` 0), or of every part that is not off

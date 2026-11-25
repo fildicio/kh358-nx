@@ -220,7 +220,6 @@ struct ModelSecondary {
         ActorInput input;
         std::vector<Frame> pose;
         unsigned long long ticket = 0;
-        bool ticked = false; // a first tick done here (an actor's start draws at once)
         bool cut_waiting = false, pose_cut_waiting = false;
         std::vector<Frame> held;
         std::vector<std::uint8_t> held_written;
@@ -1377,7 +1376,6 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         state.actor =
             std::make_unique<Actor>(m.rig, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(in.actor) >> 4));
         state.units = measured;
-        state.ticked = false;
         state.marked = khdays_log_marks();
         if (m.trace)
             khdays_log("secondary trace: %s: a new actor for render object %p (%zu actors)", m.name.c_str(), in.actor,
@@ -1565,8 +1563,9 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             a.game_shell_open = &m.game_shell_open;
         }
     }
-    // on the Switch the tick after the first on the helper core, after this draw has drawn the last one
-    const bool later = khdays_tasks_later() != 0 && state.ticked && !m.trace && !m.debug;
+    // on the Switch every tick on the helper core, after this draw has drawn the last one (the first's start too:
+    // until it is done the cloth is drawn as animated)
+    const bool later = khdays_tasks_later() != 0 && !m.trace && !m.debug;
     if (busy) { // its tick still runs: the cloth as last drawn, this draw's cuts kept for the next
         state.cut_waiting = state.cut_waiting || a.cut;
         state.pose_cut_waiting = state.pose_cut_waiting || a.pose_cut;
@@ -1589,7 +1588,6 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     }
     if (!busy && !later)
         state.actor->update(a);
-    state.ticked = true;
     if (const u32 mark = khdays_log_marks(); !busy && mark != state.marked) {
         state.marked = mark;
         std::string room_now;

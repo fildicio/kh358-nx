@@ -20,6 +20,9 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p);
 /* The buffer for the shaders' hd binding ({0, 0} before a sync made it). */
 DkBufExtents khdays_hd_nx_buffer(void);
 
+/* Counts every change to the buffer's pictures (placed, refilled, moved): equal counts, the same texels. */
+uint32_t khdays_hd_nx_changes(void);
+
 /* How many replacements the buffer's table has entries for (a polygon's replacement past it: drawn
  * without, -1). */
 uint32_t khdays_hd_nx_entries(void);

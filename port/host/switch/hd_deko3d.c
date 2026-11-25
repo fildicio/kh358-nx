@@ -37,6 +37,7 @@ static struct {
     uint32_t end;   /* the texels used, from 1 (WHITE at 0) */
     uint32_t known; /* the replacements with an entry written */
     uint32_t now;   /* the frame, for the on-demand pictures drawn in it */
+    uint32_t changes; /* anything placed, refilled or moved: a reused 2D's images may differ */
     int full_said, table_said;
 } hd;
 
@@ -86,6 +87,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     uint8_t *out = (uint8_t *)(table() + TABLE * 4u + places[id]);
     const uint32_t bytes = (uint32_t)(r->width * r->height) * 4u;
     const uint32_t smaller = words_of(id, r) * 4u - bytes;
+    ++hd.changes;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
     memcpy(out, r->rgba, bytes);
@@ -140,6 +142,7 @@ static uint64_t place_wanted(uint32_t entries)
 /* Every picture off the GPU (a block made again, or emptied). */
 static void forget_all(uint32_t entries)
 {
+    ++hd.changes;
     for (uint32_t id = 0; id < entries; ++id) {
         places[id] = NOWHERE;
         write_entry(id);
@@ -161,6 +164,7 @@ static int make_block(uint32_t words)
     }
     hd.block = block;
     hd.words = words;
+    ++hd.changes;
     return 1;
 }
 
@@ -275,6 +279,11 @@ DkBufExtents khdays_hd_nx_buffer(void)
         extents.size = (TABLE * 4u + hd.end) * 4u;
     }
     return extents;
+}
+
+uint32_t khdays_hd_nx_changes(void)
+{
+    return hd.changes;
 }
 
 uint32_t khdays_hd_nx_entries(void)

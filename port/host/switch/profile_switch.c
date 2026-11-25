@@ -110,7 +110,7 @@ static const char settings_default_file[] =
     "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n"
     "gpu2d = on             # on: the GPU composes the 2D screens; off: the CPU does (slower)\n"
     "session_log = off      # on: the game's own log (mods, models) to logs/session-*.log\n"
-    "fast_clocks = on       # on: CPU 1785, GPU 768, memory 1600 MHz while playing (more speed, more battery)\n"
+    "fast_clocks = on       # on: CPU 1785, GPU 384, memory 1600 MHz while playing (more speed, more battery)\n"
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
     "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n";
 

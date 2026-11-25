@@ -95,7 +95,20 @@ static struct {
     uint32_t area_at[AREAS], fixed_bytes;
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
     int version_valid;
+    unsigned dispatched; /* the engines the pending submit composes (0: both reused, no fence) */
 } nx;
+
+/* What each engine's image was composed from: its description buffer, its pages' versions, the HD
+ * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
+static struct {
+    int valid;
+    uint32_t bytes, hd_changes;
+    uint32_t pages[KHDAYS_FRAME_2D_PAGES];
+    uint8_t desc[DESC_ROOM];
+} made[2];
+static uint8_t built[DESC_ROOM];
+static uint8_t layer3d_made[SCREEN_BYTES];
+static int layer3d_valid;
 
 static void give_up(const char *why)
 {
@@ -179,11 +192,11 @@ static int open_nx(void)
     return 1;
 }
 
-/* Engine `e`'s description buffer: the description as the CPU's split composes it, the palettes, the
- * elements, the parts left out. Returns its bytes; 0: no room. */
+/* Engine `e`'s description buffer, built in `built`: the description as the CPU's split composes it, the
+ * palettes, the elements, the parts left out. Returns its bytes; 0: no room. */
 static uint32_t write_desc(const KhdaysFramePackage *p, int e)
 {
-    uint8_t *const out = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESC + (size_t)e * DESC_ROOM;
+    uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
     const int left = p->desc2d[e][KD_LEFT_OUT] != 0;
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
@@ -218,12 +231,39 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
     return n;
 }
 
-int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
+/* The engines' areas, each engine's own and the VRAM display both bind. */
+static const int engine_areas[2][5] = {{ABG, AOBJ, ABGEXT, AOBJEXT, VRAM}, {BBG, BOBJ, BBGEXT, BOBJEXT, VRAM}};
+
+/* Whether engine `e`'s image, composed from made[e], is what package `p` composes (its description
+ * buffer already in `built`, `bytes` long). */
+static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same)
+{
+    if (!made[e].valid || made[e].bytes != bytes || (e == 0 && !layer3d_same)) {
+        return 0;
+    }
+    if (p->desc2d[e][KD_ELEMENTS] != 0 && made[e].hd_changes != khdays_hd_nx_changes()) {
+        return 0;
+    }
+    for (int k = 0; k < 5; ++k) {
+        const int a = engine_areas[e][k];
+        for (int n = 0; n < area[a].pages; ++n) {
+            if (made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n]) {
+                return 0;
+            }
+        }
+    }
+    return memcmp(made[e].desc, built, bytes) == 0;
+}
+
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current)
 {
     uint8_t *fixed;
     DkGpuAddr fixed_gpu;
     uint32_t desc_bytes[2];
+    unsigned dispatch = 0;
+    int layer3d_same;
     const DkBufExtents hd = khdays_hd_nx_buffer();
+    *current = 0;
     if (nx.state < 0 || hd.size == 0) {
         return 0;
     }
@@ -241,10 +281,31 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
 
-    desc_bytes[0] = write_desc(p, 0);
-    desc_bytes[1] = write_desc(p, 1);
-    if (desc_bytes[0] == 0 || desc_bytes[1] == 0) {
-        return 0; /* more elements than the room: the CPU composes this frame */
+    layer3d_same = layer3d_valid && memcmp(layer3d_made, p->layer3d, SCREEN_BYTES) == 0;
+    for (int e = 0; e < 2; ++e) {
+        desc_bytes[e] = write_desc(p, e);
+        if (desc_bytes[e] == 0) {
+            made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
+            return 0; /* more elements than the room: the CPU composes this frame */
+        }
+        if (engine_same(p, e, desc_bytes[e], layer3d_same)) {
+            *current |= 1u << e; /* its image is this package's already */
+        } else if (want & (1u << e)) {
+            /* composed now: what it is made from kept, its description handed to the GPU */
+            dispatch |= 1u << e;
+            *current |= 1u << e;
+            made[e].valid = 1;
+            made[e].bytes = desc_bytes[e];
+            made[e].hd_changes = khdays_hd_nx_changes();
+            memcpy(made[e].desc, built, desc_bytes[e]);
+            memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
+            memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
+        }
+    }
+    nx.dispatched = dispatch;
+    nx.pending = 1;
+    if (dispatch == 0) {
+        return 1; /* nothing to compose: the images (and their copies) are this package's */
     }
 
     /* the 2D memory's pages that changed, each into its area's buffer */
@@ -258,7 +319,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
         }
     }
     nx.version_valid = 1;
-    memcpy(fixed + AT_LAYER3D, p->layer3d, SCREEN_BYTES);
+    if ((dispatch & 1u) && !layer3d_same) {
+        memcpy(fixed + AT_LAYER3D, p->layer3d, SCREEN_BYTES);
+        memcpy(layer3d_made, p->layer3d, SCREEN_BYTES);
+        layer3d_valid = 1;
+    }
 
     for (int e = 0; e < 2; ++e) {
         Compose2dParams cp;
@@ -288,6 +353,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
         for (int e = 0; e < 2; ++e) {
             const int b = e != 0;
+            if (!(dispatch & (1u << e))) {
+                continue;
+            }
             const DkResHandle dummy = dkMakeImageHandle(0);
             const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy, dummy};
             const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)e * 0x100u, 0x100};
@@ -309,6 +377,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         for (int e = 0; e < 2; ++e) {
             DkImageView view;
+            if (!(dispatch & (1u << e))) {
+                continue; /* its copy is the reused image's already */
+            }
             const DkImageRect rect = {0, 0, 0, W, H, 1};
             const DkCopyBuf dst = {dkMemBlockGetGpuAddr(nx.screens) + (DkGpuAddr)e * SCREEN_BYTES, 0, 0};
             dkImageViewDefaults(&view, &nx.out[e]);
@@ -321,7 +392,6 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
-    nx.pending = 1;
     return 1;
 }
 
@@ -332,7 +402,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         return 0;
     }
     nx.pending = 0;
-    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
+    if (nx.dispatched != 0 && dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
         give_up("the GPU did not finish the 2D in 100 ms");
         return 0;
     }
@@ -343,7 +413,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
     armDCacheFlush((void *)screens, 2 * SCREEN_BYTES + 32u);
     memcpy(out_a, screens, SCREEN_BYTES);
     memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
-    {
+    if (nx.dispatched != 0) {
         /* the GPU's own time for both engines (reports are {value, timestamp}, 614.4 MHz ticks) */
         static uint64_t ticks;
         static uint32_t composed;

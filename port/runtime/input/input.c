@@ -84,6 +84,10 @@ static KhdaysInputSnapshot snapshot; /* the host's input, taken at the latch */
 static KhdaysInputSnapshot previous; /* the one taken at the latch before */
 static KhdaysMenuStepper menu;       /* the command menu on the D-pad */
 static KhdaysLockSequencer lock;     /* lock-on on its own buttons */
+/* the game frame (+1, 0 none) of the lock-on button's last R: Days' camera resets on an R, which only the player's
+ * own R (the right stick's click) should do */
+static u32 lock_r_at;
+#define LOCK_R_FRAMES 4u
 static u16 latched;                  /* the DS buttons for this game frame */
 static int latched_unread;           /* Pad_Sample has not read KEYINPUT yet */
 static u32 pad_samples;              /* game frames so far (Pad_Sample calls) */
@@ -399,7 +403,15 @@ static u16 player_buttons(void)
     if (lock.let_go) {
         khdays_controls_lock_let_go();
     }
+    if ((lock_buttons & KHDAYS_KEY_R) != 0 && (buttons & KHDAYS_KEY_R) == 0) {
+        lock_r_at = khdays_input_game_frames() + 1u;
+    }
     return (u16)(buttons | lock_buttons);
+}
+
+int khdays_input_lock_r_recent(void)
+{
+    return lock_r_at != 0 && khdays_input_game_frames() + 1u - lock_r_at <= LOCK_R_FRAMES;
 }
 
 /* The ARM7's word for a set of buttons: X and Y released unless held (active

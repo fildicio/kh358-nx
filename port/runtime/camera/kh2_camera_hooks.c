@@ -278,6 +278,10 @@ static int host_paused(void)
 void khdays_kh2_camera_follow(int camera, int input_off, int bits)
 {
     int *cam = KHDAYS_W(camera);
+    /* With lock-on on its own buttons, its R presses lock on and do not turn Days' camera behind the player */
+    if ((khdays_input_snapshot()->enhancements & KHDAYS_ENH_SEPARATE_LOCK_ON) != 0 && khdays_input_lock_r_recent()) {
+        cam[WORD_FLAGS] &= ~FLAG_RESET;
+    }
     if (!claims_camera(cam)) {
         return;
     }

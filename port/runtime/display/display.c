@@ -157,32 +157,33 @@ static int software_3d_off;    /* the window draws the 3D itself, so layer3d is 
 /* Whether this VBlank shows the last frame drawn again: nothing the display
  * reads has changed since (and no new 3D list is swapped in now). When
  * something has changed, what it reads now is kept for the next VBlank's
- * comparison. */
+ * comparison: only the parts that changed are copied (a frame's new 3D list
+ * changes the registers, not the ~700 KB of VRAM). */
+static int same_part(void *mine, const void *now, size_t size)
+{
+    if (memcmp(mine, now, size) == 0) {
+        return 1;
+    }
+    memcpy(mine, now, size);
+    return 0;
+}
+
 static int unchanged(void)
 {
-    int same = last_drawn.valid && !khdays_g3d_swap_pending() && last_drawn.layer3d_version == layer3d_version &&
-               memcmp(last_drawn.io_a, khdays_io_host, sizeof(last_drawn.io_a)) == 0 &&
-               memcmp(last_drawn.io_b, khdays_io_host + 0x1000, sizeof(last_drawn.io_b)) == 0 &&
-               memcmp(last_drawn.vramcnt, khdays_io_host + 0x240, sizeof(last_drawn.vramcnt)) == 0 &&
-               memcmp(last_drawn.io3d, khdays_io_host + 0x300, sizeof(last_drawn.io3d)) == 0 &&
-               memcmp(last_drawn.palette, (const u8 *)KHDAYS_W(0x05000000), sizeof(last_drawn.palette)) == 0 &&
-               memcmp(last_drawn.oam, (const u8 *)KHDAYS_W(0x07000000), sizeof(last_drawn.oam)) == 0;
-    for (int bank = 0; bank < KHDAYS_VRAM_BANKS && same; ++bank) {
-        same = memcmp(last_drawn.vram + khdays_vram_bank_offset[bank], khdays_vram_bank(bank),
-                      khdays_vram_bank_size[bank]) == 0;
+    int same = last_drawn.valid && !khdays_g3d_swap_pending() && last_drawn.layer3d_version == layer3d_version;
+    same &= same_part(last_drawn.io_a, khdays_io_host, sizeof(last_drawn.io_a));
+    same &= same_part(last_drawn.io_b, khdays_io_host + 0x1000, sizeof(last_drawn.io_b));
+    same &= same_part(last_drawn.vramcnt, khdays_io_host + 0x240, sizeof(last_drawn.vramcnt));
+    same &= same_part(last_drawn.io3d, khdays_io_host + 0x300, sizeof(last_drawn.io3d));
+    same &= same_part(last_drawn.palette, (const u8 *)KHDAYS_W(0x05000000), sizeof(last_drawn.palette));
+    same &= same_part(last_drawn.oam, (const u8 *)KHDAYS_W(0x07000000), sizeof(last_drawn.oam));
+    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        same &= same_part(last_drawn.vram + khdays_vram_bank_offset[bank], khdays_vram_bank(bank),
+                          khdays_vram_bank_size[bank]);
     }
     if (same) {
         ++last_drawn.alike;
         return 1;
-    }
-    memcpy(last_drawn.io_a, khdays_io_host, sizeof(last_drawn.io_a));
-    memcpy(last_drawn.io_b, khdays_io_host + 0x1000, sizeof(last_drawn.io_b));
-    memcpy(last_drawn.vramcnt, khdays_io_host + 0x240, sizeof(last_drawn.vramcnt));
-    memcpy(last_drawn.io3d, khdays_io_host + 0x300, sizeof(last_drawn.io3d));
-    memcpy(last_drawn.palette, (const u8 *)KHDAYS_W(0x05000000), sizeof(last_drawn.palette));
-    memcpy(last_drawn.oam, (const u8 *)KHDAYS_W(0x07000000), sizeof(last_drawn.oam));
-    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        memcpy(last_drawn.vram + khdays_vram_bank_offset[bank], khdays_vram_bank(bank), khdays_vram_bank_size[bank]);
     }
     last_drawn.layer3d_version = layer3d_version;
     last_drawn.valid = 1;

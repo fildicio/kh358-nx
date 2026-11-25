@@ -18,4 +18,5 @@ while read -r _ local_sha _ remote_sha; do
 done
 HOOK
 chmod +x "${hook}"
-echo "installed ${hook}"
+git config merge.ours.driver true   # .gitattributes: README.md keeps this fork's version in merges
+echo "installed ${hook} and the README merge driver"

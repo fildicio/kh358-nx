@@ -43,3 +43,10 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
 
 ## Working with Filippo
 - He is a junior developer: short answers, explain the why in one line and name the concept.
+
+## GPU compute shaders on the Switch (Phase 3)
+- `scripts/gen-switch-compute.py` turns the PC's SPIR-V (`port/host/render/generated/*_cs.h`) into
+  `port/switch/shaders/<name>.comp.glsl` (committed; rerun after upstream shader changes).
+- It runs `scripts/spirv-exact-idiv.py` first: uam's integer division is a float estimate and can be off by one.
+  Hand-written GLSL for uam must divide only by powers of two (use shifts).
+- `port/host/switch/raster3d_deko3d.c` drives raster3d + finish3d; `settings.ini` `gpu3d = on|off`.

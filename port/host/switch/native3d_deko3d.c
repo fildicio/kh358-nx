@@ -1,0 +1,792 @@
+/* The 3D list drawn by the Switch GPU's own rasterizer: host/render/gpu_native3d.c through deko3d. Each
+ * polygon a fan of triangles, drawn in the list's order, with the DS's per-pixel rules a fragment shader
+ * cannot carry in the GPU's fixed stages: the depth test, the polygon IDs and shadow masks in the stencil,
+ * the blending into native3d.hlsl's six targets; consecutive polygons drawn alike are one draw.
+ * native3d_pack.comp then makes raster3d's two targets from them, and raster3d.comp resumes from those for
+ * the polygons it cannot draw (the native sequences, the mods' clip volumes).
+ *
+ * The draws are gpu_native3d.c's build, word for word; what differs is deko3d's: no pipeline objects (each
+ * draw binds the state its key says, when it changes), the targets made once at the widest picture, and
+ * the clip space's y the other way (deko3d's upper-left origin puts -1 at the top, the PC's SDL GPU +1). */
+#include "native3d_deko3d.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../gfx/character_shadow.h"
+#include "../../runtime/display/frame_package.h"
+#include "native3d_frag_dksh.h"
+#include "native3d_pack_comp_dksh.h"
+#include "native3d_rear_frag_dksh.h"
+#include "native3d_rear_vert_dksh.h"
+#include "native3d_vert_dksh.h"
+#include "native3d_z_frag_dksh.h"
+
+/* raster3d_deko3d.c's */
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at);
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
+void log_present(const char *format, ...);
+
+#define TARGETS 6
+#define H KHDAYS_FRAME_H
+/* the most draws a picture records (raster3d_deko3d.c's command memory holds them); more: raster3d.comp's */
+#define MAX_DRAWS 2000
+#define PARAMS_BYTES 0x100u
+#define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+
+/* The shaders' constant buffer (shaders/native3d_params.hlsli), register for register. */
+typedef struct Params {
+    uint32_t scale, width, height, disp3dcnt, swap_params, alpha_ref, clear_color, clear_depth, smooth;
+    int32_t origin_x;
+    uint32_t fine, outputs;
+    float to_clip[4];
+    uint32_t toon[16];
+} Params;
+
+/* gpu_native3d.c's keys, outputs and draws (it says what each is). */
+enum { DEPTH_LESS, DEPTH_EQUAL, DEPTH_ALWAYS };
+enum {
+    STENCIL_OPAQUE,
+    STENCIL_SAME_ID,
+    STENCIL_ANY_ID,
+    STENCIL_MASK,
+    STENCIL_SHADOW_PRE,
+    STENCIL_SHADOW,
+    STENCIL_EFFECT
+};
+enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EFFECT_REPLACE, EFFECT_DEPTH_ONLY };
+#define OUT_FIRST 1
+#define OUT_FOG 2
+#define OUT_IDS 4
+#define OUT_DEPTH 8
+#define OUTPUTS 16
+#define KEY(depth, write, stencil, blending, outputs, z)                                                               \
+    ((depth) | (write) << 2 | (stencil) << 3 | (blending) << 6 | (outputs) << 7 | (z) << 11)
+#define EFFECT_KEY(key, effect) ((key) | (effect) << 12)
+#define CLEAR_MASKS (-1)
+#define CLEAR_TRANSLUCENT (-2)
+#define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
+
+static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
+                                               DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
+                                               DkImageFormat_RGBA8_Unorm, DkImageFormat_R32_Float};
+static const int target_output[TARGETS] = {0, OUT_FIRST, OUT_FOG, OUT_IDS, 0, OUT_DEPTH};
+
+enum { SHADERS_POLYGON, SHADERS_POLYGON_Z, SHADERS_REAR };
+
+/* What a draw's key binds: gpu_native3d.c's pipeline, as deko3d's states. */
+typedef struct State {
+    DkDepthStencilState depth;
+    DkBlendState blend[TARGETS];
+    DkColorState color;
+    DkColorWriteState write;
+    uint8_t write_mask, compare_mask; /* the stencil's */
+    int shaders;
+} State;
+
+static struct {
+    DkDevice device;
+    DkMemBlock code, params, images, corners;
+    uint32_t corners_bytes;
+    DkShader vs, ps, ps_z, rear_vs, rear_ps, pack;
+    DkImage target[TARGETS], depth;
+    DkImageView target_view[TARGETS], depth_view;
+    int max_columns;
+    int outputs; /* the prepared picture's OUT_* */
+} n3;
+
+typedef struct Draw {
+    uint32_t first, count; /* corners */
+    int key;               /* the polygon state's, or CLEAR_* */
+    uint8_t reference;     /* the stencil's */
+    uint8_t alone;         /* no other polygon joins it */
+} Draw;
+static uint32_t *corners;
+static uint32_t corner_count, corner_room;
+static Draw *draws;
+static int draw_count, draw_room;
+static int *run;
+static int run_count, run_room;
+static int run_opaque_key, run_translucent_key;
+static uint8_t run_opaque_reference, run_translucent_reference;
+
+static void close_nx(void)
+{
+    DkMemBlock *blocks[] = {&n3.code, &n3.params, &n3.images, &n3.corners};
+    for (unsigned i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
+        if (*blocks[i] != NULL) {
+            dkMemBlockDestroy(*blocks[i]);
+            *blocks[i] = NULL;
+        }
+    }
+    n3.corners_bytes = 0;
+}
+
+/* The corners' block, grown to hold `bytes` (made again, larger, when it does not). */
+static int corners_room(uint32_t bytes)
+{
+    if (bytes <= n3.corners_bytes) {
+        return 1;
+    }
+    if (n3.corners != NULL) {
+        dkMemBlockDestroy(n3.corners);
+    }
+    n3.corners_bytes = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
+    n3.corners = khdays_nx_make_block(n3.device, n3.corners_bytes,
+                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (n3.corners == NULL) {
+        n3.corners_bytes = 0;
+        return 0;
+    }
+    return 1;
+}
+
+int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor *descriptors)
+{
+    const unsigned code_bytes = native3d_vert_dksh_size + native3d_frag_dksh_size + native3d_z_frag_dksh_size +
+                                native3d_rear_vert_dksh_size + native3d_rear_frag_dksh_size +
+                                native3d_pack_comp_dksh_size + 6u * DK_SHADER_CODE_ALIGNMENT;
+    DkImageLayoutMaker maker;
+    DkImageLayout layout[TARGETS + 1];
+    uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
+    n3.device = device;
+    n3.max_columns = max_columns;
+    n3.code = khdays_nx_make_block(device, code_bytes,
+                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (n3.code == NULL || n3.params == NULL || !corners_room(1u << 16) ||
+        !khdays_nx_load_shader(n3.code, native3d_vert_dksh, native3d_vert_dksh_size, &n3.vs, &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_frag_dksh, native3d_frag_dksh_size, &n3.ps, &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_z_frag_dksh, native3d_z_frag_dksh_size, &n3.ps_z, &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_rear_vert_dksh, native3d_rear_vert_dksh_size, &n3.rear_vs,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_rear_frag_dksh, native3d_rear_frag_dksh_size, &n3.rear_ps,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_pack_comp_dksh, native3d_pack_comp_dksh_size, &n3.pack,
+                               &code_at)) {
+        close_nx();
+        return 0;
+    }
+    /* the six targets, drawn into and read by the pack, and the depth and stencil */
+    for (int i = 0; i <= TARGETS; ++i) {
+        dkImageLayoutMakerDefaults(&maker, device);
+        maker.flags = i < TARGETS ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore : DkImageFlags_UsageRender;
+        maker.format = i < TARGETS ? formats[i] : DkImageFormat_ZF32_X24S8;
+        maker.dimensions[0] = (uint32_t)max_columns;
+        maker.dimensions[1] = H;
+        dkImageLayoutInitialize(&layout[i], &maker);
+        at = ALIGN(at, dkImageLayoutGetAlignment(&layout[i]));
+        offset[i] = at;
+        at += (uint32_t)dkImageLayoutGetSize(&layout[i]);
+    }
+    n3.images = khdays_nx_make_block(device, at, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (n3.images == NULL) {
+        close_nx();
+        return 0;
+    }
+    for (int i = 0; i < TARGETS; ++i) {
+        dkImageInitialize(&n3.target[i], &layout[i], n3.images, offset[i]);
+        dkImageViewDefaults(&n3.target_view[i], &n3.target[i]);
+        dkImageDescriptorInitialize(&descriptors[i], &n3.target_view[i], true, false);
+    }
+    dkImageInitialize(&n3.depth, &layout[TARGETS], n3.images, offset[TARGETS]);
+    dkImageViewDefaults(&n3.depth_view, &n3.depth);
+    return 1;
+}
+
+int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden)
+{
+    const int32_t raster3d_only = KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_CLIP | (KHDAYS_G3D_SHADOW_RECEIVER & ~hidden);
+    for (int i = 0; i < list->npolys; ++i) {
+        if (list->polys[i].flags & raster3d_only) {
+            return i;
+        }
+    }
+    return list->npolys;
+}
+
+int khdays_native3d_nx_draws(void)
+{
+    return draw_count;
+}
+
+/* ---- the states (gpu_native3d.c's polygon_targets, effect_targets, make_full, polygon_pipeline) ---- */
+
+static void blend(DkBlendState *b, DkBlendFactor src, DkBlendFactor dst, DkBlendFactor src_alpha,
+                  DkBlendFactor dst_alpha, DkBlendOp alpha_op)
+{
+    dkBlendStateDefaults(b);
+    dkBlendStateSetOps(b, DkBlendOp_Add, alpha_op);
+    dkBlendStateSetFactors(b, src, dst, src_alpha, dst_alpha);
+}
+
+static void polygon_targets(State *s, int colours, int depth_written, int blending, int out)
+{
+    for (int i = 0; i < TARGETS; ++i) {
+        dkColorWriteStateSetMask(&s->write, (uint32_t)i,
+                                 colours && (target_output[i] & ~out) == 0 ? DkColorMask_RGBA : 0);
+    }
+    blend(&s->blend[0], DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_Zero, DkBlendFactor_InvSrcAlpha,
+          DkBlendOp_Add);
+    blend(&s->blend[1], DkBlendFactor_InvDstAlpha, DkBlendFactor_One, DkBlendFactor_InvDstAlpha, DkBlendFactor_One,
+          DkBlendOp_Add);
+    for (int i = 2; i <= 3; ++i) {
+        blend(&s->blend[i], DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha, DkBlendFactor_One, DkBlendFactor_Zero,
+              DkBlendOp_Add);
+    }
+    blend(&s->blend[4], DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One, DkBlendFactor_Zero,
+          blending ? DkBlendOp_Max : DkBlendOp_Add);
+    for (int i = 0; i <= 4; ++i) {
+        dkColorStateSetBlendEnable(&s->color, (uint32_t)i, true);
+    }
+    dkColorWriteStateSetMask(&s->write, 5, colours && depth_written && (out & OUT_DEPTH) ? DkColorMask_R : 0);
+}
+
+static void effect_targets(State *s, int effect, int depth_written, int out)
+{
+    DkBlendFactor src = DkBlendFactor_One, dst = DkBlendFactor_InvSrcAlpha;
+    DkBlendOp op = DkBlendOp_Add;
+    for (int i = 0; i < TARGETS; ++i) {
+        dkColorWriteStateSetMask(&s->write, (uint32_t)i, 0);
+    }
+    switch (effect) {
+    case EFFECT_ADD: dst = DkBlendFactor_One; break;
+    case EFFECT_SUBTRACT:
+        dst = DkBlendFactor_One;
+        op = DkBlendOp_RevSub;
+        break;
+    case EFFECT_DARKEN: src = DkBlendFactor_Zero; break;
+    case EFFECT_REPLACE: dst = DkBlendFactor_Zero; break;
+    default: break;
+    }
+    if (effect != EFFECT_DEPTH_ONLY) {
+        dkColorWriteStateSetMask(&s->write, 0, DkColorMask_RGBA);
+        dkColorStateSetBlendEnable(&s->color, 0, true);
+        dkBlendStateDefaults(&s->blend[0]);
+        dkBlendStateSetOps(&s->blend[0], op, DkBlendOp_Add);
+        dkBlendStateSetFactors(&s->blend[0], src, dst, DkBlendFactor_Zero, DkBlendFactor_One);
+    }
+    dkColorWriteStateSetMask(&s->write, 5, depth_written && (out & OUT_DEPTH) ? DkColorMask_R : 0);
+}
+
+static int effect_blend(const KhdaysG3dPolygon *p)
+{
+    static int said;
+    if (p->flags & KHDAYS_G3D_EFFECT_DEPTH_ONLY) {
+        return EFFECT_DEPTH_ONLY;
+    }
+    switch (p->pltt & 0xffu) {
+    case 0x44: return EFFECT_ALPHA;
+    case 0x48: return EFFECT_ADD;
+    case 0x42: return EFFECT_SUBTRACT;
+    case 0x46: return EFFECT_DARKEN;
+    case 0x88: return EFFECT_REPLACE;
+    default:
+        if (!said) {
+            said = 1;
+            log_present("native3d: a KH2 effect's GS blend %02x drawn as 44 (said once)", (unsigned)(p->pltt & 0xffu));
+        }
+        return EFFECT_ALPHA;
+    }
+}
+
+static void stencil_ops(State *s, DkCompareOp compare, DkStencilOp pass, DkStencilOp depth_fail)
+{
+    s->depth.stencilFrontFailOp = s->depth.stencilBackFailOp = DkStencilOp_Keep;
+    s->depth.stencilFrontPassOp = s->depth.stencilBackPassOp = pass;
+    s->depth.stencilFrontDepthFailOp = s->depth.stencilBackDepthFailOp = depth_fail;
+    s->depth.stencilFrontCompareOp = s->depth.stencilBackCompareOp = compare;
+}
+
+/* `key`'s state: a polygon's (KEY, EFFECT_KEY), or a whole-target triangle's (CLEAR_*, REAR with `out`). */
+static void state_for(int key, int out, State *s)
+{
+    memset(s, 0, sizeof(*s));
+    dkDepthStencilStateDefaults(&s->depth);
+    s->depth.stencilTestEnable = true;
+    dkColorStateDefaults(&s->color);
+    dkColorWriteStateDefaults(&s->write);
+    for (int i = 0; i < TARGETS; ++i) {
+        dkBlendStateDefaults(&s->blend[i]);
+    }
+    s->compare_mask = 0xff;
+    s->write_mask = 0x7f;
+    if (key < 0) {
+        /* the rear plane writes the picture's targets, depth and stencil; a clear only its stencil bit */
+        const int clear_bit = key == CLEAR_MASKS ? 0x80 : key == CLEAR_TRANSLUCENT ? 0x40 : 0;
+        s->shaders = SHADERS_REAR;
+        s->depth.depthCompareOp = DkCompareOp_Always;
+        s->depth.depthWriteEnable = clear_bit == 0;
+        for (int i = 0; i < TARGETS; ++i) {
+            dkColorWriteStateSetMask(&s->write, (uint32_t)i,
+                                     clear_bit == 0 && (target_output[i] & ~out) == 0 ? DkColorMask_RGBA : 0);
+        }
+        if (clear_bit != 0) {
+            stencil_ops(s, DkCompareOp_Always, DkStencilOp_Zero, DkStencilOp_Zero);
+            s->write_mask = (uint8_t)clear_bit;
+        } else {
+            stencil_ops(s, DkCompareOp_Always, DkStencilOp_Replace, DkStencilOp_Replace);
+            s->write_mask = 0xff;
+        }
+        return;
+    }
+    {
+        static const DkCompareOp depth_ops[4] = {DkCompareOp_Less, DkCompareOp_Lequal, DkCompareOp_Always,
+                                                 DkCompareOp_Always};
+        const int compare = key & 3, write = (key >> 2) & 1, rules = (key >> 3) & 7, blending = (key >> 6) & 1;
+        const int key_out = (key >> 7) & (OUTPUTS - 1), z = (key >> 11) & 1, effect = key >> 12;
+        s->shaders = z ? SHADERS_POLYGON_Z : SHADERS_POLYGON;
+        s->depth.depthCompareOp = depth_ops[compare];
+        s->depth.depthWriteEnable = write != 0;
+        switch (rules) {
+        case STENCIL_SAME_ID:
+            stencil_ops(s, DkCompareOp_NotEqual, DkStencilOp_Replace, DkStencilOp_Keep);
+            s->compare_mask = 0x7f;
+            break;
+        case STENCIL_MASK:
+            stencil_ops(s, DkCompareOp_Always, DkStencilOp_Keep, DkStencilOp_Replace);
+            s->write_mask = 0x80;
+            break;
+        case STENCIL_SHADOW_PRE:
+            stencil_ops(s, DkCompareOp_Equal, DkStencilOp_Zero, DkStencilOp_Keep);
+            s->compare_mask = 0xbf;
+            s->write_mask = 0x80;
+            break;
+        case STENCIL_SHADOW:
+            stencil_ops(s, DkCompareOp_Equal, DkStencilOp_Replace, DkStencilOp_Keep);
+            s->compare_mask = 0x80;
+            break;
+        case STENCIL_EFFECT:
+            stencil_ops(s, DkCompareOp_Always, DkStencilOp_Keep, DkStencilOp_Keep);
+            s->write_mask = 0;
+            break;
+        default:
+            stencil_ops(s, DkCompareOp_Always, DkStencilOp_Replace, DkStencilOp_Keep);
+            break;
+        }
+        if (effect != EFFECT_NONE) {
+            effect_targets(s, effect, write, key_out);
+        } else {
+            polygon_targets(s, rules != STENCIL_MASK && rules != STENCIL_SHADOW_PRE, write, blending, key_out);
+        }
+    }
+}
+
+/* ---- the draws (gpu_native3d.c's, word for word) ---- */
+
+static int corners_for(uint32_t more)
+{
+    if (corner_count + more > corner_room) {
+        const uint32_t room = (corner_count + more) * 2u;
+        uint32_t *grown = (uint32_t *)realloc(corners, (size_t)room * 2u * sizeof(uint32_t));
+        if (grown == NULL) {
+            return 0;
+        }
+        corners = grown;
+        corner_room = room;
+    }
+    return 1;
+}
+
+static Draw *new_draw(int key, uint8_t reference, int alone)
+{
+    Draw *d;
+    if (draw_count == draw_room) {
+        const int room = draw_room > 0 ? draw_room * 2 : 256;
+        Draw *grown = (Draw *)realloc(draws, (size_t)room * sizeof(Draw));
+        if (grown == NULL) {
+            return NULL;
+        }
+        draws = grown;
+        draw_room = room;
+    }
+    d = &draws[draw_count++];
+    d->first = corner_count;
+    d->count = 0;
+    d->key = key;
+    d->reference = reference;
+    d->alone = (uint8_t)alone;
+    return d;
+}
+
+enum { PIXELS_ALL, PIXELS_OPAQUE, PIXELS_TRANSLUCENT };
+
+static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key, uint8_t reference, int alone)
+{
+    const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
+    Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
+    if (!corners_for(n)) {
+        return 0;
+    }
+    if (d == NULL || d->key != key || d->reference != reference || d->alone || alone) {
+        d = new_draw(key, reference, alone);
+        if (d == NULL) {
+            return 0;
+        }
+    }
+    for (int k = 1; k + 1 < p->count; ++k) {
+        uint32_t *c = corners + 2u * corner_count;
+        c[0] = (uint32_t)p->first;
+        c[1] = word;
+        c[2] = (uint32_t)(p->first + k);
+        c[3] = word;
+        c[4] = (uint32_t)(p->first + k + 1);
+        c[5] = word;
+        corner_count += 3u;
+    }
+    d->count += n;
+    return 1;
+}
+
+static int flush_run(const KhdaysG3dList *list)
+{
+    for (int k = 0; k < run_count; ++k) {
+        if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
+            return 0;
+        }
+    }
+    for (int k = 0; k < run_count; ++k) {
+        if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
+                         run_translucent_reference, 0)) {
+            return 0;
+        }
+    }
+    run_count = 0;
+    return 1;
+}
+
+static int add_to_run(const KhdaysG3dList *list, int index, int opaque_key, uint8_t opaque_reference,
+                      int translucent_key, uint8_t translucent_reference)
+{
+    if (run_count > 0 &&
+        (opaque_key != run_opaque_key || opaque_reference != run_opaque_reference ||
+         translucent_key != run_translucent_key || translucent_reference != run_translucent_reference)) {
+        if (!flush_run(list)) {
+            return 0;
+        }
+    }
+    if (run_count == run_room) {
+        const int room = run_room > 0 ? run_room * 2 : 64;
+        int *grown = (int *)realloc(run, (size_t)room * sizeof(int));
+        if (grown == NULL) {
+            return 0;
+        }
+        run = grown;
+        run_room = room;
+    }
+    run[run_count++] = index;
+    run_opaque_key = opaque_key;
+    run_opaque_reference = opaque_reference;
+    run_translucent_key = translucent_key;
+    run_translucent_reference = translucent_reference;
+    return 1;
+}
+
+static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t disp3dcnt, int out)
+{
+    const int zbuffer = (list->swap_params & 2u) == 0u;
+    static int said;
+    const int blending = (disp3dcnt & 8u) != 0;
+    int shadows = 0, masks = 0, markers = 0, lines = 0;
+    draw_count = 0;
+    corner_count = 0;
+    run_count = 0;
+    for (int i = 0; i < count; ++i) {
+        const uint32_t attr = list->polys[i].attr;
+        shadows |= ((attr >> 4) & 3u) == 3u && ((attr >> 24) & 63u) != 0u;
+    }
+    for (int i = 0; i < count; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        const uint32_t attr = p->attr, mode = (attr >> 4) & 3u, id = (attr >> 24) & 63u, alpha = (attr >> 16) & 31u;
+        const uint32_t format = (p->tex >> 26) & 7u;
+        const int textured = format != 0u && (disp3dcnt & 1u) != 0u;
+        const int marker = (p->flags & KHDAYS_G3D_MARKER) != 0;
+        const int depth_test = marker ? DEPTH_ALWAYS : (attr & 0x4000u) ? DEPTH_EQUAL : DEPTH_LESS;
+        const int z = zbuffer && depth_test != DEPTH_EQUAL;
+        const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
+        const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
+        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z);
+        const int translucent_key =
+            KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
+                out, z);
+        int ok;
+        if (p->flags & hidden) {
+            continue;
+        }
+        if (p->count < 1 || p->first < 0 || p->first > list->nverts - p->count || p->ymax < 0.0f ||
+            p->ymin >= (float)KHDAYS_FRAME_H) {
+            continue;
+        }
+        if (p->count < 3) {
+            ++lines;
+            continue;
+        }
+        if (p->flags & KHDAYS_G3D_EFFECT) {
+            const int effect_depth = (p->flags & KHDAYS_G3D_EFFECT_NO_DEPTH_TEST) ? DEPTH_ALWAYS : DEPTH_LESS;
+            const int effect_write = (p->flags & KHDAYS_G3D_EFFECT_DEPTH_WRITE) != 0;
+            if (run_count > 0 && !flush_run(list)) {
+                return 0;
+            }
+            if (!add_polygon(p, i, PIXELS_ALL,
+                             EFFECT_KEY(KEY(effect_depth, effect_write, STENCIL_EFFECT, blending, out, zbuffer),
+                                        effect_blend(p)),
+                             0, 0)) {
+                return 0;
+            }
+            continue;
+        }
+        if (mode != 3u && alpha == 31u &&
+            ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
+            if (!add_to_run(list, i, opaque_key, opaque_reference, translucent_key, (uint8_t)(0x40u | id))) {
+                return 0;
+            }
+            continue;
+        }
+        if (run_count > 0 && !flush_run(list)) {
+            return 0;
+        }
+        if (mode == 3u && id == 0u) {
+            if (!masks && new_draw(CLEAR_MASKS, 0, 1) == NULL) {
+                return 0;
+            }
+            masks = 1;
+            if (!add_polygon(p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80, 0)) {
+                return 0;
+            }
+            continue;
+        }
+        masks = 0;
+        if (marker && !markers) {
+            if (new_draw(CLEAR_TRANSLUCENT, 0, 1) == NULL) {
+                return 0;
+            }
+            markers = 1;
+        }
+        if (mode == 3u) {
+            ok = add_polygon(p, i, PIXELS_ALL, KEY(DEPTH_ALWAYS, 0, STENCIL_SHADOW_PRE, blending, out, z),
+                             (uint8_t)(0x80u | id), 1) &&
+                 add_polygon(p, i, PIXELS_ALL, KEY(depth_test, write_translucent, STENCIL_SHADOW, blending, out, z),
+                             (uint8_t)(0xc0u | id), 1);
+        } else if (alpha > 0u && alpha < 31u) {
+            ok = add_polygon(p, i, PIXELS_ALL, translucent_key, (uint8_t)(0x40u | id), 0);
+        } else {
+            ok = add_polygon(p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
+        }
+        if (!ok) {
+            return 0;
+        }
+    }
+    if (run_count > 0 && !flush_run(list)) {
+        return 0;
+    }
+    if (lines > 0 && !said) {
+        said = 1;
+        log_present("native3d: %d polygons of fewer than three corners not drawn (said once)", lines);
+    }
+    return 1;
+}
+
+int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden,
+                               const KhdaysNative3dNxFrame *frame)
+{
+    static int said;
+    uint32_t bytes;
+    if (n3.images == NULL || frame->width < 1 || frame->width > n3.max_columns) {
+        return 0;
+    }
+    n3.outputs = ((frame->clear_color >> 16) & 31u) == 0u || (frame->disp3dcnt & 0x4000u) ? OUT_FIRST : 0;
+    n3.outputs |= (frame->disp3dcnt & 0x80u) ? OUT_FOG : 0;
+    n3.outputs |= (frame->disp3dcnt & 0x20u) || count < list->npolys ? OUT_IDS : 0;
+    n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || count < list->npolys ? OUT_DEPTH : 0;
+    if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
+        return 0;
+    }
+    if (draw_count > MAX_DRAWS) {
+        if (!said) {
+            said = 1;
+            log_present("native3d: %d draws, more than %d: raster3d.comp draws such frames (said once)", draw_count,
+                        MAX_DRAWS);
+        }
+        return 0;
+    }
+    bytes = corner_count * 2u * (uint32_t)sizeof(uint32_t);
+    if (!corners_room(bytes)) {
+        return 0;
+    }
+    memcpy(dkMemBlockGetCpuAddr(n3.corners), corners, bytes);
+    return 1;
+}
+
+/* ---- the recording ---- */
+
+static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
+{
+    static const DkShader *shaders[3][2];
+    shaders[SHADERS_POLYGON][0] = &n3.vs;
+    shaders[SHADERS_POLYGON][1] = &n3.ps;
+    shaders[SHADERS_POLYGON_Z][0] = &n3.vs;
+    shaders[SHADERS_POLYGON_Z][1] = &n3.ps_z;
+    shaders[SHADERS_REAR][0] = &n3.rear_vs;
+    shaders[SHADERS_REAR][1] = &n3.rear_ps;
+    if (was == NULL || was->shaders != s->shaders) {
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
+    }
+    if (was == NULL || memcmp(&was->depth, &s->depth, sizeof(s->depth)) != 0) {
+        dkCmdBufBindDepthStencilState(cmd, &s->depth);
+    }
+    if (was == NULL || memcmp(was->blend, s->blend, sizeof(s->blend)) != 0) {
+        dkCmdBufBindBlendStates(cmd, 0, s->blend, TARGETS);
+    }
+    if (was == NULL || memcmp(&was->color, &s->color, sizeof(s->color)) != 0) {
+        dkCmdBufBindColorState(cmd, &s->color);
+    }
+    if (was == NULL || was->write.masks != s->write.masks) {
+        dkCmdBufBindColorWriteState(cmd, &s->write);
+    }
+}
+
+void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame, const DkBufExtents buffers[4],
+                               uint32_t targets, uint32_t out_color, uint32_t out_attr)
+{
+    const DkGpuAddr params_gpu = dkMemBlockGetGpuAddr(n3.params);
+    const DkBufExtents params = {params_gpu, PARAMS_BYTES};
+    const uint32_t cc = frame->clear_color, cd = frame->clear_depth & 0x7fffu;
+    const uint32_t alpha = (cc >> 16) & 31u, fog = (cc >> 15) & 1u, id = (cc >> 24) & 63u;
+    const uint32_t rear_depth = cd * 0x200u + ((cd + 1u) / 0x8000u) * 0x1ffu;
+    const DkImageView *views[TARGETS];
+    State states[2];
+    const State *was = NULL;
+    int bound_key = 0x7fffffff, reference = -1;
+    Params pr;
+    memset(&pr, 0, sizeof(pr));
+    pr.scale = 1;
+    pr.width = (uint32_t)frame->width;
+    pr.height = H;
+    pr.disp3dcnt = frame->disp3dcnt;
+    pr.swap_params = frame->swap_params;
+    pr.alpha_ref = frame->alpha_ref;
+    pr.clear_color = frame->clear_color;
+    pr.clear_depth = frame->clear_depth;
+    pr.smooth = frame->smooth;
+    pr.origin_x = frame->origin_x;
+    pr.fine = frame->fine;
+    pr.outputs = (uint32_t)n3.outputs;
+    /* a DS pixel's column and row to the clip space's -1..1, row 0 at -1 (deko3d's upper-left origin) */
+    pr.to_clip[0] = 2.0f / (float)frame->width;
+    pr.to_clip[1] = -2.0f * (float)frame->origin_x / (float)frame->width - 1.0f;
+    pr.to_clip[2] = -2.0f / (float)H; /* the same as the PC: the tested Switch picture was upside down otherwise */
+    pr.to_clip[3] = 1.0f;
+    memcpy(pr.toon, frame->toon, sizeof(pr.toon));
+    memcpy(dkMemBlockGetCpuAddr(n3.params), &pr, sizeof(pr));
+
+    for (int i = 0; i < TARGETS; ++i) {
+        views[i] = &n3.target_view[i];
+    }
+    dkCmdBufBindRenderTargets(cmd, views, TARGETS, &n3.depth_view);
+    {
+        const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)H, 0.0f, 1.0f};
+        const DkScissor scissor = {0, 0, (uint32_t)frame->width, H};
+        DkRasterizerState raster;
+        DkVtxAttribState attrib;
+        const DkVtxBufferState stride = {2u * sizeof(uint32_t), 0};
+        dkCmdBufSetViewports(cmd, 0, &viewport, 1);
+        dkCmdBufSetScissors(cmd, 0, &scissor, 1);
+        dkRasterizerStateDefaults(&raster);
+        raster.cullMode = DkFace_None;
+        raster.provokingVertex = DkProvokingVertex_First;
+        dkCmdBufBindRasterizerState(cmd, &raster);
+        /* each corner: its vertex and its polygon */
+        memset(&attrib, 0, sizeof(attrib));
+        attrib.bufferId = 0;
+        attrib.offset = 0;
+        attrib.size = DkVtxAttribSize_2x32;
+        attrib.type = DkVtxAttribType_Uint;
+        dkCmdBufBindVtxAttribState(cmd, &attrib, 1);
+        dkCmdBufBindVtxBufferState(cmd, &stride, 1);
+        dkCmdBufBindVtxBuffer(cmd, 0, dkMemBlockGetGpuAddr(n3.corners), n3.corners_bytes);
+    }
+    dkCmdBufBindUniformBuffers(cmd, DkStage_Vertex, 0, &params, 1);
+    dkCmdBufBindUniformBuffers(cmd, DkStage_Fragment, 0, &params, 1);
+    dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 0, buffers, 2);
+    dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 0, buffers, 4);
+
+    /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image
+     * drawn instead); an empty pixel (alpha 0) takes the first translucent colour drawn on it whole */
+    if (!(frame->disp3dcnt & 0x4000u)) {
+        const float cmax = frame->fine ? 255.0f : 63.0f;
+        float rgb[3], clear[TARGETS][4];
+        for (int c = 0; c < 3; ++c) {
+            const uint32_t v = (cc >> (5 * c)) & 31u;
+            rgb[c] = (float)(frame->fine ? (v << 3) | (v >> 2) : v != 0u ? v * 2u + 1u : 0u) / cmax;
+        }
+        memset(clear, 0, sizeof(clear));
+        if (alpha > 0u) {
+            clear[0][0] = rgb[0];
+            clear[0][1] = rgb[1];
+            clear[0][2] = rgb[2];
+            clear[1][3] = 1.0f;
+        } else {
+            clear[0][3] = 1.0f;
+        }
+        clear[2][0] = (float)fog;
+        clear[2][3] = 1.0f;
+        clear[3][0] = (float)id / 255.0f;
+        clear[3][3] = 1.0f;
+        clear[4][3] = (float)alpha / 31.0f;
+        clear[5][0] = (float)rear_depth;
+        for (int i = 0; i < TARGETS; ++i) {
+            if ((target_output[i] & ~n3.outputs) == 0) {
+                dkCmdBufClearColor(cmd, (uint32_t)i, DkColorMask_RGBA, clear[i]);
+            }
+        }
+    }
+    dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    if (frame->disp3dcnt & 0x4000u) {
+        state_for(REAR, n3.outputs, &states[0]);
+        bind_state(cmd, &states[0], NULL);
+        was = &states[0];
+        dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, states[0].write_mask, (uint8_t)id, states[0].compare_mask);
+        dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        bound_key = REAR;
+    }
+    for (int i = 0; i < draw_count; ++i) {
+        const Draw *d = &draws[i];
+        if (d->key != bound_key) {
+            State *s = &states[was == &states[0] ? 1 : 0];
+            state_for(d->key, n3.outputs, s);
+            bind_state(cmd, s, was);
+            was = s;
+            bound_key = d->key;
+            reference = -1;
+        }
+        if (reference != (int)d->reference) {
+            dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, was->write_mask, d->reference, was->compare_mask);
+            reference = (int)d->reference;
+        }
+        if (d->key < 0) {
+            dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        } else {
+            dkCmdBufDraw(cmd, DkPrimitive_Triangles, d->count, 1, d->first, 0);
+        }
+    }
+
+    /* the targets into raster3d's two, once the drawing is done */
+    dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    {
+        const DkShader *pack[] = {&n3.pack};
+        DkResHandle images[TARGETS + 2];
+        for (int i = 0; i < TARGETS; ++i) {
+            images[i] = dkMakeImageHandle(targets + (uint32_t)i);
+        }
+        images[TARGETS] = dkMakeImageHandle(out_color);
+        images[TARGETS + 1] = dkMakeImageHandle(out_attr);
+        dkCmdBufBindShaders(cmd, DkStageFlag_Compute, pack, 1);
+        dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, &buffers[2], 1);
+        dkCmdBufBindUniformBuffers(cmd, DkStage_Compute, 0, &params, 1);
+        dkCmdBufBindImages(cmd, DkStage_Compute, 0, images, TARGETS + 2);
+        dkCmdBufDispatchCompute(cmd, ((uint32_t)frame->width + 7u) / 8u, (H + 7u) / 8u, 1);
+    }
+    dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+}

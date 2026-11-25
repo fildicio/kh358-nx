@@ -80,6 +80,7 @@ typedef struct {
     int session_log;      /* 1: the game's own log (khdays_log) to logs/session-*.log */
     int fast_clocks;      /* 1: khdays_switch_sys_fast_clocks at start */
     int hd_graphics;      /* 1: the mods' models and textures drawn (KHDAYS_HOST_HD_GRAPHICS); the GPU's 3D only */
+    int native3d;         /* 1: the GPU's own triangles draw the 3D (native3d_deko3d.c), raster3d.comp the rest */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 768, memory 1600 MHz while the game runs (settings.ini fast_clocks), put back at exit */
 int khdays_switch_sys_fast_clocks(void);

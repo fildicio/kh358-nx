@@ -913,13 +913,68 @@ static void check_gpu2d(void)
     }
 }
 
+/* The package's 3D submitted before the pending pass (early_3d), placed with the last composition's HUD
+ * shapes, so the GPU draws it while the CPU runs that pass; kept when this package's composition has the
+ * same shapes, else dropped and drawn again (the HUD placed by the right ones). */
+static int early3d;
+static KhdaysShape3d *guess_shapes;
+static int guess_count, guess_room, guess_lower_whole;
+static unsigned early_kept, early_dropped;
+
+static void early_3d(const KhdaysFramePackage *p, int columns)
+{
+    KhdaysG3dList placed;
+    if (!khdays_switch_settings()->gpu3d || !(p->wants & KHDAYS_WANT_3D) || !p->info[0].is3d) {
+        return;
+    }
+    if (hud_shape_count > guess_room) {
+        KhdaysShape3d *grown =
+            (KhdaysShape3d *)realloc(guess_shapes, sizeof(KhdaysShape3d) * (size_t)hud_shape_count * 2);
+        if (grown == NULL) {
+            return;
+        }
+        guess_shapes = grown;
+        guess_room = hud_shape_count * 2;
+    }
+    if (hud_shape_count > 0) {
+        memcpy(guess_shapes, hud_shapes, sizeof(KhdaysShape3d) * (size_t)hud_shape_count);
+    }
+    guess_count = hud_shape_count;
+    guess_lower_whole = lower_whole;
+    hud_programs = p->sequence3d_images;
+    early3d = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
+                                        columns > W ? (columns - W) / 2 : 0);
+}
+
+static int early_matches(void)
+{
+    return guess_count == hud_shape_count && guess_lower_whole == lower_whole &&
+           (guess_count == 0 || memcmp(guess_shapes, hud_shapes, sizeof(KhdaysShape3d) * (size_t)guess_count) == 0);
+}
+
+/* The early 3D waited for and thrown away: the GPU's 3D is used one list at a time. */
+static void drop_early_3d(void)
+{
+    if (early3d) {
+        early3d = 0;
+        khdays_raster3d_nx_collect(NULL);
+        ++early_dropped;
+    }
+}
+
 static void raster_3d(void)
 {
     const KhdaysFramePackage *p = job.p;
     const int columns = job.columns;
     const double at_raster = seconds_now();
     int drawn = 0;
-    if (job.has3d && khdays_switch_settings()->gpu3d) {
+    if (early3d && job.has3d && khdays_switch_settings()->gpu3d && early_matches()) {
+        early3d = 0;
+        drawn = khdays_raster3d_nx_collect(raster3d);
+        ++early_kept;
+    }
+    drop_early_3d();
+    if (job.has3d && khdays_switch_settings()->gpu3d && !drawn) {
         KhdaysG3dList placed;
         /* raster3d.hlsl on the GPU; the CPU below when it cannot */
         drawn = khdays_raster3d_nx_draw(p, placed_list(&p->list3d, columns, &placed), columns,
@@ -1060,10 +1115,12 @@ static void pass_and_present(void)
     khdays_present_one(picture, columns);
     if (++timed_frames % 300 == 0) {
         log_present("one: %u pictures, raster %.1f compose %.1f pass %.1f ms each, %d columns, %d shapes, "
-                    "3d flags %x, %d polys, rule %d",
+                    "3d flags %x, %d polys, rule %d, early 3D %u kept %u dropped",
                     timed_frames, raster_ms / 300.0 * 1000.0, compose_ms / 300.0 * 1000.0,
-                    pass_ms / 300.0 * 1000.0, columns, one->shape_count, last_has3d, last_npolys, one->rule);
+                    pass_ms / 300.0 * 1000.0, columns, one->shape_count, last_has3d, last_npolys, one->rule,
+                    early_kept, early_dropped);
         raster_ms = compose_ms = pass_ms = 0.0;
+        early_kept = early_dropped = 0;
     }
 }
 
@@ -1152,6 +1209,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     if (pending && khdays_switch_settings()->gpu2d && khdays_onescreen_makes_picture(p)) {
         submitted = stage_package(p);
         staged = 1;
+        early_3d(p, columns);
     }
     khdays_onescreen_switch_flush();
     khdays_onescreen_prepare(p, columns, &composition, &draw);
@@ -1163,6 +1221,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     lower_whole = composition.lower_whole;
     if (composition.screens == KHDAYS_SCREENS_UPPER || composition.screens == KHDAYS_SCREENS_LOWER) {
         if (one_made && !khdays_onescreen_makes_picture(p)) {
+            drop_early_3d();
             if (submitted) {
                 khdays_compose2d_nx_wait(split[0], split[1]); /* the guess was wrong: the GPU's 2D unused */
             }
@@ -1179,6 +1238,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         }
         return;
     }
+    drop_early_3d();
     if (submitted) {
         khdays_compose2d_nx_wait(split[0], split[1]); /* the guess was wrong: the GPU's 2D unused */
     }

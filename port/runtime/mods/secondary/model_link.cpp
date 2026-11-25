@@ -212,12 +212,19 @@ struct ModelSecondary {
         float camera_step = 0.0F, camera_turn = 0.0F, camera_swing = 0.0F, camera_reach = 0.0F;
         u32 marked = 0; // the F12 mark last logged (khdays_log_marks)
         RoomView room;  // the room at this actor's scale
-        // On the Switch a draw's tick runs on the helper core while the game goes on (a draw draws the tick
-        // before it on its own pose: the cloth a tick behind the body, carried with it), waited for before the
-        // next draw of the model touches anything it reads: its input, the model's `pose`, this state
+        // On the Switch a draw's tick runs on the helper core while the game goes on, on its own copies (`input`
+        // reads `pose` and `game_targets`, `game_weight`): a draw draws the tick before it on its own pose (the
+        // cloth a tick behind the body, carried with it). A draw while it still runs (a restart's settle, a
+        // second draw in a frame) waits for nothing: the cloth as last drawn (`held`, each bone from its
+        // group's reference bone) on its pose, its cuts kept for the next tick
         ActorInput input;
+        std::vector<Frame> pose;
         unsigned long long ticket = 0;
         bool ticked = false; // a first tick done here (an actor's start draws at once)
+        bool cut_waiting = false, pose_cut_waiting = false;
+        std::vector<Frame> held;
+        std::vector<std::uint8_t> held_written;
+        const Rig *held_rig = nullptr;
     };
     std::map<const void *, ActorState> actors; // by render object; dropped when unseen (sweep)
     // set_game_mesh: the coat locked on the game model's (`game_shape`): its locked strips each laid down paths of
@@ -247,8 +254,12 @@ struct ModelSecondary {
     std::vector<std::uint8_t> game_shell_open;  // per shell face: across the slit (not pushed out of the legs)
     GameMesh game;
     bool has_game = false;
-    std::vector<Frame> pose, out;
+    std::vector<Frame> pose, out; // this draw's (the game's thread's own)
     std::vector<std::uint8_t> written;
+    std::vector<Vec3> targets_now; // `game_shape` this draw, before an actor's tick takes a copy
+    std::vector<float> weight_now;
+    std::vector<int> reference_of; // per bone: its group's reference bone (the bones a simulation writes; -1 none)
+    const Rig *reference_rig = nullptr;
     std::vector<ClipVolume> clip; // `clip_world`'s volumes, made for `clip_rig`
     const Rig *clip_rig = nullptr;
 };
@@ -268,6 +279,61 @@ void run_tick(void *state)
 {
     auto *s = static_cast<ModelSecondary::ActorState *>(state);
     s->actor->update(s->input);
+}
+
+bool running(const ModelSecondary::ActorState &s)
+{
+    return s.ticket != 0 && !khdays_task_done(s.ticket);
+}
+
+bool any_running(const ModelSecondary &m)
+{
+    for (const auto &[object, state] : m.actors)
+        if (running(state))
+            return true;
+    return false;
+}
+
+// the cloth as this draw drew it (m.out, m.written on m.pose), each bone from its group's reference bone
+void keep_held(ModelSecondary &m, ModelSecondary::ActorState &s)
+{
+    const Rig &rig = *m.rig;
+    if (m.reference_rig != &rig) {
+        m.reference_rig = &rig;
+        m.reference_of.assign(m.written.size(), -1);
+        for (const SimBone &sb : rig.bones_out)
+            if (static_cast<std::size_t>(sb.bone) < m.reference_of.size())
+                m.reference_of[static_cast<std::size_t>(sb.bone)] =
+                    rig.groups[static_cast<std::size_t>(sb.group)].reference_bone;
+        for (const Carried &c : rig.carried) {
+            const auto by = static_cast<std::size_t>(rig.bones_out[static_cast<std::size_t>(c.by)].bone);
+            if (static_cast<std::size_t>(c.bone) < m.reference_of.size() && by < m.reference_of.size())
+                m.reference_of[static_cast<std::size_t>(c.bone)] = m.reference_of[by];
+        }
+    }
+    s.held_rig = &rig;
+    s.held.resize(m.out.size());
+    s.held_written.assign(m.written.size(), 0);
+    for (std::size_t b = 0; b < m.written.size(); ++b) {
+        const int r = m.reference_of[b];
+        if (m.written[b] && r >= 0) {
+            s.held[b] = relative(m.pose[static_cast<std::size_t>(r)], m.out[b]);
+            s.held_written[b] = 1;
+        }
+    }
+}
+
+// ... drawn again on this draw's pose
+void draw_held(ModelSecondary &m, const ModelSecondary::ActorState &s)
+{
+    std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
+    if (s.held_rig != m.rig.get() || s.held_written.size() != m.written.size())
+        return;
+    for (std::size_t b = 0; b < m.written.size(); ++b)
+        if (s.held_written[b]) {
+            m.out[b] = compose(m.pose[static_cast<std::size_t>(m.reference_of[b])], s.held[b]);
+            m.written[b] = 1;
+        }
 }
 
 } // namespace
@@ -1210,9 +1276,10 @@ SharedView shared_view;
 
 void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<Mat4> &skin)
 {
-    finish_ticks(m); // the last draw's tick, before anything it reads changes
+    if (m.trace || m.debug)
+        finish_ticks(m); // traced and drawn over: each draw's own tick, here
     const u32 now = khdays_events_vblank_count();
-    if (now - m.checked >= 60U) { // the configuration's files, once a second
+    if (now - m.checked >= 60U && !any_running(m)) { // the configuration's files, once a second
         m.checked = now;
         reload(m);
     }
@@ -1290,7 +1357,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         room_.refresh();
     }
     // the actor's state: made on its first draw, dropped once unseen for a while
-    if (now - m.swept >= 60U) {
+    if (now - m.swept >= 60U && !any_running(m)) {
         m.swept = now;
         const auto idle = static_cast<u32>(rig.config.idle_reset * 60.0F) + 60U;
         for (auto it = m.actors.begin(); it != m.actors.end();)
@@ -1298,8 +1365,14 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     }
     auto &state = m.actors[in.actor];
     state.placement = placed_by;
-    if (state.actor && std::fabs(state.units / measured - 1.0F) > 0.02F)
+    if (state.actor && std::fabs(state.units / measured - 1.0F) > 0.02F) {
+        khdays_task_wait(state.ticket);
+        state.ticket = 0;
         state.actor.reset(); // drawn at another scale: another actor in the same place
+    }
+    const bool busy = running(state);
+    if (!busy)
+        state.ticket = 0;
     if (!state.actor) {
         state.actor =
             std::make_unique<Actor>(m.rig, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(in.actor) >> 4));
@@ -1314,7 +1387,6 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     // world units a model unit as the actor started (another scale past 2 % starts a new one), not this draw's: it
     // divides the whole world position, and the root's fixed-point rounding would shake the cloth far from the origin
     const float units = state.units;
-    state.room.units = units;
     if (camera_free) // the root node held through the GE's rounding (hold_root)
         world_of_view =
             mul(placed, mul(hold_root(state, mul(inverse_affine(in.start), in.root)), inverse_affine(in.root)));
@@ -1376,8 +1448,8 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     const bool coat_locked = in.game_nodes != nullptr && !m.game_chains.empty();
     if (coat_locked) {
         const std::size_t n = rig.particles.size();
-        state.game_targets.assign(n, {});
-        state.game_weight.assign(n, 0.0F);
+        m.targets_now.assign(n, {});
+        m.weight_now.assign(n, 0.0F);
         const Mat4 view_to_sim = mul(to_sim, world_of_view);
         const auto game_vertex = [&](int v) {
             Vec3 at{};
@@ -1483,11 +1555,11 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             }
         for (std::size_t i = 0; i < n; ++i)
             if (done[i]) {
-                state.game_targets[i] = locked[i];
-                state.game_weight[i] = 1.0F;
+                m.targets_now[i] = locked[i];
+                m.weight_now[i] = 1.0F;
             }
-        a.game_targets = &state.game_targets;
-        a.game_weight = &state.game_weight;
+        a.game_targets = &m.targets_now;
+        a.game_weight = &m.weight_now;
         if (!m.game_shell.empty()) {
             a.game_shell = &m.game_shell;
             a.game_shell_open = &m.game_shell_open;
@@ -1495,10 +1567,30 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     }
     // on the Switch the tick after the first on the helper core, after this draw has drawn the last one
     const bool later = khdays_tasks_later() != 0 && state.ticked && !m.trace && !m.debug;
-    if (!later)
+    if (busy) { // its tick still runs: the cloth as last drawn, this draw's cuts kept for the next
+        state.cut_waiting = state.cut_waiting || a.cut;
+        state.pose_cut_waiting = state.pose_cut_waiting || a.pose_cut;
+        draw_held(m, state);
+    } else {
+        a.cut = a.cut || state.cut_waiting;
+        a.pose_cut = a.pose_cut || state.pose_cut_waiting;
+        state.cut_waiting = state.pose_cut_waiting = false;
+        if (a.game_targets != nullptr) { // the tick's own copies, the next draw's to change
+            state.game_targets = m.targets_now;
+            state.game_weight = m.weight_now;
+            a.game_targets = &state.game_targets;
+            a.game_weight = &state.game_weight;
+        }
+        if (later) {
+            state.pose = m.pose;
+            a.pose = &state.pose;
+        }
+        state.room.units = units;
+    }
+    if (!busy && !later)
         state.actor->update(a);
     state.ticked = true;
-    if (const u32 mark = khdays_log_marks(); mark != state.marked) {
+    if (const u32 mark = khdays_log_marks(); !busy && mark != state.marked) {
         state.marked = mark;
         std::string room_now;
         {
@@ -1507,13 +1599,15 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         }
         log_room_contacts(m.name, mark, in.actor, root, units, state.actor->simulation(), room_now);
     }
-    std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
-    for (const int b : rig.needed)
-        m.out[static_cast<std::size_t>(b)] = m.pose[static_cast<std::size_t>(b)];
-    state.actor->output(m.pose, m.out, m.written);
+    if (!busy) {
+        std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
+        for (const int b : rig.needed)
+            m.out[static_cast<std::size_t>(b)] = m.pose[static_cast<std::size_t>(b)];
+        state.actor->output(m.pose, m.out, m.written);
+    }
     // the front's middle turned halfway between the bones beside it too (the slit's top between its neighbours),
     // its tail kept on its point
-    if (coat_locked)
+    if (coat_locked && !busy)
         for (const auto &chain : m.game_chains) {
             if (chain.between_a < 0)
                 continue;
@@ -1532,8 +1626,10 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
                 m.out[b].t = tail - apply(m.out[b], p.offset);
             }
         }
-    if (m.trace)
+    if (m.trace && !busy)
         trace_draw(m, state, a, now);
+    if (!busy && later)
+        keep_held(m, state);
     Mat4 from_sim = kIdentity4;
     from_sim[0] = from_sim[5] = from_sim[10] = units;
     for (std::size_t b = 0; b < m.written.size(); ++b) {
@@ -1544,9 +1640,12 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             continue;
         skin[static_cast<std::size_t>(j)] = mul(view, mul(from_sim, mul(matrix_of(m.out[b]), m.inverse_bind[b])));
     }
+    if (busy)
+        return;
     if (m.debug && in.projection != nullptr && !state.actor->frozen())
         draw_overlay(*state.actor, view, in.projection, units);
-    report(m, now);
+    if (!any_running(m))
+        report(m, now);
     if (later) {
         state.input = std::move(a);
         state.ticket = khdays_task_post(run_tick, &state);

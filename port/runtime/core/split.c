@@ -194,6 +194,18 @@ void khdays_task_wait(unsigned long long ticket)
     pthread_mutex_unlock(&task_lock);
 }
 
+int khdays_task_done(unsigned long long ticket)
+{
+    int finished;
+    if (ticket == 0) {
+        return 1;
+    }
+    pthread_mutex_lock(&task_lock);
+    finished = done >= ticket;
+    pthread_mutex_unlock(&task_lock);
+    return finished;
+}
+
 #else
 
 void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
@@ -216,6 +228,12 @@ unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx)
 void khdays_task_wait(unsigned long long ticket)
 {
     (void)ticket;
+}
+
+int khdays_task_done(unsigned long long ticket)
+{
+    (void)ticket;
+    return 1;
 }
 
 #endif

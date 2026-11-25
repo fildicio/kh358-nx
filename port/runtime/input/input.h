@@ -53,6 +53,8 @@ const KhdaysInputSnapshot *khdays_input_movement_snapshot(void);
 
 /* How many times Pad_Sample has run: the game's own frames. */
 u32 khdays_input_game_frames(void);
+/* 1 when an R the game saw lately was the lock-on button's (input.c), not the player's own R */
+int khdays_input_lock_r_recent(void);
 
 /* KEYINPUT (0x04000130): the ten buttons, active low. Pad_Sample's own read
  * gets the buttons taken for its frame; any other read gets them as they are

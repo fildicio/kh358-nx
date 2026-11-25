@@ -19,6 +19,7 @@ typedef void (*KhdaysTaskFn)(void *ctx);
 int khdays_tasks_later(void);
 unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx);
 void khdays_task_wait(unsigned long long ticket);
+int khdays_task_done(unsigned long long ticket); /* without waiting: 1 once it has run */
 
 #ifdef __cplusplus
 }

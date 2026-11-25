@@ -118,7 +118,7 @@ working):**
 
 - **M1 — one screen, widescreen** (`onescreen.c` compiled in behind the
   SDL3 shims; `raster3d.hlsl`'s DS rules as a deko3d vertex+fragment
-  rasterizer — no compute queues on 0.5.0; `onescreen.hlsl`'s assembly as
+  rasterizer — *corrected 2026-11-25: deko3d has compute (`DkQueueFlags_Compute`, `dkCmdBufDispatchCompute`, `uam` compiles compute GLSL), so the HLSL compute shaders port 1:1 as GLSL compute*; `onescreen.hlsl`'s assembly as
   textured quads + fragment rules; 2D from the CPU-composed screens at 1x,
   upscaled). Flip `khdays_host_frame_wants` to
   `KHDAYS_WANT_2D|3D|COMPOSITION|SITUATION`, `widen` to the list's width,
@@ -273,8 +273,8 @@ working):**
    - Phase 2's present already draws the fully composed DS screens as real
      deko3d textured quads (both screens, every frame, no shortcuts).
    - Port `compose2d.hlsl` / `onescreen.hlsl` semantics to GLSL → `dksh`
-     fragment passes (deko3d 0.5.0 has no compute queues — express the 2D
-     compose as a full-screen fragment pass; the frame-description model in
+     fragment passes (*corrected 2026-11-25:* deko3d has compute — port each HLSL compute
+     shader 1:1 to GLSL compute via `uam`, no fragment-pass rewrite needed; the frame-description model in
      `port/gfx/elements.h` is resolution-independent and small).
    - Then `gpu_raster3d.c` (engine A's 3D) as a native deko3d rasterizer
      (vertex format from `port/gfx/g3d_interp.h`).

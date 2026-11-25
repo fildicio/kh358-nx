@@ -62,7 +62,7 @@ Shipped in the last build but **not yet verified on hardware**:
    (`window_switch.c` `one_screen_on`) and the `makes_picture` switching.
 2. Confirm the black band on the right is gone and the day number sits in the right place.
 3. Restore `sdmc:/.../newgame1_2_0.txt` from `.off` and retest the difficulty-screen subtitle freeze.
-4. Port `place_hud`/`place_all` into `onescreen_switch.c`.
+4. ~~Port `place_hud`/`place_all` into `onescreen_switch.c`~~ done; verify on hardware.
 5. ~~Diagnostics behind a flag~~ done: the hang trap, stall sampler and script/load traces run
    only when diagnostics are on: `diagnostics = on` in `sdmc:/switch/khdays/settings.ini`, or the
    old flag file `sdmc:/switch/khdays/diagnostics` (which wins) (`khdays_switch_sys_diagnostics`).
@@ -72,3 +72,21 @@ Shipped in the last build but **not yet verified on hardware**:
    frame costs are about 36–77 ms for compose+raster and 5–10 ms for the pass.
 7. Later: the HD cutscene player (`movie_hd_switch.c`, Phase 4), HD 2D, optional PS3-asset mods
    (`mods/<Mod>/sounds/strm/X.ogg` already works; the user supplies their own assets).
+
+## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
+
+- [ ] **HD Music** (`data/mods/HD Music`, 747 MB WAV): 37 field/battle tracks (`sounds/seq/*.wav`),
+  title + ending (`sounds/strm/*.wav`), system SFX zipped (`sounds/wave/SE_SYS_WAVE.7z`). Works
+  with no code (`sound_mods.c` takes `.wav/.flac/.ogg` by name). To do: unzip the `.7z`; convert to
+  FLAC (lossless, ~half) or Ogg (~1/10) for the card; check names match the game's and loops hold
+  (a file with no loop takes the original's); copy and test on hardware.
+- [ ] **HD PACK days-mods** (`data/mods/HD PACK/days-mods`): `kh2-prizes`, `menu-overhaul`, `walk`.
+  Check which need only the CPU path and turn those on first.
+- [ ] **HD PACK menu sounds and fonts** (4 menu sounds, KH2 fonts): sounds should work now; fonts
+  need the HD 2D path.
+- [ ] **HD PACK menus/HUD layouts** (5 languages): need HD 2D / GPU drawing (Phase 3).
+- [ ] **HD PACK KH2 models**: Roxas only (outfits/forms, `P_EX110`/`W_EX010` motions), his keyblades
+  (`ro_w*`), treasure boxes per world, prizes. Need GPU drawing (Phase 3).
+- [ ] **HD cutscenes** (`data/cutscenes/cinematics`, 6 GB): 140 `.mp4` + subtitles + 105 theater
+  BGM `.ogg` (`music/`). Need the HD movie player (Phase 4).
+- [ ] Optional: map the 105 theater `bgm_*.ogg` to in-game track names as extra HD music.

@@ -6,9 +6,8 @@
  * engine's description, then its palettes, its elements and the parts they leave out; each area of the
  * 2D memory in a buffer of its own, followed by its HD tiles' map (all zero here: no HD 2D yet).
  *
- * The elements' images (mods' texture replacements, which do not change once loaded) are kept in a
- * pool on the GPU, each uploaded once; each frame's records are renumbered to the pool's slots, the
- * shader's hd buffer starting with the slots' places (compose2d.hlsl's KD_EL_TEXEL).
+ * The elements' images are read from hd_deko3d.c's buffer (compose2d.hlsl's KD_EL_TEXEL), which
+ * onescreen_switch.c fills before handing the frame.
  *
  * Asynchronous: khdays_compose2d_nx_submit hands both dispatches to a queue of their own and returns,
  * so the CPU draws the 3D meanwhile; khdays_compose2d_nx_wait waits on the fence (100 ms at most;
@@ -24,8 +23,8 @@
 
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
-#include "../../ui/elements.h"
 #include "compose2d_comp_dksh.h"
+#include "hd_deko3d.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);       /* raster3d_deko3d.c's */
@@ -40,10 +39,6 @@ void log_present(const char *format, ...);
 #define CMD_BYTES 0x10000u
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
-#define POOL_BYTES (16u << 20)                       /* the elements' images */
-#define SLOTS 1024u                                  /* the images a frame may show */
-#define HEADER_WORDS (SLOTS * 4u)                    /* KD_EL_TEXEL's: a slot's first texel at its 4th word */
-#define CACHED 512
 #define WAIT_NS 100000000ll
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -93,7 +88,7 @@ static struct {
     DkDevice device;
     DkQueue queue;
     DkCmdBuf cmdbuf;
-    DkMemBlock code, fixed, pool, images, screens;
+    DkMemBlock code, fixed, images, screens;
     DkShader compose;
     DkImage dummy, out[2];
     DkFence fence;
@@ -101,15 +96,6 @@ static struct {
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
     int version_valid;
 } nx;
-
-/* The pool's images: the replacement's id, its texels' first word in the hd buffer and how many, and
- * whether they were there (an image not loaded yet is zeros, as compose_cpu.c's kd_el_texel reads it). */
-static struct {
-    uint32_t id, at, words;
-    int had;
-} cached[CACHED];
-static int cached_count;
-static uint32_t pool_used; /* words, from HEADER_WORDS */
 
 static void give_up(const char *why)
 {
@@ -147,11 +133,9 @@ static int open_nx(void)
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    nx.pool = khdays_nx_make_block(nx.device, POOL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.screens =
         khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
-    if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.pool == NULL ||
-        nx.screens == NULL) {
+    if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.screens == NULL) {
         return 0;
     }
     if (!khdays_nx_load_shader(nx.code, compose2d_comp_dksh, compose2d_comp_dksh_size, &nx.compose, &code_at)) {
@@ -195,47 +179,11 @@ static int open_nx(void)
     return 1;
 }
 
-/* The pool's place of image `id`'s `words` texels, uploaded when not there yet (or larger now, or
- * loaded since). 0: the pool is full. */
-static uint32_t pool_place(uint32_t id, uint32_t words)
-{
-    const uint32_t *texels = khdays_ui_texels(id);
-    uint32_t *pool = (uint32_t *)dkMemBlockGetCpuAddr(nx.pool);
-    int k;
-    for (k = 0; k < cached_count; ++k) {
-        if (cached[k].id == id) {
-            if (cached[k].words >= words && (cached[k].had || texels == NULL)) {
-                return cached[k].at;
-            }
-            break; /* uploaded again, further on */
-        }
-    }
-    if (words > POOL_BYTES / 4u - pool_used || (k == cached_count && cached_count == CACHED)) {
-        return 0;
-    }
-    if (texels != NULL) {
-        memcpy(pool + pool_used, texels, (size_t)words * 4u);
-    } else {
-        memset(pool + pool_used, 0, (size_t)words * 4u);
-    }
-    if (k == cached_count) {
-        ++cached_count;
-    }
-    cached[k].id = id;
-    cached[k].at = pool_used;
-    cached[k].words = words;
-    cached[k].had = texels != NULL;
-    pool_used += words;
-    return cached[k].at;
-}
-
 /* Engine `e`'s description buffer: the description as the CPU's split composes it, the palettes, the
- * elements (their images renumbered to this frame's slots, from `*slots`), the parts left out.
- * Returns its bytes; 0: it cannot (no room, the pool full). */
-static uint32_t write_desc(const KhdaysFramePackage *p, int e, uint32_t *slots)
+ * elements, the parts left out. Returns its bytes; 0: no room. */
+static uint32_t write_desc(const KhdaysFramePackage *p, int e)
 {
     uint8_t *const out = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESC + (size_t)e * DESC_ROOM;
-    uint32_t *const header = (uint32_t *)dkMemBlockGetCpuAddr(nx.pool);
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
     const int left = p->desc2d[e][KD_LEFT_OUT] != 0;
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
@@ -249,25 +197,9 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, uint32_t *slots)
     n += KHDAYS_DESC_WORDS * 4u;
     memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
     n += 0x400;
-    for (uint32_t k = 0; k < count; ++k) {
-        uint32_t record[KE_WORDS];
-        memcpy(record, p->elements[e].records + (size_t)k * KE_WORDS, sizeof(record));
-        {
-            const uint64_t words = (uint64_t)record[KE_IW] * record[KE_IH];
-            uint32_t at, slot;
-            if (*slots == SLOTS || words > POOL_BYTES / 4u) {
-                return 0;
-            }
-            at = pool_place(record[KE_IMAGE], words > 0 ? (uint32_t)words : 1u);
-            if (at == 0) {
-                return 0;
-            }
-            slot = (*slots)++;
-            header[slot * 4u] = at;
-            record[KE_IMAGE] = slot;
-        }
-        memcpy(out + n, record, sizeof(record));
-        n += KE_WORDS * 4u;
+    if (count != 0) {
+        memcpy(out + n, p->elements[e].records, count * KE_WORDS * 4u);
+        n += count * KE_WORDS * 4u;
     }
     if (left) {
         memcpy(out + n, p->left_out_cells[e], KE_LEFT_CELL_WORDS * 4u);
@@ -281,9 +213,10 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, uint32_t *slots)
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
 {
     uint8_t *fixed;
-    DkGpuAddr fixed_gpu, pool_gpu;
-    uint32_t desc_bytes[2], slots = 0;
-    if (nx.state < 0) {
+    DkGpuAddr fixed_gpu;
+    uint32_t desc_bytes[2];
+    const DkBufExtents hd = khdays_hd_nx_buffer();
+    if (nx.state < 0 || hd.size == 0) {
         return 0;
     }
     if (nx.state == 0) {
@@ -292,7 +225,6 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
             return 0;
         }
         nx.state = 1;
-        pool_used = HEADER_WORDS;
         log_present("gpu2d: the GPU composes the 2D (compose2d.comp, %u bytes of code)", compose2d_comp_dksh_size);
     }
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
@@ -300,21 +232,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
     }
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
-    pool_gpu = dkMemBlockGetGpuAddr(nx.pool);
 
-    /* the descriptions; when the pool is full, emptied once and filled with this frame's images */
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        slots = 0;
-        desc_bytes[0] = write_desc(p, 0, &slots);
-        desc_bytes[1] = desc_bytes[0] != 0 ? write_desc(p, 1, &slots) : 0u;
-        if (desc_bytes[0] != 0 && desc_bytes[1] != 0) {
-            break;
-        }
-        cached_count = 0;
-        pool_used = HEADER_WORDS;
-    }
+    desc_bytes[0] = write_desc(p, 0);
+    desc_bytes[1] = write_desc(p, 1);
     if (desc_bytes[0] == 0 || desc_bytes[1] == 0) {
-        return 0; /* more elements than the GPU's room: the CPU composes this frame */
+        return 0; /* more elements than the room: the CPU composes this frame */
     }
 
     /* the 2D memory's pages that changed, each into its area's buffer */
@@ -350,7 +272,6 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
     {
         const DkShader *compose[] = {&nx.compose};
         const uint32_t bank = p->desc2d[0][KD_VRAM] & 3u; /* compose_cpu.c's kd_vram16: 32 KB a bank */
-        const DkBufExtents hd = {pool_gpu, POOL_BYTES};
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);

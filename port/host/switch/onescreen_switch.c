@@ -20,6 +20,7 @@
 #include "../render/onescreen.h"
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
+#include "hd_deko3d.h"
 #include "raster3d_deko3d.h"
 #include "switch_sys.h"
 
@@ -958,8 +959,12 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     job.has3d = has3d;
     {
         const double at_compose = seconds_now();
+        const KhdaysSwitchSettings *settings = khdays_switch_settings();
+        if (settings->gpu3d || settings->gpu2d) {
+            khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
+        }
         /* compose2d.hlsl on the GPU for both engines while the 3D is drawn; the CPU when it cannot */
-        if (khdays_switch_settings()->gpu2d && khdays_compose2d_nx_submit(p)) {
+        if (settings->gpu2d && khdays_compose2d_nx_submit(p)) {
             raster_3d();
             if (!khdays_compose2d_nx_wait(split[0], split[1])) {
                 run_both(second_half, first_engine);

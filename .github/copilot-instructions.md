@@ -51,3 +51,4 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
   Hand-written GLSL for uam must divide only by powers of two (use shifts).
 - `port/host/switch/raster3d_deko3d.c` drives raster3d + finish3d; `settings.ini` `gpu3d = on|off`.
 - `port/host/switch/compose2d_deko3d.c` runs compose2d for both engines asynchronously (submit, CPU draws 3D, wait); its queue's scratch size is read from the .dksh; `settings.ini` `gpu2d = on|off`.
+- `port/host/switch/hd_deko3d.c` holds the HD replacement textures in one GPU buffer (gpu_hd.c layout) shared by raster3d and compose2d; `khdays_hd_nx_sync(p)` runs once per frame while the GPU is idle. `settings.ini` `hd_graphics = on|off` sets `KHDAYS_HOST_HD_GRAPHICS` only when gpu3d works, because the CPU 3D skips mod models.

@@ -1,0 +1,283 @@
+/* The replacement graphics on the Switch's GPU (see hd_deko3d.h): host/render/gpu_hd.c's layout -- a table
+ * of four words per replacement (its first texel's word in the buffer, its width, height and info), then the
+ * texels, the first of them white (a picture not on the GPU reads as it: the game's colours untextured), a
+ * still picture's followed by its smaller copies (gpu_hd.c's SMALLER) -- in one memory block the CPU writes
+ * uncached; the passes invalidate the GPU's caches before they read it.
+ *
+ * Simpler than gpu_hd.c: the texels are placed one after the other. When the block has no room it is made
+ * again twice as large (up to MOST_WORDS), every picture placed anew in it; at the most it is emptied and
+ * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
+ * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
+#include "hd_deko3d.h"
+
+#include <switch.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../gfx/elements.h"
+#include "../../gfx/mips.h"
+#include "../../runtime/mods/textures.h"
+
+DkDevice khdays_present_device(void);                                            /* present_deko3d.cpp's */
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
+void log_present(const char *format, ...);
+
+#define TABLE 32768u            /* the table's entries: the replacements a run may have */
+#define FIRST_WORDS (16u << 20) /* the texels' first room: 64 MB */
+#define MOST_WORDS (256u << 20) /* and the most: 1 GB */
+#define NOWHERE 0xffffffffu
+#define WHITE 0xffffffffu
+#define SMALLER 0x8u
+
+static struct {
+    int state; /* 0 not made, 1 ready, -1 given up */
+    DkMemBlock block;
+    uint32_t words; /* the texels' room */
+    uint32_t end;   /* the texels used, from 1 (WHITE at 0) */
+    uint32_t known; /* the replacements with an entry written */
+    uint32_t now;   /* the frame, for the on-demand pictures drawn in it */
+    int full_said, table_said;
+} hd;
+
+static uint32_t *places, *versions, *drawn, room;
+
+static uint32_t *table(void)
+{
+    return (uint32_t *)dkMemBlockGetCpuAddr(hd.block);
+}
+
+static int on_demand(const KhdaysTextureReplacement *r)
+{
+    return (r->info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0;
+}
+
+/* gpu_hd.c's has_smaller and words_of */
+static int has_smaller(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t kind = r->info & (KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP);
+    if (r->info & KHDAYS_REPLACEMENT_NO_MIPS) {
+        return 0;
+    }
+    return (kind == 0 || kind == KHDAYS_REPLACEMENT_TILES) && khdays_textures_version((int)id) == 0 &&
+           (r->width > 1 || r->height > 1);
+}
+
+static uint32_t words_of(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+    return w * h + (has_smaller(id, r) ? khdays_mips_words(w, h) : 0u);
+}
+
+static void write_entry(uint32_t id)
+{
+    const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+    const int out = places[id] == NOWHERE || r == NULL;
+    uint32_t *entry = table() + id * 4u;
+    entry[0] = TABLE * 4u + (out ? 0u : places[id]);
+    entry[1] = out ? 1u : (uint32_t)r->width;
+    entry[2] = out ? 1u : (uint32_t)r->height;
+    entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u);
+}
+
+/* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). */
+static void fill(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    uint8_t *out = (uint8_t *)(table() + TABLE * 4u + places[id]);
+    const uint32_t bytes = (uint32_t)(r->width * r->height) * 4u;
+    const uint32_t smaller = words_of(id, r) * 4u - bytes;
+    khdays_textures_read_begin((int)id);
+    versions[id] = khdays_textures_version((int)id);
+    memcpy(out, r->rgba, bytes);
+    if (smaller > 0 && (r->info & KHDAYS_REPLACEMENT_SMALLER)) {
+        memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
+    } else if (smaller > 0) {
+        /* made in cached memory: the block is uncached, slow to read back */
+        uint8_t *copies = (uint8_t *)malloc(smaller);
+        if (copies != NULL) {
+            khdays_mips_make((const uint8_t *)r->rgba, (uint32_t)r->width, (uint32_t)r->height, copies);
+            memcpy(out + bytes, copies, smaller);
+            free(copies);
+        } else {
+            memset(out + bytes, 0, smaller);
+        }
+    }
+    khdays_textures_read_end((int)id);
+}
+
+/* Whether picture `id` is wanted on the GPU this frame and is not there. */
+static int missing(uint32_t id, uint32_t entries)
+{
+    const KhdaysTextureReplacement *r;
+    if (id >= entries || places[id] != NOWHERE) {
+        return 0;
+    }
+    r = khdays_textures_replacement((int)id);
+    return r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0 && (!on_demand(r) || drawn[id] == hd.now);
+}
+
+/* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
+static uint64_t place_wanted(uint32_t entries)
+{
+    uint64_t left = 0;
+    for (uint32_t id = 0; id < entries; ++id) {
+        if (missing(id, entries)) {
+            const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            const uint32_t n = words_of(id, r);
+            if ((uint64_t)hd.end + n > hd.words) {
+                left += n;
+                continue;
+            }
+            places[id] = hd.end;
+            hd.end += n;
+            fill(id, r);
+            write_entry(id);
+        }
+    }
+    return left;
+}
+
+/* Every picture off the GPU (a block made again, or emptied). */
+static void forget_all(uint32_t entries)
+{
+    for (uint32_t id = 0; id < entries; ++id) {
+        places[id] = NOWHERE;
+        write_entry(id);
+    }
+    hd.end = 1;
+    table()[TABLE * 4u] = WHITE;
+}
+
+static int make_block(uint32_t words)
+{
+    const DkMemBlock block =
+        khdays_nx_make_block(khdays_present_device(), (TABLE * 4u + words) * 4u,
+                             DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (block == NULL) {
+        return 0;
+    }
+    if (hd.block != NULL) {
+        dkMemBlockDestroy(hd.block);
+    }
+    hd.block = block;
+    hd.words = words;
+    return 1;
+}
+
+int khdays_hd_nx_sync(const KhdaysFramePackage *p)
+{
+    const int count = khdays_textures_replacements();
+    const uint32_t entries = count < 0 ? 0u : (uint32_t)count < TABLE ? (uint32_t)count : TABLE;
+    uint64_t left;
+    if (hd.state < 0) {
+        return 0;
+    }
+    if (hd.state == 0) {
+        if (khdays_present_device() == NULL || !make_block(FIRST_WORDS)) {
+            hd.state = -1;
+            log_present("hd: no GPU memory for the replacement graphics");
+            return 0;
+        }
+        hd.state = 1;
+        table()[TABLE * 4u] = WHITE;
+        hd.end = 1;
+    }
+    if ((uint32_t)count > TABLE && !hd.table_said) {
+        hd.table_said = 1;
+        log_present("hd: %d replacement graphics, the GPU's table holds %u: those past it drawn without", count,
+                    TABLE);
+    }
+    if (entries > room) {
+        uint32_t n = room ? room : 256u;
+        while (n < entries) {
+            n *= 2u;
+        }
+        places = (uint32_t *)realloc(places, n * sizeof(uint32_t));
+        versions = (uint32_t *)realloc(versions, n * sizeof(uint32_t));
+        drawn = (uint32_t *)realloc(drawn, n * sizeof(uint32_t));
+        if (places == NULL || versions == NULL || drawn == NULL) {
+            hd.state = -1;
+            log_present("hd: no memory for the replacement graphics' places");
+            return 0;
+        }
+        room = n;
+    }
+    for (uint32_t id = hd.known; id < entries; ++id) {
+        places[id] = NOWHERE;
+        versions[id] = 0;
+        drawn[id] = 0;
+        write_entry(id);
+    }
+    hd.known = entries;
+
+    /* what this frame draws: its polygons' 3D pictures, its elements' images */
+    ++hd.now;
+    for (int32_t i = 0; i < p->list3d.npolys; ++i) {
+        const int32_t r = p->list3d.polys[i].replacement;
+        if (r >= 0 && (uint32_t)r < entries) {
+            drawn[r] = hd.now;
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        const uint32_t *records = p->elements[e].records;
+        for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
+            const uint32_t image = records[k * KE_WORDS + KE_IMAGE];
+            if (image < entries) {
+                drawn[image] = hd.now;
+            }
+        }
+    }
+
+    left = place_wanted(entries);
+    while (left > 0 && hd.words < MOST_WORDS) {
+        /* a larger block, everything placed anew */
+        uint64_t want = (uint64_t)hd.end + left;
+        uint32_t words = hd.words;
+        while (words < MOST_WORDS && words < want + want / 4u) {
+            words = words * 2u > MOST_WORDS ? MOST_WORDS : words * 2u;
+        }
+        if (!make_block(words)) {
+            break;
+        }
+        log_present("hd: the GPU's replacement graphics now %u MB", (unsigned)((uint64_t)words * 4u >> 20));
+        forget_all(entries);
+        left = place_wanted(entries);
+    }
+    if (left > 0) {
+        /* emptied: only what is kept and what this frame draws */
+        forget_all(entries);
+        left = place_wanted(entries);
+        if (!hd.full_said) {
+            hd.full_said = 1;
+            log_present("hd: the GPU's replacement graphics are full (%u MB): emptied, refilled as drawn%s",
+                        (unsigned)((uint64_t)hd.words * 4u >> 20),
+                        left > 0 ? "; a picture with no room drawn untextured" : "");
+        }
+    }
+
+    /* the pictures the game's thread changed (a movie's frame), again in place */
+    for (uint32_t id = 0; id < entries; ++id) {
+        if (places[id] != NOWHERE) {
+            const uint32_t version = khdays_textures_version((int)id);
+            if (version != 0 && version != versions[id]) {
+                fill(id, khdays_textures_replacement((int)id));
+            }
+        }
+    }
+    return 1;
+}
+
+DkBufExtents khdays_hd_nx_buffer(void)
+{
+    DkBufExtents extents = {0, 0};
+    if (hd.state > 0) {
+        extents.addr = dkMemBlockGetGpuAddr(hd.block);
+        extents.size = (TABLE * 4u + hd.end) * 4u;
+    }
+    return extents;
+}
+
+uint32_t khdays_hd_nx_entries(void)
+{
+    return hd.state > 0 ? hd.known : 0u;
+}

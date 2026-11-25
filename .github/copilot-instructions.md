@@ -50,3 +50,4 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
 - It runs `scripts/spirv-exact-idiv.py` first: uam's integer division is a float estimate and can be off by one.
   Hand-written GLSL for uam must divide only by powers of two (use shifts).
 - `port/host/switch/raster3d_deko3d.c` drives raster3d + finish3d; `settings.ini` `gpu3d = on|off`.
+- `port/host/switch/compose2d_deko3d.c` runs compose2d for both engines asynchronously (submit, CPU draws 3D, wait); its queue's scratch size is read from the .dksh; `settings.ini` `gpu2d = on|off`.

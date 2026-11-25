@@ -94,7 +94,9 @@ static uint8_t (*box)[4];
 static int box_room;
 static uint32_t *tile_list, tile_list_room;
 
-static int load_shader(const unsigned char *dksh, unsigned size, DkShader *shader, uint32_t *code_at)
+/* Loads a .dksh into `code` at *code_at (moved past it). Shared with compose2d_deko3d.c. */
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at)
 {
     /* a .dksh module's own header (SampleFramework/CShader.cpp's) */
     const uint32_t *header = (const uint32_t *)dksh;
@@ -102,7 +104,7 @@ static int load_shader(const unsigned char *dksh, unsigned size, DkShader *shade
     DkShaderMaker maker;
     void *control;
     if (size < 24 || code_size == 0 || control_size + code_size > size ||
-        *code_at + code_size > dkMemBlockGetSize(nx.code)) {
+        *code_at + code_size > dkMemBlockGetSize(code)) {
         return 0;
     }
     control = malloc(control_size);
@@ -110,8 +112,8 @@ static int load_shader(const unsigned char *dksh, unsigned size, DkShader *shade
         return 0;
     }
     memcpy(control, dksh, control_size);
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(nx.code) + *code_at, dksh + control_size, code_size);
-    dkShaderMakerDefaults(&maker, nx.code, *code_at);
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(code) + *code_at, dksh + control_size, code_size);
+    dkShaderMakerDefaults(&maker, code, *code_at);
     maker.control = control;
     dkShaderInitialize(shader, &maker);
     free(control);
@@ -119,10 +121,10 @@ static int load_shader(const unsigned char *dksh, unsigned size, DkShader *shade
     return 1;
 }
 
-static DkMemBlock make_block(uint32_t size, uint32_t flags)
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags)
 {
     DkMemBlockMaker maker;
-    dkMemBlockMakerDefaults(&maker, nx.device, ALIGN(size, DK_MEMBLOCK_ALIGNMENT));
+    dkMemBlockMakerDefaults(&maker, device, ALIGN(size, DK_MEMBLOCK_ALIGNMENT));
     maker.flags = flags;
     return dkMemBlockCreate(&maker);
 }
@@ -144,15 +146,17 @@ static int open_nx(void)
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
-    nx.code = make_block(raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT,
-                         DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
-    nx.fixed = make_block(FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    nx.finished = make_block(FINISHED_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    nx.code = khdays_nx_make_block(nx.device,
+                                   raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT,
+                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.finished =
+        khdays_nx_make_block(nx.device, FINISHED_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.finished == NULL) {
         return 0;
     }
-    if (!load_shader(raster3d_comp_dksh, raster3d_comp_dksh_size, &nx.raster, &code_at) ||
-        !load_shader(finish3d_comp_dksh, finish3d_comp_dksh_size, &nx.finish, &code_at)) {
+    if (!khdays_nx_load_shader(nx.code, raster3d_comp_dksh, raster3d_comp_dksh_size, &nx.raster, &code_at) ||
+        !khdays_nx_load_shader(nx.code, finish3d_comp_dksh, finish3d_comp_dksh_size, &nx.finish, &code_at)) {
         return 0;
     }
     /* the two targets, at the widest picture: colour and attributes, a word a pixel */
@@ -164,7 +168,7 @@ static int open_nx(void)
     dkImageLayoutInitialize(&layout, &maker);
     align = dkImageLayoutGetAlignment(&layout);
     image_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&layout), align);
-    nx.images = make_block(2 * image_bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    nx.images = khdays_nx_make_block(nx.device, 2 * image_bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (nx.images == NULL) {
         return 0;
     }
@@ -193,7 +197,8 @@ static int lists_room(uint32_t bytes)
         dkMemBlockDestroy(nx.lists);
     }
     nx.lists_bytes = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
-    nx.lists = make_block(nx.lists_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.lists =
+        khdays_nx_make_block(nx.device, nx.lists_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (nx.lists == NULL) {
         nx.lists_bytes = 0;
         return 0;

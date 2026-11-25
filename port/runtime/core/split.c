@@ -8,6 +8,7 @@
 #include <stdio.h>
 
 int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+void khdays_switch_sys_raise(int steps, const char *who);
 
 /* One job at a time, numbered from 1. The helper joins a job by taking its number from `open_job`;
  * the caller, its own pieces done, takes it back if the helper never came (then nothing waits on a
@@ -42,6 +43,9 @@ static void *helper_main(void *unused)
     unsigned seen = 0;
     (void)unused;
     khdays_switch_sys_pin(2, "the game's helper");
+    /* above the tasks' worker on the same core: a split the game's thread waits on comes before a
+     * cloth tick nothing waits on (equal priorities never take turns while one runs) */
+    khdays_switch_sys_raise(1, "the game's helper");
     for (;;) {
         KhdaysSplitFn fn;
         void *ctx;

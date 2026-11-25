@@ -34,6 +34,9 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
   (`khdays_switch_sys_raise`; lower number = higher priority on Horizon) so it isn't starved.
 - **gpu3d state is `_Thread_local`:** the game thread (captures in `display.c`) and the window
   thread both rasterize.
+- Controls (`window_switch.c` `pad_state`): the PC's KH2 preset by position (B attack/confirm, A jump,
+  R lock-on, ZR/ZL target, right-stick click = DS R, D-pad = command menu, right stick = camera);
+  `sdmc:/switch/khdays/dslayout` gives the DS layout. No settings menu on the Switch yet.
 - Never commit game assets or the cover icon (`port/switch/resources/` stays local).
 - The user's HD PACK (HD menus/HUD, KH2 models, fonts; built by the installer from their 1.5+2.5 and
   2.8) is in `data/mods/HD PACK` (gitignored). On the card it goes to `sdmc:/switch/khdays/mods/HD PACK`,

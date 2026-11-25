@@ -59,18 +59,27 @@ uint64_t khdays_switch_sys_pad_buttons(void)
     if (down & HidNpadButton_R) {
         keys |= KHDAYS_SWITCH_BTN_R;
     }
-    /* the D-pad and the left stick: the right stick is the camera's (HidNpadButton_AnyUp would count it) */
-    if (down & (HidNpadButton_Up | HidNpadButton_StickLUp)) {
-        keys |= KHDAYS_SWITCH_BTN_UP;
-    }
-    if (down & (HidNpadButton_Down | HidNpadButton_StickLDown)) {
-        keys |= KHDAYS_SWITCH_BTN_DOWN;
-    }
-    if (down & (HidNpadButton_Left | HidNpadButton_StickLLeft)) {
-        keys |= KHDAYS_SWITCH_BTN_LEFT;
-    }
-    if (down & (HidNpadButton_Right | HidNpadButton_StickLRight)) {
-        keys |= KHDAYS_SWITCH_BTN_RIGHT;
+    /* the D-pad and the left stick apart (HidNpadButton_AnyUp would count the right stick, the camera's) */
+    static const struct {
+        u64 hid;
+        uint64_t key;
+    } more[] = {
+        {HidNpadButton_Up, KHDAYS_SWITCH_BTN_UP},
+        {HidNpadButton_Down, KHDAYS_SWITCH_BTN_DOWN},
+        {HidNpadButton_Left, KHDAYS_SWITCH_BTN_LEFT},
+        {HidNpadButton_Right, KHDAYS_SWITCH_BTN_RIGHT},
+        {HidNpadButton_ZL, KHDAYS_SWITCH_BTN_ZL},
+        {HidNpadButton_ZR, KHDAYS_SWITCH_BTN_ZR},
+        {HidNpadButton_StickR, KHDAYS_SWITCH_BTN_STICK_R},
+        {HidNpadButton_StickLUp, KHDAYS_SWITCH_BTN_LSTICK_UP},
+        {HidNpadButton_StickLDown, KHDAYS_SWITCH_BTN_LSTICK_DOWN},
+        {HidNpadButton_StickLLeft, KHDAYS_SWITCH_BTN_LSTICK_LEFT},
+        {HidNpadButton_StickLRight, KHDAYS_SWITCH_BTN_LSTICK_RIGHT},
+    };
+    for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); ++i) {
+        if (down & more[i].hid) {
+            keys |= more[i].key;
+        }
     }
     return keys;
 }

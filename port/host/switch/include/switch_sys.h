@@ -24,10 +24,17 @@ enum {
     KHDAYS_SWITCH_BTN_MINUS = 1 << 5,
     KHDAYS_SWITCH_BTN_L = 1 << 6,
     KHDAYS_SWITCH_BTN_R = 1 << 7,
-    KHDAYS_SWITCH_BTN_UP = 1 << 8,
+    KHDAYS_SWITCH_BTN_UP = 1 << 8, /* the D-pad's */
     KHDAYS_SWITCH_BTN_DOWN = 1 << 9,
     KHDAYS_SWITCH_BTN_LEFT = 1 << 10,
     KHDAYS_SWITCH_BTN_RIGHT = 1 << 11,
+    KHDAYS_SWITCH_BTN_ZL = 1 << 12,
+    KHDAYS_SWITCH_BTN_ZR = 1 << 13,
+    KHDAYS_SWITCH_BTN_STICK_R = 1 << 14, /* the right stick's click */
+    KHDAYS_SWITCH_BTN_LSTICK_UP = 1 << 15, /* the left stick pushed that way */
+    KHDAYS_SWITCH_BTN_LSTICK_DOWN = 1 << 16,
+    KHDAYS_SWITCH_BTN_LSTICK_LEFT = 1 << 17,
+    KHDAYS_SWITCH_BTN_LSTICK_RIGHT = 1 << 18,
 };
 int khdays_switch_sys_pad_init(void);
 void khdays_switch_sys_pad_update(void);

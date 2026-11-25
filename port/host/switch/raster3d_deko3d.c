@@ -319,11 +319,12 @@ static void give_up(const char *why)
 }
 
 /* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
- * GPU's work (the fence wait) and the read back. */
+ * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
-    uint64_t tiles, upload, gpu, back, entries, native_polys, native_draws;
+    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws;
     uint64_t native_ticks, raster_ticks, finish_ticks;
     uint32_t draws;
+    int polys;
 } timing;
 
 static uint64_t ticks_since(uint64_t *at)
@@ -338,8 +339,11 @@ static double ms_each(uint64_t ticks)
     return (double)armTicksToNs(ticks) / 1e6 / 300.0;
 }
 
-int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
-                            uint32_t *out)
+/* The submitted list's columns (0: none in flight), and when its submit ended. */
+static int inflight_columns;
+static uint64_t inflight_at;
+
+int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin)
 {
     const int tiles_x = (columns + TILE - 1) / TILE;
     const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
@@ -352,7 +356,8 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
-    if (nx.state < 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 || list->nverts < 0) {
+    if (nx.state < 0 || inflight_columns != 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 ||
+        list->nverts < 0) {
         return 0;
     }
     if (nx.state == 0) {
@@ -554,6 +559,21 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
+    inflight_columns = columns;
+    inflight_at = at;
+    timing.polys = list->npolys;
+    return 1;
+}
+
+int khdays_raster3d_nx_collect(uint32_t *out)
+{
+    const int columns = inflight_columns;
+    uint64_t at = armGetSystemTick();
+    if (columns == 0) {
+        return 0;
+    }
+    inflight_columns = 0;
+    timing.overlap += at - inflight_at; /* the CPU's own work while the GPU drew */
     if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
         give_up("the GPU did not finish the 3D in 100 ms");
         return 0;
@@ -567,20 +587,28 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
     }
-    memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    if (out != NULL) {
+        memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    }
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
         log_present("gpu3d: the GPU's own time: native %.2f compute %.2f finish %.2f ms each",
                     timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
-        log_present("gpu3d: tiles %.2f upload %.2f gpu %.2f back %.2f ms each, %d polys (%llu native in %llu draws), "
-                    "%llu tile entries",
-                    ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.gpu), ms_each(timing.back),
-                    list->npolys, (unsigned long long)(timing.native_polys / 300u),
+        log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
+                    "in %llu draws), %llu tile entries",
+                    ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.overlap), ms_each(timing.gpu),
+                    ms_each(timing.back), timing.polys, (unsigned long long)(timing.native_polys / 300u),
                     (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.entries / 300u));
         memset(&timing, 0, sizeof(timing));
     }
     return 1;
+}
+
+int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
+                            uint32_t *out)
+{
+    return khdays_raster3d_nx_submit(p, list, columns, origin) && khdays_raster3d_nx_collect(out);
 }
 
 int khdays_raster3d_nx_given_up(void)

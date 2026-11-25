@@ -20,6 +20,12 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
                             uint32_t *out);
 
 /* 1 after the GPU's 3D was given up (the CPU's draws no mod's model). */
+/* The draw in two halves, so the CPU works while the GPU draws: the list submitted (one at a time), then
+ * its picture waited for and read into `out` (NULL: waited for and dropped). Both 0 when they cannot. */
+int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin);
+
+int khdays_raster3d_nx_collect(uint32_t *out);
+
 int khdays_raster3d_nx_given_up(void);
 
 #ifdef __cplusplus

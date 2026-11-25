@@ -76,6 +76,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* camera_invert_y */
     30,  /* camera_dead_zone: the PC's default */
     1,   /* gpu3d: the GPU draws the 3D */
+    1,   /* gpu2d: the GPU composes the 2D */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -102,7 +103,8 @@ static const char settings_default_file[] =
     "camera_invert_x = off  # on: the camera stick's left looks right\n"
     "camera_invert_y = off  # on: the camera stick's up looks down\n"
     "camera_dead_zone = 30  # percent of the stick's range the camera ignores, 5..90\n"
-    "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n";
+    "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n"
+    "gpu2d = on             # on: the GPU composes the 2D screens; off: the CPU does (slower)\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -198,6 +200,8 @@ static void read_setting(const char *key, char *value)
         read_number(key, value, 5, 90, &settings.camera_dead_zone);
     } else if (strcasecmp(key, "gpu3d") == 0) {
         read_switch(key, value, &settings.gpu3d);
+    } else if (strcasecmp(key, "gpu2d") == 0) {
+        read_switch(key, value, &settings.gpu2d);
     } else {
         log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
     }

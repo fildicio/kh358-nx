@@ -76,6 +76,7 @@ typedef struct {
     int camera_invert_y;  /* 1: the camera stick's y is negated (up looks down) */
     int camera_dead_zone; /* percent of the stick's range the camera ignores, 5..90 */
     int gpu3d;            /* 1: the GPU draws the one-screen 3D (raster3d_deko3d.c), not gpu3d.c on the CPU */
+    int gpu2d;            /* 1: the GPU composes both engines' 2D (compose2d_deko3d.c), not compose_cpu.c */
 } KhdaysSwitchSettings;
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */

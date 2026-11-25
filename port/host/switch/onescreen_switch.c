@@ -19,6 +19,7 @@
  * with the window's own line, for the pacing pass that follows. */
 #include "../render/onescreen.h"
 #include "present_deko3d.h"
+#include "compose2d_deko3d.h"
 #include "raster3d_deko3d.h"
 #include "switch_sys.h"
 
@@ -902,6 +903,11 @@ static void first_half(void)
     compose_engine(0);
 }
 
+static void first_engine(void)
+{
+    compose_engine(0);
+}
+
 static void second_half(void)
 {
     compose_engine(1);
@@ -952,7 +958,15 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     job.has3d = has3d;
     {
         const double at_compose = seconds_now();
-        run_both(second_half, first_half);
+        /* compose2d.hlsl on the GPU for both engines while the 3D is drawn; the CPU when it cannot */
+        if (khdays_switch_settings()->gpu2d && khdays_compose2d_nx_submit(p)) {
+            raster_3d();
+            if (!khdays_compose2d_nx_wait(split[0], split[1])) {
+                run_both(second_half, first_engine);
+            }
+        } else {
+            run_both(second_half, first_half);
+        }
         compose_ms += seconds_now() - at_compose;
     }
     last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);

@@ -1,0 +1,415 @@
+/* The two engines' 2D on the Switch's GPU (Phase 3, step 2): the PC's own compose2d.hlsl (made GLSL for
+ * uam by scripts/gen-switch-compute.py) composes each engine's screen in the split form the one-screen
+ * pass reads (compose_cpu.c's khdays_gfx_compose_cpu_split: K in bits 0-23, 1 + F x 254 in 24-31), the
+ * same as the CPU does: KDF_SPLIT | KDF_FINE, the DS's 256 columns (KD_WIDE 0), engine A's 3D the
+ * package's own 256-wide layer3d (source3d 1). The upload follows host/render/gfx_render.c's: each
+ * engine's description, then its palettes, its elements and the parts they leave out; each area of the
+ * 2D memory in a buffer of its own, followed by its HD tiles' map (all zero here: no HD 2D yet).
+ *
+ * The elements' images (mods' texture replacements, which do not change once loaded) are kept in a
+ * pool on the GPU, each uploaded once; each frame's records are renumbered to the pool's slots, the
+ * shader's hd buffer starting with the slots' places (compose2d.hlsl's KD_EL_TEXEL).
+ *
+ * Asynchronous: khdays_compose2d_nx_submit hands both dispatches to a queue of their own and returns,
+ * so the CPU draws the 3D meanwhile; khdays_compose2d_nx_wait waits on the fence (100 ms at most;
+ * past that the GPU route is given up for the rest of the run). The GPU writes the images, which are
+ * copied into memory the CPU reads cached, after invalidating its cache. */
+#include "compose2d_deko3d.h"
+
+#include <deko3d.h>
+#include <switch.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../gfx/elements.h"
+#include "../../gfx/frame.h"
+#include "../../ui/elements.h"
+#include "compose2d_comp_dksh.h"
+
+DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);       /* raster3d_deko3d.c's */
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at);
+void log_present(const char *format, ...);
+
+#define W 256
+#define H 192
+#define PAGE KHDAYS_FRAME_VRAM_PAGE
+#define SCREEN_BYTES (W * H * 4u)
+#define CMD_BYTES 0x10000u
+#define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
+#define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
+#define POOL_BYTES (16u << 20)                       /* the elements' images */
+#define SLOTS 1024u                                  /* the images a frame may show */
+#define HEADER_WORDS (SLOTS * 4u)                    /* KD_EL_TEXEL's: a slot's first texel at its 4th word */
+#define CACHED 512
+#define WAIT_NS 100000000ll
+
+#define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+
+/* compose2d.hlsl's constant buffer, register for register (gfx_render.c's Compose2dParams) */
+typedef struct Compose2dParams {
+    uint32_t scale, width, height, source3d, disp3dcnt, swap_params, clear_color, clear_depth;
+    uint32_t fog_color, fog_offset, fine, offset3d;
+    uint32_t edge_colors[4];
+    uint32_t fog_table[8];
+    uint32_t scale3d, width3d, height3d, smooth3d;
+    uint32_t hud3d, hud_width, hud_height;
+    uint32_t part;
+} Compose2dParams;
+
+/* The areas of the package's 2D memory, each in a buffer of its own (gfx_render.c's). */
+enum { ABG, AOBJ, BBG, BOBJ, ABGEXT, AOBJEXT, BBGEXT, BOBJEXT, VRAM, AREAS };
+static const struct {
+    int first, pages;
+} area[AREAS] = {
+    {KHDAYS_2D_ABG, 32},    {KHDAYS_2D_AOBJ, 16},  {KHDAYS_2D_BBG, 8},     {KHDAYS_2D_BOBJ, 8}, {KHDAYS_2D_ABGEXT, 2},
+    {KHDAYS_2D_AOBJEXT, 1}, {KHDAYS_2D_BBGEXT, 2}, {KHDAYS_2D_BOBJEXT, 1}, {KHDAYS_2D_VRAM, 8},
+};
+
+/* An area's buffer: its pages, then a word per 32 bytes of them (the HD tiles' map, kept zero: none
+ * replaced). The VRAM display's also has room past a bank shown from its last 32 KB (KD_VRAM16 reads
+ * 96 KB from the bank's start), zero as well. */
+static uint32_t area_bytes(int a)
+{
+    const uint32_t pages = (uint32_t)area[a].pages * PAGE;
+    return ALIGN(pages + pages / 8u + (a == VRAM ? 0x10000u : 0u), 0x100u);
+}
+
+/* The fixed pool's pieces, by offset. */
+enum {
+    AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart */
+    AT_DESCRIPTORS = 0x200,
+    AT_CMD = 0x1000,
+    AT_LAYER3D = AT_CMD + CMD_BYTES,
+    AT_DESC = AT_LAYER3D + SCREEN_BYTES, /* engine A's, then B's, DESC_ROOM apart */
+    AT_AREAS = AT_DESC + 2 * DESC_ROOM,
+};
+
+static struct {
+    int state; /* 0 not tried, 1 ready, -1 given up */
+    int pending;
+    DkDevice device;
+    DkQueue queue;
+    DkCmdBuf cmdbuf;
+    DkMemBlock code, fixed, pool, images, screens;
+    DkShader compose;
+    DkImage dummy, out[2];
+    DkFence fence;
+    uint32_t area_at[AREAS], fixed_bytes;
+    uint32_t version[KHDAYS_FRAME_2D_PAGES];
+    int version_valid;
+} nx;
+
+/* The pool's images: the replacement's id, its texels' first word in the hd buffer and how many, and
+ * whether they were there (an image not loaded yet is zeros, as compose_cpu.c's kd_el_texel reads it). */
+static struct {
+    uint32_t id, at, words;
+    int had;
+} cached[CACHED];
+static int cached_count;
+static uint32_t pool_used; /* words, from HEADER_WORDS */
+
+static void give_up(const char *why)
+{
+    nx.state = -1;
+    nx.pending = 0;
+    log_present("gpu2d: %s; the CPU composes the 2D from now on", why);
+}
+
+static int open_nx(void)
+{
+    DkQueueMaker queue;
+    DkCmdBufMaker cmdbuf;
+    DkImageLayoutMaker maker;
+    DkImageLayout dummy_layout, out_layout;
+    uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, align;
+    const uint32_t *header = (const uint32_t *)compose2d_comp_dksh;
+    /* the .dksh's program entry: its 6th word the scratch memory a warp needs (24 KB for compose2d) */
+    const uint32_t scratch = ((const uint32_t *)(compose2d_comp_dksh + header[4]))[5];
+    nx.device = khdays_present_device();
+    if (nx.device == NULL) {
+        return 0;
+    }
+    for (int a = 0; a < AREAS; ++a) {
+        nx.area_at[a] = at;
+        at += area_bytes(a);
+    }
+    nx.fixed_bytes = at;
+    dkQueueMakerDefaults(&queue, nx.device);
+    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    queue.perWarpScratchMemorySize = ALIGN(scratch, DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
+    nx.queue = dkQueueCreate(&queue);
+    dkCmdBufMakerDefaults(&cmdbuf, nx.device);
+    nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
+    nx.code = khdays_nx_make_block(nx.device, compose2d_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT,
+                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    nx.fixed =
+        khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.pool = khdays_nx_make_block(nx.device, POOL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.screens =
+        khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.pool == NULL ||
+        nx.screens == NULL) {
+        return 0;
+    }
+    if (!khdays_nx_load_shader(nx.code, compose2d_comp_dksh, compose2d_comp_dksh_size, &nx.compose, &code_at)) {
+        return 0;
+    }
+    /* the two screens (rgba8: the word R | G << 8 | B << 16 | A << 24), and a small r32ui image for the
+     * 3D's and the pass's images, which a split composition from layer3d (PASS_EACH) never reads */
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.flags = DkImageFlags_UsageLoadStore;
+    maker.format = DkImageFormat_R32_Uint;
+    maker.dimensions[0] = 8;
+    maker.dimensions[1] = 8;
+    dkImageLayoutInitialize(&dummy_layout, &maker);
+    maker.format = DkImageFormat_RGBA8_Unorm;
+    maker.dimensions[0] = W;
+    maker.dimensions[1] = H;
+    dkImageLayoutInitialize(&out_layout, &maker);
+    align = dkImageLayoutGetAlignment(&out_layout);
+    align = dkImageLayoutGetAlignment(&dummy_layout) > align ? dkImageLayoutGetAlignment(&dummy_layout) : align;
+    dummy_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&dummy_layout), align);
+    out_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&out_layout), align);
+    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes,
+                                     DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (nx.images == NULL) {
+        return 0;
+    }
+    dkImageInitialize(&nx.dummy, &dummy_layout, nx.images, 0);
+    dkImageInitialize(&nx.out[0], &out_layout, nx.images, dummy_bytes);
+    dkImageInitialize(&nx.out[1], &out_layout, nx.images, dummy_bytes + out_bytes);
+    {
+        uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+        const DkImage *image[3] = {&nx.dummy, &nx.out[0], &nx.out[1]};
+        memset(fixed, 0, nx.fixed_bytes); /* the HD maps and the VRAM display's room stay zero */
+        for (int i = 0; i < 3; ++i) {
+            DkImageView view;
+            dkImageViewDefaults(&view, image[i]);
+            dkImageDescriptorInitialize(
+                (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + i * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, true, false);
+        }
+    }
+    return 1;
+}
+
+/* The pool's place of image `id`'s `words` texels, uploaded when not there yet (or larger now, or
+ * loaded since). 0: the pool is full. */
+static uint32_t pool_place(uint32_t id, uint32_t words)
+{
+    const uint32_t *texels = khdays_ui_texels(id);
+    uint32_t *pool = (uint32_t *)dkMemBlockGetCpuAddr(nx.pool);
+    int k;
+    for (k = 0; k < cached_count; ++k) {
+        if (cached[k].id == id) {
+            if (cached[k].words >= words && (cached[k].had || texels == NULL)) {
+                return cached[k].at;
+            }
+            break; /* uploaded again, further on */
+        }
+    }
+    if (words > POOL_BYTES / 4u - pool_used || (k == cached_count && cached_count == CACHED)) {
+        return 0;
+    }
+    if (texels != NULL) {
+        memcpy(pool + pool_used, texels, (size_t)words * 4u);
+    } else {
+        memset(pool + pool_used, 0, (size_t)words * 4u);
+    }
+    if (k == cached_count) {
+        ++cached_count;
+    }
+    cached[k].id = id;
+    cached[k].at = pool_used;
+    cached[k].words = words;
+    cached[k].had = texels != NULL;
+    pool_used += words;
+    return cached[k].at;
+}
+
+/* Engine `e`'s description buffer: the description as the CPU's split composes it, the palettes, the
+ * elements (their images renumbered to this frame's slots, from `*slots`), the parts left out.
+ * Returns its bytes; 0: it cannot (no room, the pool full). */
+static uint32_t write_desc(const KhdaysFramePackage *p, int e, uint32_t *slots)
+{
+    uint8_t *const out = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESC + (size_t)e * DESC_ROOM;
+    uint32_t *const header = (uint32_t *)dkMemBlockGetCpuAddr(nx.pool);
+    const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
+    const int left = p->desc2d[e][KD_LEFT_OUT] != 0;
+    uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
+    if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) > DESC_ROOM) {
+        return 0;
+    }
+    memcpy(desc, p->desc2d[e], sizeof(desc));
+    desc[KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* onescreen_switch.c's compose_engine */
+    desc[KD_WIDE] = 0;                      /* the CPU's split reads the DS's 256 columns of layer3d */
+    memcpy(out, desc, sizeof(desc));
+    n += KHDAYS_DESC_WORDS * 4u;
+    memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
+    n += 0x400;
+    for (uint32_t k = 0; k < count; ++k) {
+        uint32_t record[KE_WORDS];
+        memcpy(record, p->elements[e].records + (size_t)k * KE_WORDS, sizeof(record));
+        {
+            const uint64_t words = (uint64_t)record[KE_IW] * record[KE_IH];
+            uint32_t at, slot;
+            if (*slots == SLOTS || words > POOL_BYTES / 4u) {
+                return 0;
+            }
+            at = pool_place(record[KE_IMAGE], words > 0 ? (uint32_t)words : 1u);
+            if (at == 0) {
+                return 0;
+            }
+            slot = (*slots)++;
+            header[slot * 4u] = at;
+            record[KE_IMAGE] = slot;
+        }
+        memcpy(out + n, record, sizeof(record));
+        n += KE_WORDS * 4u;
+    }
+    if (left) {
+        memcpy(out + n, p->left_out_cells[e], KE_LEFT_CELL_WORDS * 4u);
+        n += KE_LEFT_CELL_WORDS * 4u;
+        memcpy(out + n, p->left_out_obj[e], KE_LEFT_OBJ_WORDS * 4u);
+        n += KE_LEFT_OBJ_WORDS * 4u;
+    }
+    return n;
+}
+
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p)
+{
+    uint8_t *fixed;
+    DkGpuAddr fixed_gpu, pool_gpu;
+    uint32_t desc_bytes[2], slots = 0;
+    if (nx.state < 0) {
+        return 0;
+    }
+    if (nx.state == 0) {
+        if (!open_nx()) {
+            give_up("the GPU's 2D would not set up");
+            return 0;
+        }
+        nx.state = 1;
+        pool_used = HEADER_WORDS;
+        log_present("gpu2d: the GPU composes the 2D (compose2d.comp, %u bytes of code)", compose2d_comp_dksh_size);
+    }
+    if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
+        return 0;
+    }
+    fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+    fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
+    pool_gpu = dkMemBlockGetGpuAddr(nx.pool);
+
+    /* the descriptions; when the pool is full, emptied once and filled with this frame's images */
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        slots = 0;
+        desc_bytes[0] = write_desc(p, 0, &slots);
+        desc_bytes[1] = desc_bytes[0] != 0 ? write_desc(p, 1, &slots) : 0u;
+        if (desc_bytes[0] != 0 && desc_bytes[1] != 0) {
+            break;
+        }
+        cached_count = 0;
+        pool_used = HEADER_WORDS;
+    }
+    if (desc_bytes[0] == 0 || desc_bytes[1] == 0) {
+        return 0; /* more elements than the GPU's room: the CPU composes this frame */
+    }
+
+    /* the 2D memory's pages that changed, each into its area's buffer */
+    for (int a = 0; a < AREAS; ++a) {
+        for (int n = 0; n < area[a].pages; ++n) {
+            const int page = area[a].first + n;
+            if (!nx.version_valid || nx.version[page] != p->mem2d_version[page]) {
+                memcpy(fixed + nx.area_at[a] + (size_t)n * PAGE, p->mem2d + (size_t)page * PAGE, PAGE);
+                nx.version[page] = p->mem2d_version[page];
+            }
+        }
+    }
+    nx.version_valid = 1;
+    memcpy(fixed + AT_LAYER3D, p->layer3d, SCREEN_BYTES);
+
+    for (int e = 0; e < 2; ++e) {
+        Compose2dParams cp;
+        memset(&cp, 0, sizeof(cp));
+        cp.scale = 1;
+        cp.width = W;
+        cp.height = H;
+        cp.source3d = e == 0 ? 1u : 0u; /* the CPU's: engine A's layer3d, B none */
+        cp.fine = 1;
+        cp.scale3d = 1;
+        cp.width3d = W;
+        cp.height3d = H;
+        cp.part = 0; /* PASS_EACH from the top-left */
+        memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
+    }
+
+    dkCmdBufClear(nx.cmdbuf);
+    dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
+    {
+        const DkShader *compose[] = {&nx.compose};
+        const uint32_t bank = p->desc2d[0][KD_VRAM] & 3u; /* compose_cpu.c's kd_vram16: 32 KB a bank */
+        const DkBufExtents hd = {pool_gpu, POOL_BYTES};
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
+                            DkInvalidateFlags_L2Cache);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, 3);
+        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
+        for (int e = 0; e < 2; ++e) {
+            const int b = e != 0;
+            const DkResHandle dummy = dkMakeImageHandle(0);
+            const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy, dummy};
+            const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)e * 0x100u, 0x100};
+            const DkBufExtents inputs[8] = {
+                {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
+                {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
+                {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
+                {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
+                {fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT], area_bytes(b ? BOBJEXT : AOBJEXT)},
+                {fixed_gpu + nx.area_at[VRAM] + bank * 0x8000u, area_bytes(VRAM) - bank * 0x8000u},
+                {fixed_gpu + AT_LAYER3D, SCREEN_BYTES},
+                hd,
+            };
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 6);
+            dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
+        }
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        for (int e = 0; e < 2; ++e) {
+            DkImageView view;
+            const DkImageRect rect = {0, 0, 0, W, H, 1};
+            const DkCopyBuf dst = {dkMemBlockGetGpuAddr(nx.screens) + (DkGpuAddr)e * SCREEN_BYTES, 0, 0};
+            dkImageViewDefaults(&view, &nx.out[e]);
+            dkCmdBufCopyImageToBuffer(nx.cmdbuf, &view, &rect, &dst, 0);
+        }
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+    }
+    dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
+    dkQueueSignalFence(nx.queue, &nx.fence, true);
+    dkQueueFlush(nx.queue);
+    nx.pending = 1;
+    return 1;
+}
+
+int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
+{
+    const uint8_t *screens;
+    if (nx.state < 0 || !nx.pending) {
+        return 0;
+    }
+    nx.pending = 0;
+    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
+        give_up("the GPU did not finish the 2D in 100 ms");
+        return 0;
+    }
+    if (out_a == NULL || out_b == NULL) {
+        return 1;
+    }
+    screens = (const uint8_t *)dkMemBlockGetCpuAddr(nx.screens);
+    armDCacheFlush((void *)screens, 2 * SCREEN_BYTES);
+    memcpy(out_a, screens, SCREEN_BYTES);
+    memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
+    return 1;
+}

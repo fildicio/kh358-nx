@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GENERATED = os.path.join(ROOT, "port", "host", "render", "generated")
 OUT_DIR = os.path.join(ROOT, "port", "switch", "shaders")
 EXACT = os.path.join(ROOT, "scripts", "spirv-exact-idiv.py")
-SHADERS = ["raster3d"]
+SHADERS = ["raster3d", "compose2d"]
 
 
 def spirv_from_header(name: str) -> bytes:

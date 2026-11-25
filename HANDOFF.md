@@ -75,15 +75,14 @@ Shipped in the last build but **not yet verified on hardware**:
 
 ## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
 
-- [ ] **HD Music** (`data/mods/HD Music`, 747 MB WAV): 37 field/battle tracks (`sounds/seq/*.wav`),
-  title + ending (`sounds/strm/*.wav`), system SFX zipped (`sounds/wave/SE_SYS_WAVE.7z`). Works
-  with no code (`sound_mods.c` takes `.wav/.flac/.ogg` by name). To do: unzip the `.7z`; convert to
-  FLAC (lossless, ~half) or Ogg (~1/10) for the card; check names match the game's and loops hold
-  (a file with no loop takes the original's); copy and test on hardware.
-- [ ] **HD PACK days-mods** (`data/mods/HD PACK/days-mods`): `kh2-prizes`, `menu-overhaul`, `walk`.
-  Check which need only the CPU path and turn those on first.
-- [ ] **HD PACK menu sounds and fonts** (4 menu sounds, KH2 fonts): sounds should work now; fonts
-  need the HD 2D path.
+- [x] **HD Music** (`data/mods/HD Music`): 37 field/battle tracks, title + ending, system SFX. Names all
+  match the game's SDAT. `scripts/stage-switch-mods.py [--sd "/Volumes/SWITCH SD"]` stages it as FLAC
+  (747 -> 423 MB, `smpl` loops kept as LOOPSTART/LOOPLENGTH, checked identical with `replace.c`) and
+  unpacks the `.7z` to `sounds/wave/SE_SYS_WAVE/`. To do: copy to the card and test on hardware.
+- [x] **Walk** (HD PACK `days-mods/walk.txt` + `animations/walk`): staged by the same script as its own mod
+  `mods/Walk` (it uses the game's own skeletons, no GPU needed). To do: test on hardware.
+- [ ] **HD PACK `kh2-prizes`, `menu-overhaul`, fonts**: need models / HD 2D (Phase 3); not staged.
+  Its `menu_sounds` are for the PC settings menu only (`settings_sample.cpp`), so not needed on the Switch.
 - [ ] **HD PACK menus/HUD layouts** (5 languages): need HD 2D / GPU drawing (Phase 3).
 - [ ] **HD PACK KH2 models**: Roxas only (outfits/forms, `P_EX110`/`W_EX010` motions), his keyblades
   (`ro_w*`), treasure boxes per world, prizes. Need GPU drawing (Phase 3).

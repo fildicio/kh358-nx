@@ -65,8 +65,8 @@ static atomic_int host_started;    /* the host is up, and not closed */
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
 /* The pad's layout. The default is the PC's Kingdom Hearts II preset (profile.c's kh2_gamepad) by
- * position: attack on the bottom button (B), jump on the right (A), guard on the left (Y), DS X on the
- * top (X), L for the shortcuts, R lock-on, ZR/ZL the next/previous target, the right stick's click the
+ * position, with attack/confirm on A and jump/cancel on B as KH 1.5's Switch release has them
+ * (the PC's preset has them the other way), guard on the left (Y), DS X on the top (X), L for the shortcuts, R lock-on, ZR/ZL the next/previous target, the right stick's click the
  * DS's R (the camera's reset), the D-pad the command menu in the field, the left stick to move and the
  * right stick the camera. sdmc:/switch/khdays/dslayout keeps the DS's own layout by position (A
  * right, B bottom, R the DS's R), as the PC's default gamepad. */
@@ -113,7 +113,7 @@ static const PadMap LEFT_STICK[] = {
     {KHDAYS_SWITCH_BTN_LSTICK_RIGHT, KHDAYS_KEY_RIGHT},
 };
 static const PadMap KH2_BUTTONS[] = {
-    {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_B},
+    {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_B},
     {KHDAYS_SWITCH_BTN_Y, KHDAYS_KEY_Y},       {KHDAYS_SWITCH_BTN_X, KHDAYS_KEY_X},
     {KHDAYS_SWITCH_BTN_L, KHDAYS_KEY_L},       {KHDAYS_SWITCH_BTN_STICK_R, KHDAYS_KEY_R},
     {KHDAYS_SWITCH_BTN_PLUS, KHDAYS_KEY_START}, {KHDAYS_SWITCH_BTN_MINUS, KHDAYS_KEY_SELECT},

@@ -3327,8 +3327,14 @@ void main()
                                 vec4 _3556 = uintBitsToFloat(uvec4(verts_1._m0[_3543], verts_1._m0[_3543 + 1u], verts_1._m0[_3543 + 2u], verts_1._m0[_3543 + 3u]));
                                 uint _3558 = (_3542 + 16u) >> 2u;
                                 precise float _121 = 1.0 / _3556.w;
-                                _335[_3535] = vec2((_3556.x - float(Params.origin_x)) * _790, _3556.y * _790);
-                                _336[_3535] = vec3(uintBitsToFloat(uvec4(verts_1._m0[_3558], verts_1._m0[_3558 + 1u], verts_1._m0[_3558 + 2u], verts_1._m0[_3558 + 3u])).w * _121, uintBitsToFloat(verts_1._m0[(_3542 + 32u) >> 2u]) * _121, _121);
+                                vec2 _335_w1 = vec2((_3556.x - float(Params.origin_x)) * _790, _3556.y * _790);
+                                _335[0] = int(_3535) == 0 ? _335_w1 : _335[0];
+                                _335[1] = int(_3535) == 1 ? _335_w1 : _335[1];
+                                _335[2] = int(_3535) == 2 ? _335_w1 : _335[2];
+                                vec3 _336_w2 = vec3(uintBitsToFloat(uvec4(verts_1._m0[_3558], verts_1._m0[_3558 + 1u], verts_1._m0[_3558 + 2u], verts_1._m0[_3558 + 3u])).w * _121, uintBitsToFloat(verts_1._m0[(_3542 + 32u) >> 2u]) * _121, _121);
+                                _336[0] = int(_3535) == 0 ? _336_w2 : _336[0];
+                                _336[1] = int(_3535) == 1 ? _336_w2 : _336[1];
+                                _336[2] = int(_3535) == 2 ? _336_w2 : _336[2];
                                 _3535++;
                                 continue;
                             }

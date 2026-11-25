@@ -13,6 +13,71 @@ void log_present(const char *format, ...);
 
 static PadState pad;
 
+/* The clocks khdays_switch_sys_fast_clocks raised, with their rates before, for the exit. */
+static const struct {
+    PcvModuleId id;
+    PcvModule old_id;
+    u32 hz;
+    const char *name;
+} fast[] = {
+    {PcvModuleId_CpuBus, PcvModule_CpuBus, 1785000000u, "cpu"},
+    {PcvModuleId_GPU, PcvModule_GPU, 768000000u, "gpu"},
+    {PcvModuleId_EMC, PcvModule_EMC, 1600000000u, "memory"},
+};
+static u32 fast_before[3];
+static int fast_raised;
+
+static int clock_rate(int i, u32 *hz, int set)
+{
+    if (hosversionAtLeast(8, 0, 0)) {
+        ClkrstSession session;
+        Result rc = clkrstOpenSession(&session, fast[i].id, 3);
+        if (R_SUCCEEDED(rc)) {
+            rc = set ? clkrstSetClockRate(&session, *hz) : clkrstGetClockRate(&session, hz);
+            clkrstCloseSession(&session);
+        }
+        return R_SUCCEEDED(rc);
+    }
+    return R_SUCCEEDED(set ? pcvSetClockRate(fast[i].old_id, *hz) : pcvGetClockRate(fast[i].old_id, hz));
+}
+
+static void fast_clocks_back(void)
+{
+    for (int i = 0; fast_raised && i < 3; ++i) {
+        if (fast_before[i] != 0) {
+            clock_rate(i, &fast_before[i], 1);
+        }
+    }
+    if (fast_raised) {
+        hosversionAtLeast(8, 0, 0) ? clkrstExit() : pcvExit();
+        fast_raised = 0;
+    }
+}
+
+int khdays_switch_sys_fast_clocks(void)
+{
+    const Result rc = hosversionAtLeast(8, 0, 0) ? clkrstInitialize() : pcvInitialize();
+    if (R_FAILED(rc)) {
+        log_present("clocks: the clock service would not open (0x%x)", (unsigned)rc);
+        return 0;
+    }
+    fast_raised = 1;
+    for (int i = 0; i < 3; ++i) {
+        u32 hz = fast[i].hz, now = 0;
+        if (!clock_rate(i, &fast_before[i], 0)) {
+            fast_before[i] = 0;
+        }
+        if (fast_before[i] < hz) { /* never lowered (a docked default, sys-clk's) */
+            clock_rate(i, &hz, 1);
+        }
+        clock_rate(i, &now, 0);
+        log_present("clocks: %s %u MHz (was %u)", fast[i].name, (unsigned)(now / 1000000u),
+                    (unsigned)(fast_before[i] / 1000000u));
+    }
+    atexit(fast_clocks_back);
+    return 1;
+}
+
 int khdays_switch_sys_pad_init(void)
 {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);

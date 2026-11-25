@@ -198,7 +198,15 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
     memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
     n += 0x400;
     if (count != 0) {
-        memcpy(out + n, p->elements[e].records, count * KE_WORDS * 4u);
+        uint32_t *records = (uint32_t *)(out + n);
+        memcpy(records, p->elements[e].records, count * KE_WORDS * 4u);
+        for (uint32_t k = 0; k < count; ++k) {
+            uint32_t *r = records + k * KE_WORDS;
+            if (!khdays_hd_nx_holds(r[KE_IMAGE], r[KE_IW], r[KE_IH])) {
+                r[KE_IW] = 0; /* its image not on the GPU (no texels): drawn transparent, not another's */
+                r[KE_IH] = 0;
+            }
+        }
         n += count * KE_WORDS * 4u;
     }
     if (left) {

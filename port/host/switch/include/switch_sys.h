@@ -77,8 +77,12 @@ typedef struct {
     int camera_dead_zone; /* percent of the stick's range the camera ignores, 5..90 */
     int gpu3d;            /* 1: the GPU draws the one-screen 3D (raster3d_deko3d.c), not gpu3d.c on the CPU */
     int gpu2d;            /* 1: the GPU composes both engines' 2D (compose2d_deko3d.c), not compose_cpu.c */
+    int session_log;      /* 1: the game's own log (khdays_log) to logs/session-*.log */
+    int fast_clocks;      /* 1: khdays_switch_sys_fast_clocks at start */
     int hd_graphics;      /* 1: the mods' models and textures drawn (KHDAYS_HOST_HD_GRAPHICS); the GPU's 3D only */
 } KhdaysSwitchSettings;
+/* CPU 1785, GPU 768, memory 1600 MHz while the game runs (settings.ini fast_clocks), put back at exit */
+int khdays_switch_sys_fast_clocks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

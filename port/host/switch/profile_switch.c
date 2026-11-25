@@ -77,6 +77,8 @@ static KhdaysSwitchSettings settings = {
     30,  /* camera_dead_zone: the PC's default */
     1,   /* gpu3d: the GPU draws the 3D */
     1,   /* gpu2d: the GPU composes the 2D */
+    0,   /* session_log */
+    1,   /* fast_clocks: CPU, GPU and memory raised */
     1,   /* hd_graphics: the mods' models and textures */
 };
 
@@ -106,6 +108,8 @@ static const char settings_default_file[] =
     "camera_dead_zone = 30  # percent of the stick's range the camera ignores, 5..90\n"
     "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n"
     "gpu2d = on             # on: the GPU composes the 2D screens; off: the CPU does (slower)\n"
+    "session_log = off      # on: the game's own log (mods, models) to logs/session-*.log\n"
+    "fast_clocks = on       # on: CPU 1785, GPU 768, memory 1600 MHz while playing (more speed, more battery)\n"
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -204,6 +208,10 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu3d);
     } else if (strcasecmp(key, "gpu2d") == 0) {
         read_switch(key, value, &settings.gpu2d);
+    } else if (strcasecmp(key, "session_log") == 0) {
+        read_switch(key, value, &settings.session_log);
+    } else if (strcasecmp(key, "fast_clocks") == 0) {
+        read_switch(key, value, &settings.fast_clocks);
     } else if (strcasecmp(key, "hd_graphics") == 0) {
         read_switch(key, value, &settings.hd_graphics);
     } else {
@@ -320,6 +328,9 @@ void khdays_switch_settings_load(void)
                     settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
                     settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
                     settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
+        log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s fast_clocks=%s session_log=%s",
+                    settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
+                    settings.fast_clocks ? "on" : "off", settings.session_log ? "on" : "off");
     }
     free(text);
 }

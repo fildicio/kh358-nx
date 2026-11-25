@@ -18,6 +18,8 @@ static const char *const names[KHDAYS_PHASE_COUNT] = {
     "model load",   "model pose", "cloth",  "skin",        "HD decode",     "shadow capture",
     "shadow build", "3D finish",  "interp", "render prep", "render submit", "capture",
     "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d", "cap collect", "cap commands",
+    "c2 describe",  "c2 track",   "c2 wide", "c2 hd2d",     "c3 copy",       "c3 marks",
+    "c3 track",     "cap same",
 };
 
 int khdays_phases_on(void)
@@ -52,6 +54,11 @@ void khdays_phase_end(KhdaysPhase phase, unsigned long long started)
     QueryPerformanceCounter(&now);
     InterlockedAdd64(&ticks[phase], now.QuadPart - (LONGLONG)started);
     InterlockedIncrement64(&runs[phase]);
+}
+
+double khdays_phase_ms(unsigned long long span)
+{
+    return khdays_phases_on() && frequency > 0 ? (double)span * 1000.0 / (double)frequency : 0.0;
 }
 
 void khdays_phase_more(KhdaysPhase phase, unsigned long long started)

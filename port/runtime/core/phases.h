@@ -29,6 +29,14 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_CAP_SOFT3D,    /* the software 3D (when the window does not draw it) */
     KHDAYS_PHASE_CAP_COLLECT,   /* of cap elements: khdays_ui_collect */
     KHDAYS_PHASE_CAP_COMMANDS,  /* of cap elements: the KH2 parts' and minimap's images (*_commands) */
+    KHDAYS_PHASE_C2_DESCRIBE,   /* of cap 2d: both engines described */
+    KHDAYS_PHASE_C2_TRACK,      /* of cap 2d: its memory's pages compared and copied */
+    KHDAYS_PHASE_C2_WIDE,       /* of cap 2d: the HUD's place beside a wide 3D (describe_wide) */
+    KHDAYS_PHASE_C2_HD2D,       /* of cap 2d: the mods' HD 2D tiles mapped */
+    KHDAYS_PHASE_C3_COPY,       /* of cap 3d: the list copied */
+    KHDAYS_PHASE_C3_MARKS,      /* of cap 3d: the HD textures marked, the parts' 3D images */
+    KHDAYS_PHASE_C3_TRACK,      /* of cap 3d: the texture pages compared and copied */
+    KHDAYS_PHASE_CAP_SAME,      /* a VBlank's check against the picture taken last (display.c unchanged) */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 
@@ -41,6 +49,8 @@ void khdays_phase_end(KhdaysPhase phase, unsigned long long started);
 void khdays_phase_more(KhdaysPhase phase, unsigned long long started);
 /* Writes each phase's milliseconds and runs since the last call, and starts again (events.c, each second). */
 void khdays_phases_second(void);
+/* Milliseconds in a span of the counter khdays_phase_start reads. */
+double khdays_phase_ms(unsigned long long ticks);
 
 #ifdef __cplusplus
 }

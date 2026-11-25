@@ -326,6 +326,7 @@ add_executable(khdays_nro
     ../runtime/display/gfx_check.c
     ../runtime/display/texture_banks.c
     ../runtime/core/events.c
+    ../runtime/core/split.c
     ../runtime/core/language.c
     ../runtime/menus/newgame.c
     ../runtime/menus/saveslots.c

@@ -578,6 +578,7 @@ add_executable(khdays-native
     runtime/display/display.c
     runtime/display/field_wipe.c      # the field's room change being drawn (the window covers widescreen beside it)
     runtime/core/events.c
+    runtime/core/split.c              # work split with the game's helper thread (the Switch's)
     runtime/input/input.c
     runtime/core/language.c           # the game's language changed while it runs
     runtime/menus/newgame.c            # the new game's dialogs and the port's subtitles question
@@ -1050,7 +1051,7 @@ add_executable(khdays-secondary-replay tools/secondary_replay.cpp ${KHDAYS_SECON
     ../assets/src/dds.cpp ../assets/src/image.cpp
     runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/model_bones.cpp runtime/mods/model_kh2_motions.cpp
     runtime/mods/model_own_skeleton.cpp runtime/mods/model_hands.cpp runtime/mods/model_stance.cpp
-    runtime/mods/face.cpp runtime/mods/room_animation.cpp
+    runtime/mods/face.cpp runtime/mods/room_animation.cpp runtime/core/split.c
     runtime/mods/secondary/model_link.cpp runtime/mods/secondary/days_environment.cpp
     ../assets/src/animation.cpp ../assets/src/mesh.cpp ../assets/src/gltf.cpp ../assets/src/fbx.cpp
     ../assets/src/filesystem.cpp tools/replay_game_stubs.cpp)

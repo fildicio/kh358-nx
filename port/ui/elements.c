@@ -7,6 +7,7 @@
 #include "../runtime/mods/textures.h"
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
+#include "../runtime/core/phases.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -572,6 +573,33 @@ static int find_groups(void)
     return 1;
 }
 
+/* KHDAYS_PROFILE: each part's elements' time since the last report */
+static unsigned long long part_ticks[KHDAYS_UI_PARTS];
+
+void khdays_ui_collect_report(char *out, int size)
+{
+    int n = 0;
+    out[0] = '\0';
+    for (int k = 0; k < 3; ++k) {
+        int top = -1;
+        for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
+            if (part_ticks[part] != 0 && (top < 0 || part_ticks[part] > part_ticks[top])) {
+                top = part;
+            }
+        }
+        if (top < 0) {
+            break;
+        }
+        if (n < size) {
+            const char *name = khdays_ui_part_name(top);
+            n += snprintf(out + n, (size_t)(size - n), "%s%s %.2f ms", k ? ", " : "", name ? name : "?",
+                          khdays_phase_ms(part_ticks[top]));
+        }
+        part_ticks[top] = 0;
+    }
+    memset(part_ticks, 0, sizeof(part_ticks));
+}
+
 void khdays_ui_collect(int wide_margin, int upper)
 {
     int grouped;
@@ -596,7 +624,11 @@ void khdays_ui_collect(int wide_margin, int upper)
     memset(captured_layers, 0, sizeof(captured_layers));
     for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
         if (emitters[part] != NULL && khdays_ui_mode(part) != KHDAYS_UI_OFF) {
+            const unsigned long long at = khdays_phase_start();
             emitters[part]();
+            if (at != 0) {
+                part_ticks[part] += khdays_phase_start() - at;
+            }
         }
     }
     /* the layout's sections apply while an element of their id is there */

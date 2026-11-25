@@ -25,6 +25,7 @@ extern "C" {
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <array>
 #include <list>
 #include <map>
 #include <string>
@@ -209,8 +210,24 @@ struct OpenFile {
     std::ifstream in;
     u32 at = ~0u; // where the next read would start without a seek
 };
+#ifdef KHDAYS_SWITCH
+// The card's files in blocks kept for small reads that jump about (the sound archive's: hundreds of 1 KB reads a
+// load, each a read off the SD), the last used kept
+constexpr u32 kBlock = 32 * 1024;
+constexpr std::size_t kBlocks = 32;
+struct CachedBlock {
+    int id = -1;
+    u32 index = 0, size = 0;
+    unsigned long long used = 0;
+    std::vector<u8> bytes;
+};
+#endif
 struct KhdaysRomReader {
     std::list<OpenFile> open_files;
+#ifdef KHDAYS_SWITCH
+    std::array<CachedBlock, kBlocks> blocks;
+    unsigned long long uses = 0;
+#endif
 };
 
 namespace {
@@ -254,6 +271,41 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
             return;
         }
         OpenFile &f = handle(reader, r.index);
+#ifdef KHDAYS_SWITCH
+        if (size < 2 * kBlock) {
+            u32 done = 0;
+            while (done < size) {
+                const u32 index = (at + done) / kBlock, inside = (at + done) % kBlock;
+                CachedBlock *b = nullptr, *oldest = &reader.blocks[0];
+                for (CachedBlock &c : reader.blocks) {
+                    if (c.id == r.index && c.index == index) {
+                        b = &c;
+                        break;
+                    }
+                    if (c.used < oldest->used)
+                        oldest = &c;
+                }
+                if (b == nullptr) {
+                    b = oldest;
+                    b->bytes.resize(kBlock);
+                    f.in.clear();
+                    f.in.seekg(static_cast<std::streamoff>(index) * kBlock);
+                    f.in.read(reinterpret_cast<char *>(b->bytes.data()), kBlock);
+                    b->size = static_cast<u32>(f.in.gcount());
+                    b->id = r.index;
+                    b->index = index;
+                    f.at = ~0u;
+                }
+                b->used = ++reader.uses;
+                if (inside >= b->size)
+                    break; // past the file's end: as the stream read it
+                const u32 n = std::min(size - done, b->size - inside);
+                std::memcpy(out + done, b->bytes.data() + inside, n);
+                done += n;
+            }
+            return;
+        }
+#endif
         if (f.at != at || !f.in) {
             f.in.clear();
             f.in.seekg(at);

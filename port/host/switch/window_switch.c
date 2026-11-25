@@ -369,6 +369,8 @@ static void *window_thread(void *unused)
         if (khdays_switch_sys_diagnostics()) {
             khdays_events_stall(now);
             hang_trap(now);
+        } else if (khdays_switch_settings()->session_log) {
+            khdays_events_hitch();
         }
         poll_input();
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {

@@ -346,6 +346,10 @@ extern "C" void khdays_prize_picture(int index, unsigned btx0, unsigned words)
         p.tried = p.drawn = false; // another pack: its effect looked for again
     p.name = name;
     p.words = words;
+    // its effect or model read now, as the field loads, not at the first prize dropped (a gltf read off the
+    // card mid-fight was a 60 ms frame on the Switch)
+    if (!p.tried && !name.empty() && khdays_textures_hd() && khdays_hud_setting(KHDAYS_OPT_PRIZES))
+        load(p);
     if (traced())
         note("prizes: picture %d is %s (words %08x)", index, name.empty() ? "?" : name.c_str(), words);
 }

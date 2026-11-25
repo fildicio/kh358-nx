@@ -74,6 +74,8 @@ void khdays_host_frame(void);
  * back to its frame -- it asks for the chain of calls the thread is in (io.h) and prints each
  * sample taken to present.log, raw beside an anchor's. Returns 1 when a sample was printed. */
 int khdays_events_stall(double now);
+/* The hitch sampler (events.c): a game frame over 30 ms sampled where it stands, printed as a stall's sample. */
+int khdays_events_hitch(void);
 #endif
 
 #endif

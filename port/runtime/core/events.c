@@ -360,10 +360,17 @@ void khdays_runtime_wait_or(int (*stop)(void))
     wait_for_interrupt(stop);
 }
 
+#ifdef KHDAYS_SWITCH
+static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
+#endif
+
 static void wait_for_interrupt(int (*stop)(void))
 {
     static u64 log_wait_end;
     const u64 enter = khdays_clock_cycles();
+#ifdef KHDAYS_SWITCH
+    __atomic_store_n(&game_busy_since, 0ull, __ATOMIC_RELEASE);
+#endif
     profile_wait(enter);
     if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 && khdays_log_on()) {
         /* the session log: over 50 ms without a wait (so without a frame), and in which scene */
@@ -403,6 +410,9 @@ static void wait_for_interrupt(int (*stop)(void))
                 waited += wait_end - enter;
             }
             log_wait_end = khdays_clock_cycles();
+#ifdef KHDAYS_SWITCH
+            __atomic_store_n(&game_busy_since, log_wait_end, __ATOMIC_RELEASE);
+#endif
             khdays_irq_deliver();
             return;
         }
@@ -550,5 +560,49 @@ int khdays_events_stall(double now)
         checked_vblanks = vblank_count;
     }
     return 0;
+}
+
+/* The hitch sampler, the window's thread's each loop: the game's thread over 30 ms in a frame without a wait (its
+ * frames take ~20) is paused where it stands and that printed as a stall's sample (scripts/decode-stall.py names
+ * it), up to four times 10 ms apart in one long frame, 120 a run. */
+int khdays_events_hitch(void)
+{
+    static u64 hitch, last_at;
+    static unsigned in_hitch, taken;
+    const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
+    u64 now;
+    u32 have;
+    if (since == 0 || taken >= 120u || __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE) != 0u) {
+        return 0;
+    }
+    now = khdays_clock_cycles();
+    if (now < since || now - since < KHDAYS_CLOCK_HZ / 33u) {
+        return 0;
+    }
+    if (since != hitch) {
+        hitch = since;
+        in_hitch = 0;
+    }
+    if (in_hitch >= 4u || (in_hitch != 0u && now - last_at < KHDAYS_CLOCK_HZ / 100u)) {
+        return 0;
+    }
+    ++in_hitch;
+    last_at = now;
+    if (!khdays_stall_take_paused()) {
+        return 0;
+    }
+    ++taken;
+    have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
+    log_present("hitch: %.0f ms into the game's frame", (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ);
+    log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", taken, have,
+                khdays_input_game_frames(), vblank_count, (unsigned long long)khdays_stall_anchor);
+    for (u32 i = 0; i < have && i < KHDAYS_STALL_FRAMES; ++i) {
+        log_present("stall[%u] %llx %llx %llx %llx %llx %llx", (unsigned)i, (unsigned long long)khdays_stall[i][0],
+                    (unsigned long long)khdays_stall[i][1], (unsigned long long)khdays_stall[i][2],
+                    (unsigned long long)khdays_stall[i][3], (unsigned long long)khdays_stall[i][4],
+                    (unsigned long long)khdays_stall[i][5]);
+    }
+    __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_RELEASE);
+    return 1;
 }
 #endif

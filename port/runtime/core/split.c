@@ -115,12 +115,107 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
     atomic_flag_clear_explicit(&in_use, memory_order_release);
 }
 
+/* The tasks: a ring the worker takes from in order, `taken` and `done` counting up to `queued`. */
+#define TASKS 32
+static pthread_mutex_t task_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t task_go = PTHREAD_COND_INITIALIZER, task_done = PTHREAD_COND_INITIALIZER;
+static struct {
+    KhdaysTaskFn fn;
+    void *ctx;
+} tasks[TASKS];
+static unsigned long long queued, done; /* 64 bits: never wrap, a ticket never 0 */
+static int task_state; /* as `state` */
+
+static void *task_main(void *unused)
+{
+    (void)unused;
+    khdays_switch_sys_pin(2, "the game's tasks");
+    for (;;) {
+        pthread_mutex_lock(&task_lock);
+        while (done == queued) {
+            pthread_cond_wait(&task_go, &task_lock);
+        }
+        const KhdaysTaskFn fn = tasks[done % TASKS].fn;
+        void *const ctx = tasks[done % TASKS].ctx;
+        pthread_mutex_unlock(&task_lock);
+        fn(ctx);
+        pthread_mutex_lock(&task_lock);
+        ++done;
+        pthread_cond_broadcast(&task_done);
+        pthread_mutex_unlock(&task_lock);
+    }
+    return NULL;
+}
+
+int khdays_tasks_later(void)
+{
+    return task_state >= 0;
+}
+
+unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx)
+{
+    unsigned long long ticket = 0;
+    if (task_state == 0) {
+        pthread_attr_t attr;
+        pthread_t thread;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 256 * 1024);
+        task_state = pthread_create(&thread, &attr, task_main, NULL) == 0 ? 1 : -1;
+        pthread_attr_destroy(&attr);
+        if (task_state < 0) {
+            fprintf(stderr, "split: the game's task worker would not start: its tasks run where posted\n");
+        }
+    }
+    if (task_state > 0) {
+        pthread_mutex_lock(&task_lock);
+        if (queued - done < TASKS) {
+            tasks[queued % TASKS].fn = fn;
+            tasks[queued % TASKS].ctx = ctx;
+            ticket = ++queued;
+            pthread_cond_signal(&task_go);
+        }
+        pthread_mutex_unlock(&task_lock);
+    }
+    if (ticket == 0) {
+        fn(ctx);
+    }
+    return ticket;
+}
+
+void khdays_task_wait(unsigned long long ticket)
+{
+    if (ticket == 0) {
+        return;
+    }
+    pthread_mutex_lock(&task_lock);
+    while (done < ticket) {
+        pthread_cond_wait(&task_done, &task_lock);
+    }
+    pthread_mutex_unlock(&task_lock);
+}
+
 #else
 
 void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
 {
     (void)grain;
     fn(ctx, 0, n);
+}
+
+int khdays_tasks_later(void)
+{
+    return 0;
+}
+
+unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx)
+{
+    fn(ctx);
+    return 0;
+}
+
+void khdays_task_wait(unsigned long long ticket)
+{
+    (void)ticket;
 }
 
 #endif

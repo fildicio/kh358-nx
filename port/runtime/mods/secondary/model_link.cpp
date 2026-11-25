@@ -14,6 +14,7 @@ extern "C" {
 #include "../../core/events.h" // khdays_events_vblank_count
 #include "../../core/window.h" // KHDAYS_W, khdays_game_ram
 #include "../../core/session_log.h"
+#include "../../core/split.h" // a tick on the helper core
 #include "../../scripts/game_link.h" // the game's frame count and rate
 }
 
@@ -25,6 +26,7 @@ extern "C" {
 #include <cstring>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <system_error>
 
 namespace khdays::secondary {
@@ -143,6 +145,19 @@ bool actor_world(const void *render_object, Mat4 &out)
     return std::isfinite(out[12]) && std::isfinite(out[13]) && std::isfinite(out[14]);
 }
 DaysEnvironment room_;
+// the room read (refresh) on the game's thread and gathered from by ticks on the helper core's worker too
+std::mutex room_lock_;
+// one actor's view of the room at its own scale, for its ticks wherever they run
+class RoomView final : public Environment {
+public:
+    float units = 1.0F;
+    void gather(const Aabb &box, std::vector<Triangle> &out) override
+    {
+        const std::lock_guard<std::mutex> hold(room_lock_);
+        room_.set_scale(units);
+        room_.gather(box, out);
+    }
+};
 // a camera cut: the camera jumping further than this in one draw (m, model units; degrees)
 constexpr float kCutDistance = 0.75F;
 constexpr float kCutDegrees = 25.0F;
@@ -154,6 +169,7 @@ bool room_read_ = false;
 void gather_room(const Aabb &box, std::vector<Triangle> &out)
 {
     const u32 now = khdays_events_vblank_count();
+    const std::lock_guard<std::mutex> hold(room_lock_);
     if (!room_read_ || now != room_vblank_) {
         room_read_ = true;
         room_vblank_ = now;
@@ -195,6 +211,13 @@ struct ModelSecondary {
         bool has_camera = false;
         float camera_step = 0.0F, camera_turn = 0.0F, camera_swing = 0.0F, camera_reach = 0.0F;
         u32 marked = 0; // the F12 mark last logged (khdays_log_marks)
+        RoomView room;  // the room at this actor's scale
+        // On the Switch a draw's tick runs on the helper core while the game goes on (a draw draws the tick
+        // before it on its own pose: the cloth a tick behind the body, carried with it), waited for before the
+        // next draw of the model touches anything it reads: its input, the model's `pose`, this state
+        ActorInput input;
+        unsigned long long ticket = 0;
+        bool ticked = false; // a first tick done here (an actor's start draws at once)
     };
     std::map<const void *, ActorState> actors; // by render object; dropped when unseen (sweep)
     // set_game_mesh: the coat locked on the game model's (`game_shape`): its locked strips each laid down paths of
@@ -230,8 +253,28 @@ struct ModelSecondary {
     const Rig *clip_rig = nullptr;
 };
 
+namespace {
+
+// every tick of the model's actors still running on the helper core, waited for
+void finish_ticks(ModelSecondary &m)
+{
+    for (auto &[object, state] : m.actors) {
+        khdays_task_wait(state.ticket);
+        state.ticket = 0;
+    }
+}
+
+void run_tick(void *state)
+{
+    auto *s = static_cast<ModelSecondary::ActorState *>(state);
+    s->actor->update(s->input);
+}
+
+} // namespace
+
 void ModelSecondaryDeleter::operator()(ModelSecondary *m) const
 {
+    finish_ticks(*m);
     delete m;
 }
 
@@ -470,6 +513,7 @@ std::vector<Vec3> lay_along(const std::vector<Vec3> &path, Vec3 from, const std:
 
 void set_game_mesh(ModelSecondary &m, const GameMesh &game)
 {
+    finish_ticks(m); // a tick reads the game shell
     constexpr float kSeam = 0.02F; // m: game coat vertices this close are one place (its pieces' seams)
     constexpr float kBand = 0.05F; // m: a top or knee vertex within this of the coat's top or the game's knee
     constexpr float kHem = 0.06F;  // m: a bottom vertex within this of the coat's bottom
@@ -1166,6 +1210,7 @@ SharedView shared_view;
 
 void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<Mat4> &skin)
 {
+    finish_ticks(m); // the last draw's tick, before anything it reads changes
     const u32 now = khdays_events_vblank_count();
     if (now - m.checked >= 60U) { // the configuration's files, once a second
         m.checked = now;
@@ -1239,6 +1284,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         return;
     clock_.update();
     if (rig.config.environment && (!room_read_ || now != room_vblank_)) {
+        const std::lock_guard<std::mutex> hold(room_lock_);
         room_read_ = true;
         room_vblank_ = now;
         room_.refresh();
@@ -1258,6 +1304,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         state.actor =
             std::make_unique<Actor>(m.rig, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(in.actor) >> 4));
         state.units = measured;
+        state.ticked = false;
         state.marked = khdays_log_marks();
         if (m.trace)
             khdays_log("secondary trace: %s: a new actor for render object %p (%zu actors)", m.name.c_str(), in.actor,
@@ -1267,7 +1314,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     // world units a model unit as the actor started (another scale past 2 % starts a new one), not this draw's: it
     // divides the whole world position, and the root's fixed-point rounding would shake the cloth far from the origin
     const float units = state.units;
-    room_.set_scale(units);
+    state.room.units = units;
     if (camera_free) // the root node held through the GE's rounding (hold_root)
         world_of_view =
             mul(placed, mul(hold_root(state, mul(inverse_affine(in.start), in.root)), inverse_affine(in.root)));
@@ -1294,7 +1341,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     a.placement = frame_of(mul(to_sim, root));
     const Mat4 seen = start_world && in.has_camera ? mul(in.camera, root) : in.root; // the root in view space
     a.camera_distance = length(Vec3{seen[12], seen[13], seen[14]}) / units;
-    a.environment = rig.config.environment ? &room_ : nullptr;
+    a.environment = rig.config.environment ? &state.room : nullptr;
     // a camera cut: the camera's view of the actor jumped further in one draw than a camera moves (a new shot;
     // cutscenes re-stage their actors across one, and the cloth would take that as a fling). Judged about the
     // actor, not in the world: a field camera swinging round a running actor moves far in the world each frame
@@ -1446,10 +1493,19 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             a.game_shell_open = &m.game_shell_open;
         }
     }
-    state.actor->update(a);
+    // on the Switch the tick after the first on the helper core, after this draw has drawn the last one
+    const bool later = khdays_tasks_later() != 0 && state.ticked && !m.trace && !m.debug;
+    if (!later)
+        state.actor->update(a);
+    state.ticked = true;
     if (const u32 mark = khdays_log_marks(); mark != state.marked) {
         state.marked = mark;
-        log_room_contacts(m.name, mark, in.actor, root, units, state.actor->simulation(), room_.describe());
+        std::string room_now;
+        {
+            const std::lock_guard<std::mutex> hold(room_lock_);
+            room_now = room_.describe();
+        }
+        log_room_contacts(m.name, mark, in.actor, root, units, state.actor->simulation(), room_now);
     }
     std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
     for (const int b : rig.needed)
@@ -1491,6 +1547,10 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     if (m.debug && in.projection != nullptr && !state.actor->frozen())
         draw_overlay(*state.actor, view, in.projection, units);
     report(m, now);
+    if (later) {
+        state.input = std::move(a);
+        state.ticket = khdays_task_post(run_tick, &state);
+    }
 }
 
 void clip_volumes(ModelSecondary &m, const std::vector<Mat4> &skin, std::vector<std::array<Vec3, 3>> &out)

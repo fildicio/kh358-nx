@@ -91,4 +91,6 @@ Shipped in the last build but **not yet verified on hardware**:
   (`ro_w*`), treasure boxes per world, prizes. Need GPU drawing (Phase 3).
 - [ ] **HD cutscenes** (`data/cutscenes/cinematics`, 6 GB): 140 `.mp4` + subtitles + 105 theater
   BGM `.ogg` (`music/`). Need the HD movie player (Phase 4).
+  Videos are 131x 720p, 2x 1080p, 7x 912x512 (avg 5.4 Mbps): re-encode H.264 720p ~2.5-3 Mbps (~3 GB);
+  MPEG-1/`pl_mpeg` would need ~2x the bitrate, so plan on H.264 (hardware decoder or FFmpeg).
 - [ ] Optional: map the 105 theater `bgm_*.ogg` to in-game track names as extra HD music.

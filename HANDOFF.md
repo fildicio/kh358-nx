@@ -54,8 +54,9 @@ Shipped in the last build but **not yet verified on hardware**:
 2. Confirm the black band on the right is gone and the day number sits in the right place.
 3. Restore `sdmc:/.../newgame1_2_0.txt` from `.off` and retest the difficulty-screen subtitle freeze.
 4. Port `place_hud`/`place_all` into `onescreen_switch.c`.
-5. Put the diagnostics behind a flag (the hang trap in `window_switch.c`, script/load trace in
-   `diag_stub.c`, stall sampler).
+5. ~~Diagnostics behind a flag~~ done: the hang trap, stall sampler and script/load traces run
+   only when `sdmc:/switch/khdays/diagnostics` exists (`khdays_switch_sys_diagnostics`).
+   `present.log` is always written; never turn it off.
 6. **Phase 3, for 60 fps:** move the 3D raster, then the 2D compose and the one-screen pass, onto
    deko3d (see `PORTING_PLAN.md` Phase 3, M1–M4). Today only the present uses the GPU. Current
    frame costs are about 36–77 ms for compose+raster and 5–10 ms for the pass.

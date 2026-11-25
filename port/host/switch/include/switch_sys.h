@@ -55,6 +55,9 @@ int khdays_switch_sys_pin(int core, const char *who);
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
+/* 1 when sdmc:/switch/khdays/diagnostics exists: the hang trap, the stall sampler and the script
+ * traces run only then. Looked for once (the first call, from khdays_host_start, before any thread). */
+int khdays_switch_sys_diagnostics(void);
 
 void *khdays_switch_sys_event_create(void);
 void khdays_switch_sys_event_set(void *event);

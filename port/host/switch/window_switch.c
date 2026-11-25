@@ -283,8 +283,10 @@ static void *window_thread(void *unused)
             composed = 0;
             composed_ms = composed_worst = 0.0;
         }
-        khdays_events_stall(now);
-        hang_trap(now);
+        if (khdays_switch_sys_diagnostics()) {
+            khdays_events_stall(now);
+            hang_trap(now);
+        }
         poll_input();
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
             /* the newest finished package: the swap hands the one the window held back to the
@@ -360,7 +362,7 @@ int khdays_host_start(void)
     }
     khdays_switch_sys_pin(0, "the game's thread");
     khdays_switch_sys_mark_game_thread(); /* this thread runs the game's contexts: the stall sampler pauses it */
-    {
+    if (khdays_switch_sys_diagnostics()) {
         void khdays_switch_trace_loads(void); /* diag_stub.c: the field scripts' loads in the log */
         khdays_switch_trace_loads();
     }

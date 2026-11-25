@@ -1723,6 +1723,14 @@ void khdays_display_vblank(u32 frame)
         prepared = package();
         capture_3d(prepared);
         khdays_phase_end(KHDAYS_PHASE_CAP_3D, c3_at);
+#ifdef KHDAYS_SWITCH
+        /* This package already carries the list draw_3d_for_next swapped in (the window draws it), but
+         * unchanged() took the version before that: the next VBlank would take the same picture again in
+         * full (~5 ms on the game's thread, every VBlank while 3D shows). */
+        if (software_3d_off && last_drawn.valid) {
+            last_drawn.layer3d_version = layer3d_version;
+        }
+#endif
     }
     QueryPerformanceCounter(&t2);
     if (profile) {

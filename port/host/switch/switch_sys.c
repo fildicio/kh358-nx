@@ -59,16 +59,17 @@ uint64_t khdays_switch_sys_pad_buttons(void)
     if (down & HidNpadButton_R) {
         keys |= KHDAYS_SWITCH_BTN_R;
     }
-    if (down & HidNpadButton_AnyUp) {
+    /* the D-pad and the left stick: the right stick is the camera's (HidNpadButton_AnyUp would count it) */
+    if (down & (HidNpadButton_Up | HidNpadButton_StickLUp)) {
         keys |= KHDAYS_SWITCH_BTN_UP;
     }
-    if (down & HidNpadButton_AnyDown) {
+    if (down & (HidNpadButton_Down | HidNpadButton_StickLDown)) {
         keys |= KHDAYS_SWITCH_BTN_DOWN;
     }
-    if (down & HidNpadButton_AnyLeft) {
+    if (down & (HidNpadButton_Left | HidNpadButton_StickLLeft)) {
         keys |= KHDAYS_SWITCH_BTN_LEFT;
     }
-    if (down & HidNpadButton_AnyRight) {
+    if (down & (HidNpadButton_Right | HidNpadButton_StickLRight)) {
         keys |= KHDAYS_SWITCH_BTN_RIGHT;
     }
     return keys;

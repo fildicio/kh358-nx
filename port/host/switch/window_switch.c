@@ -13,6 +13,7 @@
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -145,6 +146,24 @@ static void touch_state(uint16_t *x, uint16_t *y, uint8_t *touching)
     was_touching = 1;
 }
 
+/* The right stick as the PC's analog camera takes it (bindings.c's stick_axes): 0 inside the dead
+ * zone (the PC's default, 30 percent), the rest rescaled to the full range; right and up positive,
+ * as libnx's sticks already are. */
+enum { CAMERA_DEAD_ZONE = 30 };
+
+static void camera_axes(int32_t x, int32_t y, int16_t *out_x, int16_t *out_y)
+{
+    const double pushed = sqrt((double)x * x + (double)y * y) * 100.0 / 32767.0;
+    double scale;
+    *out_x = *out_y = 0;
+    if (pushed < CAMERA_DEAD_ZONE || pushed == 0.0) {
+        return;
+    }
+    scale = ((pushed > 100.0 ? 100.0 : pushed) - CAMERA_DEAD_ZONE) / (100.0 - CAMERA_DEAD_ZONE) * 100.0 / pushed;
+    *out_x = (int16_t)fmax(-32767.0, fmin(32767.0, x * scale));
+    *out_y = (int16_t)fmax(-32767.0, fmin(32767.0, y * scale));
+}
+
 /* Polls the pad and the touch screen, publishes the snapshot. */
 static void poll_input(void)
 {
@@ -158,8 +177,12 @@ static void poll_input(void)
     khdays_switch_sys_pad_stick(1, &sticks[1][0], &sticks[1][1]);
     for (int s = 0; s < 2; ++s) {
         snapshot.sticks[s][0] = (int16_t)sticks[s][0];
-        snapshot.sticks[s][1] = (int16_t)sticks[s][1];
+        snapshot.sticks[s][1] = (int16_t)-sticks[s][1]; /* SDL's way, y growing downwards (host.h) */
     }
+    /* the analog camera on the right stick, at the game's own turn rate (the PC's defaults) */
+    camera_axes(sticks[1][0], sticks[1][1], &snapshot.camera_x, &snapshot.camera_y);
+    snapshot.camera_speed = 100;
+    snapshot.enhancements = KHDAYS_ENH_ANALOG_CAMERA;
     touch_state(&snapshot.touch_x, &snapshot.touch_y, &snapshot.touching);
     {
         static uint16_t was_held; /* each new press's own line: what the player actually pressed */

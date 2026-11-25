@@ -36,7 +36,10 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
   thread both rasterize.
 - Controls (`window_switch.c` `pad_state`): the PC's KH2 preset by position (A attack/confirm, B jump, as KH 1.5 on Switch;
   R lock-on, ZR/ZL target, right-stick click = DS R, D-pad = command menu, right stick = camera);
-  `sdmc:/switch/khdays/dslayout` gives the DS layout. No settings menu on the Switch yet.
+  the DS layout, the two-screen present, diagnostics and the camera (rate, inversions, dead zone)
+  come from `sdmc:/switch/khdays/settings.ini` (`profile_switch.c`, written with defaults when
+  missing; the old flag files `dslayout`/`twoscreens`/`diagnostics` still work and win). No
+  settings menu on the Switch beyond that file.
 - Never commit game assets or the cover icon (`port/switch/resources/` stays local).
 - The user's HD PACK (HD menus/HUD, KH2 models, fonts; built by the installer from their 1.5+2.5 and
   2.8) is in `data/mods/HD PACK` (gitignored). On the card it goes to `sdmc:/switch/khdays/mods/HD PACK`,
@@ -61,7 +64,8 @@ Shipped in the last build but **not yet verified on hardware**:
 3. Restore `sdmc:/.../newgame1_2_0.txt` from `.off` and retest the difficulty-screen subtitle freeze.
 4. Port `place_hud`/`place_all` into `onescreen_switch.c`.
 5. ~~Diagnostics behind a flag~~ done: the hang trap, stall sampler and script/load traces run
-   only when `sdmc:/switch/khdays/diagnostics` exists (`khdays_switch_sys_diagnostics`).
+   only when diagnostics are on: `diagnostics = on` in `sdmc:/switch/khdays/settings.ini`, or the
+   old flag file `sdmc:/switch/khdays/diagnostics` (which wins) (`khdays_switch_sys_diagnostics`).
    `present.log` is always written; never turn it off.
 6. **Phase 3, for 60 fps:** move the 3D raster, then the 2D compose and the one-screen pass, onto
    deko3d (see `PORTING_PLAN.md` Phase 3, M1–M4). Today only the present uses the GPU. Current

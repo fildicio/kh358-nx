@@ -68,17 +68,23 @@ static atomic_int host_started;    /* the host is up, and not closed */
  * position, with attack/confirm on A and jump/cancel on B as KH 1.5's Switch release has them
  * (the PC's preset has them the other way), guard on the left (Y), DS X on the top (X), L for the shortcuts, R lock-on, ZR/ZL the next/previous target, the right stick's click the
  * DS's R (the camera's reset), the D-pad the command menu in the field, the left stick to move and the
- * right stick the camera. sdmc:/switch/khdays/dslayout keeps the DS's own layout by position (A
- * right, B bottom, R the DS's R), as the PC's default gamepad. */
+ * right stick the camera. The DS's own layout by position (A right, B bottom, R the DS's R, as
+ * the PC's default gamepad) is asked of settings.ini (pad_layout = ds, profile_switch.c), or of
+ * the old flag sdmc:/switch/khdays/dslayout, which wins. */
 static int ds_layout(void)
 {
     static int checked = -1;
     if (checked < 0) {
         FILE *const flag = fopen("sdmc:/switch/khdays/dslayout", "rb");
-        checked = flag != NULL;
         if (flag != NULL) {
             fclose(flag);
+            checked = 1; /* the flag wins over the file */
             log_present("window: the DS's own pad layout asked of the SD flag");
+        } else {
+            checked = khdays_switch_settings()->ds_layout;
+            if (checked) {
+                log_present("window: the DS's own pad layout asked of settings.ini");
+            }
         }
     }
     return checked;
@@ -194,19 +200,18 @@ static void touch_state(uint16_t *x, uint16_t *y, uint8_t *touching)
 }
 
 /* The right stick as the PC's analog camera takes it (bindings.c's stick_axes): 0 inside the dead
- * zone (the PC's default, 30 percent), the rest rescaled to the full range; right and up positive,
- * as libnx's sticks already are. */
-enum { CAMERA_DEAD_ZONE = 30 };
-
+ * zone (settings.ini's camera_dead_zone, the PC's own default 30 percent), the rest rescaled to
+ * the full range; right and up positive, as libnx's sticks already are. */
 static void camera_axes(int32_t x, int32_t y, int16_t *out_x, int16_t *out_y)
 {
+    const int dead_zone = khdays_switch_settings()->camera_dead_zone;
     const double pushed = sqrt((double)x * x + (double)y * y) * 100.0 / 32767.0;
     double scale;
     *out_x = *out_y = 0;
-    if (pushed < CAMERA_DEAD_ZONE || pushed == 0.0) {
+    if (pushed < dead_zone || pushed == 0.0) {
         return;
     }
-    scale = ((pushed > 100.0 ? 100.0 : pushed) - CAMERA_DEAD_ZONE) / (100.0 - CAMERA_DEAD_ZONE) * 100.0 / pushed;
+    scale = ((pushed > 100.0 ? 100.0 : pushed) - dead_zone) / (100.0 - dead_zone) * 100.0 / pushed;
     *out_x = (int16_t)fmax(-32767.0, fmin(32767.0, x * scale));
     *out_y = (int16_t)fmax(-32767.0, fmin(32767.0, y * scale));
 }
@@ -225,9 +230,16 @@ static void poll_input(void)
         snapshot.sticks[s][0] = (int16_t)sticks[s][0];
         snapshot.sticks[s][1] = (int16_t)-sticks[s][1]; /* SDL's way, y growing downwards (host.h) */
     }
-    /* the analog camera on the right stick, at the game's own turn rate (the PC's defaults) */
+    /* the analog camera on the right stick, as the PC's profile takes it (bindings.c): the
+     * settings' dead zone (camera_axes above) and rate, the inversions last of all */
     camera_axes(sticks[1][0], sticks[1][1], &snapshot.camera_x, &snapshot.camera_y);
-    snapshot.camera_speed = 100;
+    if (khdays_switch_settings()->camera_invert_x) {
+        snapshot.camera_x = (int16_t)-snapshot.camera_x;
+    }
+    if (khdays_switch_settings()->camera_invert_y) {
+        snapshot.camera_y = (int16_t)-snapshot.camera_y;
+    }
+    snapshot.camera_speed = (uint16_t)khdays_switch_settings()->camera_speed;
     touch_state(&snapshot.touch_x, &snapshot.touch_y, &snapshot.touching);
     {
         static uint16_t was_held; /* each new press's own line: what the player actually pressed */
@@ -410,6 +422,8 @@ int khdays_host_start(void)
     if (!khdays_present_init()) {
         return 0;
     }
+    khdays_switch_settings_load(); /* the port's own settings (profile_switch.c): read from the
+     * card before any thread asks -- the window's, the pad's and the diagnostics' first reads */
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
      * plain two-screen mail above stays as the path before they are up, and the host's fallback */
     for (int n = 0; n < 3; ++n) {
@@ -495,14 +509,21 @@ void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
     khdays_switch_sys_event_set(frame_ready);
 }
 
-/* The one-screen present, on unless the SD flag says no (see khdays_host_frame_wants). */
+/* The one-screen present, on unless the settings say two (see khdays_host_frame_wants). */
 static int one_screen_on(void)
 {
     static int checked = -1;
     if (checked < 0) {
-        checked = fopen("sdmc:/switch/khdays/twoscreens", "rb") == NULL;
-        if (!checked) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/twoscreens", "rb");
+        if (flag != NULL) {
+            fclose(flag);
+            checked = 0; /* the flag wins over the file */
             log_present("window: the two-screen present asked of the SD flag");
+        } else {
+            checked = !khdays_switch_settings()->two_screens;
+            if (!checked) {
+                log_present("window: the two-screen present asked of settings.ini");
+            }
         }
     }
     return checked;
@@ -518,9 +539,10 @@ int khdays_host_frame_wants(void)
      * cannot take (the fallback mail before the host is up, a want not filled) is presented the
      * reference's way by khdays_onescreen_switch_frame itself.
      *
-     * sdmc:/switch/khdays/twoscreens, asked once, keeps the reference's own two-screen present
-     * (the wants 0 the port ran before the composer): a console that shows the composer wrong
-     * needs no rebuild to go back. */
+     * The old flag sdmc:/switch/khdays/twoscreens, asked once, keeps the reference's own
+     * two-screen present (the wants 0 the port ran before the composer) over what settings.ini
+     * says (screens = two): a console that shows the composer wrong needs no rebuild, and no file
+     * edit either, to go back. */
     return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION)
                            : 0;
 }

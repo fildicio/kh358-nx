@@ -62,8 +62,25 @@ int khdays_switch_sys_pin(int core, const char *who);
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
-/* 1 when sdmc:/switch/khdays/diagnostics exists: the hang trap, the stall sampler and the script
- * traces run only then. Looked for once (the first call, from khdays_host_start, before any thread). */
+/* The port's own settings on the card (profile_switch.c): sdmc:/switch/khdays/settings.ini, the
+ * Switch's stand-in for the PC's settings menu, which the Switch has none of -- the file is the
+ * menu. Read once by khdays_switch_settings_load, before any thread asks; a card with none gets a
+ * fresh file with the defaults. The old flag files (twoscreens, dslayout, diagnostics) still work,
+ * one setting each, and win over the file. */
+typedef struct {
+    int two_screens;      /* 1: the reference's own two-screen present, not the one-screen compose */
+    int ds_layout;        /* 1: the DS's own pad layout by position, not the PC's KH2 preset */
+    int diagnostics;      /* 1: the hang trap, the stall sampler and the script traces */
+    int camera_speed;     /* the camera's rate, percent of the game's own, 25..200 */
+    int camera_invert_x;  /* 1: the camera stick's x is negated (it looks the other way) */
+    int camera_invert_y;  /* 1: the camera stick's y is negated (up looks down) */
+    int camera_dead_zone; /* percent of the stick's range the camera ignores, 5..90 */
+} KhdaysSwitchSettings;
+void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
+const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
+/* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only
+ * then. On when the old flag sdmc:/switch/khdays/diagnostics exists (it wins) or settings.ini
+ * says so. Looked for once (the first call, from khdays_host_start, before any thread). */
 int khdays_switch_sys_diagnostics(void);
 
 void *khdays_switch_sys_event_create(void);

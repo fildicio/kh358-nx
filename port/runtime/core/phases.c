@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#ifdef KHDAYS_SWITCH
+void log_present(const char *format, ...);
+#endif
+
 static volatile LONG on = -1;
 static LONGLONG frequency;
 static volatile LONGLONG ticks[KHDAYS_PHASE_COUNT]; /* the counter's ticks spent in each, since the last report */
@@ -12,7 +16,8 @@ static volatile LONGLONG runs[KHDAYS_PHASE_COUNT];
 
 static const char *const names[KHDAYS_PHASE_COUNT] = {
     "model load",   "model pose", "cloth",  "skin",        "HD decode",     "shadow capture",
-    "shadow build", "3D finish",  "interp", "render prep", "render submit",
+    "shadow build", "3D finish",  "interp", "render prep", "render submit", "capture",
+    "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d",
 };
 
 int khdays_phases_on(void)
@@ -61,7 +66,7 @@ void khdays_phase_more(KhdaysPhase phase, unsigned long long started)
 
 void khdays_phases_second(void)
 {
-    char line[1024];
+    char line[2048];
     int at = 0;
     if (!khdays_phases_on()) {
         return;
@@ -78,5 +83,12 @@ void khdays_phases_second(void)
     if (at > 0 && line[at - 1] == ',') {
         line[at - 1] = '\0';
     }
+#ifdef KHDAYS_SWITCH
+    /* stderr reaches no console there, and a log line holds 240 bytes, so the line goes out in pieces */
+    for (int from = 0; from < at; from += 200) {
+        log_present("%s%.200s", from == 0 ? "" : "phases+: ", line + from);
+    }
+#else
     fprintf(stderr, "%s\n", line);
+#endif
 }

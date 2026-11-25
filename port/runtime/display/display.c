@@ -2,6 +2,7 @@
  * and OAM as the game left them, sent to the window as a frame package. With a window a VBlank is not
  * drawn again when nothing it reads changed, or both screens stay the same single colours. */
 #include "display.h"
+#include "../core/phases.h"
 #include "../core/events.h"
 #include "frame_package.h"
 #include "field_wipe.h"
@@ -1293,6 +1294,7 @@ static void draw_frame(u32 frame, int want, int capture, KhdaysGpuInput *in, LAR
     begin_package(p, frame, want, capture);
     QueryPerformanceCounter(t0);
     reference = reference_draws(frame, want);
+    const unsigned long long d2_at = khdays_phase_start();
     if (!reference) {
         /* the port's own 2D, which the host draws: only described here */
         khdays_gpu2d_skip_frame(in, &states[0], 0);
@@ -1305,8 +1307,11 @@ static void draw_frame(u32 frame, int want, int capture, KhdaysGpuInput *in, LAR
     } else {
         draw_reference_2d(p, in, frame, want, ta);
     }
+    khdays_phase_end(KHDAYS_PHASE_CAP_2D, d2_at);
     if (khdays_ui_any()) {
+        const unsigned long long el_at = khdays_phase_start();
         ui_frame(p, in, reference, frame);
+        khdays_phase_end(KHDAYS_PHASE_CAP_ELEMENTS, el_at);
     } else {
         p->elements[0].count = p->elements[1].count = 0;
     }
@@ -1613,6 +1618,7 @@ void khdays_display_vblank(u32 frame)
         }
         khdays_g3d_set_widen(widen);
     }
+    const unsigned long long ui_at = khdays_phase_start();
     khdays_ui_hud_settings_frame();
     khdays_ui_kh2_hp_frame(frame);
     khdays_ui_information_frame(frame);
@@ -1625,6 +1631,7 @@ void khdays_display_vblank(u32 frame)
     khdays_ui_kh2_party_frame(frame);
     khdays_ui_kh2_labels_frame(frame);
     khdays_ui_kh2_portrait_frame(frame);
+    khdays_phase_end(KHDAYS_PHASE_CAP_UI, ui_at);
     if (!drawn(frame)) {
         gpu_input(&in);
         display_capture(&in, &window_a);
@@ -1635,12 +1642,51 @@ void khdays_display_vblank(u32 frame)
     /* The same frame again: nothing to swap in, nothing new to draw (the parts' elements follow VRAM and
      * the registers, so they are the same too, unless a part said its own state changed). */
     const int parts_changed = khdays_ui_take_changed();
+#ifdef KHDAYS_SWITCH
+    {
+        /* The Switch: a part says it changed at every VBlank while it shows (the minimap), and the
+         * package costs the game's thread ~11 ms there -- 60 a second left the game ~10 frames a
+         * second, in slow motion. The game's own picture unchanged, the parts alone are taken at
+         * most every PARTS_EVERY VBlanks (their flag kept for then); a frame the game drew is taken
+         * at once. `alike` counts as before: only VBlanks with no part changed. */
+        /* While the game draws 3D, its 2D also changes on the VBlanks between its frames (a second
+         * package per game frame): such a 2D-only change is owed (the parts' flag) and goes with the
+         * game's next 3D frame, or PARTS_EVERY VBlanks on at the latest. */
+        enum { PARTS_EVERY = 8, LIVE_3D = 8 };
+        static u32 parts_taken, seen_version, version_frame;
+        const u32 alike_before = last_drawn.alike;
+        const int new_3d = khdays_g3d_swap_pending() || last_drawn.layer3d_version != layer3d_version;
+        if (layer3d_version != seen_version) {
+            seen_version = layer3d_version;
+            version_frame = frame;
+        }
+        if (only_shown(frame)) {
+            const int same = unchanged();
+            const int owed = parts_changed || !same;
+            const int defer_2d = !same && !new_3d && frame - version_frame < LIVE_3D;
+            if (same && parts_changed) {
+                last_drawn.alike = alike_before;
+            }
+            if ((same || defer_2d) && (!owed || frame - parts_taken < PARTS_EVERY)) {
+                if (owed) {
+                    khdays_ui_changed(); /* still to take */
+                }
+                gpu_input(&in);
+                display_capture(&in, &window_a);
+                show_list();
+                return;
+            }
+        }
+        parts_taken = frame;
+    }
+#else
     if (only_shown(frame) && !parts_changed && unchanged()) {
         gpu_input(&in);
         display_capture(&in, &window_a);
         show_list();
         return;
     }
+#endif
     if (only_shown(frame)) {
         skip_2d = same_colours_again();
     }
@@ -1660,11 +1706,17 @@ void khdays_display_vblank(u32 frame)
         draw_frame(frame, want, capture_used, &in, &t0, &ta, &t1);
     }
     display_capture(&in, &window_a);
-    draw_3d_for_next(frame, want);
+    {
+        const unsigned long long soft_at = khdays_phase_start();
+        draw_3d_for_next(frame, want);
+        khdays_phase_end(KHDAYS_PHASE_CAP_SOFT3D, soft_at);
+    }
     prepared = NULL;
     if (want & KHDAYS_WANT_3D) {
+        const unsigned long long c3_at = khdays_phase_start();
         prepared = package();
         capture_3d(prepared);
+        khdays_phase_end(KHDAYS_PHASE_CAP_3D, c3_at);
     }
     QueryPerformanceCounter(&t2);
     if (profile) {

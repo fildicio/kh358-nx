@@ -192,7 +192,9 @@ void khdays_events_update(void)
         /* VBlank: the frame the game prepared is shown (only the last when several VBlanks passed at once),
          * then the next frame's input is read. */
         if (now < next_vblank + KHDAYS_CYCLES_PER_FRAME) {
+            const unsigned long long capture_at = khdays_phase_start();
             khdays_display_vblank(vblank_count);
+            khdays_phase_end(KHDAYS_PHASE_CAPTURE, capture_at);
 #ifdef KHDAYS_SWITCH
             ++vblanks_shown;
 #endif
@@ -275,7 +277,11 @@ static void profile_wait(u64 enter)
     }
     ++waits;
     if (enter >= report_at) {
+#ifdef KHDAYS_SWITCH
+        log_present("wait: %llu waits, %.1f ms running, %.1f ms waiting in the last second, longest %.1f ms",
+#else
         fprintf(stderr, "wait: %llu waits, %.1f ms running, %.1f ms waiting in the last second, longest %.1f ms\n",
+#endif
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
         busy = waited = waits = longest = 0;

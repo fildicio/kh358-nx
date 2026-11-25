@@ -21,6 +21,12 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_INTERP,        /* the 3D between two of the game's frames (g3d_interp.c) */
     KHDAYS_PHASE_RENDER_PREP,   /* the renderer's CPU work for a picture before its upload */
     KHDAYS_PHASE_RENDER_SUBMIT, /* its upload, passes recorded and submitted */
+    KHDAYS_PHASE_CAPTURE,       /* the VBlank's frame package filled (display.c, the game's thread) */
+    KHDAYS_PHASE_CAP_UI,        /* its parts: the UI elements' per-VBlank steps */
+    KHDAYS_PHASE_CAP_2D,        /* the 2D described, its memory tracked (or the reference drawn) */
+    KHDAYS_PHASE_CAP_ELEMENTS,  /* the elements' records into the package */
+    KHDAYS_PHASE_CAP_3D,        /* the 3D list and textures into the package */
+    KHDAYS_PHASE_CAP_SOFT3D,    /* the software 3D (when the window does not draw it) */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

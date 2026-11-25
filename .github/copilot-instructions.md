@@ -52,7 +52,13 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
 - `port/host/switch/raster3d_deko3d.c` drives raster3d + finish3d; `settings.ini` `gpu3d = on|off`.
 - `port/host/switch/native3d_deko3d.c` ports `gpu_native3d.c` (hardware triangles, then `native3d_pack.comp`) ahead of raster3d, which finishes the rest (`resume`); `settings.ini` `native3d = on|off`. Its `to_clip` y matches the PC (`-2/H`, `+1`): the other sign drew the 3D upside down.
 - GPU timestamps (`dkCmdBufReportCounter`, 614.4 MHz ticks) log each pass's own GPU time (`gpu3d: the GPU's own time`, `gpu2d: the GPU's own time`). compose2d (~12-17 ms) is the GPU's biggest cost; routing its `desc` reads through a uniform buffer broke the 2D, so it was reverted.
+- The one-screen frame is pipelined (`onescreen_switch.c`): a package's 2D goes to the GPU, the last picture's CPU pass
+  and present run meanwhile, then the package's 3D and 2D wait; its pass stays pending until the next package (or the
+  window's 100 ms idle flush). The pass must read no package (the game refills it): only the window's own buffers.
 - `port/host/switch/compose2d_deko3d.c` runs compose2d for both engines asynchronously (submit, CPU draws 3D, wait); its queue's scratch size is read from the .dksh; `settings.ini` `gpu2d = on|off`.
 - `port/host/switch/hd_deko3d.c` holds the HD replacement textures in one GPU buffer (gpu_hd.c layout) shared by raster3d and compose2d; `khdays_hd_nx_sync(p)` runs once per frame while the GPU is idle. `settings.ini` `hd_graphics = on|off` sets `KHDAYS_HOST_HD_GRAPHICS` only when gpu3d works, because the CPU 3D skips mod models.
 - The Switch has no SDL GPU, so `port/host/switch/sequence_switch.c` runs `kh2_sequence.hlsl` on the CPU into the KH2 HUD UI images (call before `khdays_hd_nx_sync`); raster3d_deko3d binds `sequence3d_images` at SSBO 5. Skipping these shows raw atlas junk.
 - Switch `settings.ini` also has `fast_clocks` (clkrst: CPU 1785/GPU 768/EMC 1600 MHz, restored at exit) and `session_log` (khdays_log to sdmc:/switch/khdays/logs/session-*.log; needed to see models:/mods: messages). compose2d hides elements whose image is not in the HD buffer (`khdays_hd_nx_holds`), else the shader reads other pictures.
+- Switch speed: the game steps once per finished frame, so game-thread cost = slow motion. `khdays_display_vblank`
+  (display.c) throttles full captures on the Switch: HUD-only or 2D-only changes while 3D is live are owed to the
+  next 3D frame (at most every 8 VBlanks). `KHDAYS_PROFILE` (on with `session_log`) logs `wait:`/`phases:` lines.

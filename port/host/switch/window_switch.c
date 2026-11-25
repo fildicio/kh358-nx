@@ -31,6 +31,7 @@ void log_present(const char *format, ...);
 /* The one-screen composer (onescreen_switch.c): takes a finished package and presents it -- one
  * widescreen picture of the frame, or the two screens the composition lays out. */
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
+void khdays_onescreen_switch_flush(void);
 
 #define W 256
 #define H 192
@@ -400,6 +401,11 @@ static void *window_thread(void *unused)
             ++presents;
         } else {
             khdays_switch_sys_event_wait(frame_ready, 100); /* a tenth of the DS's frames */
+            if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH)) {
+                /* no package for that long (a load, a pause): the picture the pipeline holds
+                 * back for the next package's overlap shown now (onescreen_switch.c) */
+                khdays_onescreen_switch_flush();
+            }
             /* the game mails about sixty frames a second: waits that keep coming with few
              * presents between them are the mails not reaching this thread (starved), while
              * a few of them with the present's stages slow is the present itself blocking */
@@ -430,6 +436,9 @@ int khdays_host_start(void)
     }
     if (khdays_switch_settings()->session_log) {
         khdays_log_want(1);
+        /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
+         * present.log: events.c, phases.c */
+        setenv("KHDAYS_PROFILE", "1", 1);
     }
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
      * plain two-screen mail above stays as the path before they are up, and the host's fallback */

@@ -434,10 +434,281 @@ static void paint_wipe(int columns)
 /* The list as the PC's raster3d draws it at `columns` (gpu_raster3d.c's draw): a picture drawn over the
  * whole DS view in screen space (a fade, Sora's memories) stretched from 256 columns to the width
  * (stretch_overlay), then every vertex moved by the target's origin -- the game's columns run from
- * -(columns - 256) / 2, the target's from 0. (The menus' and the game over's HUD shapes, place_hud,
- * are not placed yet: those HUD pieces stay where the game draws them.) */
+ * -(columns - 256) / 2, the target's from 0 -- then the HUD placed as the composition's 3D shapes say
+ * (place_hud). */
+/* The HUD's place on the one-screen picture, as the PC's raster3d (gpu_raster3d.c's place_hud and
+ * place_all) works it: the composition's 3D shapes (ui/composition.h) in `hud_shapes` and the frame's
+ * native sequence images (a placed image's anchor is its box). The pieces the last frame with shapes
+ * found are kept, so a frame the situation gives no shapes places its HUD as the game drew it. */
+static const KhdaysShape3d *hud_shapes;
+static int hud_shape_count;
+static const KhdaysSequenceImage *hud_programs;
+static int *hud_index, *hud_group;
+static float *hud_x0, *hud_x1, *hud_y0, *hud_y1;
+static int hud_pieces_room, hud_pieces_count;
+static uint8_t *hud_vertex_moved; /* group "all": a flag per vertex, the shapes of one placing */
+static int32_t hud_vertex_room;
+static KhdaysG3dPolygon *placed_polys; /* the list's polygons with the HUD's placed */
+static int32_t placed_polys_room;
+
 static KhdaysG3dVertex *placed_verts;
 static int32_t placed_room;
+static int lower_whole; /* this frame's composition shows the lower screen whole (KhdaysComposition) */
+
+/* Room for `n` HUD pieces, as many boxes and groups: 0 when there is none. */
+static int hud_pieces_for(int n)
+{
+    int grown;
+    int *a, *b;
+    float *c;
+    if (n <= hud_pieces_room) {
+        return 1;
+    }
+    grown = n * 2;
+    a = (int *)realloc(hud_index, sizeof(int) * (size_t)grown);
+    if (a != NULL) {
+        hud_index = a;
+    }
+    b = a != NULL ? (int *)realloc(hud_group, sizeof(int) * (size_t)grown) : NULL;
+    if (b != NULL) {
+        hud_group = b;
+    }
+    c = b != NULL ? (float *)realloc(hud_x0, sizeof(float) * (size_t)grown * 4) : NULL;
+    if (c == NULL) {
+        return 0;
+    }
+    hud_x0 = c;
+    hud_x1 = hud_x0 + grown;
+    hud_y0 = hud_x0 + 2 * grown;
+    hud_y1 = hud_x0 + 3 * grown;
+    hud_pieces_room = grown;
+    return 1;
+}
+/* A HUD polygon's box in DS dots, as gpu_raster3d.c's hud_pieces takes it. An independent image
+ * drawn where the layout put it (an anchor, in the picture's columns centred in the target) has its
+ * vertices out in those columns: its anchor is the box, brought back to the game's columns. */
+static void hud_box(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int origin_x, float *x0, float *x1,
+                    float *y0, float *y1)
+{
+    *x0 = 1e9f;
+    *x1 = -1e9f;
+    for (int k = 0; k < p->count; ++k) {
+        const float x = list->verts[p->first + k].x;
+        *x0 = x < *x0 ? x : *x0;
+        *x1 = x > *x1 ? x : *x1;
+    }
+    *y0 = p->ymin;
+    *y1 = p->ymax;
+    if ((p->flags & KHDAYS_G3D_SEQUENCE) && hud_programs != NULL && p->pltt / 4u < KSI_3D_PROGRAMS) {
+        const unsigned *const words = hud_programs[p->pltt / 4u].words;
+        if (words[KSI_OUTPUT] == p->pltt && words[KSI_ANCHORED]) {
+            memcpy(x0, words + KSI_ANCHOR_X, sizeof(float));
+            memcpy(y0, words + KSI_ANCHOR_Y, sizeof(float));
+            *x0 -= (float)origin_x;
+            *x1 = *x0;
+            *y1 = *y0;
+        }
+    }
+}
+
+/* Finds the HUD's pieces as gpu_raster3d.c's hud_pieces does: each HUD polygon (shown over the 2D
+ * only with `over_2d`) gets its list index in hud_index and its box in hud_x0..hud_y1; polygons
+ * whose boxes touch (within a pixel) share a group in hud_group -- the digits of a number, a gauge
+ * and its frame. Returns how many polygons. */
+static int hud_pieces(const KhdaysG3dList *list, int origin_x, int over_2d)
+{
+    int *const hud = hud_index, *const group = hud_group;
+    float *const x0 = hud_x0, *const x1 = hud_x1, *const y0 = hud_y0, *const y1 = hud_y1;
+    int n = 0;
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        if (!(p->flags & KHDAYS_G3D_HUD) || (!over_2d && (p->flags & KHDAYS_G3D_OVER_2D)) || p->count <= 0 ||
+            p->first < 0 || p->first + p->count > list->nverts) {
+            continue;
+        }
+        hud_box(list, p, origin_x, &x0[n], &x1[n], &y0[n], &y1[n]);
+        hud[n] = i;
+        group[n] = n;
+        ++n;
+    }
+    /* join the groups of polygons whose boxes touch (within a pixel), until no two groups touch */
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < n; ++i) {
+            for (int j = i + 1; j < n; ++j) {
+                if (group[j] != group[i] && x0[i] <= x1[j] + 1.0f && x0[j] <= x1[i] + 1.0f && y0[i] <= y1[j] + 1.0f &&
+                    y0[j] <= y1[i] + 1.0f) {
+                    const int from = group[j] > group[i] ? group[j] : group[i];
+                    const int to = group[j] < group[i] ? group[j] : group[i];
+                    for (int k = 0; k < n; ++k) {
+                        group[k] = group[k] == from ? to : group[k];
+                    }
+                    changed = 1;
+                }
+            }
+        }
+    }
+    return n;
+}
+
+/* The shapes of group "all": every polygon whose box's middle is in a shape's rectangle is placed
+ * as the shape says (a model in a menu's frame, drawn larger; each vertex moved once), every other
+ * one hidden; a `whole` shape places them all, and a `world` one leaves the HUD's where place_hud
+ * put them. Works on placed_polys and placed_verts, which place_hud filled; whether any changed. */
+static int place_all(const KhdaysG3dList *list, int origin_x)
+{
+    int any = 0;
+    if (list->nverts > hud_vertex_room) {
+        uint8_t *grown = (uint8_t *)realloc(hud_vertex_moved, (size_t)list->nverts * 2);
+        if (grown == NULL) {
+            return 0;
+        }
+        hud_vertex_moved = grown;
+        hud_vertex_room = list->nverts * 2;
+    }
+    for (int s = 0; s < hud_shape_count; ++s) {
+        const KhdaysShape3d *h = &hud_shapes[s];
+        if (h->group != KHDAYS_SHAPE3D_ALL) {
+            continue;
+        }
+        memset(hud_vertex_moved, 0, (size_t)list->nverts);
+        for (int i = 0; i < list->npolys; ++i) {
+            KhdaysG3dPolygon *const p = &placed_polys[i];
+            float x0 = 1e9f, x1 = -1e9f, mx, my;
+            if ((p->flags & KHDAYS_G3D_SHADOW_SOURCE) || p->count <= 0 || p->first < 0 ||
+                p->first + p->count > list->nverts || (h->world && (p->flags & KHDAYS_G3D_HUD))) {
+                continue;
+            }
+            for (int k = 0; k < p->count; ++k) {
+                const float x = list->verts[p->first + k].x;
+                x0 = x < x0 ? x : x0;
+                x1 = x > x1 ? x : x1;
+            }
+            mx = (x0 + x1) / 2.0f;
+            my = (list->polys[i].ymin + list->polys[i].ymax) / 2.0f;
+            if (!h->whole && (mx < h->src_x || mx > h->src_x + h->src_w || my < h->src_y ||
+                              my > h->src_y + h->src_h)) {
+                p->ymin = p->ymax = -100000.0f;
+                any = 1;
+                continue;
+            }
+            for (int k = 0; k < p->count; ++k) {
+                const int v = p->first + k;
+                if (!hud_vertex_moved[v]) {
+                    placed_verts[v].x = (list->verts[v].x - h->src_x) * h->scale + h->x + (float)origin_x;
+                    placed_verts[v].y = (list->verts[v].y - h->src_y) * h->scale + h->y;
+                    hud_vertex_moved[v] = 1;
+                }
+            }
+            p->ymin = (list->polys[i].ymin - h->src_y) * h->scale + h->y;
+            p->ymax = (list->polys[i].ymax - h->src_y) * h->scale + h->y;
+            any = 1;
+        }
+    }
+    return any;
+}
+
+/* Places the HUD on the one-screen picture as gpu_raster3d.c's place_hud does: each piece of the HUD
+ * lying wholly inside a 3D shape's rectangle (the first that holds it) is placed as the shape says,
+ * or hidden. By pieces, not polygons, so a number crossing a shape's edge stays whole where the game
+ * draws it (the portal countdown's hundreds digit was lost to the hearts counter's shape). `out` gets
+ * the list with the placed polygons and vertices. Returns 0 when no shape moves anything (then `out`
+ * is untouched and the list is drawn as it came). */
+static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out)
+{
+    int *const hud = hud_index, *const group = hud_group;
+    float *const x0 = hud_x0, *const x1 = hud_x1, *const y0 = hud_y0, *const y1 = hud_y1;
+    int any = 0, n;
+    if (hud_shape_count == 0 || list->npolys <= 0) {
+        return 0;
+    }
+    if (list->npolys > placed_polys_room) {
+        KhdaysG3dPolygon *grown =
+            (KhdaysG3dPolygon *)realloc(placed_polys, sizeof(KhdaysG3dPolygon) * (size_t)list->npolys * 2);
+        if (grown == NULL) {
+            return 0;
+        }
+        placed_polys = grown;
+        placed_polys_room = list->npolys * 2;
+    }
+    if (list->nverts > placed_room) {
+        KhdaysG3dVertex *grown =
+            (KhdaysG3dVertex *)realloc(placed_verts, sizeof(KhdaysG3dVertex) * (size_t)list->nverts * 2);
+        if (grown == NULL) {
+            return 0;
+        }
+        placed_verts = grown;
+        placed_room = list->nverts * 2;
+    }
+    memcpy(placed_polys, list->polys, sizeof(KhdaysG3dPolygon) * (size_t)list->npolys);
+    memcpy(placed_verts, list->verts, sizeof(KhdaysG3dVertex) * (size_t)list->nverts);
+    /* the HUD's pieces now -- unless the menu's card is laid over the lower screen whole
+     * (composition.lower_whole): it shows that HUD, so the 3D is placed without it */
+    if (!lower_whole && hud_pieces_for(list->npolys)) {
+        n = hud_pieces(list, origin_x, 1);
+    } else {
+        n = 0; /* the pieces the last frame with shapes found, at this frame's origin */
+    }
+    for (int g = 0; g < n; ++g) {
+        /* one piece: find its box and the first shape that holds it whole, then place its polygons */
+        float gx0 = 1e9f, gx1 = -1e9f, gy0 = 1e9f, gy1 = -1e9f;
+        int members = 0;
+        const KhdaysShape3d *h = NULL;
+        for (int i = 0; i < n; ++i) {
+            if (group[i] == g) {
+                gx0 = x0[i] < gx0 ? x0[i] : gx0;
+                gx1 = x1[i] > gx1 ? x1[i] : gx1;
+                gy0 = y0[i] < gy0 ? y0[i] : gy0;
+                gy1 = y1[i] > gy1 ? y1[i] : gy1;
+                ++members;
+            }
+        }
+        if (members == 0) {
+            continue;
+        }
+        for (int s = 0; s < hud_shape_count && h == NULL; ++s) {
+            const KhdaysShape3d *c = &hud_shapes[s];
+            if (c->group == KHDAYS_SHAPE3D_HUD && gx0 >= c->src_x && gx1 <= c->src_x + c->src_w &&
+                gy0 >= c->src_y && gy1 <= c->src_y + c->src_h) {
+                h = c;
+            }
+        }
+        if (h == NULL) {
+            continue;
+        }
+        for (int i = 0; i < n; ++i) {
+            KhdaysG3dPolygon *const p = &placed_polys[hud[i]];
+            if (group[i] != g) {
+                continue;
+            }
+            for (int k = 0; k < p->count; ++k) {
+                KhdaysG3dVertex *const v = &placed_verts[p->first + k];
+                if (h->hide) {
+                    v->x = v->y = -100000.0f;
+                } else {
+            /* the picture's columns are the 3D target's: the vertex's own column is that minus origin_x */
+                    v->x = (v->x - h->src_x) * h->scale + h->x + (float)origin_x;
+                    v->y = (v->y - h->src_y) * h->scale + h->y;
+                }
+            }
+            if (h->hide) {
+                p->ymin = p->ymax = -100000.0f;
+            } else {
+                p->ymin = (p->ymin - h->src_y) * h->scale + h->y;
+                p->ymax = (p->ymax - h->src_y) * h->scale + h->y;
+            }
+        }
+        any = 1;
+    }
+    any |= place_all(list, origin_x);
+    if (!any) {
+        return 0;
+    }
+    *out = *list;
+    out->polys = placed_polys;
+    out->verts = placed_verts;
+    return 1;
+}
 
 static int overlay_polygon(const KhdaysG3dPolygon *p, const KhdaysG3dVertex *v)
 {
@@ -457,7 +728,15 @@ static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, 
     const float origin = (float)((columns - W) / 2);
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     int any = 0, stretch;
+    KhdaysG3dList placed_src;
     if (columns <= W || list->nverts <= 0) {
+        /* the HUD placed by the composition's 3D shapes as the PC's place_hud does (its vertices in the
+         * picture's columns: 256 wide, origin_x 0) */
+        KhdaysG3dList placed;
+        if (hud_shape_count > 0 && place_hud(list, 0, &placed)) {
+            *out = placed;
+            return out;
+        }
         return list;
     }
     if (list->nverts > placed_room) {
@@ -469,6 +748,13 @@ static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, 
         placed_room = list->nverts * 2;
     }
     memcpy(placed_verts, list->verts, sizeof(*placed_verts) * (size_t)list->nverts);
+    /* the list the HUD's placed vertices go into (gpu_raster3d.c: placed, what place_hud fills);
+     * the overlay stretch below works on this list's own vertices */
+    if (hud_shape_count > 0) {
+        placed_src = *list;
+        placed_src.verts = placed_verts;
+        placed_src.polys = list->polys;
+    }
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
         if (p->first < 0 || p->first + p->count > list->nverts || !overlay_polygon(p, list->verts)) {
@@ -499,8 +785,11 @@ static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, 
     for (int v = 0; v < list->nverts; ++v) {
         placed_verts[v].x += origin;
     }
-    *out = *list;
-    out->verts = placed_verts;
+    /* the HUD placed by the composition's 3D shapes as the PC's place_hud does, from the widened
+     * columns (`origin_x` = -origin): where a shape places nothing the vertices above are the list's */
+    if (hud_shape_count > 0 && !place_hud(&placed_src, -((columns - W) / 2), out)) {
+        *out = placed_src;
+    }
     return out;
 }
 
@@ -730,6 +1019,12 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         columns &= ~1;
     }
     khdays_onescreen_prepare(p, columns, &composition, &draw);
+    /* the HUD's place on this frame's picture: the composition's 3D shapes, and the package's own
+     * native 3D sequence images (a placed image's anchor is its box) */
+    hud_shapes = composition.shapes3d;
+    hud_shape_count = composition.shape3d_count;
+    hud_programs = p->sequence3d_images;
+    lower_whole = composition.lower_whole;
     if (composition.screens == KHDAYS_SCREENS_UPPER || composition.screens == KHDAYS_SCREENS_LOWER) {
         if (one_made && !khdays_onescreen_makes_picture(p)) {
             return; /* this VBlank's 3D is the other screen's: the last picture stays shown */

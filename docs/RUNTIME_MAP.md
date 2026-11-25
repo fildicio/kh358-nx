@@ -192,10 +192,51 @@ both were 0. What only the decompilation's C says, not a trace, is marked
   `KHDAYS_TRACE_PAD` over a Mission Mode run read mode 0 in every game frame,
   on the title, the character select (scene 7), the camp (19) and the field
   (2); modes 1 (20 fps) and 2 (60 fps) were not seen.
-- **The actors read the pad a game frame late.** The local player's actor has
+- **The actors read the pad a game frame late -- on the DS.** The local player's actor has
   its buttons at +0x18 (pressed) and +0x1a (held), filled from the control
   packet: what `Pad_Sample` read in game frame N is there in frame N+1 (Up
-  read in frame 2329 was +0x1a = 0x40 in 2330; B read in 2577, in 2578).
+  read in frame 2329 was +0x1a = 0x40 in 2330; B read in 2577, in 2578). The
+  order is the battle's, a host's (section 16.1): `Ov022_RefreshSlotRows` copies
+  each member's row of the input table into its actor (`Ov022_LoadNodeFromResource`)
+  and updates it (`Ov022_ActorUpdate`, the command menu's `Ov022_UpdateCommandInput`
+  inside it), and only then the battle's network send (`func_ov022_02089704`, an
+  object's tick later in the same pass) builds this frame's packet
+  (`Ov022_SendControlPacket`: `gPadHeld`, the command chosen, the target). Nor
+  does that packet reach the table at once: alone the game runs in link mode 1
+  (`KHDAYS_TRACE_CONTROLS`), where `MsgQueue_SendGate` queues it
+  (`MsgQueue_Enqueue`); an object's tick (`ContextEntry_InitForRootHeap` ->
+  `Node_FlipDoubleBuffer` -> `AsyncMessage_Flush`) moves the queue into the
+  received channel (`dispatchByObjTypeBits`, `ChannelBuf_Append`; link mode 2's
+  "at once" for gates 3 and 0x12 goes there too), and only the next frame's
+  `List_TryInvokeEntry(0)`, first in `Ov022_RefreshSlotRows`, hands it to gate
+  3's handler (`CmdPacket_Dispatch` -> `Ov022_PublishRequestToSlot`: the
+  packet's 12 bytes to the row at `*data_ov022_020b2ea4` + 0x28 + slot * 0xc,
+  its buttons -- bits 3-14 of the halfword at +2 -- to +0x98 + slot * 6). Alone the
+  port builds a packet as `Ov022_RefreshSlotRows` is about to read the table
+  (after that dispatch, before `func_ov022_0208a1fc` makes the pressed buttons
+  from the held), once a game frame, and `MsgQueue_SendGate` gives only its
+  directions (Right, Left, Up, Down: bits 7-10 of the halfword) to the local
+  player's row as it stands, through gate 3's handler, instead of queueing it
+  (`port/tools/prepare.py`, `khdays_controls_send_early`,
+  `runtime/input/sequencers.c`); the command chosen and `bInput1`, which building
+  a packet clears, are put back. The game's own packet is still built by the
+  network send and queued, and brings the rest -- the other buttons, the command
+  chosen and its target (`func_ov022_02086654`), read after the update that chose
+  them. Given whole (the first try, 2026-11-10), and then with all its buttons,
+  the player could not talk to the Grey Area's members: the actor saw the A that
+  the command menu took for Talk a frame before the Talk came. The player moves
+  by the directions of the frame they were read in (commands and the other
+  buttons as on the DS), and the stick of analog
+  movement and of the KH2 camera's follow with them (`khdays_input_movement_snapshot`:
+  that frame's snapshot, not the one before). Not in a multiplayer session,
+  in Sora's memory (`data_0204be04`), with the mode word at 0x2a (its saved
+  masks are added to `gPadHeld` after that point), or while the network send's
+  object is paused (bit 0 of its first word); `KHDAYS_DS_CONTROL_ORDER=1` keeps
+  the game's order. Headless (`KHDAYS_TRACE_PLAYER=1`, a press of a direction
+  every 121 VBlanks in the field, 24 presses), the player first moved 3-4
+  VBlanks after the press in the game's order (3.54 on average), 1-2 with the
+  port's (1.54): a logic frame sooner. Built early but queued as the game
+  queues it, it still moved after 3-4 (3.50).
 - **Flip Foot** (the Tricky Monkey's status, `+0x2770` = 5): `Ov022_StepChargeSequence` swaps the
   held Up/Down and Left/Right at `+0x1a` (`Ov022_SwapPairedStateFlags`), `Ov022_TranslateCommandToAction`
   makes the heading from them and swaps them back. Analog movement's stick heading turns around when
@@ -398,10 +439,15 @@ The native build prints these to stderr when the variable is set:
   named once (section 10).
 - `KHDAYS_FRAME_LOG=1` -- a line per picture the window draws, in
   `saves/logs/frames-<date>-<time>.log`: the game's time (ms), the newest
-  logic frame, where the picture falls between the two latest (`alpha`), the
-  polygons placed between of all, `between`/`newest`/`cut`, the two logic
-  frames' VBlank times, and the camera's translation and turn between them
-  (section 7, "The picture at the monitor's rate").
+  logic frame, where the picture falls between the two lists it is placed
+  between (`alpha`), the polygons placed between of all,
+  `between`/`newest`/`cut`, those two lists' times, and the camera's translation and turn between them
+  (section 7, "The picture at the monitor's rate"), the newer list's flushes, whether it was a cut, then the
+  polygons drawn where the newer list has them: `effects` (KH2 effects' without an identity, the markers) and
+  `jumped` (moved more than an eighth of the view).
+- `KHDAYS_VSYNC=always` -- VSync kept on while the window draws only the
+  game's pictures as they come (it is off then: section 35); `KHDAYS_SMOOTH_VSYNC=1` -- the smooth pace with
+  VSync even while the screen's lock holds (without it then: section 35).
 - `KHDAYS_TRACE_UPDATES` -- each object update's change to the next.
 - `KHDAYS_TRACE_CAPTURE` -- each screen blend's frame as the window draws it:
   the bank shown from its copy, or at the DS's size and why, and the capture
@@ -434,7 +480,37 @@ The native build prints these to stderr when the variable is set:
 - `KHDAYS_TRACE_CONTROLS` -- what the field does with its controls, when it
   changes: the camera's input bits and targets, the lock-on and command-menu
   input and the calls they make, the movement heading and speed, the local
-  player's states, the frame-rate mode (`port/runtime/input/controls_hooks.c`).
+  player's states, the frame-rate mode, where the control packet is built
+  (`port/runtime/input/controls_hooks.c`).
+- `KHDAYS_DS_CONTROL_ORDER=1` -- the field's control packet built where the
+  game builds it, after the characters' update: the player a game frame behind
+  the buttons, as on the DS (section 3.1), to compare.
+- `KHDAYS_FAST_COMMANDS=0` -- commands a game frame later, as the game gives
+  them; by default an attack (the deck's Attack with the weapon out), magic or
+  an item the command menu chose is given to the local player in the frame it
+  was chosen (`khdays_controls_command_early`, `runtime/input/controls_hooks.c`;
+  not the Grey Area's A, which chooses none). Alone, as the directions.
+- `KHDAYS_TURN_EASE=N`, `KHDAYS_TURN_SPEED=N` -- how the local player turns:
+  each game frame N percent of the turn still left (`TURN_EASE`, default 50;
+  100 all at once, 0 the game's own turning), never less than N percent of the
+  game's speed (`TURN_SPEED`, default 100, up to 1100). A key's eighth or
+  quarter turn so eases out over three or four frames, and a stick turned
+  round quickly is followed half a step behind (fast enough, the player spins
+  where he stands); the game's snap round past 157 degrees is left out, so a
+  turn about eases too. Every steer asks
+  `Ov022_ClampAngleTowardTarget` how far it may turn a frame, at most the
+  actor's +0x4b0 (0xc00 of a turn on the ground: 17 degrees a frame, a whole
+  turn in 0.7 s), which kept a running player from circling tighter
+  (`khdays_controls_turn_limit`, `runtime/input/controls_hooks.c`). Stick, keys
+  and D-pad alike; not in a session, nor with `KHDAYS_DS_CONTROL_ORDER`.
+- `KHDAYS_PRESS_PACE=0` -- without the press pace, on by default (`runtime/input/input.c`, main's
+  frame loop in `prepare.py`): at 30 game frames a second a new press (a
+  button down or let go, the movement stick started or stopped, not its turns)
+  ends the frame's wait for its second VBlank, so the next frame starts at the
+  coming VBlank and reads it, as at 60; the next frame with nothing new waits a
+  VBlank more to give it back, keeping 30 a second. One player alone, the 30 a
+  second mode alone; `KHDAYS_TRACE_PRESS_PACE` logs each early start and each
+  VBlank given back.
 
 `KHDAYS_HEADLESS=1` runs without a window; `KHDAYS_INPUT` plays a script of
 key presses, touches and stick positions (`port/runtime/input/input.h`).
@@ -518,6 +594,13 @@ For the picture (`port/runtime/display/display.c`, `port/host/render/gpu_present
   read back each frame and compared -- at 1x with the 2D engines' (the
   software's 3D on, under both), at N x with the old composition -- every
   300 frames how many pixels differed.
+- `KHDAYS_2D_ONCE=0` -- every output pixel of the 2D composed, not each DS dot
+  once (`docs/RENDERING.md`, "The 2D once a DS dot").
+- `KHDAYS_PARTS_2D=0` -- on one screen, both screens composed whole, not only
+  the parts the picture reads (`docs/RENDERING.md`, "One screen: the parts
+  read").
+- `KHDAYS_KEEP_2D=0` -- every screen composed for every picture, also one
+  nothing changed in (`docs/RENDERING.md`, "A screen kept").
 - `KHDAYS_GFX_CHECK=N` -- at one VBlank in N, the port's 2D composed on the
   CPU (`port/gfx/compose_cpu.c`, the code the GPU runs) and compared with
   the 2D engines', even headless; the first differing frames written out as
@@ -626,7 +709,9 @@ For the picture (`port/runtime/display/display.c`, `port/host/render/gpu_present
   before them) are drawn at all.
 - `KHDAYS_SHOTS_HD=DIR` -- with a window, at the same frames, both screens as
   the window presents them, at the resolution they were drawn:
-  `DIR/frame_NNNNN_upper.png` and `_lower.png`.
+  `DIR/frame_NNNNN_upper.png` and `_lower.png`. `KHDAYS_SHOTS_BETWEEN=1`: also,
+  on one screen, five pictures between the frame and the one before at
+  `picture_pace = smooth` (`_one_<k>_a<alpha x 1000>.png`, section 7).
 - `KHDAYS_RECORD_FRAMES=DIR` -- (with `KHDAYS_SHOTS`, only the frames it
   lists) each frame drawn as the frame package the
   game thread hands the host (`port/runtime/display/frame_package.h`: the screens,
@@ -655,6 +740,13 @@ For the picture (`port/runtime/display/display.c`, `port/host/render/gpu_present
   (`sound:`).
 - `KHDAYS_GPU_DEBUG=1` -- the graphics card's device made with its debug
   layer and validation (when the system has them installed).
+- `KHDAYS_GPU_LOW_POWER=1` -- the low-power card asked for (a PC's integrated
+  graphics beside its own card), to measure or look at the picture there; the
+  session log's `graphics:` line names the card that plays.
+- `KHDAYS_PROFILE_GPU=1` -- every 300 pictures, the time from submitting the
+  3D's work (`raster3d:`) and the 2D's (`gfx:`: its uploads, composition,
+  capture and shrinking) to the card being done with it, each waited for: the
+  pictures are slower while it measures.
 - `KHDAYS_TRACE_PXI=1` -- each message between the game and the ARM7's
   services counted by tag and kind, the first of each kind with the game's
   functions behind it, the counts every 3600 VBlanks (section 12).
@@ -1715,9 +1807,17 @@ vertices -- in the field the median share is all of them) have their vertices
 placed between the older's and the newer's, in clip space, then the list is
 clipped and drawn as the game's. The newer list reaches the host in the
 package of the VBlank after the one that first shows it (median 20.6 ms
-after); the picture moves to it over one logic frame from that package's
-VBlank -- up to one logic frame behind the DS's pace's picture. Nothing is
-interpolated into a new scene or across a camera cut: a camera that turned
+after), and the window takes it at its next refresh. Until 2026-11-06 the
+picture moved to it over one logic frame from that package's VBlank, so it
+stood still for a refresh whenever a list reached the window later than the
+one before: at 165 Hz the window takes the game's 30 lists a second 5 and 6
+refreshes apart (30.3 and 36.4 ms), and the camera stuttered (427 stills of
+one or two refreshes in 157 s of the field, a tester's report at a high refresh
+rate). The picture now shows the game's time a steady while ago: a logic frame
+and the longest any of the last 32 lists took from being made to being taken
+(57 ms at 165 Hz, 6.5 more than before), between the two of the three kept
+lists about that time -- none still since. Nothing is interpolated into a new
+scene or across a camera cut (the lists before one are let go): a camera that turned
 more than the field camera can in a logic frame (0xa00, 14.06 degrees: the
 cap in section 3) or moved more than 1.0 in its translation (a bound the
 camera code does not give: the gap measured on the story walk, normal frames
@@ -1728,7 +1828,11 @@ is in flight, so a picture is drawn for the refresh that shows it.
 Measured on the maintainer's 165 Hz monitor (`KHDAYS_FRAME_LOG`, the play
 walk's field, 25 s): 165 pictures a second, none more than 1.5 times the
 period apart (8.9 ms the largest), each a new one save while the next logic
-frame was late (192 of 4,125 the newest list held).
+frame was late (192 of 4,125 the newest list held, before the steady delay).
+`KHDAYS_SHOTS_BETWEEN=1` (with `KHDAYS_SHOTS_HD`) shows the pictures it makes:
+after each frame asked, five pictures of the same two lists at 0, 0.25, 0.5,
+0.75 and 0.999 of the way. A Dark Corridor's (a mission's start, 2026-11-06)
+came out whole at each.
 
 ## 8. Files
 
@@ -1833,6 +1937,14 @@ with `enemy.s.z`, `Ov002_BuildTextItem` with `text.s.z`); words drawn as
 pictures go to VRAM when loaded (`UI/btl/&/bl000.NCGR.z` through
 `Ov002_UploadFileToSubBg1Char`). A screen already built keeps its language
 until the game builds it again.
+
+**The enemy labels** (seen 2026-11-12 by the native stack under the glyphs of "Soldado"):
+`Ov002_BuildPanelLabels` draws, as the field begins (`Ov002_OpenPanelScreen`, from
+`Ov002_CreateAndRestoreHud`), a label for each of up to four enemy classes the mission has --
+`enemy.s`'s text of the class's number (the Soldier's 4), 0x53 and 0x54 swapped for 0x75 and
+0x76 under two mode bits -- into cells of one text surface; `Ov002_ShowEntryLabel` shows the
+targeted enemy's cell above its bar. A mod's KH2 enemy labels its stand-in's class with its own
+name (docs/KH2_ENEMIES.md, "Names").
 
 **The message databases are kept.** `MsgDb_LoadDb(id, mode)` keeps up to 0x21
 databases in the table at `data_0204c238` (0x14 bytes each: two packs, the
@@ -4299,6 +4411,11 @@ movement rows in the game (the native build, `KHDAYS_TRACE_PLAYER`).
   faces), flags (0x8000 the last of its node's run; nothing else on disk), 3 or 4 corners (convex
   but one), its plane, slots at +0x80 (0 gates; 1 and 2 surface tags and walls that open; a
   ground's slot 3 a small number 0-14 that is no name) and, for a ground, one word not read.
+- **Where the game puts its surface tags** (2026-11-20, `khdays-studio --world-info` over every mission room):
+  `nohit` on 1,526 walls of 63 rooms and on no ground nor ceiling; `nocam` on 99 walls and 6 grounds; `sicon` on 83
+  walls; `slide` (no jump lands, `Ov022_StepJumpState`) on 138 grounds of 20 rooms and no wall; `nocatch` on 266
+  grounds, `sea` 16 and `sea2` 648, all grounds. A room made from a KH2 map names its faces after these
+  (docs/KH2_ENEMIES.md, "A KH2 room's floors and walls").
 - **A world's gate models** (entry 1: a count, then 0x90 each, keyed by a link row's key): five
   descriptors of 0x1c as `Ov002_BuildModelSlot` uses them -- kind, the archive entry it loads (0
   none, 255 the gate itself, 45 and 46 Twilight Town's `gate_lock2` and `lightwall`), a turn in
@@ -4401,7 +4518,13 @@ khdays-studio (`--check-missions`, `--mission-commands`).
   `Ov002_ResolveNamedPlacement`); `Ov002_WriteSessionMarker` files it for the player, a point spread
   by player (`Ov002_ScatterPlaceByIndex`) unless state flag 0x20e7. Mission 0010's first area puts
   slots 0-3 near (0, 0.049, 0) facing -90 degrees in room 0 of `tt`; the play walk's player was traced
-  there at (0.00, 0.01, 0.00).
+  there at (0.00, 0.01, 0.00). **Which way a heading faces**: 0 degrees along -z, -90 along +x -- the
+  way `(-sin h, -cos h)` on the floor (seen 2026-11-13, a mod's new mission in `eh` room 2, its Shadow at
+  (4, -3) and two chests at (-2.5, +-1.2): with the start facing -90 the camera behind Roxas looked along
+  +x, the Shadow far ahead and the chests near; facing 0, along -z, the Shadow ahead on the right and the
+  chests on the left). A marker's facing (65536ths of a turn) goes into the same field
+  (`Ov002_ResolveNamedPlacement`'s owner word), and a chest's heading (its `trbox` row, degrees) turns the
+  same way: with 90 and -90 its long sides faced +-x. A spawner (2.32) has no facing.
 - **The groups' tables while the field runs** (`StoreGlobalArrayEntry`'s callers): 0 the main
   program's `data_02042640`; 2 and 4 ov002's (`data_ov002_0207f134`, `0207f484`); 3 ov012's five
   (the scenes played in a mission); n + 5 the table of panel n (`Ov002_SwitchPanelOverlay`, rows
@@ -4652,6 +4775,15 @@ Read from the decompilation and measured in the port.
 - **A room's collision has a format limit of its own**: a node of the collision tree names its
   first face in 16 bits, so a room holds at most 32,767 faces of each kind (khdays-studio refuses
   more); the largest such room made from nm room 9 is 8,081,760 bytes.
+- **No block of the default heap outlives its area** (2026-11-14, a tester's crash on a KH2
+  enemy's mission played a second time): the field's blocks go with it (`HeapState_Recreate` at
+  the scene's change, Retry's too), so a block the port took once and kept was another's in the
+  next run -- the KH2 shell's words for its routines' vectors, written each tick over a task's
+  state (`Ov107_NodeXformTaskStart` reading a null state) or the information panel's snapshot
+  list (`Ov002_SelectEntryByKey` walking to 0x74b8, a coordinate). The port's links take a block
+  for a call and free it after it (`runtime/scripts/*_link.c`, `kh2_enemies/shell_days.c`); one
+  the game reads after the call (a KH2 enemy's lock-on point) is kept for the area and freed in
+  `Ov002_ReleaseResources`'s join, before the game frees its own.
 
 ## 20. What gameplay mods hear and change
 
@@ -4919,6 +5051,34 @@ test mod's waves fought, and the mission stayed in its first area.
 already there, and the routine faults). The battle's beginning places the player itself. Seen: moved 3
 units along x, then kept within 6 units of a point while chasing enemies.
 
+**Saix's berserk, as the boss** (ov259, `Ms/53.p`; read from the decompilation and the ROM's file, not
+seen in play). No model of its own: the body (entry 0, model `016`; Mission Mode's `A_016`, entry 1,
+`data_0204c240` bit 2) holds both looks. The normal one is the shapes on node `saix_00`; the berserk one
+is node `head_02`'s, materials `02_*` on the `bs_*` textures (three `bs_hair*` pieces of its own). Only
+the robe has no `02_` copy. At rest the `02_` materials have alpha 0, so a viewer that draws the model's
+own materials never shows them. Two BMA0 material animations switch the looks by alpha: `016_A`
+(entry 0x1d, pose 0x1b: the `02_` materials 0, the rest 31) and `016_B` (0x1e, pose 0x1c: the reverse).
+`Ov259_SetPose` plays poses 0x1b/0x1c (entry pose + 2) on the body's channel 2, beside its joint
+animation on channel 0 (+0x395 keeps the last of the two; poses below 0x1b go to +0x394).
+The transformation is move 14 (`Ov259_AiEnterFinisher`): it sets the berserk flag (ctx +0x4c) and plays
+pose 4, `016_004` (162 frames), and `Ov259_LandingTick` plays 0x1c 1.33 s in (0x1540 on the Q12-second
+clock). `Ov259_TickWindUp` swaps the claymore 0.5 s later and `Ov259_BurrowBurstTick` pushes the
+players away; pose 2 (`016_002`) follows, the idle `Ov259_AiResetMoveState` picks while the flag is
+set (0 without it). `Ov259_DownEntry` clears the flag, and `Ov259_DownTick` plays 0x1b. His chase (move
+11, `Ov259_AiEnterRise`/`Ov259_RiseTick`) plays pose 1, `016_001`, in both looks. Pose 3, `016_003` (an
+18-frame run cycle like it, with its own `move_01` track), is played by nothing in ov259 or ov107:
+unused (a berserk run by the 0/1, 2/3 pairing is a guess). Poses 23-25 (`016_023`-`025`) are shaped
+as a jump's take-off, air (one held frame) and landing, but the only jump-like move, 18, has no
+take-off: pose 0xf, then `Ov259_RiseTick_2` places him at (-4, 10, -30) in pose 2. `Ov259_ChargeTick`
+loops pose 24 after 2.5 s as `Ov259_TickDive` flies him at the player, pose 26 near them and 25 on
+touching down (`Ov259_SlamSweepTick`'s shockwave follows). Pose 23 is played by nothing; his own jump
+(move 13, `Ov259_JumpEntry`) is pose 14, `016_014`. The claymore is a
+helper actor (+0x384) with two models, `W00` (entry 0x3c) and the berserk `W01` (0x3e; Mission Mode's
+0x3d/0x3f). `Ov259_SwapShells` shows one by scaling the other to 0: berserk in moves 16-18,
+`Ov259_TickWindUp` (after that landing) and message slot 1 (which also anchors effect 0xf on him);
+normal in moves 8-11 and 13, `Ov259_DownEntry` and message slot 4. Entry 0x20 (`K`, texture `kiseki`)
+is the swings' trail, posed per move from 0x21 + pose.
+
 ## 23. The player's defeat and how a run ends
 
 Read in the decompilation, then traced in the game (2026-10-22: the play walk opening
@@ -5079,6 +5239,23 @@ N`).
 - **A mod's track** (`music.play`) is asked for the game's way (`SoundMgr_SwitchBgm`); meanwhile the
   four routines keep the game's requests back (prepare.py's joins, `khdays_link_music_request`), and
   the last of them is made as the mod's track ends.
+- **The tracks' kinds** (`data_02042124`, 48 bytes of main's .rodata): 1 a world's field track (TwilightR_F,
+  Alice_F, Herc_F, Halloween_F, Alasin_F, Existence_F, Beast_F, Neverland_F), 2 its battle's (the `_B`s), 3 a
+  boss's (DestinysForce, MissionBoss1, DisneyBoss1, ShorodingDark, Boss3, Boss4), 0 the rest (Result,
+  Resultsingle, Entrymulti, the characters' and events' themes); all on `PLAYER_BGM` but StrangeWhispers,
+  MissingYou, XIIItheme2 and Icetime (`PLAYER_BGM_EVENT`). The new missions the studio builds on 1354's file play
+  DisneyBoss1 throughout.
+- **The field's track taken up again** (`SoundMgr_Update`, request 5): going from a field's track to a battle's, the
+  manager reads the field track's sequence variable 0 into `+0xb46fa` and keeps its number at `+0xb46f8`; coming
+  back to that same field track it starts it again and writes the variable back (`NNS_SndPlayerWriteVariable(0,
+  +0xb46fa)`), the sequence going on from there; any other request clears `+0xb46f8`. Each start takes a free ARM7
+  player, so the field's and the battle's are often on different ones (seen: TwilightR_F on 0, TwilightR_B on 2, the
+  field's again on 5).
+- **Where the player is** (a room's music, docs/SOUND.md): the field's link context (`data_ov002_0207fa10`,
+  `Ov002LinkCtx`) holds the player's slot at `+0xd` and each of the four slots' room at `+0x2f` -- the room's index
+  in the world's room table at `+4` (`Ov002_StepPeerObjectLoading`), the studio's room number -- and that table was
+  read from the world's archive, `mi/wd/wd_<code>`, which names the world. Seen on the play walk: tt room 0 from frame
+  4165, room 1 from 5399, room 0 again from 6207; a mod's added room as its own index past the world's (eh 23).
 
 ## 28. The magic
 
@@ -5150,6 +5327,13 @@ the port restores it (`runtime/battle/`).
   path for 120 ticks (`KHDAYS_TEST_HOLD=120`): it stood, but bodies touching it still pushed it a little
   (`Ov107_AiState_ResolveContacts`: 0.6 units over the four seconds, Roxas attacking it), its action changed with
   the hit it took (2 to 5) and the hits during the hold lowered its health (67 to 58).
+- **Far enemies' ticks skipped** (`Ov107_ProcessObjectTick`'s first part, read in the decompilation): an enemy past
+  30 units of its nearest player (`Ov107_FindNearestObject`) is updated one frame in four, past 20 or unseen
+  (`+0x60` bit 0 clear) one in three, flagged `+0x60` 0x80 or past 10 one in two -- the frames by its number
+  (`+0x2`) against the actor manager's count (`+0x44`); with the field byte 0x0204c240's bit 2 clear, one behind the
+  view (`Ov107_IsBehindView`) one in three. The frames it waited (`+0x30c`, back to 1 once updated) multiply its
+  next `delta`: its time is kept, its motion goes by jumps. The port skips none (`runtime/battle/enemy_updates.h`,
+  `KHDAYS_DS_ENEMY_UPDATES=1` the DS's way): the jumps showed as stutters in the PC's smoothed pictures.
 - **A hit on an enemy** (`Ov107_AiState_ApplyHit`): dropped during a hit's grace (`+0x2e4`), with `+0x1ac` bit 0 or
   status 0x10; its damage from `Ov107_CalcHitDamage`, the enemy's own handler (`+0x1d0`) lowering its health
   (`+0x21a`, most `+0x218`). A hit may give a status by its flags (`+2`'s byte, mask 0x88c): 1 burning (time
@@ -5314,6 +5498,20 @@ The port adds a mod's missions to the game's own list and plays them as the game
   the port placed the mod's file in the ROM's image (or its template's file, for a mission without its own), the
   file table not naming it. Its progress is kept in `saves/missions/fileNN.txt` beside the save file (read when the
   title loads file NN, written after each save action of file NN), never in the DS's save.
+- **In a room** (2026-11-06): the numbers follow each copy's own mods, in their folders' order, so a copy with one
+  more mod of missions numbers the others' differently -- and the game hands the host's choice to the guests as
+  numbers: the host's `gMissionNumber` and field record (`data_0204c240`, its file at +2) go into the session
+  snapshot (`Ov008_TransferSessionSnapshotState`), which each copy takes as its own in
+  `Ov008_CommitSynchronizedSnapshotState`. Two copies with the same missions and one more on the host were let in
+  (a mod of missions alone has no scripts, so no part in the room's fingerprint) and the guest opened another
+  file than the host's. Now each copy tells the others its missions (`runtime/missions/room.h`: identity, a
+  SHA-256 of its block's lines -- comments, blank lines and line ends left out -- and of its own `mission.p2`, its
+  number and file) on the port's mods channel (`MODS_MISSIONS`: the host's to each member as it joins, a guest's
+  to the host as it is welcomed); the host's list takes a new mission's row only when every member has it, the
+  same (`missions: <identity> left out of the room's list`), and the join in the commit gives a guest the host's
+  choice under its own number and file (`missions: the host's mission N (file F) is <identity>: mission M here`).
+  Walk `multiplayer_room_missions`: the host with `extra_missions` (missions alone, before the boss waves' mod)
+  and the boss waves' mission as 3596, the guest with only the latter as 3595.
 - **Seen** (the walk `missions`, the test mod `port/tests/mods_v2/missions`: a mission on 1354's file, "survive for
   60 seconds", listed in Twilight Town's category; the maintainer's save, file 1): its row last of Twilight Town's
   (95, "El reloj perdido"); started, the game opened `mi/mi/20000`, the mod heard mission 3595; cleared when the
@@ -5491,15 +5689,44 @@ Read in the decompilation and traced with the walk `mission` (`KHDAYS_WATCH` on 
   at the game's point, stands only for a hold short of the end (or the pause), goes on through a hold at the end,
   and begins again when the game's frame goes back from elsewhere than its last few (`runtime/mods/models.cpp`
   `own_pose`).
+  A model exported from Blender lists its nodes children first (seen 2026-11-06 with a modder's Terra on Saïx,
+  Days's own skeleton names: `Bip01_L_Foot` first, the root `saix_h` last). The pose and the weapon bone's rest
+  placed a node under its parent only when the parent came before it, so every other bone lost its chain and the
+  body lay folded on the ground while the studio's preview showed it right; they now chain the nodes whatever
+  their order (`chain_worlds`, as the rooms' animations did).
 - **Its weapon**: the game puts the weapon on the base model's weapon node, read during the body's draw
   by the node's callback (`NNS_G3dGetCurrentMtx` at `NODEDESC`, timing 3: the camp's
   `Ov008_RefreshMatchingMatrices`; the field's actor finds the node by name in `Ov030_CreateActor`). The
   port loads the character's own weapon bone's matrix there first, so the game's weapon follows it, and its
   swing trail (`so_w00_trace` ...), drawn by the game from the weapon's places, with it. The nodes' names are
-  the players' overlays' strings: `ro_w_tg_R` (and `ro_w_tg_L`, the dual-wield Roxas's left), `so_w_tg00`,
-  `mi_w_tg_R`, `ve_w_tg` (ov030, ov035, ov046, ov042 and their copies); the other bases' models have no such
-  node (their weapons are part of them). Only `*_w_tg_R` was looked for until 2026-10-31: on Sora the weapon
-  stayed at the base's hand, its trail with it.
+  the players' overlays' strings, the same as the camp's records (`gOv008CampCharacterRecords`: a left and a
+  right hand by character): `ro_w_tg_R`, `so_w_tg00`, `mi_w_tg_R`, `ve_w_tg`, and `<code>_h_R` for the others
+  that hold theirs in a hand (`ax`, `xig`, `sa`, `la`, `le`, `ma`, `ri`, `xe`, `xo`, `do`, `go`; the dual-wield
+  Roxas `ro_h_R`), with a left `<code>_h_L` for Axel, Xigbar, Larxene, Xemnas and the dual-wield Roxas (Saix's
+  is named but his model has no such node); Xaldin, Demyx, Luxord and Zexion have none (the camp names their
+  model's root, `xaldin_R` ...). Only `*_w_tg_R` was looked for until 2026-10-31 (on Sora the weapon stayed at
+  the base's hand, its trail with it), then `*_w_tg00` and `*_w_tg` until 2026-11-06: on a modder's Terra on Saix
+  the claymore followed Saix's hand, so with the clips the character's own (idle, run) it hung away from the hand
+  while the clips made from Saix's animations looked right. The port now takes the camp's names, both hands.
+- **A paired character of another size** (seen 2026-11-06: a tester's character scaled up on Xion floated; a test
+  copy of Xion's own model, 1.3 times her size, on the `mission` walk with jumps and a combo): Days's animations
+  move the hips by `Bip01`'s travel under the never-moved `xion_R`, and a paired bone not on its node's rest place
+  was carried rigidly from its parent, so the hips kept their height while the legs bent as the game's: in a
+  landing's crouch the feet hung above the shadow. The keyblade's frame, saved at the hand node's draw
+  (`Obj_CaptureSelectedJointMtx`), was the game's own node, so it hung at the smaller Xion's hand. Each paired bone
+  now also moves as far as its node travels beyond where the node above carries it, times its length against the
+  nodes', and the saved frames go where the model's bones carry those nodes, as the game moves them under the
+  bone's node; in the combo's finisher the keyblade still hung off the hand while a bone with no length to measure
+  (at its parent's place at rest) kept the game's size, until it took the model's (the middle of its bones'). At
+  the model's own size nothing changed (the same pictures).
+- **Xion's weapon models** are Roxas's: her overlays (ov044, ov063, ov082, ov099) open `ba/ch/ro/w_.p2` by its
+  name in `Ov0NN_ReloadSceneResources` (her actor's container then, the one `Ov022_BuildActorSlot` builds her
+  weapon from); her own `ba/ch/xo/w_.p2` holds only the swings' traces (`ro_w00_trace` ..., entries 40-66), read
+  for the animation tables and freed; the camp's model does the same (`Ov008_Menu_LoadSceneText`, character
+  0xe: `gOv008RoxasWPath` over the record's file). A mod's character on her code opens its own folder's copy,
+  `ba/ch/c<number>/ro/w_.p2`, in both (the joins; the port serves it with the folder), so its `[weapons]`
+  reach its keyblades (seen 2026-11-06: a tester found only the traces offered for Xion; a test character on
+  her code drew its own `ro_w00600` in the field).
 - **The camp's model in a room**: `Ov008_Menu_InitSceneObject` and `Ov008_Menu_LoadSceneText` draw the local
   player's character; the joins ask its seat (`Session_GetLocalPlayerIndex`), not seat 0 -- asked seat 0, a guest
   on a mod's character's base saw itself as the host's character.
@@ -5551,7 +5778,13 @@ Read in the decompilation and traced with the walk `mission` (`KHDAYS_WATCH` on 
   its +0xc (`PlayEntityVoice`'s switch on it picks Roxas, Sora, Riku, Xion, Mickey, Donald). Roxas's attack
   shouts: `seqarc/PLY_ROX/vo_rs02atNN` on a voices' player; his swings `seqarc/WEP_ROX26/se_rox_weap_swingNN`
   and run steps `seqarc/FIELD_ROX_FS_LAST/se_rox_fs_last_run01/02` are effects. The port is told the actor
-  around those two `Slot_Spawn`s, and a new character's `[sounds]` choose the entry's file then.
+  around those two `Slot_Spawn`s, and a new character's `[sounds]` choose the entry's file then. What it says
+  as its Limit begins comes a third way (seen 2026-11-06, a tester's Limit lines never heard; the stack at the
+  start of `seqarc/LMT_VO02_ROX_MULTI/vo_rs_lb02_multi`): `Ov022_StepLocalActorCues`, the local player's actor
+  in reaction 0x2e, `Slot_Spawn(actor +0x7a8, 0, ...)` -- after `seqarc/COMMON_SYS_BATTLE/se_limit_action`,
+  before the Limit's swings (`LMT_ROX/...`, through `PlayEntityVoice`). Its archives:
+  `LMT_VO01_<three letters>_MULTI`, `LMT_VO02_..._MULTI` for every base (Roxas's also 03 and 04; the
+  `_MULTI`-less ones are the story's), the letters its `PLY_` archive's. Joined the same way since.
 - **Its combos** (`ba/ch/<code>/ci.b.z`, unpacked by its name's `.z`; read 2026-10-28 from Roxas's): a word
   counting the keyblades (Roxas 18), then 0x34 bytes each -- the six pools' places from the file's start, their
   counts (u16 x3 a graph), each graph's four entry points into its first pool (s16 x4) -- then the pools, 8
@@ -5735,7 +5968,15 @@ and the `missions_waves` mission played in one, 2026-11-02. The port puts the ro
   room is in at +0x17, 24 bytes, indexed by the room: `Ov002_LoadPeerIntoSlot` writes `aSlotMappings[nPeer]`, the
   fills of `Ov002_LoadWorldLinkResources`, `Ov002_AllocSceneState` and `Ov002_ReleaseContextBuffers` are 24 bytes,
   `Ov002_GetCtxTableByte` reads by index. Joined (`port/tools/prepare.py`) to a table of the port's that grows
-  (`runtime/rooms/slots.c`); the game's 24 bytes are still filled and no longer read.
+  (`runtime/rooms/slots.c`); the game's 24 bytes are still filled and no longer read. Two more hold 24 and do not
+  grow yet (2026-11-14, a tester's mission in eh's third added room, index 25, stopped at its start): the field's
+  pieces' lists, one for each room, the scene context's first 0x18 words (`Ov002_PushBucketNode`, `_ClearListA`/`_B`,
+  `_UnlinkNode`, the walks of `_SceneStep`, `_NotifyNodesOfKind`, `_SetSceneObjectsActive`,
+  `_TeardownAllSpawnSlots`, `_ReleaseAllSlotObjects`: room 24's head is the context's handle, room 25's its scale,
+  0x1000, taken for a piece), and the scene manager's spawn places (`Ov002_EnsureSceneManager`: 24 of 0x184 bytes at
+  + 0xb8, `Ov002_BindSlotActorModel` and `_ResetSlotActorPose` by the room). So a world's added rooms stop at 24
+  rooms in all (`kFieldRooms`, `runtime/rooms/added.cpp`): eh, with 23 of its own, takes one; the others are told
+  in the log and left out, a mission there played in the world's room 0.
 - **A room's collision is LZ-packed** where the game loads it (`Entity_LoadAndAttach`, `Archive_LoadFile` streaming
   it unpacked into `ModelGroup_Open`): an added room's is written LZ11 (literals, `lz11_literals`).
 - **The lower screen's chain** (`Ov002_ShowSlotSummary` through `Ov002_SnapshotChainEntry`, looked up by the field
@@ -5777,3 +6018,313 @@ pauses (0.2-1.2 s). The port adds nothing a frame of its own: the picture is pre
 the package arrives (one frame in flight). What waits is the screen's refresh after it, which the
 screen's lock (PLATFORM.md, "Threads, interrupts and time") keeps short and the same each time on a
 60 Hz screen.
+
+Measured again 2026-11-11 on the player's PC (`KHDAYS_TRACE_LATENCY`, the moves walk's field from the player's
+save with their mods, a borderless window over a 60 Hz screen, internal resolution `window`, Direct3D 12),
+the presses in the field only:
+
+| from the press to | the window | the game's pad sample | the picture presented | in all |
+|---|---|---|---|---|
+| the DS's pace, before | 12.4 ms | 20.5 ms more | 53.4 ms more | 86 ms |
+| the DS's pace, now | 0.4 | 16.2 | 36.0 | 52 |
+| the smooth pace, before | 12.8 | 21.8 | 53.4 | 88 |
+| the smooth pace, timed (taken out) | 1.0 | 17.3 | 53.2 | 71 |
+
+Measured 2026-11-14 on the same PC and walk (the borderless window, the player's settings): both paces had
+gone back to 87-88 ms -- the window's thread in `SDL_RenderPresent` 15.5 ms of each refresh, without VSync
+too, with the picture at its lightest (internal resolution 2, no FXAA) as well, and 0.3 ms in a window
+with borders. Two frames in flight had been two swapchain images, not three (SDL makes as many as the
+frames in flight, two at the least), and Windows' independent flip of the borderless window held each
+present until the other image came off the screen:
+
+| from the press to | the window | the game's pad sample | the picture presented | in all |
+|---|---|---|---|---|
+| the DS's pace, two frames in flight | 12.4 ms | 21.6 ms more | 53.2 ms more | 87 ms |
+| the smooth pace (VSync) | 12.7 | 21.5 | 53.5 | 88 |
+| the DS's pace, three frames in flight | 0.1 | 17.5 | 34.1 | 52 |
+| the smooth pace at the refreshes, no VSync | 0.2 | 17.0 | 34.2 | 51 |
+
+- **No VSync while only the game's pictures are drawn** (`khdays_present_wait_for_refresh`,
+  `host/render/gpu_present.c`). With it, `SDL_RenderPresent` waited for a free swapchain image for most
+  of each refresh (15 ms of each 16.7), on the window's thread, which also takes the keyboard's and the
+  gamepads' events: a press waited there, and each picture was presented a refresh after it was drawn.
+  Without it SDL's renderer presents MAILBOX (on Direct3D 12 a flip-discard present at sync interval 0
+  without tearing): the newest picture shown at the next refresh, none waited for. With two swapchain
+  images a present still waited a refresh where the picture went to the screen without the compositor (a
+  borderless window over it: Windows' independent flip), so without VSync the card keeps three frames in
+  flight, three images (two frames in flight were two images: the table above). SDL builds the swapchain
+  anew at each change. VSync is on while the window draws on its own time (an animated backdrop, a movie,
+  the KH2 pause, a settling picture, the settings menu, a monologue), which without it would be drawn as
+  fast as the card goes.
+- **The smooth pace at the screen's refreshes, without VSync** (`smooth_unblocked`,
+  `khdays_present_between_due_ms`, `host/render/gpu_present.c`; `host/app/window.c`). While the screen's
+  lock holds (PLATFORM.md: the game's VBlank 6 ms before each refresh, at 60, 120 or 240 Hz), the smooth
+  pace draws as the DS's does: each package as it comes, presented without waiting and shown at the
+  coming refresh, and on a screen faster than 60 Hz a picture at each refresh between packages, timed from
+  the package. The 3D is placed by the refreshes since the newer list's package came, one refresh's share
+  already at the first: at 60 Hz half of the step at the package that brings it, the whole at the next,
+  evenly -- the step starts on screen at the same refresh as at the DS's pace, never past the newer; a
+  game frame of one VBlank (the press pace's early start) shows its newest at once. Where the lock does not
+  hold (a screen at 75 or 144 Hz, a session, the time held) or with `KHDAYS_SMOOTH_VSYNC=1`, the smooth pace
+  keeps VSync and its steady delay (`picture_delay`, section 7).
+- **Not done: the pad read later.** The game reads the pad (`Pad_Sample`) every VBlank, 3 ms after it,
+  and works 5-10 ms after the read (up to 12) before its next wait. A read held until a margin before the
+  next VBlank gained 2 ms; held past it (to the game's next frame, the field's two VBlanks), the 3D's
+  swap came a VBlank later in half the frames (30 of 60), and the presses took longer in all: the game's
+  work belongs right after its VBlank. Nor is a picture drawn before its VBlank: the VBlank's handler
+  changes the 2D then.
+
+## 36. The Dark Corridors
+
+Traced 2026-11-07 (mission 6, day 13, started from the camp by a Lua mod's `mission.start(6)`; the play walk's input;
+`KHDAYS_TRACE_CORRIDORS=2`, `=3`):
+
+- **Days's standing oval** is a model: `mi/ob/06.z`'s `E000_xx_000` (13 nodes: `Box01`-`Box04`, the floor's
+  `Plane01`-`04`, `bilbord` with `S1`, `Plane02`, `s3`, `cs`), drawn as a field object through the 3D engine's Flush
+  at scale 1. Its file's joint clips are `E000_xx_000` (opening, 70 frames), `E010_xx_000` (holding, 60) and
+  `E020_xx_000` (closing, 61), with material and texture animations of the same names. In mission 6 it is first drawn
+  at the game's frame 1659 (E000), holds from 1727 (E010), closes from 1787 (E020) -- its `bilbord` parts fading from
+  that clip's 40th frame, nothing seen from its 53rd -- and is no longer drawn from 1847; Roxas and Vexen step out of
+  it meanwhile. `mi/ob/09.z` has the same model with `E010_xx_000` alone; `mi/ob/07.z`'s `E_100_xx_000` (the same
+  look, one clip of 167 frames) was not seen in play. `mi/ob/08.z`'s `E110_xx_000` (thorns, a whirlpool) is another
+  effect. The floor swirl (`mo/mo#45`, `E040_xx_000`) and the corridor home's floor hole (`mo/mo#46`) are others.
+- **Its size as seen**: its smoke lines' model reaches 7.556 above its floor, but its pictures fade out well inside
+  it: on the frames its darkness (each pixel's change from the frame before it showed) reaches 3.6-3.8 above its floor
+  at its middle and is 2.4 across, the screen's rows taken to the model's heights through the oval's own matrices.
+- **Its floor**: the oval stands sunk in the ground -- its floor at the world's -0.090, Vexen and Roxas beside it at
+  0.000 (every model's place, `=3`). Its flat floor pieces lie above its floor: `smog_c` at 0.039 and 0.083 (under
+  the ground there) and its floor shadow `smog_d` at 0.135, the one seen.
+- **KH2's corridor** is the first effect of KH2's `event/effect/tt_event_904.pax` (docs/FORMATS.md, "KH2's effects"):
+  one repeating emitter of 34 layers and 150 frames. Its oval -- a bowl behind a depth-only mask holed in its shape,
+  seen through the hole from its +z -- reaches 430 above its floor (its y 0, y down) and is 300 across; told to stop,
+  it closes in 92 ticks (KH2's 60 a second).
+- **The port** (`port/runtime/mods/kh2_corridors.cpp`, with the KH2 Prizes mod's `kh2fx/` files and the settings'
+  "KH2 Dark Corridors" on): the oval's draw is taken (`khdays_models_draw_begin`), its shapes left out
+  (`khdays_models_shape`, their matrix commands still run), and the corridor run 60 times a second of the game's
+  frames (two ticks a frame at 30) and drawn there: KH2's floor on Days's floor shadow (0.135 above the oval's floor;
+  on the oval's own, KH2's shadow -- discs and rings at its y 0 -- lay under the ground and was hidden), its top on
+  the oval's seen top ((3.7 - 0.135) / 430 of the oval's units a KH2 unit, then 2.5 across), its axes the oval's
+  turned half a turn about z (y up, its front on the oval's +z) and the oval turned about its up so that its front
+  looks at the camera (seen from the front, as KH2's are: the maintainer's choice), its triangles as effect polygons (docs/RENDERING.md, "KH2's effects") depth-tested against the
+  scene. It closes within the oval's closing clip, when the clip has as long left as its closing takes (92 ticks:
+  46 frames), so both end together; an oval that stops being drawn without one closes it where it was, its triangles
+  added as the 3D list closes (`khdays_g3d_add_swap_hook`). The pictures are its pages as textures, the remaster's HD
+  ones (`kh2fx/<file's stem>/-<n>.dds`) with HD graphics on. Each copy of a multiplayer game draws its own from its
+  own game; nothing is sent.
+- **Its sounds** (`KHDAYS_TRACE_SOUND=1`): Days's oval starts `seqarc/EV_DARK_APPEAR/se_ev_dark_appear` (2.5 s) and
+  `se_ev_dark_loop` (a 5.2 s loop) together as it opens, `seqarc/EV_DARK_DISAPPEAR/se_ev_dark_disappear` (3.2 s) as
+  it closes, and stops the loop 8 frames (60 a second) after that -- in mission 6 and the scenes that load
+  `mi/ob/06.z`; the play walk's arrival (the floor swirl) starts none of them. KH2's corridor effect names no sound
+  (its element's is -1): KH2's scenes play their own (docs/FORMATS.md, "KH2's sound banks and its scenes' sounds").
+  Twilight Town's event 904 (tt04, bank 2984) starts its sound 10 (10.4 s: it rises, holds about 7 s and fades) at
+  frame 1953 and the corridor at 1954, and its sounds 16 (6.4 s) and 17 (3.6 s, footsteps) at 2874, stopping the
+  corridor at 2892; di02's event 899 (a variant of the corridor, bank 3101) starts none at its corridors, and no
+  sound of the other banks goes with one (those the Organization's banks share are their attacks'). The KH2 Prizes
+  mod (`tools/mods/kh2_prizes.py`) plays KH2's sound 10 as the loop -- heard from the opening, stopped with the
+  loop -- leaves the appear silent and plays sound 16 as the disappear (on to its end), its `sounds/switches.txt`
+  tying the three to "KH2 Dark Corridors" (docs/SOUND.md, "Mods' sounds").
+- **Checked against a reference player** drawing the same effect with KH2's own pictures from the game's camera
+  (`=3` logs it) over the frame before the oval showed: the hole's inside within 1-2% (each region's mean colour),
+  once its bare-colour triangles took the GS's rule (the vertex colour itself without a picture: they had been twice
+  as bright).
+
+## 37. KH2's enemies in Days's enemies' places
+
+Traced 2026-11-08 (the `kh2_enemies` walk: Twilight Town's arena of mission 1354, a custom mission's waves of KH2
+Soldiers and a Shadow, `KHDAYS_TRACE_KH2_ENEMIES=1`; docs/KH2_ENEMIES.md):
+
+- **The field's step**: `Ov107_ProcessObjectTick`'s `delta` is 4096 a frame at 30 frames a second.
+- **A wave's enemies** are made from the mission's enemy table's rows by `Ov002_CreateActorFromMarker` when the area
+  loads (each row's actors at once, idle), and set going by their spawner; a defeated one is reused for the next wave
+  0.4-0.7 s later (`Ov107_AiState_OnDefeat`, then set going again) without being made again.
+- **An enemy's model** (the Soldier's `Ms/04.p`, the Shadow's `Ms/00.p`, each the first model in its file) is drawn
+  with the position matrix its place in the world (the Soldier's its srt's translation exactly, the Shadow's 6 cm
+  from it), the camera folded into the projection; the same files hold other models drawn near it (`Ms/04.p`'s at
+  +0xca00, 0.5 away) and `Ms/SharedEffect.p2f` the enemies' shared effects; neither its actor, its node (+ 0x9c) nor its render
+  object holds a word that leads from one to the other within 0x400 bytes (a battle actor's node's + 0x24 is not its
+  render object here).
+- **Its lock-on mark** turns with the actor's srt rotation: left unturned, it stood off the KH2 model.
+- **Days's hit and defeat sounds** (`MON_SOLDIER/se_soldier_dmg_*`, `COMMON_SYS/se_all_enemy_dead01`) and its defeat's
+  effects (the dark burst, the heart rising) play from Days's side of a hit, its Days tasks held or not; its appearing
+  sounds (`MON_SOLDIER/se_soldier_ex`, `COMMON_SYS/se_all_enemy_syutsugen`) as its spawner sets it going; the Shadow's
+  `MON_SHADOW/se_shadow_dmg_*`, `se_shadow_dead`. Each is started through `Slot_Spawn` at the enemy's place (the y
+  0.55 above its feet, the x and z within 0.25 of its srt's, a hit's at the hit), the player's weapon's
+  (`WEP_ROX26/se_rox_weap_hit`) at the same moment elsewhere: the port's join there keeps the stand-in's own quiet at a
+  KH2 enemy's place (`khdays_kh2_enemies_quiet`).
+- **A spawner's actor** (`Ov107_Spawner_FindFreeActor`): any idle one of the slot's kinds entry's class (+ 0x19c,
+  + 0x19d, + 0x19e against the entry's bytes), whatever row it was made from; `Ov002_UpdateSlotLookup` gives every
+  placed row its entry through `Ov107_AllocSortedEntry`, which rows of one class and level share. The slot's owner
+  tag (`Ov002_CreateSpawner`: the spawner's place among the field's objects << 8 | the group in its record, + 4 of
+  the 12-byte slot, copied to the actor's + 0x2d0) names the row: the field's objects + 0x44 (0x18 bytes each, + 0x14
+  the s8 record), the records at the enemy table + 8 (+ 4 their groups, 4 bytes each, the row first).
+- **The ground under it** (+ 0x13c the distance under its sphere's centre, + 0x140 whether found): a KH2 leap of
+  5 m came down 0.5 m and more a tick and went through the floor, Days's collision not stopping it, the ground then
+  not found under it.
+- **The room's walls** (seen 2026-11-14, the coliseum made from KH2's `he00`, its ring walled at +-9.2 m and its
+  stands at +-20 m from the floor up): `Collision_CastRay` along the ground a metre up met none of them, in 200 s of
+  the Lingering Will's rushes; the ground under a point it met everywhere. A sphere cast (`Collision_RunSphereCast`,
+  `map_only` 1) along the same way met the walls (1556 ways stopped in the next 200 s, none crossed). A stand-in set
+  down its Days sphere's radius (0.45 m) off a wall stays there: Days's collision pushes it no further.
+- **The deck under an enemy's own command menu** (seen 2026-11-14, Zexion's Lexicon, f5675 of a Mission Mode walk):
+  the deck's names are a text canvas of their own (`Ov002_DrawPanelRowText`'s, flagged `command_cache` in `text.c`)
+  apart from the deck's BG3 cells of `UI/btl/*/main.p2` (`hud.deck`) and its cursor sprite: all three must be left
+  out for a picture drawn in its place to stand alone (the names had shown over it). The text part emits before the
+  HUD: asked from the menu's state of the VBlank before, Days's names showed for a frame each time the book opened
+  (Zexion opens and closes his Lexicon several times: 94.9 s, 98.8 s, 102.2 s in one walk); it now asks whether
+  the book will stand this VBlank. During the Lexicon the reaction command "Turn" (714) is offered every frame, so X
+  never reaches the deck's cursor; Down in that walk moved Roxas, not the cursor. Between his books the deck is
+  Days's own: A on its Items row opened the list, as Days's A does.
+- **A player's pad and model for a form of KH2's** (2026-11-15, read from the decompilation for Luxord's card and
+  die): the host runs every player's `Ov022_ActorUpdate` (`Session_GetLocalPlayerIndex() == 0`), and at the start of
+  `Ov022_TranslateCommandToAction` the actor's + 0x18 holds this frame's pressed buttons (1 the command -- `nButtons &
+  1` triggers it --, 0x800 the jump, as `Ov022_StepJumpState` and the partner's AI read it) and + 0x1a the held ones
+  (0x40 up, 0x80 down, 0x20 left, 0x10 right, 0x800 the jump), a guest's too; `Ov022_HeadingFromHeldDpad` makes the
+  heading from + 0x1a (Up 0, Left 0x3fff, Down 0x8000, Right 0xbfff), `Ov022_StepWalkState` adds + 0x478
+  (`nAngleBias`, the camera's turn) and moves along (-sin, -cos) of the sum. Its lock (`bLocked`) zeroes both and the
+  command, so a player locked there makes no way and no command. + 0x694 bit 0 (`bSuppressDraw`) keeps
+  `Ov022_ActorUpdate` from drawing the model (it returns before `Scene_DrawNode`).
+- **The weapons of a hidden player** (seen 2026-11-15, Luxord's die in a window run, the maintainer's screenshot the
+  same): with + 0x694 bit 0 set Roxas's body was gone and his keyblade still drawn beside the die. His two weapon
+  slots (+ 0xda8, 0x164 each) are drawn by `func_ov022_0209c9fc` (gated on + 0x694 bit 2, each slot's + 0xda9) at his
+  hand's place, which bit 0 does not reach; `Ov022_TickSubObjectChain` draws its sub objects (the ground mark, the
+  anim records) only *with* bit 0 set -- with it set the next run showed Roxas's body in its rest pose over the die
+  (an anim record's node). Bit 0 is no plain "not drawn": the port hides the player by his node's flag 0x20 instead
+  (read by `Ov022_ActorUpdate`, `Ov022_ActorSetState` and `Ov022_RunReplayFrame` before `Scene_DrawNode`, set on an
+  actor's node by nothing of the game's) and leaves his weapon slots undrawn while he is a form
+  (`khdays_kh2_enemies_turned`, prepare.py's join there).
+- **A KH2 mission's damage trigger** (read 2026-11-15, the PS3 build): `YS::UNITSCRIPT::DamageCallback(OBJ *, DAMAGE
+  *)` runs trigger 6 of the unit scripts (a mission's: `VM::callback(6, {obj, damage}, 2)`), the routine's first pop
+  the damage. `trap_damage_damage` (2:46) is `YS::DAMAGE + 0x28` (the damage, an int), `trap_damage_is_cure` (2:72)
+  whether its attack's record (+ 0x20) has the type byte (+ 4) 5 or 6; `trap_sysobj_is_player` (1:309) takes the
+  object's + 4, `trap_obj_part` (1:213) the object entry's + 0x4c (Luxord's 4005, KH2's player's and his forms' 1).
+  Luxord's `EH14_MS103` drains its gauges there: the player's (0) by 100 x damage / 4000, Luxord's (1, part 4005) by
+  100 x damage / 3000; his signal 136 (a gauge out) takes his damage pattern 9 off (`1:324`, `trap_obj_pattern_reset`:
+  + 0xabc's bit) and sets his health to 1 (`1:155` by `1 - 1:228`). Pattern 9 is `BTLOBJ::is_withstand`'s first test
+  ((+ 0xabc | + 0xac0) & ~+ 0xac4, bit 9): `BTLOBJ::add_damage` then leaves a hit that would take the health to its
+  least or below one over it -- he cannot fall while his time lasts (`1:211(self, 9)` at his start). The port runs the
+  mission's trigger 6 on a KH2 enemy's hit (its damage in its health's measure) and on a player's HP lost (in the
+  measure of the mission's boss's health against what Days shows of it: Days has no KH2 player's health), answers
+  2:46, 2:72 and 1:213 so, and keeps a withstanding enemy's health one over its least. Seen (2026-11-15, a window run):
+  Luxord's health kept at 1 by it and Days's stand-in defeated all the same by the same hit -- each Days enemy class's
+  own hit handler (`Ov120_Actor_OnHit` and the rest) works the damage out again (`Ov107_CalcHitDamage`) and takes
+  that off its HP, never the amount `Ov107_AiState_ApplyHit` kept; the kept amount now goes to that second working
+  out too (`khdays_kh2_enemies_dealt`, prepare.py's join on `Ov107_CalcHitDamage`), once, in its frame.
+- **KH2 PC's wide move of the mission pieces' side columns** (2026-11-15): KH2's HD pieces place a piece by its
+  column's clip (16, 17, 15 for a gauge) as the PS3 build's `MISSION_GAUGE::create` does; the HD data's right column
+  of Luxord's two time gauges (`EH14_MS103`'s "gage" SEQDs, clip 17) is at x -85 -- every other mission's right column
+  is inside the 512 dots (296 to 376) -- so that with the side columns' 85 dots out on the wide screen the two halves
+  meet in the middle ("SORA [TIME GAUGE VS] LUXORD", 3.5 to 503.5 dots). Laid out by its side the port had cut it at
+  the screen's left edge.
+
+- **Xigbar's sniping** (2026-11-15, B_EX140_LV99 in a window run, the coliseum; docs/KH2_ENEMIES.md, "The scope,
+  the pictures and the screen's shake"): `scope_start` puts him at KH2's (0, -800, 1900) -- 8 m up, 19 m out -- and
+  his scope camera's eye between his head (2 m over his place) and a point 1.5 m short of the player (zoom 0.4, 1
+  locked on); its target follows Roxas's middle at up to 15 a tick. The lock-on came every few seconds with Roxas
+  moving under it; twelve rounds then `scope_end_self` (the sights' layout 3 played out in 1 s, the event "20" after).
+  His layouts drew where KH2 puts them (the 4:3 picture's middle), the HD pages 19 and 20 of his archive after its 19
+  effect pages. Days's player has no KH2 pose: 1:83 on him (bone 140) gave the running actor's bone before -- the
+  scope looked down at Xigbar's own chest; now his aim point. Events gave no control back: `scope_start`'s 1:42 kept
+  Roxas still for the whole scope until the port ended an event as `YS::EVENT::phase_end` does.
+
+- **Final Xemnas and Riku** (2026-11-16, B_EX170_LAST_LV99 with P_EH000_LAST in window runs, the coliseum; docs/
+  KH2_ENEMIES.md, "Final Xemnas and Riku"): a whole battle played -- his dance with his double, the air fight (Riku in
+  his AQ10 for 8 s, back to his AI after), two grabs each freed with "Rescue" at its first offer (the menu showing
+  "Saltar / Razia tenebrosa / Atacar", Riku moved by the pad and striking with 197 and 198, the camera on him), and the
+  dome: fired 6 s after 8:3 (his "60" over), 30 Reflects taken, ended 30.09 s after it fired (1800 ticks at KH2's 60).
+  Riku's party AI: walk 2, run 8, search 800 cm, lost at 1200; his normal_attack2 (152) every second within 2.2 m,
+  jump_attack2 (182) up to 3.2 m above him.
+- **A hit's karma** (the same runs): Xemnas set his limit to 75 (2:76); a run of 8 Days hits (10 each) put him in
+  `revenge` at the next damage motion's frame 20 -- twice in a whole battle where the reflect path had entered it
+  on every reacting hit (453 times in one run, his 1 HP held under Riku's flinching blows).
+- **Cracks across the screen were held effects** (the same runs): Xemnas's thorns (effect 3, elements 10 to 12) are
+  held by 0:66 and then faded by 0:52 (12 ticks, `EFFECT::fadeout_kill`); the port ended an effect by its age, which a
+  held one's does not move on, and the thorns stayed drawn where they fell for the rest of the fight (found with
+  KHDAYS_KH2_HIDE_ELEMENTS and the slivers KHDAYS_TRACE_KH2_ENEMIES=2 tells).
+- **The dome on black, Riku hurt** (2026-11-16, a window run in the coliseum, the player kept unhurt by a local
+  switch to reach the dome): 8:6 came 2.3 s after 8:3 and 8:7 6 s after 8:5; between them the room's models were
+  left out and the 405 lasers stood all round on black, as KH2 shows them with its map's group 0 and sky hidden; the
+  room came back at 8:7. A green triangle that flashes in some frames is the reaction command's appearance (its pulse
+  from "Reflect"), not the room. Riku: 100 health (plrp), Xemnas's blows at level 99 on a Proud save -- power 150 90,
+  100 60, a laser (25) 16 (30 x the power over 100, x 2 for Proud) --, knocked out at 0 four times in 300 s, up 1800
+  ticks (30 s) after with 25; the lasers struck him twice in the dome. Knocked out he stood: this Riku's set has no
+  54 nor 55 (DUMM entries 216 to 223), so KH2's MOTION::change finds nothing to lie in.
+- **The dome the right way up, the double's blades** (2026-11-19, window runs, the same mission): the dome's lists had
+  their y turned over -- from above, a field of dots under the characters; given as an effect's place in the world is
+  (KH2's y), it stands round them, its lasers sticks of 8 sprites a metre long (as `RyjMegaBirthUserCtrDrawShapeLine`
+  spaces them; the port had set them the whole length apart): from inside, round lights in rows with dark between,
+  from above a burst of sticks. KH2's effects' pictures read as the GS reads them (plain linear, not alpha-weighted):
+  the halos red, not their cores' beige. The double's blades (elements 1 and 2, bound and fading with it) hung in the
+  air while it was faded out; drawn now only while it shows (its dance, 123 to 130 s; its `run3`).
+- **Riku knocked out as KH2 has him** (2026-11-19, a window run): knocked out at 129 s by a blow of 90, he went on
+  fighting (his set has no 54: KH2's AI acts on), his stars (00effect.bar's 14) over his head from his reaction's end,
+  closed in each of his attacks and started again after it (nine times), up at 159 s with 25; hit by Xemnas's blows
+  on his bones' hit spheres (`TYPE_HIT`), no longer on his room-collision cylinder.
+- **The event cameras' start and end, Xemnas kept in the coliseum** (2026-11-19, window runs with the KH2 camera on):
+  his grab's "11" (0x4c) started from the game's camera (eye 4 312 -425, its field of view 0.95) and was on its keys'
+  within about 33 frames (eye 103 440 -1237 against 67 474 -1227); at its end and at "50"'s (0x31 + 6 0) the KH2
+  camera took up from the sequence's last view -- after "11" a view from 19 m up, looking down -- and was back behind
+  Roxas a second later; after "40" and "51" (no 0x31) it took up where it stood. His `mode_bomb` warp, 18 m from the
+  player, had put him at (1.89, 0.25, -13.45), behind the coliseum's gate, and at x or z of 9.8 by its stands; kept in
+  by the walls, (1.20, 0.25, -7.77). Not mended: "50" and "51" are placed round the world's middle, where the script
+  puts the player first (1:217 to (0, 0, 0), turned to -z), as KH2's arena has them; shots of "50" (frames 135 to 285)
+  stand 13 to 16 m from the middle, beyond the coliseum's walls (8.7 m), and show them. Hit in a corner by Roxas's
+  aerial blows he rose up a pillar to 5.7 m (motion 10) before his next attack took him down.
+- **Vexen, his disc, his count and his freeze** (2026-11-19, window runs in the coliseum, level 99): his disc homed
+  on the player only while his entrance lasted (`1:140` on its target record, on the player, gave 0), then flew off
+  in a straight line, 3 cm farther each update -- the gauge stopped at 68; with the player there it fills while the
+  disc touches him (0 to 100 in about 25 s standing still), but a full gauge left the count at 0 (`4:41`'s amount and
+  index read the other way round) and emptied it; set right, the count went 1 to 5 in 160 s of a chase, the
+  Anti-Sora came at 116 s (count 1) and the gauge's warning at 241 s (count 5). His freeze (atkp 1816) held the
+  player from 145 s to the run's end; now frozen at 89.27 s, the ice shattered and the player let go at 94.37 s (the
+  strike's reaction), a reaction command offered meanwhile ("Forcejear" in the Spanish game's).
+- **Attacks reflected: Lexaeus and Sephiroth** (2026-11-19, window runs in the coliseum, level 99): Roxas's block (Y) of
+  Lexaeus's strike (atkp 1843) at 89.79 s turned it back -- his motion 140 (recoil, then a counter at its frame 160),
+  "Megadescarga" offered and taken at once (708), the player let go at 94.87 s, Lexaeus on at 97.28 s; his S_ATTACKs
+  (1842, 1965, 1966) landed through the block all through the run. Before the state hold his next state's motion (201,
+  `atk_nagi`) replaced 140 in the same tick. Chasing and striking, Roxas's blows never landed during an ATTACK of his in
+  two runs, and once during one of Sephiroth's (1144, its sphere 0.14 m off). Sephiroth's reaction command 664 at 84.21
+  s: his split flash landed on the invincible player at 84.41 s, `rc_success`, the player free at 85.75 s; at 117.77 s,
+  warped to (5.7, 8.5), the coliseum's wall stopped the flash's dash and the player stayed in AQ90 to the run's end.
+- **Marluxia's doom and KH2's world unmirrored** (2026-11-19, window runs in the coliseum, level 100 -- 99 for KH2):
+  his count from 99 down by his hits; with the level set to 3 the player fell at 0. Its figures, laid along the
+  camera's left by his script, read "59" for 95 while the KH2 enemies' world kept Days's z (a mirror of KH2's); with
+  KH2's world Days's turned half round x (y and z the other way, as KH2's maps are laid as rooms) they read "89", "71",
+  the tens on the left. Lexaeus, Final Xemnas (Riku, the player held, Rescue) and Sephiroth (warps, RC 664) played
+  and drew as before (docs/KH2_ENEMIES.md, "Days's side: the shell", its axes).
+- **Sephiroth's split flash** (2026-11-19, window runs, level 100): before, 4 of 11 reaction commands 664 missed (the
+  flash 46 to 180 degrees off the player -- he had walked into the coliseum's corner facing it, never turned by his
+  walk's 1:80) and the player stayed in AQ90; twice the flash was cut by a landing (motion 5, his grab's thread's 1:95
+  on the player falling to him) and he stood till struck. With the Spec's turn speed, range 22 and the player's
+  motion given back: 17 of 17 ending in `rc_success`, the flash facing the player (1.00) at its frame 49 from 1 to
+  20 m. The same runs on Lexaeus, Final Xemnas, Marluxia and Vexen: Final Xemnas's dome then struck the chasing
+  player down (208 s) and Marluxia fell to him (168 s); Vexen still climbs the corner (8.8, 4 to 7.5, -8.8) as he did
+  before these changes (open).
+- **The screen's white** (2026-11-19, Sephiroth's reaction command 664, window runs): his `rc_success` asks 0:31 for 1
+  frame and 0:32 for 1 a frame later -- the white at 1.00 for a tick, then 0.00. Laid in the game's MASTER_BRIGHT
+  registers for the frame drawn, the whole screen stayed white for the 195 frames shot after (A and B 0x4010: the
+  game kept the value); laid in the frame package (`KD_MASTER`, the information), with the fade back stretched 60
+  times by a local test switch, the window went white (mean 231 of 255) and back to its own in about a second.
+
+## 38. Days's commands on KH2's reaction command bar
+
+Read in the decompilation, then seen in story Mode (day 357's Twilight Town, the save khdays-antiguo.sav's file 1)
+with the KH2 enemies' mod's `zz0command.2dd` and KHDAYS_TRACE_CONTROLS (docs/KH2_ENEMIES.md, "The reaction command's
+bar").
+
+- **The command offered**: `Ov022_UpdateCommandInput`, each tick the local player has field control, puts the
+  command of the thing aimed at (`Ov022_GetSubKindIfState2`: the actor's + 0x4f0 2, its object's + 0x17 low bits;
+  -1 none) in the deck's first row (`Ov002_PanelSelectSource(kind, usable)`), Attack (0) otherwise. Its label is
+  `UI/btl/<language>/cmd.s` record kind + 5 (0 Attack, 6 Examine, 7 Talk, 8 Trick, 9 Bone); a town's panel (+ 0x58
+  set) has no Attack and labels the first row Talk (record 7), greyed.
+- **Its press**: A takes the first row as kind 9 (`Ov002_PanelActivateSlot`); the host's
+  `Ov022_TranslateCommandToAction` makes kind 9 an attack (pending action 1) and, with something aimed at and free
+  (`Ov002_IsObjectFree`) and no combo running (+ 0xd80), the command (pending 2), which wins. It takes the command
+  only with A among the received buttons (+ 0x18 bit 0) or the received "chosen without A" (+ 0x4e8 bit 2, the
+  sender's + 0x4e8 bit 1: the L shortcuts' way).
+- **The port** (the setting on, the bar's pieces there): the first row keeps Attack, the bar shows the command, the
+  reaction button (X) chooses kind 9 with argument 1 and "chosen without A"; the host keeps only the command (pending
+  2) for it, only the attack for argument 2 (the deck's A while the bar has a command).
+- **Seen**: Days's command 1 at the shop window by the station's stairs, offered at f2572, f3188 and f3588; X at
+  f3638 made Roxas's words ("La torre del reloj...") as Days's own A does with the setting off. The game did not
+  sample the pad for 40 VBlanks after it, its pressed buttons kept: a press counts once (X newly there at a sample).
+  A with the setting on there: no words. The deck's first row read Attack, greyed.

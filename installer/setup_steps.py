@@ -477,7 +477,7 @@ def to_recycle_bin(path: Path) -> None:
 
 # ---- The HD pieces -----------------------------------------------------------------------------
 
-# The tools that make the maintainer's mods/HD PACK (the HD menus and HUD, both collections) and the
+# The tools that make the maintainer's mods/HD PACK (the HD menus and HUD, both collections; KH2's models, 1.5+2.5) and the
 # theater's videos (1.5+2.5), each with its arguments: {mare}, {settings} the 1.5+2.5 theater's and
 # settings menu's files (their original/ folder), {ddd} 2.8's kh3d_first (its original/ and
 # remastered/), {kh2} KH2's kh2_first extraction, {hand} its title sheet, {movies} the theater's videos.
@@ -503,6 +503,7 @@ HD_MENU_SUPPORT = (
     "docs/examples/kh2-gauge.json",
     "port/tools/heart_model_export.cpp",
 )
+MODEL_TOOLS = ("kh2_models.py",)  # the HD tools of KH2's models (build-hd --models), apart from the menus' (--menus)
 MODEL_SETTINGS = "tools/hd/kh2_models"  # kh2_models.py's: the port's settings for KH2's models, by their place
 
 
@@ -515,6 +516,9 @@ def model_settings() -> list[str]:
 HD_VIDEO_TOOLS = [
     ("theater_movies.py", ["{mare}", "--movies", "{movies}", "--videos", "--subtitles", "--music"]),
 ]
+# The HD pieces a player chooses: the menus (HD_MENU_TOOLS, both collections, and the port's own mods after
+# them) and the videos (HD_VIDEO_TOOLS, 1.5+2.5); each collection is checked for what the chosen ones read.
+PIECES = ("menus", "videos")
 # theater_movies.py's scene map (which of the theater's scene videos the port plays), beside the tools
 # in the repository's layout, so the videos it names are made too
 SCENE_MAP = "port/movies/hd_scenes.txt"
@@ -669,7 +673,8 @@ def trace_inputs(args: argparse.Namespace) -> dict[str, Any]:
         ("kh2_sixth", kh2_sixth / "remastered", "remastered"),
         ("movies", args.movies, "plain"),
     ]
-    entries: dict[str, set[str]] = {}
+    # each piece's own: what its tools read (an entry two pieces read is in both)
+    entries: dict[str, dict[str, set[str]]] = {piece: {} for piece in PIECES}
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         # the tools in the repository's layout, the game's data beside them (read only: a junction to
@@ -689,10 +694,11 @@ def trace_inputs(args: argparse.Namespace) -> dict[str, Any]:
             check=True,
             capture_output=True,
         )
-        log = root / "trace.log"
+        logs = {piece: root / f"trace-{piece}.log" for piece in PIECES}
         try:
             for i, (tool, template) in enumerate(HD_MENU_TOOLS + HD_VIDEO_TOOLS):
                 progress(i, len(HD_MENU_TOOLS) + len(HD_VIDEO_TOOLS), tool)
+                log = logs["menus" if (tool, template) in HD_MENU_TOOLS else "videos"]
                 command_line = [
                     sys.executable,
                     "-c",
@@ -708,41 +714,45 @@ def trace_inputs(args: argparse.Namespace) -> dict[str, Any]:
                 if tool == "heart_points.py":
                     command_line += ["--native", str(args.native.resolve())]
                 subprocess.run(command_line, cwd=root, check=True, env={**os.environ, "KHDAYS_TRACE_LOG": str(log)})
-            for line in log.read_text(encoding="utf-8").splitlines():
-                kind, _, raw = line.partition("\t")
-                path = Path(raw).resolve()
-                for archive, folder, layout in sources:
-                    folder = folder.resolve()
-                    if path != folder and folder not in path.parents:
-                        continue
-                    files = (
-                        [path]
-                        if kind == "open"
-                        else [p for p in path.rglob("*") if p.is_file()]
-                        if path.is_dir()
-                        else []
-                    )
-                    for f in files:
-                        rel = f.relative_to(folder).as_posix()
-                        if layout == "remastered":
-                            rel = rel.rsplit("/", 1)[0]  # the asset's entry (its name follows it)
-                            while rel and not (folder.parent / "original" / rel).is_file():
-                                rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
-                            if not rel:
-                                continue
-                        entries.setdefault(archive, set()).add(rel)
-                    break
+            for piece, log in logs.items():
+                for line in log.read_text(encoding="utf-8").splitlines() if log.is_file() else []:
+                    kind, _, raw = line.partition("\t")
+                    path = Path(raw).resolve()
+                    for archive, folder, layout in sources:
+                        folder = folder.resolve()
+                        if path != folder and folder not in path.parents:
+                            continue
+                        files = (
+                            [path]
+                            if kind == "open"
+                            else [p for p in path.rglob("*") if p.is_file()]
+                            if path.is_dir()
+                            else []
+                        )
+                        for f in files:
+                            rel = f.relative_to(folder).as_posix()
+                            if layout == "remastered":
+                                rel = rel.rsplit("/", 1)[0]  # the asset's entry (its name follows it)
+                                while rel and not (folder.parent / "original" / rel).is_file():
+                                    rel = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                                if not rel:
+                                    continue
+                            entries[piece].setdefault(archive, set()).add(rel)
+                        break
         finally:
             subprocess.run(["cmd", "/c", "rmdir", str(root / "data" / "extracted")], capture_output=True)
     lines = [
-        "# The collection files the HD tools read (installer/setup_steps.py trace-inputs):",
-        "# '<archive> <entry>' (its data and remastered assets) or 'movies <file>'.",
+        "# The collection files the HD tools read (installer/setup_steps.py trace-inputs), each under the piece",
+        "# whose tools read it ('# piece <name>'; an entry two pieces read is under both): '<archive> <entry>'",
+        "# (its data and remastered assets) or 'movies <file>'.",
         f"# tools {tools_digest(repository)}",
     ]
-    for archive in sorted(entries):
-        lines += [f"{archive} {rel}" for rel in sorted(entries[archive])]
+    for piece in PIECES:
+        lines.append(f"# piece {piece}")
+        for archive in sorted(entries[piece]):
+            lines += [f"{archive} {rel}" for rel in sorted(entries[piece][archive])]
     args.out.write_bytes(("\n".join(lines) + "\n").encode("utf-8"))
-    return {"inputs": sum(len(v) for v in entries.values()), "out": str(args.out)}
+    return {"inputs": sum(len(v) for piece in entries.values() for v in piece.values()), "out": str(args.out)}
 
 
 # The collections' places and what each HD choice needs. Steam's copies keep their language's archives
@@ -758,7 +768,8 @@ COLLECTION_ARCHIVES = {
         "kh2_first": "Image/dt/kh2_first",
         "kh2_fifth": "Image/dt/kh2_fifth",
         "kh2_sixth": "Image/dt/kh2_sixth",
-        # (the port's own mods': mod_inputs.txt)
+        # (the port's own mods': mod_inputs.txt -- kh2_fourth holds KH2's areas, ard/us)
+        "kh2_fourth": "Image/dt/kh2_fourth",
         "bbs_first": "Image/dt/bbs_first",
         "bbs_second": "Image/dt/bbs_second",
         "Recom": "Image/dt/Recom",
@@ -767,6 +778,15 @@ COLLECTION_ARCHIVES = {
 }
 MOVIES = "STEAM/Mare/MOVIE/Days/dt"
 LANGUAGE_FOLDERS = ("dt", "en")
+
+
+def collection_path(text: str) -> Path:
+    """A collection's folder as a player gives it: the one holding its `Image` folder, or the Xbox app's
+    game folder, whose `Content` holds it (xbox_library.py), taken as that `Content`."""
+    folder = Path(text)
+    if not (folder / "Image").is_dir() and (folder / "Content" / "Image").is_dir():
+        return folder / "Content"
+    return folder
 
 
 def archive_base(folder: Path, kind: str, archive: str) -> Path:
@@ -818,6 +838,13 @@ MESSAGES.update(
             "de": "Die HD-Menüs und das HD-HUD brauchen beide Sammlungen.",
             "it": "I menu e l'HUD HD richiedono entrambe le raccolte.",
         },
+        "hd-models-need-1525": {
+            "en": "KH2's models need KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
+            "es": "Los modelos de KH2 necesitan KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
+            "fr": "Les modèles de KH2 ont besoin de KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
+            "de": "Die Modelle aus KH2 brauchen KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
+            "it": "I modelli di KH2 richiedono KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
+        },
         "hd-needs-1525": {
             "en": "The HD videos need KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
             "es": "Los vídeos HD necesitan KINGDOM HEARTS HD 1.5+2.5 ReMIX.",
@@ -855,25 +882,36 @@ MESSAGES.update(
 )
 
 
-def hd_inputs() -> dict[str, list[str]]:
-    """hd_inputs.txt: archive -> its entries (or movies -> its files)."""
+def hd_inputs(pieces: tuple[str, ...] = PIECES) -> dict[str, list[str]]:
+    """hd_inputs.txt: archive -> its entries (or movies -> its files) the tools of `pieces` read, each once."""
     out: dict[str, list[str]] = {}
+    seen: set[str] = set()
+    piece = None
     for line in INPUTS_FILE.read_text(encoding="utf-8").splitlines():
-        if line and not line.startswith("#"):
+        if line.startswith("# piece "):
+            piece = line[len("# piece ") :].strip()
+        elif line and not line.startswith("#") and piece in pieces and line not in seen:
+            seen.add(line)
             archive, _, path = line.partition(" ")
             out.setdefault(archive, []).append(path)
     return out
 
 
-def check_folder(kind: str, folder: Path) -> list[str]:
-    """What `folder` lacks of what the HD pieces read from collection `kind` (empty: all there)."""
+def check_folder(kind: str, folder: Path, pieces: tuple[str, ...] = PIECES) -> list[str]:
+    """What `folder` lacks of what the HD `pieces` read from collection `kind` (empty: all there): the
+    archives and entries their tools read, with the menus the port's own mods' (made after them) and KH2's
+    executable (its table unscrambles the archives they read); the videos only the theater's archive and
+    the movies (a collection whose other archives differ, as the Japanese one's, still gives the videos)."""
     import collection_archive
 
-    inputs = hd_inputs()
-    for archive, paths in mod_inputs().items():  # the port's own mods' too
-        inputs.setdefault(archive, []).extend(paths)
+    inputs = hd_inputs(pieces)
+    if "menus" in pieces:
+        for archive, paths in mod_inputs().items():
+            inputs.setdefault(archive, []).extend(paths)
     missing = []
     for archive, rel in COLLECTION_ARCHIVES[kind].items():
+        if archive not in inputs:
+            continue  # none of the chosen pieces reads it
         base = archive_base(folder, kind, archive)
         if not (base.with_name(base.name + ".hed").is_file() and base.with_name(base.name + ".pkg").is_file()):
             missing.append(rel + ".hed/.pkg")
@@ -885,16 +923,26 @@ def check_folder(kind: str, folder: Path) -> list[str]:
             index.close()
         if absent:
             missing.append(f"{rel}: {len(absent)} entries ({absent[0]}...)")
-    if kind == "1.5+2.5":
+    if kind == "1.5+2.5" and inputs.get("movies"):
         movies = movies_folder(folder)
-        absent = [m for m in inputs.get("movies", []) if not (movies / m).is_file()]
+        absent = [m for m in inputs["movies"] if not (movies / m).is_file()]
         if absent:
             missing.append(f"{movies.relative_to(folder).as_posix()}: {len(absent)} files ({absent[0]}...)")
+    if kind == "1.5+2.5" and "menus" in pieces:
         try:
             collection_archive.load_table(folder / KH2_EXE)
         except (OSError, collection_archive.ArchiveError):
             missing.append(KH2_EXE)
     return missing
+
+
+def pieces_of(text: str) -> tuple[str, ...]:
+    """'menus,videos' (a command line's --pieces) as PIECES' names, in their order."""
+    named = {p.strip() for p in text.split(",") if p.strip()}
+    unknown = named - set(PIECES)
+    if unknown or not named:
+        raise argparse.ArgumentTypeError(f"pieces: one or more of {', '.join(PIECES)}")
+    return tuple(p for p in PIECES if p in named)
 
 
 @command(
@@ -937,19 +985,23 @@ def find_collections(args: argparse.Namespace) -> dict[str, Any]:
                 "missing": missing or [],
             }
         )
-    flat = {}  # the same, one field each, for the installer's script
-    for c, key in zip(found, ("1525", "28")):
-        flat[f"folder_{key}"] = c["folder"] if c["valid"] else None
+    # the same, one field each, for the installer's script: the folder found even when not whole, so the player
+    # has nothing to choose (the HD page's check then says what its chosen pieces lack, if anything)
+    flat = {f"folder_{key}": c["folder"] for c, key in zip(found, ("1525", "28"))}
     return {"steam": str(steam) if steam else None, "collections": found, **flat}
 
 
 @command(
     "check-collection",
-    "whether a folder holds what the HD pieces read from that collection (exit 1 when not)",
-    lambda p: (p.add_argument("kind", choices=sorted(COLLECTION_ARCHIVES)), p.add_argument("folder", type=Path)),
+    "whether a folder holds what the chosen HD pieces read from that collection (exit 1 when not)",
+    lambda p: (
+        p.add_argument("kind", choices=sorted(COLLECTION_ARCHIVES)),
+        p.add_argument("folder", type=collection_path),
+        p.add_argument("--pieces", type=pieces_of, default=PIECES, help="menus, videos or both (default: both)"),
+    ),
 )
 def check_collection(args: argparse.Namespace) -> dict[str, Any]:
-    missing = check_folder(args.kind, args.folder)
+    missing = check_folder(args.kind, args.folder, args.pieces)
     if missing:
         raise Refusal("hd-missing", missing="; ".join(missing))
     return {"valid": True, "missing": []}
@@ -974,9 +1026,12 @@ MESSAGES["data-missing"] = {
 def _build_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("install", type=Path)
     p.add_argument("--menus", action="store_true", help="the HD menus and HUD (mods/HD PACK): both collections")
+    p.add_argument("--models", action="store_true", help="KH2's models (kh2_models.py, into mods/HD PACK): 1.5+2.5")
     p.add_argument("--videos", action="store_true", help="the theater's videos and subtitles: 1.5+2.5")
-    p.add_argument("--1525", dest="c1525", type=Path, help="the KINGDOM HEARTS HD 1.5+2.5 ReMIX folder")
-    p.add_argument("--28", dest="c28", type=Path, help="the KINGDOM HEARTS HD 2.8 Final Chapter Prologue folder")
+    p.add_argument("--1525", dest="c1525", type=collection_path, help="the KINGDOM HEARTS HD 1.5+2.5 ReMIX folder")
+    p.add_argument(
+        "--28", dest="c28", type=collection_path, help="the KINGDOM HEARTS HD 2.8 Final Chapter Prologue folder"
+    )
 
 
 @command("build-hd", "the HD pieces made from the player's collections", _build_arguments)
@@ -986,26 +1041,35 @@ def build_hd(args: argparse.Namespace) -> dict[str, Any]:
     install = args.install.resolve()
     if args.menus and (args.c1525 is None or args.c28 is None):
         raise Refusal("hd-needs-both")
+    if args.models and args.c1525 is None:
+        raise Refusal("hd-models-need-1525")
     if args.videos and args.c1525 is None:
         raise Refusal("hd-needs-1525")
     # an update leaves the pieces already made from the same collections by the same tools (their folder
     # deleted: made again)
     made_before = load_state(install)
-    menu_inputs, video_inputs = {"1.5+2.5": str(args.c1525), "2.8": str(args.c28)}, {"1.5+2.5": str(args.c1525)}
+    menu_inputs = {"1.5+2.5": str(args.c1525), "2.8": str(args.c28) if args.c28 is not None else ""}
+    video_inputs = {"1.5+2.5": str(args.c1525)}
     mod, cutscenes = install / "mods" / HD_MOD, install / "data" / "cutscenes"
-    menus = menu_tools_to_make(made_before, menu_inputs, mod) if args.menus else []
+    # the tools of the groups chosen: KH2's models (1.5+2.5) apart from the menus and HUD (both collections); a group
+    # not chosen keeps what it made before
+    chosen = {tool for tool, _ in HD_MENU_TOOLS if (args.models if tool in MODEL_TOOLS else args.menus)}
+    menus = [tool for tool in menu_tools_to_make(made_before, menu_inputs, mod) if tool in chosen] if chosen else []
     videos = args.videos and not hd_made(made_before, "hd-videos", video_inputs, cutscenes)
     if not menus and not videos:
         return {"pieces": [], "skipped": True, "message": words("hd-ready", args.language)}
+    # each collection checked for what the pieces made now read of it (2.8: the menus' alone)
+    chosen = tuple(p for p, wanted in (("menus", bool(menus)), ("videos", videos)) if wanted)
     for kind, folder in (("1.5+2.5", args.c1525), ("2.8", args.c28)):
-        if folder is not None and (menus or kind == "1.5+2.5"):
-            missing = check_folder(kind, folder)
+        pieces_here = chosen if kind == "1.5+2.5" else tuple(p for p in chosen if p == "menus")
+        if folder is not None and pieces_here:
+            missing = check_folder(kind, folder, pieces_here)
             if missing:
                 raise Refusal("hd-missing", missing="; ".join(missing))
     if menus:
         unmerge_port_mods(install)  # the menus kept are copied as their tools made them (build-mods puts them in again)
     data = data_folder(install)
-    inputs = hd_inputs()
+    inputs = hd_inputs(chosen)
     work = install / "setup" / "hd-work"
     remove(work)
     root, src = work / "root", work / "src"
@@ -1074,6 +1138,17 @@ def build_hd(args: argparse.Namespace) -> dict[str, Any]:
             first = pieces[0]
             raise RuntimeError(f"{first['tool']}: {first['error']} ({log})")
         made = {p["tool"]: p for p in pieces if p["made"]}
+        # a tool made again that failed this time (an update's): the pieces it made before stay, under its old
+        # record (so the next run tries it again), rather than the screens going back to the DS's
+        for tool in menus:
+            old = recorded.get(tool)
+            if tool in made or old is None or not all((mod / f).is_file() for f in old["files"]):
+                continue
+            for f in old["files"]:
+                if not (root / "mods" / HD_MOD / f).exists():
+                    (root / "mods" / HD_MOD / f).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(mod / f, root / "mods" / HD_MOD / f)
+            kept[tool] = old
         # whole, into their places: the menus when any was made (one that was not keeps the DS's look,
         # unrecorded, so the next run tries it again), the videos when all were
         state = load_state(install)
@@ -1143,6 +1218,10 @@ PORT_MODS = {
         "Days - KH2 Prizes",
         ["kh2_prizes.py", "--kh2", "{kh2}", "--exe", "{exe}", "--bbs2", "{bbs2}", "--recom", "{recom}"],
     ),
+    "kh2-enemies": (
+        "Days - KH2 Enemies",
+        ["kh2_enemies.py", "--kh2", "{kh2}", "--kh2-exe", "{kh2exe}", "--exe", "{exe}"],
+    ),
     "menu-overhaul": (
         "Days - Menu Overhaul",
         [
@@ -1154,11 +1233,12 @@ PORT_MODS = {
 }
 MOD_INPUTS_FILE = HERE / "mod_inputs.txt"
 # the mods made from the 1.5+2.5 collection (installer/mod_inputs.txt's entries, extracted for them)
-COLLECTION_MODS = ("menu-overhaul", "kh2-prizes")
+COLLECTION_MODS = ("menu-overhaul", "kh2-prizes", "kh2-enemies")
 HD_ORIGINALS = "hd-originals"  # (under setup/) the HD menus' pieces the port's own mods replace in the HD PACK
 # where each archive's entries are extracted for the mods' tools (KH2's two archives into one folder)
 MOD_SOURCES = {
     "kh2_first": "kh2",
+    "kh2_fourth": "kh2",
     "kh2_fifth": "kh2",
     "kh2_sixth": "kh2",
     "bbs_first": "bbs_first",
@@ -1184,11 +1264,11 @@ MESSAGES.update(
             "it": "Le mod sono pronte.",
         },
         "mod-needs-1525": {
-            "en": "KH2's prizes and chests need the 1.5+2.5 collection.",
-            "es": "Los premios y cofres de KH2 necesitan la colección 1.5+2.5.",
-            "fr": "Les prix et coffres de KH2 ont besoin de la collection 1.5+2.5.",
-            "de": "Die Preise und Truhen aus KH2 brauchen die Sammlung 1.5+2.5.",
-            "it": "I premi e i forzieri di KH2 richiedono la raccolta 1.5+2.5.",
+            "en": "KH2's prizes, chests and Dark Corridors need the 1.5+2.5 collection.",
+            "es": "Los premios, cofres y Pasillos Oscuros de KH2 necesitan la colección 1.5+2.5.",
+            "fr": "Les prix, coffres et Couloirs des Ténèbres de KH2 ont besoin de la collection 1.5+2.5.",
+            "de": "Die Preise, Truhen und Korridore der Finsternis aus KH2 brauchen die Sammlung 1.5+2.5.",
+            "it": "I premi, i forzieri e i Corridoi Oscuri di KH2 richiedono la raccolta 1.5+2.5.",
         },
         "mod-needs-hd": {
             "en": "The Menu Overhaul needs the 1.5+2.5 collection and the HD menus made first.",
@@ -1197,8 +1277,35 @@ MESSAGES.update(
             "de": "Das Menu Overhaul braucht die Sammlung 1.5+2.5 und zuerst die HD-Menüs.",
             "it": "Il Menu Overhaul richiede la raccolta 1.5+2.5 e i menu HD fatti prima.",
         },
+        "mod-overhaul-skipped": {
+            "en": "The other mods are ready; the Menu Overhaul was left out: it is made from the HD menus' camp, save, "
+            "settings, rooms and title screens, and {tools} were not made (they need the 2.8 collection too).",
+            "es": "Los otros mods están listos; el Menu Overhaul se ha dejado fuera: se hace con las pantallas HD del "
+            "campamento, partidas, ajustes, salas y título, y {tools} no se hicieron (necesitan también la colección "
+            "2.8).",
+            "fr": "Les autres mods sont prêts ; le Menu Overhaul a été laissé de côté : il est fait à partir des écrans "
+            "HD du camp, des sauvegardes, des réglages, des salons et du titre, et {tools} n'ont pas été faits (ils "
+            "ont aussi besoin de la collection 2.8).",
+            "de": "Die anderen Mods sind fertig; das Menu Overhaul wurde ausgelassen: Es entsteht aus den HD-Bildschirmen "
+            "von Lager, Spielständen, Einstellungen, Räumen und Titel, und {tools} wurden nicht erstellt (sie brauchen "
+            "auch die Sammlung 2.8).",
+            "it": "Le altre mod sono pronte; il Menu Overhaul è stato escluso: si crea dalle schermate HD di campo, "
+            "salvataggi, impostazioni, stanze e titolo, e {tools} non sono stati creati (richiedono anche la raccolta "
+            "2.8).",
+        },
+        "mod-tool-failed": {
+            "en": "{tool}: {error} (all it said is in {log}; please attach it to a report)",
+            "es": "{tool}: {error} (todo lo que dijo está en {log}; adjúntalo si lo reportas)",
+            "fr": "{tool} : {error} (tout ce qu'il a dit est dans {log} ; joignez-le à un rapport)",
+            "de": "{tool}: {error} (alles, was es sagte, steht in {log}; häng es an einen Bericht)",
+            "it": "{tool}: {error} (tutto ciò che ha detto è in {log}; allegalo a una segnalazione)",
+        },
     }
 )
+# the HD menus' tools whose pieces the Menu Overhaul is made from (tools/mods/overhaul: the camp, save, settings,
+# rooms and title layouts); without them (ddd_camp.py and save_screen.py need 2.8) it is left out, the rest made
+OVERHAUL_HD_TOOLS = ("ddd_camp.py", "save_screen.py", "theater_settings.py", "theater_mission.py", "theater_title.py")
+MODS_ERRORS = "mods-errors.log"  # under setup/: what each of the port's own mods' tools that failed said
 
 
 def mod_inputs() -> dict[str, list[str]]:
@@ -1222,9 +1329,11 @@ def mods_digest(repository: Path) -> str:
     return h.hexdigest()
 
 
-def mod_places(install: Path, src: Path, fonts: Path = FONTS) -> dict[str, str]:
-    """The mods' tools' places ({kh2}, {data}...) in an install, the collections' entries extracted under `src`."""
+def mod_places(install: Path, src: Path, fonts: Path = FONTS, c1525: Path | None = None) -> dict[str, str]:
+    """The mods' tools' places ({kh2}, {data}...) in an install, the collections' entries extracted under `src`;
+    {kh2exe} KH2's executable in the 1.5+2.5 folder `c1525` (its calls' shapes)."""
     return {
+        "kh2exe": str(c1525 / KH2_EXE) if c1525 is not None else "",
         "kh2": str(src / "kh2.hed_out"),
         "bbs": str(src / "bbs_first.hed_out"),
         "bbs2": str(src / "bbs_second.hed_out"),
@@ -1241,8 +1350,9 @@ def _mods_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("install", type=Path)
     p.add_argument("--walk", action="store_true", help="the Walk (docs/WALK_MOD.md): the game's data")
     p.add_argument("--menu-overhaul", action="store_true", help="the Menu Overhaul: 1.5+2.5, the HD menus")
-    p.add_argument("--kh2-prizes", action="store_true", help="KH2's prizes and chests: 1.5+2.5")
-    p.add_argument("--1525", dest="c1525", type=Path, help="the KINGDOM HEARTS HD 1.5+2.5 ReMIX folder")
+    p.add_argument("--kh2-prizes", action="store_true", help="KH2's prizes, chests and Dark Corridors: 1.5+2.5")
+    p.add_argument("--kh2-enemies", action="store_true", help="KH2's enemies for custom missions: 1.5+2.5")
+    p.add_argument("--1525", dest="c1525", type=collection_path, help="the KINGDOM HEARTS HD 1.5+2.5 ReMIX folder")
 
 
 def unmerge_port_mods(install: Path) -> None:
@@ -1305,14 +1415,24 @@ def build_mods(args: argparse.Namespace) -> dict[str, Any]:
     # made again from the HD tools' own pieces, then put in the HD PACK again (only those chosen now)
     unmerge_port_mods(install)
     hd = install / "mods" / HD_MOD
-    if "kh2-prizes" in wanted and args.c1525 is None:
+    if ("kh2-prizes" in wanted or "kh2-enemies" in wanted) and args.c1525 is None:
         raise Refusal("mod-needs-1525")
-    if "menu-overhaul" in wanted and (args.c1525 is None or not any(p.is_file() for p in hd.rglob("*"))):
+    if "menu-overhaul" in wanted and args.c1525 is None:
         raise Refusal("mod-needs-hd")
+    skipped = None
+    if "menu-overhaul" in wanted:
+        hd_tools = load_state(install).get("steps", {}).get("hd-menus", {}).get("tools", {})
+        # (none when the HD menus were not made: the others are made all the same)
+        lacking = [t for t in OVERHAUL_HD_TOOLS if t not in hd_tools or not any(p.is_file() for p in hd.rglob("*"))]
+        if lacking:  # (an HD PACK made without 2.8: the overhaul read a missing camp_backdrop.png and failed)
+            wanted.remove("menu-overhaul")
+            skipped = words("mod-overhaul-skipped", args.language, tools=", ".join(lacking))
     for folder, _ in PORT_MODS.values():
         remove(install / "mods" / folder)  # where an earlier installer put each, apart from the HD PACK
     made: list[str] = []
     failed = None
+    log = install / "setup" / MODS_ERRORS
+    errors: list[str] = []
     work = install / "setup" / "mod-work"
     remove(work)
     try:
@@ -1322,7 +1442,7 @@ def build_mods(args: argparse.Namespace) -> dict[str, Any]:
         shutil.copytree(tools["mods"], work / "tools" / "mods", ignore=shutil.ignore_patterns("tests"))
         shutil.copytree(tools["hd"], work / "tools" / "hd", ignore=shutil.ignore_patterns("tests"))
         shutil.copy2(tools["rom"] / "decompress_data.py", work / "tools")
-        places = mod_places(install, work / "src")
+        places = mod_places(install, work / "src", c1525=args.c1525)
         if set(COLLECTION_MODS) & set(wanted):
             # the collections' entries the tools read, extracted as the HD pieces' are
             cipher = collection_archive.Cipher(collection_archive.load_table(args.c1525 / KH2_EXE))
@@ -1336,23 +1456,33 @@ def build_mods(args: argparse.Namespace) -> dict[str, Any]:
             line += [places[a[1:-1]] if a.startswith("{") else a for a in template[1:]] + ["--mod", folder]
             done = subprocess.run(line, cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if done.returncode != 0:
-                said = done.stderr.strip().splitlines()
-                failed = failed or RuntimeError(f"{template[0]}: {said[-1] if said else done.returncode}")
+                # its whole output kept for a report (only its last line was, and that did not say where)
+                said = done.stderr.strip()
+                last = said.splitlines()[-1] if said else f"exit status {done.returncode}"
+                errors.append(f"== {template[0]} ({' '.join(line[2:])})" + chr(10) + (said or last) + chr(10))
+                what = words("mod-tool-failed", args.language, tool=template[0], error=last, log=str(log))
+                failed = failed or RuntimeError(what)
                 continue  # the others made still go in
             made.append(mod)
         merge_port_mods(install, [work / "mods" / PORT_MODS[m][0] for m in made], {"mods": made})
     finally:
         remove(work)
+        log.unlink(missing_ok=True)
+        if errors:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_bytes(chr(10).join(errors).encode("utf-8"))
     if failed is not None:
         raise failed
     progress(1, 1, words("mod-ready", args.language))
+    if skipped is not None:
+        return {"mods": made, "into": HD_MOD, "missing": PORT_MODS["menu-overhaul"][0], "message": skipped}
     return {"mods": made, "into": HD_MOD, "message": words("mod-ready", args.language)}
 
 
 def _mod_trace_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument("install", type=Path, help="an install with the game's data, the HD menus and the port")
     p.add_argument("--src", type=Path, required=True, help="the collections' entries extracted (<name>.hed_out)")
-    p.add_argument("--1525", dest="c1525", type=Path, required=True)
+    p.add_argument("--1525", dest="c1525", type=collection_path, required=True)
     p.add_argument(
         "--fonts", type=Path, default=FONTS, help="KHGummi.otf and KHMenu.otf (pinned.json's fonts; the installer's)"
     )
@@ -1372,7 +1502,7 @@ def trace_mod_inputs(args: argparse.Namespace) -> dict[str, Any]:
 
     repository = HERE.parent
     install = args.install.resolve()
-    places = mod_places(install, args.src.resolve(), args.fonts.resolve())
+    places = mod_places(install, args.src.resolve(), args.fonts.resolve(), args.c1525.resolve())
     with tempfile.TemporaryDirectory() as temp:
         log = Path(temp) / "trace.log"
         for mod in COLLECTION_MODS:  # every tool that reads the collection

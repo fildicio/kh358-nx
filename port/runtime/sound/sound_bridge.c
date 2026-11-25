@@ -10,6 +10,7 @@
 #include "../core/events.h"
 #include "../core/rom.h"
 #include "sound_mods.h"
+#include "sound_shots.h"
 #include "sound.h"
 #include "../../host/app/host.h"
 #include "../../sound/archive.h"
@@ -339,6 +340,28 @@ static int footstep_of(const char *identifier, char *fs_archive, int fs_archive_
     return 1;
 }
 
+int khdays_sound_bridge_room_music(void)
+{
+    return khdays_sound_mods_rooms_present();
+}
+
+void khdays_sound_bridge_music_kinds(const unsigned char *kinds, int count)
+{
+    AcquireSRWLockExclusive(&lock);
+    khdays_sound_mods_music_kinds(kinds, count);
+    ReleaseSRWLockExclusive(&lock);
+}
+
+void khdays_sound_bridge_room(const char *world, int room, const char *folder)
+{
+    if (driver == NULL || !khdays_sound_mods_present()) {
+        return;
+    }
+    AcquireSRWLockExclusive(&lock);
+    khdays_sound_mods_room(world, room, folder);
+    ReleaseSRWLockExclusive(&lock);
+}
+
 void khdays_sound_bridge_hold_new_music(int hold)
 {
     InterlockedExchange(&music_held, hold != 0);
@@ -529,7 +552,8 @@ static void run(void *context, u64 cycle)
     while (next_sample <= cycle) {
         const u32 cycles = cycles_to_next_sample();
         const int movie = khdays_video_mod_sound(); /* a mod's movie's sound (video_mod.h) */
-        const int mods = khdays_sound_mods_present() || movie;
+        const int shots = khdays_sound_shots_playing(); /* the port's own sounds (sound_shots.h) */
+        const int mods = khdays_sound_mods_present() || movie || shots;
         const int unity = khdays_sound_bus_unity(&bus) && !mods && !(held_players | held_streams);
         float extra[2] = {0.0f, 0.0f};
         hw.smooth = output_pc;       /* the PC's output reads the channels between their samples */
@@ -545,6 +569,9 @@ static void run(void *context, u64 cycle)
         }
         if (movie) {
             khdays_video_mod_mix(output_rate, bus.category[KHDAYS_SOUND_MOVIES], extra);
+        }
+        if (shots) {
+            khdays_sound_shots_mix(output_rate, bus.category[KHDAYS_SOUND_EFFECTS], extra);
         }
         if (output_pc) {
             khdays_sound_mix_pc(&hw, unity || khdays_sound_hw_count(&hw) > channel_room ? NULL : channel_gain,
@@ -967,6 +994,8 @@ int khdays_sound_bridge_start(void)
             wav_pc = output_pc;
             wav_rate = output_rate;
             wav_header();
+            /* the game's frame it begins at (the line's own): its time is the game's from here, held with it */
+            khdays_log("sound: the output recorded to %s from here, %u Hz", path, (unsigned)wav_rate);
         }
     }
     if (!driver->start(&hw, &host, now)) {

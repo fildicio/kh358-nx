@@ -289,7 +289,9 @@ add_library(khdays-gfx STATIC
     gfx/describe.c
     gfx/character_shadow.c
     gfx/g3d_geometry.c
-    gfx/g3d_interp.c)
+    gfx/g3d_interp.c
+    gfx/mips.c
+    runtime/core/phases.c) # KHDAYS_PROFILE's phases, timed in the 3D too
 target_compile_options(khdays-gfx PRIVATE /W4 /std:c17)
 target_link_libraries(khdays-gfx PUBLIC khdays-hud-settings)
 add_executable(khdays-character-shadow-test tests/character_shadow_test.c)
@@ -304,6 +306,7 @@ add_test(NAME khdays-character-shadow-hooks COMMAND khdays-character-shadow-hook
 # independent viewer, without the game or its generated sources.
 add_library(khdays-kh2-sequence STATIC
     ../assets/src/kh2_bar.cpp
+    ../assets/src/kh2_effect.cpp
     ../assets/src/kh2_sequence.cpp
     ../assets/src/dds.cpp
     ../assets/src/image.cpp
@@ -313,12 +316,37 @@ target_include_directories(khdays-kh2-sequence PUBLIC ../assets/include)
 target_include_directories(khdays-kh2-sequence PRIVATE "${stb_SOURCE_DIR}")
 target_compile_options(khdays-kh2-sequence PRIVATE /W4 /std:c++20 /EHsc)
 
+# KINGDOM HEARTS II's enemies (docs/KH2_ENEMIES.md): KH2's script machine and the port's answers to its calls, the
+# kinds the player's mod holds; nothing of the game, so the tests and tools use it alone.
+add_library(khdays-kh2-ai STATIC
+    ../assets/src/kh2_ai.cpp
+    runtime/kh2_enemies/actor.cpp
+    runtime/kh2_enemies/calls.cpp
+    runtime/kh2_enemies/kinds.cpp
+    runtime/kh2_enemies/lights.cpp
+    runtime/kh2_enemies/patterns.cpp
+    runtime/kh2_enemies/tools.cpp)
+target_include_directories(khdays-kh2-ai PUBLIC ../assets/include)
+target_compile_options(khdays-kh2-ai PRIVATE /W4 /std:c++20 /EHsc)
+add_executable(khdays-kh2-ai-test ../assets/tests/test_kh2_ai.cpp)
+target_link_libraries(khdays-kh2-ai-test PRIVATE khdays-kh2-ai)
+target_compile_options(khdays-kh2-ai-test PRIVATE /W4 /std:c++20 /EHsc)
+add_test(NAME khdays-kh2-ai COMMAND khdays-kh2-ai-test)
+add_executable(khdays-kh2-ai-calls-test tests/kh2_ai_calls_test.cpp)
+target_link_libraries(khdays-kh2-ai-calls-test PRIVATE khdays-kh2-ai)
+target_compile_options(khdays-kh2-ai-calls-test PRIVATE /W4 /std:c++20 /EHsc)
+add_test(NAME khdays-kh2-ai-calls COMMAND khdays-kh2-ai-calls-test)
+
+# the HUD's JSON settings files (the gauges', the portraits', the minimap's) read flat
+add_library(khdays-flat-json STATIC ui/flat_json.cpp)
+target_compile_options(khdays-flat-json PRIVATE /W4 /std:c++20 /EHsc)
+
 add_library(khdays-kh2-gauge STATIC ui/kh2_hp_gauge.cpp ui/kh2_hp_config.cpp ui/kh2_enemy_gauge.cpp)
-target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings)
+target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings khdays-flat-json)
 target_compile_options(khdays-kh2-gauge PRIVATE /W4 /std:c++20 /EHsc)
 
 add_library(khdays-kh2-portrait STATIC ui/kh2_portrait.cpp)
-target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence)
+target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence khdays-flat-json)
 target_compile_options(khdays-kh2-portrait PRIVATE /W4 /std:c++20 /EHsc)
 
 add_executable(khdays-kh2-portrait-test tests/kh2_portrait_test.cpp ui/kh2_portrait_hud.cpp ui/kh2_party_hud.cpp ui/kh2_hud_labels.cpp)
@@ -420,6 +448,20 @@ target_link_libraries(khdays-prize-effects-test PRIVATE khdays-kh2-gauge)
 target_compile_options(khdays-prize-effects-test PRIVATE /W4 /std:c++20 /EHsc)
 add_test(NAME khdays-prize-effects COMMAND khdays-prize-effects-test)
 
+# KH2's effects (PAX) read and played, and KH2's Dark Corridor fitted in Days's ovals: made-up effects; the dump
+# prints an effect's draws (to check it against KH2's pictures and to measure it).
+add_executable(khdays-kh2-effect-test tests/kh2_effect_test.cpp)
+target_link_libraries(khdays-kh2-effect-test PRIVATE khdays-kh2-sequence)
+target_compile_options(khdays-kh2-effect-test PRIVATE /W4 /std:c++20 /EHsc)
+add_test(NAME khdays-kh2-effect COMMAND khdays-kh2-effect-test)
+add_executable(khdays-kh2-corridor-test tests/kh2_corridor_test.cpp)
+target_link_libraries(khdays-kh2-corridor-test PRIVATE khdays-kh2-sequence)
+target_compile_options(khdays-kh2-corridor-test PRIVATE /W4 /std:c++20 /EHsc)
+add_test(NAME khdays-kh2-corridor COMMAND khdays-kh2-corridor-test)
+add_executable(khdays-kh2-effect-dump tools/kh2_effect_dump.cpp)
+target_link_libraries(khdays-kh2-effect-dump PRIVATE khdays-kh2-sequence)
+target_compile_options(khdays-kh2-effect-dump PRIVATE /W4 /std:c++20 /EHsc)
+
 add_executable(khdays-kh2-limit-timing-test tests/kh2_limit_timing_test.c)
 target_include_directories(khdays-kh2-limit-timing-test PRIVATE "${DECOMP}/include")
 target_compile_options(khdays-kh2-limit-timing-test PRIVATE /W4 /std:c17)
@@ -433,7 +475,7 @@ target_compile_options(khdays-kh2-gpu-test PRIVATE
 add_test(NAME khdays-kh2-gpu COMMAND khdays-kh2-gpu-test)
 set_tests_properties(khdays-kh2-gpu PROPERTIES SKIP_RETURN_CODE 77)
 # the HD pictures on the card: growth, the 3D's pictures coming and going past the most (needs a card)
-add_executable(khdays-gpu-hd-test tests/gpu_hd_test.c host/render/gpu_hd.c)
+add_executable(khdays-gpu-hd-test tests/gpu_hd_test.c host/render/gpu_hd.c gfx/mips.c)
 target_link_libraries(khdays-gpu-hd-test PRIVATE SDL3::SDL3)
 target_compile_options(khdays-gpu-hd-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-gpu-hd COMMAND khdays-gpu-hd-test)
@@ -581,6 +623,7 @@ add_executable(khdays-native
     runtime/scripts/time_link.c        # ... music, the room's seed and the shares, the game's side
     runtime/scripts/enemies_link.c     # ... the field's enemies, the game's side
     runtime/scripts/enemy_names.c
+    runtime/battle/enemy_updates.c     # the enemies' updates, every frame
     runtime/battle/stop_data.c         # the Stop magic: its data file
     runtime/battle/stop_hold.c         # ... the enemies it holds and the damage they keep
     runtime/battle/stop_magic.c        # ... and its records, words and hold in the game
@@ -589,6 +632,7 @@ add_executable(khdays-native
     runtime/missions/save_part.c       # ... kept beside each save file,
     runtime/missions/tables.c          # ... their rows in the game's tables,
     runtime/missions/worlds.c          # ... the worlds they are played in
+    runtime/missions/room.c            # ... the ones a room's copies all have
     runtime/rooms/slots.c              # a world's rooms' loaded slots, past the game's 24
     runtime/rooms/added.cpp            # ... and the rooms the mods add to them
     runtime/missions/missions.c        # ... and all of it in the game
@@ -630,6 +674,8 @@ add_executable(khdays-native
     runtime/sound/sound_bridge.c
     runtime/sound/sound_dump.c
     runtime/sound/sound_mods.c
+    runtime/sound/sound_shots.c        # the port's own sounds (a KH2 enemy's)
+    runtime/sound/room_place.c        # where the player is, for a room's music
     runtime/core/start.c
     runtime/core/vram.c
     host/app/window.c
@@ -660,6 +706,7 @@ add_executable(khdays-native
     host/screens/ds_select_pages.c         # ... the game's own, on the mods' characters' pages
     host/screens/camp_screen.c             # Mission Mode's camp menu on one screen
     host/screens/overhaul_camp_screen.c    # ... and the story's, with its pages, in the Menu Overhaul's look
+    host/screens/camp_look.c               # what the two camp screens read and draw alike
     host/screens/mod_faces.c               # ... and the mods' characters' faces and names on both
     host/screens/movie_pause.cpp           # the DS's scene pause over an HD movie
     host/screens/shop_screen.c             # the Moogle Shop on one screen
@@ -676,11 +723,30 @@ add_executable(khdays-native
     runtime/mods/textures.c
     runtime/mods/installed.c
     runtime/mods/models.cpp
+    runtime/mods/kh2_corridors.cpp      # Days's standing ovals as KH2's Dark Corridor
+    runtime/mods/kh2_fx_draw.cpp        # ... KH2's effects drawn (the corridor's, the KH2 enemies')
+    runtime/kh2_enemies/shell/tick.cpp        # KH2's enemies in Days's enemies' places: made, gone, ticked
+    runtime/kh2_enemies/shell/files.cpp       # ... the mod's files and KH2's system tables
+    runtime/kh2_enemies/shell/field.cpp       # ... the scripts' world as Days's field answers it
+    runtime/kh2_enemies/shell/enemies.cpp     # ... an enemy set going, posed, moved
+    runtime/kh2_enemies/shell/attacks.cpp     # ... attacks made, striking, reflected
+    runtime/kh2_enemies/shell/health.cpp      # ... health and hits taken
+    runtime/kh2_enemies/shell/held.cpp        # ... players held in enemies' motions
+    runtime/kh2_enemies/shell/commands.cpp    # ... reaction commands and command menus
+    runtime/kh2_enemies/shell/events.cpp      # ... events, cameras, the screen
+    runtime/kh2_enemies/shell/party.cpp       # ... a party member (KH2's party AI)
+    runtime/kh2_enemies/shell/laser_dome.cpp  # ... Final Xemnas's laser dome
+    runtime/kh2_enemies/shell/capture.cpp     # ... a player turned into a KH2 object
+    runtime/kh2_enemies/shell/draw.cpp        # ... models and effects drawn
+    runtime/kh2_enemies/shell/texts.cpp       # ... KH2's texts in the game's language
+    runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
+    runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt
     runtime/mods/model_kh2_motions.cpp  # ... a KH2 model's own motions
     runtime/mods/model_own_skeleton.cpp # ... a mod's character's own skeleton
     runtime/mods/model_hands.cpp        # ... a KH2 model's hands and cuffs
+    runtime/mods/model_stance.cpp       # ... its stance on the game's floor
     runtime/mods/room_animation.cpp     # a replaced room's own animation (its glTF's)
     runtime/mods/face.cpp               # a KH2 face's eyes and mouth (TEXA), as KH2 plays them
     runtime/mods/secondary/config.cpp   # mods' models' secondary motion (cloth, cords, hair): its file
@@ -742,6 +808,10 @@ add_executable(khdays-native
     ui/rooms2d.c                   # the port's list of rooms on the game's own screens (prepare.py's hooks)
     ui/room_icons.cpp              # each room's signal and lock on the game's own list
     ui/player_names.cpp            # the players' names in multiplayer
+    ui/reaction_command.cpp        # a KH2 enemy's reaction command offered to the player
+    ui/kh2_font.cpp                # KH2's font for the names the port writes on KH2's pieces
+    ui/kh2_pictures.cpp            # a KH2 enemy's object pictures (Xigbar's scope's sights)
+    ui/kh2_mission_2d.cpp          # a KH2 boss's mission's timer and counters
     ui/pause.cpp                   # the pause's Retry line in Mission Mode
     ui/text.c
     ui/button_icons.c              # the player's buttons drawn in the HD fonts' text
@@ -764,6 +834,7 @@ add_executable(khdays-native
     ../assets/src/kh2_mdlx.cpp     # ... as KH2's (.mdlx; its BAR from khdays-kh2-sequence)
     ../assets/src/kh2_map.cpp      # ... its model and textures
     ../assets/src/kh2_motion.cpp   # ... and KH2's motions for it
+    ../assets/src/kh2_event.cpp    # KH2's event sequences (a reaction command's cameras)
     ../assets/src/image.cpp        # their textures in PNG, JPEG, TGA, BMP (its own stb_image)
     ../assets/src/graphics2d.cpp   # the game's 2D sheets, for the rooms' signal
     ../assets/src/cell.cpp         # their cells
@@ -834,7 +905,7 @@ target_compile_options(khdays-native PRIVATE
 # ufbx, as it is: third-party, not held to the port's warnings.
 add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
 target_link_libraries(khdays-native PRIVATE khdays-ufbx)
-target_link_libraries(khdays-native PRIVATE khdays-lua khdays-kh2-gauge khdays-kh2-portrait)
+target_link_libraries(khdays-native PRIVATE khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai)
 target_link_libraries(khdays-native PRIVATE khdays-gfx khdays-gpu khdays-sound khdays-host-input SDL3::SDL3 dbghelp winmm delayimp
                       mfplat mfreadwrite mfuuid ole32 ws2_32 iphlpapi advapi32 winhttp dwmapi)
 # The DS's own addresses are held, inaccessible, first thing in main
@@ -899,7 +970,8 @@ target_compile_options(khdays-stop-magic-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-stop-magic COMMAND khdays-stop-magic-test)
 # The mods' new missions (runtime/missions/): descriptions, numbers, progress, the save part, the tables' rows.
 add_executable(khdays-missions-test tests/missions_test.c runtime/missions/registry.c runtime/missions/field_store.c
-               runtime/missions/save_part.c runtime/missions/tables.c runtime/missions/worlds.c)
+               runtime/missions/save_part.c runtime/missions/tables.c runtime/missions/worlds.c
+               runtime/missions/room.c)
 target_compile_options(khdays-missions-test PRIVATE /W4 /std:c17)
 # ... with the game's own list and table when the player's data is extracted (decompressed/ of data/).
 file(GLOB KHDAYS_DECOMPRESSED "${CMAKE_CURRENT_SOURCE_DIR}/../data/extracted/*/decompressed")
@@ -971,11 +1043,27 @@ target_include_directories(khdays-secondary-motion-test PRIVATE ../assets/includ
 target_compile_options(khdays-secondary-motion-test PRIVATE /W4 /std:c++20 /EHsc)
 add_test(NAME khdays-secondary-motion COMMAND khdays-secondary-motion-test)
 # The offline replay, tuning and benchmark tool (tools/secondary_replay.cpp, docs/SECONDARY_MOTION.md).
+# With `--days`, the game's own animations posed onto the model by the port's models.cpp itself (bones.txt's pairs,
+# place, spine, ik, ds_pose, cuffs), the game's side of it stubbed (tools/replay_game_stubs.cpp).
 add_executable(khdays-secondary-replay tools/secondary_replay.cpp ${KHDAYS_SECONDARY_SOURCES}
     ../assets/src/kh2_mdlx.cpp ../assets/src/kh2_map.cpp ../assets/src/kh2_bar.cpp ../assets/src/kh2_motion.cpp
-    ../assets/src/dds.cpp ../assets/src/image.cpp)
-target_include_directories(khdays-secondary-replay PRIVATE ../assets/include runtime/mods/secondary "${stb_SOURCE_DIR}")
+    ../assets/src/dds.cpp ../assets/src/image.cpp
+    runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/model_bones.cpp runtime/mods/model_kh2_motions.cpp
+    runtime/mods/model_own_skeleton.cpp runtime/mods/model_hands.cpp runtime/mods/model_stance.cpp
+    runtime/mods/face.cpp runtime/mods/room_animation.cpp
+    runtime/mods/secondary/model_link.cpp runtime/mods/secondary/days_environment.cpp
+    ../assets/src/animation.cpp ../assets/src/mesh.cpp ../assets/src/gltf.cpp ../assets/src/fbx.cpp
+    ../assets/src/filesystem.cpp tools/replay_game_stubs.cpp)
+target_include_directories(khdays-secondary-replay PRIVATE ../assets/include ../sdk/include runtime/mods/secondary
+                           "${stb_SOURCE_DIR}" "${cgltf_SOURCE_DIR}" "${ufbx_SOURCE_DIR}" "${KHDAYS_GEN}")
 target_compile_options(khdays-secondary-replay PRIVATE /W4 /std:c++20 /EHsc)
+target_link_libraries(khdays-secondary-replay PRIVATE khdays-ufbx khdays-gfx)
+# A model's cloth reference shape computed once and written as `rest` lines (docs/SECONDARY_MOTION.md, "Rest shape").
+add_executable(khdays-secondary-rest tools/secondary_rest.cpp ${KHDAYS_SECONDARY_SOURCES}
+    ../assets/src/kh2_mdlx.cpp ../assets/src/kh2_map.cpp ../assets/src/kh2_bar.cpp ../assets/src/kh2_motion.cpp
+    ../assets/src/dds.cpp ../assets/src/image.cpp)
+target_include_directories(khdays-secondary-rest PRIVATE ../assets/include runtime/mods/secondary "${stb_SOURCE_DIR}")
+target_compile_options(khdays-secondary-rest PRIVATE /W4 /std:c++20 /EHsc)
 # The theater's music schedules (host/movies/music_schedule.c): cues, ramps, loops.
 add_executable(khdays-music-schedule-test tests/music_schedule_test.c host/movies/music_schedule.c)
 target_compile_options(khdays-music-schedule-test PRIVATE /W4 /std:c17)
@@ -1076,6 +1164,14 @@ foreach(mod_test ${KHDAYS_MOD_TOOL_TESTS})
     string(REGEX REPLACE "_test$" "" mod_test_name "${mod_test_name}")
     string(REPLACE "_" "-" mod_test_name "${mod_test_name}")
     add_test(NAME khdays-mods-${mod_test_name} COMMAND "${Python3_EXECUTABLE}" "${mod_test}")
+endforeach()
+# The readers for studying the games' files (tools/research/): the same.
+file(GLOB KHDAYS_RESEARCH_TESTS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../tools/research/tests/*_test.py")
+foreach(research_test ${KHDAYS_RESEARCH_TESTS})
+    get_filename_component(research_test_name "${research_test}" NAME_WE)
+    string(REGEX REPLACE "_test$" "" research_test_name "${research_test_name}")
+    string(REPLACE "_" "-" research_test_name "${research_test_name}")
+    add_test(NAME khdays-research-${research_test_name} COMMAND "${Python3_EXECUTABLE}" "${research_test}")
 endforeach()
 
 # The execution contexts the game's threads run on (host/app/context.h): more of
@@ -1198,19 +1294,22 @@ endforeach()
 # bridge's queues, and (to come) the drivers, the stream reader and the
 # replacements; no game data needed.
 add_executable(khdays-sound-test tests/sound_test.c runtime/sound/sound_bridge.c runtime/sound/sound_mods.c
+    runtime/sound/sound_shots.c
     runtime/core/session_log.c host/app/instance_win.c)
-target_link_libraries(khdays-sound-test PRIVATE khdays-sound)
+target_link_libraries(khdays-sound-test PRIVATE khdays-sound khdays-hud-settings)
 target_compile_options(khdays-sound-test PRIVATE /W4 /std:c17)
 # The native driver's part reads its tables from the ROM's ARM7 binary
 # (the player's, extracted into data/; skipped without it).
 file(GLOB KHDAYS_ARM7_BIN "${CMAKE_CURRENT_SOURCE_DIR}/../data/extracted/*/system/arm7.bin")
-list(GET KHDAYS_ARM7_BIN 0 KHDAYS_ARM7_BIN_FIRST)
+if(KHDAYS_ARM7_BIN)
+    list(GET KHDAYS_ARM7_BIN 0 KHDAYS_ARM7_BIN_FIRST)
+endif()
 add_test(NAME khdays-sound COMMAND khdays-sound-test "${KHDAYS_ARM7_BIN_FIRST}")
 
 # Recorded frame packages (KHDAYS_RECORD_FRAMES, in saves/frames: the
 # player's game data, never in the repository) checked against the pictures
 # the game showed; skipped without recordings.
-add_executable(khdays-render-test tests/render_test.c host/render/gpu_raster3d.c host/render/gpu_native3d.c host/render/gpu_hd.c host/render/kh2_sequence_gpu.c runtime/display/frame_package.c)
+add_executable(khdays-render-test tests/render_test.c host/render/gfx_render.c host/render/gpu_raster3d.c host/render/gpu_native3d.c host/render/gpu_hd.c host/render/kh2_sequence_gpu.c runtime/display/frame_package.c)
 target_link_libraries(khdays-render-test PRIVATE khdays-gpu khdays-gfx SDL3::SDL3)
 target_compile_options(khdays-render-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-render COMMAND khdays-render-test "${CMAKE_CURRENT_SOURCE_DIR}/../saves/frames")

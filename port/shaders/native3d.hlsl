@@ -49,7 +49,7 @@ Corner vs_main(uint2 c : TEXCOORD0)
 {
     const Vertex v = vertex_at((int)c.x);
     const Polygon p = polygon_at(c.y & 0x3fffffffu);
-    const bool smoothing = (smooth & 1u) != 0u && ((p.tex >> 26) & 7u) != 0u;
+    const bool smoothing = ((smooth & 1u) != 0u || ((uint)p.flags & G3D_EFFECT) != 0u) && ((p.tex >> 26) & 7u) != 0u;
     Corner o;
     // the depth as the DS's Z buffer has it, over 2^24: z * 2^23 + 0x7ffe00 (depth_of), for native3d_z.hlsl
     const float depth = clamp(v.z * 0.5f + 8388096.0f / 16777216.0f, 0.0f, 1.0f);
@@ -108,7 +108,7 @@ struct Targets {
     float4 fog : SV_Target2;
     float4 opaque : SV_Target3;
     float4 flags : SV_Target4;
-    uint depth24 : SV_Target5;
+    float depth24 : SV_Target5; // a whole number of 24 bits, exact in a float (gpu_native3d.c formats)
 #if !defined(NATIVE3D_RASTER_DEPTH)
     float depth : SV_Depth;
 #endif
@@ -127,8 +127,24 @@ Targets ps_main(Corner i)
     const uint depth = depth_of(i.z, i.w, (swap_params >> 1) & 1u);
     const bool edges = (disp3dcnt & 0x20u) != 0u || ((p.attr >> 16) & 31u) == 0u;
     const uint edge = edges ? edge_at(p, i.position.xy) : 0u;
-    const int alpha = polygon_alpha(p, i.shade.w, edge);
     Targets o = (Targets)0;
+    if (((uint)p.flags & G3D_EFFECT) != 0u) {
+        // a KH2 effect's: its colour premultiplied into the colour target alone, the pipeline blending as its GS
+        // byte says (gpu_native3d.c effect_blend); a depth-only one passes whatever its alpha (AFAIL ZB_ONLY)
+#if !defined(NATIVE3D_RASTER_DEPTH)
+        o.depth = (float)depth / 16777216.0f;
+#endif
+        o.depth24 = (float)depth;
+        if (((uint)p.flags & G3D_EFFECT_DEPTH_ONLY) == 0u) {
+            const float4 c = effect_color(p, i.shade.xyz, i.shade.w, st.x, st.y, i.texels);
+            if (c.a <= 0.0f) {
+                discard; // ATST GREATER, AREF 0
+            }
+            o.colour = float4(c.rgb * c.a, c.a);
+        }
+        return o;
+    }
+    const int alpha = polygon_alpha(p, i.shade.w, edge);
     if (alpha == 0) {
         discard;
     }
@@ -136,7 +152,7 @@ Targets ps_main(Corner i)
 #if !defined(NATIVE3D_RASTER_DEPTH)
     o.depth = (float)((p.attr & 0x4000u) != 0u ? max((int)depth - 0x200, 0) : (int)depth) / 16777216.0f;
 #endif
-    o.depth24 = depth;
+    o.depth24 = (float)depth;
     if (mode == 3u && id == 0u) {
         return o; // a shadow mask: only its depth test counts (it writes no target)
     }

@@ -240,17 +240,25 @@ target_include_directories(khdays-hud-settings SYSTEM PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include")
 add_library(khdays-gfx STATIC
     ../gfx/compose_cpu.c ../gfx/describe.c ../gfx/character_shadow.c
-    ../gfx/g3d_geometry.c ../gfx/g3d_interp.c)
+    ../gfx/g3d_geometry.c ../gfx/g3d_interp.c ../gfx/mips.c
+    ../runtime/core/phases.c)
 target_link_libraries(khdays-gfx PUBLIC khdays-hud-settings)
 add_library(khdays-kh2-sequence STATIC
     ../../assets/src/kh2_bar.cpp ../assets/src/kh2_sequence.cpp ../assets/src/dds.cpp
-    ../../assets/src/image.cpp ../gfx/kh2_sequence.cpp ../host/render/kh2_sequence_asset.cpp)
+    ../../assets/src/image.cpp ../gfx/kh2_sequence.cpp ../host/render/kh2_sequence_asset.cpp
+    ../../assets/src/kh2_effect.cpp)
 target_include_directories(khdays-kh2-sequence PUBLIC ../../assets/include)
 target_include_directories(khdays-kh2-sequence PRIVATE "${stb_SOURCE_DIR}")
+add_library(khdays-kh2-ai STATIC
+    ../../assets/src/kh2_ai.cpp
+    ../runtime/kh2_enemies/actor.cpp ../runtime/kh2_enemies/calls.cpp ../runtime/kh2_enemies/kinds.cpp
+    ../runtime/kh2_enemies/lights.cpp ../runtime/kh2_enemies/patterns.cpp ../runtime/kh2_enemies/tools.cpp)
+target_include_directories(khdays-kh2-ai PUBLIC ../../assets/include)
+add_library(khdays-flat-json STATIC ../ui/flat_json.cpp)
 add_library(khdays-kh2-gauge STATIC ../ui/kh2_hp_gauge.cpp ../ui/kh2_hp_config.cpp ../ui/kh2_enemy_gauge.cpp)
-target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings)
+target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings khdays-flat-json)
 add_library(khdays-kh2-portrait STATIC ../ui/kh2_portrait.cpp)
-target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence)
+target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence khdays-flat-json)
 
 # The game itself: every source the DS build links and the HAL, rewritten with every pointer a
 # reference, at the DS's own struct layout (mwcc's /Zp4: -fpack-struct=4) and warnings off.
@@ -353,6 +361,8 @@ add_executable(khdays_nro
     ../runtime/missions/save_part.c
     ../runtime/missions/tables.c
     ../runtime/missions/worlds.c
+    ../runtime/missions/room.c
+    ../runtime/battle/enemy_updates.c
     ../runtime/rooms/slots.c
     ../runtime/rooms/added.cpp
     ../runtime/missions/missions.c
@@ -397,6 +407,8 @@ add_executable(khdays_nro
     ../runtime/sound/sound_bridge.c
     ../runtime/sound/sound_dump.c
     ../runtime/sound/sound_mods.c
+    ../runtime/sound/sound_shots.c
+    ../runtime/sound/room_place.c
     ../runtime/movies/video.c
     ../runtime/movies/video_mod.c
     ../runtime/movies/movie_hd.c
@@ -417,6 +429,25 @@ add_executable(khdays_nro
     ../runtime/mods/model_hands.cpp
     ../runtime/mods/room_animation.cpp
     ../runtime/mods/face.cpp
+    ../runtime/mods/model_stance.cpp
+    ../runtime/mods/kh2_corridors.cpp
+    ../runtime/mods/kh2_fx_draw.cpp
+    ../runtime/kh2_enemies/shell/tick.cpp
+    ../runtime/kh2_enemies/shell/files.cpp
+    ../runtime/kh2_enemies/shell/field.cpp
+    ../runtime/kh2_enemies/shell/enemies.cpp
+    ../runtime/kh2_enemies/shell/attacks.cpp
+    ../runtime/kh2_enemies/shell/health.cpp
+    ../runtime/kh2_enemies/shell/held.cpp
+    ../runtime/kh2_enemies/shell/commands.cpp
+    ../runtime/kh2_enemies/shell/events.cpp
+    ../runtime/kh2_enemies/shell/party.cpp
+    ../runtime/kh2_enemies/shell/laser_dome.cpp
+    ../runtime/kh2_enemies/shell/capture.cpp
+    ../runtime/kh2_enemies/shell/draw.cpp
+    ../runtime/kh2_enemies/shell/texts.cpp
+    ../runtime/kh2_enemies/shell/mission.cpp
+    ../runtime/kh2_enemies/shell_days.c
     ../runtime/mods/secondary/config.cpp
     ../runtime/mods/secondary/rig.cpp
     ../runtime/mods/secondary/collision.cpp
@@ -462,6 +493,11 @@ add_executable(khdays_nro
     ../ui/kh2_party_hud.cpp
     ../ui/kh2_hud_labels.cpp
     ../ui/kh2_portrait_hud.cpp
+    ../ui/reaction_command.cpp
+    ../ui/kh2_font.cpp
+    ../ui/kh2_pictures.cpp
+    ../ui/kh2_mission_2d.cpp
+    ../../assets/src/kh2_event.cpp
     ../ui/character_portraits.cpp
     ../ui/badges.c
     ../ui/crowns.c
@@ -542,7 +578,7 @@ set_source_files_properties(../runtime/movies/video.c PROPERTIES
 
 add_dependencies(khdays_nro khdays-dksh)
 target_link_libraries(khdays_nro PRIVATE
-    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait
+    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
     deko3d nx)
 # Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an

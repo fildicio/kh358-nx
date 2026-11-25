@@ -9,9 +9,11 @@
 #include "../display/display.h"
 #include "../input/input.h"
 #include "session_log.h"
+#include "phases.h"
 #include "../movies/video.h"
 #include "../net/net_session.h"
 #include "../sound/sound_bridge.h"
+#include "../sound/room_place.h"
 #include "runtime.h"
 #include "../../gfx/g3d.h"
 
@@ -196,6 +198,7 @@ void khdays_events_update(void)
 #endif
         }
         khdays_input_frame(vblank_count + 1);
+        khdays_room_place_frame(); /* a room's music: where the player is */
         if (IO16(0x004) & 0x0008) { /* DISPSTAT: VBlank IRQ enabled */
             if (IO32(0x214) & 1u) {
                 ++timing_merged; /* the last VBlank's interrupt is not taken yet: one handler serves both */
@@ -276,8 +279,9 @@ static void profile_wait(u64 enter)
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
         busy = waited = waits = longest = 0;
-        khdays_files_second(); /* the file reads of that second */
-        khdays_video_second(); /* the movie frames of that second */
+        khdays_files_second();  /* the file reads of that second */
+        khdays_video_second();  /* the movie frames of that second */
+        khdays_phases_second(); /* the frame's phases in that second */
         report_at = enter + KHDAYS_CLOCK_HZ;
     }
 }
@@ -326,8 +330,21 @@ static void frame_pace(void)
 }
 
 /* The CPU halted until an interrupt (OS_Halt, SWI Halt, the RTC busy-wait): runs time forward to the
- * next event, presents finished frames, and returns once the interrupt line is up. */
+ * next event, presents finished frames, and returns once the interrupt line is up -- or, with `stop`,
+ * once it says so (another thread woke the wait: khdays_clock_wake). */
+static void wait_for_interrupt(int (*stop)(void));
+
 void khdays_runtime_wait(void)
+{
+    wait_for_interrupt(NULL);
+}
+
+void khdays_runtime_wait_or(int (*stop)(void))
+{
+    wait_for_interrupt(stop);
+}
+
+static void wait_for_interrupt(int (*stop)(void))
 {
     static u64 log_wait_end;
     const u64 enter = khdays_clock_cycles();
@@ -371,6 +388,9 @@ void khdays_runtime_wait(void)
             }
             log_wait_end = khdays_clock_cycles();
             khdays_irq_deliver();
+            return;
+        }
+        if (stop != NULL && stop()) {
             return;
         }
         khdays_clock_sleep_until_or_woken(next_event());

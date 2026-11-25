@@ -526,6 +526,25 @@ static void test_settings_file(void)
  * reported in the file's language and replaced by the default. */
 /* The mouse's buttons and wheel, bound in the keyboard's column: read and written by name, held as keys
  * are, masked as keys are. */
+/* Every action the settings menu binds is written to the file and read back: the one-screen HUD mode's key was
+ * bound in the menu but left out of the file, unbound again at the next start. */
+static void test_every_binding_saved(void)
+{
+    KhdaysProfile p, q;
+    char path[600];
+    khdays_profile_default(&p);
+    CHECK(khdays_profile_set(&p, KB, BASE, KHDAYS_ACT_HUD_MODE, 0, SDL_SCANCODE_H) == 0);
+    CHECK(khdays_profile_set(&p, KHDAYS_DEVICE_GAMEPAD, BASE, KHDAYS_ACT_HUD_MODE, 0, KHDAYS_PAD_PADDLE1) == 0);
+    path_of("hud_mode.ini", path, sizeof(path));
+    CHECK(khdays_profile_save(&p, path, count_notice) == 0);
+    notices = 0;
+    khdays_profile_load(&q, path, count_notice);
+    CHECK(notices == 0);
+    CHECK(q.input[KB][BASE][KHDAYS_ACT_HUD_MODE][0] == SDL_SCANCODE_H);
+    CHECK(q.input[KHDAYS_DEVICE_GAMEPAD][BASE][KHDAYS_ACT_HUD_MODE][0] == KHDAYS_PAD_PADDLE1);
+    CHECK(memcmp(&p, &q, sizeof(p)) == 0);
+}
+
 static void test_mouse_bindings(void)
 {
     KhdaysProfile p, q;
@@ -827,6 +846,16 @@ static int click_at(float x, float y, Uint8 button)
     return handle(&e);
 }
 
+/* The mouse's wheel turned `steps` (down when negative). */
+static void wheel(float steps)
+{
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_WHEEL;
+    e.wheel.y = steps;
+    handle(&e);
+}
+
 /* A click in the middle of something the last drawing placed. */
 static int click(int what, int index)
 {
@@ -940,6 +969,7 @@ static void test_settings_model(void)
         {KHDAYS_SET_SCALING, KHDAYS_ROW_CHOICE, 0, 1, 0},
         {KHDAYS_SET_TEXTURES, KHDAYS_ROW_SWITCH, 0, 1, 0},
         {KHDAYS_SET_HD_GRAPHICS, KHDAYS_ROW_SWITCH, 0, 1, 0},
+        {KHDAYS_SET_CULLING, KHDAYS_ROW_SWITCH, 0, 1, 0},
         {KHDAYS_SET_DUMP_GRAPHICS, KHDAYS_ROW_SWITCH, 0, 1, 0},
         {KHDAYS_SET_MOVIES, KHDAYS_ROW_CHOICE, 0, KHDAYS_MOVIES_COUNT - 1, 0},
         {KHDAYS_SET_SUBTITLES, KHDAYS_ROW_SWITCH, 0, 1, 0},
@@ -1686,6 +1716,9 @@ static void test_settings_mouse(void)
     click_at(r.x + r.w * 0.1f, r.y + r.h / 2, SDL_BUTTON_LEFT);
     click_at(r.x + r.w * 0.1f, r.y + r.h / 2, SDL_BUTTON_LEFT);
     CHECK(w->video.hud_size == p.video.hud_size - 1);
+    /* a row below the window's edge comes into sight with the wheel */
+    for (int turn = 0; turn < fps && !khdays_settings_place(KHDAYS_PLACE_ROW, fps, &r); ++turn)
+        wheel(-1.0f);
     click(KHDAYS_PLACE_ROW, fps);
     CHECK(w->video.show_fps == !p.video.show_fps);
     /* a binding's cell: the keyboard's first input of D-pad Up */
@@ -2038,10 +2071,109 @@ static void test_menu_stepper(void)
     CHECK(khdays_menu_stepper_frame(&s, down, 1, 0) == -1);
 }
 
+/* The field's buttons are put in the input table once a game frame, before the characters read it, when
+ * allowed. */
+static void test_control_sender(void)
+{
+    KhdaysControlSender s;
+    khdays_control_sender_reset(&s);
+
+    /* Alone: every frame. */
+    for (uint32_t frame = 0; frame < 3; ++frame) {
+        CHECK(khdays_control_sender_early(&s, frame, 1));
+    }
+    /* Read twice in a frame: put in once. */
+    CHECK(khdays_control_sender_early(&s, 3, 1));
+    CHECK(!khdays_control_sender_early(&s, 3, 1));
+
+    /* Not allowed (a session, the game's order): not at all, and then again. */
+    CHECK(!khdays_control_sender_early(&s, 4, 0));
+    CHECK(khdays_control_sender_early(&s, 5, 1));
+}
+
 /* Lock-on on its own buttons is the DS's own R presses for it. */
 static uint16_t lock_frame(KhdaysLockSequencer *s, uint32_t actions, int locked, int scheme, uint16_t held, int r_free)
 {
     return khdays_lock_sequencer_frame(s, actions, 1, locked, scheme, held, r_free);
+}
+
+/* Auto lock-on: a lock lost but by letting it go locks on again, as R twice; never while a target is locked. */
+static void test_lock_auto(void)
+{
+    const uint16_t R = DS(KHDAYS_ACT_R);
+    const uint32_t autolock = 1u << KHDAYS_LOCK_AUTO;
+    KhdaysLockAuto a = {0, 0, 0};
+    KhdaysLockSequencer s;
+
+    /* the target defeated: the lock lost, then once the game has another target, locked on again with R twice */
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 0) == 0); /* none yet, as right after a defeat */
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 0) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == autolock);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == 0); /* once */
+    khdays_lock_sequencer_reset(&s);
+    CHECK(lock_frame(&s, autolock, 0, 0, 0, 1) == R);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 0) == 0);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 0) == R);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 0) == 0);
+
+    /* let go by the player: not again */
+    a = (KhdaysLockAuto){0, 0, 0};
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 1, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0); /* locked again later: its loss counts again */
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == autolock);
+
+    /* waiting for a target, let go by the player (Select): not when one comes */
+    a = (KhdaysLockAuto){0, 0, 0};
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 0) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 1, 1, 0, 0) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == 0);
+
+    /* a single R while locked (the next target) does not count against a later loss; an R as it is lost does */
+    a = (KhdaysLockAuto){0, 0, 0};
+    CHECK(khdays_lock_auto_frame(&a, 0, 1, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == autolock);
+    a = (KhdaysLockAuto){0, 0, 0};
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 1, 1, 0, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == 0);
+
+    /* out of the field it forgets */
+    a = (KhdaysLockAuto){0, 0, 0};
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 1, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 0, 0, 1) == 0);
+    CHECK(khdays_lock_auto_frame(&a, 0, 0, 1, 0, 1) == 0);
+
+    /* a target locked before its turn (the player locked on): dropped, no R twice letting go */
+    khdays_lock_sequencer_reset(&s);
+    CHECK(lock_frame(&s, autolock, 0, 0, 0, 0) == 0); /* waits for the game's window */
+    CHECK(lock_frame(&s, 0, 1, 0, 0, 1) == 0);
+    CHECK(khdays_lock_action_exists(KHDAYS_LOCK_AUTO, 0) && khdays_lock_action_exists(KHDAYS_LOCK_AUTO, 1));
+
+    /* the game locking on by itself during it (an attack): the second R is not sent */
+    khdays_lock_sequencer_reset(&s);
+    CHECK(lock_frame(&s, autolock, 0, 0, 0, 1) == R);
+    CHECK(lock_frame(&s, 0, 1, 0, 0, 0) == 0);
+    CHECK(lock_frame(&s, 0, 1, 0, 0, 0) == 0);
+    CHECK(s.action == -1);
+
+    /* turned off, or let go, while it plays: the rest is not sent */
+    khdays_lock_sequencer_reset(&s);
+    CHECK(lock_frame(&s, autolock, 0, 0, 0, 1) == R);
+    khdays_lock_sequencer_cancel(&s, KHDAYS_LOCK_AUTO);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 0) == 0);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 0) == 0);
+
+    /* turned off before its turn: dropped */
+    khdays_lock_sequencer_reset(&s);
+    CHECK(lock_frame(&s, autolock, 0, 0, 0, 0) == 0);
+    khdays_lock_sequencer_cancel(&s, KHDAYS_LOCK_AUTO);
+    CHECK(lock_frame(&s, 0, 0, 0, 0, 1) == 0);
+    CHECK(s.queued == 0);
 }
 
 static void test_lock_sequencer(void)
@@ -2248,6 +2380,8 @@ int main(void)
     test_analog_axes();
     test_menu_stepper();
     test_lock_sequencer();
+    test_lock_auto();
+    test_control_sender();
     test_presets();
     test_languages();
     test_sources_add_up();
@@ -2257,6 +2391,7 @@ int main(void)
     test_masking();
     test_devices();
     test_settings_file();
+    test_every_binding_saved();
     test_mouse_bindings();
     test_video_settings();
     test_sound_settings();

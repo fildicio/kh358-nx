@@ -30,7 +30,21 @@ int khdays_menu_stepper_frame(KhdaysMenuStepper *s, uint32_t directions, int fie
 
 /* Lock-on on its own buttons: the presses of R (twice to lock, once to let go or for the next target) and
  * L (Type B's previous target) the game's Ov022_ReadSelectionInput takes (docs/PLATFORM.md). */
-enum { KHDAYS_LOCK_ON, KHDAYS_LOCK_NEXT, KHDAYS_LOCK_PREV, KHDAYS_LOCK_ACTIONS };
+/* KHDAYS_LOCK_AUTO: as KHDAYS_LOCK_ON, dropped if a target is locked by the time its turn comes: it only ever locks. */
+enum { KHDAYS_LOCK_ON, KHDAYS_LOCK_NEXT, KHDAYS_LOCK_PREV, KHDAYS_LOCK_AUTO, KHDAYS_LOCK_ACTIONS };
+
+/* Auto lock-on (Enhancements): a lock lost without the player letting go (the target defeated) locks on again. */
+typedef struct KhdaysLockAuto {
+    int was_locked, let_go, pending;
+} KhdaysLockAuto;
+
+/* One game frame: KHDAYS_LOCK_AUTO's bit once a lock lost without the player letting go has a target to lock on to
+ * again (`candidate`: the game has one selected; right after a defeat it has none for a while). `let_go`: the lock-on
+ * button let go (kept until the lock is lost); `pressed`: the player's R or Select just now (a loss now is theirs).
+ * Without `field` it forgets. */
+uint32_t khdays_lock_auto_frame(KhdaysLockAuto *s, int let_go, int pressed, int field, int locked, int candidate);
+
+#define KHDAYS_LOCK_LET_GO_FRAMES 3 /* a lock lost this many frames after the player's R or Select: let go */
 
 #define KHDAYS_LOCK_QUEUE 4
 
@@ -45,6 +59,9 @@ typedef struct KhdaysLockSequencer {
 
 void khdays_lock_sequencer_reset(KhdaysLockSequencer *s);
 
+/* The presses of one action dropped, queued or being played. */
+void khdays_lock_sequencer_cancel(KhdaysLockSequencer *s, int action);
+
 /* Whether the action has a DS press sequence under this Controls type. */
 int khdays_lock_action_exists(int action, int lockon_scheme);
 
@@ -55,5 +72,21 @@ int khdays_lock_action_exists(int action, int lockon_scheme);
  * add. */
 uint16_t khdays_lock_sequencer_frame(KhdaysLockSequencer *s, uint32_t actions, int field, int locked, int lockon_scheme,
                                      uint16_t held, int r_free);
+
+/* The field's control packet (Ov022_SendControlPacket: the buttons held, the command chosen, the target):
+ * the game builds it in the battle's network send (func_ov022_02089704), after the host's characters have
+ * read the one before at the start of their update (Ov022_RefreshSlotRows), so they move by the buttons
+ * of the game frame before -- a game frame late. Alone the port puts this frame's buttons in the local
+ * player's row as they are about to read it, once a game frame; the game's own packet still brings the
+ * rest (docs/RUNTIME_MAP.md, "The field's controls"). */
+typedef struct KhdaysControlSender {
+    uint32_t early; /* the game frame + 1 the buttons were put in before the characters read them, 0 never */
+} KhdaysControlSender;
+
+void khdays_control_sender_reset(KhdaysControlSender *s);
+
+/* The host's characters are about to read the table in game frame `frame`: whether to put the buttons in
+ * now (once a frame). `allowed`: alone, in the ordinary battle (controls_hooks.c says when). */
+int khdays_control_sender_early(KhdaysControlSender *s, uint32_t frame, int allowed);
 
 #endif

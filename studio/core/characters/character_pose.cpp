@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 
 namespace fs = std::filesystem;
@@ -32,7 +33,66 @@ assets::ImportedModel import_clip_file(const fs::path& file) {
     return extension == ".fbx" ? assets::import_fbx(file) : assets::import_gltf(file);
 }
 
+std::string lowered(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool ends_clip_file(const std::string& word) {
+    const std::string w = lowered(word);
+    for (const std::string ending : {".gltf", ".glb", ".fbx"})
+        if (w.size() >= ending.size() && w.compare(w.size() - ending.size(), ending.size(), ending) == 0)
+            return true;
+    return false;
+}
+
+// `word value` as an option the port takes (blend <ms>, root keep|remove, time own|game, loop game|no|yes|<s>)
+bool action_option(const std::string& word, const std::string& value) {
+    const std::string v = lowered(value);
+    if (value.empty())
+        return false;
+    char* end = nullptr;
+    if (word == "blend") {
+        const long ms = std::strtol(value.c_str(), &end, 10);
+        return *end == '\0' && ms >= 0;
+    }
+    if (word == "root")
+        return v == "keep" || v == "remove";
+    if (word == "time")
+        return v == "own" || v == "game";
+    if (word == "loop") {
+        const float from = std::strtof(value.c_str(), &end);
+        return v == "game" || v == "no" || v == "yes" || (*end == '\0' && from >= 0.0f);
+    }
+    return false;
+}
+
 }  // namespace
+
+ActionLine split_action_line(const std::string& value) {
+    // its words, each with where it ends in the line
+    std::vector<std::pair<std::string, std::size_t>> words;
+    for (std::size_t at = 0; at < value.size();) {
+        const auto start = value.find_first_not_of(" \t", at);
+        if (start == std::string::npos)
+            break;
+        const auto end = std::min(value.find_first_of(" \t", start), value.size());
+        words.emplace_back(value.substr(start, end - start), end);
+        at = end;
+    }
+    ActionLine line;
+    if (words.empty())
+        return line;
+    const std::size_t first = value.find_first_not_of(" \t");
+    std::size_t clip_words = 1;
+    while (clip_words < words.size() && !ends_clip_file(words[clip_words - 1].first) &&
+           !action_option(words[clip_words].first, clip_words + 1 < words.size() ? words[clip_words + 1].first : ""))
+        ++clip_words;
+    line.clip = value.substr(first, words[clip_words - 1].second - first);
+    for (std::size_t i = clip_words; i < words.size(); ++i)
+        line.options.push_back(words[i].first);
+    return line;
+}
 
 std::pair<std::string, std::string> clip_reference(const std::string& clip) {
     // the '#' right after the file's extension, as the port reads it (port/runtime/characters/characters.c
@@ -144,6 +204,65 @@ void character_span(const assets::ImportedModel& model, std::array<float, 3>* lo
             }
         }
     }
+}
+
+int character_node(const assets::ImportedModel& model, const std::string& name) {
+    for (std::size_t i = 0; i < model.nodes.size(); ++i)
+        if (model.nodes[i].name == name)
+            return static_cast<int>(i);
+    return -1;
+}
+
+namespace {
+
+// model_bones.cpp turn_of: about x, then y, then z
+Mat turn_of(const std::array<float, 3>& degrees) {
+    Mat turn = kIdentity;
+    for (std::size_t axis = 0; axis < 3; ++axis) {
+        const float r = degrees[axis] * 0.0174532925f, c = std::cos(r), s = std::sin(r);
+        const std::size_t u = (axis + 1) % 3, w = (axis + 2) % 3;
+        Mat one = kIdentity;
+        one[u * 4 + u] = c;
+        one[w * 4 + w] = c;
+        one[u * 4 + w] = s;
+        one[w * 4 + u] = -s;
+        turn = mat_mul(one, turn);
+    }
+    return turn;
+}
+
+// model_parts.h axes_of: a frame's axes made unit, no translation
+Mat axes_of(const Mat& m) {
+    Mat r = kIdentity;
+    for (std::size_t c = 0; c < 3; ++c) {
+        const std::size_t i = c * 4;
+        const float length = std::sqrt(m[i] * m[i] + m[i + 1] * m[i + 1] + m[i + 2] * m[i + 2]);
+        const float l = length > 1e-12f ? 1.0f / length : 0.0f;
+        r[i] = m[i] * l;
+        r[i + 1] = m[i + 1] * l;
+        r[i + 2] = m[i + 2] * l;
+    }
+    return r;
+}
+
+}  // namespace
+
+Mat held_weapon(const std::vector<Mat>& node_worlds, const std::vector<Mat>& rest_worlds, int bone, float scale,
+                const std::array<float, 3>* turn, const Mat& base_hand_rest, float weapon_scale) {
+    const auto b = static_cast<std::size_t>(bone);
+    if (bone < 0 || b >= node_worlds.size() || b >= rest_worlds.size() || scale <= 0.0f)
+        return kIdentity;
+    const Mat s{scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, scale, 0, 0, 0, 0, 1};
+    const Mat unscaled{1 / scale, 0, 0, 0, 0, 1 / scale, 0, 0, 0, 0, 1 / scale, 0, 0, 0, 0, 1};
+    // model_load.cpp: the fix, its weapon_turn on the bone's axes, else the base node's axes from the bone's at rest
+    const Mat fix = mat_mul(unscaled, turn != nullptr
+                                          ? turn_of(*turn)
+                                          : axes_of(mat_mul(mat_inverse(rest_worlds[b]), base_hand_rest)));
+    // models.cpp: the bone now, at the model's size, the fix; its weapons at weapon_scale
+    Mat hand = mat_mul(s, mat_mul(node_worlds[b], fix));
+    for (std::size_t c = 0; c < 11; ++c)
+        hand[c] *= weapon_scale;
+    return hand;
 }
 
 }  // namespace studio

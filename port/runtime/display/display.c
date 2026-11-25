@@ -5,6 +5,7 @@
 #include "../core/events.h"
 #include "frame_package.h"
 #include "field_wipe.h"
+#include "../kh2_enemies/shell.h"
 #include "../../gfx/describe.h"
 #include "gfx_check.h"
 #include "../../gpu/gpu2d.h"
@@ -23,13 +24,16 @@
 #include "../../ui/kh2_party_hud.h"
 #include "../../ui/kh2_hud_labels.h"
 #include "../../ui/kh2_enemy_hud.h"
+#include "../../ui/kh2_mission_2d.h"
 #include "../../ui/kh2_reticles.h"
+#include "../../ui/kh2_pictures.h"
 #include "../../ui/heart_points.h"
 #include "../../ui/prize_effects.h"
 #include "../../ui/kh2_information.h"
 #include "../../ui/kh2_obtained.h"
 #include "../../ui/hud_options.h"
 #include "../../ui/kh2_mission_panel.h"
+#include "../../ui/reaction_command.h"
 #include "../../ui/minimap.h"
 #include "../../ui/pause.h"
 #include "../../ui/text.h"
@@ -49,8 +53,11 @@
 #include <string.h>
 #include <windows.h>
 
-_Static_assert(KSI_3D_PROGRAMS == KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS + KHDAYS_PRIZE_PROGRAMS,
-               "3D sequence package capacity");
+_Static_assert(
+    KSI_3D_PROGRAMS ==
+        KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS + KHDAYS_PRIZE_PROGRAMS + KHDAYS_PICTURE_PROGRAMS + 1,
+    "3D sequence package capacity: the reticles, the heart counter, the prizes, a KH2 enemy's pictures, the "
+    "reaction command's mark");
 
 #define PIXELS (KHDAYS_SCREEN_W * KHDAYS_SCREEN_H)
 
@@ -589,20 +596,20 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         khdays_gfx_describe(in->io, in->palette, in->oam, e, &latch2d[e], p->desc2d[e]);
         khdays_video_subtitles_out(in->io, e, p->desc2d[e]);
     }
-    if (p->wants & KHDAYS_WANT_3D) {
-        /* a 3D list wider than the DS's view: engine A covers its columns, the HUD goes to the sides */
-        const int columns = (int)lroundf(p->list3d.widen * KHDAYS_SCREEN_W);
-        if (columns > KHDAYS_SCREEN_W && columns <= KHDAYS_GPU2D_MAX_COLUMNS) {
-            KhdaysGfxMemory memory;
-            memset(&memory, 0, sizeof(memory));
-            memory.vram = in->vram;
-            memory.palette = in->palette;
-            for (int bank = 0; bank < 4; ++bank) {
-                memory.bank[bank] = in->bank[bank];
-            }
-            memory.layer3d = in->layer3d;
-            khdays_gfx_describe_wide(p->desc2d[0], &memory, columns & ~1);
+    {
+        /* a 3D list wider than the DS's view: engine A covers its columns, the HUD goes to the sides. Told
+         * every frame, wide or not (0 columns), so that the pieces it remembers are forgotten in between */
+        const int columns = (p->wants & KHDAYS_WANT_3D) ? (int)lroundf(p->list3d.widen * KHDAYS_SCREEN_W) : 0;
+        KhdaysGfxMemory memory;
+        memset(&memory, 0, sizeof(memory));
+        memory.vram = in->vram;
+        memory.palette = in->palette;
+        for (int bank = 0; bank < 4; ++bank) {
+            memory.bank[bank] = in->bank[bank];
         }
+        memory.layer3d = in->layer3d;
+        khdays_gfx_describe_wide(p->desc2d[0], &memory,
+                                 columns > KHDAYS_SCREEN_W && columns <= KHDAYS_GPU2D_MAX_COLUMNS ? columns & ~1 : 0);
     }
     memcpy(p->palette2d, in->palette, sizeof(p->palette2d));
     for (size_t i = 0; i < sizeof(areas) / sizeof(areas[0]); ++i) {
@@ -683,6 +690,9 @@ static void capture_3d(KhdaysFramePackage *p)
     khdays_reticles_commands(&p->list3d, p->sequence3d_images);
     khdays_heart_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT);
     khdays_prize_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS);
+    khdays_ui_kh2_pictures_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS +
+                                                    KHDAYS_PRIZE_PROGRAMS);
+    khdays_ui_reaction_mark_commands(&p->list3d, p->sequence3d_images + KSI_3D_PROGRAMS - 1);
     p->list3d_serial = list3d_serial;
     p->list3d_time = list3d_time;
     p->list3d_cut = (uint8_t)list3d_cut;
@@ -922,6 +932,8 @@ static void ui_frame(KhdaysFramePackage *p, const KhdaysGpuInput *in, int refere
     khdays_ui_obtained_commands(&p->obtained_image);
     khdays_ui_notification_commands(p->notification_images);
     khdays_ui_mission_panel_commands(&p->mission_panel_image);
+    khdays_ui_reaction_command_commands(&p->reaction_command_image);
+    khdays_ui_command_image_commands(&p->command_image_image);
     khdays_minimap_commands(p->minimap_images);
     khdays_minimap_radar_commands(&p->radar_image);
     p->mission_panel_state = khdays_ui_mission_panel_state();
@@ -1146,6 +1158,8 @@ static void begin_package(KhdaysFramePackage *p, u32 frame, int want, int captur
     memset(&p->obtained_image, 0, sizeof(p->obtained_image));
     memset(p->notification_images, 0, sizeof(p->notification_images));
     memset(&p->mission_panel_image, 0, sizeof(p->mission_panel_image));
+    memset(&p->reaction_command_image, 0, sizeof(p->reaction_command_image));
+    memset(&p->command_image_image, 0, sizeof(p->command_image_image));
     memset(p->minimap_images, 0, sizeof(p->minimap_images));
     memset(&p->radar_image, 0, sizeof(p->radar_image));
     p->mission_panel_state = 0;
@@ -1171,6 +1185,9 @@ static void begin_package(KhdaysFramePackage *p, u32 frame, int want, int captur
     p->capture = (uint8_t)capture;
     package_capture(p);
     p->field_wipe = (uint32_t)khdays_field_wipe_running(frame);
+    if (!khdays_kh2_enemies_screen_trail(p->trail)) {
+        memset(p->trail, 0, sizeof(p->trail));
+    }
     if (want & KHDAYS_WANT_SITUATION) {
         /* the one-screen picture's inputs: a few of the game's bytes */
         khdays_situation_take(&p->situation, frame);
@@ -1239,6 +1256,31 @@ static void trace_2d_frame(const KhdaysFramePackage *p, KhdaysGpuInput *in, u32 
     khdays_gpu2d_describe(in, 1, stderr);
 }
 
+/* A brightness word (MASTER_BRIGHT's: the factor in bits 0-4, the mode in 14-15) made at least `factor` white. */
+static uint32_t whiter(uint32_t word, unsigned factor)
+{
+    const unsigned own = (word & 31u) > 16u ? 16u : (word & 31u);
+    return (((word >> 14) & 3u) != 1u || own < factor) ? (word & ~0xc01fu) | 0x4000u | factor : word;
+}
+
+/* A KH2 enemy's screen faded to white (khdays_kh2_enemies_screen_white: its script's 0:31 and 0:32) laid over this
+ * frame's picture as the master brightness toward white on both engines (MASTER_BRIGHT's mode 1), where it is whiter
+ * than the game's own: in what the host reads of the frame -- each engine's 2D description (KD_MASTER, the one-screen
+ * picture's brightness) and its information (the composition's). The game's registers are left alone: the game keeps
+ * what is written there. */
+static void whiten(KhdaysFramePackage *p)
+{
+    const float white = khdays_kh2_enemies_screen_white();
+    const unsigned factor = white > 0.0f ? (unsigned)lroundf(white * 16.0f) : 0u;
+    if (factor == 0) {
+        return;
+    }
+    for (int e = 0; e < 2; ++e) {
+        p->info[e].master_bright = (uint16_t)whiter(p->info[e].master_bright, factor);
+        p->desc2d[e][KD_MASTER] = whiter(p->desc2d[e][KD_MASTER], factor);
+    }
+}
+
 /* Draws this frame into a package and hands it to the host (or shows it
  * directly without a window). `t0`, `ta` and `t1` get the times the drawing
  * started, engine A was done, and the 2D was done. */
@@ -1258,6 +1300,7 @@ static void draw_frame(u32 frame, int want, int capture, KhdaysGpuInput *in, LAR
         fill_info(0, &p->info[0]);
         fill_info(1, &p->info[1]);
         capture_2d(p, in);
+        whiten(p);
         QueryPerformanceCounter(ta);
     } else {
         draw_reference_2d(p, in, frame, want, ta);
@@ -1578,6 +1621,7 @@ void khdays_display_vblank(u32 frame)
     khdays_minimap_frame(frame);
     khdays_reticles_frame(frame);
     khdays_ui_kh2_enemy_frame(frame);
+    khdays_ui_kh2_mission_2d_frame(frame);
     khdays_ui_kh2_party_frame(frame);
     khdays_ui_kh2_labels_frame(frame);
     khdays_ui_kh2_portrait_frame(frame);

@@ -7,6 +7,7 @@
 #endif
 
 #include "g3d.h"
+#include "../runtime/core/phases.h"
 #include "character_shadow.h"
 
 #include <math.h>
@@ -128,6 +129,10 @@ static struct {
     int hud;                   /* the polygons sent now are the HUD's */
     int marker;                /* selection art in the 3D layer, after the world's polygons */
     int clip_owner;            /* mod polygons sent are a clip volume's owner's (khdays_g3d_set_clip_owner) */
+    int tinted;                /* the polygons' colours multiplied by `tint` (khdays_g3d_set_tint) */
+    float tint[3];
+    uint64_t effect_key;       /* the next KH2 effect triangle's identity, 0 none (khdays_g3d_set_effect_key) */
+    uint32_t effect_index;
     uintptr_t draw;            /* the model draw the polygons come from (khdays_g3d_draw_begin) */
     uint32_t occurrence, draw_ordinal;
     /* the polygons outside model draws, numbered per material (stream_key):
@@ -627,10 +632,17 @@ static const KhdaysG3dPreInfo *record_pre(const void *vertices, int n, const Pol
     *p = *what;
     p->first = building->npre_verts;
     p->count = n;
-    info->draw = g.draw;
-    if (g.draw != 0) {
+    /* a KH2 effect's triangle is none of the model draw it comes in (an enemy's effects are drawn with its
+     * model, as many triangles as their tick has): the model's polygons keep their places in the draw */
+    info->draw = (what->flags & KHDAYS_G3D_EFFECT) ? 0 : g.draw;
+    if (info->draw != 0) {
         info->occurrence = g.occurrence;
         info->ordinal = g.draw_ordinal++;
+    } else if ((what->flags & KHDAYS_G3D_EFFECT) && g.effect_key != 0) {
+        /* a KH2 effect triangle with its identity: found again in the next list by it, whatever was born or ended
+         * meanwhile */
+        info->occurrence = (uint32_t)(g.effect_key ^ (g.effect_key >> 32));
+        info->ordinal = KHDAYS_G3D_KEYED_EFFECT | (g.effect_index & ~KHDAYS_G3D_KEYED_EFFECT);
     } else {
         /* outside model draws: its material for `occurrence`, its place among
          * that material's (an effect whose count changes moves only its own) */
@@ -744,6 +756,21 @@ static void finish_polygon(List *out, int32_t ds[2], const Clip *v, int n, const
 
 static float polygon_fade = 1.0f;
 
+void khdays_g3d_set_tint(float r, float g_, float b)
+{
+    g.tinted = r != 1.0f || g_ != 1.0f || b != 1.0f;
+    g.tint[0] = r;
+    g.tint[1] = g_;
+    g.tint[2] = b;
+}
+
+/* A colour of 6 bits times the tint's channel, held to 63 */
+static int tint6(int c, float k)
+{
+    const int t = (int)((float)c * k + 0.5f);
+    return t < 0 ? 0 : t > 63 ? 63 : t;
+}
+
 void khdays_g3d_set_fade(float fade)
 {
     polygon_fade = fade;
@@ -811,6 +838,11 @@ static void vertex(int32_t x, int32_t y, int32_t z)
     c.r = expand5(g.color[0]);
     c.g = expand5(g.color[1]);
     c.b = expand5(g.color[2]);
+    if (g.tinted && !g.hud) {
+        c.r = tint6(c.r, g.tint[0]);
+        c.g = tint6(c.g, g.tint[1]);
+        c.b = tint6(c.b, g.tint[2]);
+    }
     c.s = (int16_t)g.s;
     c.t = (int16_t)g.t;
     c.unused = 0;
@@ -1103,7 +1135,55 @@ static void mod_polygon(const KhdaysG3dClipVertex *v, int n, uint32_t attr, uint
 void khdays_g3d_mod_polygon(const KhdaysG3dClipVertex *v, int n, uint32_t attr, uint32_t tex, int32_t replacement,
                             int translucent_, int sky)
 {
+    if (g.tinted && !g.hud && n >= 3 && n <= 4) {
+        KhdaysG3dClipVertex t[4];
+        for (int i = 0; i < n; ++i) {
+            t[i] = v[i];
+            t[i].r = t[i].r * g.tint[0] > 63.0f ? 63.0f : t[i].r * g.tint[0];
+            t[i].g = t[i].g * g.tint[1] > 63.0f ? 63.0f : t[i].g * g.tint[1];
+            t[i].b = t[i].b * g.tint[2] > 63.0f ? 63.0f : t[i].b * g.tint[2];
+        }
+        mod_polygon(t, n, attr, tex, 0, replacement, translucent_, sky, 0);
+        return;
+    }
     mod_polygon(v, n, attr, tex, 0, replacement, translucent_, sky, 0);
+}
+
+int khdays_g3d_mod_cull_sides(float *kx, float *ky)
+{
+    if (g.draw == 0) {
+        return 0; /* outside a model draw a polygon's place is its material's count (stream_ordinal) */
+    }
+    /* the sides finish_mod_polygon clips at (x by the widened view), each this many times as far */
+    *kx = KHDAYS_G3D_CULL_MARGIN * (float)g.widen / WIDEN_ONE;
+    *ky = KHDAYS_G3D_CULL_MARGIN;
+    return 1;
+}
+
+void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons)
+{
+    if (g.draw != 0 && faded(&attr)) {
+        g.draw_ordinal += polygons; /* as mod_polygon would have recorded them */
+    }
+}
+
+void khdays_g3d_effect_polygon(const KhdaysG3dClipVertex *v, int n, int32_t replacement, uint32_t gs_alpha,
+                               uint32_t effect_flags)
+{
+    /* both sides, alpha 31 (the blend is the GS's, the vertices' alpha its source alpha), polygon ID 0; a 1024 x
+     * 1024 texture repeated as a mod model's when it has a picture */
+    const uint32_t tex = replacement >= 0 ? (7u << 26) | (7u << 23) | (7u << 20) | (1u << 17) | (1u << 16) : 0u;
+    const int flags =
+        KHDAYS_G3D_EFFECT | (int)(effect_flags & (KHDAYS_G3D_EFFECT_DEPTH_WRITE | KHDAYS_G3D_EFFECT_DEPTH_ONLY |
+                                                  KHDAYS_G3D_EFFECT_NO_DEPTH_TEST));
+    mod_polygon(v, n, 0xc0u | (31u << 16), tex, gs_alpha & 0xffu, replacement, 1, 0, flags);
+    g.effect_key = 0; /* (one triangle's) */
+}
+
+void khdays_g3d_set_effect_key(uint64_t key, uint32_t index)
+{
+    g.effect_key = key;
+    g.effect_index = index;
 }
 
 void khdays_g3d_clip_polygon(const KhdaysG3dClipVertex *v)
@@ -1203,11 +1283,16 @@ static void into_drawing_order_with(List *l, Polygon **order_, int32_t *order_ca
     }
     first_translucent = n;
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
-        if (l->polys[i].translucent && !(l->polys[i].flags & (KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_RECEIVER)))
+        if (l->polys[i].translucent &&
+            !(l->polys[i].flags & (KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_EFFECT)))
             order[n++] = l->polys[i];
     }
     if (!(l->swap_params & 1)) { /* auto-sort by Y */
         qsort(order + first_translucent, (size_t)(n - first_translucent), sizeof(order[0]), compare_translucent);
+    }
+    for (int i = 0; i < l->npolys && n < l->npolys; ++i) { /* KH2's effects: after the world, as sent */
+        if ((l->polys[i].flags & (KHDAYS_G3D_EFFECT | KHDAYS_G3D_MARKER)) == KHDAYS_G3D_EFFECT)
+            order[n++] = l->polys[i];
     }
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (l->polys[i].flags & KHDAYS_G3D_MARKER)
@@ -1223,12 +1308,20 @@ static void into_drawing_order(List *l)
     into_drawing_order_with(l, &order, &order_capacity, 1);
 }
 
-int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vertices, KhdaysG3dList *out)
+#if defined(_MSC_VER)
+#define THREAD_OWN __declspec(thread)
+#else
+#define THREAD_OWN _Thread_local
+#endif
+
+static int finish_body(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vertices, KhdaysG3dList *out)
 {
     const KhdaysG3dPreVertex *source = vertices != NULL ? vertices : from->pre_verts;
     int32_t ds[2] = {0, 0};
-    Polygon *order = NULL;
-    int32_t order_capacity = 0;
+    /* the sort's room kept per thread (the game's thread and the picture's both finish lists), not
+     * allocated and freed on every call */
+    static THREAD_OWN Polygon *order;
+    static THREAD_OWN int32_t order_capacity;
     out->npolys = out->nverts = out->beyond_ds = 0;
     out->npre = out->npre_verts = 0;
     out->swap_params = from->swap_params;
@@ -1246,8 +1339,16 @@ int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *verti
         }
     }
     into_drawing_order_with(out, &order, &order_capacity, 0);
-    free(order);
     return out->npolys == 0 || out->polys != NULL;
+}
+
+/* KHDAYS_PROFILE: timed (runtime/core/phases.h) */
+int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vertices, KhdaysG3dList *out)
+{
+    const unsigned long long t = khdays_phase_start();
+    const int r = finish_body(from, vertices, out);
+    khdays_phase_end(KHDAYS_PHASE_G3D_FINISH, t);
+    return r;
 }
 
 /* --- The model draws' keys ------------------------------------------------------- */
@@ -1295,6 +1396,18 @@ int khdays_g3d_camera(float camera[16])
     return 1;
 }
 
+int khdays_g3d_list_camera(float camera[16])
+{
+    if (building->flushes == 0)
+        return 0;
+    memset(camera, 0, 16 * sizeof(float));
+    for (int c = 0; c < 4; ++c)
+        for (int r = 0; r < 3; ++r)
+            camera[c * 4 + r] = (float)building->camera[c * 3 + r] / 4096.0f;
+    camera[15] = 1.0f;
+    return 1;
+}
+
 static int32_t flushed_base[15];
 static int base_flushed;
 
@@ -1308,15 +1421,7 @@ int khdays_g3d_base(float base[16])
 {
     if (!base_flushed)
         return 0;
-    /* the GE's MTX_MULT_4x3 of rotation rows and translation, then MTX_SCALE:
-     * a vertex scaled, turned, moved; columns as khdays_g3d_camera's */
-    memset(base, 0, 16 * sizeof(float));
-    for (int c = 0; c < 3; ++c)
-        for (int r = 0; r < 3; ++r)
-            base[c * 4 + r] = (float)flushed_base[c * 3 + r] / 4096.0f * ((float)flushed_base[12 + c] / 4096.0f);
-    for (int r = 0; r < 3; ++r)
-        base[12 + r] = (float)flushed_base[9 + r] / 4096.0f;
-    base[15] = 1.0f;
+    khdays_g3d_base_matrix(flushed_base, base);
     return base_flushed;
 }
 
@@ -1353,19 +1458,43 @@ static List *free_list(void)
  * it goes into the next list at once, which comes to the same picture. */
 static uint32_t swaps;
 
+static KhdaysG3dSwapHook *swap_hooks;
+static int swap_hook_count;
+
+void khdays_g3d_add_swap_hook(KhdaysG3dSwapHook hook)
+{
+    for (int i = 0; i < swap_hook_count; ++i) {
+        if (swap_hooks[i] == hook) {
+            return;
+        }
+    }
+    KhdaysG3dSwapHook *grown = realloc(swap_hooks, sizeof(*grown) * (size_t)(swap_hook_count + 1));
+    if (grown == NULL) {
+        return;
+    }
+    swap_hooks = grown;
+    swap_hooks[swap_hook_count++] = hook;
+}
+
 static void swap_buffers(uint32_t params)
 {
+    for (int i = 0; i < swap_hook_count; ++i) {
+        swap_hooks[i](); /* their polygons into the list closing */
+    }
     List *l = building;
     ++swaps;
     l->swap_params = g.swap_params;
     l->widen = (float)g.widen / WIDEN_ONE;
     const int original_pre = l->npre, original_vertices = l->npre_verts;
     if (khdays_shadow_finish(l)) {
-        List rebuilt = {0};
+        /* rebuilt into a spare list whose buffers then trade places with the closing list's: kept from
+         * frame to frame, not allocated and freed each time */
+        static List rebuilt;
         if (l->npre <= INT32_MAX / 10 && khdays_g3d_list_reserve(&rebuilt, l->npre, l->npre * 10)) {
+            Polygon *polys = l->polys;
+            Vertex *verts = l->verts;
+            const int32_t poly_capacity = l->poly_capacity, vert_capacity = l->vert_capacity;
             khdays_g3d_finish(l, NULL, &rebuilt);
-            free(l->polys);
-            free(l->verts);
             l->polys = rebuilt.polys;
             l->verts = rebuilt.verts;
             l->npolys = rebuilt.npolys;
@@ -1373,8 +1502,11 @@ static void swap_buffers(uint32_t params)
             l->poly_capacity = rebuilt.poly_capacity;
             l->vert_capacity = rebuilt.vert_capacity;
             l->beyond_ds = rebuilt.beyond_ds;
+            rebuilt.polys = polys;
+            rebuilt.verts = verts;
+            rebuilt.poly_capacity = poly_capacity;
+            rebuilt.vert_capacity = vert_capacity;
         } else {
-            khdays_g3d_list_free(&rebuilt);
             l->npre = original_pre;
             l->npre_verts = original_vertices;
             for (int i = 0; i < original_pre; ++i)

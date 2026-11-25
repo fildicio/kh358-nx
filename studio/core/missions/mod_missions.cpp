@@ -1,4 +1,5 @@
 #include "core/missions/mod_missions.h"
+#include "core/files/text.h"
 
 #include "core/characters/game_items.h"
 #include "core/files/file_write.h"
@@ -21,6 +22,8 @@ extern "C" {
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
+#include <sstream>
 
 namespace studio {
 
@@ -32,6 +35,52 @@ bool fail_with(std::string* why, const std::string& reason) {
     if (why != nullptr)
         *why = reason;
     return false;
+}
+
+// The KH2 enemies bound to their own KH2 map (docs/KH2_ENEMIES.md, "Bosses bound to their rooms"): each kind's home
+// map, the eleventh column of the list in the mods beside this one (kh2_enemies.txt, tools/mods/kh2_enemies.py).
+std::map<std::string, std::string> kh2_homes(const fs::path& mod_dir) {
+    std::map<std::string, std::string> homes;
+    std::error_code ec;
+    for (const auto& other : fs::directory_iterator(mod_dir.parent_path(), ec)) {
+        std::ifstream in(other.path() / "kh2_enemies.txt", std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.empty() || line[0] == '#')
+                continue;
+            std::vector<std::string> cells;
+            std::string cell;
+            std::istringstream row(line);
+            while (std::getline(row, cell, '\t'))
+                cells.push_back(cell);
+            if (cells.size() > 10 && cells[10] != "-" && !cells[10].empty())
+                homes[cells[0]] = cells[10];
+        }
+    }
+    return homes;
+}
+
+// The map a mission's room was made from, as the port reads it (missions.c, khdays_missions_room_source): a room the
+// mod adds, its room.txt's "source"; a game room, its change's "kh2"/"source"; empty for none.
+std::string room_source(const fs::path& mod_dir, const std::string& world, int room, const std::string& room_key) {
+    const fs::path file = room_key.empty() ? mod_dir / "studio" / "rooms" / path_u8(world) / (std::to_string(room) + ".txt")
+                                           : mod_dir / "rooms" / path_u8(world) / path_u8(room_key) / "room.txt";
+    std::ifstream in(file, std::ios::binary);
+    std::string word, value;
+    while (in >> word) {
+        std::getline(in, value);
+        const auto first = value.find_first_not_of(" \t");
+        value = first == std::string::npos ? std::string() : value.substr(first);
+        while (!value.empty() && (value.back() == '\r' || value.back() == ' '))
+            value.pop_back();
+        if (word == "source")
+            return value;
+        if (word == "kh2")
+            return "kh2:" + value;
+    }
+    return {};
 }
 
 std::string read_text(const fs::path& file) {
@@ -65,8 +114,24 @@ void reported(const char* mod, int line, const char* why, void* context) {
     r->lines.push_back(line > 0 ? "missions.txt:" + std::to_string(line) + ": " + why : why);
 }
 
-// The mod's descriptions read by the port's reader; the reports into `reports`.
-void read_registry(const std::string& text, KhdaysMissions* r, Reports* reports) {
+// The KH2 enemies the mods beside the one being read make (kh2_mission_enemies), for the port's reader: a wave's
+// KH2 enemy with no Days enemy standing in for it reads when one of them makes it, as the game reads it when
+// it is loaded.
+std::set<std::string>& kh2_made() {
+    static std::set<std::string> made;
+    return made;
+}
+
+int kh2_made_here(const char* name) {
+    return kh2_made().count(name) != 0 ? 1 : 0;
+}
+
+// The descriptions of the mod in `mod_dir` read by the port's reader; the reports into `reports`.
+void read_registry(const fs::path& mod_dir, const std::string& text, KhdaysMissions* r, Reports* reports) {
+    kh2_made().clear();
+    for (const auto& [name, label] : kh2_mission_enemies(mod_dir.parent_path()))
+        kh2_made().insert(name);
+    khdays_missions_set_kh2_ready(kh2_made_here);
     khdays_missions_read(r, "mod", "mod", text.data(), text.size(), reported, reports);
 }
 
@@ -99,7 +164,7 @@ bool write_missions_txt(const fs::path& mod_dir, const std::string& text, const 
         [&](const fs::path& temporary) -> std::string {
             KhdaysMissions back{};
             Reports reports;
-            read_registry(read_text(temporary), &back, &reports);
+            read_registry(mod_dir, read_text(temporary), &back, &reports);
             const bool there = has_key(back, key);
             khdays_missions_free(&back);
             if (!there)
@@ -126,13 +191,6 @@ std::vector<std::string> lines_of(const std::string& text) {
         at = end + 1;
     }
     return lines;
-}
-
-std::string trimmed(const std::string& s) {
-    const std::size_t a = s.find_first_not_of(" \t");
-    if (a == std::string::npos)
-        return {};
-    return s.substr(a, s.find_last_not_of(" \t") - a + 1);
 }
 
 // A text as the file writes it: line breaks as \n, a backslash doubled.
@@ -193,7 +251,7 @@ bool write_checked(const fs::path& mod_dir, const std::vector<std::string>& line
         out += l + "\n";
     KhdaysMissions back{};
     Reports reports;
-    read_registry(out, &back, &reports);
+    read_registry(mod_dir, out, &back, &reports);
     const bool there = has_key(back, key);
     khdays_missions_free(&back);
     if (!there)
@@ -202,6 +260,29 @@ bool write_checked(const fs::path& mod_dir, const std::vector<std::string>& line
 }
 
 }  // namespace
+
+std::vector<std::pair<std::string, std::string>> kh2_mission_enemies(const fs::path& mods_dir) {
+    std::map<std::string, std::string> found;
+    std::error_code ec;
+    for (const auto& mod : fs::directory_iterator(mods_dir, ec)) {
+        std::ifstream in(mod.path() / "kh2_enemies.txt", std::ios::binary);
+        std::string line;
+        while (std::getline(in, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            if (line.empty() || line[0] == '#')
+                continue;
+            std::vector<std::string> cells;
+            std::string cell;
+            std::istringstream row(line);
+            while (std::getline(row, cell, '\t'))
+                cells.push_back(cell);
+            if (cells.size() > 2 && cells[2] == "yes" && (cells[0].rfind("M_", 0) == 0 || cells[0].rfind("B_", 0) == 0))
+                found.emplace(cells[0], cells[1]);
+        }
+    }
+    return {found.begin(), found.end()};
+}
 
 const std::vector<MissionSetting>& mission_settings() {
     static const std::vector<MissionSetting> settings = {
@@ -242,7 +323,7 @@ std::vector<ModMission> read_mod_missions(const fs::path& mod_dir, std::vector<s
     Reports reports;
     const std::string text = read_text(missions_txt(mod_dir));
     const std::vector<std::string> file_lines = lines_of(text);
-    read_registry(text, &r, &reports);
+    read_registry(mod_dir, text, &r, &reports);
     for (int i = 0; i < r.count; ++i) {
         const KhdaysMission& m = r.list[i];
         ModMission mm;
@@ -323,7 +404,7 @@ bool new_mod_mission(const fs::path& nitrofs, const fs::path& mod_dir, const std
     {
         KhdaysMissions r{};
         Reports reports;
-        read_registry(text, &r, &reports);
+        read_registry(mod_dir, text, &r, &reports);
         const bool taken = has_key(r, key);
         khdays_missions_free(&r);
         if (taken)
@@ -445,13 +526,14 @@ std::vector<MissionSpot> mod_mission_spots(const fs::path& mod_dir, const std::s
     std::vector<MissionSpot> out;
     KhdaysMissions r{};
     Reports reports;
-    read_registry(read_text(missions_txt(mod_dir)), &r, &reports);
+    read_registry(mod_dir, read_text(missions_txt(mod_dir)), &r, &reports);
     const KhdaysMission* m = nullptr;
     for (int i = 0; i < r.count; ++i)
         if (key == r.list[i].key)
             m = &r.list[i];
     if (m == nullptr) {
-        fail_with(why, "the mod has no mission " + key + " that reads");
+        fail_with(why, "the mod has no mission " + key + " that reads" +
+                           (reports.lines.empty() ? std::string() : ": " + reports.lines.back()));
     } else {
         if (m->has_start) {
             MissionSpot s;
@@ -465,8 +547,12 @@ std::vector<MissionSpot> mod_mission_spots(const fs::path& mod_dir, const std::s
             s.kind = MissionSpot::Kind::spawner;
             s.at = {m->spawners[i].at[0], m->spawners[i].at[1], m->spawners[i].at[2]};
             s.wave = m->spawners[i].wave;
-            for (int e = 0; e < m->spawners[i].enemy_count; ++e)
-                s.enemies.emplace_back(m->spawners[i].enemies[e].enemy_class, m->spawners[i].enemies[e].count);
+            for (int e = 0; e < m->spawners[i].enemy_count; ++e) {
+                const KhdaysMissionEnemies &x = m->spawners[i].enemies[e];
+                s.enemies.emplace_back(x.enemy_class, x.count);
+                s.kh2.emplace_back(x.kh2 != nullptr ? x.kh2 : "");
+                s.kh2_alone.push_back(x.needs_kh2 != 0);
+            }
             out.push_back(s);
         }
         for (int i = 0; i < m->chest_count; ++i) {
@@ -507,8 +593,16 @@ std::pair<std::string, std::string> mission_spot_line(const MissionSpot& s) {
     case MissionSpot::Kind::start: return {"start", at_text(s.at) + " " + std::to_string(s.heading)};
     case MissionSpot::Kind::spawner: {
         std::string enemies;
-        for (const auto& [enemy_class, count] : s.enemies)
-            enemies += std::to_string(enemy_class) + "x" + std::to_string(count) + " ";
+        for (std::size_t i = 0; i < s.enemies.size(); ++i) {
+            const auto& [enemy_class, count] = s.enemies[i];
+            const std::string kh2 = i < s.kh2.size() ? s.kh2[i] : "";
+            const bool alone = i < s.kh2_alone.size() && s.kh2_alone[i];
+            if (!kh2.empty())  // a KH2 enemy kept as the author wrote it
+                enemies += "kh2:" + kh2 + (alone ? "" : "/" + std::to_string(enemy_class));
+            else
+                enemies += std::to_string(enemy_class);
+            enemies += "x" + std::to_string(count) + " ";
+        }
         return {"wave " + std::to_string(s.wave), enemies + "at " + at_text(s.at)};
     }
     case MissionSpot::Kind::chest:
@@ -614,7 +708,7 @@ bool check_mod_mission_build(const fs::path& nitrofs, const fs::path& mod_dir, c
     use_game_items(nitrofs);
     KhdaysMissions r{};
     Reports reports;
-    read_registry(read_text(missions_txt(mod_dir)), &r, &reports);
+    read_registry(mod_dir, read_text(missions_txt(mod_dir)), &r, &reports);
     const KhdaysMission* m = nullptr;
     for (int i = 0; i < r.count; ++i)
         if (key == r.list[i].key)
@@ -623,7 +717,8 @@ bool check_mod_mission_build(const fs::path& nitrofs, const fs::path& mod_dir, c
     if (m != nullptr && off_floor != nullptr)
         *off_floor = off_the_floor(nitrofs, mod_dir, *m);
     if (m == nullptr) {
-        ok = fail_with(why, "the mod has no mission " + key + " that reads");
+        ok = fail_with(why, "the mod has no mission " + key + " that reads" +
+                           (reports.lines.empty() ? std::string() : ": " + reports.lines.back()));
     } else if (khdays_mission_built(m)) {
         *has_waves = true;
         MissionPlan plan;
@@ -643,9 +738,33 @@ bool check_mod_missions(const fs::path& nitrofs, const fs::path& mod_dir, std::v
         lines->push_back("problem: " + p);
         ok = false;
     }
+    const std::map<std::string, std::string> homes = kh2_homes(mod_dir);
+    const auto lower = [](std::string s) {
+        for (char& c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
     for (const ModMission& m : missions) {
         std::string about =
             m.key + ": " + m.world + " room " + (m.room_key.empty() ? std::to_string(m.room) : m.room_key);
+        // a KH2 boss bound to its own map (its room's pieces) in a room made from another, or from none: the port
+        // makes its stand-in there instead
+        std::set<std::string> told;
+        std::string spots_why;
+        for (const MissionSpot& s : mod_mission_spots(mod_dir, m.key, &spots_why))
+            for (const std::string& kh2 : s.kh2) {
+                const auto home = homes.find(kh2);
+                if (kh2.empty() || home == homes.end() || !told.insert(kh2).second)
+                    continue;
+                const std::string source = room_source(mod_dir, m.world, m.room, m.room_key);
+                if (lower(source) != "kh2:" + lower(home->second)) {
+                    lines->push_back("problem: " + m.key + ": kh2:" + kh2 + " fights only in a room made from KH2's " +
+                                     home->second + " (--add-room <Mod> <world> <key> kh2:" + home->second +
+                                     "); this room is " + (source.empty() ? "made from no KH2 map" : source) +
+                                     ": its stand-in plays there");
+                    ok = false;
+                }
+            }
         std::error_code ec;
         World w;
         std::string world_why;
@@ -682,7 +801,7 @@ bool check_mod_missions(const fs::path& nitrofs, const fs::path& mod_dir, std::v
     KhdaysMissions r{};
     Reports reports;
     KhdaysFieldStore store{};
-    read_registry(read_text(missions_txt(mod_dir)), &r, &reports);
+    read_registry(mod_dir, read_text(missions_txt(mod_dir)), &r, &reports);
     khdays_missions_number(&r, &store, nullptr, nullptr);
     for (int l = 0; l < KHDAYS_MISSION_LANGUAGES && r.count > 0; ++l) {
         const fs::path list = nitrofs.parent_path() / "decompressed" / "UI" / "cm" /

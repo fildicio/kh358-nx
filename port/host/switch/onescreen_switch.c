@@ -19,6 +19,7 @@
  * with the window's own line, for the pacing pass that follows. */
 #include "../render/onescreen.h"
 #include "present_deko3d.h"
+#include "raster3d_deko3d.h"
 #include "switch_sys.h"
 
 #include "../../gfx/describe.h"
@@ -863,7 +864,14 @@ static void raster_3d(void)
     const KhdaysFramePackage *p = job.p;
     const int columns = job.columns;
     const double at_raster = seconds_now();
-    if (job.has3d) {
+    int drawn = 0;
+    if (job.has3d && khdays_switch_settings()->gpu3d) {
+        KhdaysG3dList placed;
+        /* raster3d.hlsl on the GPU; the CPU below when it cannot */
+        drawn = khdays_raster3d_nx_draw(p, placed_list(&p->list3d, columns, &placed), columns,
+                                        columns > W ? (columns - W) / 2 : 0, raster3d);
+    }
+    if (job.has3d && !drawn) {
         if (gpu3d == NULL || gpu3d_columns != columns) {
             if (gpu3d != NULL) {
                 khdays_gpu3d_close(gpu3d);
@@ -882,7 +890,7 @@ static void raster_3d(void)
             khdays_gpu3d_draw(gpu3d, placed_list(&p->list3d, columns, &placed), io, &pages, raster3d);
         }
     }
-    if (!job.has3d || gpu3d == NULL) {
+    if (!job.has3d || (!drawn && gpu3d == NULL)) {
         memset(raster3d, 0, sizeof(raster3d));
     }
     raster_ms += seconds_now() - at_raster;

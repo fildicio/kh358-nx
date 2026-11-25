@@ -223,8 +223,22 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
     COMMENT "dksh: present.frag")
+# The 3D on the GPU (raster3d_deko3d.cpp): raster3d.comp.glsl is the PC's raster3d.hlsl made by
+# scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
+foreach(compute raster3d finish3d)
+    add_custom_command(
+        OUTPUT "${DKSH_DIR}/${compute}.comp.dksh" "${DKSH_DIR}/${compute}_comp_dksh.h"
+        COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+                --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${compute}.comp.glsl"
+                --stage comp --output "${DKSH_DIR}/${compute}.comp.dksh"
+                --header "${DKSH_DIR}/${compute}_comp_dksh.h"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${compute}.comp.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+        COMMENT "dksh: ${compute}.comp")
+endforeach()
 add_custom_target(khdays-dksh DEPENDS
-    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh")
+    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh"
+    "${DKSH_DIR}/raster3d.comp.dksh" "${DKSH_DIR}/finish3d.comp.dksh")
 
 # --- The libraries, as the PC build shapes them (port/CMakeLists.txt), portable as they are ---
 add_library(khdays-gpu STATIC ../gpu/gpu2d.c ../gpu/gpu3d.c ../gpu/texdecode.c ../gpu/vram_map.c)
@@ -539,6 +553,7 @@ add_executable(khdays_nro
     ../host/switch/files_switch.c
     ../host/switch/window_switch.c
     ../host/switch/present_deko3d.cpp
+    ../host/switch/raster3d_deko3d.c
     ../host/switch/onescreen_switch.c
     ../host/switch/sound_output_switch.c
     ../host/switch/profile_switch.c

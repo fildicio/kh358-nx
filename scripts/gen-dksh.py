@@ -11,7 +11,7 @@ import tempfile
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
-    parser.add_argument("--stage", required=True, choices=["vert", "frag"])
+    parser.add_argument("--stage", required=True, choices=["vert", "frag", "comp"])
     parser.add_argument("--output", required=True)
     parser.add_argument("--header", required=True)
     parser.add_argument("--uam", default="/opt/devkitpro/tools/bin/uam")

@@ -64,4 +64,12 @@ void khdays_alarm_clear(void);
 /* The host side of a frame: present it, read input (runtime.c). */
 void khdays_host_frame(void);
 
+#ifdef KHDAYS_SWITCH
+/* The stall sampler, the window's thread's each loop (window_switch.c): when the game's thread
+ * has stopped sampling its pad while its VBlanks go on -- a loop of the game's that never comes
+ * back to its frame -- it asks for the chain of calls the thread is in (io.h) and prints each
+ * sample taken to present.log, raw beside an anchor's. Returns 1 when a sample was printed. */
+int khdays_events_stall(double now);
+#endif
+
 #endif

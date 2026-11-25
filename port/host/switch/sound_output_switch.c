@@ -212,6 +212,9 @@ static void *sound_thread(void *unused)
      * OUT_SAMPLES stereo frames, the rest is padding. */
     static int16_t frames[BUFFERS][0x1000 / sizeof(int16_t)] __attribute__((aligned(0x1000)));
     int queued = 0, next_buffer = 0;
+    khdays_switch_sys_pin(2, "the sound thread");
+    /* above the compose helper it shares core 2 with: a picture's half takes tens of ms, the ring holds 40 */
+    khdays_switch_sys_raise(2, "the sound thread");
     unsigned passed = 0;
     (void)unused;
     if (!khdays_switch_sys_audout_open()) {

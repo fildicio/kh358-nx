@@ -1,5 +1,7 @@
 # Nintendo Switch Port Plan — khdays-port on libnx + deko3d (AI-assisted)
 
+> **Next agent: read `HANDOFF.md` first** (loop, pitfalls, current state, next steps).
+
 **Status (2026-11-19): Phases 0–2 are built.** `scripts/build-switch.sh` produces
 `build-switch/khdays.nro` (19 MB) from the whole game — 24,411 sources, every portable
 file compiled unchanged behind the shims of `port/host/switch/include`, every
@@ -331,6 +333,18 @@ sdmc:/switch/khdays/
 
 - Docked/handheld resolution switch on `appletGetOperationMode` change;
   60 FPS perf pass (frame pacing with vsync; drop to 30 gracefully).
+- **HD cutscenes — `movie_hd_switch.c`** (todo; `movie_hd_stub.c` refuses
+  every open today, so the DS's MobiClip movies play). The HD collection's
+  videos are 142 files `hdNNN.mp4` (~6 GB) in `data/cutscenes/cinematics/`,
+  as on the PC (`sdmc:/switch/khdays/data/cutscenes/cinematics/` on the
+  card): H.264 High 1280x720 30 fps (~4.6 Mbit/s) with AAC-LC stereo 48 kHz.
+  Implement `movie_hd.h` the way `movie_hd_win.c` does (shared
+  `runtime/movies/movie_hd.c` unchanged): decode with FFmpeg — first NVDEC
+  through an nvtegra-enabled FFmpeg (as NXMP uses), software
+  `switch-ffmpeg` from devkitPro portlibs as the fallback (720p30 fits in
+  three A57 cores, tight) — upload frames as a deko3d texture (YUV→RGB in
+  the shader) and feed the audio to `sound_output_switch.c` at the movies'
+  gain (`khdays_hd_set_gain`).
 - `README.md`: Switch section (build with the Docker image, package, no
   copyrighted assets shipped — the ROM stays on `sdmc:/:` and is never
   bundled or committed).

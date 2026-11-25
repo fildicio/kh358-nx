@@ -19,9 +19,11 @@
  * with the window's own line, for the pacing pass that follows. */
 #include "../render/onescreen.h"
 #include "present_deko3d.h"
+#include "switch_sys.h"
 
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
+#include "../../gfx/character_shadow.h"
 #include "../../gpu/gpu3d.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/mods/textures.h"
@@ -29,6 +31,8 @@
 #include "../../ui/elements.h"
 
 #include <math.h>
+#include <pthread.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -329,6 +333,7 @@ static double seconds_now(void)
 }
 
 static unsigned timed_frames;
+static int last_has3d, last_npolys;
 static double raster_ms, compose_ms, pass_ms; /* the whole-life averages' windows, said every 300 */
 
 /* The field's room change (the package's `field_wipe`): a quad of the world's shape, over the DS's
@@ -426,19 +431,163 @@ static void paint_wipe(int columns)
     }
 }
 
-/* Makes the one picture into `picture` (`columns` x 192): the two sources split-composed from the
- * package, the 3D rasterized at the same width, then the pass's steps per texel. */
-static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
-{
-    const int upper = p->upper;
-    const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
-    const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
-    uint32_t masters, frame_colour;
-    const double at_raster = seconds_now();
+/* The list as the PC's raster3d draws it at `columns` (gpu_raster3d.c's draw): a picture drawn over the
+ * whole DS view in screen space (a fade, Sora's memories) stretched from 256 columns to the width
+ * (stretch_overlay), then every vertex moved by the target's origin -- the game's columns run from
+ * -(columns - 256) / 2, the target's from 0. (The menus' and the game over's HUD shapes, place_hud,
+ * are not placed yet: those HUD pieces stay where the game draws them.) */
+static KhdaysG3dVertex *placed_verts;
+static int32_t placed_room;
 
-    package_pages(p);
-    split_upper = upper;
-    if (has3d) {
+static int overlay_polygon(const KhdaysG3dPolygon *p, const KhdaysG3dVertex *v)
+{
+    if ((p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER)) || p->count <= 0) {
+        return 0;
+    }
+    for (int k = 0; k < p->count; ++k) {
+        if (v[p->first + k].w != 4096.0f) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, KhdaysG3dList *out)
+{
+    const float origin = (float)((columns - W) / 2);
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    int any = 0, stretch;
+    if (columns <= W || list->nverts <= 0) {
+        return list;
+    }
+    if (list->nverts > placed_room) {
+        KhdaysG3dVertex *grown = (KhdaysG3dVertex *)realloc(placed_verts, sizeof(*grown) * (size_t)list->nverts * 2);
+        if (grown == NULL) {
+            return list;
+        }
+        placed_verts = grown;
+        placed_room = list->nverts * 2;
+    }
+    memcpy(placed_verts, list->verts, sizeof(*placed_verts) * (size_t)list->nverts);
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        if (p->first < 0 || p->first + p->count > list->nverts || !overlay_polygon(p, list->verts)) {
+            continue;
+        }
+        for (int k = 0; k < p->count; ++k) {
+            const float x = list->verts[p->first + k].x;
+            x0 = x < x0 ? x : x0;
+            x1 = x > x1 ? x : x1;
+        }
+        y0 = p->ymin < y0 ? p->ymin : y0;
+        y1 = p->ymax > y1 ? p->ymax : y1;
+        any = 1;
+    }
+    stretch = any && x0 <= 0.5f && x1 >= (float)W - 0.5f && y0 <= 0.5f && y1 >= (float)H - 0.5f;
+    if (stretch) {
+        const float k = (float)columns / (float)W, mid = (float)W / 2.0f;
+        for (int i = 0; i < list->npolys; ++i) {
+            const KhdaysG3dPolygon *p = &list->polys[i];
+            if (p->first < 0 || p->first + p->count > list->nverts || !overlay_polygon(p, list->verts)) {
+                continue;
+            }
+            for (int j = 0; j < p->count; ++j) {
+                placed_verts[p->first + j].x = mid + (list->verts[p->first + j].x - mid) * k;
+            }
+        }
+    }
+    for (int v = 0; v < list->nverts; ++v) {
+        placed_verts[v].x += origin;
+    }
+    *out = *list;
+    out->verts = placed_verts;
+    return out;
+}
+
+/* A helper thread on the third core (khdays_switch_sys_pin) that takes half of each picture's work:
+ * the other engine's composition while this thread rasterizes the 3D and composes the first, then
+ * the lower half of the pass's rows. Each job reads the frame's state below; the compose keeps its
+ * own per thread (compose_cpu.c's KD_THREAD), the pass only reads what both share. With no helper
+ * (its thread would not start) both halves run here, one after the other. */
+typedef void (*Job)(void);
+static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_go = PTHREAD_COND_INITIALIZER, job_done = PTHREAD_COND_INITIALIZER;
+static Job job_fn;
+static unsigned job_given, job_finished;
+static int helper_state; /* 0 not started, 1 running, -1 would not start */
+
+static void *helper_main(void *unused)
+{
+    unsigned seen = 0;
+    (void)unused;
+    khdays_switch_sys_pin(2, "the compose helper");
+    for (;;) {
+        Job fn;
+        pthread_mutex_lock(&job_lock);
+        while (job_given == seen) {
+            pthread_cond_wait(&job_go, &job_lock);
+        }
+        seen = job_given;
+        fn = job_fn;
+        pthread_mutex_unlock(&job_lock);
+        fn();
+        pthread_mutex_lock(&job_lock);
+        job_finished = seen;
+        pthread_cond_broadcast(&job_done);
+        pthread_mutex_unlock(&job_lock);
+    }
+    return NULL;
+}
+
+static void run_both(Job helper, Job here)
+{
+    unsigned want;
+    if (helper_state == 0) {
+        pthread_t thread;
+        helper_state = pthread_create(&thread, NULL, helper_main, NULL) == 0 ? 1 : -1;
+        if (helper_state < 0) {
+            log_present("one: the compose helper would not start: one core composes");
+        }
+    }
+    if (helper_state < 0) {
+        helper();
+        here();
+        return;
+    }
+    pthread_mutex_lock(&job_lock);
+    job_fn = helper;
+    want = ++job_given;
+    pthread_cond_signal(&job_go);
+    pthread_mutex_unlock(&job_lock);
+    here();
+    pthread_mutex_lock(&job_lock);
+    while (job_finished != want) {
+        pthread_cond_wait(&job_done, &job_lock);
+    }
+    pthread_mutex_unlock(&job_lock);
+}
+
+/* The picture being made, as the jobs read it. */
+static struct {
+    const KhdaysFramePackage *p;
+    const KhdaysOneScreenDraw *one;
+    int columns, has3d;
+    uint32_t masters, frame_colour;
+} job;
+
+static void compose_engine(int e)
+{
+    memcpy(desc_copy[e], job.p->desc2d[e], sizeof(desc_copy[e]));
+    desc_copy[e][KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* the pass's sources: gfx_render.c's */
+    khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
+}
+
+static void raster_3d(void)
+{
+    const KhdaysFramePackage *p = job.p;
+    const int columns = job.columns;
+    const double at_raster = seconds_now();
+    if (job.has3d) {
         if (gpu3d == NULL || gpu3d_columns != columns) {
             if (gpu3d != NULL) {
                 khdays_gpu3d_close(gpu3d);
@@ -447,55 +596,101 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
             gpu3d_columns = columns;
         }
         if (gpu3d != NULL) {
-            khdays_gpu3d_draw(gpu3d, &p->list3d, p->io3d, &pages, raster3d);
+            /* gpu3d.c reads the registers by their offsets from 0x04000000 (display.c hands it the whole
+             * I/O area); the package carries DISP3DCNT and the 0x300-0x3ff block, put back in place */
+            static uint8_t io[0x400];
+            KhdaysG3dList placed;
+            io[0x60] = (uint8_t)p->disp3dcnt;
+            io[0x61] = (uint8_t)(p->disp3dcnt >> 8);
+            memcpy(io + 0x300, p->io3d, sizeof(p->io3d));
+            khdays_gpu3d_draw(gpu3d, placed_list(&p->list3d, columns, &placed), io, &pages, raster3d);
         }
     }
-    if (!has3d || gpu3d == NULL) {
+    if (!job.has3d || gpu3d == NULL) {
         memset(raster3d, 0, sizeof(raster3d));
     }
     raster_ms += seconds_now() - at_raster;
+}
+
+static void first_half(void)
+{
+    raster_3d();
+    compose_engine(0);
+}
+
+static void second_half(void)
+{
+    compose_engine(1);
+}
+
+static void pass_rows(int y0, int y1)
+{
+    const KhdaysOneScreenDraw *one = job.one;
+    const int columns = job.columns;
+    const uint rule = (uint)one->rule, shape_count = (uint)one->shape_count;
+    const uint a_upper = job.p->upper == 0 ? 1u : 0u;
+    const float half = (float)columns / 2.0f;
+    const int show3d = job.has3d && one->hide3d_all == 0;
+    for (int y = y0; y < y1; ++y) {
+        for (int x = 0; x < columns; ++x) {
+            const uint c = ko_pixel((float)x + 0.5f, (float)y + 0.5f, 1.0f, x3d_at(show3d, raster3d, columns, x, y),
+                                    shape_count, rule, job.masters, backdrop_at(one, job.frame_colour, columns, x, y),
+                                    half, a_upper);
+            /* the pass's red-first word to the present's 0x00RRGGBB rows */
+            picture[y * columns + x] = (c & 0xffu) << 16 | (c & 0xff00u) | (c & 0xff0000u) >> 16;
+        }
+    }
+}
+
+static void pass_top(void)
+{
+    pass_rows(0, H / 2);
+}
+
+static void pass_bottom(void)
+{
+    pass_rows(H / 2, H);
+}
+
+/* Makes the one picture into `picture` (`columns` x 192): the two sources split-composed from the
+ * package, the 3D rasterized at the same width, then the pass's steps per texel. */
+static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
+{
+    const int upper = p->upper;
+    const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
+    const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
+
+    package_pages(p);
+    split_upper = upper;
+    job.p = p;
+    job.one = one;
+    job.columns = columns;
+    job.has3d = has3d;
+    {
+        const double at_compose = seconds_now();
+        run_both(second_half, first_half);
+        compose_ms += seconds_now() - at_compose;
+    }
+    last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);
+    last_npolys = p->list3d.npolys;
 
     /* The room change's quad, in the list the picture was drawn from, when the field's 3D shows in
      * it (gpu_present.c's condition: the field's screen, engine A's, its 3D rastered). */
     find_wipe(has3d && p->field_wipe && one->frame == (int)KOS_UPPER && p->upper == 0 ? &p->list3d : NULL);
 
-    {
-        const double at_compose = seconds_now();
-        for (int e = 0; e < 2; ++e) {
-            memcpy(desc_copy[e], p->desc2d[e], sizeof(desc_copy[e]));
-            desc_copy[e][KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* the pass's sources: gfx_render.c's */
-            khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
-        }
-        compose_ms += seconds_now() - at_compose;
-    }
-
-    masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
+    job.masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
     {
         /* the frame colour (BGR555) widened to 8-bit channels, as kd_fine does */
         const uint32_t bd =
             (one->frame == (int)KOS_UPPER ? desc_upper[KD_BACKDROP] : desc_lower[KD_BACKDROP]) & 0x7fffu;
         const uint32_t r = bd & 31u, g = (bd >> 5) & 31u, b = (bd >> 10) & 31u;
-        frame_colour = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16);
+        job.frame_colour = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16);
     }
     pass_shapes = one->shapes;
     pass_keys = one->keys;
-
     {
         const double at_pass = seconds_now();
-        const uint rule = (uint)one->rule, shape_count = (uint)one->shape_count;
-        const uint a_upper = upper == 0 ? 1u : 0u;
-        const float half = (float)columns / 2.0f;
-        const int hide = one->hide3d_all != 0;
-        for (int y = 0; y < H; ++y) {
-            for (int x = 0; x < columns; ++x) {
-                const uint c =
-                    ko_pixel((float)x + 0.5f, (float)y + 0.5f, 1.0f,
-                             x3d_at(has3d && !hide, raster3d, columns, x, y), shape_count, rule, masters,
-                             backdrop_at(one, frame_colour, columns, x, y), half, a_upper);
-                /* the pass's red-first word to the present's 0x00RRGGBB rows */
-                picture[y * columns + x] = (c & 0xffu) << 16 | (c & 0xff00u) | (c & 0xff0000u) >> 16;
-            }
-        }
+        run_both(pass_bottom, pass_top);
         pass_ms += seconds_now() - at_pass;
     }
 
@@ -543,9 +738,11 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         one_made = 1;
         khdays_present_one(picture, columns);
         if (++timed_frames % 300 == 0) {
-            log_present("one: %u pictures, raster %.1f compose %.1f pass %.1f ms each, %d columns, %d shapes",
+            log_present("one: %u pictures, raster %.1f compose %.1f pass %.1f ms each, %d columns, %d shapes, "
+                        "3d flags %x, %d polys, rule %d",
                         timed_frames, raster_ms / 300.0 * 1000.0, compose_ms / 300.0 * 1000.0,
-                        pass_ms / 300.0 * 1000.0, columns, draw.shape_count);
+                        pass_ms / 300.0 * 1000.0, columns, draw.shape_count, last_has3d, last_npolys,
+                        draw.rule);
             raster_ms = compose_ms = pass_ms = 0.0;
         }
         return;

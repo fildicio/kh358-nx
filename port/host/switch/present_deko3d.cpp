@@ -15,9 +15,11 @@
 #include <switch.h>
 
 #include <cstddef>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <pthread.h>
 
 #include "../render/two_screens.h"
 #include "present_vert_dksh.h"
@@ -82,10 +84,56 @@ struct Present {
 
 Present present;
 
-/* The SD is the one place this port's words reliably reach: a release deko3d drops the
- * DK_WARNING lines that carry a GPU fault's reason, and the game run from its shortcut has no
- * console for stderr either. One line at a time, opened and closed so a crash loses none.
- * extern "C" that the portable C files can report through it too. */
+/* Whether a line reached the card's file that the card has not been told of. */
+static std::atomic<bool> log_dirty{false};
+
+/* The lines of present.log and the card. The SD is the one place this port's words reliably
+ * reach: a release deko3d drops the DK_WARNING lines that carry a GPU fault's reason, and the game
+ * run from its shortcut has no console for stderr either. A line used to open the file, write
+ * itself and close it on its caller's thread -- the game's thread mid-frame, the window's between
+ * two presents -- and each was a wait as long as the card took (24 Nov: a line a second asked of
+ * the game's thread in the new game, the file system committed twice a second under it). Now a
+ * line only lands in the ring below, and the committer's thread (window_switch.c) writes the ring
+ * to the file and tells the card: no thread that runs the game or the screen waits on the card.
+ * Until that thread is up -- and if it never comes -- a line writes itself, as every line did. */
+namespace {
+
+constexpr unsigned kLogLines = 96;  /* lines that may wait; past these the oldest gives way */
+constexpr unsigned kLogBytes = 240; /* a line's room, its end mark included */
+constexpr uint64_t kCommitNs = 450000000ull; /* the card is told at most twice a second */
+char log_ring[kLogLines][kLogBytes];
+char log_take[kLogLines][kLogBytes]; /* the writer's copy of the waiting lines */
+unsigned log_next;  /* the next line's slot */
+unsigned log_count; /* lines waiting, the oldest first */
+unsigned log_dropped;
+pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;      /* the ring's */
+pthread_mutex_t log_file_lock = PTHREAD_MUTEX_INITIALIZER; /* the file's, and the card's */
+bool log_async = false; /* the committer's thread is up: a line waits for it */
+FILE *log_file = nullptr; /* open from the first line to the session's end */
+uint64_t log_committed_at = 0;
+
+/* One line to the file. */
+void log_line(const char *line)
+{
+    if (log_file == nullptr) {
+        log_file = fopen("sdmc:/switch/khdays/present.log", "a");
+        if (log_file == nullptr) {
+            static bool told;
+            if (!told) {
+                told = true;
+                fprintf(stderr, "present: present.log would not open on the card\n");
+            }
+            return;
+        }
+    }
+    fputs(line, log_file);
+    fputc('\n', log_file);
+    log_dirty.store(true);
+}
+
+} // namespace
+
+/* extern "C" that the portable C files can report through it too. */
 extern "C" void log_present(const char *format, ...)
 {
     va_list args;
@@ -94,13 +142,85 @@ extern "C" void log_present(const char *format, ...)
     vfprintf(stderr, format, args);
     va_end(args);
     fputc('\n', stderr);
-    if (FILE *log = fopen("sdmc:/switch/khdays/present.log", "a")) {
-        va_start(args, format);
-        vfprintf(log, format, args);
-        va_end(args);
-        fputc('\n', log);
-        fclose(log);
+
+    if (!log_async) {
+        if (FILE *log = fopen("sdmc:/switch/khdays/present.log", "a")) {
+            va_start(args, format);
+            vfprintf(log, format, args);
+            va_end(args);
+            fputc('\n', log);
+            fclose(log);
+            log_dirty.store(true);
+        }
+        return;
     }
+    va_start(args, format);
+    pthread_mutex_lock(&log_lock);
+    vsnprintf(log_ring[log_next], kLogBytes, format, args);
+    va_end(args);
+    log_next = (log_next + 1) % kLogLines;
+    if (log_count < kLogLines) {
+        ++log_count;
+    } else {
+        ++log_dropped; /* the oldest line's slot is the one this took */
+    }
+    pthread_mutex_unlock(&log_lock);
+}
+
+/* The committer's thread is up (window_switch.c): from now a line waits for it. */
+extern "C" void khdays_present_log_async(int on)
+{
+    log_async = on != 0;
+}
+
+/* The waiting lines to the file, and the card told of them (fsdevCommitDevice: the console keeps
+ * what was written in its cache until something commits the file system -- a game that freezes and
+ * is switched off by its button takes the whole session's log with it otherwise). The lines go to
+ * the file each call; the card is told when `force` is not 0, or at most twice a second otherwise,
+ * so the game's own reads of the card wait on a commit as seldom as may be. Returns 1 when the
+ * card was told. */
+extern "C" int khdays_present_log_commit(int force)
+{
+    unsigned taken = 0, dropped = 0;
+    int committed = 0;
+
+    pthread_mutex_lock(&log_file_lock);
+    pthread_mutex_lock(&log_lock);
+    for (; taken < log_count; ++taken) {
+        memcpy(log_take[taken], log_ring[(log_next + kLogLines - log_count + taken) % kLogLines], kLogBytes);
+    }
+    log_count = 0;
+    dropped = log_dropped;
+    log_dropped = 0;
+    pthread_mutex_unlock(&log_lock);
+    for (unsigned i = 0; i < taken; ++i) {
+        log_line(log_take[i]);
+    }
+    if (dropped != 0) {
+        char line[kLogBytes];
+        snprintf(line, sizeof(line), "present: %u lines came faster than the card and were dropped", dropped);
+        log_line(line);
+    }
+    if (log_file != nullptr) {
+        fflush(log_file);
+    }
+    if (log_dirty.load() && (force || armTicksToNs(armGetSystemTick() - log_committed_at) >= kCommitNs)) {
+        log_committed_at = armGetSystemTick();
+        log_dirty.store(false);
+        if (fsdevCommitDevice("sdmc") != 0) {
+            static bool told;
+            if (!told) {
+                told = true;
+                log_line("present: the card's file system would not commit present.log");
+                if (log_file != nullptr) {
+                    fflush(log_file);
+                }
+            }
+        }
+        committed = 1;
+    }
+    pthread_mutex_unlock(&log_file_lock);
+    return committed;
 }
 
 /* Everything the data pool holds, by its offset in it. */
@@ -511,7 +631,7 @@ void khdays_present_frame(const void *upper, const void *lower)
             present.stage_max[i] = stage_ns[i];
         }
     }
-    if (++present.frames % 300 == 0) {
+    if (++present.frames % 120 == 0) {
         /* where the window thread's time went since the last line (each stage's average and its
          * worst, milliseconds) -- a present that takes a few of those is the screen's stall, and
          * whether the frame had anything in it: every 16th pixel of each screen that is not black,
@@ -636,7 +756,7 @@ void khdays_present_one(const void *picture, int columns)
             present.stage_max[i] = stage_ns[i];
         }
     }
-    if (++present.frames % 300 == 0) {
+    if (++present.frames % 120 == 0) {
         unsigned lit = 0;
         for (unsigned i = 0; i < (unsigned)columns * ScreenH; i += 16) {
             lit += ((const uint32_t *)picture)[i] != 0;

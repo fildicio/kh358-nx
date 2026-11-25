@@ -1,0 +1,63 @@
+# Handoff — Switch port (next agent, start here)
+
+Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
+
+## Loop
+
+1. Build: `scripts/build-switch.sh` (Docker `devkitpro/devkita64`, Release `-O3`).
+   It must print `tls-check: PASS`; a FAIL means the composer will crash at boot.
+2. Deploy (SD mounted at `/Volumes/SWITCH SD`):
+   ```sh
+   cd "/Volumes/SWITCH SD/switch/khdays/"
+   mv present.log present.log.prevN   # next free N (prev13 is taken)
+   cp <repo>/build-switch/khdays.nro . && cmp khdays.nro <repo>/build-switch/khdays.nro && sync
+   ```
+3. The user plays on hardware and brings the SD back. Evidence to read:
+   - `sdmc:/switch/khdays/present.log` (frame times every 300 frames, thread pins/priorities, sound "dropped")
+   - crash reports: `/Volumes/SWITCH SD/atmosphere/crash_reports/`
+   - screenshots: `/Volumes/SWITCH SD/emuMMC/RAW1/Nintendo/Album/<yyyy>/<mm>/<dd>/`
+4. Find the root cause from the evidence, fix it, and repeat.
+
+## Rules learned the hard way
+
+- **LP64:** the game's generated C assumed a 32-bit `long`. `scripts/normalize-gen-gcc.py`
+  (`normalize_long`) rewrites `long` to `int` in the generated sources. Translator-level fixes go
+  there; you can re-run it in place on `build/port/gen-nx/rewritten`. Sources are regenerated only
+  if `build/port/gen-nx/sources.cmake` is missing.
+- **3D registers:** `port/gpu/gpu3d.c` reads I/O as offsets from 0x04000000. A package's `io3d`
+  starts at 0x04000300, so `onescreen_switch.c` builds a 0x400-byte register image (`raster_3d`).
+- **Wide screen:** game 3D vertices are shifted by `(columns-256)/2`, and full-screen overlays are
+  stretched (`placed_list` in `onescreen_switch.c`, ported from `port/host/render/gpu_raster3d.c`).
+  `place_hud`/`place_all` (game-over and menu 3D shapes) are **not ported yet**.
+- **Threads:** game on core 0, window on core 1, sound and the compose helper on core 2
+  (`khdays_switch_sys_pin`). The sound thread is raised 2 priority steps
+  (`khdays_switch_sys_raise`; lower number = higher priority on Horizon) so it isn't starved.
+- **gpu3d state is `_Thread_local`:** the game thread (captures in `display.c`) and the window
+  thread both rasterize.
+- Never commit game assets or the cover icon (`port/switch/resources/` stays local).
+- Commit trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
+
+## State at handoff (2026-11-25)
+
+Working on hardware: boot, intro, field, 3D drawing, origin shift, multicore compose.
+
+Shipped in the last build but **not yet verified on hardware**:
+- music breaking: sound thread priority raise
+- occasional flashes: `gpu3d.c` statics made `_Thread_local`
+
+## Next steps, in order
+
+1. Verify the two fixes above from the next `present.log`: "dropped" should stay about 0, and a
+   `priority:` line should show the sound thread raised. If the flashes remain, ask the user when
+   they happen; suspects are the switch between one-screen and two-screen pictures
+   (`window_switch.c` `one_screen_on`) and the `makes_picture` switching.
+2. Confirm the black band on the right is gone and the day number sits in the right place.
+3. Restore `sdmc:/.../newgame1_2_0.txt` from `.off` and retest the difficulty-screen subtitle freeze.
+4. Port `place_hud`/`place_all` into `onescreen_switch.c`.
+5. Put the diagnostics behind a flag (the hang trap in `window_switch.c`, script/load trace in
+   `diag_stub.c`, stall sampler).
+6. **Phase 3, for 60 fps:** move the 3D raster, then the 2D compose and the one-screen pass, onto
+   deko3d (see `PORTING_PLAN.md` Phase 3, M1–M4). Today only the present uses the GPU. Current
+   frame costs are about 36–77 ms for compose+raster and 5–10 ms for the pass.
+7. Later: the HD cutscene player (`movie_hd_switch.c`, Phase 4), HD 2D, optional PS3-asset mods
+   (`mods/<Mod>/sounds/strm/X.ogg` already works; the user supplies their own assets).

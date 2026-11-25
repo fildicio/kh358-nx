@@ -396,6 +396,10 @@ static void share_stick(const KhdaysInputSnapshot *s)
     khdays_net_set_stick(&stick);
 }
 
+/* The buttons the last pad sample handed the game, after every port menu that could take some
+ * of them: newgame.c's ngm diagnostic reads it beside the game's own pad state. */
+u16 khdays_input_delivered;
+
 void khdays_input_pad_sample(void)
 {
     khdays_autosave_frame(); /* an owed autosave, before the save list maps the game's slots */
@@ -441,6 +445,7 @@ void khdays_input_pad_sample(void)
     latched = khdays_scripts_buttons(latched);       /* a mod's screen, the title's mods' prompt */
     latched = khdays_mission_start_buttons(latched); /* a mod's mission.start presses the camp's own way */
     latched = (u16)khdays_plugins_buttons(latched);  /* the native plugins read them, and may hide some */
+    khdays_input_delivered = latched; /* the ngm diagnostic's line, what the game really gets */
     latched_unread = 1;
     ++pad_samples;
     khdays_host_latency_sampled(last_frame);
@@ -479,9 +484,17 @@ u16 khdays_input_xy(void)
     return xy_word(pressed());
 }
 
+/* The touch panel's asks, told by the Switch's beat line (events.c): every one the ARM7 made,
+ * and where it went -- the HD movie's gate, the host asked with no stylus down, a touch served.
+ * The game's thread writes them alone; the beat reads them between two of its instructions. */
+unsigned khdays_input_touch_asks, khdays_input_touch_movie, khdays_input_touch_host,
+    khdays_input_touch_touched;
+
 int khdays_input_touch(int *x, int *y)
 {
+    ++khdays_input_touch_asks;
     if (khdays_movie_hd_running()) {
+        ++khdays_input_touch_movie;
         return 0; /* the player's input is not the game's while an HD video plays (or is about to) */
     }
     if (script_touch_x >= 0) {
@@ -489,5 +502,10 @@ int khdays_input_touch(int *x, int *y)
         *y = script_touch_y;
         return 1;
     }
-    return khdays_host_touch(x, y);
+    if (khdays_host_touch(x, y)) {
+        ++khdays_input_touch_touched;
+        return 1;
+    }
+    ++khdays_input_touch_host;
+    return 0;
 }

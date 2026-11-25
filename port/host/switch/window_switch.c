@@ -9,10 +9,12 @@
 #include "present_deko3d.h"
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
+#include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -106,24 +108,41 @@ static uint16_t pad_buttons(uint64_t down)
 /* The stylus on the lower screen: the touch panel's pixels mapped into the screen's rectangle. */
 static void touch_state(uint16_t *x, uint16_t *y, uint8_t *touching)
 {
+    static uint8_t was_touching; /* the press the next block's own line reports */
     int32_t touch_x, touch_y;
     int rx, ry, rw, rh;
     *touching = 0;
     *x = *y = 0;
     if (!khdays_switch_sys_touch(&touch_x, &touch_y)) {
+        was_touching = 0;
         return;
     }
     khdays_present_screen_rect(1, &rx, &ry, &rw, &rh);
     if (rw <= 0 || rh <= 0) {
+        was_touching = 0;
         return;
     }
     *x = (uint16_t)((int)touch_x - rx) * W / (uint16_t)rw;
     *y = (uint16_t)((int)touch_y - ry) * H / (uint16_t)rh;
     if (*x >= W || *y >= H) {
         *x = *y = 0;
+        if (!was_touching) {
+            /* a press on the glass that is not on the game's lower screen: where it landed,
+             * so "the tap did nothing" says whether it missed the drawn screen or died deeper */
+            log_present("touch: the pad's raw %d,%d is outside the rect %d,%d %dx%d, ignored",
+                        (int)touch_x, (int)touch_y, rx, ry, rw, rh);
+        }
+        was_touching = 0;
         return;
     }
     *touching = 1;
+    if (!was_touching) {
+        /* each press's own line: the raw place on the glass and the dot it maps to, so a tap
+         * that never selects says which step lost it -- the pad, the rect, or the game itself */
+        log_present("touch: the pad's raw %d,%d in the rect %d,%d %dx%d is dot %u,%u",
+                    (int)touch_x, (int)touch_y, rx, ry, rw, rh, *x, *y);
+    }
+    was_touching = 1;
 }
 
 /* Polls the pad and the touch screen, publishes the snapshot. */
@@ -142,6 +161,14 @@ static void poll_input(void)
         snapshot.sticks[s][1] = (int16_t)sticks[s][1];
     }
     touch_state(&snapshot.touch_x, &snapshot.touch_y, &snapshot.touching);
+    {
+        static uint16_t was_held; /* each new press's own line: what the player actually pressed */
+        const uint16_t pressed_now = (uint16_t)(snapshot.ds_buttons & (uint16_t)~was_held);
+        if (pressed_now != 0) {
+            log_present("pad: %04x pressed, %04x held", pressed_now, snapshot.ds_buttons);
+        }
+        was_held = snapshot.ds_buttons;
+    }
     pthread_mutex_lock(&input_lock);
     khdays_press_edges_note(&edges, input.ds_buttons, snapshot.ds_buttons);
     input = snapshot;
@@ -164,26 +191,100 @@ static double seconds_now(void)
 void khdays_beat_line(char *line, int size);
 void khdays_beat_threads(char *line, int size);
 
+/* present.log's lines reach the card here and only here: a line waits in a ring
+ * (present_deko3d.cpp's log_present) and this thread writes the waiting ones to the file, telling
+ * the card at most twice a second (khdays_present_log_commit) -- the console keeps what was written
+ * in its cache until something commits the file system, and a game that freezes and is switched
+ * off by its button takes the whole session's log with it otherwise. Off the window's thread and
+ * the game's: a line written where it was asked was a wait as long as the card takes, there with
+ * no pad polled, here mid-frame. */
+static void *log_committer(void *unused)
+{
+    (void)unused;
+    while (!atomic_load(&closing)) {
+        struct timespec tenth = {0, 100 * 1000 * 1000};
+        nanosleep(&tenth, NULL);
+        khdays_present_log_commit(0);
+    }
+    return NULL;
+}
+
+/* The console asked the game to leave -- the home menu's close, the power menu's turn-off: libnx's
+ * AppletMsg_Exit, which nothing pumped before, so a game hung in a loop of its own could be
+ * switched off only by holding the power button down (24 Nov: the new game's difficulty, frozen).
+ * The game's thread is not waited for: one still in its frame loop ends the frame it is on in the
+ * half second the log's last lines take to the card (a save is written whole, a file at a time:
+ * one cut short leaves the old file), and a stalled one (events.c's stall) needs none. */
+static void leave_when_asked(void)
+{
+    struct timespec moment = {0, 500 * 1000 * 1000};
+
+    log_present("window: the console asks to leave, the game's frame %u", khdays_input_game_frames());
+    nanosleep(&moment, NULL);
+    khdays_present_log_commit(1); /* the card before hbmenu's */
+    exit(0);
+}
+
+/* A game thread whose VBlanks stopped for good (24 Nov: the field's start, twice) is in no frame
+ * loop the stall sampler can ask, and the console would not pause it for a look: the window
+ * crashes the app on purpose instead, so Atmosphère's crash report (atmosphere/crash_reports)
+ * holds every thread's call stack -- the stuck game's too. A loop of the window's that slept
+ * more than a second (the home menu suspends the whole app) restarts the count. */
+static void hang_trap(double now)
+{
+    static double looked_at, moved_at;
+    static u32 vblanks;
+    const u32 count = khdays_events_vblank_count();
+
+    if (count == 0u || looked_at == 0.0 || now - looked_at > 1.0 || count != vblanks) {
+        moved_at = now;
+        vblanks = count;
+    }
+    looked_at = now;
+    if (now - moved_at >= 15.0) {
+        volatile u32 *volatile nowhere = (u32 *)(uintptr_t)8u;
+
+        log_present("hang: no VBlank for 15 s at vblank %u: crashing for the crash report's stacks", count);
+        khdays_present_log_commit(1);
+        *nowhere = 0u;
+    }
+}
+
 static void *window_thread(void *unused)
 {
     unsigned waits = 0, presents = 0;
     double beat_at = seconds_now();
+    double composed_ms = 0.0, composed_worst = 0.0; /* each composed frame's cost, this beat's */
+    unsigned composed = 0;
     (void)unused;
+    khdays_switch_sys_pin(1, "the window thread"); /* the game's thread keeps core 0 */
     for (;;) {
+        double now;
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
-        {
-            const double now = seconds_now();
-            if (now - beat_at >= 5.0) {
-                char line[512];
-                beat_at = now;
-                khdays_beat_line(line, (int)sizeof(line));
-                log_present("beat: %s", line);
-                khdays_beat_threads(line, (int)sizeof(line));
-                log_present("beat2: %s", line);
-            }
+        if (!khdays_switch_sys_running()) {
+            leave_when_asked();
         }
+        now = seconds_now();
+        if (now - beat_at >= 5.0) {
+            char line[512];
+            beat_at = now;
+            khdays_beat_line(line, (int)sizeof(line));
+            log_present("beat: %s", line);
+            khdays_beat_threads(line, (int)sizeof(line));
+            log_present("beat2: %s", line);
+            /* where the window's own time went since its last word: each frame it composed (the
+             * one-screen picture made of the package and shown: onescreen_switch.c,
+             * present_deko3d.cpp) against all it showed and the loops that found nothing to show */
+            log_present("window: %u frames composed, %.1f ms each (worst %.1f), %u presents, %u waits",
+                        composed, composed != 0 ? composed_ms / (double)composed : 0.0, composed_worst,
+                        presents, waits);
+            composed = 0;
+            composed_ms = composed_worst = 0.0;
+        }
+        khdays_events_stall(now);
+        hang_trap(now);
         poll_input();
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
             /* the newest finished package: the swap hands the one the window held back to the
@@ -191,7 +292,18 @@ static void *window_thread(void *unused)
             const KhdaysFramePackage *package;
             package_host = atomic_exchange(&package_mailbox, package_host) & 3;
             package = frame_packages[package_host];
-            khdays_onescreen_switch_frame(package);
+            {
+                /* what one composed frame costs the window's thread: said with the beat */
+                const double at = seconds_now();
+                double cost;
+                khdays_onescreen_switch_frame(package);
+                cost = (seconds_now() - at) * 1000.0;
+                ++composed;
+                composed_ms += cost;
+                if (cost > composed_worst) {
+                    composed_worst = cost;
+                }
+            }
             ++presents;
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
@@ -214,6 +326,7 @@ static void *window_thread(void *unused)
         }
     }
     khdays_present_stop();
+    khdays_present_log_commit(1); /* the present's last lines, on the card before hbmenu's */
     return NULL;
 }
 
@@ -245,11 +358,23 @@ int khdays_host_start(void)
         fprintf(stderr, "host: the window's event would not be made\n");
         return 0;
     }
+    khdays_switch_sys_pin(0, "the game's thread");
+    khdays_switch_sys_mark_game_thread(); /* this thread runs the game's contexts: the stall sampler pauses it */
+    {
+        void khdays_switch_trace_loads(void); /* diag_stub.c: the field scripts' loads in the log */
+        khdays_switch_trace_loads();
+    }
     if (pthread_create(&thread, NULL, window_thread, NULL) != 0) {
         fprintf(stderr, "host: no window thread\n");
         return 0;
     }
     pthread_detach(thread);
+    if (pthread_create(&thread, NULL, log_committer, NULL) == 0) {
+        pthread_detach(thread);
+        khdays_present_log_async(1); /* from now a line waits for that thread, not the card */
+    } else {
+        log_present("host: no thread to put present.log on the card: a freeze loses its lines");
+    }
     return 1;
 }
 
@@ -274,6 +399,18 @@ void khdays_host_close(void)
 void khdays_host_wake(void)
 {
     /* nothing is drawn but the frames themselves (no HD video of its own, no settings menu) */
+}
+
+void khdays_host_trace(const char *format, ...)
+{
+    /* one line, made whole first: log_present takes arguments of its own */
+    char line[512];
+    va_list args;
+
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    log_present("%s", line);
 }
 
 void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
@@ -378,12 +515,31 @@ void khdays_host_latency_sampled(uint32_t vblank)
 
 int khdays_host_touch(int *x, int *y)
 {
-    KhdaysInputSnapshot snapshot;
-    khdays_host_input_take(&snapshot);
-    if (!snapshot.touching) {
+    /* The touch panel reads the snapshot alone. khdays_host_input_take would take the button
+     * edges too, and the panel's sampling runs many times between the pad's once-a-frame read:
+     * every edge it took was a press the game's pad never saw -- the stylus turned on and the
+     * buttons went dead together, the new game's difficulty select the first victim. */
+    static uint32_t asks, told_at;
+    uint8_t touching;
+    uint16_t tx, ty;
+    pthread_mutex_lock(&input_lock);
+    touching = input.touching;
+    tx = input.touch_x;
+    ty = input.touch_y;
+    pthread_mutex_unlock(&input_lock);
+    if (asks == 0) {
+        log_present("touch: the game's first stylus ask");
+    }
+    ++asks;
+    if (touching && asks - told_at > 60) {
+        /* the first sample of a press, and at most one a second of asks while it holds */
+        told_at = asks;
+        log_present("touch: the game sees the stylus at dot %u,%u (ask %u)", tx, ty, asks);
+    }
+    if (!touching) {
         return 0;
     }
-    *x = snapshot.touch_x;
-    *y = snapshot.touch_y;
+    *x = tx;
+    *y = ty;
     return 1;
 }

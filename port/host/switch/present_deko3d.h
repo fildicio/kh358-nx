@@ -29,6 +29,17 @@ void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h);
 /* Waits until the display is done with everything submitted (nothing after, by design). */
 void khdays_present_stop(void);
 
+/* Puts present.log's lines on the card (log_present's): the waiting ones go to the file each call,
+ * and the card is told of them when `force` is not 0, or at most twice a second otherwise. Returns
+ * 1 when the card was told. */
+int khdays_present_log_commit(int force);
+
+/* The committer's thread is up (window_switch.c's log_committer): from this on a line of
+ * log_present only waits in a ring, and that thread writes it and tells the card -- no thread
+ * that runs the game or the screen waits on the card for a line. Before it, and if it never
+ * comes, a line writes itself. */
+void khdays_present_log_async(int on);
+
 #ifdef __cplusplus
 }
 #endif

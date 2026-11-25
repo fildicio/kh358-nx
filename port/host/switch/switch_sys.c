@@ -16,6 +16,11 @@ int khdays_switch_sys_pad_init(void)
 {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
+    /* The touch screen's shared memory is not active until this is asked for, and the npad
+     * path (padUpdate and its padGetButtons) never asks: only hidScanInput does, which this
+     * port does not use. Without it every hidGetTouchScreenStates read returns nothing --
+     * the taps were dead here, below every layer the last session hunted through. */
+    hidInitializeTouchScreen();
     padUpdate(&pad);
     return 1;
 }
@@ -181,9 +186,89 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
     }
 }
 
+int khdays_switch_sys_pin(int core, const char *who)
+{
+    const int before = (int)svcGetCurrentProcessorNumber();
+    const Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    int after;
+    svcSleepThread(YieldType_WithCoreMigration);
+    after = (int)svcGetCurrentProcessorNumber();
+    log_present("cores: %s on core %d, asked %d: 0x%x, now on %d", who, before, core, rc, after);
+    return R_SUCCEEDED(rc) ? after : -1;
+}
+
+void khdays_switch_sys_raise(int steps, const char *who)
+{
+    s32 priority = 0;
+    Result rc = svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
+    if (R_SUCCEEDED(rc)) {
+        rc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(priority - steps));
+    }
+    log_present("priority: %s from 0x%x to 0x%x: 0x%x", who, priority, priority - steps, rc);
+}
+
 void *khdays_switch_sys_event_create(void)
 {
     return khdays_switch_event_create(0);
+}
+
+/* The console's word on whether the game goes on (libnx's appletMainLoop): 0 once it asked the
+ * application to leave -- the home menu's close, the power menu's turn-off -- which is the
+ * application's to honour; a thread of its own that never comes back to its frame cannot. */
+int khdays_switch_sys_running(void)
+{
+    return appletMainLoop() ? 1 : 0;
+}
+
+static Handle game_thread = INVALID_HANDLE;
+
+void khdays_switch_sys_mark_game_thread(void)
+{
+    game_thread = threadGetCurHandle();
+}
+
+int khdays_switch_sys_inspect_game(void (*look)(const unsigned long long *regs, void *user), void *user)
+{
+    ThreadContext context;
+    Result rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+
+    static int told; /* the console's refusal, said once a run */
+
+    if (game_thread == INVALID_HANDLE) {
+        return 0;
+    }
+    rc = svcSetThreadActivity(game_thread, ThreadActivity_Paused);
+    if (R_FAILED(rc)) {
+        if (!told) {
+            told = 1;
+            log_present("stall: the console would not pause the game's thread, 0x%x", (unsigned)rc);
+        }
+        return 0;
+    }
+    /* the pause takes hold once the thread leaves its core: until then the read is refused */
+    for (int tries = 0; tries < 20; ++tries) {
+        rc = svcGetThreadContext3(&context, game_thread);
+        if (R_SUCCEEDED(rc)) {
+            break;
+        }
+        svcSleepThread(1000000);
+    }
+    if (R_SUCCEEDED(rc)) {
+        unsigned long long regs[9];
+        regs[0] = context.pc.x;
+        regs[1] = context.lr;
+        regs[2] = context.fp;
+        regs[3] = context.sp;
+        for (int i = 0; i < 5; ++i) {
+            regs[4 + i] = context.cpu_gprs[19 + i].x;
+        }
+        look(regs, user); /* reads memory alone: no lock the paused thread could hold */
+    } else if (!told) {
+        told = 1;
+        log_present("stall: the console would not read the paused thread, 0x%x", (unsigned)rc);
+    }
+    svcSetThreadActivity(game_thread, ThreadActivity_Runnable);
+    return R_SUCCEEDED(rc) ? 1 : 0;
 }
 
 void khdays_switch_sys_event_set(void *event)

@@ -191,7 +191,8 @@ static void flush_output(void)
 
 /* --- What each channel plays, for the volumes (port/sound/bus.h) --------------- */
 
-static KhdaysSoundBus bus = {1.0f, {1.0f, 1.0f, 1.0f}};
+static KhdaysSoundBus bus = {1.0f, {1.0f, 1.0f, 1.0f, 1.0f}}; /* every category (music, effects, voices, movies) at
+                                                               full until the settings say: the Switch never does */
 
 /* The sound archive (port/sound/archive.h), read from the ROM at the
  * archive the game opens (khdays_sound_data_path): for the players' and

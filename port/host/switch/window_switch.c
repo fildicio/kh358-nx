@@ -150,7 +150,7 @@ static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
         snapshot->ds_buttons = (uint16_t)(buttons | stick | dpad);
         snapshot->ds_buttons_field = (uint16_t)(buttons | stick); /* the D-pad is the command menu's there */
     }
-    snapshot->actions = ((down & KHDAYS_SWITCH_BTN_R) ? KHDAYS_ACTION_LOCK_ON : 0u) |
+    snapshot->actions = ((down & (KHDAYS_SWITCH_BTN_R | KHDAYS_SWITCH_BTN_L)) ? KHDAYS_ACTION_LOCK_ON : 0u) |
                         ((down & KHDAYS_SWITCH_BTN_ZR) ? KHDAYS_ACTION_TARGET_NEXT : 0u) |
                         ((down & KHDAYS_SWITCH_BTN_ZL) ? KHDAYS_ACTION_TARGET_PREV : 0u) |
                         ((down & KHDAYS_SWITCH_BTN_UP) ? KHDAYS_ACTION_MENU_UP : 0u) |

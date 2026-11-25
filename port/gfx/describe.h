@@ -43,6 +43,9 @@ typedef struct KhdaysGfxMemory {
      * sprites (NULL: nothing) -- what the parts stand for. */
     const uint8_t *left_out_cells;
     const uint8_t *left_out_obj;
+    /* The versions of engine A's layer pages (32, bumped when a page's bytes change), or NULL: lets
+     * khdays_gfx_describe_wide keep the cells the layers cover while neither they nor the layers change. */
+    const uint32_t *bg_versions;
 } KhdaysGfxMemory;
 
 /* Widescreen, engine A's description: `columns` DS columns (even, over 256), the HUD's pieces found as

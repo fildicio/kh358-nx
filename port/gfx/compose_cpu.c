@@ -163,22 +163,44 @@ void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxM
         memset(since_middle, MIDDLE_KEPT, sizeof(since_middle));
         middle_started = 1;
     }
-    memset(covered, 0, sizeof(covered));
     memset(seen, 0, sizeof(seen));
     memset(side, 0, sizeof(side));
     memset(across, 0, sizeof(across));
-    /* the cells layers 1-3 cover */
-    for (int cy = 0; cy < 24; ++cy) {
-        for (int cx = 0; cx < 32; ++cx) {
-            for (int i = 0; i < 64 && !covered[cy][cx]; ++i) {
-                const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
-                for (int b = 1; b < 4; ++b) {
-                    if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
-                        covered[cy][cx] = 1;
-                        break;
+    {
+        /* The cells layers 1-3 cover: ~150000 pixel reads, ~6 ms on the Switch's game thread, so kept while
+         * the layers' words, the flags, the mosaic and their pages are the same (opacity reads no palette). */
+        enum { LAYER_WORDS = 3 * KD_LAYER_WORDS, PAGES = 32 };
+        static uint32_t key[3 + LAYER_WORDS + PAGES];
+        static int key_valid;
+        uint32_t now[3 + LAYER_WORDS + PAGES];
+        int cacheable = memory->bg_versions != NULL;
+        for (int b = 1; b < 4; ++b) {
+            cacheable &= (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] & 0xffu) != KDK_3D;
+        }
+        now[0] = flags;
+        now[1] = desc[KD_MOSAIC];
+        now[2] = desc[KD_HOFS3D];
+        memcpy(now + 3, desc + KD_LAYERS + KD_LAYER_WORDS, LAYER_WORDS * sizeof(uint32_t));
+        if (cacheable) {
+            memcpy(now + 3 + LAYER_WORDS, memory->bg_versions, PAGES * sizeof(uint32_t));
+        }
+        if (!cacheable || !key_valid || memcmp(now, key, sizeof(now)) != 0) {
+            memset(covered, 0, sizeof(covered));
+            for (int cy = 0; cy < 24; ++cy) {
+                for (int cx = 0; cx < 32; ++cx) {
+                    for (int i = 0; i < 64 && !covered[cy][cx]; ++i) {
+                        const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
+                        for (int b = 1; b < 4; ++b) {
+                            if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
+                                covered[cy][cx] = 1;
+                                break;
+                            }
+                        }
                     }
                 }
             }
+            memcpy(key, now, sizeof(key));
+            key_valid = cacheable;
         }
     }
     /* the pieces: each group of covered cells that touch, and its side */

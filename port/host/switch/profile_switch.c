@@ -2,13 +2,17 @@
  * file, written by the settings menu. The Switch has no settings menu yet, so the language is
  * read the same way the PC reads it without a file: KHDAYS_LANGUAGE if it is set, else the
  * system's, else English. The multiplayer's server and nickname are empty (its session is off,
- * net_stub.c). */
+ * net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
+ * PC's settings menu stood-in for by the file itself (see switch_sys.h). */
 #include "../app/host.h"
+#include "switch_sys.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <switch.h>
+#include <sys/stat.h>
 
 int khdays_settings_game_language(void)
 {
@@ -51,4 +55,259 @@ int khdays_settings_server(char *server, int size)
     (void)server;
     (void)size;
     return 0; /* no multiplayer server */
+}
+
+/* The port's own settings, the Switch's stand-in for the PC's settings menu: there the menu
+ * (profile.c's file) is written by the game's own screens; here the file itself is the menu,
+ * sdmc:/switch/khdays/settings.ini, read once by khdays_switch_settings_load (window_switch.c
+ * calls it at khdays_host_start, before any thread asks). A card with none gets a fresh file with
+ * the defaults and the comments, so the player finds a file to edit instead of a manual; a line
+ * the file does not have keeps its default, a value or key the port does not know is said in
+ * present.log, and the old flag files (twoscreens, dslayout, diagnostics) still work, one setting
+ * each, and win over the file. */
+static const char settings_path[] = "sdmc:/switch/khdays/settings.ini";
+
+static KhdaysSwitchSettings settings = {
+    0,   /* two_screens: the one-screen compose */
+    0,   /* ds_layout: the PC's KH2 preset by position */
+    0,   /* diagnostics */
+    100, /* camera_speed: the game's own turn rate */
+    0,   /* camera_invert_x */
+    0,   /* camera_invert_y */
+    30,  /* camera_dead_zone: the PC's default */
+};
+
+const KhdaysSwitchSettings *khdays_switch_settings(void)
+{
+    return &settings;
+}
+
+/* present_deko3d.cpp's channel to the card (files_switch.c declares it the same way). */
+void log_present(const char *format, ...);
+
+/* The file written when the card has none: the defaults, one line each with its comment (the
+ * parser takes a '#' the PC's way, with a space on each side of it). */
+static const char settings_default_file[] =
+    "# Kingdom Hearts 358/2 Days: the port's own settings. The Switch has no settings\n"
+    "# menu, so this file is the menu, read once at the game's start. A line missing\n"
+    "# here keeps the value written beside it; a value the game does not know is said\n"
+    "# in present.log and the default kept. The old flag files in this folder\n"
+    "# (twoscreens, dslayout, diagnostics) still work, and win over this file.\n"
+    "\n"
+    "screens = one          # one: the one-screen present; two: the reference's own two\n"
+    "pad_layout = kh2       # kh2: the PC's KH2 preset by position; ds: the DS's own\n"
+    "diagnostics = off      # on: the hang trap, the stall sampler, the script traces\n"
+    "camera_speed = 100     # the camera's rate, percent of the game's own, 25..200\n"
+    "camera_invert_x = off  # on: the camera stick's left looks right\n"
+    "camera_invert_y = off  # on: the camera stick's up looks down\n"
+    "camera_dead_zone = 30  # percent of the stick's range the camera ignores, 5..90\n";
+
+/* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
+static char *trim(char *s)
+{
+    char *end;
+    while (*s == ' ' || *s == '\t') {
+        ++s;
+    }
+    end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) {
+        *--end = '\0';
+    }
+    return s;
+}
+
+/* profile.c's cut_comment: a '#' with a space on each side cuts the value there, so a '#'
+ * without them survives (the value may hold one). */
+static void cut_comment(char *value)
+{
+    for (char *c = value; *c != '\0'; ++c) {
+        if (c > value && *c == '#' && (c[-1] == ' ' || c[-1] == '\t') && (c[1] == ' ' || c[1] == '\t')) {
+            *c = '\0';
+            return;
+        }
+    }
+}
+
+/* profile.c's read_number: a whole number kept inside low..high (clamped, and said when it was
+ * not); anything else is said and the default kept. */
+static int read_number(const char *key, char *value, int low, int high, int *out)
+{
+    char *end;
+    const long n = strtol(value, &end, 10);
+    if (end == value || *trim(end) != '\0') {
+        log_present("settings: %s: \"%s\" is not a number; the default is kept", key, value);
+        return 0;
+    }
+    *out = (int)(n < low ? low : n > high ? high : n);
+    if (n < low || n > high) {
+        log_present("settings: %s: %ld is outside %d..%d; %d is used", key, n, low, high, *out);
+    }
+    return 1;
+}
+
+/* profile.c's read_switch: on or off (yes/no, true/false, 1/0); anything else is said and the
+ * default kept. */
+static int read_switch(const char *key, const char *value, int *out)
+{
+    if (strcasecmp(value, "on") == 0 || strcasecmp(value, "yes") == 0 || strcasecmp(value, "true") == 0 ||
+        strcmp(value, "1") == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (strcasecmp(value, "off") == 0 || strcasecmp(value, "no") == 0 || strcasecmp(value, "false") == 0 ||
+        strcmp(value, "0") == 0) {
+        *out = 0;
+        return 1;
+    }
+    log_present("settings: %s: \"%s\" should be on or off; the default is kept", key, value);
+    return 0;
+}
+
+/* One line's key and value, given to the setting it names, the words matched without case as the
+ * PC's are. A key this version does not know is said and skipped (the PC keeps its unknown lines
+ * to rewrite them into the file; this file is the player's own and is never rewritten). */
+static void read_setting(const char *key, char *value)
+{
+    if (strcasecmp(key, "screens") == 0) {
+        if (strcasecmp(value, "one") == 0) {
+            settings.two_screens = 0;
+        } else if (strcasecmp(value, "two") == 0) {
+            settings.two_screens = 1;
+        } else {
+            log_present("settings: screens: \"%s\" should be one or two; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "pad_layout") == 0) {
+        if (strcasecmp(value, "kh2") == 0) {
+            settings.ds_layout = 0;
+        } else if (strcasecmp(value, "ds") == 0) {
+            settings.ds_layout = 1;
+        } else {
+            log_present("settings: pad_layout: \"%s\" should be kh2 or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "diagnostics") == 0) {
+        read_switch(key, value, &settings.diagnostics);
+    } else if (strcasecmp(key, "camera_speed") == 0) {
+        read_number(key, value, 25, 200, &settings.camera_speed);
+    } else if (strcasecmp(key, "camera_invert_x") == 0) {
+        read_switch(key, value, &settings.camera_invert_x);
+    } else if (strcasecmp(key, "camera_invert_y") == 0) {
+        read_switch(key, value, &settings.camera_invert_y);
+    } else if (strcasecmp(key, "camera_dead_zone") == 0) {
+        read_number(key, value, 5, 90, &settings.camera_dead_zone);
+    } else {
+        log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
+    }
+}
+
+/* The file's lines as profile.c's read_text walks them: each cut at its '\n' and trimmed, the
+ * blank and comment lines ('#' or ';') skipped, the rest cut at '=' into key and value, the
+ * value's own '#' comment cut off first. A line with no '=' is said and skipped (the PC calls
+ * the whole file broken for one; here one typo costs its own setting, not the file). */
+static void read_text(char *text)
+{
+    for (char *line = text, *next; line != NULL; line = next) {
+        char *equals;
+        next = strchr(line, '\n');
+        if (next != NULL) {
+            *next++ = '\0';
+        }
+        line = trim(line);
+        if (*line == '\0' || *line == '#' || *line == ';') {
+            continue;
+        }
+        equals = strchr(line, '=');
+        if (equals == NULL) {
+            log_present("settings: \"%s\" is not a setting; the line is skipped", line);
+            continue;
+        }
+        *equals = '\0';
+        cut_comment(equals + 1);
+        read_setting(trim(line), trim(equals + 1));
+    }
+}
+
+/* files_switch.c's make_folders: the folders above `path` that are missing are made, so the
+ * default file (and present.log beside it) has a place to be written. */
+static void make_folders(const char *path)
+{
+    char copy[1024];
+    const size_t length = strlen(path);
+    if (length >= sizeof(copy)) {
+        return;
+    }
+    memcpy(copy, path, length + 1);
+    for (char *c = copy + 1; *c != '\0'; ++c) {
+        if (*c == '/') {
+            const char keep = *c;
+            *c = '\0';
+            mkdir(copy, 0777);
+            *c = keep;
+        }
+    }
+}
+
+void khdays_switch_settings_load(void)
+{
+    static int done; /* the one read: khdays_host_start, before any thread asks */
+    FILE *file;
+    long size;
+    char *text;
+
+    if (done) {
+        return;
+    }
+    done = 1;
+    file = fopen(settings_path, "rb");
+    if (file == NULL) {
+        /* no file yet: the card gets one with the defaults, the menu there to be edited */
+        make_folders(settings_path);
+        file = fopen(settings_path, "wb");
+        if (file == NULL) {
+            log_present("settings: %s is not there and would not be written; the defaults are used", settings_path);
+            return;
+        }
+        fwrite(settings_default_file, 1, sizeof(settings_default_file) - 1, file);
+        fclose(file);
+        log_present("settings: %s was not there; one with the defaults is written", settings_path);
+        return;
+    }
+    size = 0;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        size = ftell(file);
+    }
+    if (size <= 0) {
+        fclose(file);
+        log_present("settings: %s is empty; the defaults are used", settings_path);
+        return;
+    }
+    if (size > 64 * 1024) {
+        fclose(file);
+        log_present("settings: %s is too long to be a settings file; the defaults are used", settings_path);
+        return;
+    }
+    text = (char *)malloc((size_t)size + 1);
+    if (text == NULL || fseek(file, 0, SEEK_SET) != 0 || fread(text, 1, (size_t)size, file) != (size_t)size) {
+        log_present("settings: %s could not be read; the defaults are used", settings_path);
+        free(text);
+        fclose(file);
+        return;
+    }
+    fclose(file);
+    if (memchr(text, '\0', (size_t)size) != NULL) {
+        log_present("settings: %s holds a zero byte, not a text file; the defaults are used", settings_path);
+    } else {
+        char *start = text;
+        if (size >= 3 && (unsigned char)text[0] == 0xef && (unsigned char)text[1] == 0xbb && (unsigned char)text[2] == 0xbf) {
+            start += 3; /* the UTF-8 byte order mark, as profile.c's reader skips it */
+            size -= 3;
+        }
+        start[size] = '\0';
+        read_text(start);
+        log_present("settings: %s: screens=%s pad_layout=%s diagnostics=%s camera_speed=%d camera_invert_x=%s "
+                    "camera_invert_y=%s camera_dead_zone=%d",
+                    settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
+                    settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
+                    settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
+    }
+    free(text);
 }

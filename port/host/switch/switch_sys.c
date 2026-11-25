@@ -213,10 +213,15 @@ int khdays_switch_sys_diagnostics(void)
     static int on = -1;
     if (on < 0) {
         FILE *const flag = fopen("sdmc:/switch/khdays/diagnostics", "rb");
-        on = flag != NULL;
         if (flag != NULL) {
             fclose(flag);
+            on = 1; /* the flag wins over the file */
             log_present("diagnostics: on (sdmc:/switch/khdays/diagnostics)");
+        } else {
+            on = khdays_switch_settings()->diagnostics;
+            if (on) {
+                log_present("diagnostics: on (settings.ini)");
+            }
         }
     }
     return on;

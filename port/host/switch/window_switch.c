@@ -283,6 +283,7 @@ void khdays_beat_threads(char *line, int size);
 static void *log_committer(void *unused)
 {
     (void)unused;
+    khdays_switch_sys_pin(1, "the log's thread"); /* off core 0: the game's thread has it alone */
     while (!atomic_load(&closing)) {
         struct timespec tenth = {0, 100 * 1000 * 1000};
         nanosleep(&tenth, NULL);

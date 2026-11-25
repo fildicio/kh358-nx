@@ -924,7 +924,10 @@ static void ui_frame(KhdaysFramePackage *p, const KhdaysGpuInput *in, int refere
     if (!khdays_ui_information_keep_hud())
         p->hud_options &= ~KHDAYS_HUD_KEEP_INFORMATION;
     khdays_ui_kh2_enemy_reference(reference);
+    const unsigned long long collect_at = khdays_phase_start();
     khdays_ui_collect((p->wants & KHDAYS_WANT_SITUATION) ? 0 : (int)p->desc2d[0][KD_WIDE], p->upper);
+    khdays_phase_end(KHDAYS_PHASE_CAP_COLLECT, collect_at);
+    const unsigned long long commands_at = khdays_phase_start();
     khdays_ui_kh2_hp_commands(&p->sequence_image);
     khdays_ui_kh2_portrait_commands(p->portrait_images);
     khdays_ui_kh2_party_commands(p->party_images);
@@ -938,6 +941,7 @@ static void ui_frame(KhdaysFramePackage *p, const KhdaysGpuInput *in, int refere
     khdays_ui_command_image_commands(&p->command_image_image);
     khdays_minimap_commands(p->minimap_images);
     khdays_minimap_radar_commands(&p->radar_image);
+    khdays_phase_end(KHDAYS_PHASE_CAP_COMMANDS, commands_at);
     p->mission_panel_state = khdays_ui_mission_panel_state();
     p->mission_panel_backdrop = khdays_ui_mission_panel_backdrop();
     p->information_hold_frames = khdays_ui_information_hold_frames();

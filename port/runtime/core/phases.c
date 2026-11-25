@@ -17,7 +17,7 @@ static volatile LONGLONG runs[KHDAYS_PHASE_COUNT];
 static const char *const names[KHDAYS_PHASE_COUNT] = {
     "model load",   "model pose", "cloth",  "skin",        "HD decode",     "shadow capture",
     "shadow build", "3D finish",  "interp", "render prep", "render submit", "capture",
-    "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d",
+    "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d", "cap collect", "cap commands",
 };
 
 int khdays_phases_on(void)

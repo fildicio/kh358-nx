@@ -86,6 +86,11 @@ Shipped in the last build but **not yet verified on hardware**:
   SDAT, all 239 files decode with `replace.c`; staged as-is. To do: test on hardware.
 - [ ] **HD PACK `kh2-prizes`, `menu-overhaul`, fonts**: need models / HD 2D (Phase 3); not staged.
   Its `menu_sounds` are for the PC settings menu only (`settings_sample.cpp`), so not needed on the Switch.
+- [ ] **Twilight Town** (`data/mods/Twilight Town`, 404 MB): KH2 Twilight Town maps (tt02-tt37) replacing 13
+  of Days's `tt` rooms: `files/mi/wd/wd_tt` (the world rebuilt, new collisions), `graphics/mi/wd/wd_tt#*/mdl`
+  (gltf + PNGs, 200 MB), `studio/` (sources, 202 MB, the port ignores it: leave off the card).
+  **Do not stage before Phase 3**: the CPU path draws the DS rooms, but `wd_tt`'s KH2 collisions would
+  still load (invisible floors/walls). Stage `files/` + `graphics/` once the GPU draws replaced rooms.
 - [ ] **HD PACK menus/HUD layouts** (5 languages): need HD 2D / GPU drawing (Phase 3).
 - [ ] **HD PACK KH2 models**: Roxas only (outfits/forms, `P_EX110`/`W_EX010` motions), his keyblades
   (`ro_w*`), treasure boxes per world, prizes. Need GPU drawing (Phase 3).

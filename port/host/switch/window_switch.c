@@ -339,6 +339,7 @@ static void *window_thread(void *unused)
     double beat_at = seconds_now();
     double composed_ms = 0.0, composed_worst = 0.0; /* each composed frame's cost, this beat's */
     unsigned composed = 0;
+    double package_at = seconds_now(); /* the last package's, or the last flush's */
     (void)unused;
     khdays_switch_sys_pin(1, "the window thread"); /* the game's thread keeps core 0 */
     for (;;) {
@@ -379,6 +380,7 @@ static void *window_thread(void *unused)
             const KhdaysFramePackage *package;
             package_host = atomic_exchange(&package_mailbox, package_host) & 3;
             package = frame_packages[package_host];
+            package_at = seconds_now();
             {
                 /* what one composed frame costs the window's thread: said with the beat */
                 const double at = seconds_now();
@@ -403,8 +405,12 @@ static void *window_thread(void *unused)
             khdays_present_frame(shown, shown + W * H);
             ++presents;
         } else {
-            khdays_switch_sys_event_wait(frame_ready, 100); /* a tenth of the DS's frames */
-            if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH)) {
+            /* a tenth of a second; 5 ms while the hitch sampler watches, a frame stuck past 30 ms
+             * is one no package wakes this thread for */
+            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->session_log &&
+                                                         !khdays_switch_sys_diagnostics() ? 5 : 100);
+            if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH) && seconds_now() - package_at >= 0.1) {
+                package_at = seconds_now();
                 /* no package for that long (a load, a pause): the picture the pipeline holds
                  * back for the next package's overlap shown now (onescreen_switch.c) */
                 khdays_onescreen_switch_flush();

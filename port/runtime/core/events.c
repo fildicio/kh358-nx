@@ -567,17 +567,32 @@ int khdays_events_stall(double now)
  * it), up to four times 10 ms apart in one long frame, 120 a run. */
 int khdays_events_hitch(void)
 {
-    static u64 hitch, last_at;
-    static unsigned in_hitch, taken;
+    static u64 hitch, last_at, profiled_at;
+    static unsigned in_hitch, taken, profiled;
     const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
+    const char *why = "hitch";
     u64 now;
     u32 have;
-    if (since == 0 || taken >= 120u || __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE) != 0u) {
+    if (since == 0 || __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE) != 0u) {
         return 0;
     }
     now = khdays_clock_cycles();
-    if (now < since || now - since < KHDAYS_CLOCK_HZ / 33u) {
+    if (now < since) {
         return 0;
+    }
+    if (now - since < KHDAYS_CLOCK_HZ / 33u || taken >= 120u) {
+        /* the profile: the game's busy thread taken every tenth of a second, whatever it does (the
+         * functions a frame's time goes to, counted over the run) */
+        if (profiled >= 300u || now - profiled_at < KHDAYS_CLOCK_HZ / 10u) {
+            return 0;
+        }
+        profiled_at = now;
+        if (!khdays_stall_take_paused()) {
+            return 0;
+        }
+        ++profiled;
+        why = "profile";
+        goto said;
     }
     if (since != hitch) {
         hitch = since;
@@ -592,9 +607,10 @@ int khdays_events_hitch(void)
         return 0;
     }
     ++taken;
+said:
     have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
-    log_present("hitch: %.0f ms into the game's frame", (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ);
-    log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", taken, have,
+    log_present("%s: %.0f ms into the game's frame", why, (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ);
+    log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", taken + profiled, have,
                 khdays_input_game_frames(), vblank_count, (unsigned long long)khdays_stall_anchor);
     for (u32 i = 0; i < have && i < KHDAYS_STALL_FRAMES; ++i) {
         log_present("stall[%u] %llx %llx %llx %llx %llx %llx", (unsigned)i, (unsigned long long)khdays_stall[i][0],

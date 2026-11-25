@@ -1,0 +1,416 @@
+/* The KH2 HUD's native sequence images on the CPU: port/shaders/kh2_sequence.hlsl and
+ * kh2_sequence_sample.hlsli line for line, each texel of an output picture from the program's ordered quads
+ * (affine, source-alpha/add/subtract), its text face and the radar's mask. The PC draws them on its GPU
+ * into the HD buffer; here the one-screen pass reads the pictures' texels, so they are drawn there. */
+#include "sequence_switch.h"
+
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../../gfx/sequence_image.h"
+#include "../../runtime/mods/textures.h"
+
+typedef struct {
+    float r, g, b, a;
+} C4;
+
+typedef struct {
+    const uint32_t *rgba;
+    int w, h;
+} Pic;
+
+/* A quad made ready: its corner and edges in output texels, their determinant, and its box. */
+typedef struct {
+    float p0x, p0y, ax, ay, bx, by, det;
+    int x0, y0, x1, y1;
+} Quad;
+
+static const uint32_t white = 0xffffffffu; /* hd_deko3d.c's WHITE: an absent picture's one texel */
+static const unsigned *program;
+static Quad quads[KSI_MAX_QUADS];
+
+/* The last image drawn into each output (kh2_sequence_gpu.c's): its words' hash with its faces' versions,
+ * and the output's version after it. */
+enum { DRAWN_SLOTS = 32 };
+static struct {
+    uint32_t output, version;
+    uint64_t hash;
+} drawn[DRAWN_SLOTS];
+static uint32_t drawn_count;
+
+static uint32_t word(uint32_t at)
+{
+    return program[at];
+}
+
+static float number(uint32_t at)
+{
+    float f;
+    memcpy(&f, &program[at], 4);
+    return f;
+}
+
+static Pic pic(uint32_t id)
+{
+    const int count = khdays_textures_replacements();
+    const KhdaysTextureReplacement *r = (int)id < count ? khdays_textures_replacement((int)id) : NULL;
+    Pic out = {&white, 1, 1};
+    if (r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0) {
+        out.rgba = r->rgba;
+        out.w = r->width;
+        out.h = r->height;
+    }
+    return out;
+}
+
+static C4 unpack(uint32_t t)
+{
+    C4 c = {(float)(t & 255u), (float)((t >> 8) & 255u), (float)((t >> 16) & 255u), (float)(t >> 24)};
+    return c;
+}
+
+static uint32_t channel(float v)
+{
+    v = v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v;
+    return (uint32_t)(v + 0.5f);
+}
+
+static uint32_t pack(C4 c)
+{
+    return channel(c.r) | (channel(c.g) << 8) | (channel(c.b) << 16) | (channel(c.a) << 24);
+}
+
+static C4 texel(Pic p, int x, int y)
+{
+    x = x < 0 ? 0 : x >= p.w ? p.w - 1 : x;
+    y = y < 0 ? 0 : y >= p.h ? p.h - 1 : y;
+    return unpack(p.rgba[(size_t)y * (size_t)p.w + (size_t)x]);
+}
+
+static C4 lerp4(C4 a, C4 b, float f)
+{
+    C4 c = {a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f};
+    return c;
+}
+
+static C4 texture(Pic p, float u, float v, int filtered)
+{
+    u = u < 0.0f ? 0.0f : u > (float)p.w ? (float)p.w : u;
+    v = v < 0.0f ? 0.0f : v > (float)p.h ? (float)p.h : v;
+    if (!filtered) {
+        return texel(p, (int)floorf(u), (int)floorf(v));
+    }
+    u -= 0.5f;
+    v -= 0.5f;
+    const int x = (int)floorf(u), y = (int)floorf(v);
+    const float fx = u - (float)x, fy = v - (float)y;
+    return lerp4(lerp4(texel(p, x, y), texel(p, x + 1, y), fx), lerp4(texel(p, x, y + 1), texel(p, x + 1, y + 1), fx),
+                 fy);
+}
+
+static C4 over(C4 dst, C4 src)
+{
+    const float a = src.a / 255.0f, b = dst.a / 255.0f * (1.0f - a), total = a + b;
+    C4 c = {0, 0, 0, 0};
+    if (total != 0.0f) {
+        c.r = (src.r * a + dst.r * b) / total;
+        c.g = (src.g * a + dst.g * b) / total;
+        c.b = (src.b * a + dst.b * b) / total;
+        c.a = total * 255.0f;
+    }
+    return c;
+}
+
+static C4 blend_with(C4 dst, C4 src, uint32_t blend)
+{
+    C4 result = over(dst, src);
+    const float k = src.a / 255.0f;
+    if (blend == 1u) {
+        result.r = dst.r + src.r * k;
+        result.g = dst.g + src.g * k;
+        result.b = dst.b + src.b * k;
+    } else if (blend == 2u) {
+        result.r = dst.r - src.r * k;
+        result.g = dst.g - src.g * k;
+        result.b = dst.b - src.b * k;
+    }
+    return unpack(pack(result));
+}
+
+static void prepare(uint32_t count)
+{
+    const float scale = number(KSI_SCALE), vx = number(KSI_VIEW_X), vy = number(KSI_VIEW_Y);
+    for (uint32_t q = 0; q < count; ++q) {
+        const uint32_t base = KSI_HEADER + q * KSI_QUAD_WORDS;
+        Quad *d = &quads[q];
+        float xs[4], ys[4];
+        for (int c = 0; c < 4; ++c) {
+            xs[c] = number(base + (uint32_t)c * 5u) * scale + vx;
+            ys[c] = number(base + (uint32_t)c * 5u + 1u) * scale + vy;
+        }
+        d->p0x = xs[0];
+        d->p0y = ys[0];
+        d->ax = xs[1] - xs[0];
+        d->ay = ys[1] - ys[0];
+        d->bx = xs[2] - xs[0];
+        d->by = ys[2] - ys[0];
+        d->det = d->ax * d->by - d->ay * d->bx;
+        /* the parallelogram p0 + s*a + t*b's box, a texel wider each side (texel centres are tested) */
+        float lx = xs[0], hx = xs[0], ly = ys[0], hy = ys[0];
+        const float ex[3] = {xs[1], xs[2], xs[0] + d->ax + d->bx}, ey[3] = {ys[1], ys[2], ys[0] + d->ay + d->by};
+        for (int c = 0; c < 3; ++c) {
+            lx = ex[c] < lx ? ex[c] : lx;
+            hx = ex[c] > hx ? ex[c] : hx;
+            ly = ey[c] < ly ? ey[c] : ly;
+            hy = ey[c] > hy ? ey[c] : hy;
+        }
+        d->x0 = (int)floorf(lx) - 1;
+        d->y0 = (int)floorf(ly) - 1;
+        d->x1 = (int)ceilf(hx) + 1;
+        d->y1 = (int)ceilf(hy) + 1;
+    }
+}
+
+/* seq_sample: quad q's colour at `at` (0: not drawn there) */
+static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *depth, C4 *src, uint32_t *blend)
+{
+    const Quad *d = &quads[q];
+    if (x < d->x0 || x > d->x1 || y < d->y0 || y > d->y1 || fabsf(d->det) < 1e-8f) {
+        return 0;
+    }
+    const uint32_t base = KSI_HEADER + q * KSI_QUAD_WORDS;
+    const float dx = atx - d->p0x, dy = aty - d->p0y, det = d->det;
+    const float sn = dx * d->by - dy * d->bx, tn = d->ax * dy - d->ay * dx;
+    if (det > 0.0f ? (sn < 0.0f || sn >= det || tn < 0.0f || tn >= det)
+                   : (sn > 0.0f || sn <= det || tn > 0.0f || tn <= det)) {
+        return 0;
+    }
+    const float s = sn / det, t = tn / det;
+    const uint32_t flags = word(base + KSI_FLAGS), z = word(base + KSI_DEPTH);
+    if ((flags & 1u) && z < *depth) {
+        return 0;
+    }
+    if (flags & 2u) {
+        *depth = z;
+    }
+    if ((flags & 4u) == 0) {
+        return 0;
+    }
+    const C4 c0 = unpack(word(base + 4u)), c1 = unpack(word(base + 9u)), c2 = unpack(word(base + 14u)),
+             c3 = unpack(word(base + 19u));
+    C4 tint;
+    if (s + t <= 1.0f) {
+        tint.r = c0.r + (c1.r - c0.r) * s + (c2.r - c0.r) * t;
+        tint.g = c0.g + (c1.g - c0.g) * s + (c2.g - c0.g) * t;
+        tint.b = c0.b + (c1.b - c0.b) * s + (c2.b - c0.b) * t;
+        tint.a = c0.a + (c1.a - c0.a) * s + (c2.a - c0.a) * t;
+    } else {
+        tint.r = c3.r + (c2.r - c3.r) * (1.0f - s) + (c1.r - c3.r) * (1.0f - t);
+        tint.g = c3.g + (c2.g - c3.g) * (1.0f - s) + (c1.g - c3.g) * (1.0f - t);
+        tint.b = c3.b + (c2.b - c3.b) * (1.0f - s) + (c1.b - c3.b) * (1.0f - t);
+        tint.a = c3.a + (c2.a - c3.a) * (1.0f - s) + (c1.a - c3.a) * (1.0f - t);
+    }
+    C4 c = {255.0f, 255.0f, 255.0f, 255.0f};
+    if (flags & 8u) {
+        const int radar_icon = word(KSI_RADAR_MASK) != 0 && q > 0;
+        const Pic atlas = pic(radar_icon ? word(KSI_RADAR_ICONS) : word(KSI_ATLAS));
+        const float lw = (float)(radar_icon ? word(KSI_RADAR_ICON_W) : word(KSI_LOGICAL_W));
+        const float lh = (float)(radar_icon ? word(KSI_RADAR_ICON_H) : word(KSI_LOGICAL_H));
+        const float u0 = number(base + 2u), v0 = number(base + 3u), u1 = number(base + 7u), v1 = number(base + 8u);
+        const float u2 = number(base + 12u), v2 = number(base + 13u);
+        c = texture(atlas, (u0 + (u1 - u0) * s + (u2 - u0) * t) * ((float)atlas.w / lw),
+                    (v0 + (v1 - v0) * s + (v2 - v0) * t) * ((float)atlas.h / lh), (flags & 16u) != 0);
+    }
+    c.r = c.r * tint.r / 128.0f;
+    c.g = c.g * tint.g / 128.0f;
+    c.b = c.b * tint.b / 128.0f;
+    c.a = c.a * tint.a / 128.0f;
+    c.r = c.r < 0.0f ? 0.0f : c.r > 255.0f ? 255.0f : c.r;
+    c.g = c.g < 0.0f ? 0.0f : c.g > 255.0f ? 255.0f : c.g;
+    c.b = c.b < 0.0f ? 0.0f : c.b > 255.0f ? 255.0f : c.b;
+    c.a = c.a < 0.0f ? 0.0f : c.a > 255.0f ? 255.0f : c.a;
+    *src = c;
+    *blend = word(base + KSI_BLEND);
+    return 1;
+}
+
+static C4 text_over(C4 colour, float atx, float aty, Pic face, Pic hd_face)
+{
+    if (word(KSI_FACE) == 0xffffffffu) {
+        return colour;
+    }
+    const float fx = atx - number(KSI_FACE_X), fy = aty - number(KSI_FACE_Y);
+    const int text = word(KSI_TEXT_INSERT) != 0;
+    const float scale = text ? number(KSI_TEXT_SCALE) : 1.0f;
+    if (text) {
+        const float cx = atx - number(KSI_TEXT_CLIP_X), cy = aty - number(KSI_TEXT_CLIP_Y);
+        if (cx < 0.0f || cy < 0.0f || cx >= number(KSI_TEXT_CLIP_W) || cy >= number(KSI_TEXT_CLIP_H)) {
+            return colour;
+        }
+    }
+    if (fx >= 0.0f && fy >= 0.0f && fx < number(KSI_FACE_W) && fy < number(KSI_FACE_H)) {
+        const int x = (int)floorf(fx / scale), y = (int)floorf(fy / scale);
+        C4 src = texel(face, x, y);
+        if (text) {
+            src.a *= number(KSI_TEXT_ALPHA);
+        }
+        colour = over(colour, src);
+        if (word(KSI_HD_FACE) != 0xffffffffu) {
+            colour = over(colour, texel(hd_face, x, y));
+        }
+    }
+    return colour;
+}
+
+/* RadarRect's 80x80 alpha centre and mirrored 8-texel strips and corners in radar.tm2 */
+static float radar_alpha(float px, float py, Pic mask)
+{
+    const int left = px < 8.0f, right = px >= 88.0f, top = py < 8.0f, bottom = py >= 88.0f;
+    float u, v;
+    if (!left && !right && !top && !bottom) {
+        return number(KSI_RADAR_ALPHA);
+    }
+    if ((left || right) && (top || bottom)) {
+        u = left ? 7.5f - px * 0.875f : 0.5f + (px - 88.0f) * 0.875f;
+        v = top ? 15.5f - py * 0.875f : 8.5f + (py - 88.0f) * 0.875f;
+    } else if (top || bottom) {
+        u = 24.5f + (px - 8.0f) * 7.0f / 80.0f;
+        v = top ? 0.5f + py * 0.875f : 7.5f - (py - 88.0f) * 0.875f;
+    } else {
+        u = left ? 7.5f - px * 0.875f : 0.5f + (px - 88.0f) * 0.875f;
+        v = 0.5f + (py - 8.0f) * 7.0f / 80.0f;
+    }
+    return texture(mask, u * (float)mask.w / 64.0f, v * (float)mask.h / 16.0f, 1).a / 255.0f *
+           number(KSI_RADAR_ALPHA);
+}
+
+static uint64_t hash_of(const void *data, uint32_t bytes, uint64_t h)
+{
+    const uint8_t *b = (const uint8_t *)data;
+    for (uint32_t i = 0; i < bytes; ++i) {
+        h = (h ^ b[i]) * 1099511628211ull; /* FNV-1a */
+    }
+    return h;
+}
+
+static uint32_t version_of(uint32_t id)
+{
+    return id == 0xffffffffu ? 0u : khdays_textures_version((int)id);
+}
+
+static void draw_image(const KhdaysSequenceImage *image)
+{
+    const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+        return;
+    }
+    const int replacements = khdays_textures_replacements();
+    const KhdaysTextureReplacement *r = (int)output < replacements ? khdays_textures_replacement((int)output) : NULL;
+    if (r == NULL || r->rgba == NULL || khdays_textures_version((int)output) == 0) {
+        return; /* not a UI image the runtime lets change */
+    }
+    const uint32_t face_id = image->words[KSI_FACE], hd_face_id = image->words[KSI_HD_FACE];
+    if (face_id == output || hd_face_id == output) {
+        return;
+    }
+    const uint32_t versions[2] = {version_of(face_id), version_of(hd_face_id)};
+    const uint64_t hash = hash_of(versions, sizeof(versions),
+                                  hash_of(image, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u, 1469598103934665603ull));
+    uint32_t slot = 0;
+    while (slot < drawn_count && drawn[slot].output != output) {
+        ++slot;
+    }
+    if (slot < drawn_count && drawn[slot].hash == hash && drawn[slot].version == khdays_textures_version((int)output)) {
+        return; /* already there */
+    }
+
+    program = image->words;
+    prepare(count);
+    const int width = (int)image->words[KSI_WIDTH] < r->width ? (int)image->words[KSI_WIDTH] : r->width;
+    const int height = (int)image->words[KSI_HEIGHT] < r->height ? (int)image->words[KSI_HEIGHT] : r->height;
+    const uint32_t insert = word(KSI_TEXT_INSERT), radar = word(KSI_RADAR_MASK);
+    const int faces = face_id != 0xffffffffu;
+    if (faces) {
+        khdays_textures_read_begin((int)face_id);
+        if (hd_face_id != 0xffffffffu) {
+            khdays_textures_read_begin((int)hd_face_id);
+        }
+    }
+    const Pic face = pic(face_id), hd_face = pic(hd_face_id), mask = pic(radar - 1u);
+    const float scale = number(KSI_SCALE);
+    uint32_t *out = khdays_textures_change_begin((int)output);
+    for (int y = 0; y < height; ++y) {
+        const float aty = (float)y + 0.5f;
+        for (int x = 0; x < width; ++x) {
+            const float atx = (float)x + 0.5f;
+            uint32_t depth = 0;
+            C4 colour = {0.0f, 0.0f, 0.0f, radar != 0 ? 255.0f : 0.0f};
+            for (uint32_t q = 0; q <= count; ++q) {
+                if (insert == q + 1u) {
+                    colour = text_over(colour, atx, aty, face, hd_face);
+                }
+                if (q == count) {
+                    break;
+                }
+                C4 src;
+                uint32_t blend;
+                if (sample(q, x, y, atx, aty, &depth, &src, &blend)) {
+                    colour = blend_with(colour, src, blend);
+                }
+            }
+            if (insert == 0) {
+                colour = text_over(colour, atx, aty, face, hd_face);
+            }
+            if (radar != 0) {
+                colour.a *= radar_alpha(atx / scale, aty / scale, mask);
+            }
+            out[(size_t)y * (size_t)r->width + (size_t)x] = pack(colour);
+        }
+    }
+    khdays_textures_change_end((int)output);
+    if (faces) {
+        if (hd_face_id != 0xffffffffu) {
+            khdays_textures_read_end((int)hd_face_id);
+        }
+        khdays_textures_read_end((int)face_id);
+    }
+
+    if (slot == drawn_count && drawn_count < DRAWN_SLOTS) {
+        ++drawn_count;
+    }
+    if (slot < drawn_count) {
+        drawn[slot].output = output;
+        drawn[slot].hash = hash;
+        drawn[slot].version = khdays_textures_version((int)output);
+    }
+}
+
+void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
+{
+    draw_image(&p->sequence_image);
+    draw_image(&p->enemy_image);
+    for (int i = 0; i < 2; ++i) {
+        draw_image(&p->information_images[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        draw_image(&p->minimap_images[i]);
+    }
+    for (int i = 0; i < 3; ++i) {
+        draw_image(&p->notification_images[i]);
+    }
+    draw_image(&p->radar_image);
+    draw_image(&p->mission_panel_image);
+    draw_image(&p->obtained_image);
+    draw_image(&p->command_image_image);
+    draw_image(&p->reaction_command_image);
+    for (int i = 0; i < 3; ++i) {
+        draw_image(&p->party_images[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        draw_image(&p->portrait_images[i]);
+    }
+    for (int i = 0; i < 5; ++i) {
+        draw_image(&p->label_images[i]);
+    }
+}

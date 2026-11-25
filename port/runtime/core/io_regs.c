@@ -177,10 +177,106 @@ int khdays_io_is_register(u32 address)
 
 khdays_uptr khdays_io_caller;
 
+#ifdef KHDAYS_SWITCH
+volatile u32 khdays_stall_want, khdays_stall_have;
+khdays_uptr khdays_stall_anchor;
+khdays_uptr khdays_stall[KHDAYS_STALL_FRAMES][KHDAYS_STALL_WORDS];
+
+/* The frame records from `frame` up, into khdays_stall from slot `n`: a frame record is the saved
+ * frame pointer and the address the frame returns to; under it the frame's own words, its
+ * callee-saved registers first. So the walk goes up through the callers, each a function of the
+ * game's or of the port's, and stops at the first word pair that is not a record (a caller above
+ * with no record, the thread's start). Nothing is read below the frame whose record is being read,
+ * nor beyond a record's 32 KiB: a wild pointer ends the walk. Returns the slots filled. */
+static unsigned stall_walk(const khdays_uptr *frame, unsigned n)
+{
+    while (n < KHDAYS_STALL_FRAMES && frame != NULL) {
+        const khdays_uptr caller = frame[0]; /* the caller's frame pointer */
+        const khdays_uptr returns = frame[1];
+
+        if (returns < 0x1000u || caller <= (khdays_uptr)frame || caller - (khdays_uptr)frame > 0x8000u ||
+            (caller & 15u) != 0) {
+            break;
+        }
+        khdays_stall[n][0] = returns;
+        for (unsigned word = 1; word < KHDAYS_STALL_WORDS; ++word) {
+            const khdays_uptr at = caller - 8u * word - 8u;
+            khdays_stall[n][word] = at >= (khdays_uptr)frame + 16u ? *(const volatile khdays_uptr *)at : 0;
+        }
+        ++n;
+        frame = (const khdays_uptr *)caller;
+    }
+    return n;
+}
+
+/* io.h's sample, on the game's own thread: the walk from this function's record. */
+static void stall_sample(void)
+{
+    if (!__atomic_exchange_n(&khdays_stall_want, 0u, __ATOMIC_SEQ_CST)) {
+        return;
+    }
+    __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_SEQ_CST);
+    khdays_stall_anchor = (khdays_uptr)(void *)&khdays_io_load;
+    __atomic_store_n(&khdays_stall_have, stall_walk((const khdays_uptr *)__builtin_frame_address(0), 0),
+                     __ATOMIC_SEQ_CST);
+}
+
+/* The game's thread paused (switch_sys.c): slot 0 where it stands (the pc, x19..x23 beside it),
+ * slot 1 its link register, then its frame records from its frame pointer when that points into
+ * the stack it stands on. */
+static void stall_look(const unsigned long long *regs, void *user)
+{
+    const khdays_uptr pc = (khdays_uptr)regs[0], fp = (khdays_uptr)regs[2], sp = (khdays_uptr)regs[3];
+    unsigned n = 0;
+
+    khdays_stall[n][0] = pc;
+    for (unsigned word = 1; word < KHDAYS_STALL_WORDS; ++word) {
+        khdays_stall[n][word] = (khdays_uptr)regs[3 + word];
+    }
+    ++n;
+    khdays_stall[n][0] = (khdays_uptr)regs[1];
+    for (unsigned word = 1; word < KHDAYS_STALL_WORDS; ++word) {
+        khdays_stall[n][word] = 0;
+    }
+    ++n;
+    if (fp >= sp && fp - sp < 0x100000u && (fp & 15u) == 0) {
+        n = stall_walk((const khdays_uptr *)fp, n);
+    }
+    *(unsigned *)user = n;
+}
+
+int khdays_stall_take_paused(void)
+{
+    int khdays_switch_sys_inspect_game(void (*look)(const unsigned long long *regs, void *user),
+                                       void *user); /* host/switch/switch_sys.c */
+    unsigned n = 0;
+
+    __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_SEQ_CST);
+    khdays_stall_anchor = (khdays_uptr)(void *)&khdays_io_load;
+    if (!khdays_switch_sys_inspect_game(stall_look, &n) || n == 0) {
+        return 0;
+    }
+    __atomic_store_n(&khdays_stall_have, n, __ATOMIC_SEQ_CST);
+    return 1;
+}
+
+static void stall_asked(void)
+{
+    if (__atomic_load_n(&khdays_stall_want, __ATOMIC_RELAXED) != 0u) {
+        stall_sample();
+    }
+}
+#else
+static void stall_asked(void)
+{
+}
+#endif
+
 u32 khdays_io_load(u32 address, int size)
 {
     u32 value = 0;
     khdays_io_caller = KHDAYS_CALLER();
+    stall_asked();
     khdays_io_read(address, size);
     memcpy(&value, host_address(address), (size_t)size);
     return value;
@@ -214,6 +310,7 @@ void khdays_io_store(u32 address, int size, u32 value)
     u8 before[4];
     u8 *host = host_address(address);
     khdays_io_caller = KHDAYS_CALLER();
+    stall_asked();
     memcpy(before, host, (size_t)size);
     memcpy(host, &value, (size_t)size);
     khdays_io_write(address, size, before);

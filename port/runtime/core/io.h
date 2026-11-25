@@ -59,4 +59,24 @@ void khdays_io_reset(void);
 /* Raise interrupt request bits (IF). */
 void khdays_io_request_irq(u32 bits);
 
+#ifdef KHDAYS_SWITCH
+/* A stalled game's call chain (events.c's khdays_events_stall). The window's thread asks for a
+ * sample by setting khdays_stall_want; the game's thread takes it at its next access to the
+ * registers, reading the frames its own stack holds then through the frame pointers the Switch
+ * build keeps (Switch.cmake's -fno-omit-frame-pointer). Each frame: the address it returns to,
+ * then up to five words saved under its record (the callee-saved registers a loop keeps its
+ * own in). khdays_stall_anchor is khdays_io_load's own address at run time, to take the console's
+ * slide off every other address on the Mac (scripts/decode-stall.py). */
+#define KHDAYS_STALL_FRAMES 24
+#define KHDAYS_STALL_WORDS 6
+extern volatile u32 khdays_stall_want; /* 1: a sample is wanted, none taken yet */
+extern volatile u32 khdays_stall_have; /* the frames the last sample took, 0 while none is */
+extern khdays_uptr khdays_stall_anchor;
+extern khdays_uptr khdays_stall[KHDAYS_STALL_FRAMES][KHDAYS_STALL_WORDS];
+/* The same sample taken from outside (the window's thread): the game's thread paused where it
+ * stands, which reaches a stall that never touches the registers (a lock, a loop of the port's).
+ * Its slot 0 is the pc, slot 1 the link register, the records after. 1 when one was taken. */
+int khdays_stall_take_paused(void);
+#endif
+
 #endif

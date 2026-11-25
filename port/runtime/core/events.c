@@ -397,9 +397,18 @@ void khdays_beat_line(char *line, int size)
         return;
     }
     khdays_video_counters(&decoded, &blitted);
-    snprintf(line, (size_t)size, "scene %u, alarms %u, video %u+%u, rom %llu reads %.1f MB",
-             *(const volatile u32 *)KHDAYS_W(0x0204bdb0), switch_alarm_irqs, decoded, blitted, reads,
-             (double)bytes / (1024.0 * 1024.0));
+    {
+        /* the touch panel's asks since the start: none says the game never samples the stylus,
+         * asks with no `touched' says the taps die before the game's thread, a `movie' count
+         * says the HD video's gate holds them (input/input.c) */
+        extern unsigned khdays_input_touch_asks, khdays_input_touch_movie, khdays_input_touch_host,
+            khdays_input_touch_touched; /* input/input.c */
+        snprintf(line, (size_t)size, "scene %u, alarms %u, video %u+%u, rom %llu reads %.1f MB, "
+                 "touch asks %u (movie %u, host %u, touched %u)",
+                 *(const volatile u32 *)KHDAYS_W(0x0204bdb0), switch_alarm_irqs, decoded, blitted, reads,
+                 (double)bytes / (1024.0 * 1024.0), khdays_input_touch_asks, khdays_input_touch_movie,
+                 khdays_input_touch_host, khdays_input_touch_touched);
+    }
 }
 
 /* The heartbeat's second line, for a load that stops mid-way: the scene the controller means to
@@ -441,5 +450,69 @@ void khdays_beat_threads(char *line, int size)
         }
     }
     line[size - 1] = '\0';
+}
+
+/* The stall sampler (events.h), the window's thread's each loop. The game's thread has stalled
+ * when the count of its pad samples (Pad_Sample's, input.c) stands still for half a second while
+ * its VBlanks go on: it is in a loop that never comes back to its frame (24 Nov: the new game's
+ * difficulty, its A taken and no frame after). It is then asked for the chain of calls it is in
+ * (io.h), which it answers at its next access to the registers -- the accesses that keep its
+ * VBlanks going -- and each answer is printed as it comes: raw addresses beside the anchor's,
+ * since the console's slide comes off them on the Mac (scripts/decode-stall.py). A long load is a
+ * stall too, and says where its time goes: three samples at most each time, nine a run, one and a
+ * half seconds apart. */
+int khdays_events_stall(double now)
+{
+    static double checked_at, sampled_at;
+    static u32 checked_frames, checked_vblanks;
+    static unsigned samples, episode; /* a run's samples, this stall's */
+    const u32 have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
+
+    if (have != 0u) {
+        log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", samples, have,
+                    khdays_input_game_frames(), vblank_count, (unsigned long long)khdays_stall_anchor);
+        for (u32 i = 0; i < have && i < KHDAYS_STALL_FRAMES; ++i) {
+            log_present("stall[%u] %llx %llx %llx %llx %llx %llx", (unsigned)i,
+                        (unsigned long long)khdays_stall[i][0], (unsigned long long)khdays_stall[i][1],
+                        (unsigned long long)khdays_stall[i][2], (unsigned long long)khdays_stall[i][3],
+                        (unsigned long long)khdays_stall[i][4], (unsigned long long)khdays_stall[i][5]);
+        }
+        __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_RELEASE);
+        sampled_at = now;
+        return 1;
+    }
+    if (checked_at == 0.0) {
+        checked_at = now;
+        checked_frames = khdays_input_game_frames();
+        checked_vblanks = vblank_count;
+        return 0;
+    }
+    if (now - checked_at < 0.5) {
+        return 0;
+    }
+    {
+        const u32 frames = khdays_input_game_frames();
+
+        if (frames != checked_frames) {
+            episode = 0; /* back in its frame loop: the next stall asks anew */
+        } else if (frames != 0u && samples < 9u && episode < 3u && now - sampled_at >= 1.5 &&
+                   __atomic_load_n(&khdays_stall_want, __ATOMIC_RELAXED) == 0u) {
+            /* paused and read from here first: that reaches a stall whose VBlanks stopped too (a
+             * lock, a loop that never touches the registers -- 24 Nov: the field's start). The
+             * game's own answer only when the console would not pause it, and then only while its
+             * VBlanks go on, the register accesses that answer come with */
+            ++episode;
+            ++samples;
+            if (khdays_stall_take_paused()) {
+                log_present("stall: the game's thread paused where it stands ([0] its pc, [1] its link register)");
+            } else if (vblank_count - checked_vblanks >= 24u) {
+                __atomic_store_n(&khdays_stall_want, 1u, __ATOMIC_RELEASE);
+            }
+        }
+        checked_at = now;
+        checked_frames = frames;
+        checked_vblanks = vblank_count;
+    }
+    return 0;
 }
 #endif

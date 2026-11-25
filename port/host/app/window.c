@@ -52,6 +52,7 @@
 #include "../../ui/situation.h"
 
 #include <SDL3/SDL.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1222,6 +1223,20 @@ void khdays_host_wake(void)
     SDL_zero(event);
     event.type = wake_event;
     SDL_PushEvent(&event);
+}
+
+void khdays_host_trace(const char *format, ...)
+{
+    /* the session log has the line too (the portable code writes both): the console only when
+     * there is no session log for it to be in */
+    va_list args;
+    if (khdays_log_on()) {
+        return;
+    }
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fputc('\n', stderr);
 }
 
 void khdays_host_present(const uint32_t *upper, const uint32_t *lower)

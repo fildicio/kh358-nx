@@ -24,6 +24,11 @@ void khdays_host_close(void);
  * held for it, sends no frames that would. */
 void khdays_host_wake(void);
 
+/* The portable code's line for the player to read back after a run: the diagnostics of a screen
+ * that does not answer, one line each -- the Switch's present.log, the PC's console. What a run
+ * on the console saw of itself, it says here, beside the host's own lines. */
+void khdays_host_trace(const char *format, ...);
+
 /* Shows a finished frame: both screens, 256x192 each, 0x00RRGGBB (copied). */
 void khdays_host_present(const uint32_t *upper, const uint32_t *lower);
 

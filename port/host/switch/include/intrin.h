@@ -7,13 +7,15 @@
 extern "C" {
 #endif
 
-/* Searches the mask for its highest set bit: 1 with its index, 0 when none is set. */
+/* Searches the mask for its highest set bit: 1 with its index, 0 when none is set. `unsigned long`
+ * is 64 bits here (MSVC's is 32), so the index counts down from the width the builtin counts in:
+ * 31 - clzl gave -32 for 1, and textures.c indexed its blocks with that. */
 static inline unsigned char _BitScanReverse(unsigned long *index, unsigned long value)
 {
     if (value == 0) {
         return 0;
     }
-    *index = (unsigned long)(31 - __builtin_clzl(value));
+    *index = (unsigned long)(sizeof(unsigned long) * 8u - 1u - (unsigned)__builtin_clzl(value));
     return 1;
 }
 

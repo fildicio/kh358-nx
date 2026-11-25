@@ -25,11 +25,12 @@ if [[ ! -f "${ELF}" ]]; then
   exit 1
 fi
 
-# The anchor's address in the ELF, and the symbol table beside it.
+# The anchor's address in the ELF, and the symbol table beside it. (The toolchain is not on the
+# image's PATH: the build reaches it through its toolchain file, so its whole path is said here.)
 SYMS="$(mktemp)"
 trap 'rm -f "${SYMS}"' EXIT
 docker run --rm -v "${ELF}:/khdays.elf:ro" "${IMAGE}" \
-  sh -c 'aarch64-none-elf-nm -n /khdays.elf' > "${SYMS}"
+  /opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm -n /khdays.elf > "${SYMS}"
 
 ANCHOR="$(grep -w OS_LoadContext "${SYMS}" | awk "{print \$1}" | head -1)"
 if [[ -z "${ANCHOR}" ]]; then

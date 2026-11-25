@@ -49,9 +49,29 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
                                      unsigned *fails);
 
 /* One MS-style auto-reset event (win32_shim.c's, for the window's own waits). */
+/* Moves the calling thread to CPU core `core` (0-2 are the application's), says so in the log under
+ * `who`; the core it then runs on, or -1. */
+int khdays_switch_sys_pin(int core, const char *who);
+/* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
+ * Horizon), said in the log under `who`. */
+void khdays_switch_sys_raise(int steps, const char *who);
+
 void *khdays_switch_sys_event_create(void);
 void khdays_switch_sys_event_set(void *event);
 int khdays_switch_sys_event_wait(void *event, unsigned timeout_ms);
+
+/* Whether the console lets the game go on: 0 once it asked the application to leave (the home
+ * menu's close, the power menu's turn-off), from then on. */
+int khdays_switch_sys_running(void);
+
+/* The thread the game runs on (all its contexts switch on it): called on that thread. */
+void khdays_switch_sys_mark_game_thread(void);
+
+/* Pauses the game's thread, hands `look` its registers while it stands -- regs[0] the pc, [1] the
+ * link register, [2] the frame pointer, [3] the stack pointer, [4..8] x19..x23 -- and lets it run
+ * again. A thread that stalls anywhere (a lock, a loop that never touches the registers) is read
+ * this way. 0 when the console would not pause or read it. */
+int khdays_switch_sys_inspect_game(void (*look)(const unsigned long long *regs, void *user), void *user);
 
 #ifdef __cplusplus
 }

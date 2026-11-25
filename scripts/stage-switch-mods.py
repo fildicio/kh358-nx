@@ -5,6 +5,8 @@
 - HD Music (data/mods/HD Music): sounds/seq and sounds/strm WAVs re-encoded to FLAC (lossless, about half
   the size, quick to decode on the Switch), each WAV's `smpl` loop kept as the LOOPSTART/LOOPLENGTH tags
   port/sound/replace.c reads; sounds/wave/<archive>.7z unpacked to sounds/wave/<archive>/<n>.wav.
+- HD Voices, HD Soundpack V1 (data/mods/<name>): voice clips and footsteps, sounds/wave and sounds/seqarc
+  copied as they are (short clips, decoded ahead).
 - Walk (data/mods/HD PACK: days-mods/walk.txt + animations/walk): the analog walk; it draws the game's own
   skeletons, so it needs no GPU drawing.
 
@@ -23,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MUSIC = ROOT / "data/mods/HD Music"
 PACK = ROOT / "data/mods/HD PACK"
+SOUND_PACKS = ("HD Voices", "HD Soundpack V1")
 OUT = ROOT / "build-switch/package/sdmc/switch/khdays/mods"
 
 
@@ -72,6 +75,17 @@ def stage_music():
         shutil.copy2(loose, target)
 
 
+def stage_sound_packs():
+    for name in SOUND_PACKS:
+        src = ROOT / "data/mods" / name
+        if not (src / "sounds").is_dir():
+            print(f"skip {name}: {src}/sounds not found")
+            continue
+        shutil.copytree(src / "sounds", OUT / name / "sounds", dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".DS_Store"))
+        print(f"{name}: sounds/ copied")
+
+
 def stage_walk():
     switch, clips = PACK / "days-mods/walk.txt", PACK / "animations/walk"
     if not switch.is_file() or not clips.is_dir():
@@ -91,6 +105,7 @@ def main():
     if shutil.which("flac") is None:
         sys.exit("error: flac not found (brew install flac)")
     stage_music()
+    stage_sound_packs()
     stage_walk()
     print(f"Staged in {OUT}")
     if args.sd:

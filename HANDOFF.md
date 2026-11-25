@@ -81,6 +81,9 @@ Shipped in the last build but **not yet verified on hardware**:
   unpacks the `.7z` to `sounds/wave/SE_SYS_WAVE/`. To do: copy to the card and test on hardware.
 - [x] **Walk** (HD PACK `days-mods/walk.txt` + `animations/walk`): staged by the same script as its own mod
   `mods/Walk` (it uses the game's own skeletons, no GPU needed). To do: test on hardware.
+- [x] **HD Voices** (`data/mods/HD Voices`, 14 MB: 73 voice archives, Roxas/Xion/Axel/Org/Pete/Sora...) and
+  **HD Soundpack V1** (`data/mods/HD Soundpack V1`: footsteps, 2 event sounds): names checked against the
+  SDAT, all 239 files decode with `replace.c`; staged as-is. To do: test on hardware.
 - [ ] **HD PACK `kh2-prizes`, `menu-overhaul`, fonts**: need models / HD 2D (Phase 3); not staged.
   Its `menu_sounds` are for the PC settings menu only (`settings_sample.cpp`), so not needed on the Switch.
 - [ ] **HD PACK menus/HUD layouts** (5 languages): need HD 2D / GPU drawing (Phase 3).

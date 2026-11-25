@@ -29,6 +29,8 @@ extern "C" {
  * mission_build.h); read here so that a description that does not read is said where the port reads it. */
 typedef struct KhdaysMissionEnemies {
     int enemy_class, count;
+    char *kh2;     /* `kh2:<name>`: a KINGDOM HEARTS II enemy (its object's name) in the class's place; NULL: Days's */
+    int needs_kh2; /* `kh2:<name>` with no Days class to stand in: the mission needs KH2's enemies */
 } KhdaysMissionEnemies;
 
 typedef struct KhdaysMissionSpawner {
@@ -102,6 +104,11 @@ typedef struct KhdaysMission {
     double reach[3], reach_radius;
     /* this run's (khdays_missions_number); 0 not numbered */
     int number, file, shown; /* shown: the number the list and the results show (0-99) */
+    /* its block's lines as trimmed, each with a line feed (comments and blank lines left out): what a room compares
+     * between copies; NULL (block_size SIZE_MAX) when it could not be kept */
+    char *block;
+    size_t block_size;
+    unsigned char digest[32]; /* the port's (missions.c): SHA-256 of its block and its own mission file */
 } KhdaysMission;
 
 typedef struct KhdaysMissionMod {
@@ -134,6 +141,12 @@ int khdays_mission_counted(const KhdaysMission *m);
 /* How many items the game has (db/db.p2 entry 0x15's count), set before missions are read: a chest's contents is an
  * item from 1 to it. 0 leaves it unknown (any item from 1). */
 void khdays_missions_set_items(int count);
+/* Whether a KH2 enemy kind can be played now (the player's mod has it covered and the setting is on): a mission with
+ * a KH2 enemy that has no stand-in is left out without it. NULL (the default): none can. */
+void khdays_missions_set_kh2_ready(int (*ready)(const char *name));
+/* The Days class a `kh2:<name>x<count>` with no stand-in is made in: Days's Soldier (4), a body of a KH2 enemy's
+ * size the waves spawn, target and hit as they do any other (docs/KH2_ENEMIES.md). */
+#define KHDAYS_KH2_SHELL_CLASS 4
 
 /* Adds mod `id`'s missions (its folder under mods/) from its missions.txt, `size` bytes. A block that does not
  * read is left out and reported; the others are kept. Returns how many were added. */

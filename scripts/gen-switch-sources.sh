@@ -23,21 +23,26 @@ for candidate in python3.15 python3.14 python3.13 python3.12 python3.11 python3.
   fi
 done
 
-if ! "${PYTHON}" -c "import pycparser" 2>/dev/null; then
-  if [[ ! -f "${ROOT}/build/deps/pycparser/pycparser/__init__.py" ]]; then
+# prepare.py's references need pycparser 3+ (an older fetched copy is replaced)
+PYCPARSER_DIR="${ROOT}/build/deps/pycparser"
+if [[ -f "${PYCPARSER_DIR}/pycparser/__init__.py" ]] && ! grep -qE '__version__ = .3' "${PYCPARSER_DIR}/pycparser/__init__.py"; then
+  rm -rf "${PYCPARSER_DIR}"
+fi
+if ! "${PYTHON}" -c "import pycparser, sys; sys.exit(int(pycparser.__version__.split('.')[0]) < 3)" 2>/dev/null; then
+  if [[ ! -f "${PYCPARSER_DIR}/pycparser/__init__.py" ]]; then
     echo "[switch] fetching pycparser (prepare.py's reference emitter)"
     ROOT="${ROOT}" "${PYTHON}" - <<'PYEOF'
 import io, os, sys, tarfile, urllib.request
-url = "https://github.com/eliben/pycparser/archive/refs/tags/release_v2.23.tar.gz"
+url = "https://github.com/eliben/pycparser/archive/refs/tags/release_v3.12.tar.gz"
 out = os.path.join(os.environ["ROOT"], "build", "deps", "pycparser")
 os.makedirs(os.path.dirname(out), exist_ok=True)
 with urllib.request.urlopen(url) as r, tarfile.open(fileobj=io.BytesIO(r.read()), mode="r:gz") as t:
-    members = [m for m in t.getmembers() if m.name.startswith("pycparser-release_v2.23/")]
+    members = [m for m in t.getmembers() if m.name.startswith("pycparser-release_v3.12/")]
     if sys.version_info >= (3, 12):
         t.extractall(os.path.dirname(out), members=members, filter="data")
     else:
         t.extractall(os.path.dirname(out), members=members)
-os.rename(os.path.join(os.path.dirname(out), "pycparser-release_v2.23"), out)
+os.rename(os.path.join(os.path.dirname(out), "pycparser-release_v3.12"), out)
 PYEOF
   fi
   export PYTHONPATH="${ROOT}/build/deps/pycparser${PYTHONPATH:+:${PYTHONPATH}}"

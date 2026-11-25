@@ -155,6 +155,7 @@ class State(unittest.TestCase):
                 s.argparse.Namespace(
                     install=install,
                     menus=True,
+                    models=False,
                     videos=False,
                     c1525=Path(folders["1.5+2.5"]),
                     c28=Path(folders["2.8"]),
@@ -343,13 +344,26 @@ class PortModsInTheHdPack(unittest.TestCase):
             with self.assertRaises(s.Refusal):
                 s.build_hd(
                     s.argparse.Namespace(
-                        install=self.install, menus=True, videos=False, c1525=Path("a"), c28=Path("b"), language="en"
+                        install=self.install,
+                        menus=True,
+                        models=False,
+                        videos=False,
+                        c1525=Path("a"),
+                        c28=Path("b"),
+                        language="en",
                     )
                 )
         self.assertEqual(self.files(self.hd), self.pristine)  # taken out before the kept pieces are copied
 
     def build_mods(self, **chosen):
-        args = {"walk": False, "menu_overhaul": False, "kh2_prizes": False, "c1525": Path("c1525"), **chosen}
+        args = {
+            "walk": False,
+            "menu_overhaul": False,
+            "kh2_prizes": False,
+            "kh2_enemies": False,
+            "c1525": Path("c1525"),
+            **chosen,
+        }
         return s.build_mods(s.argparse.Namespace(install=self.install, language="en", **args))
 
     def test_kh2_prizes_need_the_collection(self):
@@ -357,6 +371,19 @@ class PortModsInTheHdPack(unittest.TestCase):
             self.build_mods(kh2_prizes=True, c1525=None)
         self.assertEqual(refused.exception.key, "mod-needs-1525")
         self.assertEqual(self.files(self.hd), self.pristine)
+
+    def test_kh2_enemies_need_the_collection_and_take_kh2s_executable(self):
+        with self.assertRaises(s.Refusal) as refused:
+            self.build_mods(kh2_enemies=True, c1525=None)
+        self.assertEqual(refused.exception.key, "mod-needs-1525")
+        with mock.patch.object(s, "data_folder", return_value=self.install / "data"):
+            places = s.mod_places(self.install, Path("src"), c1525=Path("c1525"))
+        self.assertEqual(Path(places["kh2exe"]), Path("c1525") / s.KH2_EXE)
+        folder, template = s.PORT_MODS["kh2-enemies"]
+        self.assertEqual(folder, "Days - KH2 Enemies")
+        self.assertEqual(template[0], "kh2_enemies.py")
+        self.assertIn("{kh2exe}", template)
+        self.assertIn("kh2-enemies", s.COLLECTION_MODS)
 
     def test_kh2_prizes_made_from_the_collection_into_the_hd_pack(self):
         import subprocess
@@ -404,6 +431,178 @@ class PortModsInTheHdPack(unittest.TestCase):
         self.assertFalse((self.install / "setup" / "mod-work").exists())
         s.unmerge_port_mods(self.install)
         self.assertEqual(self.files(self.hd), self.pristine)
+
+
+class HdMenusAndKh2Models(unittest.TestCase):
+    """The HD page's choices: the HD menus and HUD need both collections, KH2's models 1.5+2.5 alone, each group's
+    tools run apart (the other's pieces kept); a tool made again that fails keeps the pieces it made before."""
+
+    def args(self, install, **over):
+        return s.argparse.Namespace(
+            **{
+                "install": install,
+                "menus": False,
+                "models": True,
+                "videos": False,
+                "c1525": Path("a"),
+                "c28": None,
+                "language": "en",
+                **over,
+            }
+        )
+
+    def test_each_choice_with_its_collections(self):
+        self.assertEqual(s.MODEL_TOOLS, ("kh2_models.py",))
+        with tempfile.TemporaryDirectory() as d:
+            for over, key in (
+                ({"menus": True, "models": False, "c28": None}, "hd-needs-both"),
+                ({"menus": True, "models": False, "c1525": None, "c28": Path("b")}, "hd-needs-both"),
+                ({"c1525": None}, "hd-models-need-1525"),
+            ):
+                with self.assertRaises(s.Refusal) as refused:
+                    s.build_hd(self.args(Path(d), **over))
+                self.assertEqual(refused.exception.key, key, over)
+            # KH2's models alone: the menus' tools not run (here the only ones to make: nothing done)
+            with mock.patch.object(s, "menu_tools_to_make", return_value=["save_screen.py", "kh2_fonts.py"]):
+                self.assertTrue(s.build_hd(self.args(Path(d)))["skipped"])
+            # the menus alone: KH2's models' tool not run
+            with mock.patch.object(s, "menu_tools_to_make", return_value=["kh2_models.py"]):
+                self.assertTrue(s.build_hd(self.args(Path(d), menus=True, models=False, c28=Path("b")))["skipped"])
+
+    def test_a_tool_failing_again_keeps_its_pieces(self):
+        import collection_archive
+
+        with tempfile.TemporaryDirectory() as d:
+            install = Path(d) / "install"
+            mod = install / "mods" / s.HD_MOD
+            for rel, text in (("graphics/roxas.txt", "kh2 roxas"), ("fonts/kh2.txt", "old font")):
+                (mod / rel).parent.mkdir(parents=True, exist_ok=True)
+                (mod / rel).write_text(text)
+            old = {
+                "kh2_models.py": {"by": "an older tool", "files": ["graphics/roxas.txt"]},
+                "kh2_fonts.py": {"by": "an older tool", "files": ["fonts/kh2.txt"]},
+            }
+            s.save_state(install, {"steps": {"hd-menus": {"complete": False, "inputs": {}, "tools": old}}})
+            hd_tools = Path(d) / "tools" / "hd"
+            hd_tools.mkdir(parents=True)
+            for tool, _ in s.HD_MENU_TOOLS + s.HD_VIDEO_TOOLS:
+                (hd_tools / tool).write_text("")
+
+            def run(runs, line_of, root, log, language, watch=None):  # the fonts made anew, the models failing
+                (watch / "fonts").mkdir(parents=True, exist_ok=True)
+                (watch / "fonts" / "kh2.txt").write_text("new font")
+                return [
+                    {"tool": "kh2_fonts.py", "made": True, "files": ["fonts/kh2.txt"]},
+                    {"tool": "kh2_models.py", "made": False, "error": "it failed", "files": []},
+                ]
+
+            with (
+                mock.patch.object(s, "menu_tools_to_make", return_value=["kh2_fonts.py", "kh2_models.py"]),
+                mock.patch.object(s, "check_folder", return_value=[]),
+                mock.patch.object(s, "data_folder", return_value=install / "data"),
+                mock.patch.object(s, "hd_inputs", return_value={}),
+                mock.patch.object(s, "tool_folders", return_value={"hd": hd_tools, "rom": Path(d) / "tools"}),
+                mock.patch.object(s, "run_hd_tools", side_effect=run),
+                mock.patch.object(collection_archive, "load_table"),
+                mock.patch.object(collection_archive, "Cipher"),
+                mock.patch.object(collection_archive, "Archive"),
+                mock.patch.object(collection_archive, "materialise"),
+            ):
+                (Path(d) / "tools" / "decompress_data.py").write_text("")
+                s.build_hd(self.args(install, menus=True, c28=Path("b")))
+            self.assertEqual((mod / "fonts" / "kh2.txt").read_text(), "new font")
+            self.assertEqual((mod / "graphics" / "roxas.txt").read_text(), "kh2 roxas")  # kept, not lost
+            tools = s.load_state(install)["steps"]["hd-menus"]["tools"]
+            self.assertEqual(tools["kh2_models.py"], old["kh2_models.py"])  # its old record: tried again next time
+            self.assertNotEqual(tools["kh2_fonts.py"]["by"], "an older tool")
+
+    def test_the_mods_made_with_no_hd_menus(self):
+        with tempfile.TemporaryDirectory() as d:
+            install = Path(d)
+            (install / "mods" / s.HD_MOD).mkdir(parents=True)  # empty: the HD menus not made
+            with (
+                mock.patch.object(s, "tool_folders", side_effect=RuntimeError("tools reached")),
+            ):
+                # the overhaul is left out, not the whole step refused: it goes on to the others' tools
+                with self.assertRaises(RuntimeError) as reached:
+                    s.build_mods(
+                        s.argparse.Namespace(
+                            install=install,
+                            language="en",
+                            walk=True,
+                            menu_overhaul=True,
+                            kh2_prizes=False,
+                            kh2_enemies=False,
+                            c1525=Path("c1525"),
+                        )
+                    )
+                self.assertEqual(str(reached.exception), "tools reached")
+class CollectionCheck(unittest.TestCase):
+    """A 1.5+2.5 collection is checked for what the chosen pieces read: one holding only what the videos read
+    (as the Japanese one does, its other archives' entries elsewhere) gives the videos, not the menus."""
+
+    def test_the_videos_alone_ask_only_for_the_theater_and_the_movies(self):
+        from archive_test import TABLE, write_archive
+
+        import collection_archive as ca
+
+        videos = s.hd_inputs(("videos",))
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            (folder / "Image").mkdir()
+            write_archive(
+                folder / "Image" / "Mare", {e: (b"x", "stored", []) for e in videos["Mare"]}, ca.Cipher(TABLE)
+            )
+            movies = folder / s.MOVIES
+            movies.mkdir(parents=True)
+            for name in videos["movies"]:
+                (movies / name).write_bytes(b"")
+            self.assertEqual(s.check_folder("1.5+2.5", folder, ("videos",)), [])
+            menus = s.check_folder("1.5+2.5", folder, ("menus",))
+            self.assertIn("Image/dt/kh2_first.hed/.pkg", menus)
+            self.assertIn(s.KH2_EXE, menus)
+            self.assertTrue(any(m.startswith("Image/Mare: ") for m in menus), menus)  # the menus read more of it
+            self.assertEqual(s.check_folder("1.5+2.5", folder), s.check_folder("1.5+2.5", folder, ("menus", "videos")))
+            # a movie missing: the videos say so
+            (movies / videos["movies"][0]).unlink()
+            self.assertTrue(s.check_folder("1.5+2.5", folder, ("videos",)))
+
+    def test_the_xbox_apps_game_folder_is_taken_as_its_content(self):
+        """A player who chooses the Xbox app's game folder (C:\\XboxGames\\<game>) gets its Content, where its
+        archives and videos are (its videos under MSSTORE): the setup's page and build-hd see the same."""
+        from archive_test import TABLE, write_archive
+
+        import collection_archive as ca
+
+        videos = s.hd_inputs(("videos",))
+        with tempfile.TemporaryDirectory() as d:
+            game = Path(d) / "KINGDOM HEARTS -HD 1.5+2.5 ReMIX"
+            content = game / "Content"
+            (content / "Image").mkdir(parents=True)
+            write_archive(
+                content / "Image" / "Mare", {e: (b"x", "stored", []) for e in videos["Mare"]}, ca.Cipher(TABLE)
+            )
+            movies = content / "MSSTORE" / "Mare" / "MOVIE" / "Days" / "dt"
+            movies.mkdir(parents=True)
+            for name in videos["movies"]:
+                (movies / name).write_bytes(b"")
+            self.assertEqual(s.collection_path(str(game)), content)
+            self.assertEqual(s.collection_path(str(content)), content)
+            other = Path(d) / "somewhere"
+            self.assertEqual(s.collection_path(str(other)), other)  # nothing there: as given, said missing
+            result = Path(d) / "r.json"
+            code = s.main(["check-collection", "1.5+2.5", str(game), "--pieces", "videos", "--result", str(result)])
+            self.assertEqual(code, s.OK, result.read_text(encoding="utf-8"))
+            code = s.main(["check-collection", "1.5+2.5", str(game), "--pieces", "menus", "--result", str(result)])
+            self.assertEqual(code, s.REFUSED)
+            self.assertNotIn("Image/Mare.hed/.pkg", json.loads(result.read_text(encoding="utf-8"))["message"])
+
+    def test_pieces_on_the_command_line(self):
+        self.assertEqual(s.pieces_of("videos"), ("videos",))
+        self.assertEqual(s.pieces_of("videos,menus"), ("menus", "videos"))
+        for wrong in ("", "models", "menus,models"):
+            with self.assertRaises(Exception):
+                s.pieces_of(wrong)
 
 
 class Results(unittest.TestCase):

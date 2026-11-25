@@ -3,8 +3,10 @@
  * on made-up tables, and on the game's own when the player's data is extracted (argument: its decompressed/). */
 #include "../runtime/missions/field_store.h"
 #include "../runtime/missions/registry.h"
+#include "../runtime/missions/room.h"
 #include "../runtime/missions/save_part.h"
 #include "../runtime/missions/tables.h"
+#include "../runtime/core/bytes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -186,6 +188,52 @@ static void waves_chests_and_emblems_read(void)
     khdays_missions_free(&r);
 }
 
+/* KH2 enemies in waves: `kh2:<name>/<class>x<count>` keeps the class's row with the KH2 name beside it;
+ * `kh2:<name>x<count>` (none standing in) needs KH2's enemies, the mission left out while they cannot be played. */
+static int kh2_ready_soldier(const char *name)
+{
+    return strcmp(name, "M_EX010") == 0;
+}
+
+static void kh2_enemies_in_waves_read(void)
+{
+    static const char text[] = "[mission kh2]\nname en = A\nobjective en = B\nworld = tt\n"
+                               "wave 1 = kh2:M_EX010/4x3 0x1 at 0 0 0\n"
+                               "wave 2 = kh2:m_ex020/0 at 1 0 1\n"
+                               "[mission kh2-alone]\nname en = A\nobjective en = B\nworld = tt\n"
+                               "wave 1 = kh2:M_EX010x2 at 0 0 0\n"
+                               "[mission kh2-bad]\nname en = A\nobjective en = B\nworld = tt\n"
+                               "wave 1 = kh2:M-EX010/4x1 at 0 0 0\n";
+    KhdaysMissions r = {0};
+    Reports reports = {0};
+    khdays_missions_set_kh2_ready(NULL);
+    CHECK(read_text(&r, "Kh2", text, &reports) == 1); /* kh2-alone left out: KH2's enemies not ready */
+    const KhdaysMission *m = &r.list[0];
+    CHECK(m->spawner_count == 2);
+    if (m->spawner_count == 2) {
+        const KhdaysMissionEnemies *e = m->spawners[0].enemies;
+        CHECK(m->spawners[0].enemy_count == 2 && e[0].enemy_class == 4 && e[0].count == 3 && !e[0].needs_kh2);
+        CHECK(e[0].kh2 != NULL && strcmp(e[0].kh2, "M_EX010") == 0);
+        CHECK(e[1].kh2 == NULL && e[1].enemy_class == 0);
+        const KhdaysMissionEnemies *f = m->spawners[1].enemies;
+        CHECK(f[0].kh2 != NULL && strcmp(f[0].kh2, "m_ex020") == 0 && f[0].count == 1 && f[0].enemy_class == 0);
+    }
+    CHECK(reports.count == 2); /* kh2-alone not ready, kh2-bad's name */
+    khdays_missions_free(&r);
+
+    KhdaysMissions ready = {0};
+    Reports again = {0};
+    khdays_missions_set_kh2_ready(kh2_ready_soldier);
+    CHECK(read_text(&ready, "Kh2", text, &again) == 2); /* kh2-alone now playable */
+    if (ready.count == 2) {
+        const KhdaysMissionEnemies *e = ready.list[1].spawners[0].enemies;
+        CHECK(e[0].needs_kh2 && e[0].count == 2 && strcmp(e[0].kh2, "M_EX010") == 0);
+        CHECK(e[0].enemy_class == KHDAYS_KH2_SHELL_CLASS); /* the shell the port puts it in */
+    }
+    khdays_missions_set_kh2_ready(NULL);
+    khdays_missions_free(&ready);
+}
+
 /* An eliminate mission: the enemies of its target class count toward its goal (all of them by default); a waves
  * mission keeps target and goal unused (the studio switches kinds without losing them); no target, a target no wave
  * has, or a goal past what counts leaves an eliminate mission out. */
@@ -364,6 +412,92 @@ static void numbering(void)
     khdays_field_store_free(&sb);
 }
 
+/* A stand-in for the port's digest (SHA-256 in missions.c): a function of the block alone. */
+static void fake_digest(KhdaysMission *m)
+{
+    unsigned h = 2166136261u;
+    for (size_t i = 0; m->block != NULL && i < m->block_size; ++i) {
+        h = (h ^ (unsigned char)m->block[i]) * 16777619u;
+    }
+    for (int i = 0; i < 32; ++i) {
+        h = h * 16777619u + (unsigned)i;
+        m->digest[i] = (unsigned char)(h >> 24);
+    }
+}
+
+static void read_copy(KhdaysMissions *r, KhdaysFieldStore *s, const char *const *mods, const char *const *texts, int n)
+{
+    for (int i = 0; i < n; ++i) {
+        CHECK(khdays_missions_read(r, mods[i], mods[i], texts[i], strlen(texts[i]), NULL, NULL) == 1);
+    }
+    CHECK(khdays_missions_number(r, s, NULL, NULL) == n);
+    for (int i = 0; i < r->count; ++i) {
+        fake_digest(&r->list[i]);
+    }
+}
+
+/* A room's copies with different mods: the host has one more, numbered before the mission both have, so that
+ * mission has another number on each copy; the guest's text of it differs only in comments, blank lines and line
+ * ends. */
+static void room_lists(void)
+{
+    static const char extra[] = "[mission x]\nname en = X\nobjective en = O\nworld = eh\n";
+    static const char shared[] = "# the mission both have\n[mission s]\nname en = S\n\nobjective en = O\n"
+                                 "world = eh\nwave 1 = 0x1 at 0 0 3\n";
+    static const char shared_again[] = "[mission s]  \r\n  name en = S   \r\n# a comment of the guest's\r\n"
+                                       "objective en = O\r\nworld = eh\r\n\r\nwave 1 = 0x1 at 0 0 3\r\n";
+    static const char shared_other[] =
+        "[mission s]\nname en = S\nobjective en = O\nworld = eh\nwave 1 = 0x2 at 0 0 3\n";
+    const char *host_mods[] = {"Extra", "Shared"}, *guest_mods[] = {"Shared"};
+    const char *host_texts[] = {extra, shared}, *guest_texts[] = {shared_again}, *other_texts[] = {shared_other};
+    KhdaysMissions host = {0}, guest = {0}, other = {0};
+    KhdaysFieldStore hs = {0}, gs = {0}, os = {0};
+    read_copy(&host, &hs, host_mods, host_texts, 2);
+    read_copy(&guest, &gs, guest_mods, guest_texts, 1);
+    read_copy(&other, &os, guest_mods, other_texts, 1);
+    const KhdaysMission *hx = &host.list[0], *hsm = &host.list[1], *gsm = &guest.list[0];
+    /* the block: its lines trimmed, no comments nor blank lines */
+    static const char kept[] = "[mission\ns\nname en = S\nobjective en = O\nworld = eh\nwave 1 = 0x1 at 0 0 3\n";
+    CHECK(hsm->block != NULL && hsm->block_size == sizeof(kept) - 1 && memcmp(hsm->block, kept, sizeof(kept) - 1) == 0);
+    CHECK(gsm->block_size == hsm->block_size && memcmp(gsm->block, hsm->block, hsm->block_size) == 0);
+    CHECK(hsm->number == 3596 && gsm->number == 3595 && hsm->file != gsm->file);
+
+    size_t host_size = 0, guest_size = 0, other_size = 0;
+    unsigned char *host_list = khdays_missions_room_list(&host, &host_size);
+    unsigned char *guest_list = khdays_missions_room_list(&guest, &guest_size);
+    unsigned char *other_list = khdays_missions_room_list(&other, &other_size);
+    KhdaysRoomMission e;
+    size_t at = 0;
+    CHECK(khdays_missions_room_next(host_list, host_size, &at, &e) && e.identity_size == 7 &&
+          memcmp(e.identity, "Extra/x", 7) == 0 && e.number == hx->number && e.file == hx->file);
+    CHECK(khdays_missions_room_next(host_list, host_size, &at, &e) && e.number == hsm->number);
+    CHECK(!khdays_missions_room_next(host_list, host_size, &at, &e) && at == host_size);
+    /* the host lists only what the guest has, the same */
+    CHECK(!khdays_missions_room_holds(guest_list, guest_size, hx));
+    CHECK(khdays_missions_room_holds(guest_list, guest_size, hsm));
+    CHECK(!khdays_missions_room_holds(other_list, other_size, hsm)); /* another wave: not the same */
+    CHECK(!khdays_missions_room_holds(NULL, 0, hsm));
+    /* the guest plays the host's choice as its own */
+    int named = 0;
+    CHECK(khdays_missions_room_local(&guest, host_list, host_size, hsm->number, &named) == gsm && named);
+    CHECK(khdays_missions_room_local(&guest, host_list, host_size, hx->number, &named) == NULL && named);
+    CHECK(khdays_missions_room_local(&guest, host_list, host_size, 94, &named) == NULL && !named);
+    CHECK(khdays_missions_room_local(&other, host_list, host_size, hsm->number, &named) == NULL && named);
+    /* a list cut short reads to its last whole entry */
+    at = 0;
+    CHECK(khdays_missions_room_next(host_list, host_size - 1, &at, &e) &&
+          !khdays_missions_room_next(host_list, host_size - 1, &at, &e));
+    free(host_list);
+    free(guest_list);
+    free(other_list);
+    khdays_missions_free(&host);
+    khdays_missions_free(&guest);
+    khdays_missions_free(&other);
+    khdays_field_store_free(&hs);
+    khdays_field_store_free(&gs);
+    khdays_field_store_free(&os);
+}
+
 static void the_field_store(void)
 {
     KhdaysFieldStore s = {0};
@@ -456,16 +590,6 @@ static void the_save_part(void)
 
 /* ---- The tables -------------------------------------------------------------------------------- */
 
-static unsigned rd16(const unsigned char *p)
-{
-    return (unsigned)p[0] | (unsigned)p[1] << 8;
-}
-
-static unsigned rd32(const unsigned char *p)
-{
-    return rd16(p) | rd16(p + 2) << 16;
-}
-
 /* A list record of the given file, number and kind with `texts` (ASCII, each its own), as the game's. */
 static size_t make_record(unsigned char *at, unsigned file, unsigned number, unsigned kind, const char *const *texts)
 {
@@ -496,14 +620,14 @@ static void record_text(const unsigned char *record, int t, char *out, size_t si
 {
     const unsigned char *p = record + KHDAYS_LIST_TEXTS;
     for (int k = 0; k < t; ++k) {
-        while (rd16(p) != 0) {
+        while (le16(p) != 0) {
             p += 2;
         }
         p += 2;
     }
     size_t n = 0;
-    for (; rd16(p) != 0 && n + 1 < size; p += 2) {
-        out[n++] = (char)rd16(p);
+    for (; le16(p) != 0 && n + 1 < size; p += 2) {
+        out[n++] = (char)le16(p);
     }
     out[n] = '\0';
 }
@@ -533,13 +657,13 @@ static void list_rows(void)
     if (out != NULL) {
         /* the game's four, then each new mission's Mission Mode row alone (no story row, none of its template's
          * other entries) */
-        CHECK(rd16(out) == 6 && memcmp(out + 2, file + 2, size - 2) == 0);
+        CHECK(le16(out) == 6 && memcmp(out + 2, file + 2, size - 2) == 0);
         const unsigned char *rec = out + size;
-        CHECK(rd16(rec + KHDAYS_LIST_FILE) == (unsigned)r.list[0].file);
-        CHECK(rd16(rec + KHDAYS_LIST_NUMBER) == (unsigned)r.list[0].number);
-        CHECK(rd16(rec + KHDAYS_LIST_FIRST_DAY) == 0xffff && rd16(rec + KHDAYS_LIST_LAST_DAY) == 0xffff);
-        CHECK(rd16(rec + KHDAYS_LIST_CATEGORY) == 1 && rd16(rec + KHDAYS_LIST_SHOWN) == 95);
-        CHECK(rec[0x10] == 7 && rec[KHDAYS_LIST_KIND] == KHDAYS_ENTRY_MISSION && rd16(rec + KHDAYS_LIST_SECONDS) == 90);
+        CHECK(le16(rec + KHDAYS_LIST_FILE) == (unsigned)r.list[0].file);
+        CHECK(le16(rec + KHDAYS_LIST_NUMBER) == (unsigned)r.list[0].number);
+        CHECK(le16(rec + KHDAYS_LIST_FIRST_DAY) == 0xffff && le16(rec + KHDAYS_LIST_LAST_DAY) == 0xffff);
+        CHECK(le16(rec + KHDAYS_LIST_CATEGORY) == 1 && le16(rec + KHDAYS_LIST_SHOWN) == 95);
+        CHECK(rec[0x10] == 7 && rec[KHDAYS_LIST_KIND] == KHDAYS_ENTRY_MISSION && le16(rec + KHDAYS_LIST_SECONDS) == 90);
         char words[64];
         record_text(rec, 0, words, sizeof(words));
         CHECK(strcmp(words, "Nouveau") == 0); /* French: its own */
@@ -547,12 +671,12 @@ static void list_rows(void)
         CHECK(strcmp(words, "Win.") == 0); /* no description: the objective */
         record_text(rec, 2, words, sizeof(words));
         CHECK(strcmp(words, "Win.") == 0);
-        const unsigned char *p = rec + rd16(rec);
-        CHECK(rd16(p + KHDAYS_LIST_CATEGORY) == 4 && p[0x10] == 0 && rd16(p + KHDAYS_LIST_SHOWN) == 96);
-        CHECK(p[KHDAYS_LIST_KIND] == KHDAYS_ENTRY_MISSION && rd16(p + KHDAYS_LIST_REWARD) == KHDAYS_REWARD_MISSION);
+        const unsigned char *p = rec + le16(rec);
+        CHECK(le16(p + KHDAYS_LIST_CATEGORY) == 4 && p[0x10] == 0 && le16(p + KHDAYS_LIST_SHOWN) == 96);
+        CHECK(p[KHDAYS_LIST_KIND] == KHDAYS_ENTRY_MISSION && le16(p + KHDAYS_LIST_REWARD) == KHDAYS_REWARD_MISSION);
         record_text(p, 0, words, sizeof(words));
         CHECK(strcmp(words, "Plain") == 0); /* no French: the English */
-        CHECK(p + rd16(p) == out + out_size);
+        CHECK(p + le16(p) == out + out_size);
     }
     free(out);
     /* a list that does not read: left as it is */
@@ -579,13 +703,13 @@ static void mdb_rows(void)
     CHECK(khdays_missions_number(&r, &s, NULL, NULL) == 2);
     size_t out_size = 0;
     unsigned char *out = khdays_tables_mdb(file, sizeof(file), &r, &out_size);
-    CHECK(out != NULL && out_size == 4 + 4 * KHDAYS_MDB_ROW && rd32(out) == 4);
+    CHECK(out != NULL && out_size == 4 + 4 * KHDAYS_MDB_ROW && le32(out) == 4);
     if (out != NULL) {
         const unsigned char *row = out + 4 + 2 * KHDAYS_MDB_ROW;
-        CHECK(rd16(row) == (unsigned)r.list[0].file && row[4] == 7 && rd32(row + KHDAYS_MDB_LEVEL) == 30);
-        CHECK(rd32(row + KHDAYS_MDB_LEVEL_SESSION) == 30);
+        CHECK(le16(row) == (unsigned)r.list[0].file && row[4] == 7 && le32(row + KHDAYS_MDB_LEVEL) == 30);
+        CHECK(le32(row + KHDAYS_MDB_LEVEL_SESSION) == 30);
         row += KHDAYS_MDB_ROW;
-        CHECK(rd16(row) == (unsigned)r.list[1].file && row[4] == 0);
+        CHECK(le16(row) == (unsigned)r.list[1].file && row[4] == 0);
     }
     free(out);
     khdays_field_store_free(&s);
@@ -636,14 +760,14 @@ static void the_games_tables(const char *decompressed)
         unsigned char *out = khdays_tables_list(file, size, &r, l, &out_size);
         CHECK(out != NULL && memcmp(out + 2, file + 2, size - 2) == 0);
         if (out != NULL) {
-            const unsigned count = rd16(out), game = rd16(file);
+            const unsigned count = le16(out), game = le16(file);
             unsigned mine = 0;
             size_t at = 2;
             for (unsigned i = 0; i < count && at + KHDAYS_LIST_TEXTS <= out_size; ++i) {
                 if (i >= game) {
-                    mine += rd16(out + at + KHDAYS_LIST_FILE) >= KHDAYS_FILE_FIRST;
+                    mine += le16(out + at + KHDAYS_LIST_FILE) >= KHDAYS_FILE_FIRST;
                 }
-                at += rd16(out + at);
+                at += le16(out + at);
             }
             CHECK(at == out_size && mine == count - game);
             CHECK(count == game + 20); /* each its Mission Mode row alone */
@@ -657,7 +781,7 @@ static void the_games_tables(const char *decompressed)
     CHECK(file != NULL);
     if (file != NULL) {
         unsigned char *out = khdays_tables_mdb(file, size, &r, &out_size);
-        CHECK(out != NULL && rd32(out) == rd32(file) + 20 && out_size == size + 20 * KHDAYS_MDB_ROW);
+        CHECK(out != NULL && le32(out) == le32(file) + 20 && out_size == size + 20 * KHDAYS_MDB_ROW);
         CHECK(out != NULL && memcmp(out + 4, file + 4, size - 4) == 0);
         free(out);
         free(file);
@@ -671,12 +795,14 @@ int main(int argc, char **argv)
     a_description_read();
     bad_blocks_left_out();
     waves_chests_and_emblems_read();
+    kh2_enemies_in_waves_read();
     eliminate_read();
     hearts_read();
     emblems_and_reach_read();
     chests_hold_game_items();
     chests_kept();
     numbering();
+    room_lists();
     the_field_store();
     the_save_part();
     list_rows();

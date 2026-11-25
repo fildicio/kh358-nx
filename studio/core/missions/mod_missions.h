@@ -83,6 +83,10 @@ struct MissionSpot {
     int heading = 0;                           // the start's facing, a chest's heading (degrees)
     int wave = 1;                              // a spawner's (1-255)
     std::vector<std::pair<int, int>> enemies;  // a spawner's: (class, count)
+    // beside each of `enemies`: the KH2 enemy in the class's place (`kh2:<name>`, docs/KH2_ENEMIES.md), "" none;
+    // `kh2_alone` when no Days class stands in for it
+    std::vector<std::string> kh2;
+    std::vector<bool> kh2_alone;
     int contents = 0;                          // a chest's: an item of the game's
     int emblem = 0;                            // an emblem's: which of the mission's three badges (0-2)
     double radius = 1.5;                       // the place to reach's
@@ -95,6 +99,11 @@ std::vector<MissionSpot> mod_mission_spots(const std::filesystem::path& mod_dir,
 
 // A place as its block's line: its setting (start, wave <n>, chest, emblem) and value.
 std::pair<std::string, std::string> mission_spot_line(const MissionSpot& s);
+
+// The KH2 enemies a mission's waves may place (kh2:<name>): the enemies and bosses (M_, B_; the data battles' too)
+// the port plays whole ("yes" in the covered column) in the lists (kh2_enemies.txt) of the mods in `mods_dir` -- the
+// installer's "Days - KH2 Enemies" or a mod's own -- each with its title, by name, each once.
+std::vector<std::pair<std::string, std::string>> kh2_mission_enemies(const std::filesystem::path& mods_dir);
 
 // Mission `key`'s start, waves, chests and emblems made `spots` at once: its block's lines of those replaced, in the
 // place of the first of them (else at its end), written when the mission reads as the port reads it and builds as

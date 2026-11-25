@@ -8,6 +8,7 @@
 #include "../input/analog.h"
 #include "../input/controls_hooks.h"
 #include "../input/input.h"
+#include "../kh2_enemies/shell.h"
 #include "../../host/app/host.h"
 #include "khdays_ds_symbols.h"
 
@@ -19,6 +20,7 @@
 extern int GetFrameRateMode(void); /* 0: 30 fps, 1: 20 fps, 2: 60 fps */
 extern int QueryActiveStateOrDelegate(void);
 extern int GetEntryField20ByIndex(int idx);
+extern int khdays_overlay_loaded(int id); /* overlays.c */
 extern int Ov022_GetEntryField66(int player);
 extern void func_ov022_02088280(int player, short heading); /* sets a player's heading, as a camera's yaw */
 extern int func_ov022_020881f8(int player);                 /* a player's position */
@@ -110,6 +112,9 @@ enum { TAG_NOHIT = 2, TAG_NOCAM = 5, TAG_SICON = 8 };
 /* The actor's node */
 enum { ACTOR_NODE = 0x20, NODE_SCENE = 4 };
 
+/* ov022_battle: the players' table QueryActiveStateOrDelegate reads (data_ov022_020b2e78) */
+enum { OV_BATTLE = 22 };
+
 enum { WANT_NONE, WANT_FOLLOW, WANT_LOCK };
 
 /* CollCastParams. `map_only` is the decomp's directionIsUnit: what Coll_WalkTreeForHit and Coll_WalkSphereTreeForHit
@@ -143,6 +148,14 @@ static struct {
     int fov_held; /* the FOV is this camera's; Days' goes back when the game's camera takes over */
     int written_eye[3];
     int tracing;
+    int event_fov[3]; /* the FOV's sine, cosine and near plane before a KH2 enemy's event camera took the frames */
+    int event_saved;
+    int event_from_kh2; /* this camera had the frames as that event camera took them */
+    /* a KH2 enemy's event over (khdays_kh2_enemies_event_end_view): 1 this camera takes up where it stood, 2 from the
+     * event's last view (KH2's cm in Days's world, half the vertical field of view) */
+    int after_event;
+    Kh2CameraVec after_eye, after_at;
+    float after_half;
 } s = {.tracing = -1, .fade = 1.0f};
 
 static float from_fx(int value)
@@ -214,9 +227,11 @@ unsigned khdays_kh2_camera_faded_node(float *fade)
 {
     int actor;
     *fade = s.fade;
-    /* With the 3D on both screens only the first's camera is this one; the other's player is another's actor */
+    /* With the 3D on both screens only the first's camera is this one; the other's player is another's actor. Any
+     * scene's draw asks (the camp menu's scene panels, Ov025_Menu_RenderScenePanels): only with ov022 loaded is there a
+     * player, as ov025 loads over it (both at 0x02082960) and its table then reads as a wild pointer */
     if (s.fade >= 1.0f || *(const volatile unsigned char *)KHDAYS_W(KHDAYS_DS_data_0204be04) != 0 ||
-        (actor = GetEntryField20ByIndex(QueryActiveStateOrDelegate())) == 0) {
+        !khdays_overlay_loaded(OV_BATTLE) || (actor = GetEntryField20ByIndex(QueryActiveStateOrDelegate())) == 0) {
         return 0;
     }
     return *(const KhdaysRef *)KHDAYS_W((KhdaysRef)actor + ACTOR_NODE) + NODE_SCENE;
@@ -303,7 +318,7 @@ void khdays_kh2_camera_held(int camera)
 /* The movement stick as KH2's Stick[1] has it: a unit direction, y down, and how far. */
 static void read_movement(Kh2CameraInput *in)
 {
-    const KhdaysInputSnapshot *snapshot = khdays_input_previous_snapshot();
+    const KhdaysInputSnapshot *snapshot = khdays_input_movement_snapshot(); /* the one the player moves by */
     float x = 0.0f, y = 0.0f, amount = 0.0f;
     if ((snapshot->enhancements & KHDAYS_ENH_ANALOG_MOVEMENT) != 0 &&
         (snapshot->move_x != 0 || snapshot->move_y != 0)) {
@@ -399,6 +414,8 @@ static int frame_prepare(int camera, int player, int behind_yaw, int origin, int
         return 0;
     }
     log_owner(cam, want);
+    const int after_event = s.after_event;
+    s.after_event = 0;
     /* Ov002_Camera_SetOrbitAngle, _SetAnchor (leaving a menu, an event's end), Ov002_ResetCamera: no frame of a camera
      * of Days', only its place set anew. Where the player has not moved, this camera stands. */
     if (want == WANT_NONE && s.active && claims_camera(cam) && same_place(read_vec(KHDAYS_W(player)))) {
@@ -430,14 +447,34 @@ static int frame_prepare(int camera, int player, int behind_yaw, int origin, int
     in->player = read_vec(KHDAYS_W(player));
     in->ticks = (float)ticks_a_frame();
     {
-        const int takeover = kh2_camera_takeover(s.active, s.days_frames, same_place(in->player));
+        int takeover = kh2_camera_takeover(s.active, s.days_frames, same_place(in->player));
+        Kh2CameraVec from_at = read_vec(cam + WORD_FOCUS), from_eye = read_vec(cam + WORD_EYE);
+        float from_fov = atan2f((float)cam[WORD_FOV_SIN], (float)cam[WORD_FOV_COS]);
+        if (after_event != 0 && s.event_from_kh2 && s.frame != 0u &&
+            s.room == Ov022_GetEntryField66(QueryActiveStateOrDelegate())) {
+            /* a KH2 enemy's event over (dk::EventCamera::end): KH2's camera, which stood while it played, takes up with
+             * its own targets; given back, from the event's last view (ObjCamera::update: getEventAt, getEventEye,
+             * getEventFov), its springs bringing it home. Where the player went meanwhile is no warp. */
+            takeover = KH2_CAMERA_RESUME;
+            s.last_player = in->player;
+            if (after_event == 2) {
+                s.camera.at = s.after_at;
+                s.camera.eye = s.after_eye;
+                s.camera.fov_half = s.camera.fov_ease = s.after_half;
+            }
+            khdays_log("kh2 camera: frame %u takes up after a KH2 enemy's event%s", frame,
+                       after_event == 2 ? ", from its last view" : "");
+        } else if (after_event == 2) {
+            from_at = s.after_at; /* this camera starts from the event's last view */
+            from_eye = s.after_eye;
+            from_fov = s.after_half;
+        }
         if (takeover != KH2_CAMERA_RESUME) {
             const float radius = s.frame != 0u && frame - s.frame <= KEEP_RADIUS_FRAMES ? s.camera.radius : 0.0f;
             /* outdoors everywhere: Days has no indoor maps that this could read (docs/KH2_CAMERA.md) */
-            const float fov = takeover == KH2_CAMERA_SNAP ? kh2_camera_half_angle(kh2_camera_outdoor.fov)
-                                                          : atan2f((float)cam[WORD_FOV_SIN], (float)cam[WORD_FOV_COS]);
+            const float fov = takeover == KH2_CAMERA_SNAP ? kh2_camera_half_angle(kh2_camera_outdoor.fov) : from_fov;
             /* a new field starts behind the player (YS::PLAYER::start_player_camera) */
-            kh2_camera_start(&s.camera, read_vec(cam + WORD_FOCUS), read_vec(cam + WORD_EYE),
+            kh2_camera_start(&s.camera, from_at, from_eye,
                              angle_radians(takeover == KH2_CAMERA_SNAP ? behind_yaw : cam[WORD_YAW]), fov, radius);
             s.camera.snap = takeover == KH2_CAMERA_SNAP;
             s.first_person = 0;
@@ -502,7 +539,7 @@ static int frame_prepare(int camera, int player, int behind_yaw, int origin, int
     } else {
         kh2_camera_follow(&s.camera, in);
     }
-    if (warp) {
+    if (warp || khdays_kh2_enemies_camera_warp()) { /* (a KH2 enemy's 1:193: ObjCamera::setWarp) */
         s.camera.snap = 1;
     }
     write_vec(KHDAYS_W(origin), s.camera.pivot);
@@ -711,8 +748,117 @@ static void frame_publish(int camera, int eye)
     }
 }
 
+/* A KH2 enemy's event camera (a reaction command's, runtime/kh2_enemies/shell/events.cpp) in place of the frame's,
+ * whichever camera the field has: its eye, look-at and vertical field of view written as the game's camera's, KH2's
+ * event cameras' own near plane; this camera's frames wait meanwhile (they come back as after Days' camera's), and the
+ * field of view the camera had goes back once it ends. 1: the frame is the event's. */
+static int event_frame(int *cam)
+{
+    float eye[3], at[3], half = 0.0f;
+    if (cam[WORD_STAGE] != 0 || !khdays_kh2_enemies_event_camera(eye, at, &half)) {
+        if (s.event_saved) {
+            cam[WORD_FOV_SIN] = s.event_fov[0];
+            cam[WORD_FOV_COS] = s.event_fov[1];
+            cam[WORD_NEAR] = s.event_fov[2];
+            s.event_saved = 0;
+            /* how this camera takes up after it (frame_prepare) */
+            if (cam[WORD_STAGE] == 0) {
+                const int how = khdays_kh2_enemies_event_end_view(eye, at, &half);
+                if (how != 0) {
+                    s.after_event = how;
+                    s.after_eye.x = eye[0] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_eye.y = eye[1] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_eye.z = eye[2] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_at.x = at[0] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_at.y = at[1] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_at.z = at[2] * KH2_UNITS_A_DAYS_UNIT;
+                    s.after_half = half;
+                }
+            }
+        }
+        return 0;
+    }
+    if (!s.event_saved) {
+        s.event_from_kh2 = s.active;
+        s.event_fov[0] = cam[WORD_FOV_SIN];
+        s.event_fov[1] = cam[WORD_FOV_COS];
+        s.event_fov[2] = cam[WORD_NEAR];
+        s.event_saved = 1;
+    }
+    for (int k = 0; k < 3; ++k) {
+        cam[WORD_FOCUS + k] = (int)lroundf(at[k] * 4096.0f);
+        cam[WORD_EYE + k] = (int)lroundf(eye[k] * 4096.0f);
+    }
+    if (half > 0.0f) {
+        cam[WORD_FOV_SIN] = (int)lroundf(sinf(half) * 4096.0f);
+        cam[WORD_FOV_COS] = (int)lroundf(cosf(half) * 4096.0f);
+    }
+    cam[WORD_NEAR] = NEAR_PLANE;
+    s.want = WANT_NONE;
+    s.active = 0;
+    ++s.days_frames;
+    return 1;
+}
+
+/* KH2's reaction camera (dk::ReactionCamera, which a KH2 enemy's 1:207 makes: Dark Thorn's reaction command) in place
+ * of the frame's, whichever camera the field has, while that enemy holds this game's player and the object it watches
+ * stands (ReactionCamera::update: YS::OBJ::can_control off and TARGET::is_exist, else the camera's mode returns): KH2's
+ * target camera on the object's point (TargetCamera::updateTargetCamera: kh2_camera_lock, then the springs), taken up
+ * from where the camera was. Its eye's collision (TargetCamera::checkEyeCollision) is not cast, and the stick does not
+ * turn it (TargetCamera::control). Once a game frame: a frame and a commit of the same frame write the same. 1: the
+ * frame is the reaction camera's. */
+static struct {
+    Kh2Camera camera;
+    int on;
+    u32 frame;
+} reaction;
+
+static int reaction_frame(int *cam)
+{
+    float player[3], target[3];
+    const u32 frame = khdays_input_game_frames();
+    if (cam[WORD_STAGE] != 0 || !khdays_kh2_enemies_reaction_camera(player, target)) {
+        reaction.on = 0;
+        return 0;
+    }
+    if (!reaction.on || reaction.frame != frame) {
+        Kh2CameraInput in;
+        Kh2CameraVec aim;
+        memset(&in, 0, sizeof(in));
+        in.player.x = player[0] * KH2_UNITS_A_DAYS_UNIT;
+        in.player.y = player[1] * KH2_UNITS_A_DAYS_UNIT;
+        in.player.z = player[2] * KH2_UNITS_A_DAYS_UNIT;
+        in.ticks = (float)ticks_a_frame();
+        aim.x = target[0] * KH2_UNITS_A_DAYS_UNIT;
+        aim.y = target[1] * KH2_UNITS_A_DAYS_UNIT;
+        aim.z = target[2] * KH2_UNITS_A_DAYS_UNIT;
+        if (!reaction.on) {
+            const Kh2CameraVec at = read_vec(cam + WORD_FOCUS), eye = read_vec(cam + WORD_EYE);
+            const float dx = eye.x - at.x, dz = eye.z - at.z;
+            kh2_camera_start(&reaction.camera, at, eye, atan2f(dx, dz),
+                             atan2f((float)cam[WORD_FOV_SIN], (float)cam[WORD_FOV_COS]), sqrtf(dx * dx + dz * dz));
+            reaction.on = 1;
+        }
+        kh2_camera_lock(&reaction.camera, &in, aim);
+        if (khdays_kh2_enemies_camera_warp()) {
+            reaction.camera.snap = 1; /* a KH2 enemy's 1:193 (ObjCamera::setWarp) */
+        }
+        kh2_camera_settle(&reaction.camera, in.ticks);
+        reaction.frame = frame;
+    }
+    write_vec(cam + WORD_FOCUS, reaction.camera.at);
+    write_vec(cam + WORD_EYE, reaction.camera.eye);
+    s.want = WANT_NONE;
+    s.active = 0;
+    ++s.days_frames;
+    return 1;
+}
+
 void khdays_kh2_camera_frame(int camera, int player, int behind_yaw, int origin, int eye)
 {
+    if (event_frame(KHDAYS_W(camera)) || reaction_frame(KHDAYS_W(camera))) {
+        return;
+    }
     if (frame_prepare(camera, player, behind_yaw, origin, eye)) {
         frame_collide(origin, eye);
         frame_settle(origin, eye);
@@ -725,10 +871,13 @@ void khdays_kh2_camera_frame(int camera, int player, int behind_yaw, int origin,
  * it, the game's tick returns early (Ov002_Camera_UpdateFollow's first gates) and what shows is what was last committed:
  * Days' first place. A commit no frame of this camera came before gets one, without control. A commit can come before
  * the tick of its game frame, so a tick's frame counts for the next game frame too; a commit's only for its own. */
-void khdays_kh2_camera_commit(int camera)
+static void commit_frame(int camera)
 {
     const int *cam = KHDAYS_W(camera);
     const int player = QueryActiveStateOrDelegate();
+    if (event_frame(KHDAYS_W(camera)) || reaction_frame(KHDAYS_W(camera))) {
+        return; /* the event's or the reaction camera's, whatever came before the commit */
+    }
     if (s.frame != 0u && khdays_input_game_frames() - s.frame <= (s.committed ? 0u : 1u)) {
         return;
     }
@@ -744,4 +893,47 @@ void khdays_kh2_camera_commit(int camera)
         s.no_press = 1;
         s.committed = 1;
     }
+}
+
+/* The eye and the look-at last committed by Days's camera (its first, not the second screen's), Days's units, and
+ * half its vertical field of view (radians) */
+static struct {
+    int known;
+    float eye[3], at[3];
+    float fov_half;
+} view;
+
+void khdays_kh2_camera_commit(int camera)
+{
+    commit_frame(camera);
+    const int *cam = KHDAYS_W(camera);
+    if (cam[WORD_STAGE] == 0) {
+        for (int k = 0; k < 3; ++k) {
+            view.eye[k] = (float)cam[WORD_EYE + k] / 4096.0f;
+            view.at[k] = (float)cam[WORD_FOCUS + k] / 4096.0f;
+        }
+        view.fov_half = atan2f((float)cam[WORD_FOV_SIN], (float)cam[WORD_FOV_COS]);
+        view.known = 1;
+    }
+}
+
+int khdays_kh2_camera_fov(float *half)
+{
+    if (!view.known || half == NULL) {
+        return 0;
+    }
+    *half = view.fov_half;
+    return 1;
+}
+
+int khdays_kh2_camera_view(float eye[3], float at[3])
+{
+    if (!view.known) {
+        return 0;
+    }
+    for (int k = 0; k < 3; ++k) {
+        eye[k] = view.eye[k];
+        at[k] = view.at[k];
+    }
+    return 1;
 }

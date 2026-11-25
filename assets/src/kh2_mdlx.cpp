@@ -1,13 +1,16 @@
 #include "khdays/assets/kh2_mdlx.h"
 
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -208,12 +211,28 @@ std::string mdlx_joint_name(const int bone) {
     return "kh2_" + std::to_string(bone);
 }
 
+int mdlx_texture_pictures(const std::uint8_t* data, const std::size_t size) {
+    int count = 0;
+    for (const BarEntry& e : bar_entries(data, size)) {
+        if (e.type == 7) {
+            for (const std::size_t at : texture_containers(data, size, e.offset)) {
+                count += read_textures(data, size, at).hd_count;
+            }
+        }
+    }
+    return count;
+}
+
 ImportedModel import_mdlx(const std::filesystem::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) {
         throw std::runtime_error("cannot open " + path.string());
     }
-    const std::vector<std::uint8_t> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    in.seekg(0, std::ios::end);  // in one go: an istreambuf_iterator reads a byte at a time
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(std::max<std::streamoff>(0, in.tellg())));
+    in.seekg(0, std::ios::beg);
+    in.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    bytes.resize(static_cast<std::size_t>(in.gcount()));
     return import_mdlx(bytes.data(), bytes.size(), path.stem().string(), path.parent_path() / path.stem());
 }
 
@@ -266,6 +285,8 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
         joint.world = w;
         joint.inverse_bind = inverse_affine(w);
         joint.parent = model.bones[b].parent;
+        joint.no_envelope = model.bones[b].no_envelope;
+        joint.length = model.bones[b].length * kMetres;
         result.joints.push_back(joint);
         result.model.palette.push_back(kIdentity);
     }
@@ -280,10 +301,47 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
         const bool has_hd = !hd_folder.empty() && std::filesystem::is_directory(hd_folder, no_folder);
         int hd_pictures = 0, hd_sheets = 0;
         hd.resize(container.textures.size());
+        // the HD pictures, then the animations' sprite sheets, read and decoded on several threads at once (each
+        // its own file; a model has a few dozen, a DXT5 1024 x 1024 several ms to decode), notes and failures in order
+        const std::size_t count = container.textures.size();
+        const std::size_t all = count + container.animations.size();
+        std::vector<std::optional<DecodedTexture>> bigs(all);
+        std::vector<std::vector<std::string>> big_notes(all);
+        std::vector<std::exception_ptr> big_errors(all);
+        if (has_hd && all > 0) {
+            const unsigned threads =
+                std::max(1U, std::min({std::thread::hardware_concurrency(), 8U, static_cast<unsigned>(all)}));
+            std::atomic<std::size_t> next{0};
+            const auto work = [&] {
+                for (std::size_t t = next++; t < all; t = next++) {
+                    try {
+                        const int number =
+                            t < count ? container.hd_pictures[t] : container.animations[t - count].hd_sheet;
+                        if (t < count || number >= 0) {
+                            bigs[t] = read_hd_picture(hd_folder, number, big_notes[t]);
+                        }
+                    } catch (...) {
+                        big_errors[t] = std::current_exception();
+                    }
+                }
+            };
+            std::vector<std::thread> pool;
+            for (unsigned i = 1; i < threads; ++i) {
+                pool.emplace_back(work);
+            }
+            work();
+            for (std::thread& th : pool) {
+                th.join();
+            }
+        }
         for (std::size_t t = 0; t < container.textures.size(); ++t) {
             const std::string key = "tex" + std::to_string(t);
+            result.notes.insert(result.notes.end(), big_notes[t].begin(), big_notes[t].end());
             try {
-                auto big = has_hd ? read_hd_picture(hd_folder, container.hd_pictures[t], result.notes) : std::nullopt;
+                if (big_errors[t]) {
+                    std::rethrow_exception(big_errors[t]);
+                }
+                auto big = std::move(bigs[t]);
                 if (big) {
                     const GsTexture& gs = container.textures[t];
                     hd[t] = {true, static_cast<float>(big->width), static_cast<float>(big->height),
@@ -299,7 +357,8 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
             }
         }
         // the textures' animated parts (a face's eyes and mouth), their sprites decoded through the palette
-        for (const TextureAnimation& a : container.animations) {
+        for (std::size_t n = 0; n < container.animations.size(); ++n) {
+            const TextureAnimation& a = container.animations[n];
             ImportedTextureAnimation out;
             out.texture = "tex" + std::to_string(a.target);
             out.x = a.x;
@@ -337,8 +396,11 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                 }
                 out.scripts.push_back(std::move(script));
             }
-            auto sheet =
-                has_hd && a.hd_sheet >= 0 ? read_hd_picture(hd_folder, a.hd_sheet, result.notes) : std::nullopt;
+            result.notes.insert(result.notes.end(), big_notes[count + n].begin(), big_notes[count + n].end());
+            if (big_errors[count + n]) {
+                std::rethrow_exception(big_errors[count + n]);
+            }
+            auto sheet = std::move(bigs[count + n]);
             if (sheet && (a.sprite_count <= 0 || sheet->height % a.sprite_count != 0)) {
                 result.notes.push_back("-" + std::to_string(a.hd_sheet) + ": " + std::to_string(sheet->height) +
                                        " rows do not divide into its " + std::to_string(a.sprite_count) +
@@ -371,10 +433,41 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
         }
     }
 
+    // An additive subpart's picture (its attribute's bit 27, kn::ModelSKLRAWAttribute's: added over what is behind it
+    // -- Demyx's water clones' bodies): its texture with each texel's alpha its brightness times its own, drawn
+    // blended, so that its black adds nothing and its colours show as light (as kh2_room.cpp draws a room's light);
+    // its key, the texture's own when the texture is missing
+    const auto light_texture = [&result](int texture) {
+        const std::string key = "tex" + std::to_string(texture), light = key + "_light";
+        for (const auto& [k, picture] : result.textures) {
+            if (k == light) {
+                return light;
+            }
+        }
+        for (const auto& [k, picture] : result.textures) {
+            if (k != key) {
+                continue;
+            }
+            DecodedTexture glow = picture;
+            glow.name = light;
+            for (std::size_t i = 0; i + 3 < glow.rgba.size(); i += 4) {
+                const unsigned bright = std::max({glow.rgba[i], glow.rgba[i + 1], glow.rgba[i + 2]});
+                glow.rgba[i + 3] = static_cast<std::uint8_t>((bright * glow.rgba[i + 3] + 127U) / 255U);
+            }
+            result.textures.emplace_back(light, std::move(glow));
+            return light;
+        }
+        return key;
+    };
+
     // a mesh per subpart, and per face kind: one-sided, and seen from both sides
     for (std::size_t g = 0; g < model.groups.size(); ++g) {
         const Group& group = model.groups[g];
         const bool textured = group.texture >= 0 && static_cast<std::size_t>(group.texture) < container.textures.size();
+        const bool additive = textured && ((group.attribute >> 27U) & 1U) != 0;
+        const std::string texture_key = !textured   ? std::string{}
+                                        : additive ? light_texture(group.texture)
+                                                   : "tex" + std::to_string(group.texture);
         std::array<float, 2> texels{1.0F, 1.0F};
         const GsTexture* hd_region = nullptr;
         if (textured) {
@@ -384,15 +477,34 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                       big.used ? big.height : static_cast<float>(t.height)};
             hd_region = big.used ? &t : nullptr;
         }
+        // its UV scroll (bits 22-26: the texture's UVSC chunk of that index less one, 0 none): a whole texture's
+        // fraction a game frame (2^31 a whole), as the region's its texels a game frame
+        std::array<float, 2> scroll{0.0F, 0.0F};
+        if (const unsigned field = (group.attribute >> 22U) & 0x1FU; textured && field != 0) {
+            const GsTexture& t = container.textures[static_cast<std::size_t>(group.texture)];
+            const auto s = std::find_if(container.scrolls.begin(), container.scrolls.end(),
+                                        [field](const UvScroll& u) { return u.index == field - 1U; });
+            if (s == container.scrolls.end()) {
+                result.notes.push_back("subpart " + std::to_string(g) + "'s scroll " + std::to_string(field - 1) +
+                                       " has no speed, left still");
+            } else if (t.region_width > 0 && t.region_height > 0) {
+                constexpr float kWhole = 2147483648.0F;
+                scroll = {s->u / kWhole * static_cast<float>(t.width) / static_cast<float>(t.region_width) * texels[0],
+                          s->v / kWhole * static_cast<float>(t.height) / static_cast<float>(t.region_height) *
+                              texels[1]};
+            }
+        }
         for (const bool two_sided : {false, true}) {
             NeutralMesh mesh;
             mesh.name = name + "_" + std::to_string(g) + (two_sided ? "_both" : "");
-            mesh.texture_name = textured ? "tex" + std::to_string(group.texture) : std::string{};
+            mesh.texture_name = texture_key;
             mesh.material_name = mesh.name;
             mesh.double_sided = two_sided;
-            // bit 1: translucent; otherwise drawn where the texture is opaque enough
-            mesh.alpha_mode =
-                (group.attribute & 2U) != 0 ? NeutralMesh::AlphaMode::blend : NeutralMesh::AlphaMode::mask;
+            mesh.kh2_part = static_cast<int>((group.attribute >> 6) & 0x1FU);
+            // bit 1: translucent, and an additive one; otherwise drawn where the texture is opaque enough
+            mesh.alpha_mode = (group.attribute & 2U) != 0 || additive ? NeutralMesh::AlphaMode::blend
+                                                                      : NeutralMesh::AlphaMode::mask;
+            mesh.scroll = scroll;
             for (const Triangle& t : group.triangles) {
                 if (t.two_sided != two_sided) {
                     continue;

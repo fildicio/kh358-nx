@@ -600,6 +600,19 @@ uint16_t khdays_host_buttons(void)
     return held;
 }
 
+void khdays_host_movement(int *x, int *y)
+{
+    pthread_mutex_lock(&input_lock);
+    *x = input.move_x;
+    *y = input.move_y;
+    pthread_mutex_unlock(&input_lock);
+}
+
+void khdays_host_shot_soon(void)
+{
+    /* KHDAYS_SHOTS_HD's pictures are the PC window's; the Switch has the Capture button */
+}
+
 void khdays_host_latency_sampled(uint32_t vblank)
 {
     (void)vblank; /* KHDAYS_TRACE_LATENCY's report is the PC's */

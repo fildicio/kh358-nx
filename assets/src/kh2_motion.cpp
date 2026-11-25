@@ -1,4 +1,5 @@
 #include "khdays/assets/kh2_motion.h"
+#include "khdays/assets/matrix4.h"
 
 #include <algorithm>
 #include <cmath>
@@ -143,47 +144,7 @@ void set_column(Mat4& m, std::size_t c, const Vec4& v) {
 }
 
 Mat4 inverse(const Mat4& m) {
-    Mat4 inv{};
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] +
-             m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] -
-             m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] +
-             m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] -
-              m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] -
-             m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] +
-             m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] -
-             m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] +
-              m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] +
-             m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] -
-             m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] +
-              m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] -
-              m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] -
-             m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] +
-             m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] -
-              m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] -
-              m[8] * m[2] * m[5];
-    const float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (det == 0.0F) {
-        return kUnit;
-    }
-    for (float& f : inv) {
-        f /= det;
-    }
-    return inv;
+    return inverse4(m, 0.0F);  // (only an exact 0 is singular here)
 }
 
 float wrap(float a) {
@@ -471,9 +432,34 @@ Motion::Motion(const std::uint8_t* data, const std::size_t size, const std::size
     const Reader b(data, size);
     (void)b.at(at, kHeaderSize);
     // its type, the header's first word (kn::motionSetup 0xf8e8c): 0 MotionPrototype0, 1 MotionRAW
+    if (b.u32(at) == 1) {
+        // kn::MotionRAW (calc 0x1032e8, getPosition 0x103568, getLoopTop 0x103618): its frames' joints' matrices
+        bytes_.assign(data + at, data + size);
+        const Reader m(bytes_.data(), bytes_.size());
+        raw_ = true;
+        model_num_ = calc_num_ = static_cast<int>(m.u32(0x10));
+        raw_frames_ = static_cast<int>(m.u32(0x24));
+        raw_matrices_ = m.u32(0x28);
+        raw_root_ = m.u32(0x2C);
+        start_ = m.f32(0x50);
+        end_ = m.f32(0x54);
+        fps_ = m.f32(0x58);
+        ret_ = m.f32(0x5C);
+        if (model_num_ <= 0 || raw_frames_ <= 0 || !(fps_ > 0.0F)) {
+            throw std::runtime_error(
+                "KH2 motion: a baked motion with no joints, frames or frame rate; the file is damaged: extract it "
+                "again from your game");
+        }
+        (void)m.at(raw_matrices_,
+                   static_cast<std::size_t>(model_num_) * static_cast<std::size_t>(raw_frames_) * sizeof(Mat4));
+        if (raw_root_ != 0) {
+            (void)m.at(raw_root_, static_cast<std::size_t>(raw_frames_) * sizeof(Mat4));
+        }
+        return;
+    }
     if (b.u32(at) != 0) {
         throw std::runtime_error("KH2 motion: type " + std::to_string(b.u32(at)) +
-                                 " (only interpolated motions, MotionPrototype0, are played)");
+                                 " (only interpolated motions, MotionPrototype0, and baked ones, MotionRAW, are played)");
     }
     bytes_.assign(data + at, data + size);
     const Reader m(bytes_.data(), bytes_.size());
@@ -694,7 +680,34 @@ void limit(const Reader& m, std::size_t l, const Vec4& base, Vec4& value) {
 
 }  // namespace
 
+int Motion::raw_frame(const float ticks) const {
+    // MotionRAW::calc: (int)(ticks * fps * (1/60) + 0.5), at least 0, below its frames
+    const float f = ticks * fps_ * 0.016666668F + 0.5F;
+    const int frame = std::isfinite(f) ? static_cast<int>(std::clamp(f, 0.0F, static_cast<float>(raw_frames_))) : 0;
+    return std::clamp(frame, 0, raw_frames_ - 1);
+}
+
+Mat4 Motion::raw_matrix(const int frame, const int joint) const {
+    const Reader m(bytes_.data(), bytes_.size());
+    const std::size_t at = raw_matrices_ + (static_cast<std::size_t>(model_num_) * static_cast<std::size_t>(frame) +
+                                            static_cast<std::size_t>(joint)) *
+                                               sizeof(Mat4);
+    Mat4 out{};
+    std::memcpy(out.data(), m.at(at, sizeof(Mat4)), sizeof(Mat4));
+    return out;
+}
+
 Mat4 Motion::root_motion(const float ticks) const {
+    if (raw_) { // MotionRAW::getPosition: its frame's root matrix, identity with none
+        if (raw_root_ == 0) {
+            return kUnit;
+        }
+        const Reader m(bytes_.data(), bytes_.size());
+        Mat4 out{};
+        std::memcpy(out.data(), m.at(raw_root_ + static_cast<std::size_t>(raw_frame(ticks)) * sizeof(Mat4), sizeof(Mat4)),
+                    sizeof(Mat4));
+        return out;
+    }
     // MotionPrototype0::getPosition (0x1028c0): scale, rotation, translation and
     // nine F-curves (-1 none) over them; T * Rz * Ry * Rx * S.
     const Reader m(bytes_.data(), bytes_.size());
@@ -762,27 +775,147 @@ std::shared_ptr<MotionAttributes> read_attributes(const std::uint8_t* data, cons
 
 }  // namespace
 
+namespace {
+
+// A motion slot's inner BAR (data[at, end)): its motion (entry 0x09) and attributes (0x10), each the first of them
+void read_slot(const std::uint8_t* data, std::size_t at, std::size_t end, std::shared_ptr<Motion>& motion,
+               std::shared_ptr<MotionAttributes>& attributes) {
+    for (const BarEntry& inner : bar_entries(data, end, at, true)) {
+        if (inner.type == 0x09 && inner.size > 0x90 && !motion) {
+            try {
+                motion = std::make_shared<Motion>(data, inner.offset + inner.size, inner.offset + 0x90);
+            } catch (const std::runtime_error&) {
+                motion.reset();  // a slot it cannot play: the caller falls back
+            }
+        } else if (inner.type == 0x10 && inner.size >= 4 && !attributes) {
+            attributes = read_attributes(data, inner.offset, inner.offset + inner.size);
+        }
+    }
+}
+
+}  // namespace
+
 MotionSet::MotionSet(const std::uint8_t* data, const std::size_t size) {
     for (const BarEntry& e : bar_entries(data, size)) {
         names_.push_back(e.name);
         std::shared_ptr<Motion> motion;
         std::shared_ptr<MotionAttributes> attributes;
+        std::vector<Variant> variants;
         if (e.size != 0 && is_bar(data, size, e.offset)) {
-            for (const BarEntry& inner : bar_entries(data, e.offset + e.size, e.offset, true)) {
-                if (inner.type == 0x09 && inner.size > 0x90 && !motion) {
-                    try {
-                        motion = std::make_shared<Motion>(data, inner.offset + inner.size, inner.offset + 0x90);
-                    } catch (const std::runtime_error&) {
-                        motion.reset();  // a slot it cannot play: the caller falls back
-                    }
-                } else if (inner.type == 0x10 && inner.size >= 4 && !attributes) {
-                    attributes = read_attributes(data, inner.offset, inner.offset + inner.size);
+            const std::vector<BarEntry> inner = bar_entries(data, e.offset + e.size, e.offset, true);
+            // (a BAR entry's type in its low half; its high half marks an entry that repeats another's data)
+            const bool of_sets = !inner.empty() && std::all_of(inner.begin(), inner.end(), [](const BarEntry& i) {
+                return (i.type & 0xFFFFU) == 0x11;
+            });
+            if (of_sets) {
+                for (const BarEntry& i : inner) {
+                    // an entry of no size: the sized one at its offset
+                    std::size_t length = i.size;
+                    for (const BarEntry& j : inner)
+                        if (length == 0 && j.offset == i.offset && j.size != 0)
+                            length = j.size;
+                    Variant v;
+                    v.name = i.name;
+                    v.own = (i.type >> 16) == 0 && i.size != 0;
+                    if (length != 0 && is_bar(data, e.offset + e.size, i.offset))
+                        read_slot(data, i.offset, std::min(i.offset + length, e.offset + e.size), v.motion,
+                                  v.attributes);
+                    variants.push_back(std::move(v));
                 }
+            } else {
+                read_slot(data, e.offset, e.offset + e.size, motion, attributes);
             }
         }
         motions_.push_back(std::move(motion));
         attributes_.push_back(std::move(attributes));
+        variants_.push_back(std::move(variants));
     }
+}
+
+namespace {
+
+// A skeleton's bones' rest places in model space (KH2's bone: Rz Ry Rx, its columns scaled, then its translation,
+// on its parent's), as kh2_mdlx.cpp places them
+std::vector<std::array<float, 3>> rest_places(const MotionSkeleton& s) {
+    std::vector<Mat4> world;
+    std::vector<std::array<float, 3>> out;
+    world.reserve(s.joints.size());
+    for (const MotionSkeleton::Joint& j : s.joints) {
+        const float cx = std::cos(j.rotation[0]), sx = std::sin(j.rotation[0]);
+        const float cy = std::cos(j.rotation[1]), sy = std::sin(j.rotation[1]);
+        const float cz = std::cos(j.rotation[2]), sz = std::sin(j.rotation[2]);
+        const float r[9] = {cz * cy, sz * cy, -sy, cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx,
+                            cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx};
+        Mat4 m{};
+        for (int col = 0; col < 3; ++col)
+            for (int row = 0; row < 3; ++row)
+                m[std::size_t(col * 4 + row)] = r[col * 3 + row] * j.scale[std::size_t(col)];
+        m[12] = j.translation[0];
+        m[13] = j.translation[1];
+        m[14] = j.translation[2];
+        m[15] = 1.0F;
+        if (j.parent >= 0 && std::size_t(j.parent) < world.size()) {
+            const Mat4& p = world[std::size_t(j.parent)];
+            Mat4 w{};
+            for (int col = 0; col < 4; ++col)
+                for (int row = 0; row < 4; ++row) {
+                    float sum = 0.0F;
+                    for (int k = 0; k < 4; ++k)
+                        sum += p[std::size_t(k * 4 + row)] * m[std::size_t(col * 4 + k)];
+                    w[std::size_t(col * 4 + row)] = sum;
+                }
+            m = w;
+        }
+        world.push_back(m);
+        out.push_back({m[12], m[13], m[14]});
+    }
+    return out;
+}
+
+}  // namespace
+
+std::vector<int> match_by_rest(const MotionSkeleton& source, const MotionSkeleton& target, const float within) {
+    const auto from = rest_places(source), to = rest_places(target);
+    std::vector<int> match(target.joints.size(), -1);
+    for (std::size_t t = 0; t < to.size(); ++t) {
+        const int parent = target.joints[t].parent;
+        const int parent_match = parent >= 0 && std::size_t(parent) < t ? match[std::size_t(parent)] : -1;
+        int best = -1;
+        bool best_kin = false;
+        float best_d = 0.0F;
+        for (std::size_t s = 0; s < from.size(); ++s) {
+            const float dx = from[s][0] - to[t][0], dy = from[s][1] - to[t][1], dz = from[s][2] - to[t][2];
+            const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (d > within)
+                continue;
+            const bool kin = parent_match >= 0 && source.joints[s].parent == parent_match;
+            if (best < 0 || (kin && !best_kin) || (kin == best_kin && d < best_d)) {
+                best = int(s);
+                best_kin = kin;
+                best_d = d;
+            }
+        }
+        match[t] = best;
+    }
+    return match;
+}
+
+const std::vector<MotionSet::Variant>& MotionSet::variants(const std::size_t slot) const {
+    static const std::vector<Variant> none;
+    return slot < variants_.size() ? variants_[slot] : none;
+}
+
+const MotionSet::Variant* MotionSet::variant(const std::size_t slot, const std::string& name) const {
+    const Variant* first = nullptr;
+    for (const Variant& v : variants(slot)) {
+        if (v.name != name || !v.motion)
+            continue;
+        if (v.own)
+            return &v;
+        if (first == nullptr)
+            first = &v;
+    }
+    return first;
 }
 
 void MotionSet::add(const std::size_t at, const MotionSet& other) {
@@ -793,9 +926,11 @@ void MotionSet::add(const std::size_t at, const MotionSet& other) {
     motions_.resize(at);
     names_.resize(at);
     attributes_.resize(at);
+    variants_.resize(at);
     motions_.insert(motions_.end(), other.motions_.begin(), other.motions_.end());
     names_.insert(names_.end(), other.names_.begin(), other.names_.end());
     attributes_.insert(attributes_.end(), other.attributes_.begin(), other.attributes_.end());
+    variants_.insert(variants_.end(), other.variants_.begin(), other.variants_.end());
 }
 
 const MotionAttributes* MotionSet::attributes(const std::size_t slot) const {
@@ -1093,6 +1228,17 @@ float MotionPlayer::expression(const Motion& motion, const int node, const int d
 }
 
 void MotionPlayer::evaluate(const Motion& motion, const float ticks, const Mat4& world, const GroundRay* ground) {
+    if (motion.raw()) {  // MotionRAW::calc: its frame's matrices, each model joint's as it is (no IKAdjust)
+        current_ = &motion;
+        const int frame = motion.raw_frame(ticks);
+        const auto model = std::min(static_cast<std::size_t>(motion.model_joints()), skeleton_.joints.size());
+        all_gmatrix_.resize(model);
+        for (std::size_t j = 0; j < model; ++j) {
+            all_gmatrix_[j] = motion.raw_matrix(frame, static_cast<int>(j));
+        }
+        gmatrix_ = all_gmatrix_;
+        return;
+    }
     // MotionPrototype0::calc (0x101e28)
     if (current_ != &motion) {
         constants(motion);

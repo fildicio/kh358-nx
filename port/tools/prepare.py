@@ -2,15 +2,23 @@
 """Prepare the pinned khdays-decomp for the native (x64) build: choose the files the DS build links,
 patch the few MSVC cannot take, generate what the DS linker provided, and rewrite the game's C with
 every pointer a 4-byte reference (docs/BUILD.md).
-Usage: python port/tools/prepare.py [--out build/port/gen-x64]
+Usage: python port/tools/prepare.py [--out build/port/gen-x64] [--force]
+A run stops at once when nothing it reads changed since the last one wrote --out (INPUT_TREES).
 """
 
 from __future__ import annotations
 
+import time
+
+STARTED = time.time_ns()  # before this script reads anything (record_run)
+
 import argparse
 import bisect
 import collections
+import json
+import os
 import re
+import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -732,8 +740,11 @@ HOOKS = {
         (
             "            Ov002_SubmitActorDraw(iVar4);\n",
             "            { extern void khdays_character_caster_begin(const void *); extern void khdays_character_caster_end(void);\n"
+            "              /* not while a KH2 script has turned the player into a form (his model hidden) */\n"
+            "              extern int khdays_kh2_enemies_turned(void *actor);\n"
+            "              if (!khdays_kh2_enemies_turned((void *)param_1)) {\n"
             "              khdays_character_caster_begin((char *)*(int *)(param_1 + 0x20) + 4);\n"
-            "              Ov002_SubmitActorDraw(iVar4); khdays_character_caster_end(); }\n",
+            "              Ov002_SubmitActorDraw(iVar4); khdays_character_caster_end(); } }\n",
         ),
     ],
     "ov002@0205f980": [  # Ov002_Hud_RewindWidget: repeated pickups restart the pulse
@@ -1180,6 +1191,17 @@ HOOKS = {
             "      khdays_g3d_flush_base((const int *)&NNS_G3dGlb.prmBaseRot, 1); }\n",
         )
     ],
+    # Gfx_ApplyBaseTransform (Obj_RenderModel's draws: the enemies, the boss Saix) sends NNS_G3dGlb's projection and
+    # camera itself, without a flush: the camera it sends is the frame's too, or the character shadows rebuilt what
+    # followed with whatever camera was flushed last (the boss Saix's shadow kept its circle, its floor "steep").
+    "main@0201574c": [
+        (
+            "void Gfx_ApplyBaseTransform(void)\n{\n",
+            "void Gfx_ApplyBaseTransform(void)\n{\n"
+            "    { extern void khdays_g3d_frame_camera(const int *projection, const int *camera);\n"
+            "      khdays_g3d_frame_camera((const int *)&NNS_G3dGlb.projMtx, (const int *)&NNS_G3dGlb.cameraMtx); }\n",
+        )
+    ],
     # The card's chip ID, read after every ROM read to see the card is still in: with the port's
     # reads, the value the card answers, without its command.
     "main@0200edb0": [
@@ -1329,7 +1351,8 @@ HOOKS = {
             "        Ov022_UpdateCommandInput(pActor);\n",
             "        { extern void khdays_mp_predict_pause(int paused); khdays_mp_predict_pause(1);\n"
             "          Ov022_UpdateCommandInput(pActor);\n"
-            "          khdays_mp_predict_pause(0); }\n",
+            "          khdays_mp_predict_pause(0); }\n"
+            "        { extern void khdays_controls_command_early(void *actor); khdays_controls_command_early(pActor); }\n",
         )
     ],
     "ov022@02087ac0": [
@@ -1404,7 +1427,56 @@ HOOKS = {
             "          return 1;\n"
             "      } }\n"
             "    switch (Session_GetLinkMode()) {\n",
-        )
+        ),
+        # The field's directions, alone (runtime/input/controls_hooks.c, khdays_controls_send_early): the
+        # control packet built as the characters are about to read the table gives only its directions
+        # (the held buttons, the halfword at +2's bits 3-14: Right, Left, Up, Down at bits 7-10) to the
+        # local player's row as it stands -- the other buttons, the command chosen and the target stay
+        # those of the game's own packet, built after the characters' update and queued (an A the
+        # command menu took for Talk is left out of it there) -- through gate 3's handler
+        # (Ov022_PublishRequestToSlot: the row at *data_ov022_020b2ea4 + 0x28 + slot * 0xc), as
+        # CmdPacket_Dispatch hands a packet on. Queued, they reached the table only at the next frame's
+        # List_TryInvokeEntry.
+        (
+            '#include "game/engine.h"\n',
+            '#include "game/engine.h"\n'
+            "typedef struct {\n"
+            "    char pad00[0xc];\n"
+            "    void (*handlers[20])(void *buf, int size); /* 0x0c */\n"
+            "    void *buf;                                  /* 0x5c */\n"
+            "} KhdaysGates;\n"
+            "extern KhdaysGates *data_0204c22c;\n"
+            "extern char *data_ov022_020b2ea4;\n"
+            "extern int khdays_controls_deliver_now(void);\n",
+        ),
+        (
+            "    switch (Session_GetLinkMode()) {\n",
+            "    if (param_1 == 3 && khdays_controls_deliver_now() == 2 && data_0204c22c != 0 &&\n"
+            "        data_0204c22c->handlers[3] != 0 && data_ov022_020b2ea4 != 0 && param_3 == 0xc) {\n"
+            "        /* a command given at once (khdays_controls_command_early): the whole packet, the pressed\n"
+            "         * buttons made again from the frame before's held (func_ov022_0208a1fc's) */\n"
+            "        extern void khdays_controls_command_given(const unsigned short *packet, unsigned pressed,\n"
+            "                                                 unsigned held);\n"
+            "        unsigned short *khdays_keys;\n"
+            "        MI_CpuCopy8(param_2, data_0204c22c->buf, 0xc);\n"
+            "        data_0204c22c->handlers[3](data_0204c22c->buf, 0xc);\n"
+            "        khdays_keys = (unsigned short *)(data_ov022_020b2ea4 + 0x14 + (param_2[1] & 7u) * 6 + 0x84);\n"
+            "        khdays_keys[1] = (unsigned short)(khdays_keys[1] | (khdays_keys[0] & ~khdays_keys[2]));\n"
+            "        khdays_keys[2] = khdays_keys[0];\n"
+            "        khdays_controls_command_given(param_2, khdays_keys[1], khdays_keys[0]);\n"
+            "        return 1;\n"
+            "    }\n"
+            "    if (param_1 == 3 && khdays_controls_deliver_now() == 1 && data_0204c22c != 0 &&\n"
+            "        data_0204c22c->handlers[3] != 0 && data_ov022_020b2ea4 != 0 && param_3 == 0xc) {\n"
+            "        unsigned short merged[6];\n"
+            "        MI_CpuCopy8(data_ov022_020b2ea4 + 0x28 + (param_2[1] & 7u) * 0xc, merged, 0xc);\n"
+            "        merged[1] = (unsigned short)((merged[1] & ~0x780u) | (param_2[1] & 0x780u));\n"
+            "        MI_CpuCopy8(merged, data_0204c22c->buf, 0xc);\n"
+            "        data_0204c22c->handlers[3](data_0204c22c->buf, 0xc);\n"
+            "        return 1;\n"
+            "    }\n"
+            "    switch (Session_GetLinkMode()) {\n",
+        ),
     ],
     # The field camera: where the game applies its turn and tilt (the D-pad's look view, a drag on
     # the touch screen, L/R), the analog camera adds its own and marks the frame as a camera frame
@@ -1569,6 +1641,26 @@ HOOKS = {
             "    Ov022_UpdateSelectionMarker();\n    Ov002_ReaimActor(object, 0);\n",
         ),
     ],
+    # The field's buttons, alone: a control packet built as the host's characters are about to read the
+    # table, its buttons put in the local player's row (MsgQueue_SendGate's hook above); the game's own
+    # packet is still built by the network send after them and queued, with the command chosen and the
+    # target (the game's order: they moved by the buttons of the game frame before). The conditions are
+    # the network send's own (its object there, not paused), the ordinary battle (not Sora's memory's,
+    # data_0204be04) and no saved masks put in after it (mode word 0x2a); the rest in
+    # runtime/input/controls_hooks.c (khdays_controls_send_early).
+    "ov022@0208739c": [  # Ov022_RefreshSlotRows
+        (
+            "    actor = func_ov022_02083f0c();\n    func_ov022_0208a1fc();\n",
+            "    actor = func_ov022_02083f0c();\n"
+            "    { extern void khdays_controls_send_early(int ready);\n"
+            "      extern char *data_ov022_020b2ea4;\n"
+            "      extern unsigned char data_0204be04;\n"
+            "      khdays_controls_send_early(data_ov022_020b2ea4 != 0 &&"
+            " (*(unsigned int *)data_ov022_020b2ea4 & 1u) == 0 && data_0204be04 == 0 &&"
+            " LoadGlobalU16At0() != 0x2a); }\n"
+            "    func_ov022_0208a1fc();\n",
+        )
+    ],
     # The command menu: that the player has field control this frame (past
     # the suppression tests, with or without a HUD panel open) and the
     # game's Config option 6, for the command menu on the D-pad; and what
@@ -1646,8 +1738,20 @@ HOOKS = {
         (
             "    if ((int)arg1 < 0) return 0xffffffff;\n",
             "    if ((int)arg1 < 0) return 0xffffffff;\n"
+            "    extern int khdays_controls_turn_eased(int actor);\n"
             "    { extern int khdays_kh2_camera_strafing(int actor);\n"
             "      if (khdays_kh2_camera_strafing(arg0)) return arg1; }\n",
+        ),
+        # how far it may turn a frame: faster for the local player (KHDAYS_TURN_SPEED, controls_hooks.c)
+        (
+            "    lim = *(int *)(arg0 + 0x4b0);\n",
+            "    { extern int khdays_controls_turn_limit(int actor, int limit, int apart);\n"
+            "      lim = khdays_controls_turn_limit(arg0, *(int *)(arg0 + 0x4b0), ad); }\n",
+        ),
+        # ... nor snapped round past 157 degrees: a turn about eases too
+        (
+            "    if ((*(unsigned int *)(arg0 + 0x24) & 4) != 0 &&\n",
+            "    if ((*(unsigned int *)(arg0 + 0x24) & 4) != 0 && !khdays_controls_turn_eased(arg0) &&\n",
         ),
     ],
     "ov022@020a3ccc": [  # Ov022_SteerIdleByAim
@@ -1855,7 +1959,21 @@ HOOKS = {
             "        SoundMgr_Update();\n"
             "        { extern void khdays_scripts_frame(void); khdays_scripts_frame(); }\n\n"
             "        /* frame-rate pacing",
-        )
+        ),
+        (  # the press pace (runtime/input/input.c, KHDAYS_PRESS_PACE): a new press ends the pace's wait,
+            # and a quiet frame waits a VBlank more to give it back
+            "            frameTarget += (gObjSystem == 1) ? 2 : 1;\n"
+            "            while (VBlank_GetCount() < frameTarget) {\n"
+            "                OS_WaitVBlankIntr();\n",
+            "            frameTarget += (gObjSystem == 1) ? 2 : 1;\n"
+            "            { extern unsigned khdays_press_pace_target(unsigned target);\n"
+            "              frameTarget = khdays_press_pace_target(frameTarget); }\n"
+            "            while (VBlank_GetCount() < frameTarget) {\n"
+            "                extern int khdays_press_pace_wait(unsigned (*count)(void), unsigned target);\n"
+            "                const int khdays_paced = khdays_press_pace_wait(VBlank_GetCount, frameTarget);\n"
+            "                if (khdays_paced == 2) break;\n"
+            "                if (khdays_paced == 0) OS_WaitVBlankIntr();\n",
+        ),
     ],
     "ov002@02068090": [
         (  # Ov002_BeginMissionRun: the session request went through, a run starts (the first after the
@@ -2287,12 +2405,35 @@ HOOKS["ov002@02078bac"] = [
         "            { extern void khdays_prize_collected(int kind, int tier, unsigned row);\n"
         "              khdays_prize_collected(pRow->nKind, pRow->nTier, (unsigned)pRow); }\n"
         "            Activate(pOwner, pRow->nSpotId, pRow->nKind, pRow->nTier);\n",
-    )
+    ),
+    (  # Ov002_CollectNearbySpots: a KH2 enemy's prize drain (1:187, YS::STATUS::IsPrizeDrain: KH2's prizes all taken
+        # where they lie, Zexion's) takes every one however far, Days's way (homing to the player)
+        "        if (VEC_Distance(&pRow->vPos, &vAttractPosition) > nRadius) continue;\n",
+        "        { extern int khdays_kh2_enemies_prize_drain(void);\n"
+        "          if (!khdays_kh2_enemies_prize_drain() && VEC_Distance(&pRow->vPos, &vAttractPosition) > nRadius)\n"
+        "              continue; }\n",
+    ),
 ]
 
 # The Stop magic (runtime/battle/stop_magic.c): Days's unfinished sixth magic made whole on what the game
 # left. Its three panels are written over three blank records as the panels' table loads, the camp lets
 # them in, and the battle's list of magic names gets the names the game left empty.
+HOOKS["ov107@020c1744"] = [
+    (  # Ov107_Spawner_FindFreeActor: an actor made for a row with the same KH2 enemy as the slot's (shell.h)
+        "            {\n                u8 *arra0 = *(u8 **)(t5 + 0xa0);\n                arra0[key] = arra0[key] + 1;\n",
+        "            { extern int khdays_kh2_enemies_fits(unsigned int spawner, int slot, unsigned int actor);\n"
+        "              if (!khdays_kh2_enemies_fits((unsigned int)self, index, (unsigned int)n)) goto loopend; }\n"
+        "            {\n                u8 *arra0 = *(u8 **)(t5 + 0xa0);\n                arra0[key] = arra0[key] + 1;\n",
+    )
+]
+HOOKS["main@02033d0c"] = [
+    (  # Slot_Spawn: a positioned sound started -- a stand-in's own at a KH2 enemy's place not heard
+        "    if (param_1 == 0)\n        param_1 = *(unsigned int *)(base + 0x9c);\n",
+        "    if (param_1 == 0)\n        param_1 = *(unsigned int *)(base + 0x9c);\n"
+        "    { extern int khdays_kh2_enemies_quiet(unsigned int archive, unsigned int entry, const void *place);\n"
+        "      if (khdays_kh2_enemies_quiet(param_1, param_2, param_3)) return 0; }\n",
+    )
+]
 HOOKS["main@02034150"] = [
     (  # MsgDb_LoadDb: a database loaded whole
         "            ResSlot_Release_2(id);\n            return 0;\n        }\n    }\n    return 1;\n}\n",
@@ -2429,18 +2570,26 @@ HOOKS["ov022@020a0008"] += [
     (  # Ov022_ActorUpdate
         "    void *pNext;\n\n    VEC_COPY(&pActor->vecPrevPos, &pActor->vecPos);\n",
         "    void *pNext;\n"
-        "    int khdays_held;\n\n"
+        "    int khdays_held;\n"
+        "    int khdays_kh2_held;\n\n"
         "    { extern int khdays_stop_player_holding(void *actor); khdays_held = khdays_stop_player_holding(pActor); }\n"
+        "    { extern int khdays_kh2_enemies_holding(void *actor); khdays_kh2_held = khdays_kh2_enemies_holding(pActor); }\n"
+        "    khdays_held |= khdays_kh2_held;\n"
         "    VEC_COPY(&pActor->vecPrevPos, &pActor->vecPos);\n",
     ),
     (
         "    Ov022_StepScaledAnimTracks(pActor);\n",
         "    if (!khdays_held) {\n        Ov022_StepScaledAnimTracks(pActor);\n    }\n",
     ),
+    (  # in a KH2 enemy's hands the player takes no Days command (KH2's takes only the reaction command offered,
+        # runtime/kh2_enemies): the pad's top button is the command's, not the deck's cursor or a shortcut
+        "    if (data_0204be04 == 0\n        && pActor->nOwner == Session_GetLocalPlayerIndex()\n",
+        "    if (!khdays_kh2_held && data_0204be04 == 0\n        && pActor->nOwner == Session_GetLocalPlayerIndex()\n",
+    ),
     (
         "    if (Session_GetLocalPlayerIndex() == 0) {\n        pActor->nAnimHandle = Anim_GetFrame(&pActor->pNode->anim, 0);\n",
         "    if (Session_GetLocalPlayerIndex() == 0 && khdays_held) {\n"
-        "        /* held by Stop */\n"
+        "        /* held by Stop, or in a KH2 enemy's hands (runtime/kh2_enemies) */\n"
         "    } else if (Session_GetLocalPlayerIndex() == 0) {\n"
         "        pActor->nAnimHandle = Anim_GetFrame(&pActor->pNode->anim, 0);\n",
     ),
@@ -2535,6 +2684,152 @@ HOOKS["ov022@020a2978"] += [
         "    if (GameState_IsFlagSet(0x20e0) != 0) {\n",
     )
 ]
+# KH2's reaction commands for Days's own (ui/reaction_command.h, the setting on and the bar's pieces there): the thing
+# aimed at's command (Talk, Examine ...) goes to the bar over the deck, which keeps Attack; the reaction button (the
+# DS X, the pad's top one) takes it as a primary command with argument 1, chosen without A as a shortcut is (the
+# packet's bit the host's Ov022_TranslateCommandToAction takes a command by), the deck's own press with the bar showing
+# one has argument 2 (the arguments go to the host in the control packet).
+HOOKS["ov022@020a2978"] += [
+    (  # Ov022_UpdateCommandInput: the command of the thing aimed at
+        "            Ov002_PanelSelectSource(Ov022_GetSubKindIfState2(pActor) & 0xf, nArg);\n",
+        "            { extern int khdays_reaction_talk_offer(int kind, int usable);\n"
+        "              if (khdays_reaction_talk_offer(Ov022_GetSubKindIfState2(pActor) & 0xf, nArg))\n"
+        "                  Ov002_PanelSelectSource(0, func_ov022_0209fc78(pActor, -1) != 0);\n"
+        "              else\n"
+        "                  Ov002_PanelSelectSource(Ov022_GetSubKindIfState2(pActor) & 0xf, nArg); }\n",
+    ),
+    (  # the reaction button's press of it: no deck cursor, menu or shortcut from that X
+        "            bNoRepeat = 1;\n",
+        "            { extern int khdays_reaction_talk_pressed(int pressed, int panel_open);\n"
+        "              if (khdays_reaction_talk_pressed(gPadPressed, khdays_ui_command_panel_open()))\n"
+        "                  bCommandChosen = 1; }\n"
+        "            bNoRepeat = 1;\n",
+    ),
+    (
+        "        pActor->bMenuFlag = (u8)bMenuActive;\n",
+        "        pActor->bMenuFlag = (u8)bMenuActive;\n"
+        "        { extern int khdays_reaction_talk_commit(signed char *kind, unsigned short *arg);\n"
+        "          if (khdays_reaction_talk_commit(&pActor->nCommandKind, &pActor->nCmdArg))\n"
+        "              pActor->bMenuFlag = 1; }\n",
+    ),
+]
+# The command menu a KH2 enemy's script gives a free player on the deck (runtime/kh2_enemies, 1:237: Zexion's Lexicon's
+# pages once his illusion let the player go): A chooses its row's command, which the runtime sends to the enemy, and
+# is no Days command -- no deck slot used (no attack, no list), the command made none (kind 7) as the reaction button's
+# own press of a KH2 command is.
+HOOKS["ov022@020a2978"] += [
+    (  # Ov022_UpdateCommandInput: A on the deck
+        "            if ((gPadPressed & 1) != 0) {\n"
+        "                bCommandChosen = 1;\n"
+        '                (khdays_trace_call("Hud_ActivatePanelSlot"), Ov002_Hud_ActivatePanelSlot());\n',
+        "            if ((gPadPressed & 1) != 0 && khdays_kh2_enemies_menu_takes_a(gPadPressed)) {\n"
+        "                bCommandChosen = 1;\n"
+        "            } else if ((gPadPressed & 1) != 0) {\n"
+        "                bCommandChosen = 1;\n"
+        '                (khdays_trace_call("Hud_ActivatePanelSlot"), Ov002_Hud_ActivatePanelSlot());\n',
+    ),
+    (
+        "          if (khdays_reaction_talk_commit(&pActor->nCommandKind, &pActor->nCmdArg))\n"
+        "              pActor->bMenuFlag = 1; }\n",
+        "          if (khdays_reaction_talk_commit(&pActor->nCommandKind, &pActor->nCmdArg))\n"
+        "              pActor->bMenuFlag = 1; }\n"
+        "        khdays_kh2_enemies_menu_commit(&pActor->nCommandKind, &pActor->nCmdArg);\n",
+    ),
+    (
+        "void Ov022_UpdateCommandInput(",
+        "extern int khdays_kh2_enemies_menu_takes_a(int pressed);\n"
+        "extern int khdays_kh2_enemies_menu_commit(signed char *kind, unsigned short *arg);\n"
+        "void Ov022_UpdateCommandInput(",
+    ),
+]
+HOOKS["ov022@020a31b4"] = [
+    (  # Ov022_TranslateCommandToAction: a KH2 enemy's script took the players' control away (1:42, YS::OBJ::ControlOff
+        # of type 0: Zexion as he dies): locked as Days's own lock locks them -- no buttons, no command, no way. A
+        # player a KH2 script turned into a form (1:242: Luxord's card and die) is locked so too, his pad this frame
+        # read first: his form's (runtime/kh2_enemies, capture_tick)
+        "    if (bLocked != 0) {\n        pActor->nButtons = 0;\n",
+        "    { extern int khdays_kh2_enemies_control_off(void);\n"
+        "      extern int khdays_kh2_enemies_captured(void *actor);\n"
+        "      if (khdays_kh2_enemies_control_off() || khdays_kh2_enemies_captured(pActor)) {\n"
+        "          bLocked = 1;\n      } }\n"
+        "    if (bLocked != 0) {\n        pActor->nButtons = 0;\n",
+    ),
+    (  # Ov022_TranslateCommandToAction: a primary command from the reaction button only talks, examines ...; the
+        # deck's while the bar has one only attacks
+        "            if (Ov022_IsSlotReady(&pActor->stateBlk) != 0) {\n"
+        "                pActor->nPendingAction = 6;\n"
+        "            }\n"
+        "            break;\n",
+        "            if (Ov022_IsSlotReady(&pActor->stateBlk) != 0) {\n"
+        "                pActor->nPendingAction = 6;\n"
+        "            }\n"
+        "            if (pActor->nCommandArg == 1 && pActor->nPendingAction != 2) {\n"
+        "                pActor->nPendingAction = 0;\n"
+        "            }\n"
+        "            if (pActor->nCommandArg == 2 && pActor->nPendingAction == 2) {\n"
+        "                pActor->nPendingAction =\n"
+        "                    func_ov022_0209fc78(pActor, -1) != 0 && Ov002_IsMissionClearFinished(0) == 0 ? 1 : 0;\n"
+        "            }\n"
+        "            break;\n",
+    ),
+]
+HOOKS["ov002@0205b39c"] = [
+    (  # Ov002_DrawPanelRowText: where Days cannot attack (a town) the deck's first row says Attack, not Talk, while
+        # the bar takes Days's commands
+        "                    if (Ov002_GetPanelField0058() != 0) {\n                        nSelect = 7;\n",
+        "                    if (Ov002_GetPanelField0058() != 0 && !khdays_reaction_talk_active()) {\n"
+        "                        nSelect = 7;\n",
+    ),
+    (
+        "extern int *Ov002_FindNamedEntry(int nName);\n",
+        "extern int *Ov002_FindNamedEntry(int nName);\nextern int khdays_reaction_talk_active(void);\n"
+        "extern int khdays_kh2_enemies_deck_label(int line, unsigned short *out, int room);\n",
+    ),
+    (  # ... and while a KH2 enemy's script gives the player's command menu (runtime/kh2_enemies: 1:237, Roxas's duel)
+        # its main rows say that menu's commands ("?", "The End")
+        "    int aBind[3];\n",
+        "    int aBind[3];\n    int khdays_deck_text[16]; /* a KH2 command menu's row, UTF-16, 0-ended */\n",
+    ),
+    (
+        "                pText = Ov002_GetVarRecordByIndex(aRecords, nSelect);\n",
+        "                pText = Ov002_GetVarRecordByIndex(aRecords, nSelect);\n"
+        "                if (khdays_kh2_enemies_deck_label(i, (unsigned short *)khdays_deck_text, 31) > 0) {\n"
+        "                    pText = khdays_deck_text;\n"
+        "                }\n",
+    ),
+]
+# The command deck as a KH2 enemy's script gives the player's command menu (runtime/kh2_enemies: 1:237): the main row
+# its cursor is on, its cursor stepped as X and the D-pad step it (Days's own sound), the deck back to its main rows,
+# its rows' text drawn again -- the runtime moves the deck while an enemy holds the player, when Days's input is off
+HOOKS["ov002@0205d658"] = [
+    (  # Ov002_PanelAdvanceCursor's file
+        "    Ov002_PanelApplyCursorMove(s->bKind, *(volatile int *)&nNextKind);\n    return nResult;\n}\n",
+        "    Ov002_PanelApplyCursorMove(s->bKind, *(volatile int *)&nNextKind);\n    return nResult;\n}\n\n"
+        "extern void Ov002_PanelCursorNext(void);\n"
+        "extern void Ov002_PanelCursorPrev(void);\n"
+        "extern void Ov002_BuildTileRow(void);\n\n"
+        "/* the main row the deck's cursor is on, -1 off them (a list open), -2 no deck; how many main rows (0 off them)\n"
+        " * -- no pointers: the runtime calls these with its own */\n"
+        "int khdays_deck_main_row(void)\n{\n"
+        "    Ov002PanelSession *s = data_ov002_0207f620;\n"
+        "    int nRow;\n\n"
+        "    if (s == 0) {\n        return -2;\n    }\n"
+        "    if (Ov002_ClassifyCode(&nRow, s->bMode) != 0) {\n        return -1;\n    }\n"
+        "    return s->bKind;\n}\n\n"
+        "int khdays_deck_main_rows(void)\n{\n"
+        "    Ov002PanelSession *s = data_ov002_0207f620;\n"
+        "    int nRow;\n\n"
+        "    if (s == 0 || Ov002_ClassifyCode(&nRow, s->bMode) != 0) {\n        return 0;\n    }\n"
+        "    return s->bSlotCount;\n}\n\n"
+        "void khdays_deck_step(int bBack)\n{\n"
+        "    if (data_ov002_0207f620 == 0) {\n        return;\n    }\n"
+        "    if (bBack != 0) {\n        Ov002_PanelCursorPrev();\n    } else {\n        Ov002_PanelCursorNext();\n    }\n}\n\n"
+        "void khdays_deck_to_main(void)\n{\n"
+        "    Ov002_HandlePanelInput(0, -1);\n}\n\n"
+        "void khdays_deck_relabel(void)\n{\n"
+        "    if (data_ov002_0207f620 != 0) {\n        Ov002_BuildTileRow();\n    }\n}\n",
+    ),
+]
 HOOKS["ov022@0209045c"] = [
     (  # Ov022_StepReactionState: the level animation's entry from the port
         "void Ov022_StepReactionState(struct ReactionCtx *pCtx, int nDelta)\n",
@@ -2547,13 +2842,51 @@ HOOKS["ov022@0209045c"] = [
         "data_ov022_020b2a5c[pCtx->nSlot == 15 ? 12 : pCtx->nSlot]",
     ),
 ]
+HOOKS["ov107@020c518c"] = [
+    (  # Ov107_AiState_HitShapeOverlap: no contact (no push, no touch) with a KH2 enemy its script keeps from touching
+        # objects (YS::OBJ's FLAG_NOHIT_OBJ, 1:70: the Mole Driller under the ground; runtime/kh2_enemies/shell.h)
+        "    if (self->field_54 == 0 && other->field_54 == 0) {\n        return 0;\n    }\n",
+        "    if (self->field_54 == 0 && other->field_54 == 0) {\n        return 0;\n    }\n"
+        "    {\n"
+        "        extern int khdays_kh2_enemies_no_contact(void *actor);\n"
+        "        if (khdays_kh2_enemies_no_contact(self) || khdays_kh2_enemies_no_contact(other))\n"
+        "            return 0;\n"
+        "    }\n",
+    ),
+]
 HOOKS["ov107@020c5cfc"] = [
-    (  # Ov107_AiState_ApplyHit: an enemy's hit, its damage worked out
+    (  # Ov107_AiState_ApplyHit: no hit on a KH2 enemy its script keeps from being hit (YS::OBJ's FLAG_NOHIT_ATTACK,
+        # 1:70: the Mole Driller under the ground), as an enemy whose + 0x1ac bit 0 is set
+        "    if (obj->field_1ac & 1) return 0;\n",
+        "    if (obj->field_1ac & 1) return 0;\n"
+        "    { extern int khdays_kh2_enemies_untouched(void *enemy); if (khdays_kh2_enemies_untouched(obj)) return 0; }\n"
+        # nor from a player KH2 lets make no attack now (turned into a form, or his control taken: 1:242, 1:42)
+        "    { extern int khdays_kh2_enemies_disarmed(void *enemy, void *source);\n"
+        "      if (khdays_kh2_enemies_disarmed(obj, source)) return 0; }\n"
+        # a player's blow a KH2 enemy's attack reflects (KH2's check_reflect): answered with no damage, as an enemy's
+        # barrier answers it below (+ 0x1c4's 0x10); his block packet marks the attack he blocked guarded
+        "    { extern int khdays_kh2_enemies_reflected(void *enemy, void *source, int flags);\n"
+        "      if (khdays_kh2_enemies_reflected(obj, source, (int)packet->flagsLo)) {\n"
+        "          packet->flags24Lo = 1;\n"
+        "          packet->field_28 = 0;\n"
+        "          return 1;\n"
+        "      } }\n",
+    ),
+    (  # Ov107_AiState_ApplyHit: an enemy's hit, its damage worked out (a KH2 enemy's: its kinds, the packet's high
+        # flags -- Days's element bits -- go with it)
         "    amount = Ov107_CalcHitDamage(obj, packet);\n",
         "    { extern void khdays_stop_measure(int on); khdays_stop_measure(1); }\n"
         "    amount = Ov107_CalcHitDamage(obj, packet);\n"
         "    { extern void khdays_stop_measure(int on); khdays_stop_measure(0); }\n"
-        "    { extern int khdays_stop_store(void *enemy, int amount); amount = khdays_stop_store(obj, amount); }\n",
+        "    { extern int khdays_stop_store(void *enemy, int amount); amount = khdays_stop_store(obj, amount); }\n"
+        "    { extern int khdays_kh2_enemies_damage(void *enemy, int amount, int kinds);\n"
+        "      amount = khdays_kh2_enemies_damage(obj, amount, (int)packet->flagsHi); }\n",
+    ),
+    (  # a KH2 enemy's shell (runtime/kh2_enemies/shell.h): KH2's reaction or its end, once its class took the hit
+        "        if (obj->field_1d0(obj, source, packet) != 0) {\n",
+        "        if (obj->field_1d0(obj, source, packet) != 0) {\n"
+        "            { extern void khdays_kh2_enemies_hit(void *enemy, int hp_before);\n"
+        "              khdays_kh2_enemies_hit(obj, previousAmount); }\n",
     ),
 ]
 HOOKS["ov107@020c6980"] = [
@@ -2564,7 +2897,31 @@ HOOKS["ov107@020c6980"] = [
     ),
     (
         "        if (((self->field_1c4 & 2) != 0 || (self->field_1c4 & 8) != 0) &&\n",
-        "        if (((self->field_1c4 & 2) != 0 || (self->field_1c4 & 8) != 0 || khdays_stop_holding(self)) &&\n",
+        "        if (((self->field_1c4 & 2) != 0 || (self->field_1c4 & 8) != 0 || khdays_stop_holding(self) ||\n"
+        "             khdays_kh2_enemies_held(self)) &&\n",
+    ),
+    (  # a KH2 enemy's shell (runtime/kh2_enemies/shell.h): its KH2 actor ticked first, its place moved before the
+        # room's collision resolves it (below); never one of the updates skipped by distance (KH2's run every tick).
+        # No enemy's are (khdays_enemy_far_updates, runtime/battle/enemy_updates.h): the DS's saving of its time
+        # moved the far ones by jumps, which the PC's smoothed pictures showed as stutters
+        "int khdays_stop_held(void *enemy);\n",
+        "int khdays_stop_held(void *enemy);\n"
+        "void khdays_kh2_enemies_tick(void *enemy, int delta);\nint khdays_kh2_enemies_held(void *enemy);\n"
+        "int khdays_enemy_far_updates(void);\n",
+    ),
+    (
+        "    struct ThreadState *thread;\n\n",
+        "    struct ThreadState *thread;\n\n    khdays_kh2_enemies_tick(self, delta);\n",
+    ),
+    (
+        "        if (self->field_004 != 0 && (self->field_1c4 & 0xf) == 0 &&\n",
+        "        if (khdays_enemy_far_updates() && self->field_004 != 0 && !khdays_kh2_enemies_held(self) &&\n"
+        "            (self->field_1c4 & 0xf) == 0 &&\n",
+    ),
+    (
+        "    } else if (self->field_004 != 0 && (self->field_1c4 & 0xf) == 0 &&\n",
+        "    } else if (khdays_enemy_far_updates() && self->field_004 != 0 && !khdays_kh2_enemies_held(self) &&\n"
+        "               (self->field_1c4 & 0xf) == 0 &&\n",
     ),
     (
         "            } else if ((self->field_1c4 & 2) == 0) {\n",
@@ -2587,6 +2944,22 @@ HOOKS["ov107@020c6980"] = [
         "    }\n"
         "    if (self->field_1c8 != 1 && self->currentAction == 1) {\n",
     ),
+    (  # a KH2 enemy's player's blow (runtime/kh2_enemies: the last of Cerberus's reaction command) as one hit, as
+        # Stop's kept damage lands
+        "    if (self->field_1c8 != 1 && self->currentAction == 1) {\n",
+        "    {\n"
+        "        extern int khdays_kh2_enemies_blow(void *enemy, int *amount);\n"
+        "        int khdays_blow;\n"
+        "        if (khdays_kh2_enemies_blow(self, &khdays_blow)) {\n"
+        "            struct HitPacket khdays_hit = {0};\n"
+        "            khdays_hit.flags00 = 0x88;\n"
+        "            khdays_hit.flags02 = 0x80;\n"
+        "            khdays_hit.amount = khdays_blow;\n"
+        "            Ov107_AiState_ApplyHit(self, self->field_25c, &khdays_hit);\n"
+        "        }\n"
+        "    }\n"
+        "    if (self->field_1c8 != 1 && self->currentAction == 1) {\n",
+    ),
 ]
 HOOKS["ov107@020c89e8"] = [
     (  # Ov107_CalcHitDamage: none on a held enemy (its own hit handler asks too), the damage being kept
@@ -2594,7 +2967,9 @@ HOOKS["ov107@020c89e8"] = [
         "static int khdays_calc_hit_damage(Actor *self, struct HitEvent *hit);\n"
         "int Ov107_CalcHitDamage(Actor *self, struct HitEvent *hit)\n{\n"
         "    extern int khdays_stop_damage(void *enemy, int amount);\n"
-        "    return khdays_stop_damage(self, khdays_calc_hit_damage(self, hit));\n"
+        # a KH2 enemy's: the damage its hit was kept to (its least health, its withstanding: runtime/kh2_enemies)
+        "    extern int khdays_kh2_enemies_dealt(void *enemy, int amount);\n"
+        "    return khdays_stop_damage(self, khdays_kh2_enemies_dealt(self, khdays_calc_hit_damage(self, hit)));\n"
         "}\n"
         "static int khdays_calc_hit_damage(Actor *self, struct HitEvent *hit)\n{\n",
     )
@@ -2689,6 +3064,15 @@ HOOKS["ov008@02056048"] = [
         "    { extern int khdays_missions_eligible(const void *record, unsigned int flags);\n"
         "      int khdays_shown = khdays_missions_eligible((const void *)param_1, param_2);\n"
         "      if (khdays_shown >= 0) return khdays_shown; }\n",
+    )
+]
+# ... in a room, the host's choice taken by each copy: on a guest, a new mission's number and file made its own for
+# the same mission (each copy numbers the mods' missions in its own mods' order: runtime/missions/room.h)
+HOOKS["ov008@0204e6f8"] = [
+    (  # Ov008_CommitSynchronizedSnapshotState
+        "            data_0204c248 = context->sharedSnapshot.tallyRules;\n",
+        "            data_0204c248 = context->sharedSnapshot.tallyRules;\n"
+        "            { extern void khdays_missions_from_host(void); khdays_missions_from_host(); }\n",
     )
 ]
 # ... a later wave's spawners, made after their region was enabled: running as the first wave's (the port's
@@ -2825,6 +3209,32 @@ HOOKS["ov022@0209c5ec"] = [
     ),
     ("data_02042a70[pActor->nKind]", actor_folder("pActor->nId", "pActor->nKind")),
 ]
+# ... Xion's weapon models: her overlays open Roxas's ba/ch/ro/w_.p2 by its name (her own w_.p2 holds only the swings'
+# traces); a new character's seat on her code opens its own folder's copy, ba/ch/<code>/ro/w_.p2 (characters.c), so
+# that its [weapons] give its keyblades
+for ov, address in (("044", "020b355c"), ("063", "020b5d5c"), ("082", "020b843c"), ("099", "020baafc")):
+    HOOKS[f"ov{ov}@{address}"] = [
+        (  # Ov0NN_ReloadSceneResources
+            f"extern int gOv{ov}RoxasWPath;\n",
+            f"extern int gOv{ov}RoxasWPath;\n"
+            "extern int khdays_characters_of(int slot, int kind);\n"
+            "extern const char *Port_CharacterCode(int number);\n"
+            "extern int OS_SPrintf(char *dst, const char *fmt, ...);\n"
+            f"static char sPortXionWeapons{ov}[0x20];\n",
+        ),
+        (
+            f"    *(int *)(self + 0x2bd0) = Msg_OpenContainerAndReadHeader(&gOv{ov}RoxasWPath, 6);\n",
+            "    {\n"
+            f"        void *khdays_path = &gOv{ov}RoxasWPath;\n"
+            "        int n = khdays_characters_of(*(unsigned char *)(self + 9), 14); /* 14: Xion's number */\n"
+            "        if (n != 14) {\n"
+            f'            OS_SPrintf(sPortXionWeapons{ov}, "ba/ch/%s/ro/w_.p2", Port_CharacterCode(n));\n'
+            f"            khdays_path = sPortXionWeapons{ov};\n"
+            "        }\n"
+            "        *(int *)(self + 0x2bd0) = Msg_OpenContainerAndReadHeader(khdays_path, 6);\n"
+            "    }\n",
+        ),
+    ]
 HOOKS["ov022@020b0720"] = [
     (  # Ov022_BuildActionTable: its weapon, combos and links
         "extern char *data_02042a70[];\n",
@@ -2964,6 +3374,16 @@ HOOKS["ov008@0205a138"] = [
         "        const int own = khdays_characters_of(Session_GetLocalPlayerIndex(), nCharacter);\n"
         "        v = own != nCharacter ? (int)Port_CharacterCode(own) : gOv008CampCharacterRecords[nCharacter].pszFolder;\n"
         "    }\n",
+    ),
+    (  # Xion's weapon models, Roxas's (her overlays' join above): a new character's own folder's copy, named in
+        # the first file's buffer, free again
+        "        *(void **)(obj + 0x1b4) = Msg_OpenContainerAndReadHeader(gOv008RoxasWPath, 0xe);\n",
+        "        if (v != gOv008CampCharacterRecords[nCharacter].pszFolder) {\n"
+        '            OS_SPrintf(buf, "ba/ch/%s/ro/w_.p2", v);\n'
+        "            *(void **)(obj + 0x1b4) = Msg_OpenContainerAndReadHeader(buf, 0xe);\n"
+        "        } else {\n"
+        "            *(void **)(obj + 0x1b4) = Msg_OpenContainerAndReadHeader(gOv008RoxasWPath, 0xe);\n"
+        "        }\n",
     ),
 ]
 # ... the camp makes the local seat's character word (Ov008_GetSeatCharacter: the game's own choice first, its
@@ -3240,6 +3660,24 @@ HOOKS["ov002@02069724"] = [
         "                khdays_characters_review_seat(nCount, i);\n",
     ),
 ]
+# ... the field's enemy labels (one for each enemy class the mission has, drawn as the field begins, the targeted
+# enemy's shown): a class whose every row stands in for one KINGDOM HEARTS II enemy is labelled with its KH2 name in
+# the game's language (runtime/kh2_enemies/shell.h khdays_kh2_enemies_label), written where the game's would be read
+HOOKS["ov002@02055984"] = [
+    (  # Ov002_BuildPanelLabels
+        "void Ov002_BuildPanelLabels(void)\n{\n",
+        "extern int khdays_kh2_enemies_label(int enemy_class, unsigned short *out, int room);\n"
+        "void Ov002_BuildPanelLabels(void)\n{\n"
+        "    int khdays_label[32]; /* a KH2 enemy's name, UTF-16, 0-ended */\n",
+    ),
+    (
+        "        if (pRec != 0) {\n",
+        "        if (khdays_kh2_enemies_label(nId, (unsigned short *)khdays_label, 63) > 0) {\n"
+        "            pRec = khdays_label;\n"
+        "        }\n"
+        "        if (pRec != 0) {\n",
+    ),
+]
 HOOKS["ov003@0204d98c"] = [
     (  # Ov003_SceneInit
         "int Ov003_SceneInit(int param_1) {\n",
@@ -3332,6 +3770,14 @@ HOOKS["ov022@020a5570"] = [
         "    pRecord = pActor->pComboLock->pRecord;\n"
         "    { extern void khdays_characters_attack(const void *actor, int seat, int kind, int attack);\n"
         "      khdays_characters_attack(pActor, pActor->nId, ((int *)pActor)[3], *(u16 *)pRecord); }\n",
+    )
+]
+HOOKS["ov022@020976f4"] = [
+    (  # Ov022_StepLocalActorCues: the local player's reaction 0x2e, its Limit's voice (seqarc/LMT_VO0N_<code>_MULTI)
+        "                pActor->hSpawn = Slot_Spawn(pActor->nKindId, 0, &pActor->vecAim, nSpawnFlags);\n",
+        "                { " + _SPEAKER + "                khdays_characters_speaker(((u8 *)pActor)[9], *(int *)((u8 *)pActor + 0xc));\n"
+        "                pActor->hSpawn = Slot_Spawn(pActor->nKindId, 0, &pActor->vecAim, nSpawnFlags);\n"
+        "                khdays_characters_speaker(-1, -1); }\n",
     )
 ]
 HOOKS["ov022@020a48c8"] = [
@@ -4253,6 +4699,13 @@ HOOKS["ov022@02085380"] += [
     ("    Ov022_UpdateSelectionMarker();\n", "    Ov022_UpdateSelectionMarker();\n    khdays_reticles_end(0);\n"),
 ]
 FILE_HOOKS["src/overlays/field/ov022_battle/Ov022_UpdateSelectionMarker.c"] = [
+    (  # a KH2 enemy's lock-on mark at its aim point (runtime/kh2_enemies/shell.h)
+        "        target = (char *)*context->type1List10 + 4;\n",
+        "        target = (char *)*context->type1List10 + 4;\n"
+        "        { extern unsigned int khdays_kh2_enemies_lock_point(unsigned int actor, unsigned int point);\n"
+        "          target = (void *)khdays_kh2_enemies_lock_point((unsigned int)context->type1SourceC,\n"
+        "                                                         (unsigned int)target); }\n",
+    ),
     (
         "    void *target = 0;\n",
         "    void *target = 0;\n"
@@ -5119,6 +5572,8 @@ DEFINITION_RE = re.compile(
     re.MULTILINE,
 )
 KEYWORDS = {"else", "goto", "case", "do", "break", "continue", "return", "struct"}
+# a brace, or where a comment, string or character literal may start: brace_depths jumps between them
+BRACE_OR_NOT_CODE = re.compile(r"[{}\"']|/\*|//")
 
 
 def brace_depths(text: str) -> list[tuple[int, int]]:
@@ -5129,6 +5584,10 @@ def brace_depths(text: str) -> list[tuple[int, int]]:
     i = 0
     n = len(text)
     while i < n:
+        start = BRACE_OR_NOT_CODE.search(text, i)
+        if start is None:
+            break
+        i = start.start()
         c = text[i]
         if c in "\"'":
             j = i + 1
@@ -5469,11 +5928,140 @@ def cmake_list(name: str, paths: list[str]) -> str:
     return f"set({name}\n" + "".join(f'    "{p}"\n' for p in paths) + ")\n"
 
 
+def check_port_calls(out: Path) -> None:
+    """The port's side calls the game's functions the host's way: none of those taking their arguments
+    in a block (references/emit.py; out/references_block_abi.txt)."""
+    block = set((out / "references_block_abi.txt").read_text(encoding="utf-8").split())
+    port_calls = []
+    for source in sorted(p for d in ("runtime", "host", "gfx", "sound") for p in (ROOT / "port" / d).rglob("*.c*")):
+        text = strip_comments(source.read_text(encoding="utf-8", errors="replace"))
+        port_calls += [f"{source.name}: {n}" for n in sorted(block) if re.search(rf"\b{re.escape(n)}\s*\(", text)]
+    if port_calls:
+        raise SystemExit(
+            "references: the port calls game functions that take their arguments in a block: " + ", ".join(port_calls)
+        )
+
+
+# What this script reads, so that a run whose inputs and outputs are all as the last run left them can
+# stop at once: these trees whole, and every header and Python file of the port (the port's own C it
+# reads only for check_port_calls, which runs every time). The C compiler that references/ preprocesses
+# with is not among them (nor is it in references/build.py's cache): after changing Visual Studio, delete
+# --out.
+INPUT_TREES = ("external/khdays-decomp", "port/tools", "port/abi", "port/compat", "port/hal")
+PORT_INPUT_SUFFIXES = frozenset({".h", ".py"})  # compared in lower case, as Windows matches `*.h`
+SKIPPED_DIRS = frozenset({"__pycache__", ".git"})
+COMPILER_ENVIRONMENT = ("KHDAYS_VCVARSALL", "CL", "_CL_")  # what reaches the preprocessor (port/build.py)
+INPUTS_FILE = "prepare_inputs.json"  # in --out: the last complete run's inputs and outputs
+OUTPUT_CACHE_DIR = "references"  # in --out: references/build.py's cache, which every run rewrites
+
+
+REPARSE = stat.FILE_ATTRIBUTE_REPARSE_POINT
+# The coarsest modification times kept (FAT's two seconds): an input stamped later than STARTED less
+# this may have changed after the run read it.
+TIMESTAMP_RESOLUTION_NS = 2_000_000_000
+
+
+class LinkedTree(Exception):
+    """A symbolic link or junction among the inputs: what it reaches is not followed, so no run is skipped."""
+
+
+def file_stamps(top: Path, suffixes: frozenset[str] | None = None, skip_top: frozenset[str] = frozenset()) -> dict:
+    """[size, modification time] of each file under top (of those suffixes), and [] for each directory, by
+    its path from top: the same stamps references/build.py keeps for its cache. skip_top: directories
+    directly in top left out. Raises LinkedTree at a link."""
+    stamps: dict[str, list[int]] = {}
+    prefix = len(str(top)) + 1
+    pending = [str(top)] if top.is_dir() else []
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                rel = entry.path[prefix:].replace("\\", "/")
+                if entry.name in SKIPPED_DIRS or rel in skip_top:
+                    continue
+                # a symbolic link or a junction (any reparse point: Python 3.11 has no is_junction)
+                if entry.is_symlink() or getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0) & REPARSE:
+                    raise LinkedTree(entry.path)
+                if entry.is_dir():
+                    stamps[rel + "/"] = []
+                    pending.append(entry.path)
+                elif suffixes is None or os.path.splitext(entry.name)[1].lower() in suffixes:
+                    st = entry.stat()
+                    stamps[rel] = [st.st_size, st.st_mtime_ns]
+    return stamps
+
+
+def prepare_inputs(out: Path, options: dict) -> dict | None:
+    """Everything a run's output depends on: its options and paths (sources.cmake names its files
+    absolutely), the tools' versions and environment, and the stamps of the files it reads; None when
+    those cannot be told (a link among them)."""
+    import pycparser
+
+    files: dict[str, list[int]] = {}
+    try:
+        for tree in INPUT_TREES:
+            files.update({f"{tree}/{rel}": stamp for rel, stamp in file_stamps(ROOT / tree).items()})
+        for rel, stamp in file_stamps(ROOT / "port", PORT_INPUT_SUFFIXES).items():
+            files.setdefault(f"port/{rel}", stamp)
+    except LinkedTree:
+        return None
+    return {
+        "root": str(ROOT),
+        "out": str(out),
+        "options": options,
+        "python": sys.version,
+        "pycparser": pycparser.__version__,
+        "environment": {name: os.environ.get(name) for name in COMPILER_ENVIRONMENT},
+        "files": files,
+    }
+
+
+def prepare_outputs(out: Path) -> dict | None:
+    """The stamps of what a run wrote into out (not the references cache, nor INPUTS_FILE); None when
+    they cannot be told (a link among them)."""
+    try:
+        stamps = file_stamps(out, skip_top=frozenset({OUTPUT_CACHE_DIR, INPUTS_FILE}))
+    except LinkedTree:
+        return None
+    return stamps
+
+
+def unchanged_since_last_run(out: Path, inputs: dict | None) -> bool:
+    if inputs is None:
+        return False
+    try:
+        last = json.loads((out / INPUTS_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(last, dict) or last.get("inputs") != inputs:
+        return False
+    outputs = prepare_outputs(out)
+    return outputs is not None and last.get("outputs") == outputs
+
+
+def record_run(out: Path, inputs: dict | None) -> None:
+    """INPUTS_FILE for the next run, unless an input may have changed while this one read it (stamped
+    near or after STARTED, or since this run's first stamps): the next run then prepares everything."""
+    if inputs is None or prepare_inputs(out, inputs["options"]) != inputs:
+        return
+    if any(stamp and stamp[1] >= STARTED - TIMESTAMP_RESOLUTION_NS for stamp in inputs["files"].values()):
+        return
+    outputs = prepare_outputs(out)
+    if outputs is not None:
+        (out / INPUTS_FILE).write_text(json.dumps({"inputs": inputs, "outputs": outputs}), encoding="utf-8")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(ROOT / "build" / "port" / "gen-x64"))
+    ap.add_argument("--force", action="store_true", help="prepare everything even when nothing it reads changed")
     args = ap.parse_args()
     out = Path(args.out).resolve()  # sources.cmake names its files absolutely
+    inputs = prepare_inputs(out, {name: value for name, value in vars(args).items() if name != "force"})
+    if not args.force and unchanged_since_last_run(out, inputs):
+        check_port_calls(out)
+        print(f"nothing prepare.py reads changed since it last wrote {out} (--force prepares anyway)")
+        return 0
+    (out / INPUTS_FILE).unlink(missing_ok=True)  # a run that stops leaves none
     patched_dir = out / "patched"
     patched_dir.mkdir(parents=True, exist_ok=True)
 
@@ -5616,12 +6204,15 @@ def main() -> int:
     # `return g();` passes none. Such a body forwards four.
     tail_report = []
     tail_targets: dict[str, str] = {}
+    by_stem: dict[str, str] = {}  # each file name's first source
+    for r in texts:
+        by_stem.setdefault(Path(r).stem, r)
     for line in (ROOT / "port" / "abi" / "tail_calls.txt").read_text(encoding="utf-8").splitlines():
         key = line.strip()
         if not key or key.startswith("#"):
             continue
         name = key_name.get(key)
-        rel = next((r for r in texts if Path(r).stem == name), None) if name else None
+        rel = by_stem.get(name) if name else None
         if rel is None:
             tail_report.append(f"{key} {name}: no source")
             continue
@@ -6093,17 +6684,7 @@ def main() -> int:
     dispatched_calls = {n: a for n, a in functions.items() if n.startswith("khdays_ovcall_")}
     dispatched_calls.update({n: absolute[n] for n in rom_run if n in absolute})
     rewritten, area = rewrite_game(out, c_sources, placed, functions, dispatched_calls)
-    # the port's side calls the game's functions the host's way: none of
-    # those taking their arguments in a block (references/emit.py)
-    block = set((out / "references_block_abi.txt").read_text(encoding="utf-8").split())
-    port_calls = []
-    for source in sorted(p for d in ("runtime", "host", "gfx", "sound") for p in (ROOT / "port" / d).rglob("*.c*")):
-        text = strip_comments(source.read_text(encoding="utf-8", errors="replace"))
-        port_calls += [f"{source.name}: {n}" for n in sorted(block) if re.search(rf"\b{re.escape(n)}\s*\(", text)]
-    if port_calls:
-        raise SystemExit(
-            "references: the port calls game functions that take their arguments in a block: " + ", ".join(port_calls)
-        )
+    check_port_calls(out)
     missing = [n for n in PORT_DS_SYMBOLS if n not in ds_data]
     if missing:
         raise SystemExit(f"references: the port reads {', '.join(missing)}, which the decomp places nowhere")
@@ -6125,6 +6706,7 @@ def main() -> int:
     target = out / "sources.cmake"
     if not target.exists() or target.read_text(encoding="utf-8") != cmake:
         target.write_text(cmake, encoding="utf-8")
+    record_run(out, inputs)
 
     print(
         f"{len(compiled)} sources ({patched} patched), "

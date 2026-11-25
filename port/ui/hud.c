@@ -5,6 +5,7 @@
 #include "hud.h"
 #include "kh2_hp_hud.h"
 #include "kh2_enemy_hud.h"
+#include "kh2_mission_2d.h"
 #include "kh2_portrait_hud.h"
 #include "kh2_party_hud.h"
 #include "kh2_hud_labels.h"
@@ -17,6 +18,7 @@
 #include "save_numbers.h"
 #include "room_icons.h"
 #include "player_names.h"
+#include "reaction_command.h"
 #include "bg.h"
 #include "elements.h"
 #include "parts.h"
@@ -347,6 +349,9 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
         native_hp = 1;
     if (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns())
         native_hp = 1;
+    /* a KH2 enemy's own command menu (Zexion's book) in the deck's place */
+    if (bg == 3 && strcmp(piece->id, "hud.deck") == 0 && khdays_ui_command_image_compose(&e))
+        native_hp = 1;
     if (!native_hp)
         khdays_ui_emit(KHDAYS_UI_HUD, &e);
     if (sh->hd_image1 != 0 && !native_hp) {
@@ -444,8 +449,11 @@ static void emit_sprites(int index, int there)
         Sprite *sp = &sprites[engine][i];
         int w, h, x, y, changed = 0;
         KhdaysUiElement e;
-        if (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns() && shape < 3u && mode < 2u &&
-            ((a0 & 0x100u) || !(a0 & 0x200u))) {
+        /* the sprites of a piece drawn in the port's own pictures (the mission panel's, the deck's under a KH2 enemy's
+           command menu: its cursor) left out where they lie in it */
+        const int owned = (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns()) ||
+                          (strcmp(piece->id, "hud.deck") == 0 && khdays_ui_command_image_owns());
+        if (owned && shape < 3u && mode < 2u && ((a0 & 0x100u) || !(a0 & 0x200u))) {
             int sx = (int)(a1 & 511u), sy = (int)(a0 & 255u);
             sx = sx >= 256 ? sx - 512 : sx;
             sy = sy >= 192 ? sy - 256 : sy;
@@ -592,6 +600,7 @@ static void emit(void)
 {
     khdays_minimap_emit();
     khdays_ui_kh2_enemy_emit();
+    khdays_ui_kh2_mission_2d_emit(); /* the port's: a KH2 boss's mission's timer and counters */
     khdays_ui_kh2_hp_prepare();
     khdays_ui_kh2_party_prepare();
     khdays_ui_kh2_labels_prepare();
@@ -618,6 +627,7 @@ static void emit(void)
     khdays_ui_kh2_portrait_emit();
     khdays_ui_kh2_labels_emit();
     khdays_ui_player_names_emit(party_there); /* the port's: the players' names in multiplayer */
+    khdays_ui_reaction_command_emit();        /* the port's: a KH2 enemy's reaction command offered */
     khdays_ui_crowns_emit();                  /* the port's: the crowns on the story's day list */
     khdays_ui_save_numbers_emit();            /* the port's: the files' numbers on the game's save lists */
     khdays_ui_autosave_notice_emit();         /* the port's: an autosave written or failed */

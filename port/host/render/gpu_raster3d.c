@@ -4,6 +4,7 @@
  * from a per-tile index of the polygons), compose.hlsl makes the screen. In widescreen the HUD's polygons
  * move to the sides as the 2D's pieces do (docs/RENDERING.md, "On the graphics card"). */
 #include "gpu_raster3d.h"
+#include "../../runtime/core/phases.h"
 #include "gpu_hd.h"
 #include "../../gfx/character_shadow.h"
 #include "generated/shadow_mask_cs.h"
@@ -14,6 +15,7 @@
 #include "../../ui/composition.h"
 #include "generated/compose_cs.h"
 #include "generated/fxaa3d_cs.h"
+#include "generated/trail3d_cs.h"
 #include "generated/raster3d_cs.h"
 
 #include <math.h>
@@ -46,6 +48,11 @@ typedef struct FxaaParams {
     uint32_t width, height, fine, unused;
 } FxaaParams;
 
+typedef struct TrailParams {
+    uint32_t width, height, fine, first;
+    float alpha, size_x, size_y, angle;
+} TrailParams;
+
 typedef struct ComposeParams {
     uint32_t scale, width, height, disp3dcnt, swap_params, clear_color, clear_depth, fog_color;
     uint32_t fog_offset, eva, evb, evy, master_bright, bg0_hofs;
@@ -65,10 +72,10 @@ static SDL_GPUTransferBuffer *shadow_upload;
 static uint32_t shadow_tile_capacity;
 static uint32_t *shadow_index;
 static uint32_t shadow_index_capacity;
-static uint32_t shadow_masks;            /* the masks shadow_raw and shadow_soft hold, grown to the most a list has had */
-static uint32_t *shadow_counts;          /* prepare_shadows' entries per tile of each mask, then where each goes */
+static uint32_t shadow_masks;   /* the masks shadow_raw and shadow_soft hold, grown to the most a list has had */
+static uint32_t *shadow_counts; /* prepare_shadows' entries per tile of each mask, then where each goes */
 static uint32_t shadow_cells_capacity;
-static int shadows_off;                  /* their pipelines could not be made: the native shadows stay */
+static int shadows_off;   /* their pipelines could not be made: the native shadows stay */
 static int shadows_ready; /* this list's mask can be drawn; if not, its native shadows stay and no receiver is drawn */
 static uint32_t shadow_groups, shadow_bytes, shadow_entries; /* prepare_shadows' for draw_shadows */
 
@@ -77,6 +84,12 @@ static SDL_GPUComputePipeline *fxaa; /* the antialiasing's pass (fxaa3d.hlsl); N
 static SDL_GPUTexture *fxaa_out;     /* its output, as large as the colour target */
 static int fxaa_width, fxaa_height;
 static int fxaa_on; /* khdays_raster3d_set_fxaa */
+/* A KH2 enemy's screen trail (trail3d.hlsl; the package's `trail`): its pass, NULL when the card could not make it;
+ * the trail so far and the one made from it, as large as the colour target; whether one was made last, and when */
+static SDL_GPUComputePipeline *trail;
+static SDL_GPUTexture *trail_tex[2];
+static int trail_width, trail_height, trail_which, trail_had;
+static Uint64 trail_ns;
 static SDL_GPUBuffer *polys, *verts, *tiles, *vram, *records, *sequences;
 static uint32_t polys_capacity, verts_capacity; /* entries in `polys` and `verts`: the most any list has had */
 static int fine;                                /* draw the 3D in 8 bits per channel (khdays_raster3d_set_fine) */
@@ -275,6 +288,11 @@ int khdays_raster3d_open(SDL_GPUDevice *d)
     if (fxaa == NULL) {
         fprintf(stderr, "host: the antialiasing's pass cannot be made (%s): drawn without it\n", SDL_GetError());
     }
+    trail = make_pipeline(trail3d_cs_dxil, trail3d_cs_dxil_size, trail3d_cs_spirv, trail3d_cs_spirv_size,
+                          trail3d_cs_msl, trail3d_cs_msl_size, TRAIL3D_CS_ENTRY, 0, 0, 3, 0);
+    if (trail == NULL) {
+        fprintf(stderr, "host: the screen trail's pass cannot be made (%s): drawn without it\n", SDL_GetError());
+    }
     native_ready = khdays_native3d_open(device);
     if (!native_ready) {
         fprintf(stderr, "host: the card's rasterizer cannot draw the 3D (%s): raster3d.hlsl draws it\n",
@@ -373,6 +391,15 @@ void khdays_raster3d_close(void)
     fxaa = NULL;
     fxaa_out = NULL;
     fxaa_width = fxaa_height = 0;
+    if (trail != NULL)
+        SDL_ReleaseGPUComputePipeline(device, trail);
+    for (int k = 0; k < 2; ++k) {
+        if (trail_tex[k] != NULL)
+            SDL_ReleaseGPUTexture(device, trail_tex[k]);
+        trail_tex[k] = NULL;
+    }
+    trail = NULL;
+    trail_width = trail_height = trail_had = 0;
     if (polys != NULL)
         SDL_ReleaseGPUBuffer(device, polys);
     if (verts != NULL)
@@ -955,7 +982,68 @@ static int smooth_edges(SDL_GPUCommandBuffer *cmd, int w, int h)
     return 1;
 }
 
+/* A KH2 enemy's screen trail over the colour just drawn, `w` x `h` (`t`: the package's trail): the trail so far laid
+ * over it (trail3d.hlsl) into the other texture, which becomes the trail and is copied back over the colour. KH2 lays
+ * it once a frame at 60 a second: a picture drawn after `dt` of those frames takes the trail at its share to the power
+ * of `dt`, its quad's size so too and its turn `dt` times. Returns 0 when the textures cannot be made. */
+static int lay_trail(SDL_GPUCommandBuffer *cmd, int w, int h, const float t[4])
+{
+    TrailParams tp;
+    SDL_GPUStorageTextureReadWriteBinding io[3];
+    SDL_GPUComputePass *pass;
+    SDL_GPUCopyPass *copy;
+    SDL_GPUTextureLocation from, to;
+    const Uint64 now = SDL_GetTicksNS();
+    float dt;
+    if (trail_tex[0] == NULL || trail_width != w || trail_height != h) {
+        for (int k = 0; k < 2; ++k) {
+            if (trail_tex[k] != NULL)
+                SDL_ReleaseGPUTexture(device, trail_tex[k]);
+            trail_tex[k] = make_target(SDL_GPU_TEXTUREFORMAT_R32_UINT, target_usage, w, h);
+        }
+        trail_width = trail_tex[0] != NULL && trail_tex[1] != NULL ? w : 0;
+        trail_height = trail_width != 0 ? h : 0;
+        trail_had = 0;
+        if (trail_width == 0) {
+            return 0;
+        }
+    }
+    dt = trail_had ? (float)(now - trail_ns) * 60.0f / 1e9f : 1.0f;
+    dt = dt < 0.05f ? 0.05f : dt > 4.0f ? 4.0f : dt;
+    SDL_zero(tp);
+    tp.width = (uint32_t)w;
+    tp.height = (uint32_t)h;
+    tp.fine = (uint32_t)fine;
+    tp.first = trail_had ? 0u : 1u;
+    tp.alpha = SDL_powf(t[0] < 1.0f ? t[0] : 1.0f, dt);
+    tp.size_x = SDL_powf(t[1] > 0.0f ? t[1] : 1.0f, dt);
+    tp.size_y = SDL_powf(t[2] > 0.0f ? t[2] : 1.0f, dt);
+    tp.angle = t[3] * dt;
+    SDL_zeroa(io);
+    io[0].texture = color3d; /* read only here */
+    io[1].texture = trail_tex[trail_which];
+    io[2].texture = trail_tex[1 - trail_which];
+    io[2].cycle = true;
+    pass = SDL_BeginGPUComputePass(cmd, io, 3, NULL, 0);
+    SDL_BindGPUComputePipeline(pass, trail);
+    SDL_PushGPUComputeUniformData(cmd, 0, &tp, sizeof(tp));
+    SDL_DispatchGPUCompute(pass, (Uint32)(w + 7) / 8, (Uint32)(h + 7) / 8, 1);
+    SDL_EndGPUComputePass(pass);
+    copy = SDL_BeginGPUCopyPass(cmd);
+    SDL_zero(from);
+    SDL_zero(to);
+    from.texture = trail_tex[1 - trail_which];
+    to.texture = color3d;
+    SDL_CopyGPUTextureToTexture(copy, &from, &to, (Uint32)w, (Uint32)h, 1, false);
+    SDL_EndGPUCopyPass(copy);
+    trail_which = 1 - trail_which;
+    trail_had = 1;
+    trail_ns = now;
+    return 1;
+}
+
 static const KhdaysG3dList *list_instead; /* a list to draw instead of the package's (khdays_raster3d_use_list) */
+static const KhdaysSequenceImage *programs_instead; /* that list's native sequences, not the package's */
 static int one_screen; /* khdays_raster3d_set_one_screen: do not move the HUD's polygons to the sides */
 static const KhdaysShape3d *hud_shapes; /* where the one-screen layout puts the HUD (khdays_raster3d_set_hud_shapes) */
 static int hud_shape_count;
@@ -1118,9 +1206,10 @@ static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *pla
     return any;
 }
 
-void khdays_raster3d_use_list(const KhdaysG3dList *list)
+void khdays_raster3d_use_list(const KhdaysG3dList *list, const KhdaysSequenceImage *programs)
 {
     list_instead = list;
+    programs_instead = list != NULL ? programs : NULL;
 }
 
 /* KHDAYS_PROFILE_GPU: the 3D's time on the card, said every 300 pictures in the log. */
@@ -1168,19 +1257,27 @@ static int layer_of(const KhdaysG3dList *list, int hud, KhdaysG3dList *out)
         layer_polys = grown;
         layer_capacity = list->npolys * 2;
     }
+    int32_t kept = 0;
     for (int32_t i = 0; i < list->npolys && i < layer_capacity; ++i) {
         KhdaysG3dPolygon q = list->polys[i];
         if (((q.flags & KHDAYS_G3D_HUD) != 0) != (hud != 0)) {
+            if (hud) {
+                continue; /* the HUD's pass: its own polygons alone, the world's not uploaded or walked */
+            }
             q.ymin = q.ymax = -100000.0f;
         }
-        layer_polys[i] = q;
+        layer_polys[kept++] = q;
     }
     *out = *list;
     out->polys = layer_polys;
+    out->npolys = kept;
     return 1;
 }
 
-static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, int compose_too)
+/* KHDAYS_PROFILE (runtime/core/phases.h): this draw's start, and when its upload began (0: not yet) */
+static unsigned long long draw_started, draw_submit_at;
+
+static int draw_body(const KhdaysFramePackage *p, int scale, int texture_smoothing, int compose_too)
 {
     const KhdaysG3dList *list = list_instead != NULL ? list_instead : &p->list3d;
     /* the DS's width, or the extra columns the list was made to cover */
@@ -1190,7 +1287,10 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
     const int tiles_x = (columns + TILE - 1) / TILE;
     const int w = columns * scale, h = KHDAYS_FRAME_H * scale;
     const int scratch_ok = scratch_for(list);
-    hud_programs = p->sequence3d_images;
+    /* a native sequence's polygon names the program made with its list (its token, the list's build slot): a
+     * list drawn instead comes with its own, or its pieces are not drawn at all */
+    const KhdaysSequenceImage *const programs = programs_instead != NULL ? programs_instead : p->sequence3d_images;
+    hud_programs = programs;
     KhdaysG3dList placed;
     /* In widescreen the HUD's polygons go to the sides; on one screen where the composition's 3D shapes
      * place them, or else where the game draws them. */
@@ -1243,7 +1343,12 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
             return 0;
         }
     }
-    shadows_ready = prepare_shadows(list);
+    if (hud_apart && drawing_hud) { /* the HUD's pass: no world under it for a shadow to fall on */
+        shadow_groups = 0;
+        shadows_ready = 1;
+    } else {
+        shadows_ready = prepare_shadows(list);
+    }
     if (!shadows_ready) {
         static int said;
         if (!said) {
@@ -1305,6 +1410,8 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
             return 0;
         }
     }
+    khdays_phase_end(KHDAYS_PHASE_RENDER_PREP, draw_started);
+    draw_submit_at = khdays_phase_start();
     for (int n = 0; n < VRAM_PAGES; ++n) {
         const uint32_t v = n < TEX_PAGES ? p->tex_version[n] : p->texpal_version[n - TEX_PAGES];
         if (!vram_valid || vram_version[n] != v) {
@@ -1348,7 +1455,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
                record_bytes);
     }
     at += record_bytes;
-    memcpy(mapped + at, p->sequence3d_images, sequence_bytes);
+    memcpy(mapped + at, programs, sequence_bytes);
     at += sequence_bytes;
     if (corner_bytes != 0) {
         memcpy(mapped + at, khdays_native3d_corners(), corner_bytes);
@@ -1466,6 +1573,17 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
                 SDL_GetError());
         fxaa_on = 0;
     }
+    /* a KH2 enemy's screen trail over the field's 3D (not the HUD drawn apart); none: the next one starts afresh */
+    if (!drawing_hud) {
+        if (p->trail[0] > 0.0f && trail != NULL) {
+            if (!lay_trail(cmd, w, h, p->trail)) {
+                fprintf(stderr, "host: no texture for the screen trail at %dx%d (%s): drawn without it\n", w, h,
+                        SDL_GetError());
+            }
+        } else {
+            trail_had = 0;
+        }
+    }
     if (compose_too) {
         ComposeParams cp;
         SDL_GPUStorageTextureReadWriteBinding io[3];
@@ -1527,6 +1645,20 @@ static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, i
         return 0;
     }
     return 1;
+}
+
+static int draw(const KhdaysFramePackage *p, int scale, int texture_smoothing, int compose_too)
+{
+    int r;
+    draw_started = khdays_phase_start();
+    draw_submit_at = 0;
+    r = draw_body(p, scale, texture_smoothing, compose_too);
+    if (draw_submit_at != 0) {
+        khdays_phase_end(KHDAYS_PHASE_RENDER_SUBMIT, draw_submit_at);
+    } else {
+        khdays_phase_end(KHDAYS_PHASE_RENDER_PREP, draw_started);
+    }
+    return r;
 }
 
 int khdays_raster3d_native(void)

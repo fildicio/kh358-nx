@@ -99,3 +99,20 @@ Shipped in the last build but **not yet verified on hardware**:
   Videos are 131x 720p, 2x 1080p, 7x 912x512 (avg 5.4 Mbps): re-encode H.264 720p ~2.5-3 Mbps (~3 GB);
   MPEG-1/`pl_mpeg` would need ~2x the bitrate, so plan on H.264 (hardware decoder or FFmpeg).
 - [ ] Optional: map the 105 theater `bgm_*.ogg` to in-game track names as extra HD music.
+
+## Useful work in upstream and other forks (checked 2026-11-25)
+
+- **Upstream `Yokimitsuro/khdays-port` `development`**: 175 commits past our base (0.1.5). A trial merge has
+  only 2 conflicts (`runtime/input/input.c`, `runtime/menus/newgame.c`). Worth taking:
+  - KH2 models for the rest of the Organization, bosses and party (#60); KH2 enemies/effects/corridors.
+  - Faster 2D compose shader (#46, #67: `compose2d.hlsl` once per DS dot, only the parts one screen reads,
+    unchanged screens kept); port the new shader, not the old one, in Phase 3.
+  - Input latency + eased turning (#59), auto lock-on (#48), widescreen blink fix (#41), sound fixes.
+- **Phase 3 shortcut**: `port/host/render/generated/*_cs.h` already hold SPIR-V (`*_spirv[]`) beside
+  DXIL/MSL. SPIR-V -> GLSL with `spirv-cross`, then `uam` -> deko3d, instead of hand-porting the HLSL.
+- **`dexedrne/khdays-port` `ios`** (338 commits): iOS port on SDL3 GPU/Metal (the MSL headers), ARM64,
+  one-screen portrait layout, touch, pad label checks, perf caps (2D at 5x). Read for ARM/mobile fixes.
+- **`sonofskywalker3/khdays-port` `us-rom-support`** (4 commits): US release (YKGE) support.
+- **`Disgustor/khdays-port` `feature/add-more-character-replacements`**: replacement models load 3-5x
+  faster, cloth savings (Phase 3+).
+- **`Kiyuno813/khdays-port` `Map-Workshop`**: studio map-import tool (KH2 maps -> rooms), for world mods.

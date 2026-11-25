@@ -558,6 +558,7 @@ add_executable(khdays_nro
     ../host/switch/compose2d_deko3d.c
     ../host/switch/hd_deko3d.c
     ../host/switch/onescreen_switch.c
+    ../host/switch/sequence_switch.c
     ../host/switch/sound_output_switch.c
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c

@@ -6,10 +6,10 @@
  * the texture and palette pages that changed.
  *
  * The HD replacements and the mods' models (KHDAYS_G3D_MOD) are drawn as on the PC, their pictures
- * in hd_deko3d.c's buffer. Left out: the native sequences (drawn as plain polygons, as the CPU draws
- * them) and the enhanced character shadows (their masks are not made: the DS's own shadows stay, as
- * gpu_raster3d.c does when it cannot make them); the sequences and shadow_mask buffers are each bound
- * to a few zero words.
+ * in hd_deko3d.c's buffer, and so are the native 3D sequences (the KH2 HUD's reticles, prizes, reaction
+ * mark: the package's sequence3d_images, sampling their atlases there). Left out: the enhanced character
+ * shadows (their masks are not made: the DS's own shadows stay, as gpu_raster3d.c does when it cannot
+ * make them); the shadow_mask buffer is bound to a few zero words.
  *
  * Synchronous: the frame waits for the GPU (a fence, 100 ms at most; past that the GPU route is
  * given up for the rest of the run and the CPU draws). deko3d's own rules are kept: the fence is
@@ -308,7 +308,9 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     const int tiles_x = (columns + TILE - 1) / TILE;
     const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
     const uint32_t vert_bytes = (uint32_t)list->nverts * (uint32_t)sizeof(KhdaysG3dVertex);
-    uint32_t entries, verts_at, tiles_at, lists_bytes;
+    const uint32_t sequence_bytes = (uint32_t)sizeof(p->sequence3d_images);
+    uint32_t entries, verts_at, tiles_at, sequences_at = 0, lists_bytes;
+    int sequences = 0;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu;
     if (nx.state < 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 || list->nverts < 0) {
@@ -333,14 +335,21 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     }
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
-     * them with origin_x), the tiles */
+     * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
     entries = build_tiles(list, tiles_x);
     if (entries == 0) {
         return 0;
     }
+    for (int i = 0; i < list->npolys && !sequences; ++i) {
+        sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
+    }
     verts_at = ALIGN(poly_bytes, 0x100u);
     tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
     lists_bytes = tiles_at + entries * 4u;
+    if (sequences) {
+        sequences_at = ALIGN(lists_bytes, 0x100u);
+        lists_bytes = sequences_at + sequence_bytes;
+    }
     if (!lists_room(lists_bytes)) {
         return 0;
     }
@@ -352,11 +361,10 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         memcpy(polys, list->polys, poly_bytes);
         const uint32_t entries = khdays_hd_nx_entries();
         for (int i = 0; i < list->npolys; ++i) {
-            /* a replacement the GPU's table has no entry for drawn without; a sequence as a plain polygon */
+            /* a replacement the GPU's table has no entry for drawn without */
             if (polys[i].replacement >= 0 && (uint32_t)polys[i].replacement >= entries) {
                 polys[i].replacement = -1;
             }
-            polys[i].flags &= ~KHDAYS_G3D_SEQUENCE;
         }
         memcpy(verts, list->verts, vert_bytes);
         for (int v = 0; v < list->nverts; ++v) {
@@ -364,6 +372,9 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         }
     }
     memcpy(lists + tiles_at, tile_list, entries * 4u);
+    if (sequences) {
+        memcpy(lists + sequences_at, p->sequence3d_images, sequence_bytes);
+    }
 
     /* the texture and palette pages that changed */
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
@@ -436,7 +447,7 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
             {lists_gpu + tiles_at, entries * 4u},
             {fixed_gpu + AT_VRAM, VRAM_BYTES},
             hd.size != 0 ? hd : dummy, /* the replacements (hd_deko3d.c) */
-            dummy, /* sequences */
+            sequences ? (DkBufExtents){lists_gpu + sequences_at, sequence_bytes} : dummy,
             dummy, /* shadow_mask */
         };
         const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};

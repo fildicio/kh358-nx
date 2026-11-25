@@ -21,6 +21,7 @@
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
 #include "hd_deko3d.h"
+#include "sequence_switch.h"
 #include "raster3d_deko3d.h"
 #include "switch_sys.h"
 
@@ -861,6 +862,56 @@ static void compose_engine(int e)
     khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
 }
 
+/* The GPU's split checked against the CPU's, every 300th picture, the first 6 times: the pixels that
+ * differ said, and the first two such pictures' four sources written to logs/ (both engines, both
+ * makers, W x H words each) with the descriptions. The CPU's result is the one kept. */
+static int picture_dump; /* the check's number whose finished picture is to be written, 0: none */
+
+static void check_gpu2d(void)
+{
+    static uint32_t gpu_split[2][W * H];
+    static int pictures, checks, dumps;
+    if (++pictures % 300 != 0 || checks >= 6) {
+        return;
+    }
+    ++checks;
+    memcpy(gpu_split, split, sizeof(split));
+    compose_engine(0);
+    compose_engine(1);
+    for (int e = 0; e < 2; ++e) {
+        int differ = 0, said = 0;
+        for (int i = 0; i < W * H; ++i) {
+            if (gpu_split[e][i] != split[e][i]) {
+                if (said < 4) {
+                    log_present("gpu2d check: engine %d (%d,%d) gpu %08x cpu %08x", e, i % W, i / W,
+                                (unsigned)gpu_split[e][i], (unsigned)split[e][i]);
+                    ++said;
+                }
+                ++differ;
+            }
+        }
+        log_present("gpu2d check %d: engine %d, %d of %d pixels differ, flags %08x, %u elements, left out %u", checks,
+                    e, differ, W * H, (unsigned)desc_copy[e][KD_FLAGS], (unsigned)desc_copy[e][KD_ELEMENTS],
+                    (unsigned)desc_copy[e][KD_LEFT_OUT]);
+        if ((differ != 0 || desc_copy[e][KD_ELEMENTS] != 0) && dumps < 2) {
+            char path[96];
+            FILE *f;
+            snprintf(path, sizeof(path), "sdmc:/switch/khdays/logs/gpu2d-%d-e%d.bin", checks, e);
+            f = fopen(path, "wb");
+            if (f != NULL) {
+                fwrite(gpu_split[e], sizeof(uint32_t), W * H, f);
+                fwrite(split[e], sizeof(uint32_t), W * H, f);
+                fwrite(desc_copy[e], sizeof(uint32_t), KHDAYS_DESC_WORDS, f);
+                fclose(f);
+            }
+            if (e == 1) {
+                ++dumps;
+                picture_dump = checks;
+            }
+        }
+    }
+}
+
 static void raster_3d(void)
 {
     const KhdaysFramePackage *p = job.p;
@@ -960,6 +1011,7 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     {
         const double at_compose = seconds_now();
         const KhdaysSwitchSettings *settings = khdays_switch_settings();
+        khdays_sequence_nx_draw(p); /* the KH2 HUD's pictures, before either pass (or the HD sync) reads them */
         if (settings->gpu3d || settings->gpu2d) {
             khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
         }
@@ -968,6 +1020,8 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
             raster_3d();
             if (!khdays_compose2d_nx_wait(split[0], split[1])) {
                 run_both(second_half, first_engine);
+            } else if (settings->session_log) {
+                check_gpu2d();
             }
         } else {
             run_both(second_half, first_half);
@@ -995,6 +1049,18 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
         const double at_pass = seconds_now();
         run_both(pass_bottom, pass_top);
         pass_ms += seconds_now() - at_pass;
+        if (picture_dump != 0) {
+            char path[96];
+            FILE *f;
+            snprintf(path, sizeof(path), "sdmc:/switch/khdays/logs/picture-%d-%dx%d.bin", picture_dump, columns, H);
+            f = fopen(path, "wb");
+            if (f != NULL) {
+                fwrite(picture, sizeof(uint32_t), (size_t)columns * H, f);
+                fwrite(raster3d, sizeof(uint32_t), (size_t)columns * H, f);
+                fclose(f);
+            }
+            picture_dump = 0;
+        }
     }
 
     /* The quad's cover over the picture this frame made (a picture made is the PC's drawn), the

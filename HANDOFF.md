@@ -35,6 +35,9 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 - **gpu3d state is `_Thread_local`:** the game thread (captures in `display.c`) and the window
   thread both rasterize.
 - Never commit game assets or the cover icon (`port/switch/resources/` stays local).
+- The user's HD PACK (HD menus/HUD, KH2 models, fonts; built by the installer from their 1.5+2.5 and
+  2.8) is in `data/mods/HD PACK` (gitignored). On the card it goes to `sdmc:/switch/khdays/mods/HD PACK`,
+  but its pictures and models are only drawn once the Switch has HD 2D / GPU drawing (Phase 3).
 - Commit trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
 
 ## State at handoff (2026-11-25)

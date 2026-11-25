@@ -6,6 +6,7 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
 - A Nintendo Switch build (libnx + deko3d) of Yokimitsuro's `khdays-port`. All credit for the
   game port goes to Yokimitsuro and upstream contributors; this fork owns only
   `port/host/switch/`, `port/switch/`, `scripts/*switch*` and the docs `HANDOFF.md`/`PORTING_PLAN.md`.
+- `README.md` is this fork's own Switch README (`merge=ours` in `.gitattributes`); upstream's is linked, not copied.
 - Remotes: `origin` = fildicio/khdays-port-switch, `upstream` = Yokimitsuro/khdays-port
   (follow its `development` branch), `dexedrne` = an iOS fork, for reference only.
 

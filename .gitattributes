@@ -9,3 +9,6 @@
 *.ico binary
 # the commit a server built from git archive says it is
 port/server/version.h export-subst
+
+# This fork's README is its own: keep it when merging upstream (scripts/install-git-hooks.sh sets the driver)
+README.md merge=ours

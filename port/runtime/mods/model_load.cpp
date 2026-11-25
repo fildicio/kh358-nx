@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <iterator>
 #include <thread>
 
@@ -1316,12 +1317,29 @@ void log_loaded(const Model *model, const Loading &loading, std::size_t vertices
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
 {
     const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD); // KHDAYS_PROFILE (phases.h)
+    // a slow load's steps, told with its name: what to make faster (a load is a hitch in play)
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point began = Clock::now();
+    Clock::time_point step = began;
+    std::string steps;
+    const auto lap = [&](const char *what) {
+        const Clock::time_point now = Clock::now();
+        char text[64];
+        const double ms = std::chrono::duration<double, std::milli>(now - step).count();
+        std::snprintf(text, sizeof(text), " %s %.1f", what, ms);
+        steps += text;
+        step = now;
+    };
     auto model = std::make_unique<Model>();
     model->name = name;
     model->path = path;
     Loading loading{name, path};
-    if (!read_game_model(model.get(), loading, file, offset) || !read_mod_model(loading))
+    if (!read_game_model(model.get(), loading, file, offset))
         return nullptr;
+    lap("game");
+    if (!read_mod_model(loading))
+        return nullptr;
+    lap("file");
     read_settings(model.get(), loading);
     add_joints(model.get(), loading);
     // its secondary motion, cooked against the file's skeleton and skinned mesh before the meshes are taken
@@ -1332,6 +1350,7 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         model->secondary =
             khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds);
     }
+    lap("secondary");
     correct_rest_pose(model.get(), loading);
     set_character_joints(model.get(), loading);
     add_limbs(model.get(), loading);
@@ -1341,20 +1360,28 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
     set_cloth_game_shape(model.get(), loading);
     add_mesh_scales(model.get(), loading);
     add_twists(model.get(), loading);
+    lap("joints");
     const auto [vertices, triangles] = add_meshes(model.get(), loading);
+    lap("meshes");
     hide_vertices(model.get(), loading);
     order_sky_layers(*model);
     take_own_animation(model.get(), loading);
     log_loaded(model.get(), loading, vertices, triangles);
     set_rest_size(*model);
     resolve_cuffs(*model, loading.bones.cuffs, loading.bones.cuff_pose, name);
+    lap("pose");
     load_kh2_motions(*model, path, loading.mdlx.empty() ? nullptr : &loading.mdlx);
+    lap("motions");
     if (!model->held_name.empty() && std::none_of(model->joints.begin(), model->joints.end(),
                                                   [&](const Joint &j) { return j.name == model->held_name; }))
         khdays_log("models: %s: bones.txt's `held %s` names no joint of the model, so the weapon stays where the game "
                    "draws it; name the joint the weapon's mesh follows",
                    name.c_str(), model->held_name.c_str());
     box_meshes(*model); // last: the meshes as they are drawn
+    lap("boxes");
+    const double total = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+    if (total >= 100.0)
+        khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, steps.c_str());
     return model;
 }
 

@@ -332,11 +332,7 @@ static u16 player_buttons(void)
         if (own_r && !own_r_held) {
             khdays_kh2_camera_center();
         }
-#ifdef KHDAYS_SWITCH
-        buttons &= (u16)~(KHDAYS_KEY_R | KHDAYS_KEY_L); /* L is lock-on there too; the right stick turns the camera */
-#else
         buttons &= (u16)~KHDAYS_KEY_R;
-#endif
     }
     own_r_held = own_r;
     /* First person: Select is the camera's, so the game's look view, which holds the player still, never opens. */

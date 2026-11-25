@@ -64,46 +64,93 @@ static atomic_int host_started;    /* the host is up, and not closed */
 
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
-static uint16_t pad_buttons(uint64_t down)
+/* The pad's layout. The default is the PC's Kingdom Hearts II preset (profile.c's kh2_gamepad) by
+ * position: attack on the bottom button (B), jump on the right (A), guard on the left (Y), DS X on the
+ * top (X), L for the shortcuts, R lock-on, ZR/ZL the next/previous target, the right stick's click the
+ * DS's R (the camera's reset), the D-pad the command menu in the field, the left stick to move and the
+ * right stick the camera. sdmc:/switch/khdays/dslayout keeps the DS's own layout by position (A
+ * right, B bottom, R the DS's R), as the PC's default gamepad. */
+static int ds_layout(void)
+{
+    static int checked = -1;
+    if (checked < 0) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/dslayout", "rb");
+        checked = flag != NULL;
+        if (flag != NULL) {
+            fclose(flag);
+            log_present("window: the DS's own pad layout asked of the SD flag");
+        }
+    }
+    return checked;
+}
+
+typedef struct PadMap {
+    uint64_t switch_bit;
+    uint16_t key;
+} PadMap;
+
+static uint16_t keys_of(uint64_t down, const PadMap *map, size_t count)
 {
     uint16_t keys = 0;
-    if (down & KHDAYS_SWITCH_BTN_A) {
-        keys |= KHDAYS_KEY_A;
-    }
-    if (down & KHDAYS_SWITCH_BTN_B) {
-        keys |= KHDAYS_KEY_B;
-    }
-    if (down & KHDAYS_SWITCH_BTN_X) {
-        keys |= KHDAYS_KEY_X;
-    }
-    if (down & KHDAYS_SWITCH_BTN_Y) {
-        keys |= KHDAYS_KEY_Y;
-    }
-    if (down & KHDAYS_SWITCH_BTN_PLUS) {
-        keys |= KHDAYS_KEY_START;
-    }
-    if (down & KHDAYS_SWITCH_BTN_MINUS) {
-        keys |= KHDAYS_KEY_SELECT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_R) {
-        keys |= KHDAYS_KEY_R;
-    }
-    if (down & KHDAYS_SWITCH_BTN_L) {
-        keys |= KHDAYS_KEY_L;
-    }
-    if (down & KHDAYS_SWITCH_BTN_RIGHT) {
-        keys |= KHDAYS_KEY_RIGHT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_LEFT) {
-        keys |= KHDAYS_KEY_LEFT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_UP) {
-        keys |= KHDAYS_KEY_UP;
-    }
-    if (down & KHDAYS_SWITCH_BTN_DOWN) {
-        keys |= KHDAYS_KEY_DOWN;
+    for (size_t i = 0; i < count; ++i) {
+        if (down & map[i].switch_bit) {
+            keys |= map[i].key;
+        }
     }
     return keys;
+}
+
+static const PadMap DPAD[] = {
+    {KHDAYS_SWITCH_BTN_UP, KHDAYS_KEY_UP},
+    {KHDAYS_SWITCH_BTN_DOWN, KHDAYS_KEY_DOWN},
+    {KHDAYS_SWITCH_BTN_LEFT, KHDAYS_KEY_LEFT},
+    {KHDAYS_SWITCH_BTN_RIGHT, KHDAYS_KEY_RIGHT},
+};
+static const PadMap LEFT_STICK[] = {
+    {KHDAYS_SWITCH_BTN_LSTICK_UP, KHDAYS_KEY_UP},
+    {KHDAYS_SWITCH_BTN_LSTICK_DOWN, KHDAYS_KEY_DOWN},
+    {KHDAYS_SWITCH_BTN_LSTICK_LEFT, KHDAYS_KEY_LEFT},
+    {KHDAYS_SWITCH_BTN_LSTICK_RIGHT, KHDAYS_KEY_RIGHT},
+};
+static const PadMap KH2_BUTTONS[] = {
+    {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_B},
+    {KHDAYS_SWITCH_BTN_Y, KHDAYS_KEY_Y},       {KHDAYS_SWITCH_BTN_X, KHDAYS_KEY_X},
+    {KHDAYS_SWITCH_BTN_L, KHDAYS_KEY_L},       {KHDAYS_SWITCH_BTN_STICK_R, KHDAYS_KEY_R},
+    {KHDAYS_SWITCH_BTN_PLUS, KHDAYS_KEY_START}, {KHDAYS_SWITCH_BTN_MINUS, KHDAYS_KEY_SELECT},
+};
+static const PadMap DS_BUTTONS[] = {
+    {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_B},
+    {KHDAYS_SWITCH_BTN_X, KHDAYS_KEY_X},       {KHDAYS_SWITCH_BTN_Y, KHDAYS_KEY_Y},
+    {KHDAYS_SWITCH_BTN_L, KHDAYS_KEY_L},       {KHDAYS_SWITCH_BTN_R, KHDAYS_KEY_R},
+    {KHDAYS_SWITCH_BTN_PLUS, KHDAYS_KEY_START}, {KHDAYS_SWITCH_BTN_MINUS, KHDAYS_KEY_SELECT},
+};
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+/* The snapshot's buttons, actions and enhancements for the pad's buttons held (`down`). */
+static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
+{
+    const uint16_t stick = keys_of(down, LEFT_STICK, COUNT(LEFT_STICK));
+    const uint16_t dpad = keys_of(down, DPAD, COUNT(DPAD));
+    if (ds_layout()) {
+        snapshot->ds_buttons = (uint16_t)(keys_of(down, DS_BUTTONS, COUNT(DS_BUTTONS)) | stick | dpad);
+        snapshot->ds_buttons_field = snapshot->ds_buttons;
+        snapshot->enhancements = KHDAYS_ENH_ANALOG_CAMERA;
+        return;
+    }
+    {
+        const uint16_t buttons = keys_of(down, KH2_BUTTONS, COUNT(KH2_BUTTONS));
+        snapshot->ds_buttons = (uint16_t)(buttons | stick | dpad);
+        snapshot->ds_buttons_field = (uint16_t)(buttons | stick); /* the D-pad is the command menu's there */
+    }
+    snapshot->actions = ((down & KHDAYS_SWITCH_BTN_R) ? KHDAYS_ACTION_LOCK_ON : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_ZR) ? KHDAYS_ACTION_TARGET_NEXT : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_ZL) ? KHDAYS_ACTION_TARGET_PREV : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_UP) ? KHDAYS_ACTION_MENU_UP : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_DOWN) ? KHDAYS_ACTION_MENU_DOWN : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_LEFT) ? KHDAYS_ACTION_MENU_LEFT : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_RIGHT) ? KHDAYS_ACTION_MENU_RIGHT : 0u);
+    snapshot->enhancements =
+        KHDAYS_ENH_ANALOG_CAMERA | KHDAYS_ENH_SEPARATE_LOCK_ON | KHDAYS_ENH_DPAD_COMMAND_MENU;
 }
 
 /* The stylus on the lower screen: the touch panel's pixels mapped into the screen's rectangle. */
@@ -171,8 +218,7 @@ static void poll_input(void)
     int32_t sticks[2][2];
     khdays_switch_sys_pad_update();
     memset(&snapshot, 0, sizeof(snapshot));
-    snapshot.ds_buttons = pad_buttons(khdays_switch_sys_pad_buttons());
-    snapshot.ds_buttons_field = snapshot.ds_buttons; /* no field bindings of its own here */
+    pad_state(khdays_switch_sys_pad_buttons(), &snapshot);
     khdays_switch_sys_pad_stick(0, &sticks[0][0], &sticks[0][1]);
     khdays_switch_sys_pad_stick(1, &sticks[1][0], &sticks[1][1]);
     for (int s = 0; s < 2; ++s) {
@@ -182,7 +228,6 @@ static void poll_input(void)
     /* the analog camera on the right stick, at the game's own turn rate (the PC's defaults) */
     camera_axes(sticks[1][0], sticks[1][1], &snapshot.camera_x, &snapshot.camera_y);
     snapshot.camera_speed = 100;
-    snapshot.enhancements = KHDAYS_ENH_ANALOG_CAMERA;
     touch_state(&snapshot.touch_x, &snapshot.touch_y, &snapshot.touching);
     {
         static uint16_t was_held; /* each new press's own line: what the player actually pressed */

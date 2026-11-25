@@ -1,0 +1,465 @@
+/* The 3D on the Switch's GPU (Phase 3, M1): the PC's own compute rasterizer (port/shaders/raster3d.hlsl,
+ * made GLSL for uam by scripts/gen-switch-compute.py) draws the list at the DS's resolution, then
+ * finish3d.comp.glsl edge-marks and fogs it into the CPU rasterizer's format (gpu/gpu3d.c's), so the
+ * one-screen pass (onescreen_switch.c) takes it as it takes the CPU's. The upload follows
+ * host/render/gpu_raster3d.c's draw_body: the polygons, the vertices, the 8x8 tiles' index of them,
+ * the texture and palette pages that changed.
+ *
+ * What the CPU rasterizer does not draw is left out here too, so both show the same picture: the
+ * HD replacements (no HD on the card yet: replacement -1), the native sequences (drawn as plain
+ * polygons, as the CPU draws them) and the enhanced character shadows (their masks are not made:
+ * the DS's own shadows stay, as gpu_raster3d.c does when it cannot make them). The shader then never
+ * reads its hd, sequences or shadow_mask buffers, each bound to a few zero words.
+ *
+ * Synchronous: the frame waits for the GPU (a fence, 100 ms at most; past that the GPU route is
+ * given up for the rest of the run and the CPU draws). deko3d's own rules are kept: the fence is
+ * signalled with a flush; the CPU writes its data uncached, the GPU writes the result uncached, and
+ * the CPU's cache is invalidated before it reads it. */
+#include "raster3d_deko3d.h"
+
+#include <deko3d.h>
+#include <switch.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../gfx/character_shadow.h"
+#include "raster3d_comp_dksh.h"
+#include "finish3d_comp_dksh.h"
+
+DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
+void log_present(const char *format, ...);
+
+#define MAX_COLUMNS 768 /* gpu2d.h KHDAYS_GPU2D_MAX_COLUMNS */
+#define H KHDAYS_FRAME_H
+#define TILE 8
+#define TILES_Y (H / TILE)
+#define MAX_TILES ((MAX_COLUMNS / TILE) * TILES_Y)
+#define TEX_PAGES (KHDAYS_FRAME_TEX_BYTES / KHDAYS_FRAME_VRAM_PAGE)
+#define VRAM_PAGES (TEX_PAGES + KHDAYS_FRAME_TEXPAL_BYTES / KHDAYS_FRAME_VRAM_PAGE)
+#define VRAM_BYTES (KHDAYS_FRAME_TEX_BYTES + KHDAYS_FRAME_TEXPAL_BYTES)
+#define FINISHED_BYTES (MAX_COLUMNS * H * 4u)
+#define CMD_BYTES 0x10000u
+#define DUMMY_BYTES 0x100u
+#define WAIT_NS 100000000ll
+
+#define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+
+/* raster3d.hlsl's cbuffer, register for register (gpu_raster3d.c's RasterParams) */
+typedef struct RasterParams {
+    uint32_t scale, width, height, disp3dcnt, swap_params, tiles_x, tiles_y, alpha_ref;
+    uint32_t clear_color, clear_depth, smooth;
+    int32_t origin_x;
+    uint32_t fine, npolys, nverts, entries, resume;
+    uint32_t unused0, unused1, unused2;
+    uint32_t toon[16];
+} RasterParams;
+
+/* finish3d.comp.glsl's */
+typedef struct FinishParams {
+    uint32_t width, height, disp3dcnt, swap_params, clear_color, clear_depth, fog_color, fog_offset;
+    uint32_t edge_colors[4];
+    uint32_t fog_table[8];
+} FinishParams;
+
+/* The fixed pool's pieces, by offset. */
+enum {
+    AT_RASTER_PARAMS = 0,
+    AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
+    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100,
+    AT_DUMMY = AT_DESCRIPTORS + 0x100,
+    AT_CMD = 0x1000,
+    AT_VRAM = AT_CMD + CMD_BYTES,
+    FIXED_BYTES = AT_VRAM + VRAM_BYTES,
+};
+
+static struct {
+    int state; /* 0 not tried, 1 ready, -1 given up */
+    DkDevice device;
+    DkQueue queue;
+    DkCmdBuf cmdbuf;
+    DkMemBlock code, fixed, images, finished, lists;
+    uint32_t lists_bytes;
+    DkShader raster, finish;
+    DkImage color, attr;
+    DkFence fence;
+    uint32_t vram_version[VRAM_PAGES];
+    int vram_valid;
+} nx;
+
+static uint32_t count[MAX_TILES], cursor[MAX_TILES];
+static uint8_t (*box)[4];
+static int box_room;
+static uint32_t *tile_list, tile_list_room;
+
+static int load_shader(const unsigned char *dksh, unsigned size, DkShader *shader, uint32_t *code_at)
+{
+    /* a .dksh module's own header (SampleFramework/CShader.cpp's) */
+    const uint32_t *header = (const uint32_t *)dksh;
+    const uint32_t control_size = header[2], code_size = header[3];
+    DkShaderMaker maker;
+    void *control;
+    if (size < 24 || code_size == 0 || control_size + code_size > size ||
+        *code_at + code_size > dkMemBlockGetSize(nx.code)) {
+        return 0;
+    }
+    control = malloc(control_size);
+    if (control == NULL) {
+        return 0;
+    }
+    memcpy(control, dksh, control_size);
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(nx.code) + *code_at, dksh + control_size, code_size);
+    dkShaderMakerDefaults(&maker, nx.code, *code_at);
+    maker.control = control;
+    dkShaderInitialize(shader, &maker);
+    free(control);
+    *code_at = ALIGN(*code_at + code_size, DK_SHADER_CODE_ALIGNMENT);
+    return 1;
+}
+
+static DkMemBlock make_block(uint32_t size, uint32_t flags)
+{
+    DkMemBlockMaker maker;
+    dkMemBlockMakerDefaults(&maker, nx.device, ALIGN(size, DK_MEMBLOCK_ALIGNMENT));
+    maker.flags = flags;
+    return dkMemBlockCreate(&maker);
+}
+
+static int open_nx(void)
+{
+    DkQueueMaker queue;
+    DkCmdBufMaker cmdbuf;
+    DkImageLayoutMaker maker;
+    DkImageLayout layout;
+    uint32_t code_at = 0, image_bytes, align;
+    nx.device = khdays_present_device();
+    if (nx.device == NULL) {
+        return 0;
+    }
+    dkQueueMakerDefaults(&queue, nx.device);
+    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    queue.perWarpScratchMemorySize = 16 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* raster3d's 5 KB, with room */
+    nx.queue = dkQueueCreate(&queue);
+    dkCmdBufMakerDefaults(&cmdbuf, nx.device);
+    nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
+    nx.code = make_block(raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT,
+                         DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    nx.fixed = make_block(FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.finished = make_block(FINISHED_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.finished == NULL) {
+        return 0;
+    }
+    if (!load_shader(raster3d_comp_dksh, raster3d_comp_dksh_size, &nx.raster, &code_at) ||
+        !load_shader(finish3d_comp_dksh, finish3d_comp_dksh_size, &nx.finish, &code_at)) {
+        return 0;
+    }
+    /* the two targets, at the widest picture: colour and attributes, a word a pixel */
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.flags = DkImageFlags_UsageLoadStore;
+    maker.format = DkImageFormat_R32_Uint;
+    maker.dimensions[0] = MAX_COLUMNS;
+    maker.dimensions[1] = H;
+    dkImageLayoutInitialize(&layout, &maker);
+    align = dkImageLayoutGetAlignment(&layout);
+    image_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&layout), align);
+    nx.images = make_block(2 * image_bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (nx.images == NULL) {
+        return 0;
+    }
+    dkImageInitialize(&nx.color, &layout, nx.images, 0);
+    dkImageInitialize(&nx.attr, &layout, nx.images, image_bytes);
+    {
+        uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+        DkImageView view;
+        memset(fixed, 0, AT_CMD);
+        dkImageViewDefaults(&view, &nx.color);
+        dkImageDescriptorInitialize((DkImageDescriptor *)(fixed + AT_DESCRIPTORS), &view, true, false);
+        dkImageViewDefaults(&view, &nx.attr);
+        dkImageDescriptorInitialize((DkImageDescriptor *)(fixed + AT_DESCRIPTORS + DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                    &view, true, false);
+    }
+    return 1;
+}
+
+/* The polygons, vertices and tiles' block, grown to hold the list (made again, larger, when not). */
+static int lists_room(uint32_t bytes)
+{
+    if (bytes <= nx.lists_bytes) {
+        return 1;
+    }
+    if (nx.lists != NULL) {
+        dkMemBlockDestroy(nx.lists);
+    }
+    nx.lists_bytes = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
+    nx.lists = make_block(nx.lists_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (nx.lists == NULL) {
+        nx.lists_bytes = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/* What raster3d.hlsl must not draw: the shadow masks' sources and the enhanced shadows' receivers (the
+ * masks are not made: gpu_raster3d.c's hidden_flags when they are not ready), and broken polygons. */
+static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
+{
+    return (p->flags & (KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER)) != 0 || p->count < 1 ||
+           p->first < 0 || p->first > list->nverts - p->count;
+}
+
+/* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
+ * polygons over it, in order, into tile_list. Returns its words (the starts, the end, then the
+ * indices); 0: no memory. */
+static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x)
+{
+    const int tile_count = tiles_x * TILES_Y;
+    uint32_t total = 0, need, at;
+    memset(count, 0, sizeof(count));
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        float xmin = 1e9f, xmax = -1e9f;
+        int tx0, tx1, ty0, ty1;
+        box[i][0] = 1;
+        box[i][1] = 0; /* empty */
+        if (left_out(list, p)) {
+            continue;
+        }
+        for (int k = 0; k < p->count; ++k) {
+            const float x = list->verts[p->first + k].x;
+            xmin = x < xmin ? x : xmin;
+            xmax = x > xmax ? x : xmax;
+        }
+        tx0 = (int)floorf((xmin - 1.0f) / TILE);
+        tx1 = (int)floorf((xmax + 1.0f) / TILE);
+        ty0 = (int)floorf((p->ymin - 1.0f) / TILE);
+        ty1 = (int)floorf((p->ymax + 1.0f) / TILE);
+        tx0 = tx0 < 0 ? 0 : tx0;
+        ty0 = ty0 < 0 ? 0 : ty0;
+        tx1 = tx1 > tiles_x - 1 ? tiles_x - 1 : tx1;
+        ty1 = ty1 > TILES_Y - 1 ? TILES_Y - 1 : ty1;
+        if (tx1 < tx0 || ty1 < ty0) {
+            continue;
+        }
+        box[i][0] = (uint8_t)tx0;
+        box[i][1] = (uint8_t)tx1;
+        box[i][2] = (uint8_t)ty0;
+        box[i][3] = (uint8_t)ty1;
+        for (int ty = ty0; ty <= ty1; ++ty) {
+            for (int tx = tx0; tx <= tx1; ++tx) {
+                ++count[ty * tiles_x + tx];
+            }
+        }
+    }
+    for (int t = 0; t < tile_count; ++t) {
+        total += count[t];
+    }
+    need = (uint32_t)tile_count + 1u + total;
+    if (need > tile_list_room) {
+        uint32_t *grown = (uint32_t *)realloc(tile_list, (size_t)need * 2u * sizeof(uint32_t));
+        if (grown == NULL) {
+            return 0;
+        }
+        tile_list = grown;
+        tile_list_room = need * 2u;
+    }
+    at = (uint32_t)tile_count + 1u;
+    for (int t = 0; t < tile_count; ++t) {
+        tile_list[t] = at;
+        cursor[t] = at;
+        at += count[t];
+    }
+    tile_list[tile_count] = at;
+    for (int i = 0; i < list->npolys; ++i) {
+        if (box[i][0] > box[i][1]) {
+            continue;
+        }
+        for (int ty = box[i][2]; ty <= box[i][3]; ++ty) {
+            for (int tx = box[i][0]; tx <= box[i][1]; ++tx) {
+                tile_list[cursor[ty * tiles_x + tx]++] = (uint32_t)i;
+            }
+        }
+    }
+    return need;
+}
+
+static uint32_t io32(const uint8_t *io3d, unsigned offset)
+{
+    return (uint32_t)io3d[offset] | (uint32_t)io3d[offset + 1] << 8 | (uint32_t)io3d[offset + 2] << 16 |
+           (uint32_t)io3d[offset + 3] << 24;
+}
+
+static void give_up(const char *why)
+{
+    nx.state = -1;
+    log_present("gpu3d: %s; the CPU draws the 3D from now on", why);
+}
+
+int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
+                            uint32_t *out)
+{
+    const int tiles_x = (columns + TILE - 1) / TILE;
+    const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
+    const uint32_t vert_bytes = (uint32_t)list->nverts * (uint32_t)sizeof(KhdaysG3dVertex);
+    uint32_t entries, verts_at, tiles_at, lists_bytes;
+    uint8_t *fixed, *lists;
+    DkGpuAddr fixed_gpu, lists_gpu;
+    if (nx.state < 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 || list->nverts < 0) {
+        return 0;
+    }
+    if (nx.state == 0) {
+        if (!open_nx()) {
+            give_up("the GPU's 3D would not set up");
+            return 0;
+        }
+        nx.state = 1;
+        log_present("gpu3d: the GPU draws the 3D (raster3d.comp, %u + %u bytes of code)", raster3d_comp_dksh_size,
+                    finish3d_comp_dksh_size);
+    }
+    if (list->npolys > box_room) {
+        uint8_t(*grown)[4] = (uint8_t(*)[4])realloc(box, (size_t)list->npolys * 2u * sizeof(*box));
+        if (grown == NULL) {
+            return 0;
+        }
+        box = grown;
+        box_room = list->npolys * 2;
+    }
+
+    /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
+     * them with origin_x), the tiles */
+    entries = build_tiles(list, tiles_x);
+    if (entries == 0) {
+        return 0;
+    }
+    verts_at = ALIGN(poly_bytes, 0x100u);
+    tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
+    lists_bytes = tiles_at + entries * 4u;
+    if (!lists_room(lists_bytes)) {
+        return 0;
+    }
+    lists = (uint8_t *)dkMemBlockGetCpuAddr(nx.lists);
+    lists_gpu = dkMemBlockGetGpuAddr(nx.lists);
+    {
+        KhdaysG3dPolygon *polys = (KhdaysG3dPolygon *)lists;
+        KhdaysG3dVertex *verts = (KhdaysG3dVertex *)(lists + verts_at);
+        memcpy(polys, list->polys, poly_bytes);
+        for (int i = 0; i < list->npolys; ++i) {
+            /* the CPU's picture: no HD replacement, a sequence as a plain polygon */
+            if (polys[i].replacement >= 0) {
+                polys[i].replacement = -1;
+            }
+            polys[i].flags &= ~KHDAYS_G3D_SEQUENCE;
+        }
+        memcpy(verts, list->verts, vert_bytes);
+        for (int v = 0; v < list->nverts; ++v) {
+            verts[v].x -= (float)origin;
+        }
+    }
+    memcpy(lists + tiles_at, tile_list, entries * 4u);
+
+    /* the texture and palette pages that changed */
+    fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+    fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
+    for (int n = 0; n < VRAM_PAGES; ++n) {
+        const uint32_t version = n < TEX_PAGES ? p->tex_version[n] : p->texpal_version[n - TEX_PAGES];
+        if (!nx.vram_valid || nx.vram_version[n] != version) {
+            const uint8_t *page = n < TEX_PAGES ? p->tex + (size_t)n * KHDAYS_FRAME_VRAM_PAGE
+                                                : p->texpal + (size_t)(n - TEX_PAGES) * KHDAYS_FRAME_VRAM_PAGE;
+            memcpy(fixed + AT_VRAM + (size_t)n * KHDAYS_FRAME_VRAM_PAGE, page, KHDAYS_FRAME_VRAM_PAGE);
+            nx.vram_version[n] = version;
+        }
+    }
+    nx.vram_valid = 1;
+
+    /* the two passes' parameters */
+    {
+        RasterParams *rp = (RasterParams *)(fixed + AT_RASTER_PARAMS);
+        FinishParams *fp = (FinishParams *)(fixed + AT_FINISH_PARAMS);
+        RasterParams r;
+        FinishParams f;
+        memset(&r, 0, sizeof(r));
+        r.scale = 1;
+        r.width = (uint32_t)columns;
+        r.height = H;
+        r.disp3dcnt = p->disp3dcnt;
+        r.swap_params = list->swap_params;
+        r.tiles_x = (uint32_t)tiles_x;
+        r.tiles_y = TILES_Y;
+        r.alpha_ref = p->io3d[0x40];
+        r.clear_color = io32(p->io3d, 0x50);
+        r.clear_depth = io32(p->io3d, 0x54);
+        r.origin_x = -origin;
+        r.npolys = (uint32_t)list->npolys;
+        r.nverts = (uint32_t)list->nverts;
+        r.entries = entries;
+        for (int i = 0; i < 16; ++i) {
+            r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
+        }
+        memset(&f, 0, sizeof(f));
+        f.width = (uint32_t)columns;
+        f.height = H;
+        f.disp3dcnt = p->disp3dcnt;
+        f.swap_params = list->swap_params;
+        f.clear_color = r.clear_color;
+        f.clear_depth = r.clear_depth;
+        f.fog_color = io32(p->io3d, 0x58);
+        f.fog_offset = io32(p->io3d, 0x5c);
+        for (int i = 0; i < 4; ++i) {
+            f.edge_colors[i] = io32(p->io3d, 0x30 + 4u * (unsigned)i);
+        }
+        for (int i = 0; i < 8; ++i) {
+            f.fog_table[i] = io32(p->io3d, 0x60 + 4u * (unsigned)i);
+        }
+        memcpy(rp, &r, sizeof(r));
+        memcpy(fp, &f, sizeof(f));
+    }
+
+    /* the list: raster3d into the targets, then the finish into the result */
+    dkCmdBufClear(nx.cmdbuf);
+    dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
+    {
+        const DkShader *raster[] = {&nx.raster}, *finish[] = {&nx.finish};
+        const DkResHandle images[2] = {dkMakeImageHandle(0), dkMakeImageHandle(1)};
+        const DkBufExtents dummy = {fixed_gpu + AT_DUMMY, DUMMY_BYTES};
+        const DkBufExtents inputs[7] = {
+            {lists_gpu, poly_bytes > 0 ? poly_bytes : 4u},
+            {lists_gpu + verts_at, vert_bytes > 0 ? vert_bytes : 4u},
+            {lists_gpu + tiles_at, entries * 4u},
+            {fixed_gpu + AT_VRAM, VRAM_BYTES},
+            dummy, /* hd */
+            dummy, /* sequences */
+            dummy, /* shadow_mask */
+        };
+        const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};
+        const DkBufExtents finish_params = {fixed_gpu + AT_FINISH_PARAMS, 0x100};
+        const DkBufExtents result = {dkMemBlockGetGpuAddr(nx.finished), (uint32_t)columns * H * 4u};
+        const uint32_t groups_x = ((uint32_t)columns + 7u) / 8u, groups_y = (H + 7u) / 8u;
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
+                            DkInvalidateFlags_L2Cache);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, 2);
+        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, raster, 1);
+        dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
+        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
+        dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
+        dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
+        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, finish, 1);
+        dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, &result, 1);
+        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &finish_params, 1);
+        dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
+        dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+    }
+    dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
+    dkQueueSignalFence(nx.queue, &nx.fence, true);
+    dkQueueFlush(nx.queue);
+    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
+        give_up("the GPU did not finish the 3D in 100 ms");
+        return 0;
+    }
+    armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    return 1;
+}

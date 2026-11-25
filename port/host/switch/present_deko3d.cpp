@@ -285,6 +285,12 @@ int khdays_present_height(void)
     return (int)present.height;
 }
 
+/* The device, for raster3d_deko3d.c's own queue (NULL before khdays_present_init). */
+extern "C" DkDevice khdays_present_device(void)
+{
+    return present.device;
+}
+
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h)
 {
     /* One screen: the window holds the composed picture, not the two screens, and the touch panel

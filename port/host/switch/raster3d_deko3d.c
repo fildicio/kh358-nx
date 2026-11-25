@@ -5,11 +5,11 @@
  * host/render/gpu_raster3d.c's draw_body: the polygons, the vertices, the 8x8 tiles' index of them,
  * the texture and palette pages that changed.
  *
- * What the CPU rasterizer does not draw is left out here too, so both show the same picture: the
- * HD replacements (no HD on the card yet: replacement -1), the native sequences (drawn as plain
- * polygons, as the CPU draws them) and the enhanced character shadows (their masks are not made:
- * the DS's own shadows stay, as gpu_raster3d.c does when it cannot make them). The shader then never
- * reads its hd, sequences or shadow_mask buffers, each bound to a few zero words.
+ * The HD replacements and the mods' models (KHDAYS_G3D_MOD) are drawn as on the PC, their pictures
+ * in hd_deko3d.c's buffer. Left out: the native sequences (drawn as plain polygons, as the CPU draws
+ * them) and the enhanced character shadows (their masks are not made: the DS's own shadows stay, as
+ * gpu_raster3d.c does when it cannot make them); the sequences and shadow_mask buffers are each bound
+ * to a few zero words.
  *
  * Synchronous: the frame waits for the GPU (a fence, 100 ms at most; past that the GPU route is
  * given up for the rest of the run and the CPU draws). deko3d's own rules are kept: the fence is
@@ -28,6 +28,7 @@
 #include "../../gfx/character_shadow.h"
 #include "raster3d_comp_dksh.h"
 #include "finish3d_comp_dksh.h"
+#include "hd_deko3d.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -349,9 +350,10 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         KhdaysG3dPolygon *polys = (KhdaysG3dPolygon *)lists;
         KhdaysG3dVertex *verts = (KhdaysG3dVertex *)(lists + verts_at);
         memcpy(polys, list->polys, poly_bytes);
+        const uint32_t entries = khdays_hd_nx_entries();
         for (int i = 0; i < list->npolys; ++i) {
-            /* the CPU's picture: no HD replacement, a sequence as a plain polygon */
-            if (polys[i].replacement >= 0) {
+            /* a replacement the GPU's table has no entry for drawn without; a sequence as a plain polygon */
+            if (polys[i].replacement >= 0 && (uint32_t)polys[i].replacement >= entries) {
                 polys[i].replacement = -1;
             }
             polys[i].flags &= ~KHDAYS_G3D_SEQUENCE;
@@ -427,12 +429,13 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         const DkShader *raster[] = {&nx.raster}, *finish[] = {&nx.finish};
         const DkResHandle images[2] = {dkMakeImageHandle(0), dkMakeImageHandle(1)};
         const DkBufExtents dummy = {fixed_gpu + AT_DUMMY, DUMMY_BYTES};
+        const DkBufExtents hd = khdays_hd_nx_buffer();
         const DkBufExtents inputs[7] = {
             {lists_gpu, poly_bytes > 0 ? poly_bytes : 4u},
             {lists_gpu + verts_at, vert_bytes > 0 ? vert_bytes : 4u},
             {lists_gpu + tiles_at, entries * 4u},
             {fixed_gpu + AT_VRAM, VRAM_BYTES},
-            dummy, /* hd */
+            hd.size != 0 ? hd : dummy, /* the replacements (hd_deko3d.c) */
             dummy, /* sequences */
             dummy, /* shadow_mask */
         };
@@ -467,4 +470,9 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
     armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
     memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
     return 1;
+}
+
+int khdays_raster3d_nx_given_up(void)
+{
+    return nx.state < 0;
 }

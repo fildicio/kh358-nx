@@ -19,6 +19,9 @@ extern "C" {
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out);
 
+/* 1 after the GPU's 3D was given up (the CPU's draws no mod's model). */
+int khdays_raster3d_nx_given_up(void);
+
 #ifdef __cplusplus
 }
 #endif

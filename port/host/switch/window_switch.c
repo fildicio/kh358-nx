@@ -7,6 +7,7 @@
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
 #include "present_deko3d.h"
+#include "raster3d_deko3d.h"
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
 #include "../../runtime/core/events.h"
@@ -565,7 +566,14 @@ int khdays_host_graphics_flags(void)
     /* the DS's own movies; the HD videos' decoder is not the PC's. One screen: the composer is in,
      * and the game's one-screen fallback pages (newgame.c's language, charselect.c's DS pages) are
      * left to the window -- the composition's rules place them (onescreen.c's shapes). */
-    return one_screen_on() ? (KHDAYS_HOST_MOVIES_DS | KHDAYS_HOST_ONE_SCREEN) : KHDAYS_HOST_MOVIES_DS;
+    int flags = one_screen_on() ? (KHDAYS_HOST_MOVIES_DS | KHDAYS_HOST_ONE_SCREEN) : KHDAYS_HOST_MOVIES_DS;
+    /* the mods' models and textures: only raster3d_deko3d.c draws them (gpu3d.c leaves a mod's model
+     * out), so only while the one-screen picture's 3D is the GPU's */
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
+        flags |= KHDAYS_HOST_HD_GRAPHICS;
+    }
+    return flags;
 }
 
 KhdaysFramePackage *khdays_host_frame_begin(void)

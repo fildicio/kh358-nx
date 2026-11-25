@@ -24,6 +24,10 @@ DkBufExtents khdays_hd_nx_buffer(void);
  * without, -1). */
 uint32_t khdays_hd_nx_entries(void);
 
+/* Whether replacement `id` is on the GPU with at least `width` x `height` texels (an element's image
+ * that is not: drawn transparent, as compose_cpu.c's with no texels, not reading another picture). */
+int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height);
+
 #ifdef __cplusplus
 }
 #endif

@@ -281,3 +281,13 @@ uint32_t khdays_hd_nx_entries(void)
 {
     return hd.state > 0 ? hd.known : 0u;
 }
+
+int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height)
+{
+    const uint32_t *entry;
+    if (hd.state <= 0 || id >= hd.known || places[id] == NOWHERE) {
+        return 0;
+    }
+    entry = table() + id * 4u;
+    return (uint64_t)width * height <= (uint64_t)entry[1] * entry[2]; /* its texels all inside the picture */
+}

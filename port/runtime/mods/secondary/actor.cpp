@@ -13,8 +13,15 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kProfileRing = 1024;
 // a draw's time is a sum of frame lengths in floating point: a tick due a hair later still counts
 constexpr double kTickSlack = 1e-3;
-// ticks a fresh start or a camera cut settles the cloth in its pose for (Simulation::settle)
+// ticks a fresh start or a camera cut settles the cloth in its pose for (Simulation::settle), and the most
+// first-pose relaxations: fewer on the Switch, where a restart (an attack's pose cut) costs the helper core ~4x
+#ifdef KHDAYS_SWITCH
+constexpr int kSettleTicks = 16;
+constexpr int kMostSettleIterations = 12;
+#else
 constexpr int kSettleTicks = 40;
+constexpr int kMostSettleIterations = 1 << 30;
+#endif
 // m: a place on the game model moving this far about its hips in one draw is the game's pose snapping (further than
 // a leg swinging at 6 m/s moves in a 30 Hz draw)
 constexpr float kGameSnap = 0.35F;
@@ -247,7 +254,7 @@ void Actor::start(const ActorInput &in)
             sim_.set_game_shell(*in.game_shell,
                                 in.game_shell_open != nullptr ? *in.game_shell_open : std::vector<std::uint8_t>{});
     }
-    sim_.initialize(*in.pose, s, rig_->config.settle_iterations);
+    sim_.initialize(*in.pose, s, std::min(rig_->config.settle_iterations, kMostSettleIterations));
     // the hanging groups hung as this first pose has them (they start in their rest shape on their bones: a bent
     // first pose flung the cords)
     sim_.settle(*in.pose, settling(s), kSettleTicks);

@@ -1057,9 +1057,30 @@ static void pass_bottom(void)
  * window's own buffers (split, raster3d, picture, job, the composition's draw), never the package. */
 static int pending; /* job, the draw and the pass's globals hold a picture whose pass has not run */
 
-/* The KH2 HUD's pictures, the replacement graphics, and the 2D handed to the GPU: 1 when compose2d
- * has it. The HUD's pictures are drawn in place, so a pending pass sees this package's. */
-static int stage_package(const KhdaysFramePackage *p)
+/* The engines whose screen the picture's shapes read (bit 0 engine A, bit 1 B): a shape of the 3D or of
+ * an image reads neither; no shapes known yet, both. */
+static unsigned engines_read(const KhdaysOneScreenDraw *one, int upper)
+{
+    unsigned screens = 0;
+    if (one->shapes == NULL) {
+        return 3u;
+    }
+    for (int i = 0; i < one->shape_count; ++i) {
+        const uint32_t flags = one->shapes[i * KO_WORDS + KO_FLAGS];
+        if (!(flags & (KOF_3D | KOF_IMAGE))) {
+            screens |= (flags & KOF_LOWER) ? 2u : 1u;
+        }
+    }
+    return ((screens & 1u) ? 1u << upper : 0u) | ((screens & 2u) ? 1u << (upper ^ 1) : 0u);
+}
+
+static unsigned engines_late; /* composed by the CPU after a wrong guess, said with the "one:" line */
+static unsigned current2d; /* the engines the GPU's split holds this package's of (compose2d's `current`) */
+
+/* The KH2 HUD's pictures, the replacement graphics, and the 2D of the engines `want` names handed to the
+ * GPU: 1 when compose2d has it. The HUD's pictures are drawn in place, so a pending pass sees this
+ * package's. */
+static int stage_package(const KhdaysFramePackage *p, unsigned want)
 {
     const double at = seconds_now();
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
@@ -1069,7 +1090,7 @@ static int stage_package(const KhdaysFramePackage *p)
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
     }
     if (settings->gpu2d) {
-        submitted = khdays_compose2d_nx_submit(p); /* compose2d.hlsl for both engines */
+        submitted = khdays_compose2d_nx_submit(p, want, &current2d); /* compose2d.hlsl for the engines */
     }
     compose_ms += seconds_now() - at;
     return submitted;
@@ -1115,12 +1136,12 @@ static void pass_and_present(void)
     khdays_present_one(picture, columns);
     if (++timed_frames % 300 == 0) {
         log_present("one: %u pictures, raster %.1f compose %.1f pass %.1f ms each, %d columns, %d shapes, "
-                    "3d flags %x, %d polys, rule %d, early 3D %u kept %u dropped",
+                    "3d flags %x, %d polys, rule %d, early 3D %u kept %u dropped, 2D engines %u late",
                     timed_frames, raster_ms / 300.0 * 1000.0, compose_ms / 300.0 * 1000.0,
                     pass_ms / 300.0 * 1000.0, columns, one->shape_count, last_has3d, last_npolys, one->rule,
-                    early_kept, early_dropped);
+                    early_kept, early_dropped, engines_late);
         raster_ms = compose_ms = pass_ms = 0.0;
-        early_kept = early_dropped = 0;
+        early_kept = early_dropped = engines_late = 0;
     }
 }
 
@@ -1153,10 +1174,20 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
         /* the 3D drawn while the GPU composes the 2D; the CPU's 2D when it cannot */
         if (submitted) {
             raster_3d();
+            const unsigned need = engines_read(one, upper);
             if (!khdays_compose2d_nx_wait(split[0], split[1])) {
                 run_both(second_half, first_engine);
-            } else if (khdays_switch_settings()->session_log) {
-                check_gpu2d();
+            } else {
+                /* an engine the guess left out (or a reused image gone stale): the CPU's */
+                for (int e = 0; e < 2; ++e) {
+                    if ((need & ~current2d) & (1u << e)) {
+                        compose_engine(e);
+                        ++engines_late;
+                    }
+                }
+                if (current2d == 3u && khdays_switch_settings()->session_log) {
+                    check_gpu2d();
+                }
             }
         } else {
             run_both(second_half, first_half);
@@ -1207,7 +1238,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
      * picture by the last situation, so the pass runs while the GPU composes; prepare (below) reuses
      * the storage the pending pass reads, so it waits for the pass */
     if (pending && khdays_switch_settings()->gpu2d && khdays_onescreen_makes_picture(p)) {
-        submitted = stage_package(p);
+        submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
     }
@@ -1228,7 +1259,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
             return; /* this VBlank's 3D is the other screen's: the last picture stays shown */
         }
         if (!staged) {
-            submitted = stage_package(p);
+            submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
         compose_picture(p, &draw, columns, submitted);
         one_made = 1;

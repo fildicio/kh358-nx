@@ -21,7 +21,7 @@ static const struct {
     const char *name;
 } fast[] = {
     {PcvModuleId_CpuBus, PcvModule_CpuBus, 1785000000u, "cpu"},
-    {PcvModuleId_GPU, PcvModule_GPU, 768000000u, "gpu"},
+    {PcvModuleId_GPU, PcvModule_GPU, 384000000u, "gpu"},
     {PcvModuleId_EMC, PcvModule_EMC, 1600000000u, "memory"},
 };
 static u32 fast_before[3];

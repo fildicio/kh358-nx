@@ -11,10 +11,12 @@
 extern "C" {
 #endif
 
-/* Hands the GPU both engines' split composition of `p` (KDF_SPLIT | KDF_FINE, as onescreen_switch.c's
- * compose_engine asks the CPU) and returns at once. 0: not handed (the CPU should compose); after a
- * failure that cannot pass it always returns 0. */
-int khdays_compose2d_nx_submit(const KhdaysFramePackage *p);
+/* Hands the GPU the split composition of `p`'s engines (KDF_SPLIT | KDF_FINE, as onescreen_switch.c's
+ * compose_engine asks the CPU) that `want` names (bit 0 engine A, bit 1 B) and that changed since their
+ * image was last composed, and returns at once; `current` gets the engines whose image is then this
+ * package's (composed now or reused). 0: not handed (the CPU should compose); after a failure that
+ * cannot pass it always returns 0. */
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current);
 
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU

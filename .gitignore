@@ -33,7 +33,15 @@ compile_commands.json
 /saves/
 # The NRO's icon: the game's official cover, dropped in locally as a 256x256 JPEG. Like the ROM it
 # is never bundled or committed (PORTING_PLAN.md, repo hygiene)
-/port/switch/resources/icon.jpg
+/port/switch/resources/*.jpg
+/port/switch/resources/*.png
+# The Switch build's outputs and the game's own formats, wherever they land
+*.nro
+*.nso
+*.nacp
+*.sdat
+*.narc
+*.mods
 
 # Emulator savestates, RAM dumps and traces (derived from the user's own ROM)
 *.dst

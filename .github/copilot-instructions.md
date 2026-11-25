@@ -1,0 +1,44 @@
+# Project memory for AI agents (khdays-port-switch)
+
+Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test notes.
+
+## What this repo is
+- A Nintendo Switch build (libnx + deko3d) of Yokimitsuro's `khdays-port`. All credit for the
+  game port goes to Yokimitsuro and upstream contributors; this fork owns only
+  `port/host/switch/`, `port/switch/`, `scripts/*switch*` and the docs `HANDOFF.md`/`PORTING_PLAN.md`.
+- Remotes: `origin` = fildicio/khdays-port-switch, `upstream` = Yokimitsuro/khdays-port
+  (follow its `development` branch), `dexedrne` = an iOS fork, for reference only.
+
+## Copyright: never publish game material
+- Never commit or push ROMs, `data/`, extracted files, saves, built `.nro`, mods (HD music,
+  voices, models, videos, maps), official art/covers (`port/switch/resources/`) or anything a
+  user supplied. They stay local and gitignored.
+- `scripts/check-no-game-data.sh` checks this; `scripts/install-git-hooks.sh` installs it as the
+  pre-push hook. Never bypass it (`--no-verify`).
+
+## Build, check, deploy
+- Build: `scripts/build-switch.sh` (Docker `devkitpro/devkita64`). It must print
+  `tls-check: PASS` and `Built .../khdays.nro`.
+- The Switch build lists every source explicitly in `port/switch/CMakeLists.txt`: when upstream
+  adds files to `port/CMakeLists.txt`, add them there too.
+- Generated game sources live in `build/port/gen-nx` and are only made when missing: after an
+  upstream merge that touches `port/tools/prepare.py`, delete that folder and rebuild.
+  `prepare.py` needs pycparser 3+.
+- PC-only host functions (`port/host/app/window.c`) need Switch versions in
+  `port/host/switch/window_switch.c`; Windows APIs are shimmed in `port/host/switch/include/windows.h`.
+- Deploy: SD card at `/Volumes/SWITCH SD`, game folder `switch/khdays/`. Rotate `present.log`,
+  keep the previous NRO as a backup, copy the NRO, `cmp`, `sync`, then
+  `scripts/stage-switch-mods.py --sd "/Volumes/SWITCH SD"`.
+
+## Runtime facts
+- The game always runs in application mode (title takeover, ~3.2 GB RAM), never applet/Album
+  mode; budget memory against that.
+- Today the CPU compose draws the frame (~13-27 FPS in the field). Phase 3 = GPU path on deko3d:
+  the SPIR-V in `port/host/render/generated/*_cs.h` -> spirv-cross -> GLSL -> `uam`.
+- Replaced models, textures and rooms (HD PACK, Twilight Town, KH2 models) only draw on the GPU
+  path: do not stage world/model mods before Phase 3. Sound mods work now.
+- Sound mods: `mods/<Mod>/sounds/{seq,strm,wave,seqarc}/...` as wav/flac/ogg; FLAC loops via
+  `LOOPSTART`/`LOOPLENGTH` tags.
+
+## Working with Filippo
+- He is a junior developer: short answers, explain the why in one line and name the concept.

@@ -774,7 +774,11 @@ void Reader::run(const std::vector<Line> &lines, int depth)
             for (std::size_t k = 1; k + 1 < l.words.size(); k += 2) {
                 const std::string &key = l.words[k];
                 if (key == "rate" && number(l.words[k + 1], v) && v >= 10.0F && v <= 480.0F)
+#ifdef KHDAYS_SWITCH
+                    c_.rate = std::min(v, 30.0F); // ticks run on real time: 60 a second cost the game's thread ~19 %
+#else
                     c_.rate = v;
+#endif
                 else if (key == "substeps" && integer(l.words[k + 1], n) && n >= 1 && n <= 16)
                     c_.substeps = n;
                 else if (key == "iterations" && integer(l.words[k + 1], n) && n >= 1 && n <= 16)

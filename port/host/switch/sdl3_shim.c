@@ -177,7 +177,9 @@ void SDL_WaitCondition(SDL_Condition *cond, SDL_Mutex *mutex)
 /* --- Threads --- */
 static void *thread_run(void *data)
 {
+    int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
     SDL_Thread *thread = (SDL_Thread *)data;
+    khdays_switch_sys_pin(1, "an SDL thread"); /* off core 0: the game's thread has it alone */
     thread->status = thread->fn(thread->data);
     return NULL;
 }

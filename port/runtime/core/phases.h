@@ -27,6 +27,8 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_CAP_ELEMENTS,  /* the elements' records into the package */
     KHDAYS_PHASE_CAP_3D,        /* the 3D list and textures into the package */
     KHDAYS_PHASE_CAP_SOFT3D,    /* the software 3D (when the window does not draw it) */
+    KHDAYS_PHASE_CAP_COLLECT,   /* of cap elements: khdays_ui_collect */
+    KHDAYS_PHASE_CAP_COMMANDS,  /* of cap elements: the KH2 parts' and minimap's images (*_commands) */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

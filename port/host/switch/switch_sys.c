@@ -6,6 +6,7 @@
 /* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card. */
 void log_present(const char *format, ...);
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
@@ -195,6 +196,20 @@ int khdays_switch_sys_pin(int core, const char *who)
     after = (int)svcGetCurrentProcessorNumber();
     log_present("cores: %s on core %d, asked %d: 0x%x, now on %d", who, before, core, rc, after);
     return R_SUCCEEDED(rc) ? after : -1;
+}
+
+int khdays_switch_sys_diagnostics(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/diagnostics", "rb");
+        on = flag != NULL;
+        if (flag != NULL) {
+            fclose(flag);
+            log_present("diagnostics: on (sdmc:/switch/khdays/diagnostics)");
+        }
+    }
+    return on;
 }
 
 void khdays_switch_sys_raise(int steps, const char *who)

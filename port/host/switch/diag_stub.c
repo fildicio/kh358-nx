@@ -5,6 +5,7 @@
  * can tell. */
 #include "../../runtime/core/runtime.h"
 #include "../../runtime/core/window.h"
+#include "switch_sys.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -52,7 +53,7 @@ void khdays_trace_script(void *st, void *entry)
     const uint32_t cmd = *(const uint32_t *)((const uint8_t *)entry + 0x10);
     const uint32_t word = cmd != 0u ? *(const uint32_t *)KHDAYS_W(cmd) : 1u;
 
-    if (word != 0u) {
+    if (word != 0u || !khdays_switch_sys_diagnostics()) {
         return;
     }
     for (int i = 0; i < 8; ++i) {

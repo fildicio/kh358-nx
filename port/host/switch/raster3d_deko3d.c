@@ -302,6 +302,25 @@ static void give_up(const char *why)
     log_present("gpu3d: %s; the CPU draws the 3D from now on", why);
 }
 
+/* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
+ * GPU's work (the fence wait) and the read back. */
+static struct {
+    uint64_t tiles, upload, gpu, back, entries;
+    uint32_t draws;
+} timing;
+
+static uint64_t ticks_since(uint64_t *at)
+{
+    const uint64_t now = armGetSystemTick(), d = now - *at;
+    *at = now;
+    return d;
+}
+
+static double ms_each(uint64_t ticks)
+{
+    return (double)armTicksToNs(ticks) / 1e6 / 300.0;
+}
+
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out)
 {
@@ -336,7 +355,10 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
+    uint64_t at = armGetSystemTick();
     entries = build_tiles(list, tiles_x);
+    timing.tiles += ticks_since(&at);
+    timing.entries += entries;
     if (entries == 0) {
         return 0;
     }
@@ -471,6 +493,7 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
     }
+    timing.upload += ticks_since(&at);
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
@@ -478,8 +501,16 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         give_up("the GPU did not finish the 3D in 100 ms");
         return 0;
     }
+    timing.gpu += ticks_since(&at);
     armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
     memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+    timing.back += ticks_since(&at);
+    if (++timing.draws == 300) {
+        log_present("gpu3d: tiles %.2f upload %.2f gpu %.2f back %.2f ms each, %d polys, %llu tile entries",
+                    ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.gpu), ms_each(timing.back),
+                    list->npolys, (unsigned long long)(timing.entries / 300u));
+        memset(&timing, 0, sizeof(timing));
+    }
     return 1;
 }
 

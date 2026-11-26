@@ -91,6 +91,8 @@ typedef struct {
     int hd_texcache;      /* the native 3D reads the replacements' texels through the texture cache */
     int hd_2d_once;       /* hd_2d: each DS dot composed once, at N only the dots that can differ (HD tiles) */
     int upscale;          /* the GPU's picture grown to the display: 0 linear, 1 FSR 1's EASU (edge-aware) */
+    int hd_2d_scale;      /* hd_2d's own N (the 2D and the game's text and HUD pictures): 0 hd_scale's, less is cheaper */
+    int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

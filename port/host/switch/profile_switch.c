@@ -91,6 +91,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_texcache: off until tried on the Switch */
     1,   /* hd_2d_once: the PC's two passes, the same pixels */
     0,   /* upscale: linear until FSR is seen on the Switch */
+    0,   /* hd_2d_scale: hd_scale's */
+    0,   /* hd_pipeline: off until tried on the Switch */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -132,7 +134,9 @@ static const char settings_default_file[] =
     "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n"
     "hd_texcache = off      # on: the 3D reads the HD textures through the GPU's texture cache (test: faster?); off: plain reads\n"
     "hd_2d_once = on        # with hd_2d: each DS dot composed once, at HD only where HD tiles are (fast); off: every pixel\n"
-    "upscale = linear       # fsr: AMD FSR 1 (EASU) grows the HD picture to the screen, sharper edges (for hd_scale 3 or less); linear: plain\n";
+    "upscale = linear       # fsr: AMD FSR 1 (EASU) grows the HD picture to the screen, sharper edges (for hd_scale 3 or less); linear: plain\n"
+    "hd_2d_scale = 0        # with hd_2d: the 2D's (and text's) own sharpness, 1..6 below hd_scale is faster (2 at hd_scale 3: under half the 2D's cost); 0: hd_scale's\n"
+    "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -262,6 +266,10 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.seq_late);
     } else if (strcasecmp(key, "hd_texcache") == 0) {
         read_switch(key, value, &settings.hd_texcache);
+    } else if (strcasecmp(key, "hd_2d_scale") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_2d_scale);
+    } else if (strcasecmp(key, "hd_pipeline") == 0) {
+        read_switch(key, value, &settings.hd_pipeline);
     } else if (strcasecmp(key, "hd_2d_once") == 0) {
         read_switch(key, value, &settings.hd_2d_once);
     } else if (strcasecmp(key, "upscale") == 0) {
@@ -391,11 +399,12 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
-                    settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear");
+                    settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,
+                    settings.hd_pipeline ? "on" : "off");
     }
     free(text);
 }

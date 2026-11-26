@@ -1110,9 +1110,8 @@ void build_clip(ModelSecondary &m)
     }
 }
 
-ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std::string &name,
-                                       const assets::ImportedModel &model, const std::vector<int> &joint_of_bone,
-                                       const std::vector<Mat4> &inverse_bind)
+ModelSecondaryPtr cook_model_secondary(const std::string &model_file, const std::string &name,
+                                       const assets::ImportedModel &model)
 {
     if (flag("KHDAYS_SECONDARY_OFF"))
         return nullptr;
@@ -1126,6 +1125,21 @@ ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std:
     const auto f8 = file.u8string();
     m->file.assign(f8.begin(), f8.end());
     describe(model, m->skeleton, m->mesh);
+    const auto t0 = std::chrono::steady_clock::now();
+    m->rig = cook_file(*m);
+    if (m->rig)
+        khdays_log("secondary: %s: cooked and prepared in %.1f ms", name.c_str(),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return m;
+}
+
+ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std::string &name,
+                                       const assets::ImportedModel &model, const std::vector<int> &joint_of_bone,
+                                       const std::vector<Mat4> &inverse_bind, ModelSecondaryPtr cooked)
+{
+    ModelSecondaryPtr m = cooked ? std::move(cooked) : cook_model_secondary(model_file, name, model);
+    if (!m)
+        return nullptr;
     m->joint_of_bone = joint_of_bone;
     for (std::size_t b = 0; b < m->skeleton.names.size(); ++b) {
         const int j = b < joint_of_bone.size() ? joint_of_bone[b] : -1;
@@ -1135,11 +1149,6 @@ ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std:
         m->inverse_bind.push_back(ib);
         m->bind_inverse.push_back(inverse_affine(ib));
     }
-    const auto t0 = std::chrono::steady_clock::now();
-    m->rig = cook_file(*m);
-    if (m->rig)
-        khdays_log("secondary: %s: cooked and prepared in %.1f ms", name.c_str(),
-                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     const std::size_t n = m->skeleton.names.size();
     m->pose.assign(n, {});
     m->out.assign(n, {});

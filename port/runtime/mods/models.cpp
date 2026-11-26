@@ -1302,6 +1302,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     if (it == models.end()) {
         char name[160], relative[200], path[260];
         std::unique_ptr<Model> loaded;
+        bool importing = false; // its file still read on a worker: the game's drawn till it is (no hitch)
         const bool named = khdays_names_model(file, offset, name, sizeof(name)) != 0;
         if (named && khdays_characters_model(name, path, sizeof(path))) {
             loaded = load(name, path, file, offset);
@@ -1320,6 +1321,10 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
+                    if (!imported(path, name)) {
+                        importing = true;
+                        break;
+                    }
                     loaded = load(name, path, file, offset);
                     if (loaded && room_of_replaced_world(name, path)) {
                         loaded->room = true;
@@ -1330,13 +1335,14 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                     break;
                 }
             }
-            if (tracing()) {
+            if (tracing() && !importing) {
                 std::fprintf(stderr, "models: %s drawn%s\n", name, loaded ? ", replaced" : "");
             }
         }
-        it = models.emplace(key, std::move(loaded)).first;
+        if (!importing)
+            it = models.emplace(key, std::move(loaded)).first;
     }
-    active = it->second.get();
+    active = it != models.end() ? it->second.get() : nullptr;
     if (lit && active != nullptr && active->room)
         light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {

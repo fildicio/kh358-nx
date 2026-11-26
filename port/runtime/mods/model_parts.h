@@ -1059,6 +1059,10 @@ void play_kh2(Model &m, const Mat &base);
 // model_load.cpp
 Mat align_part(bool foot, const std::vector<std::array<float, 3>> &own, const std::vector<std::array<float, 3>> &its,
                float &degrees);
+// Starts reading the model file at `path` (and cooking its secondary motion, for the model `name`) on a worker the
+// first time it is asked: true once done (or failed), when load() then takes it without the wait. The game's
+// thread's alone.
+bool imported(const std::string &path, const std::string &name);
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset);
 
 // model_own_skeleton.cpp

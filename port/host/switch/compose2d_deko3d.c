@@ -48,6 +48,21 @@ void log_present(const char *format, ...);
 #define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define ROW_WORDS (192u * 4u) /* hd_2d_rows: a row's 128 sprites in four words */
+
+/* hd_2d_ab: hd_2d_once and hd_2d_rows taken in turn, all four ways, a timing log line (300 frames) each */
+static unsigned ab_turn;
+
+static int rows_on(void)
+{
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    return settings->hd_2d_ab ? (ab_turn & 2u) != 0 : settings->hd_2d_rows;
+}
+
+static int once_on(void)
+{
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    return settings->hd_2d_ab ? (ab_turn & 1u) != 0 : settings->hd_2d_once;
+}
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
 #define WAIT_NS 100000000ll
 
@@ -229,7 +244,7 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
 {
     uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
-    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = khdays_switch_settings()->hd_2d_rows;
+    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = rows_on();
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
     if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) +
             (rows ? ROW_WORDS * 4u : 0u) >
@@ -420,7 +435,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         layer3d_valid = 1;
     }
 
-    const int once = khdays_switch_settings()->hd_2d_once && scale >= ONCE_SCALE_LEAST;
+    const int once = once_on() && scale >= ONCE_SCALE_LEAST;
     {
         static int said;
         if (once && !said) {
@@ -440,7 +455,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
-        const uint32_t rows = khdays_switch_settings()->hd_2d_rows ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
+        const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
         cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
         cp.part = PASS_DOTS << 24 | rows;
@@ -564,6 +579,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted);
+            if (khdays_switch_settings()->hd_2d_ab) {
+                log_present("gpu2d: hd_2d_ab: those with hd_2d_once %s, hd_2d_rows %s", once_on() ? "on" : "off",
+                            rows_on() ? "on" : "off");
+                ++ab_turn;
+            }
             dots = 0;
             dotted = 0;
             ticks[0] = ticks[1] = 0;

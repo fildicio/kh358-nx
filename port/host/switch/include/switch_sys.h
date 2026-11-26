@@ -96,6 +96,7 @@ typedef struct {
     int hd_depth24;       /* the native 3D's depth and stencil in 32 bits (Z24S8), not 64 (ZF32_X24S8) */
     int hd_serial;        /* the GPU's 3D after its 2D, not beside it (no switching between their queues) */
     int hd_2d_rows;       /* hd_2d: a pixel visits only the sprites reaching its row (else all 128) */
+    int hd_2d_ab;         /* test: hd_2d_once and hd_2d_rows in turn, each way timed (the log's gpu2d lines) */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

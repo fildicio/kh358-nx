@@ -619,6 +619,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     return 1;
 }
 
+DkFence *khdays_raster3d_nx_fence(void)
+{
+    return inflight_columns != 0 ? &nx.fence : NULL;
+}
+
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out)
 {

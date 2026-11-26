@@ -1218,6 +1218,21 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
 
 static unsigned hd_frames, hd_fallbacks;
 static double hd_ms; /* the window thread's own time for an HD picture, waits included */
+static int hd_unsettled_2d, hd_unsettled_3d; /* the last HD picture's 2D and 3D, the GPU's waits only */
+
+/* The CPU's side of the last HD picture's 2D and 3D (their fences waited, the 3D's timing taken): done
+ * before anything submits them again. Usually long done on the GPU, so no wait. */
+static void hd_settle(void)
+{
+    if (hd_unsettled_2d) {
+        hd_unsettled_2d = 0;
+        khdays_compose2d_nx_wait(NULL, NULL);
+    }
+    if (hd_unsettled_3d) {
+        hd_unsettled_3d = 0;
+        khdays_raster3d_nx_collect(NULL);
+    }
+}
 
 static int hd_on(void)
 {
@@ -1274,15 +1289,17 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         ++hd_fallbacks;
         return 0;
     }
+    hd_unsettled_2d = 1;
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
-                                          columns > W ? (columns - W) / 2 : 0) &&
-                khdays_raster3d_nx_collect(NULL);
+                                          columns > W ? (columns - W) / 2 : 0);
         khdays_raster3d_nx_unfinished(0);
+        hd_unsettled_3d = drawn;
     }
-    if (!khdays_compose2d_nx_wait(NULL, NULL) || (need & ~current) != 0 || (has3d && !drawn)) {
+    if ((need & ~current) != 0 || (has3d && !drawn)) {
+        hd_settle();
         ++hd_fallbacks;
         return 0;
     }
@@ -1342,7 +1359,9 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper), khdays_compose2d_nx_image(upper ^ 1),
                                   drawn ? khdays_raster3d_nx_image(0) : NULL,
-                                  drawn ? khdays_raster3d_nx_image(1) : NULL, hd_largest(), &made)) {
+                                  drawn ? khdays_raster3d_nx_image(1) : NULL, khdays_compose2d_nx_fence(),
+                                  drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
+        hd_settle();
         ++hd_fallbacks;
         return 0;
     }
@@ -1383,6 +1402,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
 {
     int columns, staged = 0, submitted = 0;
+    hd_settle();
     if (!(p->wants & KHDAYS_WANT_2D) || !(p->wants & KHDAYS_WANT_SITUATION)) {
         /* the records are not in (the host's own fallback mail, or a host not asking): the
          * reference's composed screens are what there is */

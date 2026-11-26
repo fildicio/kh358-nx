@@ -400,6 +400,11 @@ const DkImage *khdays_compose2d_nx_image(int e)
     return nx.state > 0 && (e == 0 || e == 1) ? &nx.out[e] : NULL;
 }
 
+DkFence *khdays_compose2d_nx_fence(void)
+{
+    return nx.state > 0 && nx.pending && nx.dispatched != 0 ? &nx.fence : NULL;
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;

@@ -435,10 +435,18 @@ static int hd_texels(int wanted)
 
 /* hd_3d_cache: descriptors VRAM_TEXELS (the texture and palette slots, made once) and HD_TEXELS (the replacements,
  * or the dummy when there are none) for native3d_fast.hlsl. 0: off, or the replacements cannot be one. */
+static unsigned cache_turn; /* hd_3d_cache = ab: odd 300-frame turns with it */
+
+static int cache_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_cache;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 static int cache_texels(void)
 {
     static int vram_made, said;
-    if (!khdays_switch_settings()->hd_3d_cache) {
+    if (!cache_on()) {
         return 0;
     }
     if (!vram_made) {
@@ -772,7 +780,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
-        log_present("gpu3d: the GPU's own time: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
+        log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
+                    khdays_switch_settings()->hd_3d_cache == 2 ? (cache_on() ? " (hd_3d_cache ab: on)" : " (hd_3d_cache ab: off)")
+                                                               : "",
                     timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.draw_ticks / GPU_TICKS_PER_MS / 300.0,
                     (timing.native_ticks - timing.draw_ticks) / GPU_TICKS_PER_MS / 300.0,
                     timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
@@ -793,6 +803,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
         }
         memset(khdays_native3d_nx_why, 0, sizeof(khdays_native3d_nx_why));
+        ++cache_turn;
         memset(&timing, 0, sizeof(timing));
     }
     return 1;

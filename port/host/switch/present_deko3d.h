@@ -15,6 +15,8 @@ int khdays_present_init(void);
 /* Shows a finished frame: both screens, 256x192 each, 0x00RRGGBB rows, copied. Draws the whole
  * picture (the two screens over a black backdrop) and waits for the display's refresh. */
 void khdays_present_frame(const void *upper, const void *lower);
+/* The same, the two side by side when `side` (the one-screen rule's SIDE_BY_SIDE, as the PC shows it). */
+void khdays_present_frame_side(const void *upper, const void *lower, int side);
 
 /* Shows the one-screen picture instead: `columns` x 192 of 0x00RRGGBB rows, kept whole and
  * centred over the backdrop (as wide a fit as the display gives it). One thread only, as

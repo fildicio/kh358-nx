@@ -1451,6 +1451,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         for (int e = 0; e < 2; ++e) {
             khdays_gfx_compose_cpu(p->desc2d[e], &memory[e], screens[e]);
         }
-        khdays_present_frame(screens[p->upper], screens[p->upper ^ 1]);
+        khdays_present_frame_side(screens[p->upper], screens[p->upper ^ 1],
+                                  composition.screens == KHDAYS_SCREENS_SIDE_BY_SIDE);
     }
 }

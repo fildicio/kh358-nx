@@ -241,7 +241,8 @@ int khdays_onescreen_nx_idle(void)
 
 int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
                              const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
-                             const DkImage *attr3d, int largest, KhdaysOneScreenNxPicture *out)
+                             const DkImage *attr3d, DkFence *after2d, DkFence *after3d, int largest,
+                             KhdaysOneScreenNxPicture *out)
 {
     const uint32_t shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
@@ -336,6 +337,13 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     }
     if (nx.shown_signalled[slot]) {
         dkQueueWaitFence(nx.queue, &nx.shown[slot]); /* the present is done reading this picture */
+    }
+    /* the 2D's and the 3D's queues finished (the GPU waits, the window thread goes on) */
+    if (after2d != NULL) {
+        dkQueueWaitFence(nx.queue, after2d);
+    }
+    if (after3d != NULL) {
+        dkQueueWaitFence(nx.queue, after3d);
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.made[slot], true);

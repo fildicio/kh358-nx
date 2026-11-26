@@ -36,6 +36,8 @@ void khdays_raster3d_nx_unfinished(int on);
 /* raster3d's targets (`attr` 0: the colour, 1: the attributes; R32_Uint, 768 x 192, the frame's columns
  * from 0), for onescreen_deko3d.c to read once collect has returned 1 (NULL before they are set up). */
 const DkImage *khdays_raster3d_nx_image(int attr);
+/* The fence the 3D in flight signals (NULL: none): another queue waits on it, the CPU not. */
+DkFence *khdays_raster3d_nx_fence(void);
 
 #ifdef __cplusplus
 }

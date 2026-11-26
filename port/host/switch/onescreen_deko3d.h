@@ -48,7 +48,8 @@ int khdays_onescreen_nx_idle(void);
  * images are made for at the first call (the largest asked from then on). 0: not handed (the CPU's pass). */
 int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
                              const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
-                             const DkImage *attr3d, int largest, KhdaysOneScreenNxPicture *out);
+                             const DkImage *attr3d, DkFence *after2d, DkFence *after3d, int largest,
+                             KhdaysOneScreenNxPicture *out);
 
 /* The present took picture `slot` and will signal its `done` (a GPU wait on a fence never signalled would
  * never end: only a signalled one is waited for). */

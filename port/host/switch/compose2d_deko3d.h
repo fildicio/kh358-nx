@@ -27,6 +27,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
 /* Engine `e`'s image (RGBA8, 256 x 192, the split form's words), for onescreen_deko3d.c to read once
  * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
 const DkImage *khdays_compose2d_nx_image(int e);
+/* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */
+DkFence *khdays_compose2d_nx_fence(void);
 
 #ifdef __cplusplus
 }

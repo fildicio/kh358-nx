@@ -26,6 +26,7 @@
 #include "../../gfx/frame.h"
 #include "compose2d_comp_dksh.h"
 #include "hd_deko3d.h"
+#include "switch_sys.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);       /* raster3d_deko3d.c's */
@@ -38,6 +39,13 @@ void log_present(const char *format, ...);
 #define PAGE KHDAYS_FRAME_VRAM_PAGE
 #define SCREEN_BYTES (W * H * 4u)
 #define CMD_BYTES 0x10000u
+/* compose2d.hlsl's passes (`part` bits 24-25): every output pixel, or each DS dot once (verdicts in `pre`) and
+ * then the output pixels by them (docs/RENDERING.md, "The 2D once a DS dot"); from 3x, as gfx_render.c's */
+#define PASS_EACH 0u
+#define PASS_DOTS 1u
+#define PASS_READ 2u
+#define ONCE_SCALE_LEAST 3
+#define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
 #define WAIT_NS 100000000ll
@@ -75,8 +83,8 @@ static uint32_t area_bytes(int a)
 
 /* The fixed pool's pieces, by offset. */
 enum {
-    AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart */
-    AT_DESCRIPTORS = 0x200,
+    AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart; then their PASS_DOTS's (hd_2d_once) */
+    AT_DESCRIPTORS = 0x400,
     AT_CMD = 0x1000,
     AT_LAYER3D = AT_CMD + CMD_BYTES,
     AT_DESC = AT_LAYER3D + SCREEN_BYTES, /* engine A's, then B's, DESC_ROOM apart */
@@ -91,7 +99,7 @@ static struct {
     DkCmdBuf cmdbuf;
     DkMemBlock code, fixed, images, screens;
     DkShader compose;
-    DkImage dummy, out[2];
+    DkImage dummy, out[2], pre[2];
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
@@ -134,8 +142,8 @@ static int open_nx(void)
     DkQueueMaker queue;
     DkCmdBufMaker cmdbuf;
     DkImageLayoutMaker maker;
-    DkImageLayout dummy_layout, out_layout;
-    uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, align;
+    DkImageLayout dummy_layout, out_layout, pre_layout;
+    uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, pre_bytes, align;
     const uint32_t *header = (const uint32_t *)compose2d_comp_dksh;
     /* the .dksh's program entry: its 6th word the scratch memory a warp needs (24 KB for compose2d) */
     const uint32_t scratch = ((const uint32_t *)(compose2d_comp_dksh + header[4]))[5];
@@ -174,6 +182,9 @@ static int open_nx(void)
     maker.dimensions[0] = 8;
     maker.dimensions[1] = 8;
     dkImageLayoutInitialize(&dummy_layout, &maker);
+    maker.dimensions[0] = 2 * W; /* a DS dot's verdict, then its colour */
+    maker.dimensions[1] = H;
+    dkImageLayoutInitialize(&pre_layout, &maker);
     maker.format = DkImageFormat_RGBA8_Unorm;
     if (nx.largest < 1) {
         nx.largest = 1;
@@ -183,9 +194,11 @@ static int open_nx(void)
     dkImageLayoutInitialize(&out_layout, &maker);
     align = dkImageLayoutGetAlignment(&out_layout);
     align = dkImageLayoutGetAlignment(&dummy_layout) > align ? dkImageLayoutGetAlignment(&dummy_layout) : align;
+    align = dkImageLayoutGetAlignment(&pre_layout) > align ? dkImageLayoutGetAlignment(&pre_layout) : align;
     dummy_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&dummy_layout), align);
     out_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&out_layout), align);
-    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes,
+    pre_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&pre_layout), align);
+    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes + 2 * pre_bytes,
                                      DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (nx.images == NULL) {
         return 0;
@@ -193,11 +206,13 @@ static int open_nx(void)
     dkImageInitialize(&nx.dummy, &dummy_layout, nx.images, 0);
     dkImageInitialize(&nx.out[0], &out_layout, nx.images, dummy_bytes);
     dkImageInitialize(&nx.out[1], &out_layout, nx.images, dummy_bytes + out_bytes);
+    dkImageInitialize(&nx.pre[0], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes);
+    dkImageInitialize(&nx.pre[1], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes + pre_bytes);
     {
         uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
-        const DkImage *image[3] = {&nx.dummy, &nx.out[0], &nx.out[1]};
+        const DkImage *image[IMAGES] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1]};
         memset(fixed, 0, nx.fixed_bytes); /* the HD maps and the VRAM display's room stay zero */
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < IMAGES; ++i) {
             DkImageView view;
             dkImageViewDefaults(&view, image[i]);
             dkImageDescriptorInitialize(
@@ -383,6 +398,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         layer3d_valid = 1;
     }
 
+    const int once = khdays_switch_settings()->hd_2d_once && scale >= ONCE_SCALE_LEAST;
+    {
+        static int said;
+        if (once && !said) {
+            said = 1;
+            log_present("gpu2d: each DS dot composed once, then at %dx only where its place can matter (hd_2d_once)",
+                        scale);
+        }
+    }
     for (int e = 0; e < 2; ++e) {
         Compose2dParams cp;
         memset(&cp, 0, sizeof(cp));
@@ -394,8 +418,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
-        cp.part = 0; /* PASS_EACH from the top-left */
+        cp.part = (once ? PASS_READ : PASS_EACH) << 24; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
+        cp.part = PASS_DOTS << 24;
+        memcpy(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u, &cp, sizeof(cp));
     }
 
     dkCmdBufClear(nx.cmdbuf);
@@ -406,17 +432,23 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
-        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, 3);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
+        /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
+        for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
-            const int b = e != 0;
+            const int b = e != 0, dots = step == 0;
             if (!(dispatch & (1u << e))) {
                 continue;
             }
+            if (once && !dots && e == (dispatch & 1u ? 0 : 1)) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* the verdicts written */
+            }
             const DkResHandle dummy = dkMakeImageHandle(0);
-            const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy, dummy};
-            const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)e * 0x100u, 0x100};
+            const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
+                                           once ? dkMakeImageHandle(3 + (uint32_t)e) : dummy};
+            const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)(dots ? 2 + e : e) * 0x100u, 0x100};
             const DkBufExtents inputs[8] = {
                 {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
                 {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
@@ -430,7 +462,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 6);
-            dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
+            if (dots) {
+                dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
+            } else {
+                dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
+            }
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         for (int e = 0; e < 2; ++e) {

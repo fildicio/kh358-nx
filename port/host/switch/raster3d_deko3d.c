@@ -170,8 +170,10 @@ static int open_nx(void)
         return 0;
     }
     dkQueueMakerDefaults(&queue, nx.device);
-    /* graphics too: the native 3D's triangles (its fragment shaders write the depth: no zcull) */
-    queue.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio | DkQueueFlags_DisableZcull;
+    /* graphics too: the native 3D's triangles; no zcull while its fragment shaders write the depth (hd_zcull: they
+     * do not, the "equal" test by a depth bias instead) */
+    queue.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio |
+                  (khdays_native3d_nx_zcull() ? DkQueueFlags_EnableZcull : DkQueueFlags_DisableZcull);
     queue.perWarpScratchMemorySize = 16 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* raster3d's 5 KB, with room */
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
@@ -343,7 +345,7 @@ static void give_up(const char *why)
 /* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
-    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys;
+    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks;
     uint32_t draws;
     int polys;
@@ -476,6 +478,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.alpha_ref = p->io3d[0x40];
     frame.clear_color = io32(p->io3d, 0x50);
     frame.clear_depth = io32(p->io3d, 0x54);
+    frame.tex = p->tex;
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -508,6 +511,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.late_polys += (uint64_t)late_polys;
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
+    timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
     for (int i = 0; i < list->npolys && !sequences; ++i) {
         sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
     }
@@ -737,10 +741,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
         log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
-                    "in %llu draws, %llu drawn once, %llu sequences after it), %llu tile entries",
+                    "in %llu draws, %llu of %llu two-pass drawn once, %llu sequences after it), %llu tile entries",
                     ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.overlap), ms_each(timing.gpu),
                     ms_each(timing.back), timing.polys, (unsigned long long)(timing.native_polys / 300u),
                     (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.once_polys / 300u),
+                    (unsigned long long)(timing.run_polys / 300u),
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));
         memset(&timing, 0, sizeof(timing));

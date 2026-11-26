@@ -20,6 +20,7 @@ typedef struct KhdaysNative3dNxFrame {
     /* hd_texcache: the replacements' buffer texture's descriptor + 1 in the bound set (sampler 0 bound too); 0: the
      * fragment shader reads them as a storage buffer */
     uint32_t hd_texels;
+    const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
 } KhdaysNative3dNxFrame;
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six
@@ -47,6 +48,11 @@ int khdays_native3d_nx_draws(void);
 
 /* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
 extern int khdays_native3d_nx_once;
+/* ... and its polygons drawn in two passes (opaque, then translucent pixels) before hd_3d_once. */
+extern int khdays_native3d_nx_runs;
+
+/* Whether the native 3D runs with Z-cull (hd_zcull with hd_depth24): its queue must allow it. */
+int khdays_native3d_nx_zcull(void);
 
 /* Where the GPU reports the time its draws end, before the pack (0: not reported); raster3d_deko3d.c's. */
 extern DkGpuAddr khdays_native3d_nx_stamp;

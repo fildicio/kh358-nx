@@ -98,6 +98,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_rows: off until tried on the Switch */
     0,   /* hd_2d_ab: a test */
     0,   /* hd_3d_once: off until tried on the Switch */
+    0,   /* hd_zcull: off until tried on the Switch */
     0,   /* hd_pipeline: off until tried on the Switch */
 };
 
@@ -148,6 +149,7 @@ static const char settings_default_file[] =
     "hd_2d_rows = off       # on: each 2D pixel looks only at the sprites on its row, not all 128 (test: faster 2D? same picture?); off: all\n"
     "hd_2d_ab = off         # test: hd_2d_once and hd_2d_rows taken in turn every 300 frames, each way timed in the log; off: as set\n"
     "hd_3d_once = off       # on: 3D polygons with a fully opaque HD texture drawn in one pass, not two (test: faster 3D? same picture?); off: two\n"
+    "hd_zcull = off         # on (needs hd_depth24): the GPU skips hidden 3D pixels early (Z-cull) and compresses the depth (test: faster 3D? same picture?); off: not\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -286,6 +288,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_depth24);
     } else if (strcasecmp(key, "hd_2d_ab") == 0) {
         read_switch(key, value, &settings.hd_2d_ab);
+    } else if (strcasecmp(key, "hd_zcull") == 0) {
+        read_switch(key, value, &settings.hd_zcull);
     } else if (strcasecmp(key, "hd_3d_once") == 0) {
         read_switch(key, value, &settings.hd_3d_once);
     } else if (strcasecmp(key, "hd_2d_rows") == 0) {
@@ -423,14 +427,15 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
                     settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,
                     settings.hd_pipeline ? "on" : "off", settings.hd_serial ? "on" : "off",
                     settings.hd_depth24 ? "on" : "off", settings.hd_2d_rows ? "on" : "off",
-                    settings.hd_2d_ab ? "on" : "off", settings.hd_3d_once ? "on" : "off");
+                    settings.hd_2d_ab ? "on" : "off", settings.hd_3d_once ? "on" : "off",
+                    settings.hd_zcull ? (settings.hd_depth24 ? "on" : "off (needs hd_depth24)") : "off");
     }
     free(text);
 }

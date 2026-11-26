@@ -16,6 +16,7 @@
 
 #include "../../gfx/character_shadow.h"
 #include "../../runtime/display/frame_package.h"
+#include "switch_sys.h"
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
@@ -181,7 +182,11 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
         maker.flags = i < TARGETS ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore : DkImageFlags_UsageRender;
-        maker.format = i < TARGETS ? formats[i] : DkImageFormat_ZF32_X24S8;
+        /* hd_depth24: the DS's 24-bit depth in the GPU's own 32-bit depth and stencil (half the bytes a test,
+         * its depth compression and Z-cull); else a float's, 64 bits a pixel */
+        maker.format = i < TARGETS                            ? formats[i]
+                       : khdays_switch_settings()->hd_depth24 ? DkImageFormat_Z24S8
+                                                              : DkImageFormat_ZF32_X24S8;
         maker.dimensions[0] = (uint32_t)max_width;
         maker.dimensions[1] = (uint32_t)max_height;
         dkImageLayoutInitialize(&layout[i], &maker);

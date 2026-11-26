@@ -92,6 +92,8 @@ static KhdaysSwitchSettings settings = {
     1,   /* hd_2d_once: the PC's two passes, the same pixels */
     0,   /* upscale: linear until FSR is seen on the Switch */
     0,   /* hd_2d_scale: hd_scale's */
+    0,   /* hd_depth24: off until tried on the Switch */
+    0,   /* hd_serial: off until tried on the Switch */
     0,   /* hd_pipeline: off until tried on the Switch */
 };
 
@@ -136,6 +138,8 @@ static const char settings_default_file[] =
     "hd_2d_once = on        # with hd_2d: each DS dot composed once, at HD only where HD tiles are (fast); off: every pixel\n"
     "upscale = linear       # fsr: AMD FSR 1 (EASU) grows the HD picture to the screen, sharper edges (for hd_scale 3 or less); linear: plain\n"
     "hd_2d_scale = 0        # with hd_2d: the 2D's (and text's) own sharpness, 1..6 below hd_scale is faster (2 at hd_scale 3: under half the 2D's cost); 0: hd_scale's\n"
+    "hd_depth24 = off       # on: the 3D's depth buffer in half the memory (24-bit, the DS's own), its depth tests faster (test: same picture?); off: 32-bit float\n"
+    "hd_serial = off        # on: the GPU draws the 3D after the 2D, not both at once taking turns (test: faster? and true timings); off: both at once\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -268,6 +272,10 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_texcache);
     } else if (strcasecmp(key, "hd_2d_scale") == 0) {
         read_number(key, value, 0, 6, &settings.hd_2d_scale);
+    } else if (strcasecmp(key, "hd_depth24") == 0) {
+        read_switch(key, value, &settings.hd_depth24);
+    } else if (strcasecmp(key, "hd_serial") == 0) {
+        read_switch(key, value, &settings.hd_serial);
     } else if (strcasecmp(key, "hd_pipeline") == 0) {
         read_switch(key, value, &settings.hd_pipeline);
     } else if (strcasecmp(key, "hd_2d_once") == 0) {
@@ -399,12 +407,13 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
                     settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,
-                    settings.hd_pipeline ? "on" : "off");
+                    settings.hd_pipeline ? "on" : "off", settings.hd_serial ? "on" : "off",
+                    settings.hd_depth24 ? "on" : "off");
     }
     free(text);
 }

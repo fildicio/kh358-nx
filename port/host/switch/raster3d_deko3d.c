@@ -103,6 +103,13 @@ static struct {
 /* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
 static int largest = 1, target_w, target_h;
 
+static DkFence *after; /* khdays_raster3d_nx_after's, for the next submit */
+
+void khdays_raster3d_nx_after(DkFence *fence)
+{
+    after = fence;
+}
+
 void khdays_raster3d_nx_largest(int scale)
 {
     if (nx.state == 0 && scale > largest) {
@@ -659,6 +666,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     }
     inflight_native = native;
     inflight_rest = rest;
+    if (after != NULL) {
+        dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
+        after = NULL;
+    }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);

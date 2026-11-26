@@ -5,6 +5,15 @@
  * can tell. */
 #include "../../runtime/core/runtime.h"
 #include "../../runtime/core/window.h"
+#include "../../runtime/display/field_wipe.h"
+#include "../../runtime/input/input.h"
+#include "../../runtime/menus/camp.h"
+#include "../../runtime/menus/charselect.h"
+#include "../../runtime/menus/cinelist.h"
+#include "../../runtime/menus/daycard.h"
+#include "../../runtime/menus/shop.h"
+#include "../../runtime/net/roomlist.h"
+#include "../../ui/situation.h"
 #include "switch_sys.h"
 
 #include <stdint.h>
@@ -114,8 +123,20 @@ void khdays_switch_trace_loads(void)
     khdays_route_Stream_DecodeIntoStagingBuffer = decode_told;
 }
 
+/* Obj_UpdateAll's check of each update an object runs (diag.c's, without its naming and its exit): the
+ * screens' decision (ui/situation_take.c) and the menus watch which ran. Without it the load menu was
+ * taken for the title, the camp's menus for nothing. */
 void khdays_check_update(int fn, int next)
 {
-    (void)fn;
+    const uintptr_t native = (uintptr_t)khdays_function_lookup((KhdaysRef)fn);
     (void)next;
+    khdays_input_update_ran((khdays_uptr)native);
+    khdays_cinelist_update_ran(native);
+    khdays_daycard_update_ran(native);
+    khdays_roomlist_update_ran(native);
+    khdays_charselect_update_ran(native);
+    khdays_camp_update_ran(native);
+    khdays_shop_update_ran(native);
+    khdays_field_wipe_update_ran(native);
+    khdays_situation_update_ran(native);
 }

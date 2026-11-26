@@ -1214,6 +1214,21 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     pass_keys = one->keys;
 }
 
+/* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): each on its own core ---------------- */
+
+static uint32_t whole_screens[2][W * H];
+static const KhdaysFramePackage *whole_package;
+
+static void whole_upper(void)
+{
+    khdays_gfx_compose_cpu(whole_package->desc2d[0], &memory[0], whole_screens[0]);
+}
+
+static void whole_lower(void)
+{
+    khdays_gfx_compose_cpu(whole_package->desc2d[1], &memory[1], whole_screens[1]);
+}
+
 /* --- The HD picture: the GPU makes it at the display's size (onescreen_deko3d.c) ---------------- */
 
 static unsigned hd_frames, hd_fallbacks;
@@ -1466,13 +1481,23 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     }
     /* the two screens as they are (side by side, stacked): self-composed, the reference not
      * drawing them while the wants are on */
-    package_pages(p);
     {
-        static uint32_t screens[2][W * H];
-        for (int e = 0; e < 2; ++e) {
-            khdays_gfx_compose_cpu(p->desc2d[e], &memory[e], screens[e]);
-        }
-        khdays_present_frame_side(screens[p->upper], screens[p->upper ^ 1],
+        static double whole_ms, present_ms;
+        static unsigned whole_frames;
+        const double at = seconds_now();
+        double composed_at;
+        package_pages(p);
+        whole_package = p;
+        run_both(whole_lower, whole_upper);
+        composed_at = seconds_now();
+        khdays_present_frame_side(whole_screens[p->upper], whole_screens[p->upper ^ 1],
                                   composition.screens == KHDAYS_SCREENS_SIDE_BY_SIDE);
+        whole_ms += composed_at - at;
+        present_ms += seconds_now() - composed_at;
+        if (++whole_frames % 120 == 0) {
+            log_present("two: %u frames of both screens whole, compose %.1f present %.1f ms each", whole_frames,
+                        whole_ms / 120.0 * 1000.0, present_ms / 120.0 * 1000.0);
+            whole_ms = present_ms = 0.0;
+        }
     }
 }

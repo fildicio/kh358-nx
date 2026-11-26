@@ -84,7 +84,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_picture: the CPU's one-screen pass, at the DS's size */
     0,   /* hd_scale: the display's */
     0,   /* hd_3d: off until the GPU hang at N is found (the field and the load menu hung) */
-    0,   /* hd_cull: off, its barriers hung the GPU once a frame had shapes and 3D (every run since it came) */
+    2,   /* hd_cull: cpu, the CPU lists the tiles (the GPU's own lists' barriers hung it once a frame had shapes and 3D) */
     0,   /* hd_2d: off, at 5x the GPU took over 100 ms for the 2D and handed it to the CPU */
     0,   /* hd_3d_keep: the 3D falls to the DS's size when the GPU is too slow for it at N */
     1,   /* seq_late: the native 3D draws past the sequences */
@@ -123,7 +123,7 @@ static const char settings_default_file[] =
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
     "hd_3d = off            # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
-    "hd_cull = off          # on: the HD pass skips, a tile at a time, what does not reach it (faster, but it hung the GPU)\n"
+    "hd_cull = cpu          # cpu: the CPU lists what reaches each tile, the HD pass skips the rest (faster); on: the GPU lists them (it hung); off: none\n"
     "hd_2d = off            # on: the menus' 2D drawn at the HD picture's size (sharp, slow: over 100 ms at 5x); off: the DS's\n"
     "hd_3d_keep = off       # on: hd_3d stays sharp even when the GPU is too slow for it (lower frame rate); off: it falls back\n"
     "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n";
@@ -239,7 +239,11 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "hd_3d") == 0) {
         read_switch(key, value, &settings.hd_3d);
     } else if (strcasecmp(key, "hd_cull") == 0) {
-        read_switch(key, value, &settings.hd_cull);
+        if (strcasecmp(value, "cpu") == 0) {
+            settings.hd_cull = 2;
+        } else {
+            read_switch(key, value, &settings.hd_cull);
+        }
     } else if (strcasecmp(key, "hd_2d") == 0) {
         read_switch(key, value, &settings.hd_2d);
     } else if (strcasecmp(key, "hd_3d_keep") == 0) {
@@ -366,7 +370,7 @@ void khdays_switch_settings_load(void)
                     settings.session_log ? "on" : "off");
         log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
-                    settings.hd_cull ? "on" : "off", settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
+                    settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off");
     }
     free(text);

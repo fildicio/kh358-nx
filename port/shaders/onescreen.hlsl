@@ -53,14 +53,15 @@ cbuffer Params : register(b0, space2) {
     uint piece_count;     // an animated picture's pieces this frame
     uint is_animated;     // 1: an animated picture: its pieces from the atlas on `backdrop`, its ground
     uint unused2;
-    uint cull;            // 1: each tile lists the shapes and pieces reaching it first (the Switch's; 0: all)
-    uint unused4;
+    uint cull;            // 1: each tile lists the shapes and pieces reaching it first (the Switch's; 0: all),
+                          // 2: the CPU listed them (`lists`), the tiles 8 x 8 DS dots
+    uint lists;           // cull 2: the lists' first word in `shapes`, after the shapes
     uint scale3d;         // the 3D's N (`scale` but when the picture is drawn finer than the 3D)
     uint width3d;         // its targets, texels
     uint height3d;
     uint smooth3d;        // 1: the 3D read between its texels (smooth scaling)
     uint hud3d;           // 1: the HUD's 3D apart, over the rest (as wide as the picture, at N)
-    uint unused5;
+    uint list_tiles_x;    // cull 2: the tiles in a row
     uint unused6;
     uint unused7;
 };
@@ -76,13 +77,15 @@ groupshared uint tile_pieces[TILE_PIECES];
 groupshared uint tile_bits[4]; // a step's: the shapes kept of its 64 (words 0-1), the pieces (2-3)
 static uint tile_shape_count, tile_piece_count;
 static bool all_shapes, all_pieces;
+static bool listed;                  // cull 2: the tile's lists in `shapes`, from these words on
+static uint listed_shapes, listed_pieces;
 
 #define FINISH3D_SCALED
 #include "finish3d.hlsli"
 
 uint shape_at(uint i)
 {
-    return all_shapes ? i : tile_shapes[i];
+    return listed ? shapes.Load((listed_shapes + i) * 4u) : all_shapes ? i : tile_shapes[i];
 }
 
 uint pack(float4 c)
@@ -169,7 +172,7 @@ float3 animated_at(float px, float py)
     float3 c = float3((float)(backdrop & 255u), (float)((backdrop >> 8) & 255u), (float)((backdrop >> 16) & 255u)) / 255.0f;
     const uint count = all_pieces ? piece_count : tile_piece_count;
     for (uint n = 0u; n < count; ++n) {
-        const uint at = (all_pieces ? n : tile_pieces[n]) * 32u;
+        const uint at = (listed ? shapes.Load((listed_pieces + n) * 4u) : all_pieces ? n : tile_pieces[n]) * 32u;
         const float x0 = asfloat(pieces.Load(at * 4u)), y0 = asfloat(pieces.Load((at + 1u) * 4u));
         const float x1 = asfloat(pieces.Load((at + 2u) * 4u)), y1 = asfloat(pieces.Load((at + 3u) * 4u));
         float u, v, w, h, fx, fy;
@@ -297,8 +300,21 @@ void list_tile(uint2 first, uint t)
 void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : SV_GroupIndex)
 {
     uint c;
+    listed = false;
     // every thread through the tile's barriers first, those past the picture's edge too
-    if (cull != 0u) {
+    if (cull == 2u) {
+        // the CPU's lists (onescreen_deko3d.c bin_tiles), words from `lists`: each tile's first shape entry, the
+        // end, then each tile's first piece entry, the end, as words from `lists`; no barrier
+        const uint tiles = list_tiles_x * 24u;
+        const uint tile = min(id.y / scale / 8u, 23u) * list_tiles_x + min(id.x / scale / 8u, list_tiles_x - 1u);
+        listed = true;
+        all_shapes = false;
+        all_pieces = false;
+        listed_shapes = lists + shapes.Load((lists + tile) * 4u);
+        tile_shape_count = lists + shapes.Load((lists + tile + 1u) * 4u) - listed_shapes;
+        listed_pieces = lists + shapes.Load((lists + tiles + 1u + tile) * 4u);
+        tile_piece_count = lists + shapes.Load((lists + tiles + 2u + tile) * 4u) - listed_pieces;
+    } else if (cull != 0u) {
         list_tile(group.xy * TILE, t);
     } else {
         all_shapes = true;

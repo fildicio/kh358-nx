@@ -11,6 +11,7 @@
 
 #include <switch.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -65,6 +66,7 @@ static struct {
     uint32_t backdrop_sample;
     uint64_t ticks;
     uint32_t pictures_timed;
+    int said_bins;
 } nx = {.slot = -1};
 
 static void give_up(const char *why)
@@ -246,12 +248,143 @@ int khdays_onescreen_nx_idle(void)
     return 1;
 }
 
+/* hd_cull cpu (params->cull 2): onescreen.hlsl's tile lists made here, without its barriers. Each tile is 8 x 8 DS
+ * dots; it lists in order the shapes, then the pieces, that can reach a texel middle in it (list_tile's tests,
+ * with a margin: a list may hold more, never less). Words: each tile's first shape entry and the end, each tile's
+ * first piece entry and the end (from the first word), then the entries. Returns the words; 0: no memory. */
+#define BIN 8
+#define KO_FLAGS 0          /* gfx/onescreen.h's */
+#define KO_DST_X1 5
+#define KOF_REPEAT_X 0x40u
+#define KOF_REPEAT_Y 0x80u
+#define BIN_ROWS (H / BIN)
+static uint32_t *bins;
+static uint32_t bins_room;
+static uint16_t (*bin_box)[4];
+static int bin_box_room;
+static uint32_t bin_count[2][(MAX_COLUMNS + BIN - 1) / BIN * BIN_ROWS];
+
+static void bin_range(float lo, float hi, int limit, int *a, int *b)
+{
+    float fa = floorf(lo / BIN), fb = floorf(hi / BIN);
+    fa = fa < 0.0f ? 0.0f : fa;
+    fb = fb > (float)(limit - 1) ? (float)(limit - 1) : fb;
+    *a = (int)fa;
+    *b = (int)fb;
+}
+
+static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x)
+{
+    const int tiles = tiles_x * BIN_ROWS;
+    const int shapes = one->shapes != NULL ? one->shape_count : 0;
+    const int pieced = params->backdrop_w != 0u && params->animated != 0u && one->pieces != NULL;
+    const int pieces = pieced ? one->piece_count : 0;
+    const float margin = 1.0f / 64.0f, n = (float)params->scale;
+    const uint32_t *words = (const uint32_t *)one->shapes;
+    uint32_t total = 0, need, at;
+    if (shapes + pieces > bin_box_room) {
+        uint16_t(*grown)[4] = (uint16_t(*)[4])realloc(bin_box, (size_t)(shapes + pieces) * 2u * sizeof(*bin_box));
+        if (grown == NULL) {
+            return 0;
+        }
+        bin_box = grown;
+        bin_box_room = (shapes + pieces) * 2;
+    }
+    memset(bin_count, 0, sizeof(bin_count));
+    for (int i = 0; i < shapes + pieces; ++i) {
+        int x0, x1, y0, y1;
+        const int piece = i >= shapes;
+        if (!piece) {
+            const uint32_t *s = words + (size_t)i * KO_WORDS;
+            float d[4];
+            memcpy(d, s + KO_DST_X1, sizeof(d));
+            if (s[KO_FLAGS] & KOF_REPEAT_X) {
+                x0 = 0;
+                x1 = tiles_x - 1;
+            } else {
+                bin_range(d[0] - margin, d[2] + margin, tiles_x, &x0, &x1);
+            }
+            if (s[KO_FLAGS] & KOF_REPEAT_Y) {
+                y0 = 0;
+                y1 = BIN_ROWS - 1;
+            } else {
+                bin_range(d[1] - margin, d[3] + margin, BIN_ROWS, &y0, &y1);
+            }
+        } else {
+            /* a piece's rectangle in the backdrop's texels: in DS dots, texel = dot x N */
+            const uint8_t *p = (const uint8_t *)one->pieces + (size_t)(i - shapes) * PIECE_BYTES;
+            float r[4];
+            memcpy(r, p, sizeof(r));
+            bin_range((r[0] * params->backdrop_scale + params->backdrop_x) / n - margin,
+                      (r[2] * params->backdrop_scale + params->backdrop_x) / n + margin, tiles_x, &x0, &x1);
+            bin_range((r[1] * params->backdrop_scale + params->backdrop_y) / n - margin,
+                      (r[3] * params->backdrop_scale + params->backdrop_y) / n + margin, BIN_ROWS, &y0, &y1);
+        }
+        if (x1 < x0 || y1 < y0 || !(params->backdrop_scale > 0.0f || !piece)) {
+            bin_box[i][0] = 1;
+            bin_box[i][1] = 0;
+            if (piece && !(params->backdrop_scale > 0.0f)) {
+                return 0; /* no scale to place it by: the shader's own lists */
+            }
+            continue;
+        }
+        bin_box[i][0] = (uint16_t)x0;
+        bin_box[i][1] = (uint16_t)x1;
+        bin_box[i][2] = (uint16_t)y0;
+        bin_box[i][3] = (uint16_t)y1;
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                ++bin_count[piece][y * tiles_x + x];
+            }
+        }
+    }
+    for (int t = 0; t < tiles; ++t) {
+        total += bin_count[0][t] + bin_count[1][t];
+    }
+    need = 2u * ((uint32_t)tiles + 1u) + total;
+    if (need > bins_room) {
+        uint32_t *grown = (uint32_t *)realloc(bins, (size_t)need * 2u * sizeof(uint32_t));
+        if (grown == NULL) {
+            return 0;
+        }
+        bins = grown;
+        bins_room = need * 2u;
+    }
+    at = 2u * ((uint32_t)tiles + 1u);
+    for (int k = 0; k < 2; ++k) {
+        uint32_t *starts = bins + (size_t)k * ((uint32_t)tiles + 1u);
+        for (int t = 0; t < tiles; ++t) {
+            starts[t] = at;
+            at += bin_count[k][t];
+            bin_count[k][t] = starts[t]; /* now each tile's cursor */
+        }
+        starts[tiles] = at;
+    }
+    for (int i = 0; i < shapes + pieces; ++i) {
+        const int piece = i >= shapes;
+        if (bin_box[i][0] > bin_box[i][1]) {
+            continue;
+        }
+        for (int y = bin_box[i][2]; y <= bin_box[i][3]; ++y) {
+            for (int x = bin_box[i][0]; x <= bin_box[i][1]; ++x) {
+                bins[bin_count[piece][y * tiles_x + x]++] = (uint32_t)(piece ? i - shapes : i);
+            }
+        }
+    }
+    return need;
+}
+
 int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
                              const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
                              const DkImage *attr3d, DkFence *after2d, DkFence *after3d, int largest,
                              KhdaysOneScreenNxPicture *out)
 {
-    const uint32_t shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
+    const uint32_t only_shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
+    const int tiles_x = (int)((params->width / (params->scale > 0 ? params->scale : 1u) + BIN - 1) / BIN);
+    /* hd_cull cpu: the tile lists after the shapes, in their buffer */
+    const uint32_t bin_words =
+        params->cull == 2u && tiles_x >= 1 && tiles_x * BIN <= MAX_COLUMNS + BIN - 1 ? bin_tiles(params, one, tiles_x) : 0u;
+    const uint32_t shape_bytes = only_shape_bytes + bin_words * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
     const uint32_t piece_bytes = (uint32_t)(one->pieces != NULL ? one->piece_count : 0) * PIECE_BYTES;
     const uint32_t keys_at = ALIGN(shape_bytes, 0x100u), pieces_at = ALIGN(keys_at + key_bytes, 0x100u);
@@ -280,8 +413,11 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     }
     {
         uint8_t *lists = (uint8_t *)dkMemBlockGetCpuAddr(nx.lists);
-        if (shape_bytes != 0) {
-            memcpy(lists, one->shapes, shape_bytes);
+        if (only_shape_bytes != 0) {
+            memcpy(lists, one->shapes, only_shape_bytes);
+        }
+        if (bin_words != 0) {
+            memcpy(lists + only_shape_bytes, bins, bin_words * 4u);
         }
         if (key_bytes != 0) {
             memcpy(lists + keys_at, one->keys, key_bytes);
@@ -293,7 +429,19 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     backdrop = backdrop_image(one, &upload);
     slot = nx.next;
     nx.next ^= 1;
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS, params, sizeof(*params));
+    {
+        KhdaysOneScreenNxParams *to = (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS);
+        memcpy(to, params, sizeof(*params));
+        /* cull 2 without lists (no memory): the shader's own (1) hung, so all */
+        to->cull = params->cull == 2u ? (bin_words != 0 ? 2u : 0u) : params->cull;
+        to->lists = only_shape_bytes / 4u;
+        to->list_tiles_x = (uint32_t)tiles_x;
+        if (params->cull == 2u && !nx.said_bins) {
+            nx.said_bins = 1;
+            log_present("hd: the CPU lists the picture's tiles (hd_cull cpu): %u words, %d tiles a row", bin_words,
+                        tiles_x);
+        }
+    }
     describe(0, color3d != NULL ? color3d : &nx.dummy_word);
     describe(1, attr3d != NULL ? attr3d : &nx.dummy_word);
     describe(2, upper2d);

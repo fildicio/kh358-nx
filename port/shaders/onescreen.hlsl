@@ -70,6 +70,7 @@ cbuffer Params : register(b0, space2) {
 #define TILE 8u
 #define TILE_SHAPES 64u
 #define TILE_PIECES 128u
+#define TILE_STEPS 4u // 64 shapes and pieces each
 groupshared uint tile_shapes[TILE_SHAPES];
 groupshared uint tile_pieces[TILE_PIECES];
 groupshared uint tile_bits[4]; // a step's: the shapes kept of its 64 (words 0-1), the pieces (2-3)
@@ -236,11 +237,13 @@ void list_tile(uint2 first, uint t)
     const float plo_x = min(pa_x, pb_x) - margin, plo_y = min(pa_y, pb_y) - margin;
     const float phi_x = max(pa_x, pb_x) + margin, phi_y = max(pa_y, pb_y) + margin;
     const uint pieces_here = pieced ? piece_count : 0u;
-    const uint steps = max(shape_count, pieces_here);
     const uint below = t < 32u ? (1u << t) - 1u : (1u << (t - 32u)) - 1u;
     tile_shape_count = 0u;
     tile_piece_count = 0u;
-    for (uint step = 0u; step < steps; step += TILE * TILE) {
+    // a fixed count of steps, unrolled: every barrier in straight code. A barrier in a loop counted by a
+    // uniform hung the Switch's GPU (uam cannot tell all threads take it alike); more than they list: all.
+    [unroll] for (uint n = 0u; n < TILE_STEPS; ++n) {
+        const uint step = n * TILE * TILE;
         const uint i = step + t;
         bool shape = false, piece = false;
         if (t < 4u) {
@@ -286,8 +289,8 @@ void list_tile(uint2 first, uint t)
         }
         GroupMemoryBarrierWithGroupSync(); // the bits read by all before the next step clears them; the lists
     }
-    all_shapes = tile_shape_count > TILE_SHAPES;
-    all_pieces = tile_piece_count > TILE_PIECES;
+    all_shapes = tile_shape_count > TILE_SHAPES || shape_count > TILE_STEPS * TILE * TILE;
+    all_pieces = tile_piece_count > TILE_PIECES || pieces_here > TILE_STEPS * TILE * TILE;
 }
 
 [numthreads(8, 8, 1)]

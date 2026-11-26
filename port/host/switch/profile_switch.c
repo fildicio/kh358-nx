@@ -85,6 +85,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_scale: the display's */
     1,   /* hd_3d: the 3D as sharp as the picture */
     1,   /* hd_cull: the HD pass's tiles skip what does not reach them */
+    1,   /* hd_2d: the menus' 2D sharp */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -120,7 +121,8 @@ static const char settings_default_file[] =
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
     "hd_3d = on             # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
-    "hd_cull = on           # on: the HD pass skips, a tile at a time, what does not reach it (faster); off: if it hangs\n";
+    "hd_cull = on           # on: the HD pass skips, a tile at a time, what does not reach it (faster); off: if it hangs\n"
+    "hd_2d = on             # on: the menus' 2D drawn at the HD picture's size (sharp, the mods' HD 2D); off: the DS's\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -234,6 +236,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_3d);
     } else if (strcasecmp(key, "hd_cull") == 0) {
         read_switch(key, value, &settings.hd_cull);
+    } else if (strcasecmp(key, "hd_2d") == 0) {
+        read_switch(key, value, &settings.hd_2d);
     } else {
         log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
     }
@@ -352,8 +356,9 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s", settings.hd_picture ? "on" : "off",
-                    settings.hd_scale, settings.hd_3d ? "on" : "off", settings.hd_cull ? "on" : "off");
+        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s",
+                    settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
+                    settings.hd_cull ? "on" : "off", settings.hd_2d ? "on" : "off");
     }
     free(text);
 }

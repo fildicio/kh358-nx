@@ -623,6 +623,16 @@ void khdays_host_input_take(KhdaysInputSnapshot *out)
     out->ds_buttons = khdays_press_edges_take(&edges, input.ds_buttons);
     out->ds_buttons_field = out->ds_buttons;
     pthread_mutex_unlock(&input_lock);
+    {
+        /* each new press as the game's frame takes it: a press logged by the pad and not here never
+         * reached the game; one here that the menu ignores, the game's own */
+        static uint16_t taken_before;
+        const uint16_t taken = (uint16_t)(out->ds_buttons & (uint16_t)~taken_before);
+        if (taken != 0) {
+            log_present("pad: the game takes %04x", taken);
+        }
+        taken_before = out->ds_buttons;
+    }
 }
 
 uint16_t khdays_host_buttons(void)

@@ -1226,12 +1226,13 @@ static int hd_on(void)
            !khdays_raster3d_nx_given_up();
 }
 
-/* The picture's N: the setting's, or the display's (720 / 192: 3 handheld, 1080 / 192: 5 docked); the
- * pictures are made for the largest of them. */
+/* The picture's N: the setting's, or the display's: handheld 4 (768 lines shrunk to 720 -- supersampled,
+ * sharper than drawn at 720's own 3.75), docked 5 (960 lines, grown to 1080: 6 would cost the GPU 44% more);
+ * the pictures are made for the largest of them. */
 static int hd_scale(void)
 {
     const int set = khdays_switch_settings()->hd_scale;
-    const int n = set > 0 ? set : khdays_present_height() / H;
+    const int n = set > 0 ? set : khdays_present_height() > 720 ? 1080 / H : (720 + H - 1) / H;
     return n < 1 ? 1 : n > 6 ? 6 : n;
 }
 

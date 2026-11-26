@@ -281,6 +281,11 @@ DkBufExtents khdays_hd_nx_buffer(void)
     return extents;
 }
 
+DkMemBlock khdays_hd_nx_block(void)
+{
+    return hd.state > 0 ? hd.block : NULL;
+}
+
 uint32_t khdays_hd_nx_changes(void)
 {
     return hd.changes;

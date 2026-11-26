@@ -74,8 +74,9 @@ typedef struct FinishParams {
 enum {
     AT_RASTER_PARAMS = 0,
     AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
-    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, then the native 3D's six targets */
-    AT_DUMMY = AT_DESCRIPTORS + 0x100,
+    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, the native 3D's six targets, HD_TEXELS */
+    AT_SAMPLERS = AT_DESCRIPTORS + 0x180,      /* one, for HD_TEXELS's handle */
+    AT_DUMMY = AT_DESCRIPTORS + 0x200,
     AT_CMD = 0x1000,
     AT_VRAM = AT_CMD + CMD_BYTES,
     FIXED_BYTES = AT_VRAM + VRAM_BYTES,
@@ -96,7 +97,8 @@ static struct {
     int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
 
-#define DESCRIPTORS 8
+#define DESCRIPTORS 9
+#define HD_TEXELS 8 /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
 
 /* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
 static int largest = 1, target_w, target_h;
@@ -371,6 +373,49 @@ static uint64_t inflight_at;
 static int slow_at_n, slow_frames;
 #define GRACE_NS 2000000000ll
 
+/* hd_texcache: descriptor HD_TEXELS made the replacements' block, again whenever it changes. 0: off, or it cannot (a
+ * buffer texture holds at most 2^27 texels): the native 3D reads them as a storage buffer. */
+static int hd_texels(void)
+{
+    static uint32_t made_for = 0xffffffffu;
+    static int ok, said;
+    const DkMemBlock block = khdays_hd_nx_block();
+    if (!khdays_switch_settings()->hd_texcache || block == NULL) {
+        return 0;
+    }
+    if (khdays_hd_nx_changes() != made_for) {
+        uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+        const uint32_t words = dkMemBlockGetSize(block) / 4u;
+        made_for = khdays_hd_nx_changes();
+        ok = words > 0u && words <= (1u << 27);
+        if (ok) {
+            DkImageLayoutMaker maker;
+            DkImageLayout layout;
+            DkImage image;
+            DkImageView view;
+            DkSampler sampler;
+            dkImageLayoutMakerDefaults(&maker, nx.device);
+            maker.type = DkImageType_Buffer;
+            maker.format = DkImageFormat_R32_Uint;
+            maker.dimensions[0] = words;
+            dkImageLayoutInitialize(&layout, &maker);
+            dkImageInitialize(&image, &layout, block, 0);
+            dkImageViewDefaults(&view, &image);
+            dkImageDescriptorInitialize(
+                (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + HD_TEXELS * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, false,
+                false);
+            dkSamplerDefaults(&sampler);
+            dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(fixed + AT_SAMPLERS), &sampler);
+        }
+        if (!said || !ok) {
+            said = 1;
+            log_present("gpu3d: hd_texcache: the replacements through the texture cache %s (%u words)",
+                        ok ? "on" : "off, too many for a buffer texture", words);
+        }
+    }
+    return ok;
+}
+
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
 {
@@ -576,9 +621,11 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
         dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+        dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
         if (native) {
+            frame.hd_texels = hd_texels() ? HD_TEXELS + 1u : 0u;
             /* the polygons, the vertices, the texture and palette pages, the replacements */
             const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
             khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);

@@ -6,6 +6,15 @@
 
 #include "g3d_list.hlsli"
 
+// the replacements' words by their byte offsets: `hd` unless the includer reads them another way (native3d.hlsl's
+// NATIVE3D_HD_TEXELS defines HD_WORD)
+#if defined(HD_WORD)
+#define HD_WORD4(byte) uint4(HD_WORD(byte), HD_WORD((byte) + 4u), HD_WORD((byte) + 8u), HD_WORD((byte) + 12u))
+#else
+#define HD_WORD(byte) hd.Load(byte)
+#define HD_WORD4(byte) hd.Load4(byte)
+#endif
+
 static const uint G3D_MOD = 4u; // gfx/g3d.h KHDAYS_G3D_MOD: a mod's model's polygon
 // gfx/g3d.h KHDAYS_G3D_EFFECT*: a KINGDOM HEARTS II effect's triangle, blended as the GS's ALPHA byte in its pltt
 static const uint G3D_EFFECT = 0x1000000u;
@@ -71,7 +80,7 @@ float wrapf(float c, float size, uint repeat, uint flip)
 // One of the replacement's texels: 6-bit RGB in xyz, alpha 0-31 in w.
 int4 hd_at(uint4 e, int x, int y)
 {
-    const uint c = hd.Load((e.x + (uint)y * e.y + (uint)x) * 4u);
+    const uint c = HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
     const uint cut = fine != 0u ? 0u : 2u;
     return int4((int)((c & 255u) >> cut), (int)(((c >> 8) & 255u) >> cut), (int)(((c >> 16) & 255u) >> cut),
                 (int)((c >> 24) >> 3));
@@ -137,7 +146,7 @@ float4 hd_blend(Polygon p, uint4 l, float u, float v, float ss, float ts, int4 b
 int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
 {
     const uint r4 = (uint)p.replacement * 4u;
-    const uint4 e = hd.Load4(r4 * 4u);
+    const uint4 e = HD_WORD4(r4 * 4u);
     const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
     const uint rs = (p.tex >> 16) & 1u, rt = (p.tex >> 17) & 1u, fs = (p.tex >> 18) & 1u, ft = (p.tex >> 19) & 1u;
     const float ws = wrapf(s, ss, rs, fs), wt = wrapf(t, ts, rt, ft);
@@ -267,7 +276,7 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
 // cores)
 float4 effect_texel(Polygon p, float s, float t, int4 b)
 {
-    const uint4 e = hd.Load4((uint)p.replacement * 16u);
+    const uint4 e = HD_WORD4((uint)p.replacement * 16u);
     const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
     const uint rs = (p.tex >> 16) & 1u, rt = (p.tex >> 17) & 1u, fs = (p.tex >> 18) & 1u, ft = (p.tex >> 19) & 1u;
     const float fu = wrapf(s, ss, rs, fs) * (float)e.y / ss - 0.5f, fv = wrapf(t, ts, rt, ft) * (float)e.z / ts - 0.5f;
@@ -283,7 +292,7 @@ float4 effect_texel(Polygon p, float s, float t, int4 b)
         const int kx = k & 1, ky = k >> 1;
         const int x = wrap(clamp(x0 + kx, ulo, max(ulo, uhi)), (int)e.y, rs, fs);
         const int y = wrap(clamp(y0 + ky, vlo, max(vlo, vhi)), (int)e.z, rt, ft);
-        const uint w = hd.Load((e.x + (uint)y * e.y + (uint)x) * 4u);
+        const uint w = HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
         const float4 texel = float4((float)(w & 255u), (float)((w >> 8) & 255u), (float)((w >> 16) & 255u),
                                     (float)(w >> 24)) / 255.0f;
         c += texel * ((kx != 0 ? du : 1.0f - du) * (ky != 0 ? dv : 1.0f - dv));

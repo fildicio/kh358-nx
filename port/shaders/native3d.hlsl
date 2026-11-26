@@ -22,7 +22,13 @@ ByteAddressBuffer hd : register(t3, space0);
 ByteAddressBuffer polys : register(t0, space2);
 ByteAddressBuffer verts : register(t1, space2);
 ByteAddressBuffer vram : register(t2, space2); // the texture slots (512 KB), then the palette slots (96 KB)
+#if defined(NATIVE3D_HD_TEXELS)
+// the replacements read through the texture cache (native3d_tex.hlsl, the Switch's hd_texcache): a word a texel
+Buffer<uint> hd_texels : register(t3, space2);
+#define HD_WORD(byte) hd_texels[(byte) >> 2]
+#else
 ByteAddressBuffer hd : register(t3, space2);   // the replacements (host/render/gpu_hd.h)
+#endif
 #endif
 
 #include "native3d_params.hlsli"

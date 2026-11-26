@@ -479,6 +479,7 @@ int khdays_native3d_nx_zcull(void)
  * texels never change but for a changing one's, never taken as opaque). */
 static uint8_t *opaque_known; /* 0 not looked at, 1 opaque, 2 not */
 static int opaque_room;
+static int said_not; /* the not-opaque replacements logged */
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
 
 static int opaque_replacement(int32_t id)
@@ -508,16 +509,31 @@ static int opaque_replacement(int32_t id)
     if (r == NULL || r->rgba == NULL || r->width < 1 || r->height < 1 ||
         (r->info & (KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0u ||
         khdays_textures_version(id) != 0u) {
+        if (said_not < 8) {
+            ++said_not;
+            log_present("native3d: hd_3d_once: replacement %d not looked at: %s, %dx%d, info 0x%x, version %u", (int)id,
+                        r == NULL ? "none" : r->rgba == NULL ? "no texels in memory" : "kind or size", r ? r->width : 0,
+                        r ? r->height : 0, r ? (unsigned)r->info : 0u, (unsigned)khdays_textures_version(id));
+        }
         return 0;
     }
     {
         const size_t n = (size_t)r->width * (size_t)r->height;
-        size_t k = 0;
-        while (k < n && (r->rgba[k] >> 27) == 31u) { /* the alpha byte 248 or more: 31 in 5 bits */
-            ++k;
+        size_t clear = 0, between = 0;
+        unsigned lowest = 255u;
+        for (size_t k = 0; k < n; ++k) {
+            const unsigned a = r->rgba[k] >> 24;
+            clear += a < 8u;
+            between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
+            lowest = a < lowest ? a : lowest;
         }
-        if (k == n) {
+        if (clear == 0u && between == 0u) {
             opaque_known[id] = 1;
+        } else if (said_not < 8) {
+            ++said_not;
+            log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x: %zu of %zu texels clear, %zu in between "
+                        "(lowest alpha %u)",
+                        (int)id, r->width, r->height, (unsigned)r->info, clear, n, between, lowest);
         }
     }
     return opaque_known[id] == 1;

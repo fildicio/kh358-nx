@@ -127,7 +127,7 @@ static const char settings_default_file[] =
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
     "hd_3d = off            # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
     "hd_cull = cpu          # cpu: the CPU lists what reaches each tile, the HD pass skips the rest (faster); on: the GPU lists them (it hung); off: none\n"
-    "hd_2d = off            # on: the menus' 2D drawn at the HD picture's size (sharp, slow: over 100 ms at 5x); off: the DS's\n"
+    "hd_2d = off            # on: the menus' 2D (and HD text) drawn at the HD picture's size, sharp; all: the field's HUD and dialogue too (costs more); off: the DS's\n"
     "hd_3d_keep = off       # on: hd_3d stays sharp even when the GPU is too slow for it (lower frame rate); off: it falls back\n"
     "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n"
     "hd_texcache = off      # on: the 3D reads the HD textures through the GPU's texture cache (test: faster?); off: plain reads\n"
@@ -251,7 +251,11 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.hd_cull);
         }
     } else if (strcasecmp(key, "hd_2d") == 0) {
-        read_switch(key, value, &settings.hd_2d);
+        if (strcasecmp(value, "all") == 0) {
+            settings.hd_2d = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d);
+        }
     } else if (strcasecmp(key, "hd_3d_keep") == 0) {
         read_switch(key, value, &settings.hd_3d_keep);
     } else if (strcasecmp(key, "seq_late") == 0) {
@@ -389,7 +393,7 @@ void khdays_switch_settings_load(void)
                     settings.session_log ? "on" : "off");
         log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
-                    settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
+                    settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
                     settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear");
     }

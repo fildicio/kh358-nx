@@ -1297,7 +1297,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     const int scale3d = khdays_switch_settings()->hd_3d && !khdays_raster3d_nx_slow_at_n() ? scale : 1;
     /* the 2D at N (the mods' HD tiles and elements sharp) where it costs little: a menu, its 3D a few
      * polygons; the field's 2D (recomposed each frame, 16 times the dots at 4x) stays the DS's */
-    const int scale2d = khdays_switch_settings()->hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS) ? scale : 1;
+    const int hd_2d = khdays_switch_settings()->hd_2d;
+    const int scale2d = hd_2d == 2 || (hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS)) ? scale : 1;
 
     drop_early_3d();
     /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */

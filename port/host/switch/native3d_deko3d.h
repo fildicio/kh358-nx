@@ -9,17 +9,19 @@
 
 #include "../../gfx/g3d.h"
 
-/* What a picture is drawn with (gpu_native3d.h's KhdaysNative3dFrame at scale 1, 192 rows). */
+/* What a picture is drawn with (gpu_native3d.h's KhdaysNative3dFrame). */
 typedef struct KhdaysNative3dNxFrame {
-    int width;    /* the targets' columns */
+    int scale;    /* N: each DS pixel N x N of the targets' */
+    int width;    /* the targets' pixels drawn, columns x N */
+    int height;   /* 192 x N */
     int origin_x; /* the DS column of the targets' first */
     uint32_t disp3dcnt, swap_params, alpha_ref, clear_color, clear_depth, smooth, fine;
     uint32_t toon[16];
 } KhdaysNative3dNxFrame;
 
-/* Loads the shaders and makes the targets (`max_columns` x 192) on `device`, and writes the six targets'
- * image descriptors at `descriptors`, one after another. 0: it cannot (raster3d.comp draws everything). */
-int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor *descriptors);
+/* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six
+ * targets' image descriptors at `descriptors`, one after another. 0: it cannot (raster3d.comp draws everything). */
+int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkImageDescriptor *descriptors);
 
 /* How many of `list`'s polygons it draws (gpu_native3d.h's khdays_native3d_count). */
 int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden);

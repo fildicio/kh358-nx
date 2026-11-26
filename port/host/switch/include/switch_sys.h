@@ -82,7 +82,9 @@ typedef struct {
     int hd_graphics;      /* 1: the mods' models and textures drawn (KHDAYS_HOST_HD_GRAPHICS); the GPU's 3D only */
     int native3d;         /* 1: the GPU's own triangles draw the 3D (native3d_deko3d.c), raster3d.comp the rest */
     int hd_picture;       /* 1: the GPU makes the one-screen picture at the display's size (onescreen_deko3d.c) */
-    int hd_scale;         /* the HD picture's N (DS pixels to its texels): 0 the display's (3 handheld, 5 docked) */
+    int hd_scale;         /* the HD picture's N (DS pixels to its texels): 0 the display's (4 handheld, 5 docked) */
+    int hd_3d;            /* the HD picture's 3D drawn at its N (0: at the DS's, grown) */
+    int hd_cull;          /* the HD pass's tiles list the shapes and pieces reaching them first */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

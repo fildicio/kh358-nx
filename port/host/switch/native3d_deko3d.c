@@ -93,7 +93,7 @@ static struct {
     DkShader vs, ps, ps_z, rear_vs, rear_ps, pack;
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
-    int max_columns;
+    int max_width, max_height;
     int outputs; /* the prepared picture's OUT_* */
 } n3;
 
@@ -143,7 +143,7 @@ static int corners_room(uint32_t bytes)
     return 1;
 }
 
-int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor *descriptors)
+int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkImageDescriptor *descriptors)
 {
     const unsigned code_bytes = native3d_vert_dksh_size + native3d_frag_dksh_size + native3d_z_frag_dksh_size +
                                 native3d_rear_vert_dksh_size + native3d_rear_frag_dksh_size +
@@ -152,7 +152,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor 
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
     n3.device = device;
-    n3.max_columns = max_columns;
+    n3.max_width = max_width;
+    n3.max_height = max_height;
     n3.code = khdays_nx_make_block(device, code_bytes,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -174,8 +175,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_columns, DkImageDescriptor 
         dkImageLayoutMakerDefaults(&maker, device);
         maker.flags = i < TARGETS ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore : DkImageFlags_UsageRender;
         maker.format = i < TARGETS ? formats[i] : DkImageFormat_ZF32_X24S8;
-        maker.dimensions[0] = (uint32_t)max_columns;
-        maker.dimensions[1] = H;
+        maker.dimensions[0] = (uint32_t)max_width;
+        maker.dimensions[1] = (uint32_t)max_height;
         dkImageLayoutInitialize(&layout[i], &maker);
         at = ALIGN(at, dkImageLayoutGetAlignment(&layout[i]));
         offset[i] = at;
@@ -593,7 +594,8 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
 {
     static int said;
     uint32_t bytes;
-    if (n3.images == NULL || frame->width < 1 || frame->width > n3.max_columns) {
+    if (n3.images == NULL || frame->scale < 1 || frame->width < 1 || frame->width > n3.max_width ||
+        frame->height < 1 || frame->height > n3.max_height) {
         return 0;
     }
     n3.outputs = ((frame->clear_color >> 16) & 31u) == 0u || (frame->disp3dcnt & 0x4000u) ? OUT_FIRST : 0;
@@ -661,9 +663,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     int bound_key = 0x7fffffff, reference = -1;
     Params pr;
     memset(&pr, 0, sizeof(pr));
-    pr.scale = 1;
+    pr.scale = (uint32_t)frame->scale;
     pr.width = (uint32_t)frame->width;
-    pr.height = H;
+    pr.height = (uint32_t)frame->height;
     pr.disp3dcnt = frame->disp3dcnt;
     pr.swap_params = frame->swap_params;
     pr.alpha_ref = frame->alpha_ref;
@@ -673,10 +675,12 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     pr.origin_x = frame->origin_x;
     pr.fine = frame->fine;
     pr.outputs = (uint32_t)n3.outputs;
-    /* a DS pixel's column and row to the clip space's -1..1, row 0 at -1 (deko3d's upper-left origin) */
-    pr.to_clip[0] = 2.0f / (float)frame->width;
-    pr.to_clip[1] = -2.0f * (float)frame->origin_x / (float)frame->width - 1.0f;
-    pr.to_clip[2] = -2.0f / (float)H; /* the same as the PC: the tested Switch picture was upside down otherwise */
+    /* a DS pixel's column and row to the clip space's -1..1, row 0 at -1 (deko3d's upper-left origin);
+     * gpu_native3d.c's, N target pixels a DS pixel */
+    pr.to_clip[0] = 2.0f * (float)frame->scale / (float)frame->width;
+    pr.to_clip[1] = -2.0f * (float)frame->origin_x * (float)frame->scale / (float)frame->width - 1.0f;
+    /* the same as the PC: the tested Switch picture was upside down otherwise */
+    pr.to_clip[2] = -2.0f * (float)frame->scale / (float)frame->height;
     pr.to_clip[3] = 1.0f;
     memcpy(pr.toon, frame->toon, sizeof(pr.toon));
     memcpy(dkMemBlockGetCpuAddr(n3.params), &pr, sizeof(pr));
@@ -686,8 +690,8 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     dkCmdBufBindRenderTargets(cmd, views, TARGETS, &n3.depth_view);
     {
-        const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)H, 0.0f, 1.0f};
-        const DkScissor scissor = {0, 0, (uint32_t)frame->width, H};
+        const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)frame->height, 0.0f, 1.0f};
+        const DkScissor scissor = {0, 0, (uint32_t)frame->width, (uint32_t)frame->height};
         DkRasterizerState raster;
         DkVtxAttribState attrib;
         const DkVtxBufferState stride = {2u * sizeof(uint32_t), 0};
@@ -786,7 +790,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, &buffers[2], 1);
         dkCmdBufBindUniformBuffers(cmd, DkStage_Compute, 0, &params, 1);
         dkCmdBufBindImages(cmd, DkStage_Compute, 0, images, TARGETS + 2);
-        dkCmdBufDispatchCompute(cmd, ((uint32_t)frame->width + 7u) / 8u, (H + 7u) / 8u, 1);
+        dkCmdBufDispatchCompute(cmd, ((uint32_t)frame->width + 7u) / 8u, ((uint32_t)frame->height + 7u) / 8u, 1);
     }
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
 }

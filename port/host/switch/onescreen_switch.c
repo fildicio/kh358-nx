@@ -1091,7 +1091,7 @@ static int stage_package(const KhdaysFramePackage *p, unsigned want)
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
     }
     if (settings->gpu2d) {
-        submitted = khdays_compose2d_nx_submit(p, want, &current2d); /* compose2d.hlsl for the engines */
+        submitted = khdays_compose2d_nx_submit(p, want, &current2d, 1); /* compose2d.hlsl for the engines */
     }
     compose_ms += seconds_now() - at;
     return submitted;
@@ -1266,6 +1266,8 @@ static int hd_scale(void)
     return n < 1 ? 1 : n > 6 ? 6 : n;
 }
 
+#define HD_2D_POLYS 64 /* a menu's 3D at most (the load menu's 1), the field's hundreds */
+
 static int hd_largest(void)
 {
     const int set = khdays_switch_settings()->hd_scale;
@@ -1293,6 +1295,9 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     unsigned current = 0;
     int drawn = 0;
     const int scale3d = khdays_switch_settings()->hd_3d ? scale : 1;
+    /* the 2D at N (the mods' HD tiles and elements sharp) where it costs little: a menu, its 3D a few
+     * polygons; the field's 2D (recomposed each frame, 16 times the dots at 4x) stays the DS's */
+    const int scale2d = khdays_switch_settings()->hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS) ? scale : 1;
 
     drop_early_3d();
     /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
@@ -1301,7 +1306,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     khdays_sequence_nx_draw(p);
     khdays_hd_nx_sync(p);
-    if (!khdays_compose2d_nx_submit(p, need, &current)) {
+    if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
     }
@@ -1325,7 +1330,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     op.width = (uint32_t)(columns * scale);
     op.height = (uint32_t)(H * scale);
     op.has3d = (uint32_t)drawn;
-    op.scale2d = 1u; /* compose2d's screens are the DS's own */
+    op.scale2d = (uint32_t)scale2d; /* compose2d's screens: at N, or the DS's own */
     op.cull = (uint32_t)khdays_switch_settings()->hd_cull;
     op.scale3d = (uint32_t)scale3d; /* raster3d's 3D: at N, or the DS's read at its nearest texel */
     op.width3d = (uint32_t)(columns * scale3d);
@@ -1421,6 +1426,9 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     int columns, staged = 0, submitted = 0;
     if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_3d) {
         khdays_raster3d_nx_largest(hd_largest()); /* before raster3d makes its targets */
+    }
+    if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_2d) {
+        khdays_compose2d_nx_largest(hd_largest()); /* before compose2d makes its images */
     }
     hd_settle();
     if (!(p->wants & KHDAYS_WANT_2D) || !(p->wants & KHDAYS_WANT_SITUATION)) {

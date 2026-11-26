@@ -4,7 +4,8 @@
  * same as the CPU does: KDF_SPLIT | KDF_FINE, the DS's 256 columns (KD_WIDE 0), engine A's 3D the
  * package's own 256-wide layer3d (source3d 1). The upload follows host/render/gfx_render.c's: each
  * engine's description, then its palettes, its elements and the parts they leave out; each area of the
- * 2D memory in a buffer of its own, followed by its HD tiles' map (all zero here: no HD 2D yet).
+ * 2D memory in a buffer of its own, followed by its HD tiles' map (the package's hd2d: the mods' HD 2D,
+ * which the HD picture's 2D, composed at its N, shows sharp).
  *
  * The elements' images are read from hd_deko3d.c's buffer (compose2d.hlsl's KD_EL_TEXEL), which
  * onescreen_switch.c fills before handing the frame.
@@ -63,8 +64,8 @@ static const struct {
     {KHDAYS_2D_AOBJEXT, 1}, {KHDAYS_2D_BBGEXT, 2}, {KHDAYS_2D_BOBJEXT, 1}, {KHDAYS_2D_VRAM, 8},
 };
 
-/* An area's buffer: its pages, then a word per 32 bytes of them (the HD tiles' map, kept zero: none
- * replaced). The VRAM display's also has room past a bank shown from its last 32 KB (KD_VRAM16 reads
+/* An area's buffer: its pages, then a word per 32 bytes of them (the HD tiles' map: the package's hd2d
+ * for the engines' BG and OBJ areas, zero for the rest). The VRAM display's also has room past a bank shown from its last 32 KB (KD_VRAM16 reads
  * 96 KB from the bank's start), zero as well. */
 static uint32_t area_bytes(int a)
 {
@@ -94,21 +95,32 @@ static struct {
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
+    uint32_t hd_version[KHDAYS_FRAME_HD2D_PAGES], hd_entries;
+    uint8_t hd_used[KHDAYS_FRAME_HD2D_PAGES]; /* a map page with a tile replaced */
     int version_valid;
+    int largest, scale; /* the images' N (made for), the pending composition's */
     unsigned dispatched; /* the engines the pending submit composes (0: both reused, no fence) */
 } nx;
 
 /* What each engine's image was composed from: its description buffer, its pages' versions, the HD
  * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
 static struct {
-    int valid;
+    int valid, scale;
     uint32_t bytes, hd_changes;
     uint32_t pages[KHDAYS_FRAME_2D_PAGES];
+    uint32_t hd_pages[KHDAYS_FRAME_HD2D_PAGES];
     uint8_t desc[DESC_ROOM];
 } made[2];
 static uint8_t built[DESC_ROOM];
 static uint8_t layer3d_made[SCREEN_BYTES];
 static int layer3d_valid;
+
+void khdays_compose2d_nx_largest(int scale)
+{
+    if (nx.state == 0 && scale > nx.largest) {
+        nx.largest = scale;
+    }
+}
 
 static void give_up(const char *why)
 {
@@ -163,8 +175,11 @@ static int open_nx(void)
     maker.dimensions[1] = 8;
     dkImageLayoutInitialize(&dummy_layout, &maker);
     maker.format = DkImageFormat_RGBA8_Unorm;
-    maker.dimensions[0] = W;
-    maker.dimensions[1] = H;
+    if (nx.largest < 1) {
+        nx.largest = 1;
+    }
+    maker.dimensions[0] = W * (uint32_t)nx.largest;
+    maker.dimensions[1] = H * (uint32_t)nx.largest;
     dkImageLayoutInitialize(&out_layout, &maker);
     align = dkImageLayoutGetAlignment(&out_layout);
     align = dkImageLayoutGetAlignment(&dummy_layout) > align ? dkImageLayoutGetAlignment(&dummy_layout) : align;
@@ -236,12 +251,20 @@ static const int engine_areas[2][5] = {{ABG, AOBJ, ABGEXT, AOBJEXT, VRAM}, {BBG,
 
 /* Whether engine `e`'s image, composed from made[e], is what package `p` composes (its description
  * buffer already in `built`, `bytes` long). */
-static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same)
+static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same, int scale)
 {
-    if (!made[e].valid || made[e].bytes != bytes || (e == 0 && !layer3d_same)) {
+    if (!made[e].valid || made[e].scale != scale || made[e].bytes != bytes || (e == 0 && !layer3d_same)) {
         return 0;
     }
-    if (p->desc2d[e][KD_ELEMENTS] != 0 && made[e].hd_changes != khdays_hd_nx_changes()) {
+    int hd_used = p->desc2d[e][KD_ELEMENTS] != 0;
+    for (int k = 0; k < 2; ++k) {
+        const int a = engine_areas[e][k];
+        for (int n = 0; n < area[a].pages; ++n) {
+            hd_used |= nx.hd_used[area[a].first + n];
+        }
+    }
+    /* the pictures moved: an element's image or an HD tile's may read others */
+    if (hd_used && made[e].hd_changes != khdays_hd_nx_changes()) {
         return 0;
     }
     for (int k = 0; k < 5; ++k) {
@@ -250,12 +273,15 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
             if (made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n]) {
                 return 0;
             }
+            if (a <= BOBJ && made[e].hd_pages[area[a].first + n] != p->hd2d_version[area[a].first + n]) {
+                return 0;
+            }
         }
     }
     return memcmp(made[e].desc, built, bytes) == 0;
 }
 
-int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current)
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
     DkGpuAddr fixed_gpu;
@@ -264,7 +290,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     int layer3d_same;
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
-    if (nx.state < 0 || hd.size == 0) {
+    if (nx.state < 0 || hd.size == 0 || scale < 1) {
         return 0;
     }
     if (nx.state == 0) {
@@ -273,7 +299,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             return 0;
         }
         nx.state = 1;
-        log_present("gpu2d: the GPU composes the 2D (compose2d.comp, %u bytes of code)", compose2d_comp_dksh_size);
+        log_present("gpu2d: the GPU composes the 2D (compose2d.comp, %u bytes of code), up to %dx",
+                    compose2d_comp_dksh_size, nx.largest);
+    }
+    if (scale > nx.largest) {
+        return 0;
     }
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
         return 0;
@@ -288,21 +318,24 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
             return 0; /* more elements than the room: the CPU composes this frame */
         }
-        if (engine_same(p, e, desc_bytes[e], layer3d_same)) {
+        if (engine_same(p, e, desc_bytes[e], layer3d_same, scale)) {
             *current |= 1u << e; /* its image is this package's already */
         } else if (want & (1u << e)) {
             /* composed now: what it is made from kept, its description handed to the GPU */
             dispatch |= 1u << e;
             *current |= 1u << e;
             made[e].valid = 1;
+            made[e].scale = scale;
             made[e].bytes = desc_bytes[e];
             made[e].hd_changes = khdays_hd_nx_changes();
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
+            memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
         }
     }
     nx.dispatched = dispatch;
+    nx.scale = scale;
     nx.pending = 1;
     if (dispatch == 0) {
         return 1; /* nothing to compose: the images (and their copies) are this package's */
@@ -318,6 +351,31 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
     }
+    /* the HD tiles' maps that changed, after their areas' pages (gfx_render.c's); a picture past the
+     * GPU's table read as none (its tile the DS's own) */
+    {
+        const uint32_t entries = khdays_hd_nx_entries();
+        const int all = !nx.version_valid || entries != nx.hd_entries;
+        nx.hd_entries = entries;
+        for (int a = 0; a <= BOBJ; ++a) {
+            for (int n = 0; n < area[a].pages; ++n) {
+                const int page = area[a].first + n;
+                if (all || nx.hd_version[page] != p->hd2d_version[page]) {
+                    const uint32_t *from = p->hd2d + (size_t)page * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+                    uint32_t *to = (uint32_t *)(fixed + nx.area_at[a] + (size_t)area[a].pages * PAGE) +
+                                   (size_t)n * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+                    uint32_t used = 0;
+                    for (uint32_t k = 0; k < KHDAYS_FRAME_HD2D_PAGE_WORDS; ++k) {
+                        const uint32_t word = from[k];
+                        to[k] = word != 0u && (word >> 20) - 1u >= entries ? 0u : word;
+                        used |= to[k];
+                    }
+                    nx.hd_version[page] = p->hd2d_version[page];
+                    nx.hd_used[page] = used != 0u;
+                }
+            }
+        }
+    }
     nx.version_valid = 1;
     if ((dispatch & 1u) && !layer3d_same) {
         memcpy(fixed + AT_LAYER3D, p->layer3d, SCREEN_BYTES);
@@ -328,9 +386,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     for (int e = 0; e < 2; ++e) {
         Compose2dParams cp;
         memset(&cp, 0, sizeof(cp));
-        cp.scale = 1;
-        cp.width = W;
-        cp.height = H;
+        cp.scale = (uint32_t)scale;
+        cp.width = W * (uint32_t)scale;
+        cp.height = H * (uint32_t)scale;
         cp.source3d = e == 0 ? 1u : 0u; /* the CPU's: engine A's layer3d, B none */
         cp.fine = 1;
         cp.scale3d = 1;
@@ -372,13 +430,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 6);
-            dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
+            dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         for (int e = 0; e < 2; ++e) {
             DkImageView view;
-            if (!(dispatch & (1u << e))) {
-                continue; /* its copy is the reused image's already */
+            if (!(dispatch & (1u << e)) || scale != 1) {
+                continue; /* its copy is the reused image's already; at N only the pass reads it */
             }
             const DkImageRect rect = {0, 0, 0, W, H, 1};
             const DkCopyBuf dst = {dkMemBlockGetGpuAddr(nx.screens) + (DkGpuAddr)e * SCREEN_BYTES, 0, 0};
@@ -416,13 +474,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         give_up("the GPU did not finish the 2D in 100 ms");
         return 0;
     }
-    if (out_a == NULL || out_b == NULL) {
-        return 1;
+    if (out_a != NULL && out_b != NULL && nx.scale != 1) {
+        return 0; /* composed at N for the HD picture: no DS-sized copy */
     }
     screens = (const uint8_t *)dkMemBlockGetCpuAddr(nx.screens);
     armDCacheFlush((void *)screens, 2 * SCREEN_BYTES + 32u);
-    memcpy(out_a, screens, SCREEN_BYTES);
-    memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
+    if (out_a != NULL && out_b != NULL) {
+        memcpy(out_a, screens, SCREEN_BYTES);
+        memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
+    }
     if (nx.dispatched != 0) {
         /* the GPU's own time for both engines (reports are {value, timestamp}, 614.4 MHz ticks) */
         static uint64_t ticks;
@@ -430,7 +490,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
         ticks += stamp[3] - stamp[1];
         if (++composed == 300) {
-            log_present("gpu2d: the GPU's own time %.2f ms each", (double)ticks / 614400.0 / 300.0);
+            log_present("gpu2d: the GPU's own time %.2f ms each (the last at %dx)", (double)ticks / 614400.0 / 300.0,
+                        nx.scale);
             ticks = 0;
             composed = 0;
         }

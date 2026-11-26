@@ -17,14 +17,18 @@ extern "C" {
  * image was last composed, and returns at once; `current` gets the engines whose image is then this
  * package's (composed now or reused). 0: not handed (the CPU should compose); after a failure that
  * cannot pass it always returns 0. */
-int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current);
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale);
+
+/* The largest N the 2D is composed at (`scale` of submit: each DS pixel N x N, then no copy for the CPU, only
+ * the images): its images are made for it at the first submit, so it is said before. */
+void khdays_compose2d_nx_largest(int scale);
 
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
 
-/* Engine `e`'s image (RGBA8, 256 x 192, the split form's words), for onescreen_deko3d.c to read once
+/* Engine `e`'s image (RGBA8, 256 x 192 at the submit's N, the split form's words), for onescreen_deko3d.c to read once
  * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
 const DkImage *khdays_compose2d_nx_image(int e);
 /* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */

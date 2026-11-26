@@ -45,6 +45,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
 /* The prepared picture's draws (said in raster3d_deko3d.c's timing line). */
 int khdays_native3d_nx_draws(void);
 
+/* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
+extern int khdays_native3d_nx_once;
+
 /* Where the GPU reports the time its draws end, before the pack (0: not reported); raster3d_deko3d.c's. */
 extern DkGpuAddr khdays_native3d_nx_stamp;
 

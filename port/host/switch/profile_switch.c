@@ -85,7 +85,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_scale: the display's */
     1,   /* hd_3d: the 3D as sharp as the picture */
     1,   /* hd_cull: the HD pass's tiles skip what does not reach them */
-    1,   /* hd_2d: the menus' 2D sharp */
+    0,   /* hd_2d: off, at 5x the GPU took over 100 ms for the 2D and handed it to the CPU */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -122,7 +122,7 @@ static const char settings_default_file[] =
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
     "hd_3d = on             # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
     "hd_cull = on           # on: the HD pass skips, a tile at a time, what does not reach it (faster); off: if it hangs\n"
-    "hd_2d = on             # on: the menus' 2D drawn at the HD picture's size (sharp, the mods' HD 2D); off: the DS's\n";
+    "hd_2d = off            # on: the menus' 2D drawn at the HD picture's size (sharp, slow: over 100 ms at 5x); off: the DS's\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)

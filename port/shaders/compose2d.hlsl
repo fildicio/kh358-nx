@@ -138,6 +138,12 @@ uint layer3d_at(uint x, int row)
 #define KD_LEFT_OUT_CELL(c) (KD_DESC(KD_LEFT_OUT) != 0u ? (desc.Load((KD_LEFT_AT + ((c) >> 5)) * 4u) >> ((c) & 31u)) & 1u : 0u)
 #define KD_LEFT_OUT_OBJ(i) (KD_DESC(KD_LEFT_OUT) != 0u ? (desc.Load((KD_LEFT_AT + KE_LEFT_CELL_WORDS + ((i) >> 5)) * 4u) >> ((i) & 31u)) & 1u : 0u)
 
+// hd_2d_rows (`part` bit 26): after the parts left out, each row's sprites, four words a row (compose2d_deko3d.c)
+#define KD_ROWS_AT (KD_LEFT_AT + (KD_DESC(KD_LEFT_OUT) != 0u ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u))
+#define KD_SPRITE_ROW(row, k) \
+    (((part >> 26) & 1u) != 0u && (uint)(row) < 192u ? desc.Load((KD_ROWS_AT + (uint)(row) * 4u + (k)) * 4u) : 0xffffffffu)
+#define KD_LOWEST_BIT(b) firstbitlow(b)
+
 #include "../gfx/compose.h"
 
 float channel8(uint c6)

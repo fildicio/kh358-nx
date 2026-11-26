@@ -47,6 +47,7 @@ void log_present(const char *format, ...);
 #define ONCE_SCALE_LEAST 2 /* 2x too: hd_2d_scale 2 composed every pixel in full, as costly as 3x once */
 #define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
+#define ROW_WORDS (192u * 4u) /* hd_2d_rows: a row's 128 sprites in four words */
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
 #define WAIT_NS 100000000ll
 
@@ -228,9 +229,11 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
 {
     uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
-    const int left = p->desc2d[e][KD_LEFT_OUT] != 0;
+    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = khdays_switch_settings()->hd_2d_rows;
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
-    if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) > DESC_ROOM) {
+    if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) +
+            (rows ? ROW_WORDS * 4u : 0u) >
+        DESC_ROOM) {
         return 0;
     }
     memcpy(desc, p->desc2d[e], sizeof(desc));
@@ -257,6 +260,25 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
         n += KE_LEFT_CELL_WORDS * 4u;
         memcpy(out + n, p->left_out_obj[e], KE_LEFT_OBJ_WORDS * 4u);
         n += KE_LEFT_OBJ_WORDS * 4u;
+    }
+    if (rows) {
+        /* hd_2d_rows: each row's sprites (compose.h's KD_SPRITE_ROW), as kd_sprites' first test picks them,
+         * so a pixel visits those, not all 128 */
+        uint32_t *mask = (uint32_t *)(out + n);
+        memset(mask, 0, ROW_WORDS * 4u);
+        for (uint32_t i = 0; i < 128u; ++i) {
+            const uint32_t base = KD_SPRITES + i * KD_SPRITE_WORDS, box = desc[base + KDS_BOX];
+            if (!(desc[base + KDS_SIZE] & KDS_SHOWN)) {
+                continue;
+            }
+            for (uint32_t d = 0; d < ((box >> 16) & 0xffu); ++d) {
+                const uint32_t row = ((box & 0xffu) + d) & 0xffu;
+                if (row < H) {
+                    mask[row * 4u + (i >> 5)] |= 1u << (i & 31u);
+                }
+            }
+        }
+        n += ROW_WORDS * 4u;
     }
     return n;
 }
@@ -418,9 +440,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
-        cp.part = (once ? PASS_READ : PASS_EACH) << 24; /* from the top-left */
+        const uint32_t rows = khdays_switch_settings()->hd_2d_rows ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
+        cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
-        cp.part = PASS_DOTS << 24;
+        cp.part = PASS_DOTS << 24 | rows;
         memcpy(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u, &cp, sizeof(cp));
     }
 

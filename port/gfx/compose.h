@@ -513,7 +513,16 @@ KD_FN KdSprite kd_sprites(int x, int row)
     acc.prio = 0u;
     acc.mode = 0u;
     acc.window = 0u;
+#ifdef KD_SPRITE_ROW
+    /* only the sprites whose box reaches the row (KD_SPRITE_ROW: four words of 32, a bit a sprite), in OAM order */
+    for (uint k = 0u; k < 4u; ++k) {
+        uint bits = KD_SPRITE_ROW(row, k);
+        while (bits != 0u) {
+            i = (int)(k * 32u + KD_LOWEST_BIT(bits));
+            bits &= bits - 1u;
+#else
     for (i = 0; i < 128; ++i) {
+#endif
         const uint base = KD_SPRITES + (uint)i * KD_SPRITE_WORDS;
         const uint size = KD_DESC(base + KDS_SIZE);
         uint box, dy, bw, bh, w, h, tx, ty, color, mode, prio;
@@ -568,6 +577,9 @@ KD_FN KdSprite kd_sprites(int x, int row)
             acc.prio = prio;
             acc.mode = mode;
         }
+#ifdef KD_SPRITE_ROW
+        }
+#endif
     }
     return acc;
 }

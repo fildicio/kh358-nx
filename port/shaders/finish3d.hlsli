@@ -124,6 +124,11 @@ uint over3d(uint hud, uint world)
 }
 
 #ifdef FINISH3D_SCALED
+// An includer that keeps the finished texels it reads (onescreen.hlsl, a tile's) defines it to read them there.
+#ifndef FINISHED3D_KEPT
+#define FINISHED3D_KEPT(x, y) finished3d((x), (y))
+#endif
+
 // The finished 3D at (px, py) of its targets' texels (their middles at .5): the nearest texel, or with
 // smooth3d the four nearest weighed by place and by their alpha (a texel without 3D gives no colour),
 // the flag "over the 2D" the nearest's. For a 2D drawn finer than the 3D.
@@ -131,7 +136,7 @@ uint finished3d_at(float px, float py)
 {
     const int w = (int)FINISH3D_WIDTH, h = (int)FINISH3D_HEIGHT;
     if (smooth3d == 0u) {
-        return finished3d(clamp((int)floor(px), 0, w - 1), clamp((int)floor(py), 0, h - 1));
+        return FINISHED3D_KEPT(clamp((int)floor(px), 0, w - 1), clamp((int)floor(py), 0, h - 1));
     }
     const int x0 = (int)floor(px - 0.5f), y0 = (int)floor(py - 0.5f);
     const float fx = px - 0.5f - (float)x0, fy = py - 0.5f - (float)y0;
@@ -139,10 +144,10 @@ uint finished3d_at(float px, float py)
     const int ay = clamp(y0, 0, h - 1), by = clamp(y0 + 1, 0, h - 1);
     uint c[4];
     float weight[4];
-    c[0] = finished3d(ax, ay);
-    c[1] = finished3d(bx, ay);
-    c[2] = finished3d(ax, by);
-    c[3] = finished3d(bx, by);
+    c[0] = FINISHED3D_KEPT(ax, ay);
+    c[1] = FINISHED3D_KEPT(bx, ay);
+    c[2] = FINISHED3D_KEPT(ax, by);
+    c[3] = FINISHED3D_KEPT(bx, by);
     weight[0] = (1.0f - fx) * (1.0f - fy);
     weight[1] = fx * (1.0f - fy);
     weight[2] = (1.0f - fx) * fy;

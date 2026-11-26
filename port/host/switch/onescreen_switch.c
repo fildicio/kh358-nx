@@ -1238,7 +1238,7 @@ static int hd_unsettled_2d, hd_unsettled_3d; /* the last HD picture's 2D and 3D,
 /* The CPU's side of the last HD picture's 2D and 3D (their fences waited, the 3D's timing taken): done
  * before anything submits them again. Usually long done on the GPU, so no wait. */
 /* the window's frame, since the last report (seconds): hd_frame's steps, then the settle's wait and prepare */
-static double hd_split_ms[9];
+static double hd_split_ms[10];
 
 static void hd_settle(void)
 {
@@ -1456,11 +1456,11 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     if (++hd_frames % 300 == 0) {
         log_present("hd: the window thread's split (ms each): GPU idle wait %.1f, sequences %.1f, HD pictures "
                     "upload %.1f (%.2f MB), 2D submit %.1f, 3D submit %.1f, picture %.1f, present %.1f; before it: "
-                    "2D and 3D settle wait %.1f, prepare %.1f (hd_pipeline %s)",
+                    "2D and 3D settle wait %.1f, prepare %.1f (hd_pipeline %s); the whole frame %.1f",
                     hd_split_ms[0] / 0.3, hd_split_ms[1] / 0.3, hd_split_ms[2] / 0.3,
                     (double)khdays_hd_nx_filled_bytes() / 300.0 / 1048576.0, hd_split_ms[3] / 0.3,
                     hd_split_ms[4] / 0.3, hd_split_ms[5] / 0.3, hd_split_ms[6] / 0.3, hd_split_ms[7] / 0.3,
-                    hd_split_ms[8] / 0.3, khdays_switch_settings()->hd_pipeline ? "on" : "off");
+                    hd_split_ms[8] / 0.3, khdays_switch_settings()->hd_pipeline ? "on" : "off", hd_split_ms[9] / 0.3);
         memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",
@@ -1475,7 +1475,16 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
 /* The window thread's one-screen frame: the package the newest finished one, taken under the
  * mailbox's swap (window_switch.c). What the composition says the frame is decides the present's
  * path: a picture of one screen made here, or both screens self-composed as they are. */
+static void switch_frame(const KhdaysFramePackage *p);
+
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
+{
+    const double at = seconds_now();
+    switch_frame(p);
+    hd_split_ms[9] += seconds_now() - at;
+}
+
+static void switch_frame(const KhdaysFramePackage *p)
 {
     int columns, staged = 0, submitted = 0;
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
@@ -1519,6 +1528,12 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         early_3d(p, columns);
     }
     khdays_onescreen_switch_flush();
+    if (pipelined) {
+        /* the KH2 HUD's pictures: the CPU's own memory (hd_frame's sync copies them), drawn while the GPU works */
+        const double at = seconds_now();
+        khdays_sequence_nx_draw(p);
+        hd_split_ms[1] += seconds_now() - at;
+    }
     prepare_at = seconds_now();
     khdays_onescreen_prepare(p, columns, &composition, &draw);
     hd_split_ms[8] += seconds_now() - prepare_at;

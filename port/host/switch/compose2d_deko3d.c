@@ -470,8 +470,10 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         return 0;
     }
     nx.pending = 0;
-    if (nx.dispatched != 0 && dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
-        give_up("the GPU did not finish the 2D in 100 ms");
+    if (nx.dispatched != 0 && dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success &&
+        dkFenceWait(&nx.fence, 2000000000ll) != DkResult_Success) {
+        /* the GPU busy (a slow 3D before it) ends in the grace; one that hung does not */
+        give_up("the GPU did not finish the 2D in 2 seconds (hung)");
         return 0;
     }
     if (out_a != NULL && out_b != NULL && nx.scale != 1) {

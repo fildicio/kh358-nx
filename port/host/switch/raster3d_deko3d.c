@@ -365,8 +365,11 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 }
 
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
-static int inflight_columns;
+static int inflight_columns, inflight_scale;
 static uint64_t inflight_at;
+/* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 from then on */
+static int slow_at_n, slow_frames;
+#define GRACE_NS 2000000000ll
 
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
@@ -594,6 +597,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
     inflight_columns = columns;
+    inflight_scale = scale;
     inflight_at = at;
     timing.polys = list->npolys;
     return 1;
@@ -608,8 +612,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     inflight_columns = 0;
     timing.overlap += at - inflight_at; /* the CPU's own work while the GPU drew */
-    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success) {
-        give_up("the GPU did not finish the 3D in 100 ms");
+    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success &&
+        dkFenceWait(&nx.fence, GRACE_NS) != DkResult_Success) {
+        /* slow work ends in the grace; a GPU that hung does not */
+        give_up("the GPU did not finish the 3D in 2 seconds (hung)");
         return 0;
     }
     timing.gpu += ticks_since(&at);
@@ -617,9 +623,21 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     {
         /* each report is {value, timestamp}; the spans are the GPU's own time, not the wait */
         const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+        const double native_ms = (double)(stamp[3] - stamp[1]) / GPU_TICKS_PER_MS;
+        const double compute_ms = (double)(stamp[5] - stamp[3]) / GPU_TICKS_PER_MS;
+        const double total_ms = (double)(stamp[7] - stamp[1]) / GPU_TICKS_PER_MS;
         timing.native_ticks += stamp[3] - stamp[1];
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
+        if (inflight_scale > 1 && !slow_at_n) {
+            slow_frames = total_ms > 60.0 ? slow_frames + 1 : 0;
+            if (total_ms > 100.0 || slow_frames >= 3) {
+                slow_at_n = 1;
+                log_present("gpu3d: the 3D at %dx took %.1f ms on the GPU (native %.1f, compute %.1f, %d polys): "
+                            "the 3D at 1x from now on",
+                            inflight_scale, total_ms, native_ms, compute_ms, timing.polys);
+            }
+        }
     }
     if (out != NULL && !unfinished) {
         memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
@@ -648,6 +666,11 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
                             uint32_t *out)
 {
     return khdays_raster3d_nx_submit(p, list, columns, origin, 1) && khdays_raster3d_nx_collect(out);
+}
+
+int khdays_raster3d_nx_slow_at_n(void)
+{
+    return slow_at_n;
 }
 
 int khdays_raster3d_nx_given_up(void)

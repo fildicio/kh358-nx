@@ -85,7 +85,7 @@ typedef struct {
     int hd_scale;         /* the HD picture's N (DS pixels to its texels): 0 the display's (4 handheld, 5 docked) */
     int hd_3d;            /* the HD picture's 3D drawn at its N (0: at the DS's, grown) */
     int hd_cull;          /* the HD pass's tiles list the shapes and pieces reaching them first (1 the GPU, 2 the CPU) */
-    int hd_2d;            /* the HD picture's menus' 2D composed at its N (the mods' HD 2D sharp) */
+    int hd_2d;            /* the HD picture's 2D composed at its N (the mods' HD 2D sharp): 1 menus, 2 the field too */
     int hd_3d_keep;       /* the HD 3D kept at N when the GPU is slow (else it falls to the DS's) */
     int seq_late;         /* the native 3D draws past the sequences, the compute only those after it */
     int hd_texcache;      /* the native 3D reads the replacements' texels through the texture cache */

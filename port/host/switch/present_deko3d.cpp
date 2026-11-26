@@ -237,10 +237,13 @@ constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + 2 * DK_SAMPLER_DESCRI
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
 
-/* The picture's pieces in display pixels: the DS's stacked pair, kept whole and centred. */
+/* The two screens shown side by side (the one-screen rule's SIDE_BY_SIDE: a menu on both), not stacked. */
+int side_by_side;
+
+/* The picture's pieces in display pixels: the DS's pair, kept whole and centred. */
 void picture_rects(float rects[3][4])
 {
-    const KhdaysTwoScreensLayout layout = khdays_two_screens_layout(0, 256, 256.0f, 256.0f);
+    const KhdaysTwoScreensLayout layout = khdays_two_screens_layout(side_by_side, 256, 256.0f, 256.0f);
     const float scale = present.width / (float)layout.width < present.height / (float)layout.height
                             ? present.width / (float)layout.width
                             : present.height / (float)layout.height;
@@ -579,12 +582,18 @@ void khdays_present_stop(void)
 
 void khdays_present_frame(const void *upper, const void *lower)
 {
+    khdays_present_frame_side(upper, lower, 0);
+}
+
+void khdays_present_frame_side(const void *upper, const void *lower, int side)
+{
     const unsigned staging = present.staging_next;
     uint8_t *slot;
     int image;
     if (!present.ready) {
         return;
     }
+    side_by_side = side != 0;
     follow_mode();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
     /* the quads at the display's size now (khdays_present_one rewrites the first two) */

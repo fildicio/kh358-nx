@@ -16,6 +16,7 @@
 
 #include "../../gfx/character_shadow.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
@@ -456,14 +457,71 @@ static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key
     return 1;
 }
 
+/* hd_3d_once: whether replacement `id`'s texels are all opaque (alpha 31 in the shader's 5 bits), so a polygon
+ * drawing it whole leaves no translucent pixel and needs no second, translucent draw. Found once a picture (the
+ * texels never change but for a changing one's, never taken as opaque). */
+static uint8_t *opaque_known; /* 0 not looked at, 1 opaque, 2 not */
+static int opaque_room;
+int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
+
+static int opaque_replacement(int32_t id)
+{
+    const KhdaysTextureReplacement *r;
+    if (id < 0) {
+        return 0;
+    }
+    if (id >= opaque_room) {
+        const int room = id + 256;
+        uint8_t *grown = (uint8_t *)realloc(opaque_known, (size_t)room);
+        if (grown == NULL) {
+            return 0;
+        }
+        memset(grown + opaque_room, 0, (size_t)(room - opaque_room));
+        opaque_known = grown;
+        opaque_room = room;
+    }
+    if (opaque_known[id] != 0) {
+        return opaque_known[id] == 1;
+    }
+    opaque_known[id] = 2;
+    if (id >= khdays_textures_replacements()) {
+        return 0;
+    }
+    r = khdays_textures_replacement(id);
+    if (r == NULL || r->rgba == NULL || r->width < 1 || r->height < 1 ||
+        (r->info & (KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0u ||
+        khdays_textures_version(id) != 0u) {
+        return 0;
+    }
+    {
+        const size_t n = (size_t)r->width * (size_t)r->height;
+        size_t k = 0;
+        while (k < n && (r->rgba[k] >> 27) == 31u) { /* the alpha byte 248 or more: 31 in 5 bits */
+            ++k;
+        }
+        if (k == n) {
+            opaque_known[id] = 1;
+        }
+    }
+    return opaque_known[id] == 1;
+}
+
+/* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
+#define RUN_ONCE 0x40000000
+
 static int flush_run(const KhdaysG3dList *list)
 {
     for (int k = 0; k < run_count; ++k) {
-        if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
+        const int index = run[k] & ~RUN_ONCE;
+        if (!add_polygon(&list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
             return 0;
         }
     }
     for (int k = 0; k < run_count; ++k) {
+        if (run[k] & RUN_ONCE) {
+            ++khdays_native3d_nx_once;
+            continue;
+        }
         if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
                          run_translucent_reference, 0)) {
             return 0;
@@ -509,6 +567,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     draw_count = 0;
     corner_count = 0;
     run_count = 0;
+    khdays_native3d_nx_once = 0;
     for (int i = 0; i < count; ++i) {
         const uint32_t attr = list->polys[i].attr;
         shadows |= ((attr >> 4) & 3u) == 3u && ((attr >> 24) & 63u) != 0u;
@@ -555,7 +614,10 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         }
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
-            if (!add_to_run(list, i, opaque_key, opaque_reference, translucent_key, (uint8_t)(0x40u | id))) {
+            const int once = khdays_switch_settings()->hd_3d_once && !(p->flags & KHDAYS_G3D_MOD) && textured &&
+                             opaque_replacement(p->replacement);
+            if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, translucent_key,
+                            (uint8_t)(0x40u | id))) {
                 return 0;
             }
             continue;

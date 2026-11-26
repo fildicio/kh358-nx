@@ -46,32 +46,39 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
   but its pictures and models are only drawn once the Switch has HD 2D / GPU drawing (Phase 3).
 - Commit trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
 
-## State at handoff (2026-11-25)
+## State at handoff (2026-11-26)
 
-Working on hardware: boot, intro, field, 3D drawing, origin shift, multicore compose.
+Runs on hardware with HD (`hd_picture`, `hd_3d`, `hd_2d`), about 30 fps docked at best. Repo is the private
+`fildicio/kh358-nx`; `main` is local and ahead, push only when the user asks.
 
-Shipped in the last build but **not yet verified on hardware**:
-- music breaking: sound thread priority raise
-- occasional flashes: `gpu3d.c` statics made `_Thread_local`
+Frame cost in the field (`present.log`; the last run starts at the last `settings: sdmc` line):
+- 2D (`compose2d`, GPU pixels pass): **21–39 ms**, the biggest cost now
+- 3D native draws: about 20–25 ms (the compute rest 4–5 ms)
+- picture pass: about 8.5 ms; window thread "sequences" 12–20 ms
 
-## Next steps, in order
+3D experiments, all behind `settings.ini` switches (`ab` = on/off every 300 frames, each timed in the log):
+- `hd_3d_once`, `hd_zcull`, `hd_3d_cache`, `hd_3d_early`, `hd_3d_slim`: on; each gained at most 0.5 ms
+- `hd_3d_probe` = ab splits the 3D cost: real 25, DS textures 23, no textures 14, plain colour 4 ms
+- `hd_3d_cutout` (cut-out HD textures drawn once): **no gain**, off. The second pass is already cheap.
+- Conclusion: the HD texel reads (~10 ms) and blending are the 3D cost, not shader size or pass count.
 
-1. Verify the two fixes above from the next `present.log`: "dropped" should stay about 0, and a
-   `priority:` line should show the sound thread raised. If the flashes remain, ask the user when
-   they happen; suspects are the switch between one-screen and two-screen pictures
-   (`window_switch.c` `one_screen_on`) and the `makes_picture` switching.
-2. Confirm the black band on the right is gone and the day number sits in the right place.
-3. Restore `sdmc:/.../newgame1_2_0.txt` from `.off` and retest the difficulty-screen subtitle freeze.
-4. ~~Port `place_hud`/`place_all` into `onescreen_switch.c`~~ done; verify on hardware.
-5. ~~Diagnostics behind a flag~~ done: the hang trap, stall sampler and script/load traces run
-   only when diagnostics are on: `diagnostics = on` in `sdmc:/switch/khdays/settings.ini`, or the
-   old flag file `sdmc:/switch/khdays/diagnostics` (which wins) (`khdays_switch_sys_diagnostics`).
-   `present.log` is always written; never turn it off.
-6. **Phase 3, for 60 fps:** move the 3D raster, then the 2D compose and the one-screen pass, onto
-   deko3d (see `PORTING_PLAN.md` Phase 3, M1–M4). Today only the present uses the GPU. Current
-   frame costs are about 36–77 ms for compose+raster and 5–10 ms for the pass.
-7. Later: the HD cutscene player (`movie_hd_switch.c`, Phase 4), HD 2D, optional PS3-asset mods
-   (`mods/<Mod>/sounds/strm/X.ogg` already works; the user supplies their own assets).
+## To do, in order
+
+1. [ ] **2D sprites as GPU quads** (`compose2d_deko3d.c`): today every 2D pixel walks the sprites in a
+   compute-style pixels pass (21–39 ms). Draw each sprite/BG tile as a textured quad with blending instead.
+   Multi-day job; start with sprites only, behind a new `hd_2d_quads = ab` switch, and compare times.
+2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
+   (the old `seq-core` idea).
+3. [ ] **HD textures as real GPU textures** (tiled `DkImage` with mips, sampled by `native3d_hd.hlsl`).
+   Expected gain is at most about 2 ms (DS textures are only 2 ms faster than HD), so do it after 1–2.
+4. [ ] **Cheaper knobs to offer the user**: GPU clock 768 MHz docked (the log shows 384); lower 3D
+   resolution with FSR upscale.
+5. [ ] **Visual checks on hardware** of `hd_zcull`, `hd_3d_early`, `hd_3d_slim` (missing edges, holes,
+   flicker). None reported so far.
+6. [ ] **Loading hitches**: frames of 200–900 ms when entering areas (HD block regrow, texture fills).
+7. [ ] Mods still to bring (see the list below): HD cutscenes, HD menus/HUD layouts, KH2 Roxas models,
+   theater BGM, HD PACK menu sounds/fonts, Twilight Town.
+8. [ ] User-side: delete the old public fork `fildicio/khdays-port-switch`.
 
 ## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
 

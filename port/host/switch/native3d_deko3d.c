@@ -197,9 +197,10 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     return 1;
 }
 
-int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden)
+int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden, int32_t late)
 {
-    const int32_t raster3d_only = KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_CLIP | (KHDAYS_G3D_SHADOW_RECEIVER & ~hidden);
+    const int32_t raster3d_only =
+        (KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_CLIP | (KHDAYS_G3D_SHADOW_RECEIVER & ~hidden)) & ~late;
     for (int i = 0; i < list->npolys; ++i) {
         if (list->polys[i].flags & raster3d_only) {
             return i;
@@ -591,7 +592,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     return 1;
 }
 
-int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden,
+int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden, int rest,
                                const KhdaysNative3dNxFrame *frame)
 {
     static int said;
@@ -602,8 +603,8 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     }
     n3.outputs = ((frame->clear_color >> 16) & 31u) == 0u || (frame->disp3dcnt & 0x4000u) ? OUT_FIRST : 0;
     n3.outputs |= (frame->disp3dcnt & 0x80u) ? OUT_FOG : 0;
-    n3.outputs |= (frame->disp3dcnt & 0x20u) || count < list->npolys ? OUT_IDS : 0;
-    n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || count < list->npolys ? OUT_DEPTH : 0;
+    n3.outputs |= (frame->disp3dcnt & 0x20u) || rest ? OUT_IDS : 0;
+    n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || rest ? OUT_DEPTH : 0;
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
         return 0;
     }

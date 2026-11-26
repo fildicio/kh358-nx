@@ -247,7 +247,7 @@ static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
 /* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
  * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list. Returns
  * its words (the starts, the end, then the indices); 0: no memory. */
-static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first)
+static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, int32_t late)
 {
     const int tile_count = tiles_x * TILES_Y;
     uint32_t total = 0, need, at;
@@ -258,7 +258,7 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first)
         int tx0, tx1, ty0, ty1;
         box[i][0] = 1;
         box[i][1] = 0; /* empty */
-        if (i < first || left_out(list, p)) {
+        if ((i < first && !(p->flags & late)) || left_out(list, p)) {
             continue;
         }
         for (int k = 0; k < p->count; ++k) {
@@ -334,7 +334,7 @@ static void give_up(const char *why)
 /* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
-    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws;
+    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys;
     uint64_t native_ticks, raster_ticks, finish_ticks;
     uint32_t draws;
     int polys;
@@ -381,7 +381,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     /* what raster3d.hlsl leaves out (left_out): the native 3D leaves it out too */
     const int32_t hidden = KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER;
     uint32_t entries = 0, verts_at, tiles_at, sequences_at = 0, lists_bytes;
-    int sequences = 0, native = 0, drawn_natively = 0, rest;
+    int sequences = 0, native = 0, drawn_natively = 0, rest, late_polys = 0;
+    /* seq_late: the native 3D draws past the sequences (the HUD's), raster3d.hlsl only those after it */
+    const int32_t late = khdays_switch_settings()->seq_late ? KHDAYS_G3D_SEQUENCE : 0;
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
@@ -427,23 +429,31 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     }
     uint64_t at = armGetSystemTick();
     if (nx.native) {
-        drawn_natively = khdays_native3d_nx_count(list, hidden);
-        native = khdays_native3d_nx_prepare(list, drawn_natively, hidden, &frame);
-        drawn_natively = native ? drawn_natively : 0;
+        drawn_natively = khdays_native3d_nx_count(list, hidden, late);
+        for (int i = 0; late && i < drawn_natively; ++i) {
+            late_polys += (list->polys[i].flags & late) != 0;
+        }
+        native = khdays_native3d_nx_prepare(list, drawn_natively, hidden | (late_polys ? late : 0),
+                                            drawn_natively < list->npolys || late_polys > 0, &frame);
+        if (!native) {
+            drawn_natively = 0;
+            late_polys = 0;
+        }
     }
-    rest = !native || drawn_natively < list->npolys;
+    rest = !native || drawn_natively < list->npolys || late_polys > 0;
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
     if (rest) {
-        entries = build_tiles(list, tiles_x, drawn_natively);
+        entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0);
         if (entries == 0) {
             return 0;
         }
     }
     timing.tiles += ticks_since(&at);
     timing.entries += entries;
-    timing.native_polys += (uint64_t)drawn_natively;
+    timing.native_polys += (uint64_t)(drawn_natively - late_polys);
+    timing.late_polys += (uint64_t)late_polys;
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
     for (int i = 0; i < list->npolys && !sequences; ++i) {
         sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
@@ -663,10 +673,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
         log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
-                    "in %llu draws), %llu tile entries",
+                    "in %llu draws, %llu sequences after it), %llu tile entries",
                     ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.overlap), ms_each(timing.gpu),
                     ms_each(timing.back), timing.polys, (unsigned long long)(timing.native_polys / 300u),
-                    (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.entries / 300u));
+                    (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.late_polys / 300u),
+                    (unsigned long long)(timing.entries / 300u));
         memset(&timing, 0, sizeof(timing));
     }
     return 1;

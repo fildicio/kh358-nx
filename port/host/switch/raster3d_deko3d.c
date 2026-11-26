@@ -74,7 +74,8 @@ typedef struct FinishParams {
 enum {
     AT_RASTER_PARAMS = 0,
     AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
-    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, the native 3D's six targets, HD_TEXELS */
+    AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, the native 3D's six targets, HD_TEXELS,
+                                                  VRAM_TEXELS */
     AT_SAMPLERS = AT_DESCRIPTORS + 0x180,      /* one, for HD_TEXELS's handle */
     AT_DUMMY = AT_DESCRIPTORS + 0x200,
     AT_CMD = 0x1000,
@@ -97,8 +98,9 @@ static struct {
     int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
 
-#define DESCRIPTORS 9
-#define HD_TEXELS 8 /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
+#define DESCRIPTORS 10
+#define HD_TEXELS 8   /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
+#define VRAM_TEXELS 9 /* hd_3d_cache: the texture and palette slots (AT_VRAM) as a buffer texture */
 
 /* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
 static int largest = 1, target_w, target_h;
@@ -382,39 +384,45 @@ static uint64_t inflight_at;
 static int slow_at_n, slow_frames;
 #define GRACE_NS 2000000000ll
 
+/* descriptor `slot`: `words` 32-bit words of `block` from `offset` as a buffer texture (R32_Uint) */
+static void describe_words(int slot, DkMemBlock block, uint32_t offset, uint32_t words)
+{
+    uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+    DkImageLayoutMaker maker;
+    DkImageLayout layout;
+    DkImage image;
+    DkImageView view;
+    DkSampler sampler;
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.type = DkImageType_Buffer;
+    maker.format = DkImageFormat_R32_Uint;
+    maker.dimensions[0] = words;
+    dkImageLayoutInitialize(&layout, &maker);
+    dkImageInitialize(&image, &layout, block, offset);
+    dkImageViewDefaults(&view, &image);
+    dkImageDescriptorInitialize((DkImageDescriptor *)(fixed + AT_DESCRIPTORS + slot * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                &view, false, false);
+    dkSamplerDefaults(&sampler);
+    dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(fixed + AT_SAMPLERS), &sampler);
+}
+
 /* hd_texcache: descriptor HD_TEXELS made the replacements' block, again whenever it changes. 0: off, or it cannot (a
  * buffer texture holds at most 2^27 texels): the native 3D reads them as a storage buffer. */
-static int hd_texels(void)
+static uint32_t hd_made_for = 0xffffffffu;
+
+static int hd_texels(int wanted)
 {
-    static uint32_t made_for = 0xffffffffu;
     static int ok, said;
     const DkMemBlock block = khdays_hd_nx_block();
-    if (!khdays_switch_settings()->hd_texcache || block == NULL) {
+    if (!wanted || block == NULL) {
         return 0;
     }
-    if (khdays_hd_nx_changes() != made_for) {
-        uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+    if (khdays_hd_nx_changes() != hd_made_for) {
         const uint32_t words = dkMemBlockGetSize(block) / 4u;
-        made_for = khdays_hd_nx_changes();
+        hd_made_for = khdays_hd_nx_changes();
         ok = words > 0u && words <= (1u << 27);
         if (ok) {
-            DkImageLayoutMaker maker;
-            DkImageLayout layout;
-            DkImage image;
-            DkImageView view;
-            DkSampler sampler;
-            dkImageLayoutMakerDefaults(&maker, nx.device);
-            maker.type = DkImageType_Buffer;
-            maker.format = DkImageFormat_R32_Uint;
-            maker.dimensions[0] = words;
-            dkImageLayoutInitialize(&layout, &maker);
-            dkImageInitialize(&image, &layout, block, 0);
-            dkImageViewDefaults(&view, &image);
-            dkImageDescriptorInitialize(
-                (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + HD_TEXELS * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, false,
-                false);
-            dkSamplerDefaults(&sampler);
-            dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(fixed + AT_SAMPLERS), &sampler);
+            describe_words(HD_TEXELS, block, 0, words);
         }
         if (!said || !ok) {
             said = 1;
@@ -423,6 +431,32 @@ static int hd_texels(void)
         }
     }
     return ok;
+}
+
+/* hd_3d_cache: descriptors VRAM_TEXELS (the texture and palette slots, made once) and HD_TEXELS (the replacements,
+ * or the dummy when there are none) for native3d_fast.hlsl. 0: off, or the replacements cannot be one. */
+static int cache_texels(void)
+{
+    static int vram_made, said;
+    if (!khdays_switch_settings()->hd_3d_cache) {
+        return 0;
+    }
+    if (!vram_made) {
+        vram_made = 1;
+        describe_words(VRAM_TEXELS, nx.fixed, AT_VRAM, VRAM_BYTES / 4u);
+    }
+    if (!said) {
+        said = 1;
+        log_present("gpu3d: hd_3d_cache: the DS's textures through the texture cache (%u words)", VRAM_BYTES / 4u);
+    }
+    if (khdays_hd_nx_block() == NULL) {
+        if (hd_made_for != 0xfffffffeu) {
+            hd_made_for = 0xfffffffeu; /* the dummy's: made again when the replacements come */
+            describe_words(HD_TEXELS, nx.fixed, AT_DUMMY, DUMMY_BYTES / 4u);
+        }
+        return 1;
+    }
+    return hd_texels(1);
 }
 
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
@@ -637,7 +671,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
         if (native) {
-            frame.hd_texels = hd_texels() ? HD_TEXELS + 1u : 0u;
+            frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
+            frame.hd_texels = frame.vram_texels != 0u                          ? HD_TEXELS + 1u
+                              : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
+                                                                               : 0u;
             /* the polygons, the vertices, the texture and palette pages, the replacements */
             const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
             khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);
@@ -748,6 +785,14 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     (unsigned long long)(timing.run_polys / 300u),
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));
+        if (timing.run_polys > timing.once_polys) {
+            const unsigned *w = khdays_native3d_nx_why;
+            log_present("gpu3d: hd_3d_once drew twice (per frame): mod vertex alpha %u, replacement not opaque %u, "
+                        "DS texture in-between alpha %u (last tex 0x%08x), too big or no texture %u, cache full %u",
+                        w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_REPLACEMENT] / 300u, w[NX_WHY_DS_ALPHA] / 300u,
+                        (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
+        }
+        memset(khdays_native3d_nx_why, 0, sizeof(khdays_native3d_nx_why));
         memset(&timing, 0, sizeof(timing));
     }
     return 1;

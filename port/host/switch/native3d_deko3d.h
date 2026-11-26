@@ -20,6 +20,7 @@ typedef struct KhdaysNative3dNxFrame {
     /* hd_texcache: the replacements' buffer texture's descriptor + 1 in the bound set (sampler 0 bound too); 0: the
      * fragment shader reads them as a storage buffer */
     uint32_t hd_texels;
+    uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
 } KhdaysNative3dNxFrame;
 
@@ -50,6 +51,10 @@ int khdays_native3d_nx_draws(void);
 extern int khdays_native3d_nx_once;
 /* ... and its polygons drawn in two passes (opaque, then translucent pixels) before hd_3d_once. */
 extern int khdays_native3d_nx_runs;
+/* hd_3d_once: why two-pass polygons were drawn twice, counted until raster3d_deko3d.c logs and clears them */
+enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };
+extern unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
+extern uint32_t khdays_native3d_nx_why_tex;
 
 /* Whether the native 3D runs with Z-cull (hd_zcull with hd_depth24): its queue must allow it. */
 int khdays_native3d_nx_zcull(void);

@@ -224,6 +224,9 @@ int khdays_onescreen_nx_idle(void)
     if (dkFenceWait(&nx.made[slot], WAIT_NS) != DkResult_Success) {
         /* slow (the 3D before it at N) ends in the grace; a GPU that hung does not */
         if (dkFenceWait(&nx.made[slot], 2000000000ll) != DkResult_Success) {
+            const uint64_t *stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
+            armDCacheFlush((void *)stamp, 32);
+            log_present("hd: hung; the pass reached: start %d, end %d", stamp[1] != 0, stamp[3] != 0);
             give_up("the GPU did not make the picture in 2 seconds (hung)");
             return 0;
         }
@@ -349,6 +352,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     if (after3d != NULL) {
         dkQueueWaitFence(nx.queue, after3d);
     }
+    memset(dkMemBlockGetCpuAddr(nx.stamps), 0, 32);
+    armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), 32);
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.made[slot], true);
     dkQueueFlush(nx.queue);

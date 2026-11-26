@@ -44,7 +44,7 @@ void log_present(const char *format, ...);
 #define VRAM_PAGES (TEX_PAGES + KHDAYS_FRAME_TEXPAL_BYTES / KHDAYS_FRAME_VRAM_PAGE)
 #define VRAM_BYTES (KHDAYS_FRAME_TEX_BYTES + KHDAYS_FRAME_TEXPAL_BYTES)
 #define FINISHED_BYTES (MAX_COLUMNS * H * 4u)
-#define STAMPS 4 /* the GPU's timestamps after the finished picture, 16 bytes each */
+#define STAMPS 5 /* the GPU's timestamps after the finished picture, 16 bytes each (the 5th: native draws done) */
 #define STAMPS_AT FINISHED_BYTES
 #define GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer runs at 614.4 MHz */
 #define CMD_BYTES 0x100000u /* the native 3D's draws too (native3d_deko3d.c MAX_DRAWS) */
@@ -365,7 +365,7 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 }
 
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
-static int inflight_columns, inflight_scale;
+static int inflight_columns, inflight_scale, inflight_native, inflight_rest;
 static uint64_t inflight_at;
 /* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 from then on */
 static int slow_at_n, slow_frames;
@@ -567,6 +567,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                             DkInvalidateFlags_L2Cache);
         dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
+        khdays_native3d_nx_stamp = stamps_gpu + 64u;
         if (native) {
             /* the polygons, the vertices, the texture and palette pages, the replacements */
             const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
@@ -593,6 +594,14 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 48u);
     }
     timing.upload += ticks_since(&at);
+    {
+        /* the reports zeroed: after a hang, the ones the GPU wrote tell how far it got */
+        uint8_t *stamps = (uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT;
+        memset(stamps, 0, STAMPS * 16u);
+        armDCacheFlush(stamps, STAMPS * 16u);
+    }
+    inflight_native = native;
+    inflight_rest = rest;
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
@@ -615,6 +624,12 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success &&
         dkFenceWait(&nx.fence, GRACE_NS) != DkResult_Success) {
         /* slow work ends in the grace; a GPU that hung does not */
+        const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+        armDCacheFlush((void *)stamp, STAMPS * 16u);
+        log_present("gpu3d: hung at %dx, %d polys (native %d, compute %d); reached: start %d, native draws %d, "
+                    "native pack %d, compute %d, end %d",
+                    inflight_scale, timing.polys, inflight_native, inflight_rest, stamp[1] != 0, stamp[9] != 0,
+                    stamp[3] != 0, stamp[5] != 0, stamp[7] != 0);
         give_up("the GPU did not finish the 3D in 2 seconds (hung)");
         return 0;
     }

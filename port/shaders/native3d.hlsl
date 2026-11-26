@@ -137,8 +137,28 @@ Targets ps_main(Corner i)
     const uint mode = (p.attr >> 4) & 3u, id = (p.attr >> 24) & 63u;
     const uint depth = depth_of(i.z, i.w, (swap_params >> 1) & 1u);
     const bool edges = (disp3dcnt & 0x20u) != 0u || ((p.attr >> 16) & 31u) == 0u;
+#if defined(NATIVE3D_FLOOR)
+    const uint edge = 0u;
+#else
     const uint edge = edges ? edge_at(p, i.position.xy) : 0u;
+#endif
     Targets o = (Targets)0;
+#if defined(NATIVE3D_FLOOR)
+    // hd_3d_probe's floor: the same draws and targets, each pixel only its vertex colour (the shading's cost measured)
+    o.colour = float4(saturate(i.shade.xyz / 63.0f), 1.0f);
+    o.first = float4(o.colour.rgb, 1.0f);
+    o.fog = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.opaque = float4((float)id / 255.0f, 0.0f, 0.0f, 1.0f);
+    o.flags = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.depth24 = (float)depth;
+#if !defined(NATIVE3D_RASTER_DEPTH)
+    o.depth = (float)depth / 16777216.0f;
+#endif
+    if (pixels == 2u) {
+        discard; // the opaque draw's pixels only, as the real one's opaque polygons
+    }
+    return o;
+#endif
     if (((uint)p.flags & G3D_EFFECT) != 0u) {
         // a KH2 effect's: its colour premultiplied into the colour target alone, the pipeline blending as its GS
         // byte says (gpu_native3d.c effect_blend); a depth-only one passes whatever its alpha (AFAIL ZB_ONLY)

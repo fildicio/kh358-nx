@@ -33,6 +33,8 @@ void khdays_raster3d_nx_largest(int scale);
 int khdays_raster3d_nx_collect(uint32_t *out);
 
 int khdays_raster3d_nx_given_up(void);
+/* Whether the 3D at N proved too slow for the GPU: the caller draws it at 1 from then on. */
+int khdays_raster3d_nx_slow_at_n(void);
 
 /* 1: the lists submitted from now on stop at raster3d's own targets, unfinished (no finish3d, nothing to
  * read back: collect's `out` must be NULL), for onescreen_deko3d.c's pass, which finishes them itself. */

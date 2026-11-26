@@ -222,8 +222,12 @@ int khdays_onescreen_nx_idle(void)
     }
     nx.slot = -1;
     if (dkFenceWait(&nx.made[slot], WAIT_NS) != DkResult_Success) {
-        give_up("the GPU did not make the picture in 100 ms");
-        return 0;
+        /* slow (the 3D before it at N) ends in the grace; a GPU that hung does not */
+        if (dkFenceWait(&nx.made[slot], 2000000000ll) != DkResult_Success) {
+            give_up("the GPU did not make the picture in 2 seconds (hung)");
+            return 0;
+        }
+        log_present("hd: the picture took over 100 ms (the GPU slow, not hung)");
     }
     {
         /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks) */

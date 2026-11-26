@@ -88,6 +88,7 @@ typedef struct State {
     DkColorWriteState write;
     uint8_t write_mask, compare_mask; /* the stencil's */
     int shaders;
+    int bias; /* hd_zcull: the "equal" test's 0x200 nearer as a depth bias, not the shader's depth */
 } State;
 
 static struct {
@@ -182,7 +183,9 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
-        maker.flags = i < TARGETS ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore : DkImageFlags_UsageRender;
+        maker.flags = i < TARGETS                    ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore
+                      : khdays_native3d_nx_zcull() ? DkImageFlags_UsageRender | DkImageFlags_HwCompression
+                                                   : DkImageFlags_UsageRender;
         /* hd_depth24: the DS's 24-bit depth in the GPU's own 32-bit depth and stencil (half the bytes a test,
          * its depth compression and Z-cull); else a float's, 64 bits a pixel */
         maker.format = i < TARGETS                            ? formats[i]
@@ -355,6 +358,7 @@ static void state_for(int key, int out, State *s)
         const int compare = key & 3, write = (key >> 2) & 1, rules = (key >> 3) & 7, blending = (key >> 6) & 1;
         const int key_out = (key >> 7) & (OUTPUTS - 1), z = (key >> 11) & 1, effect = key >> 12;
         s->shaders = z ? SHADERS_POLYGON_Z : SHADERS_POLYGON;
+        s->bias = z && compare == DEPTH_EQUAL;
         s->depth.depthCompareOp = depth_ops[compare];
         s->depth.depthWriteEnable = write != 0;
         switch (rules) {
@@ -457,6 +461,11 @@ static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key
     return 1;
 }
 
+int khdays_native3d_nx_zcull(void)
+{
+    return khdays_switch_settings()->hd_zcull && khdays_switch_settings()->hd_depth24;
+}
+
 /* hd_3d_once: whether replacement `id`'s texels are all opaque (alpha 31 in the shader's 5 bits), so a polygon
  * drawing it whole leaves no translucent pixel and needs no second, translucent draw. Found once a picture (the
  * texels never change but for a changing one's, never taken as opaque). */
@@ -506,11 +515,73 @@ static int opaque_replacement(int32_t id)
     return opaque_known[id] == 1;
 }
 
+/* hd_3d_once with the DS's own textures: a texture of format 1 (A3I5) or 6 (A5I3) whose texels are each
+ * clear or whole (alpha 0 or 31: a clear one is not drawn either way, smoothing keeps the nearest texel's alpha),
+ * looked at once a picture (the texture slots change between pictures) */
+#define DS_KNOWN 64
+static const uint8_t *frame_tex;
+static uint32_t ds_known_key[DS_KNOWN];
+static uint8_t ds_known_opaque[DS_KNOWN];
+static int ds_known_count;
+int khdays_native3d_nx_runs;
+
+static int ds_texture_whole(uint32_t tex)
+{
+    const uint32_t key = tex & 0x1fffffffu, format = (tex >> 26) & 7u;
+    const uint32_t base = (tex & 0xffffu) * 8u, w = 8u << ((tex >> 20) & 7u), h = 8u << ((tex >> 23) & 7u);
+    const uint8_t clear = 0, whole = format == 1u ? 7u : 31u;
+    const int shift = format == 1u ? 5 : 3;
+    int opaque = 1;
+    if (frame_tex == NULL || (format != 1u && format != 6u) || w * h > 256u * 256u) {
+        return 0;
+    }
+    for (int k = 0; k < ds_known_count; ++k) {
+        if (ds_known_key[k] == key) {
+            return ds_known_opaque[k];
+        }
+    }
+    for (uint32_t i = 0; i < w * h && opaque; ++i) {
+        const uint8_t a = (uint8_t)(frame_tex[(base + i) & 0x7ffffu] >> shift);
+        opaque = a == clear || a == whole;
+    }
+    if (ds_known_count < DS_KNOWN) {
+        ds_known_key[ds_known_count] = key;
+        ds_known_opaque[ds_known_count++] = (uint8_t)opaque;
+    }
+    return opaque;
+}
+
+/* Whether a two-pass polygon (opaque pixels, then translucent) leaves no translucent pixel: its alpha
+ * (g3d_polygon.hlsli polygon_color) 0 or 31 at every pixel, so its second draw draws nothing. */
+static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int textured, uint32_t format,
+                                 uint32_t mode)
+{
+    if (p->flags & KHDAYS_G3D_MOD) {
+        /* a mod's vertex alpha scales the polygon's: whole only at all its corners (31 a + 0.5 >= 31) */
+        for (int k = 0; k < p->count; ++k) {
+            if (list->verts[p->first + k].a < 30.5f / 31.0f) {
+                return 0;
+            }
+        }
+    }
+    if (!textured || mode == 1u) {
+        return 1; /* no texture, or a decal: the polygon's own alpha, 31 */
+    }
+    if (p->replacement >= 0) {
+        return opaque_replacement(p->replacement); /* smoothed and smaller copies blend alpha: all whole */
+    }
+    if (format == 1u || format == 6u) {
+        return ds_texture_whole(p->tex);
+    }
+    return 1; /* the other formats' texels are clear or whole */
+}
+
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
 
 static int flush_run(const KhdaysG3dList *list)
 {
+    khdays_native3d_nx_runs += run_count;
     for (int k = 0; k < run_count; ++k) {
         const int index = run[k] & ~RUN_ONCE;
         if (!add_polygon(&list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
@@ -561,6 +632,7 @@ static int add_to_run(const KhdaysG3dList *list, int index, int opaque_key, uint
 static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t disp3dcnt, int out)
 {
     const int zbuffer = (list->swap_params & 2u) == 0u;
+    const int zcull = khdays_native3d_nx_zcull();
     static int said;
     const int blending = (disp3dcnt & 8u) != 0;
     int shadows = 0, masks = 0, markers = 0, lines = 0;
@@ -568,6 +640,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     corner_count = 0;
     run_count = 0;
     khdays_native3d_nx_once = 0;
+    khdays_native3d_nx_runs = 0;
     for (int i = 0; i < count; ++i) {
         const uint32_t attr = list->polys[i].attr;
         shadows |= ((attr >> 4) & 3u) == 3u && ((attr >> 24) & 63u) != 0u;
@@ -579,7 +652,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         const int textured = format != 0u && (disp3dcnt & 1u) != 0u;
         const int marker = (p->flags & KHDAYS_G3D_MARKER) != 0;
         const int depth_test = marker ? DEPTH_ALWAYS : (attr & 0x4000u) ? DEPTH_EQUAL : DEPTH_LESS;
-        const int z = zbuffer && depth_test != DEPTH_EQUAL;
+        const int z = zbuffer && (depth_test != DEPTH_EQUAL || zcull);
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
         const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z);
@@ -614,8 +687,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         }
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
-            const int once = khdays_switch_settings()->hd_3d_once && !(p->flags & KHDAYS_G3D_MOD) && textured &&
-                             opaque_replacement(p->replacement);
+            const int once =
+                khdays_switch_settings()->hd_3d_once && no_translucent_pixels(list, p, textured, format, mode);
             if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, translucent_key,
                             (uint8_t)(0x40u | id))) {
                 return 0;
@@ -679,6 +752,21 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     n3.outputs |= (frame->disp3dcnt & 0x80u) ? OUT_FOG : 0;
     n3.outputs |= (frame->disp3dcnt & 0x20u) || rest ? OUT_IDS : 0;
     n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || rest ? OUT_DEPTH : 0;
+    if (khdays_native3d_nx_zcull() && (frame->swap_params & 2u) != 0u) {
+        return 0; /* a W-buffer picture: its shaders write the depth, which Z-cull does not see (raster3d.comp) */
+    }
+    frame_tex = frame->tex;
+    ds_known_count = 0;
+    {
+        static uint32_t said_cnt = 0xffffffffu;
+        static int said_out = -1, said_times;
+        if ((said_cnt != (frame->disp3dcnt & 0xffffu) || said_out != n3.outputs) && said_times++ < 20) {
+            said_cnt = frame->disp3dcnt & 0xffffu;
+            said_out = n3.outputs;
+            log_present("native3d: disp3dcnt %04x, targets written %x (first 1, fog 2, ids 4, depth 8), zcull %s",
+                        (unsigned)said_cnt, (unsigned)said_out, khdays_native3d_nx_zcull() ? "on" : "off");
+        }
+    }
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
         return 0;
     }
@@ -700,6 +788,16 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
 
 /* ---- the recording ---- */
 
+static void bind_rasterizer(DkCmdBuf cmd, int bias)
+{
+    DkRasterizerState raster;
+    dkRasterizerStateDefaults(&raster);
+    raster.cullMode = DkFace_None;
+    raster.provokingVertex = DkProvokingVertex_First;
+    raster.depthBiasEnableMask = bias ? DkPolygonFlag_Fill : 0u;
+    dkCmdBufBindRasterizerState(cmd, &raster);
+}
+
 static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
 {
     static const DkShader *shaders[3][2];
@@ -711,6 +809,9 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_REAR][1] = &n3.rear_ps;
     if (was == NULL || was->shaders != s->shaders) {
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
+    }
+    if (was == NULL || was->bias != s->bias) {
+        bind_rasterizer(cmd, s->bias);
     }
     if (was == NULL || memcmp(&was->depth, &s->depth, sizeof(s->depth)) != 0) {
         dkCmdBufBindDepthStencilState(cmd, &s->depth);
@@ -769,15 +870,13 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     {
         const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)frame->height, 0.0f, 1.0f};
         const DkScissor scissor = {0, 0, (uint32_t)frame->width, (uint32_t)frame->height};
-        DkRasterizerState raster;
         DkVtxAttribState attrib;
         const DkVtxBufferState stride = {2u * sizeof(uint32_t), 0};
         dkCmdBufSetViewports(cmd, 0, &viewport, 1);
         dkCmdBufSetScissors(cmd, 0, &scissor, 1);
-        dkRasterizerStateDefaults(&raster);
-        raster.cullMode = DkFace_None;
-        raster.provokingVertex = DkProvokingVertex_First;
-        dkCmdBufBindRasterizerState(cmd, &raster);
+        bind_rasterizer(cmd, 0);
+        /* the "equal" test passes up to 0x200 nearer (native3d.hlsl): 24-bit depth units, exact in Z24S8 */
+        dkCmdBufSetDepthBias(cmd, -512.0f, 0.0f, 0.0f);
         /* each corner: its vertex and its polygon */
         memset(&attrib, 0, sizeof(attrib));
         attrib.bufferId = 0;
@@ -834,6 +933,10 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         was = &states[0];
         dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, states[0].write_mask, (uint8_t)id, states[0].compare_mask);
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        if (khdays_native3d_nx_zcull()) {
+            /* the clear image's depth is the shader's: Z-cull forgets what it knew of the cleared depth */
+            dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Zcull);
+        }
         bound_key = REAR;
     }
     for (int i = 0; i < draw_count; ++i) {

@@ -443,11 +443,11 @@ static int cache_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
-/* hd_3d_probe: the plain shaders this frame (ab: even turns, cache_turn's) */
-static int probe_on(void)
+/* hd_3d_probe: the shaders this frame, 0 the real ones (ab: each in turn, cache_turn's) */
+static unsigned probe_kind(void)
 {
     const int setting = khdays_switch_settings()->hd_3d_probe;
-    return setting == 2 ? (cache_turn & 1u) == 0u : setting != 0;
+    return setting == 2 ? cache_turn & 3u : setting != 0 ? 1u : 0u;
 }
 
 static int cache_texels(void)
@@ -687,7 +687,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
-            frame.floor = probe_on() ? 1u : 0u;
+            frame.probe = probe_kind();
             frame.hd_texels = frame.vram_texels != 0u                          ? HD_TEXELS + 1u
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
@@ -789,7 +789,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
-                    khdays_switch_settings()->hd_3d_probe == 2 ? (probe_on() ? " (hd_3d_probe ab: plain)" : " (hd_3d_probe ab: real)")
+                    khdays_switch_settings()->hd_3d_probe == 2 ? (probe_kind() == 1u   ? " (hd_3d_probe ab: plain)"
+                                                                  : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
+                                                                  : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
+                                                                                       : " (hd_3d_probe ab: real)")
                     : khdays_switch_settings()->hd_3d_cache == 2 ? (cache_on() ? " (hd_3d_cache ab: on)" : " (hd_3d_cache ab: off)")
                                                                  : "",
                     timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.draw_ticks / GPU_TICKS_PER_MS / 300.0,

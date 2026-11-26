@@ -20,7 +20,7 @@ typedef struct KhdaysNative3dNxFrame {
     /* hd_texcache: the replacements' buffer texture's descriptor + 1 in the bound set (sampler 0 bound too); 0: the
      * fragment shader reads them as a storage buffer */
     uint32_t hd_texels;
-    uint32_t floor;       /* hd_3d_probe: the plain shaders (native3d_floor.hlsl) */
+    uint32_t probe;       /* hd_3d_probe: 1 plain (native3d_floor.hlsl), 2 no textures, 3 the DS's textures */
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
 } KhdaysNative3dNxFrame;

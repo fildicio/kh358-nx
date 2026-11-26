@@ -10,9 +10,11 @@
 **All the credit goes to [Yokimitsuro](https://github.com/Yokimitsuro)** and the contributors of
 [`khdays-port`](https://github.com/Yokimitsuro/khdays-port) and
 [`khdays-decomp`](https://github.com/Yokimitsuro/khdays-decomp). The decompilation, the port,
-its rendering, sound, mods, tools and almost all of the code here are their work. This fork only
-adds the Switch platform layer on top (`port/host/switch/`, `port/switch/`, `scripts/*switch*`)
-and follows upstream's `development` branch.
+its rendering, sound, mods, tools and almost all of the code here are their work.
+
+**Switch port: [fildicio](https://github.com/fildicio).** This fork only adds the Switch platform
+layer on top (`port/host/switch/`, `port/switch/`, `scripts/*switch*`): the deko3d renderer, the HD
+picture, input, sound and settings for the Switch. Everything else is Yokimitsuro's.
 
 If you enjoy it, support the original project: star
 [`khdays-port`](https://github.com/Yokimitsuro/khdays-port) and join its
@@ -25,7 +27,7 @@ documentation, see the [upstream README](https://github.com/Yokimitsuro/khdays-p
 > unaffiliated with Disney, Square Enix or Nintendo.
 
 > [!NOTE]
-> Report **Switch** problems in [this fork's issues](https://github.com/fildicio/khdays-port-switch/issues),
+> Report **Switch** problems in [this fork's issues](https://github.com/fildicio/kh358-nx/issues),
 > not upstream: say what happened and what you were doing, and attach
 > `sdmc:/switch/khdays/present.log`.
 

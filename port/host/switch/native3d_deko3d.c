@@ -208,6 +208,8 @@ int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden)
     return list->npolys;
 }
 
+DkGpuAddr khdays_native3d_nx_stamp;
+
 int khdays_native3d_nx_draws(void)
 {
     return draw_count;
@@ -778,6 +780,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
 
     /* the targets into raster3d's two, once the drawing is done */
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    if (khdays_native3d_nx_stamp != 0) {
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp, khdays_native3d_nx_stamp); /* the draws done */
+    }
     {
         const DkShader *pack[] = {&n3.pack};
         DkResHandle images[TARGETS + 2];

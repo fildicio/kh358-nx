@@ -83,6 +83,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* native3d: the GPU's own triangles */
     0,   /* hd_picture: the CPU's one-screen pass, at the DS's size */
     0,   /* hd_scale: the display's */
+    0,   /* hd_scale_docked: hd_scale's */
     0,   /* hd_3d: off until the GPU hang at N is found (the field and the load menu hung) */
     2,   /* hd_cull: cpu, the CPU lists the tiles (the GPU's own lists' barriers hung it once a frame had shapes and 3D) */
     0,   /* hd_2d: off, at 5x the GPU took over 100 ms for the 2D and handed it to the CPU */
@@ -130,6 +131,7 @@ static const char settings_default_file[] =
     "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
+    "hd_scale_docked = 0    # docked's own hd_scale (the GPU twice as fast there: e.g. 4 with hd_scale 3); 0: hd_scale's\n"
     "hd_3d = off            # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
     "hd_cull = cpu          # cpu: the CPU lists what reaches each tile, the HD pass skips the rest (faster); on: the GPU lists them (it hung); off: none\n"
     "hd_2d = off            # on: the menus' 2D (and HD text) drawn at the HD picture's size, sharp; all: the field's HUD and dialogue too (costs more); off: the DS's\n"
@@ -252,6 +254,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_picture);
     } else if (strcasecmp(key, "hd_scale") == 0) {
         read_number(key, value, 0, 6, &settings.hd_scale);
+    } else if (strcasecmp(key, "hd_scale_docked") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_scale_docked);
     } else if (strcasecmp(key, "hd_3d") == 0) {
         read_switch(key, value, &settings.hd_3d);
     } else if (strcasecmp(key, "hd_cull") == 0) {
@@ -411,8 +415,8 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s",
-                    settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s",
+                    settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
                     settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,

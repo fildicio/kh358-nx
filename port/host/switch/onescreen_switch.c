@@ -944,7 +944,7 @@ static void early_3d(const KhdaysFramePackage *p, int columns)
     guess_lower_whole = lower_whole;
     hud_programs = p->sequence3d_images;
     early3d = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
-                                        columns > W ? (columns - W) / 2 : 0);
+                                        columns > W ? (columns - W) / 2 : 0, 1);
 }
 
 static int early_matches(void)
@@ -1292,6 +1292,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     KhdaysOneScreenNxPicture made;
     unsigned current = 0;
     int drawn = 0;
+    const int scale3d = khdays_switch_settings()->hd_3d ? scale : 1;
 
     drop_early_3d();
     /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
@@ -1309,7 +1310,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
-                                          columns > W ? (columns - W) / 2 : 0);
+                                          columns > W ? (columns - W) / 2 : 0, scale3d);
         khdays_raster3d_nx_unfinished(0);
         hd_unsettled_3d = drawn;
     }
@@ -1325,9 +1326,10 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     op.height = (uint32_t)(H * scale);
     op.has3d = (uint32_t)drawn;
     op.scale2d = 1u; /* compose2d's screens are the DS's own */
-    op.scale3d = 1u; /* so is raster3d's 3D, read at its nearest texel */
-    op.width3d = (uint32_t)columns;
-    op.height3d = H;
+    op.cull = (uint32_t)khdays_switch_settings()->hd_cull;
+    op.scale3d = (uint32_t)scale3d; /* raster3d's 3D: at N, or the DS's read at its nearest texel */
+    op.width3d = (uint32_t)(columns * scale3d);
+    op.height3d = (uint32_t)(H * scale3d);
     if (drawn) {
         op.disp3dcnt = p->disp3dcnt;
         op.swap_params = p->list3d.swap_params;
@@ -1417,6 +1419,9 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
 {
     int columns, staged = 0, submitted = 0;
+    if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_3d) {
+        khdays_raster3d_nx_largest(hd_largest()); /* before raster3d makes its targets */
+    }
     hd_settle();
     if (!(p->wants & KHDAYS_WANT_2D) || !(p->wants & KHDAYS_WANT_SITUATION)) {
         /* the records are not in (the host's own fallback mail, or a host not asking): the

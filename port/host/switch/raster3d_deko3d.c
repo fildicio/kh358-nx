@@ -97,6 +97,16 @@ static struct {
 } nx;
 
 #define DESCRIPTORS 8
+
+/* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
+static int largest = 1, target_w, target_h;
+
+void khdays_raster3d_nx_largest(int scale)
+{
+    if (nx.state == 0 && scale > largest) {
+        largest = scale;
+    }
+}
 #define NATIVE_TARGETS 2 /* the native 3D's first target descriptor */
 
 static uint32_t count[MAX_TILES], cursor[MAX_TILES];
@@ -170,12 +180,15 @@ static int open_nx(void)
         !khdays_nx_load_shader(nx.code, finish3d_comp_dksh, finish3d_comp_dksh_size, &nx.finish, &code_at)) {
         return 0;
     }
-    /* the two targets, at the widest picture: colour and attributes, a word a pixel */
+    /* the two targets, at the widest picture or the HD one (342 columns, with room): colour and attributes, a
+     * word a pixel */
+    target_w = MAX_COLUMNS > 344 * largest ? MAX_COLUMNS : 344 * largest;
+    target_h = H * largest;
     dkImageLayoutMakerDefaults(&maker, nx.device);
     maker.flags = DkImageFlags_UsageLoadStore;
     maker.format = DkImageFormat_R32_Uint;
-    maker.dimensions[0] = MAX_COLUMNS;
-    maker.dimensions[1] = H;
+    maker.dimensions[0] = (uint32_t)target_w;
+    maker.dimensions[1] = (uint32_t)target_h;
     dkImageLayoutInitialize(&layout, &maker);
     align = dkImageLayoutGetAlignment(&layout);
     image_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&layout), align);
@@ -196,7 +209,7 @@ static int open_nx(void)
                                     &view, true, false);
         if (khdays_switch_settings()->native3d) {
             nx.native = khdays_native3d_nx_open(
-                nx.device, MAX_COLUMNS,
+                nx.device, target_w, target_h,
                 (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + NATIVE_TARGETS * DK_IMAGE_DESCRIPTOR_ALIGNMENT));
             log_present("gpu3d: native 3D %s", nx.native ? "on (the GPU's own triangles)" : "would not set up");
         }
@@ -355,7 +368,8 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 static int inflight_columns;
 static uint64_t inflight_at;
 
-int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin)
+int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
+                              int scale)
 {
     const int tiles_x = (columns + TILE - 1) / TILE;
     const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
@@ -369,7 +383,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
     if (nx.state < 0 || inflight_columns != 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 ||
-        list->nverts < 0) {
+        list->nverts < 0 || scale < 1 || (scale > 1 && !unfinished)) {
         return 0;
     }
     if (nx.state == 0) {
@@ -378,8 +392,11 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             return 0;
         }
         nx.state = 1;
-        log_present("gpu3d: the GPU draws the 3D (raster3d.comp, %u + %u bytes of code)", raster3d_comp_dksh_size,
-                    finish3d_comp_dksh_size);
+        log_present("gpu3d: the GPU draws the 3D (raster3d.comp, %u + %u bytes of code), targets %dx%d",
+                    raster3d_comp_dksh_size, finish3d_comp_dksh_size, target_w, target_h);
+    }
+    if (columns * scale > target_w || H * scale > target_h) {
+        return 0; /* larger than the targets made */
     }
     if (list->npolys > box_room) {
         uint8_t(*grown)[4] = (uint8_t(*)[4])realloc(box, (size_t)list->npolys * 2u * sizeof(*box));
@@ -393,7 +410,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     /* the GPU's own triangles draw the polygons before the first they cannot (native3d_deko3d.h),
      * raster3d.hlsl the rest from what they drew (all of them without the native 3D) */
     memset(&frame, 0, sizeof(frame));
-    frame.width = columns;
+    frame.scale = scale;
+    frame.width = columns * scale;
+    frame.height = H * scale;
     frame.origin_x = -origin;
     frame.disp3dcnt = p->disp3dcnt;
     frame.swap_params = list->swap_params;
@@ -481,9 +500,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         RasterParams r;
         FinishParams f;
         memset(&r, 0, sizeof(r));
-        r.scale = 1;
-        r.width = (uint32_t)columns;
-        r.height = H;
+        r.scale = (uint32_t)scale;
+        r.width = (uint32_t)(columns * scale);
+        r.height = H * (uint32_t)scale;
         r.disp3dcnt = p->disp3dcnt;
         r.swap_params = list->swap_params;
         r.tiles_x = (uint32_t)tiles_x;
@@ -538,7 +557,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};
         const DkBufExtents finish_params = {fixed_gpu + AT_FINISH_PARAMS, 0x100};
         const DkBufExtents result = {dkMemBlockGetGpuAddr(nx.finished), (uint32_t)columns * H * 4u};
-        const uint32_t groups_x = ((uint32_t)columns + 7u) / 8u, groups_y = (H + 7u) / 8u;
+        const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
+        const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
@@ -627,7 +647,7 @@ DkFence *khdays_raster3d_nx_fence(void)
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out)
 {
-    return khdays_raster3d_nx_submit(p, list, columns, origin) && khdays_raster3d_nx_collect(out);
+    return khdays_raster3d_nx_submit(p, list, columns, origin, 1) && khdays_raster3d_nx_collect(out);
 }
 
 int khdays_raster3d_nx_given_up(void)

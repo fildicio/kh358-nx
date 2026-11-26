@@ -23,7 +23,12 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
 /* 1 after the GPU's 3D was given up (the CPU's draws no mod's model). */
 /* The draw in two halves, so the CPU works while the GPU draws: the list submitted (one at a time), then
  * its picture waited for and read into `out` (NULL: waited for and dropped). Both 0 when they cannot. */
-int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin);
+int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
+                              int scale);
+
+/* The largest N the 3D is asked to draw at (`scale` of submit: each DS pixel N x N, only unfinished): its
+ * targets are made for it at the first submit, so it is said before (later, it is kept as it was). */
+void khdays_raster3d_nx_largest(int scale);
 
 int khdays_raster3d_nx_collect(uint32_t *out);
 
@@ -33,8 +38,8 @@ int khdays_raster3d_nx_given_up(void);
  * read back: collect's `out` must be NULL), for onescreen_deko3d.c's pass, which finishes them itself. */
 void khdays_raster3d_nx_unfinished(int on);
 
-/* raster3d's targets (`attr` 0: the colour, 1: the attributes; R32_Uint, 768 x 192, the frame's columns
- * from 0), for onescreen_deko3d.c to read once collect has returned 1 (NULL before they are set up). */
+/* raster3d's targets (`attr` 0: the colour, 1: the attributes; R32_Uint, at least 768 x 192, the frame's
+ * columns x N from 0), for onescreen_deko3d.c to read once collect has returned 1 (NULL before they are set up). */
 const DkImage *khdays_raster3d_nx_image(int attr);
 /* The fence the 3D in flight signals (NULL: none): another queue waits on it, the CPU not. */
 DkFence *khdays_raster3d_nx_fence(void);

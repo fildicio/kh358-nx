@@ -87,6 +87,7 @@ typedef struct {
     int hd_cull;          /* the HD pass's tiles list the shapes and pieces reaching them first */
     int hd_2d;            /* the HD picture's menus' 2D composed at its N (the mods' HD 2D sharp) */
     int hd_3d_keep;       /* the HD 3D kept at N when the GPU is slow (else it falls to the DS's) */
+    int seq_late;         /* the native 3D draws past the sequences, the compute only those after it */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

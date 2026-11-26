@@ -23,12 +23,14 @@ typedef struct KhdaysNative3dNxFrame {
  * targets' image descriptors at `descriptors`, one after another. 0: it cannot (raster3d.comp draws everything). */
 int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkImageDescriptor *descriptors);
 
-/* How many of `list`'s polygons it draws (gpu_native3d.h's khdays_native3d_count). */
-int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden);
+/* How many of `list`'s polygons it draws (gpu_native3d.h's khdays_native3d_count). With `late`, polygons with
+ * a `late` flag do not stop it: prepare leaves them out (in `hidden`) and raster3d.comp draws them after. */
+int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden, int32_t late);
 
-/* Gets the first `count` polygons of `list` ready to draw, those with a `hidden` flag left out. 0: it cannot
- * this time (no memory, too many draws for the command memory): raster3d.comp draws the frame. */
-int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden,
+/* Gets the first `count` polygons of `list` ready to draw, those with a `hidden` flag left out. `rest`: raster3d.comp
+ * draws more after it (it keeps the IDs and depth). 0: it cannot this time (no memory, too many draws for the
+ * command memory): raster3d.comp draws the frame. */
+int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden, int rest,
                                const KhdaysNative3dNxFrame *frame);
 
 /* Records the prepared draws into `cmd` from `buffers` (the polygons, the vertices in the DS's columns, the

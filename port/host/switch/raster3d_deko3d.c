@@ -443,6 +443,13 @@ static int cache_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_3d_slim this frame (ab: odd turns, cache_turn's) */
+static int slim_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_slim;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_early this frame (ab: odd turns, cache_turn's) */
 static int early_on(void)
 {
@@ -696,6 +703,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
             frame.early = early_on() ? 1u : 0u;
+            frame.slim = slim_on() ? 1u : 0u;
             frame.hd_texels = frame.vram_texels != 0u                          ? HD_TEXELS + 1u
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
@@ -801,6 +809,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
+                    : khdays_switch_settings()->hd_3d_slim == 2 ? (slim_on() ? " (hd_3d_slim ab: on)" : " (hd_3d_slim ab: off)")
                     : khdays_switch_settings()->hd_3d_early == 2 ? (early_on() ? " (hd_3d_early ab: on)" : " (hd_3d_early ab: off)")
                     : khdays_switch_settings()->hd_3d_cache == 2 ? (cache_on() ? " (hd_3d_cache ab: on)" : " (hd_3d_cache ab: off)")
                                                                  : "",

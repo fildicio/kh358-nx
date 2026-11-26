@@ -25,6 +25,7 @@
 #include "switch_sys.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
+#include "present_easu_frag_dksh.h"
 
 /* runtime/mods/textures.c: its replacement blocks must still be the zeroes BSS left them when
  * the display comes up -- one console run met junk in the first at its first texture, so the
@@ -76,6 +77,8 @@ struct Present {
     dk::Image backdrop;   /* 1x1 black, behind them */
     dk::Fence fences[NumStaging] = {};
     dk::Shader vertex, fragment;
+    dk::Shader easu; /* settings.ini upscale = fsr: FSR 1's EASU grows the GPU's picture */
+    bool easu_said = false;
     uint32_t width = 1280, height = 720;
     bool big = false; /* hd_picture: 1080p framebuffers, cropped to 720p handheld (follow_mode) */
     const DkImage *gpu_pictures[2] = {}; /* what descriptors 4 and 5 view (khdays_present_one_gpu) */
@@ -233,7 +236,11 @@ constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 +
 /* the screens, the backdrop, the picture, then the GPU's two pictures; the samplers: nearest, linear */
 constexpr uint32_t kDescriptors = 6;
 constexpr uint32_t kSamplerOffset = kDescriptorsOffset + kDescriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
-constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + 2 * DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
+/* EASU's uniforms (present_easu.frag.glsl): the picture's used texels, pushed in each frame's list */
+constexpr uint32_t kUniformOffset =
+    (kSamplerOffset + 2 * DK_SAMPLER_DESCRIPTOR_ALIGNMENT + DK_UNIFORM_BUF_ALIGNMENT - 1) & ~(DK_UNIFORM_BUF_ALIGNMENT - 1);
+constexpr uint32_t kUniformSize = DK_UNIFORM_BUF_ALIGNMENT;
+constexpr uint32_t kCmdmemStaticOffset = (kUniformOffset + kUniformSize + 0xfff) & ~0xfffu;
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
 
@@ -434,7 +441,8 @@ int khdays_present_init(void)
      * the lists a cmdbuf made), so it has its own slice of the data pool. */
     present.static_cmdbuf.addMemory(present.pool_data, kCmdmemStaticOffset, PerFrameCmdSize);
     if (!load_shader(present_vert_dksh, present_vert_dksh_size, present.vertex, code_offset) ||
-        !load_shader(present_frag_dksh, present_frag_dksh_size, present.fragment, code_offset)) {
+        !load_shader(present_frag_dksh, present_frag_dksh_size, present.fragment, code_offset) ||
+        !load_shader(present_easu_frag_dksh, present_easu_frag_dksh_size, present.easu, code_offset)) {
         fprintf(stderr, "present: a shader module would not load\n");
         return 0;
     }
@@ -933,6 +941,20 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
         }
         present.cmdbuf.barrier(DkBarrier_None, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
+        if (khdays_switch_settings()->upscale == 1 && rect[2] > (float)(columns * scale) + 0.5f) {
+            /* FSR 1's EASU, only where the picture is grown (hd_scale 3 or less): shrinking needs none */
+            const float size[4] = {(float)(columns * scale), (float)(ScreenH * (unsigned)scale), 0.0f, 0.0f};
+            const DkShader *easu_shaders[2] = {&present.vertex, &present.easu};
+            const DkGpuAddr uniforms = present.pool_data.getGpuAddr() + kUniformOffset;
+            present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, easu_shaders});
+            present.cmdbuf.bindUniformBuffer(DkStage_Fragment, 0, uniforms, kUniformSize);
+            present.cmdbuf.pushConstants(uniforms, kUniformSize, 0, sizeof(size), size);
+            if (!present.easu_said) {
+                present.easu_said = true;
+                log_present("present: upscale fsr: EASU grows the %ux%u picture to %.0fx%.0f",
+                            columns * scale, ScreenH * (unsigned)scale, rect[2], rect[3]);
+            }
+        }
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
         present.queue.submitCommands(present.cmdbuf.finishList());
     }

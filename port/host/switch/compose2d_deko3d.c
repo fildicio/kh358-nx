@@ -58,6 +58,14 @@ static int rows_on(void)
     return settings->hd_2d_ab ? (ab_turn & 2u) != 0 : settings->hd_2d_rows;
 }
 
+/* hd_2d_probe = ab: compose2d.hlsl's PROBE_* this turn (0 real, 1 no elements, 2 no HD tiles, 3 no sprites) */
+static unsigned probe_turn;
+static uint32_t probe_kind(void)
+{
+    return khdays_switch_settings()->hd_2d_probe == 2 ? probe_turn & 3u : 0u;
+}
+static uint64_t element_sum[2]; /* the engines' elements over the timed frames */
+
 static int once_on(void)
 {
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
@@ -455,7 +463,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
-        const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
+        const uint32_t rows = (rows_on() ? 1u << 26 : 0u) | probe_kind() << 27; /* KD_SPRITE_ROW, PROBE */
+        element_sum[e] += p->desc2d[e][KD_ELEMENTS];
         cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
         cp.part = PASS_DOTS << 24 | rows;
@@ -579,6 +588,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted);
+            if (khdays_switch_settings()->hd_2d_probe == 2) {
+                static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
+                log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
+                            (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
+                ++probe_turn;
+            }
+            element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {
                 log_present("gpu2d: hd_2d_ab: those with hd_2d_once %s, hd_2d_rows %s", once_on() ? "on" : "off",
                             rows_on() ? "on" : "off");

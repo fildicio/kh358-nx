@@ -1237,6 +1237,9 @@ static int hd_unsettled_2d, hd_unsettled_3d; /* the last HD picture's 2D and 3D,
 
 /* The CPU's side of the last HD picture's 2D and 3D (their fences waited, the 3D's timing taken): done
  * before anything submits them again. Usually long done on the GPU, so no wait. */
+/* the window's frame, since the last report (seconds): hd_frame's steps, then the settle's wait and prepare */
+static double hd_split_ms[9];
+
 static void hd_settle(void)
 {
     if (hd_unsettled_2d) {
@@ -1247,6 +1250,15 @@ static void hd_settle(void)
         hd_unsettled_3d = 0;
         khdays_raster3d_nx_collect(NULL);
     }
+}
+
+/* hd_settle, its wait counted in the split (7); 1 */
+static int hd_settle_timed(void)
+{
+    const double at = seconds_now();
+    hd_settle();
+    hd_split_ms[7] += seconds_now() - at;
+    return 1;
 }
 
 static int hd_on(void)
@@ -1267,10 +1279,19 @@ static int hd_scale(void)
 }
 
 /* The HD picture's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale) */
+static int hd_scale2d(void)
+{
+    const int set = khdays_switch_settings()->hd_2d_scale, n = hd_scale();
+    return set > 0 && set < n ? set : n;
+}
+
+/* The HD 2D's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale): its text and HUD
+ * drawn at the size compose2d reads them */
 int khdays_onescreen_switch_hd_scale(void)
 {
-    return hd_scale();
+    return hd_scale2d();
 }
+
 
 #define HD_2D_POLYS 64 /* a menu's 3D at most (the load menu's 1), the field's hundreds */
 
@@ -1290,6 +1311,7 @@ static uint32_t word_at(const uint8_t *io, unsigned at)
  * parameters as it fills them. 0: not made (the CPU's pass makes this one). */
 static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
 {
+    const int settled = hd_settle_timed(); /* hd_pipeline's: deferred past prepare to here */
     const int upper = p->upper;
     const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
     const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
@@ -1304,20 +1326,33 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     /* the 2D at N (the mods' HD tiles and elements sharp) where it costs little: a menu, its 3D a few
      * polygons; the field's 2D (recomposed each frame, 16 times the dots at 4x) stays the DS's */
     const int hd_2d = khdays_switch_settings()->hd_2d;
-    const int scale2d = hd_2d == 2 || (hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS)) ? scale : 1;
+    const int scale2d = hd_2d == 2 || (hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS)) ? hd_scale2d() : 1;
+
+    double split = at;
+    (void)settled;
+#define HD_SPLIT(k)                                \
+    do {                                           \
+        const double now_ = seconds_now();         \
+        hd_split_ms[k] += now_ - split;            \
+        split = now_;                              \
+    } while (0)
 
     drop_early_3d();
     /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
     if (!khdays_onescreen_nx_idle()) {
         return 0;
     }
+    HD_SPLIT(0);
     khdays_sequence_nx_draw(p);
+    HD_SPLIT(1);
     khdays_hd_nx_sync(p);
+    HD_SPLIT(2);
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
     }
     hd_unsettled_2d = 1;
+    HD_SPLIT(3);
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
@@ -1331,6 +1366,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         ++hd_fallbacks;
         return 0;
     }
+    HD_SPLIT(4);
 
     memset(&op, 0, sizeof(op));
     op.scale = (uint32_t)scale;
@@ -1394,6 +1430,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         ++hd_fallbacks;
         return 0;
     }
+    HD_SPLIT(5);
     last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);
     last_npolys = p->list3d.npolys;
 
@@ -1413,8 +1450,18 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
             khdays_onescreen_nx_shown(made.slot);
         }
     }
+    HD_SPLIT(6);
+#undef HD_SPLIT
     hd_ms += seconds_now() - at;
     if (++hd_frames % 300 == 0) {
+        log_present("hd: the window thread's split (ms each): GPU idle wait %.1f, sequences %.1f, HD pictures "
+                    "upload %.1f (%.2f MB), 2D submit %.1f, 3D submit %.1f, picture %.1f, present %.1f; before it: "
+                    "2D and 3D settle wait %.1f, prepare %.1f (hd_pipeline %s)",
+                    hd_split_ms[0] / 0.3, hd_split_ms[1] / 0.3, hd_split_ms[2] / 0.3,
+                    (double)khdays_hd_nx_filled_bytes() / 300.0 / 1048576.0, hd_split_ms[3] / 0.3,
+                    hd_split_ms[4] / 0.3, hd_split_ms[5] / 0.3, hd_split_ms[6] / 0.3, hd_split_ms[7] / 0.3,
+                    hd_split_ms[8] / 0.3, khdays_switch_settings()->hd_pipeline ? "on" : "off");
+        memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",
                     hd_frames, scale, columns * scale, H * scale, hd_ms / 300.0 * 1000.0, hd_fallbacks, columns,
@@ -1431,14 +1478,21 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
 {
     int columns, staged = 0, submitted = 0;
+    const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
+    double prepare_at;
     if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_3d) {
         khdays_raster3d_nx_largest(hd_largest()); /* before raster3d makes its targets */
     }
     if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_2d) {
         khdays_compose2d_nx_largest(hd_largest()); /* before compose2d makes its images */
     }
-    hd_settle();
+    /* hd_pipeline: the last frame's GPU 2D and 3D waited for only where this one's writes what they read (hd_frame,
+     * or below before the CPU's own paths), so the CPU's prepare runs while the GPU still draws */
+    if (!pipelined) {
+        hd_settle_timed();
+    }
     if (!(p->wants & KHDAYS_WANT_2D) || !(p->wants & KHDAYS_WANT_SITUATION)) {
+        hd_settle();
         /* the records are not in (the host's own fallback mail, or a host not asking): the
          * reference's composed screens are what there is */
         khdays_onescreen_switch_flush();
@@ -1456,13 +1510,18 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     /* a picture pending (the last one-screen frame's): this package's 2D to the GPU first, guessed a
      * picture by the last situation, so the pass runs while the GPU composes; prepare (below) reuses
      * the storage the pending pass reads, so it waits for the pass */
+    if (pipelined && pending) {
+        hd_settle(); /* the flush's pass (below) */
+    }
     if (pending && khdays_switch_settings()->gpu2d && !hd_on() && khdays_onescreen_makes_picture(p)) {
         submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
     }
     khdays_onescreen_switch_flush();
+    prepare_at = seconds_now();
     khdays_onescreen_prepare(p, columns, &composition, &draw);
+    hd_split_ms[8] += seconds_now() - prepare_at;
     /* the HUD's place on this frame's picture: the composition's 3D shapes, and the package's own
      * native 3D sequence images (a placed image's anchor is its box) */
     hud_shapes = composition.shapes3d;
@@ -1484,6 +1543,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
             }
             khdays_onescreen_nx_idle(); /* the CPU's pass below writes what the GPU's may still read */
         }
+        hd_settle(); /* (hd_pipeline's: not yet, when hd_frame was not tried) */
         if (!staged) {
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
@@ -1496,6 +1556,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
         return;
     }
     drop_early_3d();
+    hd_settle();
     if (submitted) {
         khdays_compose2d_nx_wait(split[0], split[1]); /* the guess was wrong: the GPU's 2D unused */
     }

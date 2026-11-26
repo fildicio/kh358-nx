@@ -38,6 +38,7 @@ static struct {
     uint32_t known; /* the replacements with an entry written */
     uint32_t now;   /* the frame, for the on-demand pictures drawn in it */
     uint32_t changes; /* anything placed, refilled or moved: a reused 2D's images may differ */
+    uint64_t filled;  /* bytes written into the block since the last khdays_hd_nx_filled_bytes */
     int full_said, table_said;
 } hd;
 
@@ -91,6 +92,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
     memcpy(out, r->rgba, bytes);
+    hd.filled += bytes + smaller;
     if (smaller > 0 && (r->info & KHDAYS_REPLACEMENT_SMALLER)) {
         memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
     } else if (smaller > 0) {
@@ -284,6 +286,13 @@ DkBufExtents khdays_hd_nx_buffer(void)
 DkMemBlock khdays_hd_nx_block(void)
 {
     return hd.state > 0 ? hd.block : NULL;
+}
+
+uint64_t khdays_hd_nx_filled_bytes(void)
+{
+    const uint64_t n = hd.filled;
+    hd.filled = 0;
+    return n;
 }
 
 uint32_t khdays_hd_nx_changes(void)

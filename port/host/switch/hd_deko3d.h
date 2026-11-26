@@ -25,6 +25,8 @@ DkMemBlock khdays_hd_nx_block(void);
 
 /* Counts every change to the buffer's pictures (placed, refilled, moved): equal counts, the same texels. */
 uint32_t khdays_hd_nx_changes(void);
+/* Bytes of pictures written to the GPU since the last call (the log's upload size). */
+uint64_t khdays_hd_nx_filled_bytes(void);
 
 /* How many replacements the buffer's table has entries for (a polygon's replacement past it: drawn
  * without, -1). */

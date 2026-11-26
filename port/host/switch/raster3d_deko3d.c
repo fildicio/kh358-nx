@@ -443,6 +443,8 @@ static int cache_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+static int native_failed; /* this 300-frame turn's pictures the native 3D could not prepare */
+
 /* hd_3d_cutout this frame (ab: odd turns, cache_turn's) */
 static int cutout_on(void)
 {
@@ -562,6 +564,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         native = khdays_native3d_nx_prepare(list, drawn_natively, hidden | (late_polys ? late : 0),
                                             drawn_natively < list->npolys || late_polys > 0, &frame);
         if (!native) {
+            ++native_failed;
             drawn_natively = 0;
             late_polys = 0;
         }
@@ -840,6 +843,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         "DS texture in-between alpha %u (last tex 0x%08x), too big or no texture %u, cache full %u",
                         w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_REPLACEMENT] / 300u, w[NX_WHY_DS_ALPHA] / 300u,
                         (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
+        }
+        if (native_failed > 0) {
+            log_present("gpu3d: the native 3D failed %d of 300 frames (raster3d.comp drew them whole), the last at "
+                        "native3d_deko3d.c line %d", native_failed, khdays_native3d_nx_fail_line);
+            native_failed = 0;
         }
         {
             const unsigned *s = khdays_native3d_nx_slim;

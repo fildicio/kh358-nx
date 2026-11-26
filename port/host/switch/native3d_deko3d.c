@@ -452,13 +452,21 @@ static void state_for(int key, int out, State *s)
 
 /* ---- the draws (gpu_native3d.c's, word for word) ---- */
 
+/* the line of the last native picture's failure (raster3d_deko3d.c logs it with how many failed) */
+int khdays_native3d_nx_fail_line;
+static int fail_here(int line)
+{
+    khdays_native3d_nx_fail_line = line;
+    return 0;
+}
+
 static int corners_for(uint32_t more)
 {
     if (corner_count + more > corner_room) {
         const uint32_t room = (corner_count + more) * 2u;
         uint32_t *grown = (uint32_t *)realloc(corners, (size_t)room * 2u * sizeof(uint32_t));
         if (grown == NULL) {
-            return 0;
+            return fail_here(__LINE__);
         }
         corners = grown;
         corner_room = room;
@@ -473,7 +481,7 @@ static Draw *new_draw(int key, uint8_t reference, int alone)
         const int room = draw_room > 0 ? draw_room * 2 : 256;
         Draw *grown = (Draw *)realloc(draws, (size_t)room * sizeof(Draw));
         if (grown == NULL) {
-            return NULL;
+            return fail_here(__LINE__), (Draw *)NULL;
         }
         draws = grown;
         draw_room = room;
@@ -494,12 +502,12 @@ static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key
     const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
     Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
     if (!corners_for(n)) {
-        return 0;
+        return fail_here(__LINE__);
     }
     if (d == NULL || d->key != key || d->reference != reference || d->alone || alone) {
         d = new_draw(key, reference, alone);
         if (d == NULL) {
-            return 0;
+            return fail_here(__LINE__);
         }
     }
     for (int k = 1; k + 1 < p->count; ++k) {
@@ -694,7 +702,7 @@ static int flush_run(const KhdaysG3dList *list)
     for (int k = 0; k < run_count; ++k) {
         const int index = run[k] & ~RUN_ONCE;
         if (!add_polygon(&list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
-            return 0;
+            return fail_here(__LINE__);
         }
     }
     for (int k = 0; k < run_count; ++k) {
@@ -704,7 +712,7 @@ static int flush_run(const KhdaysG3dList *list)
         }
         if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
                          run_translucent_reference, 0)) {
-            return 0;
+            return fail_here(__LINE__);
         }
     }
     run_count = 0;
@@ -718,14 +726,14 @@ static int add_to_run(const KhdaysG3dList *list, int index, int opaque_key, uint
         (opaque_key != run_opaque_key || opaque_reference != run_opaque_reference ||
          translucent_key != run_translucent_key || translucent_reference != run_translucent_reference)) {
         if (!flush_run(list)) {
-            return 0;
+            return fail_here(__LINE__);
         }
     }
     if (run_count == run_room) {
         const int room = run_room > 0 ? run_room * 2 : 64;
         int *grown = (int *)realloc(run, (size_t)room * sizeof(int));
         if (grown == NULL) {
-            return 0;
+            return fail_here(__LINE__);
         }
         run = grown;
         run_room = room;
@@ -802,13 +810,13 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             const int effect_depth = (p->flags & KHDAYS_G3D_EFFECT_NO_DEPTH_TEST) ? DEPTH_ALWAYS : DEPTH_LESS;
             const int effect_write = (p->flags & KHDAYS_G3D_EFFECT_DEPTH_WRITE) != 0;
             if (run_count > 0 && !flush_run(list)) {
-                return 0;
+                return fail_here(__LINE__);
             }
             if (!add_polygon(p, i, PIXELS_ALL,
                              EFFECT_KEY(KEY(effect_depth, effect_write, STENCIL_EFFECT, blending, out, zbuffer),
                                         effect_blend(p)),
                              0, 0)) {
-                return 0;
+                return fail_here(__LINE__);
             }
             continue;
         }
@@ -821,27 +829,27 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | hd;
             if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {
-                return 0;
+                return fail_here(__LINE__);
             }
             continue;
         }
         if (run_count > 0 && !flush_run(list)) {
-            return 0;
+            return fail_here(__LINE__);
         }
         if (mode == 3u && id == 0u) {
             if (!masks && new_draw(CLEAR_MASKS, 0, 1) == NULL) {
-                return 0;
+                return fail_here(__LINE__);
             }
             masks = 1;
             if (!add_polygon(p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80, 0)) {
-                return 0;
+                return fail_here(__LINE__);
             }
             continue;
         }
         masks = 0;
         if (marker && !markers) {
             if (new_draw(CLEAR_TRANSLUCENT, 0, 1) == NULL) {
-                return 0;
+                return fail_here(__LINE__);
             }
             markers = 1;
         }
@@ -856,11 +864,11 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             ok = add_polygon(p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
         }
         if (!ok) {
-            return 0;
+            return fail_here(__LINE__);
         }
     }
     if (run_count > 0 && !flush_run(list)) {
-        return 0;
+        return fail_here(__LINE__);
     }
     if (lines > 0 && !said) {
         said = 1;
@@ -876,7 +884,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     uint32_t bytes;
     if (n3.images == NULL || frame->scale < 1 || frame->width < 1 || frame->width > n3.max_width ||
         frame->height < 1 || frame->height > n3.max_height) {
-        return 0;
+        return fail_here(__LINE__);
     }
     n3.outputs = ((frame->clear_color >> 16) & 31u) == 0u || (frame->disp3dcnt & 0x4000u) ? OUT_FIRST : 0;
     n3.outputs |= (frame->disp3dcnt & 0x80u) ? OUT_FOG : 0;
@@ -899,7 +907,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
         }
     }
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
-        return 0;
+        return fail_here(__LINE__);
     }
     if (draw_count > MAX_DRAWS) {
         if (!said) {
@@ -907,11 +915,11 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
             log_present("native3d: %d draws, more than %d: raster3d.comp draws such frames (said once)", draw_count,
                         MAX_DRAWS);
         }
-        return 0;
+        return fail_here(__LINE__);
     }
     bytes = corner_count * 2u * (uint32_t)sizeof(uint32_t);
     if (!corners_room(bytes)) {
-        return 0;
+        return fail_here(__LINE__);
     }
     memcpy(dkMemBlockGetCpuAddr(n3.corners), corners, bytes);
     return 1;

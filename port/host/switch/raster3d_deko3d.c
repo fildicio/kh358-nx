@@ -832,6 +832,15 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_REPLACEMENT] / 300u, w[NX_WHY_DS_ALPHA] / 300u,
                         (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
         }
+        {
+            const unsigned *s = khdays_native3d_nx_slim;
+            log_present("gpu3d: hd_3d_slim's polygons (per frame): %u; not: no replacement %u, w buffer %u, decal %u, "
+                        "toon %u, shadow %u, wire %u, untextured %u, edge marking %u, mod/effect/marker %u",
+                        s[NX_SLIM_HD] / 300u, s[NX_SLIM_NO_REPLACEMENT] / 300u, s[NX_SLIM_W] / 300u,
+                        s[NX_SLIM_DECAL] / 300u, s[NX_SLIM_TOON] / 300u, s[NX_SLIM_SHADOW] / 300u, s[NX_SLIM_WIRE] / 300u,
+                        s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
+            memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));
+        }
         memset(khdays_native3d_nx_why, 0, sizeof(khdays_native3d_nx_why));
         ++cache_turn;
         memset(&timing, 0, sizeof(timing));

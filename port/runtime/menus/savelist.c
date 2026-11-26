@@ -224,6 +224,11 @@ int khdays_savelist_available(int lang)
     if (lang < 1 || lang > 5) {
         return 0;
     }
+#ifdef KHDAYS_SWITCH
+    /* the Switch does not draw the list's pieces (host/screens/save_screen.c is SDL's): with them the
+     * port's hidden cursor took the D-pad; the game's own list pages through the files instead */
+    return 0;
+#endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));
 }

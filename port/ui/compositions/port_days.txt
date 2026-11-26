@@ -332,11 +332,10 @@ stop
 # DS's size in the middle, the other screen behind it covering the picture,
 # dimmed (the maintainer's choice from the pictures, 2026-10-14). The whole
 # screen keeps every line of it: the question, the help, the buttons.
+# The title's list: both screens side by side, as the title (asked for on 2026-11-26).
 [load-menu]
-screens lower
-brightness lower
-shape lower at centre scale fixed(1)
-shape upper at centre scale cover dim 0.35
+screens side-by-side
+brightness halves
 stop
 [save-menu]
 screens upper

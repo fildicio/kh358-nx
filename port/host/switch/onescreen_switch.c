@@ -1273,7 +1273,9 @@ static int hd_on(void)
  * the pictures are made for the largest of them. */
 static int hd_scale(void)
 {
-    const int set = khdays_switch_settings()->hd_scale;
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    const int set = khdays_present_height() > 720 && settings->hd_scale_docked > 0 ? settings->hd_scale_docked
+                                                                                   : settings->hd_scale;
     const int n = set > 0 ? set : khdays_present_height() > 720 ? 1080 / H : (720 + H - 1) / H;
     return n < 1 ? 1 : n > 6 ? 6 : n;
 }
@@ -1297,8 +1299,11 @@ int khdays_onescreen_switch_hd_scale(void)
 
 static int hd_largest(void)
 {
-    const int set = khdays_switch_settings()->hd_scale;
-    return set > 0 ? set : 1080 / H;
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    const int set = settings->hd_scale, docked = settings->hd_scale_docked;
+    const int handheld_n = set > 0 ? set : (720 + H - 1) / H;
+    const int docked_n = docked > 0 ? docked : set > 0 ? set : 1080 / H;
+    return handheld_n > docked_n ? handheld_n : docked_n; /* either mode's, switched to while playing */
 }
 
 static uint32_t word_at(const uint8_t *io, unsigned at)

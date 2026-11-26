@@ -83,6 +83,7 @@ typedef struct {
     int native3d;         /* 1: the GPU's own triangles draw the 3D (native3d_deko3d.c), raster3d.comp the rest */
     int hd_picture;       /* 1: the GPU makes the one-screen picture at the display's size (onescreen_deko3d.c) */
     int hd_scale;         /* the HD picture's N (DS pixels to its texels): 0 the display's (4 handheld, 5 docked) */
+    int hd_scale_docked;  /* docked's own hd_scale (0: hd_scale's) */
     int hd_3d;            /* the HD picture's 3D drawn at its N (0: at the DS's, grown) */
     int hd_cull;          /* the HD pass's tiles list the shapes and pieces reaching them first (1 the GPU, 2 the CPU) */
     int hd_2d;            /* the HD picture's 2D composed at its N (the mods' HD 2D sharp): 1 menus, 2 the field too */

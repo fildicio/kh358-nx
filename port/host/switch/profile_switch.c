@@ -116,7 +116,7 @@ static const char settings_default_file[] =
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
     "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
-    "hd_scale = 0           # the HD picture's sharpness: 0 the display's (3 handheld, 5 docked), 1..6 your own\n";
+    "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)

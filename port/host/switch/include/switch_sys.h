@@ -99,6 +99,7 @@ typedef struct {
     int hd_2d_ab;         /* test: hd_2d_once and hd_2d_rows in turn, each way timed (the log's gpu2d lines) */
     int hd_3d_once;       /* native 3D: a polygon with a fully opaque HD texture drawn once, not twice (opaque, then translucent pixels) */
     int hd_zcull;         /* native 3D (with hd_depth24): the GPU's Z-cull and depth compression on, no shader-written depth */
+    int hd_3d_cache;      /* native 3D: the DS's texture memory read through the GPU's texture cache, not plain buffer loads */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

@@ -25,6 +25,8 @@
 #include "native3d_vert_dksh.h"
 #include "native3d_tex_frag_dksh.h"
 #include "native3d_tex_z_frag_dksh.h"
+#include "native3d_fast_frag_dksh.h"
+#include "native3d_fast_z_frag_dksh.h"
 #include "native3d_z_frag_dksh.h"
 
 /* raster3d_deko3d.c's */
@@ -95,12 +97,13 @@ static struct {
     DkDevice device;
     DkMemBlock code, params, images, corners;
     uint32_t corners_bytes;
-    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, rear_vs, rear_ps, pack;
+    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, rear_vs, rear_ps, pack;
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
     int outputs; /* the prepared picture's OUT_* */
     int texels;  /* the recorded picture reads the replacements through the texture cache (ps_tex, ps_tex_z) */
+    int fast;    /* and the DS's textures too (hd_3d_cache: ps_fast, ps_fast_z) */
 } n3;
 
 typedef struct Draw {
@@ -154,7 +157,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     const unsigned code_bytes = native3d_vert_dksh_size + native3d_frag_dksh_size + native3d_z_frag_dksh_size +
                                 native3d_rear_vert_dksh_size + native3d_rear_frag_dksh_size +
                                 native3d_pack_comp_dksh_size + native3d_tex_frag_dksh_size +
-                                native3d_tex_z_frag_dksh_size + 8u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_tex_z_frag_dksh_size + native3d_fast_frag_dksh_size +
+                                native3d_fast_z_frag_dksh_size + 10u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -170,6 +174,10 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
         !khdays_nx_load_shader(n3.code, native3d_z_frag_dksh, native3d_z_frag_dksh_size, &n3.ps_z, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_tex_frag_dksh, native3d_tex_frag_dksh_size, &n3.ps_tex, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_tex_z_frag_dksh, native3d_tex_z_frag_dksh_size, &n3.ps_tex_z,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_fast_frag_dksh, native3d_fast_frag_dksh_size, &n3.ps_fast,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_fast_z_frag_dksh, native3d_fast_z_frag_dksh_size, &n3.ps_fast_z,
                                &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_vert_dksh, native3d_rear_vert_dksh_size, &n3.rear_vs,
                                &code_at) ||
@@ -524,6 +532,10 @@ static uint32_t ds_known_key[DS_KNOWN];
 static uint8_t ds_known_opaque[DS_KNOWN];
 static int ds_known_count;
 int khdays_native3d_nx_runs;
+/* why a two-pass polygon was drawn twice (raster3d_deko3d.c logs and clears them): see enum below */
+unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
+uint32_t khdays_native3d_nx_why_tex; /* the last DS texture found with in-between alpha */
+static int ds_why; /* ds_texture_whole's reason when it says no */
 
 static int ds_texture_whole(uint32_t tex)
 {
@@ -532,13 +544,18 @@ static int ds_texture_whole(uint32_t tex)
     const uint8_t clear = 0, whole = format == 1u ? 7u : 31u;
     const int shift = format == 1u ? 5 : 3;
     int opaque = 1;
+    ds_why = NX_WHY_DS_BIG;
     if (frame_tex == NULL || (format != 1u && format != 6u) || w * h > 256u * 256u) {
         return 0;
     }
+    ds_why = NX_WHY_DS_ALPHA;
     for (int k = 0; k < ds_known_count; ++k) {
         if (ds_known_key[k] == key) {
             return ds_known_opaque[k];
         }
+    }
+    if (ds_known_count >= DS_KNOWN) {
+        ds_why = NX_WHY_DS_FULL;
     }
     for (uint32_t i = 0; i < w * h && opaque; ++i) {
         const uint8_t a = (uint8_t)(frame_tex[(base + i) & 0x7ffffu] >> shift);
@@ -547,6 +564,9 @@ static int ds_texture_whole(uint32_t tex)
     if (ds_known_count < DS_KNOWN) {
         ds_known_key[ds_known_count] = key;
         ds_known_opaque[ds_known_count++] = (uint8_t)opaque;
+    }
+    if (!opaque) {
+        khdays_native3d_nx_why_tex = tex;
     }
     return opaque;
 }
@@ -560,6 +580,7 @@ static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolyg
         /* a mod's vertex alpha scales the polygon's: whole only at all its corners (31 a + 0.5 >= 31) */
         for (int k = 0; k < p->count; ++k) {
             if (list->verts[p->first + k].a < 30.5f / 31.0f) {
+                ++khdays_native3d_nx_why[NX_WHY_MOD_ALPHA];
                 return 0;
             }
         }
@@ -568,10 +589,18 @@ static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolyg
         return 1; /* no texture, or a decal: the polygon's own alpha, 31 */
     }
     if (p->replacement >= 0) {
-        return opaque_replacement(p->replacement); /* smoothed and smaller copies blend alpha: all whole */
+        if (!opaque_replacement(p->replacement)) { /* smoothed and smaller copies blend alpha: all whole */
+            ++khdays_native3d_nx_why[NX_WHY_REPLACEMENT];
+            return 0;
+        }
+        return 1;
     }
     if (format == 1u || format == 6u) {
-        return ds_texture_whole(p->tex);
+        if (!ds_texture_whole(p->tex)) {
+            ++khdays_native3d_nx_why[ds_why];
+            return 0;
+        }
+        return 1;
     }
     return 1; /* the other formats' texels are clear or whole */
 }
@@ -802,9 +831,9 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
 {
     static const DkShader *shaders[3][2];
     shaders[SHADERS_POLYGON][0] = &n3.vs;
-    shaders[SHADERS_POLYGON][1] = n3.texels ? &n3.ps_tex : &n3.ps;
+    shaders[SHADERS_POLYGON][1] = n3.fast ? &n3.ps_fast : n3.texels ? &n3.ps_tex : &n3.ps;
     shaders[SHADERS_POLYGON_Z][0] = &n3.vs;
-    shaders[SHADERS_POLYGON_Z][1] = n3.texels ? &n3.ps_tex_z : &n3.ps_z;
+    shaders[SHADERS_POLYGON_Z][1] = n3.fast ? &n3.ps_fast_z : n3.texels ? &n3.ps_tex_z : &n3.ps_z;
     shaders[SHADERS_REAR][0] = &n3.rear_vs;
     shaders[SHADERS_REAR][1] = &n3.rear_ps;
     if (was == NULL || was->shaders != s->shaders) {
@@ -892,8 +921,12 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 0, buffers, 2);
     dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 0, buffers, 4);
     n3.texels = frame->hd_texels != 0u;
+    n3.fast = n3.texels && frame->vram_texels != 0u;
     if (n3.texels) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 3, dkMakeTextureHandle(frame->hd_texels - 1u, 0));
+    }
+    if (n3.fast) {
+        dkCmdBufBindTexture(cmd, DkStage_Fragment, 4, dkMakeTextureHandle(frame->vram_texels - 1u, 0));
     }
 
     /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image

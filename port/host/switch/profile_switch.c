@@ -153,7 +153,7 @@ static const char settings_default_file[] =
     "hd_3d_once = off       # on: 3D polygons with a fully opaque HD texture drawn in one pass, not two (test: faster 3D? same picture?); off: two\n"
     "hd_zcull = off         # on (needs hd_depth24): the GPU skips hidden 3D pixels early (Z-cull) and compresses the depth (test: faster 3D? same picture?); off: not\n"
     "hd_3d_cache = off      # on: the 3D reads the DS's textures through the GPU's texture cache (test: faster 3D? same picture?); ab: on and off in turn every 300 frames, each timed in the log; off: plain loads\n"
-    "hd_3d_probe = off      # test: ab: the 3D's pixels plain (vertex colour, no textures) and real in turn every 300 frames, each timed in the log; off: real\n"
+    "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */

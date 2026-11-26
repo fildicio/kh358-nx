@@ -212,9 +212,17 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
         int rt = cmax, gt = cmax, bt = cmax, at6 = 63, at5 = 31;
         const int unit = fine != 0u ? 256 : 64; // the modulation's divisor
         const int av6 = expand_alpha(alpha);
+#if defined(NATIVE3D_PROBE_NOTEX)
+        const bool textured = false; // hd_3d_probe's: the cost of the textures
+#else
         const bool textured = format != 0u && (disp3dcnt & 1u) != 0u;
+#endif
         if (textured) {
+#if defined(NATIVE3D_PROBE_DS)
+            if (false) { // hd_3d_probe's: the replacements' cost against the DS's textures
+#else
             if (p.replacement >= 0) {
+#endif
                 const int4 c = hd_texel(p, s, t, footprint, texels);
                 rt = c.x;
                 gt = c.y;

@@ -644,7 +644,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         timing.native_ticks += stamp[3] - stamp[1];
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
-        if (inflight_scale > 1 && !slow_at_n) {
+        if (inflight_scale > 1 && !slow_at_n && !khdays_switch_settings()->hd_3d_keep) {
             slow_frames = total_ms > 60.0 ? slow_frames + 1 : 0;
             if (total_ms > 100.0 || slow_frames >= 3) {
                 slow_at_n = 1;

@@ -1,8 +1,9 @@
-# khdays-port-switch
+# kh358-nx
 
-**Kingdom Hearts 358/2 Days** running natively on the **Nintendo Switch** as homebrew (`.nro`),
-built from [Yokimitsuro](https://github.com/Yokimitsuro)'s
-[`khdays-port`](https://github.com/Yokimitsuro/khdays-port).
+**Kingdom Hearts 358/2 Days** running natively on the **Nintendo Switch** as homebrew (`.nro`).
+
+> **This is a fork of [Yokimitsuro](https://github.com/Yokimitsuro)'s
+> [`khdays-port`](https://github.com/Yokimitsuro/khdays-port). All the credit goes to Yokimitsuro.**
 
 ## Credits
 

@@ -523,15 +523,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
     }
     if (nx.dispatched != 0) {
         /* the GPU's own time for both engines (reports are {value, timestamp}, 614.4 MHz ticks) */
-        static uint64_t ticks;
-        static uint32_t composed;
+        /* apart at 1x and at N: the HD 2D's own cost (hd_2d) not hidden in the in-game 1x frames' */
+        static uint64_t ticks[2];
+        static uint32_t composed, at_n;
         const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
-        ticks += stamp[3] - stamp[1];
+        ticks[nx.scale > 1] += stamp[3] - stamp[1];
+        at_n += nx.scale > 1;
         if (++composed == 300) {
-            log_present("gpu2d: the GPU's own time %.2f ms each (the last at %dx)", (double)ticks / 614400.0 / 300.0,
+            log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx)",
+                        composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
+                        composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale);
-            ticks = 0;
+            ticks[0] = ticks[1] = 0;
             composed = 0;
+            at_n = 0;
         }
     }
     return 1;

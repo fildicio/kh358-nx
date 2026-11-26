@@ -337,7 +337,7 @@ static void give_up(const char *why)
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys;
-    uint64_t native_ticks, raster_ticks, finish_ticks;
+    uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks;
     uint32_t draws;
     int polys;
 } timing;
@@ -699,6 +699,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         const double compute_ms = (double)(stamp[5] - stamp[3]) / GPU_TICKS_PER_MS;
         const double total_ms = (double)(stamp[7] - stamp[1]) / GPU_TICKS_PER_MS;
         timing.native_ticks += stamp[3] - stamp[1];
+        if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
+            timing.draw_ticks += stamp[9] - stamp[1]; /* native's draws; the rest its pack into raster3d's */
+        }
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
         if (inflight_scale > 1 && !slow_at_n && !khdays_switch_settings()->hd_3d_keep) {
@@ -716,8 +719,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
-        log_present("gpu3d: the GPU's own time: native %.2f compute %.2f finish %.2f ms each",
-                    timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
+        log_present("gpu3d: the GPU's own time: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
+                    timing.native_ticks / GPU_TICKS_PER_MS / 300.0, timing.draw_ticks / GPU_TICKS_PER_MS / 300.0,
+                    (timing.native_ticks - timing.draw_ticks) / GPU_TICKS_PER_MS / 300.0,
+                    timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
         log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
                     "in %llu draws, %llu sequences after it), %llu tile entries",

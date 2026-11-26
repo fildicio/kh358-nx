@@ -151,7 +151,7 @@ static const char settings_default_file[] =
     "hd_2d_ab = off         # test: hd_2d_once and hd_2d_rows taken in turn every 300 frames, each way timed in the log; off: as set\n"
     "hd_3d_once = off       # on: 3D polygons with a fully opaque HD texture drawn in one pass, not two (test: faster 3D? same picture?); off: two\n"
     "hd_zcull = off         # on (needs hd_depth24): the GPU skips hidden 3D pixels early (Z-cull) and compresses the depth (test: faster 3D? same picture?); off: not\n"
-    "hd_3d_cache = off      # on: the 3D reads the DS's textures through the GPU's texture cache (test: faster 3D? same picture?); off: plain loads\n"
+    "hd_3d_cache = off      # on: the 3D reads the DS's textures through the GPU's texture cache (test: faster 3D? same picture?); ab: on and off in turn every 300 frames, each timed in the log; off: plain loads\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -293,7 +293,11 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "hd_zcull") == 0) {
         read_switch(key, value, &settings.hd_zcull);
     } else if (strcasecmp(key, "hd_3d_cache") == 0) {
-        read_switch(key, value, &settings.hd_3d_cache);
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_cache = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_cache);
+        }
     } else if (strcasecmp(key, "hd_3d_once") == 0) {
         read_switch(key, value, &settings.hd_3d_once);
     } else if (strcasecmp(key, "hd_2d_rows") == 0) {
@@ -440,7 +444,7 @@ void khdays_switch_settings_load(void)
                     settings.hd_depth24 ? "on" : "off", settings.hd_2d_rows ? "on" : "off",
                     settings.hd_2d_ab ? "on" : "off", settings.hd_3d_once ? "on" : "off",
                     settings.hd_zcull ? (settings.hd_depth24 ? "on" : "off (needs hd_depth24)") : "off",
-                    settings.hd_3d_cache ? "on" : "off");
+                    settings.hd_3d_cache == 2 ? "ab" : settings.hd_3d_cache ? "on" : "off");
     }
     free(text);
 }

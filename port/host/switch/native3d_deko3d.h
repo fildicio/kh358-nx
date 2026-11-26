@@ -17,6 +17,9 @@ typedef struct KhdaysNative3dNxFrame {
     int origin_x; /* the DS column of the targets' first */
     uint32_t disp3dcnt, swap_params, alpha_ref, clear_color, clear_depth, smooth, fine;
     uint32_t toon[16];
+    /* hd_texcache: the replacements' buffer texture's descriptor + 1 in the bound set (sampler 0 bound too); 0: the
+     * fragment shader reads them as a storage buffer */
+    uint32_t hd_texels;
 } KhdaysNative3dNxFrame;
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six

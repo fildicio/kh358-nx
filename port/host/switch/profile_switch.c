@@ -88,6 +88,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d: off, at 5x the GPU took over 100 ms for the 2D and handed it to the CPU */
     0,   /* hd_3d_keep: the 3D falls to the DS's size when the GPU is too slow for it at N */
     1,   /* seq_late: the native 3D draws past the sequences */
+    0,   /* hd_texcache: off until tried on the Switch */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -126,7 +127,8 @@ static const char settings_default_file[] =
     "hd_cull = cpu          # cpu: the CPU lists what reaches each tile, the HD pass skips the rest (faster); on: the GPU lists them (it hung); off: none\n"
     "hd_2d = off            # on: the menus' 2D drawn at the HD picture's size (sharp, slow: over 100 ms at 5x); off: the DS's\n"
     "hd_3d_keep = off       # on: hd_3d stays sharp even when the GPU is too slow for it (lower frame rate); off: it falls back\n"
-    "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n";
+    "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n"
+    "hd_texcache = off      # on: the 3D reads the HD textures through the GPU's texture cache (test: faster?); off: plain reads\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -250,6 +252,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_3d_keep);
     } else if (strcasecmp(key, "seq_late") == 0) {
         read_switch(key, value, &settings.seq_late);
+    } else if (strcasecmp(key, "hd_texcache") == 0) {
+        read_switch(key, value, &settings.hd_texcache);
     } else {
         log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
     }
@@ -368,10 +372,10 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
-                    settings.seq_late ? "on" : "off");
+                    settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off");
     }
     free(text);
 }

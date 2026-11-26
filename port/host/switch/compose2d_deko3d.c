@@ -40,11 +40,11 @@ void log_present(const char *format, ...);
 #define SCREEN_BYTES (W * H * 4u)
 #define CMD_BYTES 0x10000u
 /* compose2d.hlsl's passes (`part` bits 24-25): every output pixel, or each DS dot once (verdicts in `pre`) and
- * then the output pixels by them (docs/RENDERING.md, "The 2D once a DS dot"); from 3x, as gfx_render.c's */
+ * then the output pixels by them (docs/RENDERING.md, "The 2D once a DS dot"); from 2x (gfx_render.c, on the CPU, from 3x) */
 #define PASS_EACH 0u
 #define PASS_DOTS 1u
 #define PASS_READ 2u
-#define ONCE_SCALE_LEAST 3
+#define ONCE_SCALE_LEAST 2 /* 2x too: hd_2d_scale 2 composed every pixel in full, as costly as 3x once */
 #define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */

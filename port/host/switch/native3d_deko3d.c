@@ -609,6 +609,7 @@ static int ds_known_count;
 int khdays_native3d_nx_runs;
 /* why a two-pass polygon was drawn twice (raster3d_deko3d.c logs and clears them): see enum below */
 unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
+unsigned khdays_native3d_nx_slim[NX_SLIM_COUNT];
 uint32_t khdays_native3d_nx_why_tex; /* the last DS texture found with in-between alpha */
 static int ds_why; /* ds_texture_whole's reason when it says no */
 
@@ -763,6 +764,18 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                        (p->flags & (KHDAYS_G3D_MOD | KHDAYS_G3D_EFFECT)) == 0 && !marker
                            ? KEY_HD
                            : 0;
+        if (!(p->flags & hidden)) {
+            ++khdays_native3d_nx_slim[hd                     ? NX_SLIM_HD
+                                      : p->replacement < 0   ? NX_SLIM_NO_REPLACEMENT
+                                      : !z                   ? NX_SLIM_W
+                                      : mode == 1u           ? NX_SLIM_DECAL
+                                      : mode == 2u           ? NX_SLIM_TOON
+                                      : mode == 3u           ? NX_SLIM_SHADOW
+                                      : alpha == 0u          ? NX_SLIM_WIRE
+                                      : !textured            ? NX_SLIM_UNTEXTURED
+                                      : (disp3dcnt & 0x20u)  ? NX_SLIM_EDGES
+                                                             : NX_SLIM_OTHER];
+        }
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
         const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | hd;
         const int translucent_key =

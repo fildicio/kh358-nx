@@ -57,6 +57,10 @@ extern int khdays_native3d_nx_runs;
 /* hd_3d_once: why two-pass polygons were drawn twice, counted until raster3d_deko3d.c logs and clears them */
 enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };
 extern unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
+/* hd_3d_slim: the polygons native3d_hd.hlsl draws, and why the others with a replacement are not (raster3d_deko3d.c logs) */
+enum { NX_SLIM_HD, NX_SLIM_NO_REPLACEMENT, NX_SLIM_W, NX_SLIM_DECAL, NX_SLIM_TOON, NX_SLIM_SHADOW, NX_SLIM_WIRE,
+       NX_SLIM_UNTEXTURED, NX_SLIM_EDGES, NX_SLIM_OTHER, NX_SLIM_COUNT };
+extern unsigned khdays_native3d_nx_slim[NX_SLIM_COUNT];
 extern uint32_t khdays_native3d_nx_why_tex;
 
 /* Whether the native 3D runs with Z-cull (hd_zcull with hd_depth24): its queue must allow it. */

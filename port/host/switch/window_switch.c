@@ -435,11 +435,12 @@ int khdays_host_start(void)
         fprintf(stderr, "host: the pad would not open\n");
         return 0;
     }
+    khdays_switch_settings_load(); /* the port's own settings (profile_switch.c): read from the
+     * card before any thread asks -- the window's, the pad's and the diagnostics' first reads, and the
+     * present's (hd_picture: its framebuffers' size) */
     if (!khdays_present_init()) {
         return 0;
     }
-    khdays_switch_settings_load(); /* the port's own settings (profile_switch.c): read from the
-     * card before any thread asks -- the window's, the pad's and the diagnostics' first reads */
     if (khdays_switch_settings()->fast_clocks) {
         khdays_switch_sys_fast_clocks();
     }

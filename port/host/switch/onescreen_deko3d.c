@@ -1,0 +1,363 @@
+/* The one-screen picture on the Switch's GPU: onescreen.hlsl (made GLSL by scripts/gen-switch-compute.py) reads
+ * the two engines' 2D as compose2d_deko3d.c leaves it, finishes raster3d_deko3d.c's 3D itself (its targets left
+ * unfinished), and draws the situation's shapes, keys, pieces and backdrop -- gfx_render.c's one-screen pass --
+ * at N times the DS's size, into one of two pictures the present (khdays_present_one_gpu) samples. The CPU's
+ * pass (onescreen_switch.c) at the DS's size, the picture then stretched, is what this replaces.
+ *
+ * Its own compute queue on the present's device. Its sources are written by the CPU and by the other queues
+ * only after khdays_onescreen_nx_idle (the CPU waits for the last picture); the present's queue waits for a
+ * picture's fence on the GPU, and this queue for the present's before it draws into that picture again. */
+#include "onescreen_deko3d.h"
+
+#include <switch.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "hd_deko3d.h"
+#include "onescreen_comp_dksh.h"
+
+DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
+void log_present(const char *format, ...);
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at);           /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
+
+#define MAX_COLUMNS 768 /* gpu2d.h KHDAYS_GPU2D_MAX_COLUMNS */
+#define H 192
+#define PIECE_BYTES 128u /* ui/composition.h KhdaysPiece */
+#define KO_WORDS 20      /* gfx/onescreen.h's words a shape */
+#define CMD_BYTES 0x10000u
+#define DUMMY_BYTES 0x100u
+#define WAIT_NS 100000000ll
+#define GPU_TICKS_PER_MS 614400.0
+
+#define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+
+/* The fixed pool's pieces, by offset. */
+enum {
+    AT_PARAMS = 0,
+    AT_DESCRIPTORS = 0x100, /* onescreen.comp's eight images */
+    AT_DUMMY = AT_DESCRIPTORS + 0x100,
+    AT_CMD = 0x1000,
+    FIXED_BYTES = AT_CMD + CMD_BYTES,
+};
+#define DESCRIPTORS 8
+
+static struct {
+    int state; /* 0 not tried, 1 ready, -1 given up */
+    DkDevice device;
+    DkQueue queue;
+    DkCmdBuf cmdbuf;
+    DkMemBlock code, fixed, stamps, pictures, dummies, lists, backdrop_block, backdrop_staging;
+    uint32_t lists_bytes, backdrop_bytes, staging_bytes;
+    DkShader shader;
+    DkImage picture[2], dummy_word, dummy_rgba, backdrop;
+    int largest; /* the pictures' scale */
+    DkFence made[2], shown[2];
+    int shown_signalled[2]; /* the present signalled the slot's `shown` (khdays_onescreen_nx_shown) */
+    int slot;               /* the last picture's; -1 none in flight */
+    int next;               /* the slot the next picture goes to */
+    /* the backdrop on the GPU: the picture it was made from, sampled as gfx_render.c's backdrop_on_card */
+    const uint8_t *backdrop_of;
+    int backdrop_w, backdrop_h;
+    uint32_t backdrop_sample;
+    uint64_t ticks;
+    uint32_t pictures_timed;
+} nx = {.slot = -1};
+
+static void give_up(const char *why)
+{
+    nx.state = -1;
+    log_present("hd: %s: the CPU's picture from now on", why);
+}
+
+static int image_layout(DkImageLayout *layout, DkImageFormat format, uint32_t w, uint32_t h)
+{
+    DkImageLayoutMaker maker;
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.flags = DkImageFlags_UsageLoadStore;
+    maker.format = format;
+    maker.dimensions[0] = w;
+    maker.dimensions[1] = h;
+    dkImageLayoutInitialize(layout, &maker);
+    return 1;
+}
+
+static uint32_t layout_bytes(const DkImageLayout *layout)
+{
+    return ALIGN((uint32_t)dkImageLayoutGetSize(layout), dkImageLayoutGetAlignment(layout));
+}
+
+static int open_nx(int largest)
+{
+    DkQueueMaker queue;
+    DkCmdBufMaker cmdbuf;
+    DkImageLayout picture, word, rgba;
+    uint32_t code_at = 0, picture_bytes, word_bytes, rgba_bytes;
+    nx.device = khdays_present_device();
+    if (nx.device == NULL) {
+        return 0;
+    }
+    dkQueueMakerDefaults(&queue, nx.device);
+    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    queue.perWarpScratchMemorySize = 8 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* onescreen.comp's 2 KB, with room */
+    nx.queue = dkQueueCreate(&queue);
+    dkCmdBufMakerDefaults(&cmdbuf, nx.device);
+    nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
+    nx.code = khdays_nx_make_block(nx.device, onescreen_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT,
+                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+    if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.stamps == NULL ||
+        !khdays_nx_load_shader(nx.code, onescreen_comp_dksh, onescreen_comp_dksh_size, &nx.shader, &code_at)) {
+        return 0;
+    }
+    memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
+
+    /* the two pictures at the largest scale asked; the stand-ins for a missing 3D, HUD or backdrop */
+    image_layout(&picture, DkImageFormat_RGBA8_Unorm, (uint32_t)(MAX_COLUMNS * largest), (uint32_t)(H * largest));
+    image_layout(&word, DkImageFormat_R32_Uint, 8, 8);
+    image_layout(&rgba, DkImageFormat_RGBA8_Unorm, 8, 8);
+    picture_bytes = layout_bytes(&picture);
+    word_bytes = layout_bytes(&word);
+    rgba_bytes = layout_bytes(&rgba);
+    nx.pictures = khdays_nx_make_block(nx.device, 2 * picture_bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    nx.dummies = khdays_nx_make_block(nx.device, word_bytes + rgba_bytes,
+                                      DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (nx.pictures == NULL || nx.dummies == NULL) {
+        return 0;
+    }
+    dkImageInitialize(&nx.picture[0], &picture, nx.pictures, 0);
+    dkImageInitialize(&nx.picture[1], &picture, nx.pictures, picture_bytes);
+    dkImageInitialize(&nx.dummy_word, &word, nx.dummies, 0);
+    dkImageInitialize(&nx.dummy_rgba, &rgba, nx.dummies, word_bytes);
+    nx.largest = largest;
+    log_present("hd: the GPU draws the picture (onescreen.comp, %u bytes of code), up to %dx: 2 x %u KB",
+                onescreen_comp_dksh_size, largest, picture_bytes / 1024u);
+    return 1;
+}
+
+/* A block grown to hold `bytes` (made again, larger, when not): the GPU is done with the old one. */
+static int room(DkMemBlock *block, uint32_t *have, uint32_t bytes, uint32_t flags)
+{
+    if (bytes <= *have) {
+        return 1;
+    }
+    if (*block != NULL) {
+        dkMemBlockDestroy(*block);
+    }
+    *have = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
+    *block = khdays_nx_make_block(nx.device, *have, flags);
+    if (*block == NULL) {
+        *have = 0;
+        return 0;
+    }
+    return 1;
+}
+
+/* gfx_render.c's backdrop_on_card: 64 texels spread over the picture (FNV-1a), with its address and size,
+ * say whether the GPU's copy is still it. */
+static uint32_t backdrop_sample(const KhdaysOneScreenDraw *one)
+{
+    const uint32_t texels = (uint32_t)one->backdrop_w * (uint32_t)one->backdrop_h;
+    uint32_t sample = 2166136261u;
+    for (uint32_t k = 0; k < 64; ++k) {
+        uint32_t texel;
+        memcpy(&texel, one->backdrop + (size_t)((uint64_t)(texels - 1u) * k / 63u) * 4u, 4);
+        sample = (sample ^ texel) * 16777619u;
+    }
+    return sample;
+}
+
+/* The backdrop's image, its texels staged for the list to copy when it changed (*upload). NULL: none. */
+static const DkImage *backdrop_image(const KhdaysOneScreenDraw *one, int *upload)
+{
+    DkImageLayout layout;
+    uint32_t sample, bytes;
+    *upload = 0;
+    if (one->backdrop == NULL || one->backdrop_w <= 0 || one->backdrop_h <= 0) {
+        return NULL;
+    }
+    sample = backdrop_sample(one);
+    if (nx.backdrop_of == one->backdrop && nx.backdrop_w == one->backdrop_w && nx.backdrop_h == one->backdrop_h &&
+        nx.backdrop_sample == sample) {
+        return &nx.backdrop;
+    }
+    nx.backdrop_of = NULL;
+    image_layout(&layout, DkImageFormat_RGBA8_Unorm, (uint32_t)one->backdrop_w, (uint32_t)one->backdrop_h);
+    bytes = (uint32_t)one->backdrop_w * (uint32_t)one->backdrop_h * 4u;
+    if (!room(&nx.backdrop_block, &nx.backdrop_bytes, layout_bytes(&layout),
+              DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image) ||
+        !room(&nx.backdrop_staging, &nx.staging_bytes, bytes,
+              DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)) {
+        return NULL;
+    }
+    dkImageInitialize(&nx.backdrop, &layout, nx.backdrop_block, 0);
+    memcpy(dkMemBlockGetCpuAddr(nx.backdrop_staging), one->backdrop, bytes);
+    nx.backdrop_of = one->backdrop;
+    nx.backdrop_w = one->backdrop_w;
+    nx.backdrop_h = one->backdrop_h;
+    nx.backdrop_sample = sample;
+    *upload = 1;
+    return &nx.backdrop;
+}
+
+static void describe(int index, const DkImage *image)
+{
+    DkImageView view;
+    dkImageViewDefaults(&view, image);
+    dkImageDescriptorInitialize(
+        (DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESCRIPTORS +
+                              (uint32_t)index * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+        &view, true, false);
+}
+
+int khdays_onescreen_nx_idle(void)
+{
+    const int slot = nx.slot;
+    if (nx.state <= 0 || slot < 0) {
+        return nx.state >= 0;
+    }
+    nx.slot = -1;
+    if (dkFenceWait(&nx.made[slot], WAIT_NS) != DkResult_Success) {
+        give_up("the GPU did not make the picture in 100 ms");
+        return 0;
+    }
+    {
+        /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks) */
+        const uint64_t *stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
+        armDCacheFlush((void *)stamp, 32);
+        nx.ticks += stamp[3] - stamp[1];
+        if (++nx.pictures_timed == 300) {
+            log_present("hd: the GPU's own time for the picture %.2f ms each", nx.ticks / GPU_TICKS_PER_MS / 300.0);
+            nx.ticks = 0;
+            nx.pictures_timed = 0;
+        }
+    }
+    return 1;
+}
+
+int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
+                             const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
+                             const DkImage *attr3d, int largest, KhdaysOneScreenNxPicture *out)
+{
+    const uint32_t shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
+    const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
+    const uint32_t piece_bytes = (uint32_t)(one->pieces != NULL ? one->piece_count : 0) * PIECE_BYTES;
+    const uint32_t keys_at = ALIGN(shape_bytes, 0x100u), pieces_at = ALIGN(keys_at + key_bytes, 0x100u);
+    const uint32_t lists_bytes = pieces_at + piece_bytes + 4u;
+    const DkImage *backdrop;
+    int slot, upload;
+    if (nx.state < 0 || upper2d == NULL || lower2d == NULL || params->scale < 1 ||
+        params->width > (uint32_t)MAX_COLUMNS * params->scale || params->height != H * params->scale) {
+        return 0;
+    }
+    if (nx.state == 0) {
+        if (!open_nx(largest)) {
+            give_up("the GPU's picture would not set up");
+            return 0;
+        }
+        nx.state = 1;
+    }
+    if ((int)params->scale > nx.largest) {
+        return 0; /* the pictures are smaller (largest is said at the first call) */
+    }
+    if (!khdays_onescreen_nx_idle()) {
+        return 0;
+    }
+    if (!room(&nx.lists, &nx.lists_bytes, lists_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)) {
+        return 0;
+    }
+    {
+        uint8_t *lists = (uint8_t *)dkMemBlockGetCpuAddr(nx.lists);
+        if (shape_bytes != 0) {
+            memcpy(lists, one->shapes, shape_bytes);
+        }
+        if (key_bytes != 0) {
+            memcpy(lists + keys_at, one->keys, key_bytes);
+        }
+        if (piece_bytes != 0) {
+            memcpy(lists + pieces_at, one->pieces, piece_bytes);
+        }
+    }
+    backdrop = backdrop_image(one, &upload);
+    slot = nx.next;
+    nx.next ^= 1;
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS, params, sizeof(*params));
+    describe(0, color3d != NULL ? color3d : &nx.dummy_word);
+    describe(1, attr3d != NULL ? attr3d : &nx.dummy_word);
+    describe(2, upper2d);
+    describe(3, lower2d);
+    describe(4, &nx.picture[slot]);
+    describe(5, backdrop != NULL ? backdrop : &nx.dummy_rgba);
+    describe(6, &nx.dummy_word);
+    describe(7, &nx.dummy_word);
+
+    dkCmdBufClear(nx.cmdbuf);
+    dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
+    if (upload) {
+        DkImageView view;
+        const DkCopyBuf src = {dkMemBlockGetGpuAddr(nx.backdrop_staging), 0, 0};
+        const DkImageRect rect = {0, 0, 0, (uint32_t)one->backdrop_w, (uint32_t)one->backdrop_h, 1};
+        dkImageViewDefaults(&view, &nx.backdrop);
+        dkCmdBufCopyBufferToImage(nx.cmdbuf, &src, &view, &rect, 0);
+    }
+    {
+        const DkGpuAddr fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed), lists_gpu = dkMemBlockGetGpuAddr(nx.lists);
+        const DkGpuAddr stamps_gpu = dkMemBlockGetGpuAddr(nx.stamps);
+        const DkBufExtents dummy = {fixed_gpu + AT_DUMMY, DUMMY_BYTES};
+        const DkBufExtents hd = khdays_hd_nx_buffer();
+        const DkBufExtents buffers[4] = {
+            shape_bytes != 0 ? (DkBufExtents){lists_gpu, shape_bytes} : dummy,
+            key_bytes != 0 ? (DkBufExtents){lists_gpu + keys_at, key_bytes} : dummy,
+            piece_bytes != 0 ? (DkBufExtents){lists_gpu + pieces_at, piece_bytes} : dummy,
+            hd.size != 0 ? hd : dummy,
+        };
+        const DkBufExtents uniforms = {fixed_gpu + AT_PARAMS, 0x100};
+        const DkShader *shaders[] = {&nx.shader};
+        DkResHandle images[DESCRIPTORS];
+        for (uint32_t i = 0; i < DESCRIPTORS; ++i) {
+            images[i] = dkMakeImageHandle(i);
+        }
+        dkCmdBufBarrier(nx.cmdbuf, upload ? DkBarrier_Full : DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
+                            DkInvalidateFlags_L2Cache);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, shaders, 1);
+        dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, buffers, 4);
+        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &uniforms, 1);
+        dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, DESCRIPTORS);
+        dkCmdBufDispatchCompute(nx.cmdbuf, (params->width + 7u) / 8u, (params->height + 7u) / 8u, 1);
+        dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);
+    }
+    if (nx.shown_signalled[slot]) {
+        dkQueueWaitFence(nx.queue, &nx.shown[slot]); /* the present is done reading this picture */
+    }
+    dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
+    dkQueueSignalFence(nx.queue, &nx.made[slot], true);
+    dkQueueFlush(nx.queue);
+    nx.slot = slot;
+    out->image = &nx.picture[slot];
+    out->width = MAX_COLUMNS * nx.largest;
+    out->height = H * nx.largest;
+    out->slot = slot;
+    out->ready = &nx.made[slot];
+    out->done = &nx.shown[slot];
+    return 1;
+}
+
+void khdays_onescreen_nx_shown(int slot)
+{
+    if (slot == 0 || slot == 1) {
+        nx.shown_signalled[slot] = 1;
+    }
+}
+
+int khdays_onescreen_nx_given_up(void)
+{
+    return nx.state < 0;
+}

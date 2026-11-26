@@ -395,6 +395,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     return 1;
 }
 
+const DkImage *khdays_compose2d_nx_image(int e)
+{
+    return nx.state > 0 && (e == 0 || e == 1) ? &nx.out[e] : NULL;
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;

@@ -20,6 +20,7 @@
 #include "../render/onescreen.h"
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
+#include "onescreen_deko3d.h"
 #include "hd_deko3d.h"
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
@@ -1213,6 +1214,168 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     pass_keys = one->keys;
 }
 
+/* --- The HD picture: the GPU makes it at the display's size (onescreen_deko3d.c) ---------------- */
+
+static unsigned hd_frames, hd_fallbacks;
+static double hd_ms; /* the window thread's own time for an HD picture, waits included */
+
+static int hd_on(void)
+{
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    return settings->hd_picture && settings->gpu2d && settings->gpu3d && !khdays_onescreen_nx_given_up() &&
+           !khdays_raster3d_nx_given_up();
+}
+
+/* The picture's N: the setting's, or the display's (720 / 192: 3 handheld, 1080 / 192: 5 docked); the
+ * pictures are made for the largest of them. */
+static int hd_scale(void)
+{
+    const int set = khdays_switch_settings()->hd_scale;
+    const int n = set > 0 ? set : khdays_present_height() / H;
+    return n < 1 ? 1 : n > 6 ? 6 : n;
+}
+
+static int hd_largest(void)
+{
+    const int set = khdays_switch_settings()->hd_scale;
+    return set > 0 ? set : 1080 / H;
+}
+
+static uint32_t word_at(const uint8_t *io, unsigned at)
+{
+    return (uint32_t)io[at] | (uint32_t)io[at + 1] << 8 | (uint32_t)io[at + 2] << 16 | (uint32_t)io[at + 3] << 24;
+}
+
+/* The picture `one` says made on the GPU and shown: the 2D its shapes read composed (compose2d), the 3D drawn
+ * and left unfinished (raster3d), then onescreen.comp over both at N -- gfx_render.c's one-screen pass, its
+ * parameters as it fills them. 0: not made (the CPU's pass makes this one). */
+static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
+{
+    const int upper = p->upper;
+    const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
+    const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
+    const unsigned need = engines_read(one, upper);
+    const int scale = hd_scale();
+    const double at = seconds_now();
+    KhdaysOneScreenNxParams op;
+    KhdaysOneScreenNxPicture made;
+    unsigned current = 0;
+    int drawn = 0;
+
+    drop_early_3d();
+    /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
+    if (!khdays_onescreen_nx_idle()) {
+        return 0;
+    }
+    khdays_sequence_nx_draw(p);
+    khdays_hd_nx_sync(p);
+    if (!khdays_compose2d_nx_submit(p, need, &current)) {
+        ++hd_fallbacks;
+        return 0;
+    }
+    if (has3d) {
+        KhdaysG3dList placed;
+        khdays_raster3d_nx_unfinished(1);
+        drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
+                                          columns > W ? (columns - W) / 2 : 0) &&
+                khdays_raster3d_nx_collect(NULL);
+        khdays_raster3d_nx_unfinished(0);
+    }
+    if (!khdays_compose2d_nx_wait(NULL, NULL) || (need & ~current) != 0 || (has3d && !drawn)) {
+        ++hd_fallbacks;
+        return 0;
+    }
+
+    memset(&op, 0, sizeof(op));
+    op.scale = (uint32_t)scale;
+    op.width = (uint32_t)(columns * scale);
+    op.height = (uint32_t)(H * scale);
+    op.has3d = (uint32_t)drawn;
+    op.scale2d = 1u; /* compose2d's screens are the DS's own */
+    op.scale3d = 1u; /* so is raster3d's 3D, read at its nearest texel */
+    op.width3d = (uint32_t)columns;
+    op.height3d = H;
+    if (drawn) {
+        op.disp3dcnt = p->disp3dcnt;
+        op.swap_params = p->list3d.swap_params;
+        op.clear_color = word_at(p->io3d, 0x50);
+        op.clear_depth = word_at(p->io3d, 0x54);
+        op.fog_color = word_at(p->io3d, 0x58);
+        op.fog_offset = word_at(p->io3d, 0x5c);
+        for (int i = 0; i < 4; ++i) {
+            op.edge_colors[i] = word_at(p->io3d, 0x30 + 4u * (unsigned)i);
+        }
+        for (int i = 0; i < 8; ++i) {
+            op.fog_table[i] = word_at(p->io3d, 0x60 + 4u * (unsigned)i);
+        }
+    }
+    op.shape_count = (uint32_t)(one->shapes != NULL ? one->shape_count : 0);
+    op.frame = (uint32_t)one->frame;
+    op.rule = (uint32_t)one->rule;
+    op.masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
+    {
+        /* the frame colour (BGR555) widened to 8-bit channels, as kd_fine does */
+        const uint32_t bd =
+            (one->frame == (int)KOS_UPPER ? desc_upper[KD_BACKDROP] : desc_lower[KD_BACKDROP]) & 0x7fffu;
+        const uint32_t r = bd & 31u, g = (bd >> 5) & 31u, b = (bd >> 10) & 31u;
+        op.backdrop = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16);
+    }
+    op.a_upper = upper == 0 ? 1u : 0u;
+    op.hide3d = one->hide3d_all ? 1u : 0u;
+    if (one->backdrop != NULL && one->backdrop_w > 0 && one->backdrop_h > 0) {
+        /* covering the picture (or inside it: backdrop_fit), its aspect kept, held at its anchor */
+        const int pw = one->picture_w > 0 ? one->picture_w : one->backdrop_w;
+        const int ph = one->picture_h > 0 ? one->picture_h : one->backdrop_h;
+        const float sw = (float)op.width / (float)pw, sh = (float)op.height / (float)ph;
+        const float s = (sw > sh) != (one->backdrop_fit != 0) ? sw : sh;
+        op.backdrop_w = (uint32_t)one->backdrop_w;
+        op.backdrop_h = (uint32_t)one->backdrop_h;
+        op.backdrop_scale = s;
+        op.backdrop_x = ((float)op.width - (float)pw * s) * one->backdrop_ax;
+        op.backdrop_y = ((float)op.height - (float)ph * s) * one->backdrop_ay;
+        if (one->animated) {
+            op.animated = 1u;
+            op.piece_count = (uint32_t)(one->pieces != NULL ? one->piece_count : 0);
+            op.backdrop = one->ground & 0xffffffu;
+        }
+    }
+    if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper), khdays_compose2d_nx_image(upper ^ 1),
+                                  drawn ? khdays_raster3d_nx_image(0) : NULL,
+                                  drawn ? khdays_raster3d_nx_image(1) : NULL, hd_largest(), &made)) {
+        ++hd_fallbacks;
+        return 0;
+    }
+    last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);
+    last_npolys = p->list3d.npolys;
+
+    /* the room change's wipe (pass_and_present's): only the picture inside its quad drawn */
+    find_wipe(has3d && p->field_wipe && one->frame == (int)KOS_UPPER && p->upper == 0 ? &p->list3d : NULL);
+    if (wipe_next.on != wipe.on) {
+        log_present(wipe_next.on ? "field wipe: the room change's quad found: the widescreen beside it made black"
+                                 : "field wipe: over");
+    }
+    wipe = wipe_next;
+    {
+        const float ds0 = ((float)columns - (float)W) / 2.0f;
+        const float clip[4] = {(ds0 + wipe.x0) / (float)columns, wipe.y0 / (float)H, (ds0 + wipe.x1) / (float)columns,
+                               wipe.y1 / (float)H};
+        if (khdays_present_one_gpu(made.image, made.width, made.height, made.slot, columns, scale, made.ready,
+                                   made.done, wipe.on ? clip : NULL)) {
+            khdays_onescreen_nx_shown(made.slot);
+        }
+    }
+    hd_ms += seconds_now() - at;
+    if (++hd_frames % 300 == 0) {
+        log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
+                    "%d columns, %d shapes, 3d flags %x, %d polys",
+                    hd_frames, scale, columns * scale, H * scale, hd_ms / 300.0 * 1000.0, hd_fallbacks, columns,
+                    one->shape_count, last_has3d, last_npolys);
+        hd_ms = 0.0;
+        hd_fallbacks = 0;
+    }
+    return 1;
+}
+
 /* The window thread's one-screen frame: the package the newest finished one, taken under the
  * mailbox's swap (window_switch.c). What the composition says the frame is decides the present's
  * path: a picture of one screen made here, or both screens self-composed as they are. */
@@ -1237,7 +1400,7 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     /* a picture pending (the last one-screen frame's): this package's 2D to the GPU first, guessed a
      * picture by the last situation, so the pass runs while the GPU composes; prepare (below) reuses
      * the storage the pending pass reads, so it waits for the pass */
-    if (pending && khdays_switch_settings()->gpu2d && khdays_onescreen_makes_picture(p)) {
+    if (pending && khdays_switch_settings()->gpu2d && !hd_on() && khdays_onescreen_makes_picture(p)) {
         submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
@@ -1258,13 +1421,20 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
             }
             return; /* this VBlank's 3D is the other screen's: the last picture stays shown */
         }
+        if (hd_on() && !staged) {
+            if (hd_frame(p, &draw, columns)) {
+                one_made = 1;
+                return;
+            }
+            khdays_onescreen_nx_idle(); /* the CPU's pass below writes what the GPU's may still read */
+        }
         if (!staged) {
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
         compose_picture(p, &draw, columns, submitted);
         one_made = 1;
         pending = 1;
-        if (!khdays_switch_settings()->gpu2d) {
+        if (!khdays_switch_settings()->gpu2d || hd_on()) {
             pass_and_present(); /* nothing to overlap the pass with: no picture's delay */
         }
         return;

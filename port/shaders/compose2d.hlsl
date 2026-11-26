@@ -222,7 +222,11 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
         c6 = KD_DESC(KD_WIDE) != 0u ? kd_pixel_wide(x, row) : kd_pixel(x, row);
     }
     if (pass == PASS_DOTS) {
-        pre[uint2(id.x * 2u, id.y)] = !g_place_used && !g_3d_used ? PRE_SAME : nothing_shown() ? PRE_NOTHING : PRE_EACH;
+        // the 3D at the DS's size (source3d 1) is the same at every place in the dot: composed once too
+        pre[uint2(id.x * 2u, id.y)] = !g_place_used && !g_3d_used ? PRE_SAME
+                                      : nothing_shown()                          ? PRE_NOTHING
+                                      : !g_place_used && source3d == 1u          ? PRE_SAME
+                                                                                 : PRE_EACH;
         pre[uint2(id.x * 2u + 1u, id.y)] = c6;
         return;
     }

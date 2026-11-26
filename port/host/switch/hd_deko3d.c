@@ -17,6 +17,7 @@
 
 #include "../../gfx/elements.h"
 #include "../../gfx/mips.h"
+#include "switch_sys.h"
 #include "../../runtime/mods/textures.h"
 
 DkDevice khdays_present_device(void);                                            /* present_deko3d.cpp's */
@@ -82,6 +83,28 @@ static void write_entry(uint32_t id)
     entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u);
 }
 
+/* hd_3d_cutout: whether a picture's texels are each clear or solid (alpha 0 or 31 in the shader's 5 bits, as
+ * native3d_deko3d.c's opaque_replacement counts them), a cut-out like leaves or a fence */
+static int cut_out(const uint32_t *rgba, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t a = rgba[k] >> 24;
+        if (a >= 8u && a < 248u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* hd_3d_cutout: a cut-out's smaller copies clear or solid too (alpha-tested mipmaps): averaging its edges made
+ * them half clear, which only a second, translucent draw shows; rounded, one draw does */
+static void round_alpha(uint8_t *rgba, uint32_t n)
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        rgba[k * 4u + 3u] = rgba[k * 4u + 3u] >= 128u ? 255u : 0u;
+    }
+}
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
 {
@@ -93,13 +116,21 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     versions[id] = khdays_textures_version((int)id);
     memcpy(out, r->rgba, bytes);
     hd.filled += bytes + smaller;
-    if (smaller > 0 && (r->info & KHDAYS_REPLACEMENT_SMALLER)) {
+    const int cut = smaller > 0 && khdays_switch_settings()->hd_3d_cutout && cut_out(r->rgba, bytes / 4u);
+    if (smaller > 0 && (r->info & KHDAYS_REPLACEMENT_SMALLER) && !cut) {
         memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
     } else if (smaller > 0) {
         /* made in cached memory: the block is uncached, slow to read back */
         uint8_t *copies = (uint8_t *)malloc(smaller);
         if (copies != NULL) {
-            khdays_mips_make((const uint8_t *)r->rgba, (uint32_t)r->width, (uint32_t)r->height, copies);
+            if (r->info & KHDAYS_REPLACEMENT_SMALLER) {
+                memcpy(copies, (const uint8_t *)r->rgba + bytes, smaller);
+            } else {
+                khdays_mips_make((const uint8_t *)r->rgba, (uint32_t)r->width, (uint32_t)r->height, copies);
+            }
+            if (cut) {
+                round_alpha(copies, smaller / 4u);
+            }
             memcpy(out + bytes, copies, smaller);
             free(copies);
         } else {

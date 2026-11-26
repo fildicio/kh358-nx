@@ -524,7 +524,8 @@ int khdays_native3d_nx_zcull(void)
 /* hd_3d_once: whether replacement `id`'s texels are all opaque (alpha 31 in the shader's 5 bits), so a polygon
  * drawing it whole leaves no translucent pixel and needs no second, translucent draw. Found once a picture (the
  * texels never change but for a changing one's, never taken as opaque). */
-static uint8_t *opaque_known; /* 0 not looked at, 1 opaque, 2 not */
+static uint8_t *opaque_known; /* 0 not looked at, 1 opaque, 2 not, 3 a cut-out (each texel clear or solid) */
+static int cutout_now;         /* hd_3d_cutout this picture: a cut-out drawn once (hd_deko3d.c rounds its smaller copies) */
 static uint32_t *opaque_version; /* the replacement's version when looked at: looked at again when it changes */
 static int opaque_room;
 static int said_not; /* the not-opaque replacements logged */
@@ -558,7 +559,7 @@ static int opaque_replacement(int32_t id)
         return 0;
     }
     if (opaque_known[id] != 0 && opaque_version[id] == khdays_textures_version(id)) {
-        return opaque_known[id] == 1;
+        return opaque_known[id] == 1 || (opaque_known[id] == 3 && cutout_now);
     }
     if (opaque_known[id] != 0 && ++rescans > 64) {
         return 0; /* a texture that keeps changing: not looked at again and again (a megapixel's scan each) */
@@ -588,6 +589,8 @@ static int opaque_replacement(int32_t id)
         }
         if (clear == 0u && between == 0u) {
             opaque_known[id] = 1;
+        } else if (between == 0u && khdays_switch_settings()->hd_3d_cutout) {
+            opaque_known[id] = 3;
         } else if (said_not < 8) {
             ++said_not;
             log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x version %u: %zu of %zu texels clear, %zu "
@@ -596,7 +599,7 @@ static int opaque_replacement(int32_t id)
                         between, lowest);
         }
     }
-    return opaque_known[id] == 1;
+    return opaque_known[id] == 1 || (opaque_known[id] == 3 && cutout_now);
 }
 
 /* hd_3d_once with the DS's own textures: a texture of format 1 (A3I5) or 6 (A5I3) whose texels are each
@@ -883,6 +886,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
         return 0; /* a W-buffer picture: its shaders write the depth, which Z-cull does not see (raster3d.comp) */
     }
     frame_tex = frame->tex;
+    cutout_now = frame->cutout != 0u;
     ds_known_count = 0;
     {
         static uint32_t said_cnt = 0xffffffffu;

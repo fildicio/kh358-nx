@@ -103,6 +103,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_3d_slim: off until tried on the Switch */
     0,   /* hd_3d_early: off until tried on the Switch */
     0,   /* hd_3d_probe: a test */
+    0,   /* hd_3d_cutout: off until tried on the Switch */
     0,   /* hd_pipeline: off until tried on the Switch */
 };
 
@@ -157,6 +158,7 @@ static const char settings_default_file[] =
     "hd_3d_cache = off      # on: the 3D reads the DS's textures through the GPU's texture cache (test: faster 3D? same picture?); ab: on and off in turn every 300 frames, each timed in the log; off: plain loads\n"
     "hd_3d_slim = off       # on: the commonest 3D polygons (HD texture, plain colour mode) drawn by a small shader of their own (faster 3D, the same picture); ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_3d_early = off      # on: the second (translucent) draw of a polygon drawn twice skips the pixels the first drew before shading them (faster 3D; a rare soft edge may go missing where two polygons of one ID overlap); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_cutout = off     # on (with hd_3d_once): 3D polygons whose HD texture is cut out (each texel clear or solid, like leaves and fences) drawn in one pass, not two; its far, smaller copies keep hard edges (faster 3D); ab: one and two passes in turn every 300 frames, each timed in the log\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 
@@ -298,6 +300,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_2d_ab);
     } else if (strcasecmp(key, "hd_zcull") == 0) {
         read_switch(key, value, &settings.hd_zcull);
+    } else if (strcasecmp(key, "hd_3d_cutout") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_cutout = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_cutout);
+        }
     } else if (strcasecmp(key, "hd_3d_slim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_3d_slim = 2;
@@ -459,7 +467,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -471,7 +479,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_3d_cache == 2 ? "ab" : settings.hd_3d_cache ? "on" : "off",
                     settings.hd_3d_probe == 2 ? "ab" : settings.hd_3d_probe ? "on" : "off",
                     settings.hd_3d_early == 2 ? "ab" : settings.hd_3d_early ? "on" : "off",
-                    settings.hd_3d_slim == 2 ? "ab" : settings.hd_3d_slim ? "on" : "off");
+                    settings.hd_3d_slim == 2 ? "ab" : settings.hd_3d_slim ? "on" : "off",
+                    settings.hd_3d_cutout == 2 ? "ab" : settings.hd_3d_cutout ? "on" : "off");
     }
     free(text);
 }

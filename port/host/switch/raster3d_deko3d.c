@@ -443,6 +443,13 @@ static int cache_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_3d_cutout this frame (ab: odd turns, cache_turn's) */
+static int cutout_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_cutout;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_slim this frame (ab: odd turns, cache_turn's) */
 static int slim_on(void)
 {
@@ -542,6 +549,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.clear_color = io32(p->io3d, 0x50);
     frame.clear_depth = io32(p->io3d, 0x54);
     frame.tex = p->tex;
+    frame.cutout = cutout_on() ? 1u : 0u;
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -809,6 +817,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
+                    : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
                     : khdays_switch_settings()->hd_3d_slim == 2 ? (slim_on() ? " (hd_3d_slim ab: on)" : " (hd_3d_slim ab: off)")
                     : khdays_switch_settings()->hd_3d_early == 2 ? (early_on() ? " (hd_3d_early ab: on)" : " (hd_3d_early ab: off)")
                     : khdays_switch_settings()->hd_3d_cache == 2 ? (cache_on() ? " (hd_3d_cache ab: on)" : " (hd_3d_cache ab: off)")

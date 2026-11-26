@@ -21,6 +21,7 @@ typedef struct KhdaysNative3dNxFrame {
      * fragment shader reads them as a storage buffer */
     uint32_t hd_texels;
     uint32_t slim;        /* hd_3d_slim: the commonest polygons by native3d_hd.hlsl */
+    uint32_t cutout;      /* hd_3d_cutout: cut-out replacements' polygons drawn once (with hd_3d_once) */
     uint32_t early;       /* hd_3d_early: the translucent draws' tests before their shading */
     uint32_t probe;       /* hd_3d_probe: 1 plain (native3d_floor.hlsl), 2 no textures, 3 the DS's textures */
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */

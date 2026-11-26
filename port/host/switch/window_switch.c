@@ -32,6 +32,7 @@ void log_present(const char *format, ...);
  * widescreen picture of the frame, or the two screens the composition lays out. */
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
 void khdays_onescreen_switch_flush(void);
+int khdays_onescreen_switch_hd_scale(void);
 
 #define W 256
 #define H 192
@@ -584,6 +585,12 @@ float khdays_host_frame_widen(void)
 
 int khdays_host_frame_scale(void)
 {
+    /* the game's own pictures (the mods' HD text, the KH2 HUD's) drawn at the 2D's N, as the PC's window
+     * does: at 1 they were the DS's size, blurred however sharply the 2D was composed */
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (one_screen_on() && settings->hd_picture && settings->hd_2d) {
+        return khdays_onescreen_switch_hd_scale();
+    }
     return 1;
 }
 

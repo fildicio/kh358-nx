@@ -1266,6 +1266,12 @@ static int hd_scale(void)
     return n < 1 ? 1 : n > 6 ? 6 : n;
 }
 
+/* The HD picture's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale) */
+int khdays_onescreen_switch_hd_scale(void)
+{
+    return hd_scale();
+}
+
 #define HD_2D_POLYS 64 /* a menu's 3D at most (the load menu's 1), the field's hundreds */
 
 static int hd_largest(void)

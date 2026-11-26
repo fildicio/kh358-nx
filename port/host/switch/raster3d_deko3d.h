@@ -39,6 +39,8 @@ int khdays_raster3d_nx_slow_at_n(void);
 /* 1: the lists submitted from now on stop at raster3d's own targets, unfinished (no finish3d, nothing to
  * read back: collect's `out` must be NULL), for onescreen_deko3d.c's pass, which finishes them itself. */
 void khdays_raster3d_nx_unfinished(int on);
+/* The next submit's 3D waits on the GPU for `fence` first (NULL: none). */
+void khdays_raster3d_nx_after(DkFence *fence);
 
 /* raster3d's targets (`attr` 0: the colour, 1: the attributes; R32_Uint, at least 768 x 192, the frame's
  * columns x N from 0), for onescreen_deko3d.c to read once collect has returned 1 (NULL before they are set up). */

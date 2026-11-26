@@ -1356,6 +1356,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
+        khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial ? khdays_compose2d_nx_fence() : NULL);
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
                                           columns > W ? (columns - W) / 2 : 0, scale3d);
         khdays_raster3d_nx_unfinished(0);
@@ -1455,12 +1456,13 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     hd_ms += seconds_now() - at;
     if (++hd_frames % 300 == 0) {
         log_present("hd: the window thread's split (ms each): GPU idle wait %.1f, sequences %.1f, HD pictures "
-                    "upload %.1f (%.2f MB), 2D submit %.1f, 3D submit %.1f, picture %.1f, present %.1f; before it: "
-                    "2D and 3D settle wait %.1f, prepare %.1f (hd_pipeline %s); the whole frame %.1f",
+                    "upload %.1f (%.2f MB), 2D submit %.1f, 3D submit %.1f, picture %.1f, present %.1f",
                     hd_split_ms[0] / 0.3, hd_split_ms[1] / 0.3, hd_split_ms[2] / 0.3,
                     (double)khdays_hd_nx_filled_bytes() / 300.0 / 1048576.0, hd_split_ms[3] / 0.3,
-                    hd_split_ms[4] / 0.3, hd_split_ms[5] / 0.3, hd_split_ms[6] / 0.3, hd_split_ms[7] / 0.3,
-                    hd_split_ms[8] / 0.3, khdays_switch_settings()->hd_pipeline ? "on" : "off", hd_split_ms[9] / 0.3);
+                    hd_split_ms[4] / 0.3, hd_split_ms[5] / 0.3, hd_split_ms[6] / 0.3);
+        log_present("hd: and before it: 2D and 3D settle wait %.1f, prepare %.1f (hd_pipeline %s); the whole frame %.1f",
+                    hd_split_ms[7] / 0.3, hd_split_ms[8] / 0.3, khdays_switch_settings()->hd_pipeline ? "on" : "off",
+                    hd_split_ms[9] / 0.3);
         memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",

@@ -82,7 +82,8 @@ enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EF
 #define KEY(depth, write, stencil, blending, outputs, z)                                                               \
     ((depth) | (write) << 2 | (stencil) << 3 | (blending) << 6 | (outputs) << 7 | (z) << 11)
 #define EFFECT_KEY(key, effect) ((key) | (effect) << 12)
-#define KEY_HD (1 << 16) /* hd_3d_slim: a polygon native3d_hd.hlsl draws as native3d.hlsl would */
+#define KEY_HD (1 << 16)     /* hd_3d_slim: a polygon native3d_hd.hlsl draws as native3d.hlsl would */
+#define KEY_SECOND (1 << 17) /* a mod's two-pass polygon's translucent draw (STENCIL_ANY_ID): hd_3d_early's too */
 #define CLEAR_MASKS (-1)
 #define CLEAR_TRANSLUCENT (-2)
 #define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
@@ -406,7 +407,7 @@ static void state_for(int key, int out, State *s)
         const int hd = z && (key & KEY_HD) != 0 && n3.slim;
         /* hd_3d_early: no depth written, so the early tests' writes are the stencil's alone; a pixel discarded
          * there (a clear texel) still takes this polygon's ID, which only a same-ID translucent pixel would see */
-        const int early = z && rules == STENCIL_SECOND && !write && effect == EFFECT_NONE && n3.early;
+        const int early = z && (rules == STENCIL_SECOND || (key & KEY_SECOND) != 0) && !write && effect == EFFECT_NONE && n3.early;
         s->shaders = hd ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
                      : early ? SHADERS_EARLY
                      : z     ? SHADERS_POLYGON_Z
@@ -761,7 +762,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
         /* hd_3d_slim: native3d_hd.hlsl's polygons (its header says which) */
         const int hd = z && mode == 0u && alpha > 0u && textured && p->replacement >= 0 && (disp3dcnt & 0x20u) == 0u &&
-                       (p->flags & (KHDAYS_G3D_MOD | KHDAYS_G3D_EFFECT)) == 0 && !marker
+                       (p->flags & KHDAYS_G3D_EFFECT) == 0 && !marker
                            ? KEY_HD
                            : 0;
         if (!(p->flags & hidden)) {
@@ -813,7 +814,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             const int once =
                 khdays_switch_settings()->hd_3d_once && no_translucent_pixels(list, p, textured, format, mode);
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
-                                       ? translucent_key
+                                       ? translucent_key | KEY_SECOND
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | hd;
             if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {

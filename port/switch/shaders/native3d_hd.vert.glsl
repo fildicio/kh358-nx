@@ -35,7 +35,7 @@ layout(binding = 0, std140) uniform type_Params
 } Params;
 
 layout(location = 0) in uvec2 in_var_TEXCOORD0;
-layout(location = 0) out vec3 out_var_COLOR0;
+layout(location = 0) out vec4 out_var_COLOR0;
 layout(location = 1) out vec2 out_var_TEXCOORD0;
 layout(location = 2) noperspective out float out_var_TEXCOORD1;
 layout(location = 3) flat out uvec3 out_var_TEXCOORD2;
@@ -44,52 +44,43 @@ layout(location = 5) flat out uint out_var_TEXCOORD4;
 
 void main()
 {
-    uint _74 = in_var_TEXCOORD0.x * 40u;
-    uint _75 = _74 >> 2u;
-    vec4 _88 = uintBitsToFloat(uvec4(verts_1._m0[_75], verts_1._m0[_75 + 1u], verts_1._m0[_75 + 2u], verts_1._m0[_75 + 3u]));
-    uint _90 = (_74 + 16u) >> 2u;
-    vec4 _103 = uintBitsToFloat(uvec4(verts_1._m0[_90], verts_1._m0[_90 + 1u], verts_1._m0[_90 + 2u], verts_1._m0[_90 + 3u]));
-    float _106 = _88.z;
-    float _107 = _88.w;
-    uint _119 = (in_var_TEXCOORD0.y & 1073741823u) * 44u;
-    uint _120 = _119 >> 2u;
-    uint _123 = _120 + 1u;
-    uint _127 = (_119 + 32u) >> 2u;
-    uint _134 = (polys._m0[_127 + 1u] * 16u) >> 2u;
-    uint _137 = _134 + 1u;
-    uint _140 = _134 + 2u;
-    uint _143 = _134 + 3u;
-    float _150 = float(8u << ((polys._m0[_123] >> 20u) & 7u));
-    float _154 = float(8u << ((polys._m0[_123] >> 23u) & 7u));
-    float _178 = float(hd_1._m0[_137]) / _150;
-    float _180 = float(hd_1._m0[_140]) / _154;
-    int _191;
+    uint _73 = in_var_TEXCOORD0.x * 40u;
+    uint _74 = _73 >> 2u;
+    vec4 _87 = uintBitsToFloat(uvec4(verts_1._m0[_74], verts_1._m0[_74 + 1u], verts_1._m0[_74 + 2u], verts_1._m0[_74 + 3u]));
+    uint _89 = (_73 + 16u) >> 2u;
+    vec4 _102 = uintBitsToFloat(uvec4(verts_1._m0[_89], verts_1._m0[_89 + 1u], verts_1._m0[_89 + 2u], verts_1._m0[_89 + 3u]));
+    float _105 = _87.z;
+    float _106 = _87.w;
+    uint _112 = (_73 + 32u) >> 2u;
+    uint _122 = (in_var_TEXCOORD0.y & 1073741823u) * 44u;
+    uint _123 = _122 >> 2u;
+    uint _126 = _123 + 1u;
+    uint _130 = (_122 + 32u) >> 2u;
+    uint _137 = (polys._m0[_130 + 1u] * 16u) >> 2u;
+    uint _140 = _137 + 1u;
+    uint _143 = _137 + 2u;
+    uint _146 = _137 + 3u;
+    float _153 = float(8u << ((polys._m0[_126] >> 20u) & 7u));
+    float _157 = float(8u << ((polys._m0[_126] >> 23u) & 7u));
+    float _181 = float(hd_1._m0[_140]) / _153;
+    float _183 = float(hd_1._m0[_143]) / _157;
+    int _194;
     do
     {
-        if ((hd_1._m0[_143] & 8u) == 0u)
+        if ((hd_1._m0[_146] & 8u) == 0u)
         {
-            _191 = 0;
+            _194 = 0;
             break;
         }
-        _191 = int(uint(findMSB(max(hd_1._m0[_137], hd_1._m0[_140]))));
+        _194 = int(uint(findMSB(max(hd_1._m0[_140], hd_1._m0[_143]))));
         break;
     } while(false);
-    int _213 = int((polys._m0[_120] >> 16u) & 31u);
-    int _220;
-    if (_213 != 0)
-    {
-        _220 = (_213 * 2) + 1;
-    }
-    else
-    {
-        _220 = 0;
-    }
-    gl_Position = vec4(((_88.x * Params.to_clip.x) + Params.to_clip.y) * _107, ((_88.y * Params.to_clip.z) + Params.to_clip.w) * _107, clamp((_106 * 0.5) + 0.499969482421875, 0.0, 1.0) * _107, _107);
-    out_var_COLOR0 = vec3(_103.xyz);
-    out_var_TEXCOORD0 = vec2(_103.w, uintBitsToFloat(verts_1._m0[(_74 + 32u) >> 2u]));
-    out_var_TEXCOORD1 = _106;
-    out_var_TEXCOORD2 = uvec4(hd_1._m0[_134], hd_1._m0[_137], hd_1._m0[_140], hd_1._m0[_143]).xyz;
-    out_var_TEXCOORD3 = vec4(_150, _154, isnan(_180) ? _178 : (isnan(_178) ? _180 : max(_178, _180)), float(_191));
-    out_var_TEXCOORD4 = (((((in_var_TEXCOORD0.y >> 30u) | (((polys._m0[_123] >> 16u) & 15u) << 2u)) | (((polys._m0[_120] >> 15u) & 1u) << 6u)) | (((polys._m0[_127] >> 3u) & 1u) << 7u)) | (((polys._m0[_120] >> 24u) & 63u) << 8u)) | (uint(_220) << 16u);
+    gl_Position = vec4(((_87.x * Params.to_clip.x) + Params.to_clip.y) * _106, ((_87.y * Params.to_clip.z) + Params.to_clip.w) * _106, clamp((_105 * 0.5) + 0.499969482421875, 0.0, 1.0) * _106, _106);
+    out_var_COLOR0 = vec4(_102.xyz, uintBitsToFloat(verts_1._m0[_112 + 1u]));
+    out_var_TEXCOORD0 = vec2(_102.w, uintBitsToFloat(verts_1._m0[_112]));
+    out_var_TEXCOORD1 = _105;
+    out_var_TEXCOORD2 = uvec4(hd_1._m0[_137], hd_1._m0[_140], hd_1._m0[_143], hd_1._m0[_146]).xyz;
+    out_var_TEXCOORD3 = vec4(_153, _157, isnan(_183) ? _181 : (isnan(_181) ? _183 : max(_181, _183)), float(_194));
+    out_var_TEXCOORD4 = ((((((in_var_TEXCOORD0.y >> 30u) | (((polys._m0[_126] >> 16u) & 15u) << 2u)) | (((polys._m0[_123] >> 15u) & 1u) << 6u)) | (((polys._m0[_130] >> 3u) & 1u) << 7u)) | (((polys._m0[_123] >> 24u) & 63u) << 8u)) | ((polys._m0[_130] & 4u) << 12u)) | (((polys._m0[_123] >> 16u) & 31u) << 16u);
 }
 

@@ -1,6 +1,6 @@
 // native3d.hlsl's vs_main() and ps_main() for its commonest polygon alone (the Switch's hd_3d_slim, native3d_deko3d.c
-// KEY_HD): a replacement texture (HD) modulated by the vertex colour, alpha 1-31, no KH2 effect, no mod's model, no edge
-// marking, the Z buffer's depth (native3d_z.hlsl), smoothing off. The vertex shader reads the polygon and its
+// KEY_HD): a replacement texture (HD) modulated by the vertex colour, alpha 1-31 (a mod's model's times its vertex
+// alpha), no KH2 effect, no edge marking, the Z buffer's depth (native3d_z.hlsl), smoothing off. The vertex shader reads the polygon and its
 // replacement's entry once a corner and hands them over flat, so a pixel reads one texel and none of the list; the same
 // targets as native3d.hlsl's, the same values for these polygons.
 
@@ -24,14 +24,14 @@ Buffer<uint> hd_texels : register(t3, space2);
 
 struct Corner {
     float4 position : SV_Position;
-    float3 shade : COLOR0;                       // the vertex colour (0-63 a channel)
+    float4 shade : COLOR0;                       // the vertex colour (0-63 a channel), a mod's vertex alpha
     float2 st : TEXCOORD0;                       // the texture coordinates, 16ths of a texel
     noperspective float z : TEXCOORD1;           // z over w, linear over the screen
     nointerpolation uint3 entry : TEXCOORD2;     // the replacement's first texel, width, height (hd_level's)
     nointerpolation float4 size : TEXCOORD3;     // the texture's width and height (ss, ts), the replacement's texels
                                                  // a texel of it, its last smaller copy (hd_levels)
     nointerpolation uint info : TEXCOORD4;       // bits 0-1 the draw's pixels, 2-5 repeat s, t and flip s, t, 6 fog,
-                                                 // 7 over the 2D, 8-13 the polygon ID, 16-22 its alpha (expand_alpha)
+                                                 // 7 over the 2D, 8-13 the polygon ID, 14 a mod's model, 16-20 its alpha
 };
 
 #if defined(STAGE_VS)
@@ -44,13 +44,13 @@ Corner vs_main(uint2 c : TEXCOORD0)
     Corner o;
     const float depth = clamp(v.z * 0.5f + 8388096.0f / 16777216.0f, 0.0f, 1.0f);
     o.position = float4((v.x * to_clip.x + to_clip.y) * v.w, (v.y * to_clip.z + to_clip.w) * v.w, depth * v.w, v.w);
-    o.shade = float3(v.r, v.g, v.b);
+    o.shade = float4(v.r, v.g, v.b, v.a);
     o.st = float2(v.s, v.t);
     o.z = v.z;
     o.entry = e.xyz;
     o.size = float4(ss, ts, max((float)e.y / ss, (float)e.z / ts), (float)hd_levels(e));
     o.info = (c.y >> 30) | ((p.tex >> 16) & 15u) << 2 | ((p.attr >> 15) & 1u) << 6 | (((uint)p.flags >> 3) & 1u) << 7 |
-             ((p.attr >> 24) & 63u) << 8 | (uint)expand_alpha((int)((p.attr >> 16) & 31u)) << 16;
+             ((p.attr >> 24) & 63u) << 8 | ((uint)p.flags & G3D_MOD) << 12 | ((p.attr >> 16) & 31u) << 16;
     return o;
 }
 #endif
@@ -72,8 +72,14 @@ Targets ps_main(Corner i)
     const float2 st = i.st / 16.0f;
     const float footprint = max(length(ddx(st)), length(ddy(st)));
     const uint pixels = i.info & 3u, id = (i.info >> 8) & 63u, fog = (i.info >> 6) & 1u;
-    const int av6 = (int)((i.info >> 16) & 127u);
     Targets o = (Targets)0;
+    // polygon_alpha's
+    const int alpha = (i.info & 0x4000u) != 0u ? (int)((float)((i.info >> 16) & 31u) * saturate(i.shade.w) + 0.5f)
+                                               : (int)((i.info >> 16) & 31u);
+    const int av6 = expand_alpha(alpha);
+    if (alpha == 0) {
+        discard;
+    }
     o.depth24 = (float)depth_of(i.z, 0.0f, 0u);
     {
         // hd_texel's nearest texel

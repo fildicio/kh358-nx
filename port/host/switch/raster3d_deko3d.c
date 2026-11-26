@@ -339,6 +339,18 @@ static double ms_each(uint64_t ticks)
     return (double)armTicksToNs(ticks) / 1e6 / 300.0;
 }
 
+static int unfinished; /* khdays_raster3d_nx_unfinished's */
+
+void khdays_raster3d_nx_unfinished(int on)
+{
+    unfinished = on;
+}
+
+const DkImage *khdays_raster3d_nx_image(int attr)
+{
+    return nx.state > 0 ? (attr ? &nx.attr : &nx.color) : NULL;
+}
+
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
 static int inflight_columns;
 static uint64_t inflight_at;
@@ -547,11 +559,13 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 32u);
-        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, finish, 1);
-        dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, &result, 1);
-        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &finish_params, 1);
-        dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
-        dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+        if (!unfinished) {
+            dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, finish, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, &result, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &finish_params, 1);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
+            dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+        }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 48u);
     }
@@ -587,7 +601,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
     }
-    if (out != NULL) {
+    if (out != NULL && !unfinished) {
         memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
     }
     timing.back += ticks_since(&at);

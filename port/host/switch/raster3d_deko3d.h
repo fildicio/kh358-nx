@@ -3,6 +3,7 @@
 #ifndef KHDAYS_RASTER3D_DEKO3D_H
 #define KHDAYS_RASTER3D_DEKO3D_H
 
+#include <deko3d.h>
 #include <stdint.h>
 
 #include "../../gfx/g3d.h"
@@ -27,6 +28,14 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
 int khdays_raster3d_nx_collect(uint32_t *out);
 
 int khdays_raster3d_nx_given_up(void);
+
+/* 1: the lists submitted from now on stop at raster3d's own targets, unfinished (no finish3d, nothing to
+ * read back: collect's `out` must be NULL), for onescreen_deko3d.c's pass, which finishes them itself. */
+void khdays_raster3d_nx_unfinished(int on);
+
+/* raster3d's targets (`attr` 0: the colour, 1: the attributes; R32_Uint, 768 x 192, the frame's columns
+ * from 0), for onescreen_deko3d.c to read once collect has returned 1 (NULL before they are set up). */
+const DkImage *khdays_raster3d_nx_image(int attr);
 
 #ifdef __cplusplus
 }

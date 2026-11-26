@@ -3,6 +3,7 @@
 #ifndef KHDAYS_COMPOSE2D_DEKO3D_H
 #define KHDAYS_COMPOSE2D_DEKO3D_H
 
+#include <deko3d.h>
 #include <stdint.h>
 
 #include "../../runtime/display/frame_package.h"
@@ -22,6 +23,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
+
+/* Engine `e`'s image (RGBA8, 256 x 192, the split form's words), for onescreen_deko3d.c to read once
+ * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
+const DkImage *khdays_compose2d_nx_image(int e);
 
 #ifdef __cplusplus
 }

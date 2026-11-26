@@ -22,6 +22,7 @@
 #include <pthread.h>
 
 #include "../render/two_screens.h"
+#include "switch_sys.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
 
@@ -76,6 +77,8 @@ struct Present {
     dk::Fence fences[NumStaging] = {};
     dk::Shader vertex, fragment;
     uint32_t width = 1280, height = 720;
+    bool big = false; /* hd_picture: 1080p framebuffers, cropped to 720p handheld (follow_mode) */
+    const DkImage *gpu_pictures[2] = {}; /* what descriptors 4 and 5 view (khdays_present_one_gpu) */
     unsigned staging_next = 0;
     unsigned frames = 0; /* presented; every so often one line of it reaches the SD */
     uint64_t stage_total[4], stage_max[4]; /* each stage's cost, since the SD's last report of it */
@@ -227,8 +230,10 @@ extern "C" int khdays_present_log_commit(int force)
 constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
 constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
-constexpr uint32_t kSamplerOffset = kDescriptorsOffset + 4 * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
-constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
+/* the screens, the backdrop, the picture, then the GPU's two pictures; the samplers: nearest, linear */
+constexpr uint32_t kDescriptors = 6;
+constexpr uint32_t kSamplerOffset = kDescriptorsOffset + kDescriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+constexpr uint32_t kCmdmemStaticOffset = (kSamplerOffset + 2 * DK_SAMPLER_DESCRIPTOR_ALIGNMENT + 0xfff) & ~0xfffu;
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
 
@@ -339,6 +344,26 @@ static void build_vertices(Vertex *vertices)
     }
 }
 
+/* With the 1080p framebuffers (hd_picture): the console's mode followed, docked showing all of them and
+ * handheld their top-left 1280x720 (the swapchain's crop), everything drawn in that part. */
+static void follow_mode(void)
+{
+    static bool cropped;
+    if (!present.big) {
+        return;
+    }
+    const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+    const uint32_t w = docked ? 1920u : 1280u, h = docked ? 1080u : 720u;
+    if (cropped && w == present.width && h == present.height) {
+        return;
+    }
+    present.swapchain.setCrop(0, 0, (int32_t)w, (int32_t)h);
+    present.width = w;
+    present.height = h;
+    cropped = true;
+    log_present("present: %s, the picture drawn at %ux%u", docked ? "docked" : "handheld", w, h);
+}
+
 /* Loads one .dksh module: its control words to host memory, its code to the code pool. */
 static bool load_shader(const unsigned char *dksh, unsigned size, dk::Shader &shader, uint32_t &code_offset)
 {
@@ -383,7 +408,12 @@ int khdays_present_init(void)
     present.queue = dk::QueueMaker{present.device}.setFlags(DkQueueFlags_Graphics).create();
     present.cmdbuf = dk::CmdBufMaker{present.device}.create();
     present.static_cmdbuf = dk::CmdBufMaker{present.device}.create();
-    if (R_FAILED(nwindowGetDimensions(window, &width, &height)) || width == 0 || height == 0) {
+    if (khdays_switch_settings()->hd_picture && R_SUCCEEDED(nwindowSetDimensions(window, 1920, 1080))) {
+        /* docked's own 1080p: the framebuffers that big, handheld showing their top-left 720p (follow_mode) */
+        present.big = true;
+        width = 1920;
+        height = 1080;
+    } else if (R_FAILED(nwindowGetDimensions(window, &width, &height)) || width == 0 || height == 0) {
         width = 1280; /* handheld's */
         height = 720;
     }
@@ -495,6 +525,11 @@ int khdays_present_init(void)
         sampler.setWrapMode(DkWrapMode_ClampToEdge, DkWrapMode_ClampToEdge, DkWrapMode_ClampToEdge);
         sampler_descriptor = (dk::SamplerDescriptor *)((uint8_t *)present.pool_data.getCpuAddr() + kSamplerOffset);
         sampler_descriptor->initialize(sampler);
+        /* the GPU's picture, already near the display's size: linear evens out the last step to it */
+        sampler.setFilter(DkFilter_Linear, DkFilter_Linear);
+        ((dk::SamplerDescriptor *)((uint8_t *)present.pool_data.getCpuAddr() + kSamplerOffset +
+                                   DK_SAMPLER_DESCRIPTOR_ALIGNMENT))
+            ->initialize(sampler);
     }
 
     /* the vertices, the backdrop's black pixel, then both are made real on the GPU */
@@ -550,7 +585,10 @@ void khdays_present_frame(const void *upper, const void *lower)
     if (!present.ready) {
         return;
     }
+    follow_mode();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
+    /* the quads at the display's size now (khdays_present_one rewrites the first two) */
+    build_vertices((Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset));
     /* a fault's own report is the next present's abort, which would take this line with it --
      * asked for here, it is on the SD first */
     if (present.queue.isInErrorState()) {
@@ -676,6 +714,7 @@ void khdays_present_one(const void *picture, int columns)
     if (!present.ready || columns <= 0 || (unsigned)columns > PictureMaxW) {
         return;
     }
+    follow_mode();
     one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
@@ -709,6 +748,8 @@ void khdays_present_one(const void *picture, int columns)
         const float u1 = (float)columns / (float)PictureMaxW;
         float px0, py0, px1, py1, x0, y0, x1, y1;
         picture_one_rect(rect, columns);
+        present.cmdbuf.setViewports(0, {{0.0f, 0.0f, (float)present.width, (float)present.height, 0.0f, 1.0f}});
+        present.cmdbuf.setScissors(0, {{0, 0, present.width, present.height}});
         present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, shaders});
         present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
         present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
@@ -779,4 +820,138 @@ void khdays_present_one(const void *picture, int columns)
             present.stage_total[i] = present.stage_max[i] = 0;
         }
     }
+}
+
+/* The GPU's one-screen picture (onescreen_deko3d.c): `columns` * `scale` x 192 * `scale` texels of `image`,
+ * drawn as khdays_present_one draws its own once `ready` is signalled, filtered to the display's size; `done`
+ * signalled when the draw has read it. `clip` (picture fractions x0, y0, x1, y1, or NULL): only that part
+ * drawn, the rest left black (the room change's wipe). */
+int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
+                           DkFence *ready, DkFence *done, const float clip[4])
+{
+    const unsigned staging = present.staging_next;
+    int target;
+    uint64_t stage_tick = armGetSystemTick();
+    uint64_t stage_ns[4];
+    if (!present.ready || image == nullptr || slot < 0 || slot > 1 || columns <= 0 ||
+        (unsigned)columns > PictureMaxW || scale < 1) {
+        return 0;
+    }
+    follow_mode();
+    one_columns = columns;
+    if (present.queue.isInErrorState()) {
+        log_present("present: the queue is in its error state at frame %u", present.frames);
+    }
+    present.staging_next = (staging + 1) % NumStaging;
+    present.queue.waitFence(present.fences[staging]);
+    if (present.gpu_pictures[slot] != image) {
+        /* the slot's image is the same for the run: its descriptor written once */
+        DkImageView view;
+        dkImageViewDefaults(&view, image);
+        dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)present.pool_data.getCpuAddr() +
+                                                          kDescriptorsOffset +
+                                                          (4u + (unsigned)slot) * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                    &view, false, false);
+        present.gpu_pictures[slot] = image;
+    }
+    stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    target = present.queue.acquireImage(present.swapchain);
+    stage_ns[1] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.submitCommands(present.framebuffer_lists[target]);
+
+    present.cmdbuf.clear();
+    present.cmdbuf.addMemory(present.pool_data, kCmdmemFrameOffset + staging * PerFrameCmdSize, PerFrameCmdSize);
+    {
+        dk::RasterizerState rasterizer{};
+        rasterizer.setCullMode(DkFace_None);
+        dk::ColorState color{};
+        dk::ColorWriteState color_write{};
+        const DkShader *shaders[2] = {&present.vertex, &present.fragment};
+        const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
+        const DkResHandle picture_handle = dkMakeTextureHandle(4u + (unsigned)slot, 1);
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        const float iw = (float)image_w, ih = (float)image_h;
+        const float u1 = (float)(columns * scale) / iw, v1 = (float)(ScreenH * (unsigned)scale) / ih;
+        float rect[4];
+        picture_one_rect(rect, columns);
+        present.cmdbuf.setViewports(0, {{0.0f, 0.0f, (float)present.width, (float)present.height, 0.0f, 1.0f}});
+        present.cmdbuf.setScissors(0, {{0, 0, present.width, present.height}});
+        present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, shaders});
+        present.cmdbuf.bindRasterizerState(rasterizer);
+        present.cmdbuf.bindColorState(color);
+        present.cmdbuf.bindColorWriteState(color_write);
+        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset, sizeof(Vertex) * 18);
+        present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
+        present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
+        present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, kDescriptors);
+        present.cmdbuf.bindSamplerDescriptorSet(present.pool_data.getGpuAddr() + kSamplerOffset, 2);
+
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &backdrop_handle});
+        vertices[0] = Vertex{-1.0f, -1.0f, 0.0f, 0.0f};
+        vertices[1] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[2] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        vertices[3] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[4] = Vertex{1.0f, 1.0f, 1.0f, 1.0f};
+        vertices[5] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 0, 0);
+
+        {
+            const float x0 = rect[0] / present.width * 2.0f - 1.0f;
+            const float y0 = 1.0f - rect[1] / present.height * 2.0f;
+            const float x1 = (rect[0] + rect[2]) / present.width * 2.0f - 1.0f;
+            const float y1 = 1.0f - (rect[1] + rect[3]) / present.height * 2.0f;
+            vertices[6] = Vertex{x0, y0, 0.0f, 0.0f};
+            vertices[7] = Vertex{x1, y0, u1, 0.0f};
+            vertices[8] = Vertex{x0, y1, 0.0f, v1};
+            vertices[9] = Vertex{x1, y0, u1, 0.0f};
+            vertices[10] = Vertex{x1, y1, u1, v1};
+            vertices[11] = Vertex{x0, y1, 0.0f, v1};
+        }
+        if (clip != nullptr) {
+            /* the wipe: the picture drawn only inside its quad, the backdrop's black beside it */
+            const float cx0 = rect[0] + rect[2] * clip[0], cy0 = rect[1] + rect[3] * clip[1];
+            const float cx1 = rect[0] + rect[2] * clip[2], cy1 = rect[1] + rect[3] * clip[3];
+            const uint32_t sx = cx0 > 0.0f ? (uint32_t)cx0 : 0u, sy = cy0 > 0.0f ? (uint32_t)cy0 : 0u;
+            const uint32_t ex = cx1 > (float)present.width ? present.width : cx1 > 0.0f ? (uint32_t)cx1 : 0u;
+            const uint32_t ey = cy1 > (float)present.height ? present.height : cy1 > 0.0f ? (uint32_t)cy1 : 0u;
+            present.cmdbuf.setScissors(0, {{sx, sy, ex > sx ? ex - sx : 0u, ey > sy ? ey - sy : 0u}});
+        }
+        if (ready != nullptr) {
+            present.queue.submitCommands(present.cmdbuf.finishList());
+            present.queue.waitFence(*ready); /* the picture made (onescreen's queue) */
+        }
+        present.cmdbuf.barrier(DkBarrier_None, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
+        present.queue.submitCommands(present.cmdbuf.finishList());
+    }
+    if (done != nullptr) {
+        present.queue.signalFence(*done, false);
+    }
+    stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.signalFence(present.fences[staging], true);
+    present.queue.flush();
+    present.queue.presentImage(present.swapchain, target);
+    stage_ns[3] = armTicksToNs(armGetSystemTick() - stage_tick);
+    for (int i = 0; i < 4; ++i) {
+        present.stage_total[i] += stage_ns[i];
+        if (stage_ns[i] > present.stage_max[i]) {
+            present.stage_max[i] = stage_ns[i];
+        }
+    }
+    if (++present.frames % 120 == 0) {
+        log_present("present: %u frames, fence %.1f(%.0f) acquire %.1f(%.0f) build %.1f(%.0f) "
+                    "put %.1f(%.0f) ms, the GPU's picture at %dx",
+                    present.frames, present.stage_total[0] / 3.0e8, present.stage_max[0] / 1.0e6,
+                    present.stage_total[1] / 3.0e8, present.stage_max[1] / 1.0e6, present.stage_total[2] / 3.0e8,
+                    present.stage_max[2] / 1.0e6, present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
+                    scale);
+        for (int i = 0; i < 4; ++i) {
+            present.stage_total[i] = present.stage_max[i] = 0;
+        }
+    }
+    return 1;
 }

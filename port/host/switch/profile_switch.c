@@ -81,6 +81,8 @@ static KhdaysSwitchSettings settings = {
     1,   /* fast_clocks: CPU, GPU and memory raised */
     1,   /* hd_graphics: the mods' models and textures */
     1,   /* native3d: the GPU's own triangles */
+    0,   /* hd_picture: the CPU's one-screen pass, at the DS's size */
+    0,   /* hd_scale: the display's */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -112,7 +114,9 @@ static const char settings_default_file[] =
     "session_log = off      # on: the game's own log (mods, models) to logs/session-*.log\n"
     "fast_clocks = on       # on: CPU 1785, GPU 384, memory 1600 MHz while playing (more speed, more battery)\n"
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
-    "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n";
+    "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
+    "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
+    "hd_scale = 0           # the HD picture's sharpness: 0 the display's (3 handheld, 5 docked), 1..6 your own\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -218,6 +222,10 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.fast_clocks);
     } else if (strcasecmp(key, "hd_graphics") == 0) {
         read_switch(key, value, &settings.hd_graphics);
+    } else if (strcasecmp(key, "hd_picture") == 0) {
+        read_switch(key, value, &settings.hd_picture);
+    } else if (strcasecmp(key, "hd_scale") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_scale);
     } else {
         log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
     }
@@ -336,6 +344,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
+        log_present("settings: hd_picture=%s hd_scale=%d", settings.hd_picture ? "on" : "off", settings.hd_scale);
     }
     free(text);
 }

@@ -2,6 +2,8 @@
 #ifndef KHDAYS_PRESENT_DEKO3D_H
 #define KHDAYS_PRESENT_DEKO3D_H
 
+#include <deko3d.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -18,6 +20,13 @@ void khdays_present_frame(const void *upper, const void *lower);
  * centred over the backdrop (as wide a fit as the display gives it). One thread only, as
  * khdays_present_frame. */
 void khdays_present_one(const void *picture, int columns);
+
+/* Shows the GPU's one-screen picture instead (onescreen_deko3d.c): `columns` * `scale` x 192 * `scale` texels
+ * of `image` (an RGBA8 image of the same device, viewed through descriptor `slot`, 0 or 1), drawn once
+ * `ready` is signalled, kept whole and centred as khdays_present_one's; `done` is signalled when the draw
+ * has read it. `clip` (fractions of the picture: x0, y0, x1, y1), or NULL: only that part is drawn. */
+int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
+                           DkFence *ready, DkFence *done, const float clip[4]); /* 1: shown, `done` will be signalled */
 
 /* The display's size, for the input's touch mapping. */
 int khdays_present_width(void);

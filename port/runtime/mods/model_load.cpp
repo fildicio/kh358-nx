@@ -8,7 +8,14 @@
 #include <atomic>
 #include <chrono>
 #include <iterator>
+#include <memory>
 #include <thread>
+
+#ifdef KHDAYS_SWITCH
+#include <pthread.h>
+extern "C" int khdays_switch_sys_pin(int core, const char *who);
+extern "C" void khdays_switch_sys_raise(int steps, const char *who);
+#endif
 
 namespace khdays::model_parts {
 
@@ -135,6 +142,7 @@ struct Loading {
     std::vector<int> placed;                       // each file joint's index in Model::joints
     std::map<std::uint32_t, int> joint_of_palette; // a vertex's joint (its palette index) to Model::joints
     std::vector<std::uint8_t> mdlx;                // a KH2 model's file, read once (its motions read it too)
+    khdays::secondary::ModelSecondaryPtr cooked;   // its secondary motion cooked ahead with the file, if it was
 };
 
 // Whether joint `j` is `from` or under it.
@@ -193,30 +201,82 @@ bool read_game_model(Model *model, Loading &loading, const char *file, u32 offse
     return true;
 }
 
-// Reads the mod's model: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form. False when it cannot be read.
-bool read_mod_model(Loading &loading)
+// The mod's model file read: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form; a KH2 model's file
+// itself into `mdlx`. Touches nothing else, so a worker can run it. Throws when it cannot be read.
+void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx)
 {
     namespace assets = khdays::assets;
-    const std::string &path = loading.path;
-    assets::ImportedModel &mod = loading.mod;
+    const auto extension = u8(path).extension();
+    if (extension == ".fbx" || extension == ".FBX")
+        mod = assets::import_fbx(u8(path));
+    else if (extension == ".mdlx" || extension == ".MDLX") {
+        const auto file = u8(path);
+        std::ifstream in(file, std::ios::binary);
+        if (!in)
+            throw std::runtime_error("cannot open the file");
+        in.seekg(0, std::ios::end); // in one go: an istreambuf_iterator reads a byte at a time
+        mdlx.resize(static_cast<std::size_t>(std::max<std::streamoff>(0, in.tellg())));
+        in.seekg(0, std::ios::beg);
+        in.read(reinterpret_cast<char *>(mdlx.data()), static_cast<std::streamsize>(mdlx.size()));
+        mdlx.resize(static_cast<std::size_t>(in.gcount()));
+        mod = assets::kh2::import_mdlx(mdlx.data(), mdlx.size(), file.stem().string(),
+                                       file.parent_path() / file.stem());
+    } else
+        mod = assets::import_gltf(u8(path));
+}
+
+// A file read on a worker (imported()): the game's thread takes it once `done`.
+struct Import {
+    std::string path, name;
+    khdays::secondary::ModelSecondaryPtr cooked; // its secondary motion's slow part, done on the worker too
+    khdays::assets::ImportedModel mod;
+    std::vector<std::uint8_t> mdlx;
+    std::string error; // empty: read
+    std::atomic<bool> done{false};
+};
+std::map<std::string, std::shared_ptr<Import>> imports; // the game's thread's alone
+
+void run_import(Import &job)
+{
     try {
-        const auto extension = u8(path).extension();
-        if (extension == ".fbx" || extension == ".FBX")
-            mod = assets::import_fbx(u8(path));
-        else if (extension == ".mdlx" || extension == ".MDLX") {
-            const auto file = u8(path);
-            std::ifstream in(file, std::ios::binary);
-            if (!in)
-                throw std::runtime_error("cannot open the file");
-            in.seekg(0, std::ios::end); // in one go: an istreambuf_iterator reads a byte at a time
-            loading.mdlx.resize(static_cast<std::size_t>(std::max<std::streamoff>(0, in.tellg())));
-            in.seekg(0, std::ios::beg);
-            in.read(reinterpret_cast<char *>(loading.mdlx.data()), static_cast<std::streamsize>(loading.mdlx.size()));
-            loading.mdlx.resize(static_cast<std::size_t>(in.gcount()));
-            mod = assets::kh2::import_mdlx(loading.mdlx.data(), loading.mdlx.size(), file.stem().string(),
-                                           file.parent_path() / file.stem());
+        import_file(job.path, job.mod, job.mdlx);
+        job.cooked = khdays::secondary::cook_model_secondary(job.path, job.name, job.mod);
+    } catch (const std::exception &e) {
+        job.error = e.what();
+    }
+    job.done.store(true, std::memory_order_release);
+}
+
+#ifdef KHDAYS_SWITCH
+void *import_main(void *arg)
+{
+    std::unique_ptr<std::shared_ptr<Import>> job(static_cast<std::shared_ptr<Import> *>(arg));
+    // the third core's spare time: its compose helper and sound come first
+    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_raise(-8, "a model's import");
+    run_import(**job);
+    return nullptr;
+}
+#endif
+
+// Reads the mod's model: its file (read ahead by imported() when it was asked), the same neutral form. False when it
+// cannot be read.
+bool read_mod_model(Loading &loading)
+{
+    const std::string &path = loading.path;
+    khdays::assets::ImportedModel &mod = loading.mod;
+    const auto ahead = imports.find(path);
+    try {
+        if (ahead != imports.end() && ahead->second->done.load(std::memory_order_acquire)) {
+            const std::shared_ptr<Import> job = ahead->second;
+            imports.erase(ahead);
+            if (!job->error.empty())
+                throw std::runtime_error(job->error);
+            mod = std::move(job->mod);
+            loading.mdlx = std::move(job->mdlx);
+            loading.cooked = std::move(job->cooked);
         } else
-            mod = assets::import_gltf(u8(path));
+            import_file(path, mod, loading.mdlx);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "models: %s cannot be read (%s): export it again; the game's is drawn\n", path.c_str(),
                      e.what());
@@ -1314,6 +1374,35 @@ void log_loaded(const Model *model, const Loading &loading, std::size_t vertices
 }
 } // namespace
 
+bool imported(const std::string &path, const std::string &name)
+{
+    auto it = imports.find(path);
+    if (it == imports.end()) {
+        auto job = std::make_shared<Import>();
+        job->path = path;
+        job->name = name;
+        it = imports.emplace(path, job).first;
+#ifdef KHDAYS_SWITCH
+        pthread_attr_t attr;
+        pthread_t thread;
+        auto *arg = new std::shared_ptr<Import>(job);
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 1024 * 1024); // the importers' parsers recurse
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        const bool started = pthread_create(&thread, &attr, import_main, arg) == 0;
+        pthread_attr_destroy(&attr);
+        if (!started) {
+            delete arg;
+            imports.erase(it);
+            return true; /* no worker: load reads it at once */
+        }
+#else
+        std::thread([job] { run_import(*job); }).detach();
+#endif
+    }
+    return it->second->done.load(std::memory_order_acquire);
+}
+
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
 {
     const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD); // KHDAYS_PROFILE (phases.h)
@@ -1348,7 +1437,8 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         for (const Joint &joint : model->joints)
             inverse_binds.push_back(joint.inverse_bind);
         model->secondary =
-            khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds);
+            khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds,
+                                                    std::move(loading.cooked));
     }
     lap("secondary");
     correct_rest_pose(model.get(), loading);

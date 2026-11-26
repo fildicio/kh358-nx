@@ -103,6 +103,7 @@ typedef struct {
     int hd_3d_slim;       /* native 3D: the commonest polygons (HD, modulated) by a small shader of their own (2: on and off in turn, a test) */
     int hd_3d_early;      /* native 3D: a two-pass polygon's translucent draw depth- and stencil-tested before its shading (2: on and off in turn, a test) */
     int hd_3d_probe;      /* test: the 3D's pixels only their vertex colour (1), or real, that, untextured and DS-textured in turn (2) */
+    int hd_3d_cutout;     /* native 3D: an HD texture all clear or solid texels has its smaller copies' alpha rounded, drawn once (2: once and twice in turn, a test) */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

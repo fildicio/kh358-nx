@@ -128,6 +128,11 @@ struct Targets {
 // One pixel of a polygon (raster3d.hlsl plot): its depth (the depth buffer's test is the DS's, the
 // stencil's its polygon ID and shadow rules), its colour and what it leaves in each target. The
 // blending is the targets' (gpu_raster3d.c polygon_pipeline).
+#if defined(NATIVE3D_EARLY)
+// the depth and stencil tests before the shading (native3d_early_z.hlsl): a pixel they fail is never shaded, and one
+// they pass takes their writes even if discarded below (only the stencil's: the host draws so only what writes no depth)
+[earlydepthstencil]
+#endif
 Targets ps_main(Corner i)
 {
     const float2 st = i.st / 16.0f;

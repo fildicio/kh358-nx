@@ -47,7 +47,7 @@ void log_present(const char *format, ...);
 #define ONCE_SCALE_LEAST 3 /* at 2x its pass at the DS size costs more than it saves (hd_2d_ab: 26 ms with it, 21 without) */
 #define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
-#define ROW_WORDS (192u * 4u) /* hd_2d_rows: a row's 128 sprites in four words */
+#define ROW_WORDS (192u * 4u + 192u * 2u) /* hd_2d_rows: a row's 128 sprites in four words, then its first 64 elements in two */
 
 /* hd_2d_ab: hd_2d_once and hd_2d_rows taken in turn, all four ways, a timing log line (300 frames) each */
 static unsigned ab_turn;
@@ -307,6 +307,25 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
                 const uint32_t row = ((box & 0xffu) + d) & 0xffu;
                 if (row < H) {
                     mask[row * 4u + (i >> 5)] |= 1u << (i & 31u);
+                }
+            }
+        }
+        /* each row's elements (KD_ELEMENT_ROW), as kd_element_texel's first test picks them; one that never
+         * shows split (a one-screen picture) or without texels left out */
+        uint32_t *el = mask + 192u * 4u;
+        const uint32_t *records = (const uint32_t *)(out + KHDAYS_DESC_WORDS * 4u + 0x400);
+        const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
+        for (uint32_t k = 0; k < listed; ++k) {
+            const uint32_t *r = records + k * KE_WORDS;
+            float ey, eh;
+            memcpy(&ey, &r[KE_Y], 4);
+            memcpy(&eh, &r[KE_H], 4);
+            if ((r[KE_SLOT] & KES_PICTURE) || r[KE_IW] == 0u || r[KE_IH] == 0u) {
+                continue;
+            }
+            for (uint32_t row = 0; row < 192u; ++row) {
+                if (!((float)row + 1.0f <= ey || (float)row >= ey + eh)) {
+                    el[row * 2u + (k >> 5)] |= 1u << (k & 31u);
                 }
             }
         }

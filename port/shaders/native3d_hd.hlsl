@@ -24,8 +24,13 @@ Buffer<uint> hd_texels : register(t3, space2);
 // the DS's texture memory through the texture cache, as native3d_fast.hlsl's
 Buffer<uint> vram_texels : register(t4, space2);
 #define VRAM_WORD(byte) vram_texels[(byte) >> 2]
-// hd_3d_ds_decode's: the picture's DS textures decoded, a word a texel
+// hd_3d_ds_decode's: the picture's DS textures decoded, a word a texel (native3d_ds_decode.hlsl: R, G, B at the
+// pass's precision, the 5-bit alpha); NATIVE3D_DS_LEAN reads them as RGBA8 unorm, the texture unit's conversion
+#if defined(NATIVE3D_DS_LEAN)
+Buffer<float4> ds_rgba : register(t5, space2);
+#else
 Buffer<uint> ds_texels : register(t5, space2);
+#endif
 #endif
 #endif
 
@@ -113,26 +118,53 @@ Targets ps_main(Corner i)
     return o;
 #endif
     {
+#if defined(NATIVE3D_DS_LEAN)
+        // hd_3d_ds_lean: the polygon_color below for decoded DS texels alone, in floats (every value a small whole
+        // number, so exact): the texture unit makes the texel's bytes floats, no integer multiplies or conversions
+        const float cmaxf = fine != 0u ? 255.0f : 63.0f, inv = fine != 0u ? 1.0f / 256.0f : 1.0f / 64.0f;
+        float4 t = float4(cmaxf, cmaxf, cmaxf, 31.0f); // untextured: white, solid
+        if (i.entry.z != 0u) {
+            const uint param = i.entry.y, log2s = 3u + ((param >> 20) & 7u);
+            const int ss = 1 << log2s, ts = 8 << ((param >> 23) & 7u);
+            const int s = wrap((int)floor(st.x), ss, (param >> 16) & 1u, (param >> 18) & 1u);
+            const int t_ = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
+            t = floor(ds_rgba[i.entry.x + ((uint)t_ << log2s) + (uint)s] * 255.0f + 0.5f);
+        }
+        const float vscale = fine != 0u ? 255.0f / 63.0f : 1.0f;
+        precise float3 vf = i.shade.xyz * vscale + 0.5f;
+        const float3 v = clamp(floor(vf), 0.0f, cmaxf);
+        const float3 c = floor(((t.xyz + 1.0f) * (v + 1.0f) - 1.0f) * inv);
+        const float ea = t.w != 0.0f ? t.w * 2.0f + 1.0f : 0.0f;
+        const float af = floor(((ea + 1.0f) * (float)(av6 + 1) - 1.0f) * (1.0f / 128.0f));
+        const int a = (int)af;
+        const bool opaque = af == 31.0f;
+        const float3 rgb = c / cmaxf;
+        const float s = opaque || (disp3dcnt & 8u) == 0u ? 1.0f : (af + 1.0f) / 32.0f;
+#else
 #if defined(NATIVE3D_SLIM_DS)
         // polygon_color's texel of the DS's own texture (texel(): the nearest, wrapped by the polygon's TEXIMAGE_PARAM),
         // decoded this picture (one read) or here; untextured, white and solid
-        uint tx = 0x1f7fffu;
+        int4 t;
         if (i.entry.z == 2u) {
             const uint param = i.entry.y;
             const int ss = 8 << ((param >> 20) & 7u), ts = 8 << ((param >> 23) & 7u);
             const int s = wrap((int)floor(st.x), ss, (param >> 16) & 1u, (param >> 18) & 1u);
-            const int t = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
+            const int t_ = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
             // hd_3d_ds_probe (smooth's bits 8-9): 1 the texture's first texel alone, 2 none (white, opaque), 3 opaque
             const uint probe = (smooth >> 8) & 3u;
+            uint w = 0xffffffffu;
             if (probe != 2u) {
-                tx = ds_texels[i.entry.x + (probe == 1u ? 0u : (uint)(t * ss + s))];
+                w = ds_texels[i.entry.x + (probe == 1u ? 0u : (uint)(t_ * ss + s))];
             }
-            tx |= probe == 3u ? 0x1f0000u : 0u;
-        } else if (i.entry.z != 0u) {
-            tx = texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y));
+            t = int4(w & 255u, (w >> 8) & 255u, (w >> 16) & 255u, probe == 3u || probe == 2u ? 31u : w >> 24);
+            if (probe == 2u) {
+                t.xyz = channel5(31);
+            }
+        } else {
+            const uint tx = i.entry.z != 0u ? texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y)) : 0x1f7fffu;
+            t = int4(channel5((int)(tx & 31u)), channel5((int)((tx >> 5) & 31u)), channel5((int)((tx >> 10) & 31u)),
+                     (int)((tx >> 16) & 31u));
         }
-        const int4 t = int4(channel5((int)(tx & 31u)), channel5((int)((tx >> 5) & 31u)), channel5((int)((tx >> 10) & 31u)),
-                            (int)((tx >> 16) & 31u));
 #else
         // hd_texel's nearest texel
         const float ss = i.size.x, ts = i.size.y;
@@ -156,6 +188,7 @@ Targets ps_main(Corner i)
         const bool opaque = a == 31;
         const float3 rgb = (float3)c / (float)cmax;
         const float s = opaque || (disp3dcnt & 8u) == 0u ? 1.0f : (float)(a + 1) / 32.0f;
+#endif
         if ((disp3dcnt & 4u) != 0u ? a <= (int)(alpha_ref & 31u) : a == 0) {
             discard; // the alpha test
         }

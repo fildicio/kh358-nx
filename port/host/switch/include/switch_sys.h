@@ -110,6 +110,8 @@ typedef struct {
     int hd_bench;         /* test: every test in one run, a step each in turn, a table in the log (bench_switch.c) */
     int hd_3d_ds_probe;   /* test: hd_3d_ds_decode's pixels in turn real, one texel, no texel read, opaque (a test) */
     int hd_3d_ds_decode;  /* native 3D: hd_3d_slim_ds's textures decoded once a picture, not by each pixel (2: on and off in turn, a test) */
+    int hd_3d_ds_lean;    /* native 3D: those DS pixels by native3d_ds_lean.hlsl when all their textures are decoded */
+    int hd_3d_ds_cache;   /* native 3D: decoded DS textures kept until their VRAM pages change */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

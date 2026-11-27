@@ -95,7 +95,9 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_serial` ab | identical, overlap 0.3 ms | GPU time-slices queues: overlap is not a lever |
 | `hd_3d_texprobe` ab (`d6a5b479`, slim HD shader only) | draws real 23.83, no texel maths 23.71, cached texels 23.66 ms | **HD texel maths + fetch ≈ 0.15 ms: GPU textures would gain nothing** |
 
-What is left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,
+| `hd_3d_split` ab (`8dd5d464`, 4 cycles, very stable) | draws real 24.0, HD polygons plain 23.8, **other polygons plain 4.1**, all plain 3.9, one target 23.6 ms | **culprit: the ~563 non-HD polygons' shader (`ps_fast`/`ps_fast_z`/`ps_early_z`, 40 KB, 52 registers) ≈ 20 ms**; HD shader 0.3, 6 targets 0.4, fill floor 3.9 |
+
+Before `hd_3d_split` (kept for history): what was left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,
 two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), or plain fill/overdraw at
 1376x768 with blending. The next probe must split these.
 
@@ -117,6 +119,9 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
    queue serialisation and picture-N vs 3D-(N+1), the seq line answers the 12–20 ms "sequences".
 2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
    (the old `seq-core` idea).
+2b. [ ] **A slim shader for the non-HD polygons** (like `native3d_hd.hlsl` for the HD ones): the common
+   case only (a DS texture's nearest texel, modulation, alpha test), the rare features (edges, toon, decal,
+   shadow, smoothing, effects) kept on `ps_fast`. Expected: 3D draws 24 -> ~5-8 ms, frame ~44 -> ~30 ms.
 3. [-] **HD textures as real GPU textures**: dropped, `hd_3d_texprobe` measured the whole texel cost at
    ~0.15 ms. SD `hd_3d_texprobe` back to off.
 4. [ ] **Cheaper knobs to offer the user**: GPU clock 768 MHz docked (the log shows 384); lower 3D

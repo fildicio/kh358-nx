@@ -74,6 +74,57 @@ static uint32_t probe_kind(void)
 }
 static uint64_t element_sum[2]; /* the engines' elements over the timed frames */
 
+/* Fix 4's question (HANDOFF.md "2D as GPU quads"): could an element be drawn as a quad over the composed picture and
+ * look the same? QUAD_SAFE: in a BG layer's slot, direct colour, that layer the topmost shown (no layer or
+ * overlapping sprite above it), no blend effect on it, no window, no master brightness. Else the first reason. */
+enum { QUAD_SAFE, QUAD_SPRITE_SLOT, QUAD_INDEXED, QUAD_LAYER_ABOVE, QUAD_SPRITE_ABOVE, QUAD_BLEND, QUAD_WINDOW,
+       QUAD_BRIGHTNESS, QUAD_KINDS };
+static uint64_t quad_sum[QUAD_KINDS];
+
+static int quad_kind(const uint32_t *desc, const uint32_t *r)
+{
+    const uint32_t slot = r[KE_SLOT], b = slot & KES_NUMBER_MASK, flags = desc[KD_FLAGS];
+    const uint32_t prio = (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
+    float ex, ey, ew, eh;
+    if (slot & KES_SPRITES) {
+        return QUAD_SPRITE_SLOT;
+    }
+    if (!(slot & KES_DIRECT)) {
+        return QUAD_INDEXED;
+    }
+    for (uint32_t o = 0; o < 4u; ++o) {
+        const uint32_t op = (desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
+        if (o != b && (flags >> (KDF_BG_ON_SHIFT + o)) & 1u && (op < prio || (op == prio && o < b))) {
+            return QUAD_LAYER_ABOVE;
+        }
+    }
+    memcpy(&ex, &r[KE_X], 4);
+    memcpy(&ey, &r[KE_Y], 4);
+    memcpy(&ew, &r[KE_W], 4);
+    memcpy(&eh, &r[KE_H], 4);
+    for (uint32_t i = 0; (flags & KDF_OBJ_ON) && i < 128u; ++i) {
+        const uint32_t base = KD_SPRITES + i * KD_SPRITE_WORDS, size = desc[base + KDS_SIZE], box = desc[base + KDS_BOX];
+        const float sx = (float)(int32_t)desc[base + KDS_X], sy = (float)(box & 0xffu);
+        if (!(size & KDS_SHOWN) || ((size >> KDS_PRIO_SHIFT) & 3u) > prio || ((size >> KDS_MODE_SHIFT) & 3u) == 2u) {
+            continue;
+        }
+        if (sx < ex + ew && sx + (float)((box >> 8) & 0xffu) > ex && sy < ey + eh &&
+            sy + (float)((box >> 16) & 0xffu) > ey) {
+            return QUAD_SPRITE_ABOVE;
+        }
+    }
+    if (((desc[KD_BLEND] >> 16) & 3u) != 0u && (desc[KD_BLEND] >> b) & 1u) {
+        return QUAD_BLEND;
+    }
+    if ((flags >> KDF_WIN_ON_SHIFT) & 7u) {
+        return QUAD_WINDOW;
+    }
+    if ((desc[KD_MASTER] & 31u) != 0u && ((desc[KD_MASTER] >> 14) & 3u) != 0u) {
+        return QUAD_BRIGHTNESS;
+    }
+    return QUAD_SAFE;
+}
+
 static int once_on(void)
 {
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
@@ -287,6 +338,9 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
             if (!khdays_hd_nx_holds(r[KE_IMAGE], r[KE_IW], r[KE_IH])) {
                 r[KE_IW] = 0; /* its image not on the GPU (no texels): drawn transparent, not another's */
                 r[KE_IH] = 0;
+            }
+            if (desc[KD_ELEMENTS] != 0u) {
+                ++quad_sum[quad_kind(desc, r)];
             }
         }
         n += count * KE_WORDS * 4u;
@@ -636,6 +690,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 ++probe_turn;
             }
+            if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
+                uint64_t all = 0;
+                for (int k = 0; k < QUAD_KINDS; ++k) {
+                    all += quad_sum[k];
+                }
+                log_present("gpu2d: quads: elements per frame %.1f: quad-safe %.1f; not: sprite slot %.1f, indexed %.1f, "
+                            "layer above %.1f, sprite above %.1f, blend %.1f, window %.1f, brightness %.1f",
+                            (double)all / 300.0, (double)quad_sum[QUAD_SAFE] / 300.0,
+                            (double)quad_sum[QUAD_SPRITE_SLOT] / 300.0, (double)quad_sum[QUAD_INDEXED] / 300.0,
+                            (double)quad_sum[QUAD_LAYER_ABOVE] / 300.0, (double)quad_sum[QUAD_SPRITE_ABOVE] / 300.0,
+                            (double)quad_sum[QUAD_BLEND] / 300.0, (double)quad_sum[QUAD_WINDOW] / 300.0,
+                            (double)quad_sum[QUAD_BRIGHTNESS] / 300.0);
+            }
+            memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {
                 log_present("gpu2d: hd_2d_ab: those with hd_2d_once %s, hd_2d_rows %s", once_on() ? "on" : "off",

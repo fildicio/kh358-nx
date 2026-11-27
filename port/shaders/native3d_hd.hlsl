@@ -81,20 +81,21 @@ Targets ps_main(Corner i)
         discard;
     }
     o.depth24 = (float)depth_of(i.z, 0.0f, 0u);
-    {
-        const float ss = i.size.x, ts = i.size.y;
-#if defined(NATIVE3D_HD_NOMATH) || defined(NATIVE3D_HD_CACHED)
-        // hd_3d_texprobe's: the texel without the wrap, level and loop maths a GPU texture does in hardware (level 0,
-        // a plain repeat); _CACHED also reads only its first 8x8 texels (always in the cache)
-        const uint4 l = uint4(i.entry, 0u);
-        int ux = min((int)(frac(st.x / ss) * (float)l.y), (int)l.y - 1), vy = min((int)(frac(st.y / ts) * (float)l.z), (int)l.z - 1);
-#if defined(NATIVE3D_HD_CACHED)
-        ux = min(ux & 7, (int)l.y - 1);
-        vy = min(vy & 7, (int)l.z - 1);
+#if defined(NATIVE3D_HD_PLAIN)
+    // hd_3d_split's: the same draws and targets, each pixel only its vertex colour (as native3d_floor.hlsl)
+    o.colour = float4(saturate(i.shade.xyz / 63.0f), 1.0f);
+    o.first = float4(o.colour.rgb, 1.0f);
+    o.fog = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    o.opaque = float4((float)id / 255.0f, 0.0f, 0.0f, 1.0f);
+    o.flags = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    if (pixels == 2u) {
+        discard; // the opaque draw's pixels only
+    }
+    return o;
 #endif
-        const int4 t = hd_at(l, ux, vy);
-#else
+    {
         // hd_texel's nearest texel
+        const float ss = i.size.x, ts = i.size.y;
         const float ws = wrapf(st.x, ss, (i.info >> 2) & 1u, (i.info >> 4) & 1u);
         const float wt = wrapf(st.y, ts, (i.info >> 3) & 1u, (i.info >> 5) & 1u);
         const float last = i.size.w, texels = footprint * i.size.z;
@@ -102,7 +103,6 @@ Targets ps_main(Corner i)
         const uint4 l = hd_level(uint4(i.entry, 0u), (int)round(lod));
         const float u = ws * (float)l.y / ss, v = wt * (float)l.z / ts;
         const int4 t = hd_at(l, clamp((int)floor(u), 0, (int)l.y - 1), clamp((int)floor(v), 0, (int)l.z - 1));
-#endif
         // polygon_color's modulation, its divisions by powers of two as shifts (all of it at or above 0)
         const int cmax = fine != 0u ? 255 : 63, shift = fine != 0u ? 8 : 6;
         const float vscale = fine != 0u ? 255.0f / 63.0f : 1.0f;

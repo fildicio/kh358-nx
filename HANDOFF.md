@@ -79,10 +79,18 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 
 1. [x] **Measured `559344a0`** (moving, rough): 2D rows off 33–38 ms, rows on 27–28 ms (~7 ms saved).
    SD now `hd_2d_ab = off`, `hd_2d_rows = on`. HUD look not yet checked by eye.
-1b. [ ] **Why is the frame 45 ms when the 3D GPU is 25 ms?** Map the timeline: settle wait (what it waits
-   for: 3D fence, 2D fence, or both?), picture 12.2 ms on the window thread vs 8.5 ms GPU. Look for
-   serialisation: 2D and 3D queues sharing the GPU, the picture waiting for both, no overlap of frame N's
-   picture with frame N+1's 3D. Add timing lines before changing anything.
+1b. [x] **Why is the frame 45 ms when the 3D GPU is 25 ms?** Timing lines added (commit `e2e2603`, all
+   logging only, no behaviour change except `hd_serial=ab`): the settle's wait split into the 2D's and
+   the 3D's fence (`hd: and before it: 2D and 3D settle wait X (the 2D Y, the 3D Z), ...`), the GPU's own
+   per-frame timeline from the three passes' GPU stamps (`hd: the GPU's own timeline (ms each of N): 2D ..,
+   3D .., picture ..; the 2D and the 3D overlapping .., the picture and the 3D after it ..; the 2D's start
+   to the picture's end .., the GPU idle before the 2D ..`), and the HUD pass's own cost
+   (`seq: the HUD's own pictures: N of the calls drew again (M skipped), the whole pass .. (its worst ..),
+   the drawing .. (its worst ..: output, WxH, quads), the hashes ..`). `hd_serial = ab` alternates per
+   300-frame turn (odd: the 3D waits on the 2D's fence, even: beside it); the `gpu3d:` line says which
+   half ran. Deployed to the card (md5 checked). **To do: stand still ~3 min in a field, then read
+   `present.log`** — the settle split answers what the 33 ms waits for, the overlap numbers answer
+   queue serialisation and picture-N vs 3D-(N+1), the seq line answers the 12–20 ms "sequences".
 2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
    (the old `seq-core` idea).
 3. [ ] **HD textures as real GPU textures** (tiled `DkImage` with mips, sampled by `native3d_hd.hlsl`).

@@ -69,7 +69,7 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
   2D real 21.4 ms, **no elements 11 ms**, no HD tiles 21 ms, no sprites 21 ms. The 22 HD elements were
   half the 2D: each pixel looped over all of them 5 times.
 - Fix `559344a0`: per-row element bitmasks (`KD_ELEMENT_ROW`, after the sprite rows, under `hd_2d_rows`).
-  Deployed with `hd_2d_ab = on` (rows on/off alternate), `hd_2d_probe = off`. **Not yet measured.**
+  Measured: ~7 ms off the 2D (see To do 1).
 - **Big catch:** the whole frame did NOT get faster when the 2D lost 10 ms (45.5 ms vs 42.8 ms real).
   Frame ≈ "settle wait" 33 ms + window thread 12 ms (picture 12.2 ms on the window thread, GPU picture
   8.5 ms). The 3D GPU (`gpu3d: native 25.2`, draws 23.8 ms) is the critical path, the 2D runs alongside.
@@ -77,8 +77,8 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 
 ## To do, in order
 
-1. [ ] **Measure `559344a0`** (`gpu2d: hd_2d_ab` lines: rows on vs off, same spot), check the HUD looks
-   the same. If good, leave `hd_2d_ab = off`, `hd_2d_rows = on`.
+1. [x] **Measured `559344a0`** (moving, rough): 2D rows off 33–38 ms, rows on 27–28 ms (~7 ms saved).
+   SD now `hd_2d_ab = off`, `hd_2d_rows = on`. HUD look not yet checked by eye.
 1b. [ ] **Why is the frame 45 ms when the 3D GPU is 25 ms?** Map the timeline: settle wait (what it waits
    for: 3D fence, 2D fence, or both?), picture 12.2 ms on the window thread vs 8.5 ms GPU. Look for
    serialisation: 2D and 3D queues sharing the GPU, the picture waiting for both, no overlap of frame N's

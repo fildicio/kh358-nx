@@ -75,6 +75,13 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
   8.5 ms). The 3D GPU (`gpu3d: native 25.2`, draws 23.8 ms) is the critical path, the 2D runs alongside.
   So 2D work alone won't raise fps; the 3D draws and the settle → picture chain are what to attack.
 
+## 2026-11-27 hd_serial = ab result (standing still, 12:27 run)
+
+3D after 2D vs 3D beside 2D: identical, whole frame 44.0-45.3 ms both, 2D/3D overlap 0.3 ms. The Switch
+GPU time-slices the two queues, it does not run them together: **overlap is not a lever**. SD back to
+`hd_serial = on` (honest timings). GPU per frame, serial: 2D ~17.5 + 3D ~25 + picture 8.4 = ~51 ms.
+Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (17.5), then the picture.
+
 ## To do, in order
 
 1. [x] **Measured `559344a0`** (moving, rough): 2D rows off 33–38 ms, rows on 27–28 ms (~7 ms saved).

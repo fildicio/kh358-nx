@@ -29,6 +29,7 @@ typedef struct KhdaysNative3dNxFrame {
     /* hd_3d_ds_decode: the decoded DS textures' buffer texture descriptor + 1 (khdays_native3d_nx_ds_texels's
      * words), set before prepare; 0: each pixel decodes its texel */
     uint32_t ds_texels;
+    uint32_t ds_probe; /* hd_3d_ds_probe: 0 real, 1 one texel, 2 no texel read, 3 opaque (native3d_hd.hlsl) */
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
 } KhdaysNative3dNxFrame;
@@ -71,6 +72,8 @@ extern unsigned khdays_native3d_nx_slim[NX_SLIM_COUNT];
 extern uint32_t khdays_native3d_nx_why_tex;
 
 /* hd_3d_ds_decode: the block (NULL: none) and where in it the decoded texels are, for their buffer texture */
+/* hd_3d_ds_decode: where to report the GPU's timestamp once the decode is done (0: not) */
+extern DkGpuAddr khdays_native3d_nx_decode_stamp;
 DkMemBlock khdays_native3d_nx_ds_texels(uint32_t *offset, uint32_t *words);
 /* hd_3d_ds_decode's counts (raster3d_deko3d.c logs and clears them): the polygons whose texture was decoded and
  * those each pixel decodes (the block or the table full), the jobs and their texels */

@@ -315,6 +315,7 @@ int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden, int32_t 
 }
 
 DkGpuAddr khdays_native3d_nx_stamp;
+DkGpuAddr khdays_native3d_nx_decode_stamp;
 
 int khdays_native3d_nx_draws(void)
 {
@@ -1126,7 +1127,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     pr.alpha_ref = frame->alpha_ref;
     pr.clear_color = frame->clear_color;
     pr.clear_depth = frame->clear_depth;
-    pr.smooth = frame->smooth;
+    pr.smooth = frame->smooth | (ds_decoding ? (frame->ds_probe & 3u) << 8 : 0u); /* native3d_hd.hlsl's probe */
     pr.origin_x = frame->origin_x;
     pr.fine = frame->fine;
     pr.outputs = (uint32_t)n3.outputs;
@@ -1198,6 +1199,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, decode_buffers, 3);
         dkCmdBufDispatchCompute(cmd, (ds_total + 63u) / 64u, 1, 1);
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        if (khdays_native3d_nx_decode_stamp != 0) {
+            dkCmdBufReportCounter(cmd, DkCounter_Timestamp, khdays_native3d_nx_decode_stamp); /* the decode done */
+        }
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 5, dkMakeTextureHandle(frame->ds_texels - 1u, 0));
     }
 

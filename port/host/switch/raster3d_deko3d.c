@@ -44,7 +44,8 @@ void log_present(const char *format, ...);
 #define VRAM_PAGES (TEX_PAGES + KHDAYS_FRAME_TEXPAL_BYTES / KHDAYS_FRAME_VRAM_PAGE)
 #define VRAM_BYTES (KHDAYS_FRAME_TEX_BYTES + KHDAYS_FRAME_TEXPAL_BYTES)
 #define FINISHED_BYTES (MAX_COLUMNS * H * 4u)
-#define STAMPS 5 /* the GPU's timestamps after the finished picture, 16 bytes each (the 5th: native draws done) */
+#define STAMPS 6 /* the GPU's timestamps after the finished picture, 16 bytes each (the 5th: native draws done, the 6th:
+                  * hd_3d_ds_decode's decode done) */
 #define STAMPS_AT FINISHED_BYTES
 #define GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer runs at 614.4 MHz */
 #define CMD_BYTES 0x100000u /* the native 3D's draws too (native3d_deko3d.c MAX_DRAWS) */
@@ -349,7 +350,7 @@ static void give_up(const char *why)
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
-    uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks;
+    uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
     uint32_t draws;
     int polys;
 } timing;
@@ -503,6 +504,12 @@ static int ds_decode_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_3d_ds_probe: this frame's kind, 0 real (ab or on: real, one texel, no texel read, opaque in turn) */
+static unsigned ds_probe_kind(void)
+{
+    return khdays_switch_settings()->hd_3d_ds_probe != 0 ? cache_turn % 4u : 0u;
+}
+
 /* hd_3d_ds_decode: descriptor DS_TEXELS + 1 (made once), 0 off or without the native 3D's block */
 static uint32_t ds_texels(void)
 {
@@ -601,6 +608,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.cutout = cutout_on() ? 1u : 0u;
     frame.split = split_kind();
     frame.ds_texels = nx.native ? ds_texels() : 0u;
+    frame.ds_probe = ds_probe_kind();
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -759,6 +767,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
+        khdays_native3d_nx_decode_stamp = stamps_gpu + 80u;
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
@@ -850,6 +859,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
             timing.draw_ticks += stamp[9] - stamp[1]; /* native's draws; the rest its pack into raster3d's */
         }
+        if (inflight_native && stamp[11] >= stamp[1] && stamp[9] >= stamp[11]) {
+            timing.decode_ticks += stamp[11] - stamp[1]; /* hd_3d_ds_decode's, within the draws */
+        }
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];
         if (inflight_scale > 1 && !slow_at_n && !khdays_switch_settings()->hd_3d_keep) {
@@ -881,6 +893,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
+                    : khdays_switch_settings()->hd_3d_ds_probe != 0 ? (ds_probe_kind() == 1u   ? " (hd_3d_ds_probe ab: one texel)"
+                                                                     : ds_probe_kind() == 2u ? " (hd_3d_ds_probe ab: no texel read)"
+                                                                     : ds_probe_kind() == 3u ? " (hd_3d_ds_probe ab: opaque)"
+                                                                                             : " (hd_3d_ds_probe ab: real)")
                     : khdays_switch_settings()->hd_3d_ds_decode == 2 ? (ds_decode_on() ? " (hd_3d_ds_decode ab: on)" : " (hd_3d_ds_decode ab: off)")
                     : khdays_switch_settings()->hd_3d_slim_ds == 2 ? (slim_ds_on() ? " (hd_3d_slim_ds ab: on)" : " (hd_3d_slim_ds ab: off)")
                     : khdays_switch_settings()->hd_3d_slim == 2 ? (slim_on() ? " (hd_3d_slim ab: on)" : " (hd_3d_slim ab: off)")
@@ -923,9 +939,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         if (khdays_native3d_nx_ds[NX_DS_DECODED] + khdays_native3d_nx_ds[NX_DS_PIXELS] > 0u) {
             const unsigned *d = khdays_native3d_nx_ds;
             log_present("gpu3d: hd_3d_ds_decode (per frame): %u DS polygons read decoded texels, %u decode their own "
-                        "(%u textures past the limits); %u textures, %u texels decoded",
+                        "(%u textures past the limits); %u textures, %u texels decoded in %.2f ms (within the draws)",
                         d[NX_DS_DECODED] / 300u, d[NX_DS_PIXELS] / 300u, d[NX_DS_FULL] / 300u, d[NX_DS_JOBS] / 300u,
-                        d[NX_DS_TEXELS] / 300u);
+                        d[NX_DS_TEXELS] / 300u, timing.decode_ticks / GPU_TICKS_PER_MS / 300.0);
         }
         memset(khdays_native3d_nx_ds, 0, sizeof(khdays_native3d_nx_ds));
         memset(khdays_native3d_nx_why, 0, sizeof(khdays_native3d_nx_why));

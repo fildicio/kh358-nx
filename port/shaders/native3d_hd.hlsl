@@ -122,7 +122,12 @@ Targets ps_main(Corner i)
             const int ss = 8 << ((param >> 20) & 7u), ts = 8 << ((param >> 23) & 7u);
             const int s = wrap((int)floor(st.x), ss, (param >> 16) & 1u, (param >> 18) & 1u);
             const int t = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
-            tx = ds_texels[i.entry.x + (uint)(t * ss + s)];
+            // hd_3d_ds_probe (smooth's bits 8-9): 1 the texture's first texel alone, 2 none (white, opaque), 3 opaque
+            const uint probe = (smooth >> 8) & 3u;
+            if (probe != 2u) {
+                tx = ds_texels[i.entry.x + (probe == 1u ? 0u : (uint)(t * ss + s))];
+            }
+            tx |= probe == 3u ? 0x1f0000u : 0u;
         } else if (i.entry.z != 0u) {
             tx = texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y));
         }

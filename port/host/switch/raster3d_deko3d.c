@@ -31,6 +31,7 @@
 #include "hd_deko3d.h"
 #include "native3d_deko3d.h"
 #include "switch_sys.h"
+#include "bench_switch.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -494,6 +495,9 @@ static unsigned probe_kind(void)
 static unsigned split_kind(void)
 {
     const int setting = khdays_switch_settings()->hd_3d_split;
+    if (khdays_bench_step() != NULL) {
+        return (unsigned)khdays_bench_step()->split;
+    }
     return setting == 2 ? cache_turn % 6u : setting != 0 ? 5u : 0u;
 }
 
@@ -501,12 +505,18 @@ static unsigned split_kind(void)
 static int ds_decode_on(void)
 {
     const int setting = khdays_switch_settings()->hd_3d_ds_decode;
+    if (khdays_bench_step() != NULL) {
+        return khdays_bench_step()->ds_decode;
+    }
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
 /* hd_3d_ds_probe: this frame's kind, 0 real (ab or on: real, one texel, no texel read, opaque in turn) */
 static unsigned ds_probe_kind(void)
 {
+    if (khdays_bench_step() != NULL) {
+        return (unsigned)khdays_bench_step()->ds_probe;
+    }
     return khdays_switch_settings()->hd_3d_ds_probe != 0 ? cache_turn % 4u : 0u;
 }
 
@@ -858,9 +868,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         timing.native_ticks += stamp[3] - stamp[1];
         if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
             timing.draw_ticks += stamp[9] - stamp[1]; /* native's draws; the rest its pack into raster3d's */
+            khdays_bench_add(BENCH_DRAWS, (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS);
         }
         if (inflight_native && stamp[11] >= stamp[1] && stamp[9] >= stamp[11]) {
             timing.decode_ticks += stamp[11] - stamp[1]; /* hd_3d_ds_decode's, within the draws */
+            khdays_bench_add(BENCH_DECODE, (double)(stamp[11] - stamp[1]) / GPU_TICKS_PER_MS);
         }
         timing.raster_ticks += stamp[5] - stamp[3];
         timing.finish_ticks += stamp[7] - stamp[5];

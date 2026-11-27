@@ -27,6 +27,7 @@
 #include "compose2d_comp_dksh.h"
 #include "hd_deko3d.h"
 #include "switch_sys.h"
+#include "bench_switch.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);       /* raster3d_deko3d.c's */
@@ -66,6 +67,9 @@ static int rows_on(void)
 static unsigned probe_turn;
 static uint32_t probe_kind(void)
 {
+    if (khdays_bench_step() != NULL) {
+        return (uint32_t)khdays_bench_step()->probe2d;
+    }
     return khdays_switch_settings()->hd_2d_probe == 2 ? probe_turn & 3u : 0u;
 }
 static uint64_t element_sum[2]; /* the engines' elements over the timed frames */

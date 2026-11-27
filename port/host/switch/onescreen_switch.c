@@ -25,6 +25,7 @@
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
 #include "switch_sys.h"
+#include "bench_switch.h"
 
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
@@ -1301,6 +1302,10 @@ static void hd_timeline(void)
     }
     overlap = (double)pic[1] - (double)d2[0];
     tl_span_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* the 2D's start to the picture's end */
+    khdays_bench_add(BENCH_2D, (double)(d2[1] - d2[0]) / HD_GPU_TICKS_PER_MS);
+    khdays_bench_add(BENCH_3D, (double)(d3[1] - d3[0]) / HD_GPU_TICKS_PER_MS);
+    khdays_bench_add(BENCH_PIC, (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS);
+    khdays_bench_add(BENCH_SPAN, overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0);
     tl_prev_pic[0] = pic[0];
     tl_prev_pic[1] = pic[1];
 }
@@ -1401,6 +1406,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         return 0;
     }
     HD_SPLIT(0);
+    khdays_bench_frame();
     hd_timeline(); /* the frame before's three passes: their fences all waited now */
     khdays_sequence_nx_draw(p);
     HD_SPLIT(1);

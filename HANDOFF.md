@@ -65,18 +65,20 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 ## 2026-11-27 late: the four performance fixes (read first)
 
 User asked for: 1 lean DS shader, 2 decode only changed DS textures, 3 HD polygons drawn once, 4 2D as GPU quads.
-**1–3 done** (`75cfe28e`). **4 has its number** (27 Nov 16:5x run: the 2D elements cost 6.8 ms of the 2D's ~18, and
-the GPU is at the frame's budget): the next thing to build, design notes below.
+**1–3 done** (`75cfe28e`). **4 built** (`hd_2d_quads`, this commit; pending on hardware): the elements that nothing
+of the compose can show over leave it and are rasterised as quads into the split image (its exactness and the
+two-draw blend in the design notes below).
 
-- **Card now (27 Nov 17:15)**: build with the bench's lines split in three (`bench_switch.c`; the card's log keeps
-  239 signs a line, `present_deko3d.cpp`'s `kLogBytes`, and the one 300-sign line lost its whole tail on the first
-  run: every "saves vs base / pairs kept"), md5 `5d07e317ce4af4cc3df688e013a1947f`.
-  `settings.ini`: `hd_3d_ds_decode = on`, `hd_3d_ds_lean = on`, `hd_3d_ds_cache = on`, `hd_bench = off`,
-  `hd_3d_cutout = off` (its share measured ≈ 0: test log).
+- **Card now (27 Nov 19:35)**: build with fix 4 (`hd_2d_quads`: the elements as the GPU's quads over the composed
+  picture, `compose2d_deko3d.c` + `quads2d.vert/frag` + `quads2d_fix.comp`), md5 `4e41082a19ccca7ea23d6c6b9db39b8b`.
+  `settings.ini`: `hd_3d_ds_decode/lean/cache = on`, **`hd_2d_quads = on`**, `hd_bench = off`, `hd_3d_cutout = off`,
+  `upscale = linear`.
 - **The 16:5x run is read** (standing still in a field, 5.6 min: 2 bench cycles + most of a third): the test log's
   `hd_bench` scene-robust row and "The ~34 ms frame" below. Its log: `build-switch/present-2026-11-27-bench-run.log`.
-- **Next for the user**: play normally (the bench off: no pulsing). Optional, only for the exact per-row "saves vs
-  old" numbers: `hd_bench = on`, stand still ~4 min (2 cycles) in one field, "check sd", then off again.
+- **Next for the user**: play normally with `hd_2d_quads = on` -- the dialog scenes were the worst (2D 27 ms); the
+  log's `gpu2d: hd_2d_quads:` line says how many elements became quads a frame. If anything looks wrong in a dialog
+  or the HUD, say "check sd" and set `hd_2d_quads = off` (the compose then draws everything, as before). Optional,
+  for the exact number: the bench's `2D quads` row (`hd_bench = on`, stand still ~4 min, "check sd", then off).
 - **What a bench run's lines mean**: every test now runs as 6 pairs of 30-frame slices, its own setting beside
   its base's (old, or
   lean+cache+cutout for the 3D-part and 2D tests), 5 untimed frames at each switch; each line has the test's frame/GPU
@@ -181,6 +183,7 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_bench` (`d4720ebf`, 4 cycles × 800 frames, field) | **fps 29.3 real** (frame 34.1 ms); GPU 2D 17.6, 3D 12.7, pic 8.4; draws 11.5 incl. decode pass 0.70. Saves vs real (draws): decode off −0.39 (worse w/o decode), DS no texel read 1.83, DS opaque 1.64, DS one texel 1.19, **DS slim plain 6.49**, HD plain 0.26, rest plain 0.28, no second draws 1.93, all plain 6.98. 2D: **no elements −7.06 ms of 2D**, no sprites 0.82, no HD tiles 0 | already ~30 fps; drops follow the 2D's cost (2D 22 ms → 27.7 fps). DS texel read is now cheap (1.8); the DS slim shader's **ALU** (≈4.6 ms: plain vs no-read) is the 3D's biggest piece, then second draws (1.9, HD replacements "not opaque"), then the decode pass (0.7, redone every frame). 2D elements (7 ms) the biggest overall |
 | `hd_3d_ds_lean` + `hd_3d_ds_cache` + bench rows (cutout re-test) + `gpu2d: quads:` log (`c71c920f`, 3 cycles) | old 29.4 fps (3D 12.4, draws 11.1). **lean: 3D −4.8…−6.0, draws −3.2…−4.2, span −6.5…−8.7, frame only −0.5** (frame ~34 ms not GPU-bound). cache: draws −2.3 but **3D +5, frame 40** (3D−draws gap 1.3→8.6 ms). cutout: **3D 34.6, 18.7 fps**. Rows after cache (decode off, plain, no elements) all degraded vs the previous bench; 2D no sprites row normal. Scene changed in cycle 1 (115→2364 polys). quads: ~12% quad-safe, ~65% indexed, ~23% layer above. **Run done while PLAYING (not standing still): cache/cutout/later rows unreliable; re-run standing still** | lean DS shader 3.3 KB vs slim 9.7 KB (float maths, RGBA8 view of decoded texels); cache re-decodes only textures whose 16 KB VRAM pages changed |
 | `hd_bench` scene-robust (`682fcaaf`; 27 Nov 16:5x, field standing still, 2 cycles + 60 % of a 3rd; scene 2337 polys all native, 11 2D elements, 128 sprites; the base sides were lost to the log cut) | **frame 33.4–34.5 ms (29.0–29.9 fps) in every row, whatever the GPU does.** GPU ms (test side; rows 5–10 against lean+cache+cutout: 2D 17.4–18.1, 3D 10.9, pic 8.4, draws 9.70, decode 0): decode off 3D 14.69 draws 13.50 (**+3.8**); DS slim plain draws 4.31 (**−5.4**); no second draws 7.98 (**−1.7**); 3D all plain 3.83 (−5.9: the plain-draw floor); 2D no elements 2D 11.30 (**−6.8**); 2D no sprites 16.80 (−1.3). Rows 1–4 (test side): lean (old+lean) draws 10.48 + decode 0.81; cache (old+cache) 9.30, polys 2082; cutout (old+cutout) 11.09; lean+cache+cutout 9.70 → cache + cutout together −0.8 = the decode pass they skip (0.81) and nothing more | decode + lean + cache = **3.8 ms of 3D GPU in this scene, keep on**; **cutout ≈ 0** (the second draws left, 1.7 ms, are alpha-tested textures it cannot skip). Left on the GPU, in order: 2D elements 6.8 (fix 4), DS slim ALU 5.4, second draws 1.7, sprites 1.3, picture 8.4. Cycle 1's first two rows caught the field's fade-in (polys 0 / 1569): stand still a few seconds before a run counts |
+| `hd_2d_quads` fix 4 (this commit; pending on hardware) | the elements that nothing of the compose shows over rasterised as quads into the split image (two draws: its K, then its 1 + F x 254 by a constant 1/255 source factor; a fix-up compute first for the whole-zero 3D-only pixels, byte 0 being a mark), the compose's once-a-dot pass on at 2x; exact by construction: everything questionable stays in the compose | the 2D elements' 6.8 ms (field) to more in dialogs (2D 27 ms there), toward the `2D no elements` row's 11.3; watch `gpu2d: hd_2d_quads:` and the `2D quads` bench row |
 | `hd_bench` scene-robust (this commit; pending on hardware) | each test = 6 pairs × (30 frames base, 30 frames test), 5 untimed at each switch; markers polys/native/rest/tile entries/sequences/2D elements/sprites; pairs >10 % apart dropped and named | the fix for the row above: cache, cutout and the later rows get real numbers standing still; also the cut-out-note bug (`opaque_known = 3` only when the setting was already on) |
 | `hd_3d_ds_probe` ab, decode on (pending) | kinds: real, one texel (same read, always a cache hit), no texel read (white opaque), opaque (real read, alpha 31); plus the decode pass's own time | splits the remaining ~6.6 ms into read locality / the read itself / alpha test + second draw |
 
@@ -219,9 +222,15 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
 7. [ ] Mods still to bring (see the list below): HD cutscenes, HD menus/HUD layouts, KH2 Roxas models,
    theater BGM, HD PACK menu sounds/fonts, Twilight Town.
 8. [ ] User-side: delete the old public fork `fildicio/khdays-port-switch`.
-9. [ ] **Fix 4: 2D as GPU quads.** Its number is in (2D elements −6.8 ms of the 2D, the GPU at the frame's
-   budget): build option A (design in "the four performance fixes"), behind a `settings.ini` switch, the
-   bench's `2D no elements` row its yardstick; a bench row for it.
+9. [x] **Fix 4: 2D as GPU quads** (`hd_2d_quads`, this commit; its number: the 2D elements −6.8 ms of the 2D, the
+   GPU at the frame's budget). The classifier walks the elements in the DS's own order (kd_top's) and keeps in the
+   compose every one that anything can show over -- a layer above that is not a fully left-out text layer, a sprite
+   at or above its priority, a kept element over it, blend, window, brightness; sprite-slot and one-screen-picture
+   elements never leave. The rest are rasterised into the split image (quads drawn the lowest first, so src-over
+   stacks them as kd_element_layer does), a fix-up compute first turning the whole-zero "only the 3D" pixels into
+   "the 3D whole" (byte 0 is a mark, not a number), and the compose's once-a-DS-dot pass on at 2x (the elements were
+   why it lost there). Expected: the 2D's 18–27 ms toward its no-elements floor (11.3 in the field). The bench's
+   `2D quads` row and the `gpu2d: hd_2d_quads:` line are its yardstick. Pending on hardware.
 10. [ ] **The GPU timeline, made honest**: `hd_timeline` samples 61–73 of 300 frames and never consecutive
    ones (find why: `khdays_onescreen_nx_stamp`'s `waited`, or a stamp read 0), then measure
    picture(N−1)∥2D(N): the passes sum to 37 ms against a 33.4 ms period, so ~3–4 ms overlap somewhere.

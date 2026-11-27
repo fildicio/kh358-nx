@@ -345,3 +345,13 @@ int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height)
     entry = table() + id * 4u;
     return (uint64_t)width * height <= (uint64_t)entry[1] * entry[2]; /* its texels all inside the picture */
 }
+
+/* Replacement `id`'s first texel's word in the buffer (the table's own entry word, 0 when it is not on the
+ * GPU): an element's quads read their texels from it (compose2d_deko3d.c's write_desc). */
+uint32_t khdays_hd_nx_first(uint32_t id)
+{
+    if (hd.state <= 0 || id >= hd.known || places[id] == NOWHERE) {
+        return 0u;
+    }
+    return table()[id * 4u];
+}

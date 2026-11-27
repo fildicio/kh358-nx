@@ -19,18 +19,19 @@ void log_present(const char *format, ...);
 /* the tests: the 3D's slim DS pixels (decode on unless said), its other parts, the 2D's parts; each against its base's
  * slices beside it (a step with another base than "old" has those beside it too); base -1: a control, never a test */
 static const KhdaysBenchStep steps[] = {
-    /* name                  base decode probe split 2d  lean cache cutout */
-    {"old (no lean/cache)",  -1, 1, 0, 0, 0, 0, 0, 0},
-    {"lean",                  0, 1, 0, 0, 0, 1, 0, 0},
-    {"cache",                 0, 1, 0, 0, 0, 0, 1, 0},
-    {"cutout",                0, 1, 0, 0, 0, 0, 0, 1},
-    {"lean+cache+cutout",     0, 1, 0, 0, 0, 1, 1, 1},
-    {"decode off",            4, 0, 0, 0, 0, 0, 0, 1},
-    {"DS slim plain",         4, 1, 0, 2, 0, 1, 1, 1},
-    {"no second draws",       4, 1, 0, 4, 0, 1, 1, 1},
-    {"3D all plain",          4, 1, 0, 5, 0, 1, 1, 1},
-    {"2D no elements",        4, 1, 0, 0, 1, 1, 1, 1},
-    {"2D no sprites",         4, 1, 0, 0, 3, 1, 1, 1},
+    /* name                  base decode probe split 2d  lean cache cutout quads */
+    {"old (no lean/cache)",  -1, 1, 0, 0, 0, 0, 0, 0, 0},
+    {"lean",                  0, 1, 0, 0, 0, 1, 0, 0, 0},
+    {"cache",                 0, 1, 0, 0, 0, 0, 1, 0, 0},
+    {"cutout",                0, 1, 0, 0, 0, 0, 0, 1, 0},
+    {"lean+cache+cutout",     0, 1, 0, 0, 0, 1, 1, 1, 0},
+    {"decode off",            4, 0, 0, 0, 0, 0, 0, 1, 0},
+    {"DS slim plain",         4, 1, 0, 2, 0, 1, 1, 1, 0},
+    {"no second draws",       4, 1, 0, 4, 0, 1, 1, 1, 0},
+    {"3D all plain",          4, 1, 0, 5, 0, 1, 1, 1, 0},
+    {"2D no elements",        4, 1, 0, 0, 1, 1, 1, 1, 0},
+    {"2D no sprites",         4, 1, 0, 0, 3, 1, 1, 1, 0},
+    {"2D quads",              4, 1, 0, 0, 0, 1, 1, 1, 1},
 };
 #define STEPS (int)(sizeof(steps) / sizeof(steps[0]))
 #define CONTROL 0 /* a pair's two sides */

@@ -16,6 +16,7 @@ typedef struct KhdaysBenchStep {
     int lean;      /* hd_3d_ds_lean, -1: the setting's */
     int cache;     /* hd_3d_ds_cache, -1: the setting's */
     int cutout;    /* hd_3d_cutout, -1: the setting's */
+    int quads;     /* hd_2d_quads (fix 4): the elements drawn as the GPU's quads over the composed picture */
 } KhdaysBenchStep;
 
 /* what a frame is timed by, each in ms */

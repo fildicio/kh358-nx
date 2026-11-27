@@ -113,6 +113,7 @@ typedef struct {
     int hd_3d_ds_lean;    /* native 3D: those DS pixels by native3d_ds_lean.hlsl when all their textures are decoded */
     int hd_3d_ds_cache;   /* native 3D: decoded DS textures kept until their VRAM pages change */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
+    int hd_2d_quads;      /* hd_2d: the elements that nothing of the compose shows over drawn as the GPU's quads (fix 4) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

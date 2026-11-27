@@ -62,6 +62,38 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 - `hd_3d_cutout` (cut-out HD textures drawn once): **no gain**, off. The second pass is already cheap.
 - Conclusion (corrected by `hd_3d_texprobe`, see the test log): the HD texel reads are NOT the cost.
 
+## 2026-11-27 late: the four performance fixes (read first)
+
+User asked for: 1 lean DS shader, 2 decode only changed DS textures, 3 HD polygons drawn once, 4 2D as GPU quads.
+**1–3 done** (`75cfe28e`), **4 waiting on data** (user chose: bench first, then build).
+
+- **Card now**: build after `75cfe28e` + quad-eligibility log, md5 checked. `settings.ini`: `hd_3d_ds_decode = on`,
+  `hd_3d_ds_lean = on`, `hd_3d_ds_cache = on`, `hd_bench = on` (`hd_3d_cutout = off`, the bench toggles it).
+- **Next for the user**: stand ~4 min in a field, then "check sd". Read the `bench:` table (rows: old (no
+  lean/cache), lean, cache, cutout, lean+cache+cutout, decode off, DS slim plain, no second draws, 3D all plain,
+  2D no elements, 2D no sprites) and the `gpu2d: quads:` lines. Then set `hd_bench = off`, keep the winners on.
+- **1 `hd_3d_ds_lean`**: `native3d_ds_lean.hlsl` (+ `_early`) = `native3d_hd.hlsl` with `NATIVE3D_DS_LEAN`: reads
+  the decoded texels as RGBA8 through descriptor `DS_RGBA 11` (raster3d `DESCRIPTORS 12`), float maths, no decode
+  of its own. 3.3 KB dksh vs slim DS 9.7 KB, 21 regs, no spill. Used per picture only when every DS polygon got a
+  slot (`ds_misses == 0`) and no `ds_probe`. The decode now writes `r|g<<8|b<<16|a5<<24` (RGB already expanded by
+  `fine`, header word 2); the slim DS shader unpacks the same.
+- **2 `hd_3d_ds_cache`**: native3d keeps a hash of decoded textures (`DsTexture`: tex, pltt, first, pages, at).
+  raster3d gives per-16 KB-page change serials (`frame.vram_serial`, 32 tex + 6 palette pages) bumped before
+  prepare; an entry is re-decoded in place when one of its pages changed after `at`. Only new/stale textures are
+  jobs; 0 jobs = no dispatch (slot 5 still bound). Flush when full, `fine` changes, or a prepared picture was not
+  recorded (`ds_unrecorded`). Job word 3 = first thread << 4 | log2 width; word 2 = where in the block.
+- **3 cutout**: no new code, `hd_3d_cutout` re-tested by the bench (it was "no gain" before slim shaders).
+- **4 2D as GPU quads — design notes**: elements (`gfx/elements.h`) are NOT overlays; `compose.h`
+  `kd_element_layer`/`kd_element_sprites` put them in a DS layer or sprite slot, so priority, windows, BLDCNT,
+  master brightness and the split alpha (`kd_split`: K + F·3D, alpha 0 = not shown, else 1 + F·254) all apply.
+  Their ~7 ms is `KD_PLACE_USED` forcing `PRE_EACH`: the whole stack composed N² times per DS dot under them.
+  Exact plan (option A): CPU marks an element quad-safe (`quad_kind()` in `compose2d_deko3d.c`: BG slot, direct
+  colour, its layer topmost, no overlapping sprite at ≤ its priority, no blend on it, no window, no brightness);
+  compose skips those (a slot bit), then a quad pass draws them over `out_screen`: rgb = a·E + (1−a)·K,
+  alpha A' = (1−a)·A + a/255 (needs dual-source blend or a compute pass reading the target), and compose must
+  write 255 instead of 0 for "not shown" dots under a quad (0 breaks the formula). Decide A vs approximate (B:
+  all on top) once the `gpu2d: quads:` line shows how many elements are safe.
+
 ## 2026-11-27 findings (read first)
 
 - `hd_2d_probe = ab` (commit `6ff1123d`, parts left out on the CPU; the first shader-side probe
@@ -100,7 +132,7 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_3d_split` ab, 6 kinds, slim_ds on (`14787d8b`, 3 cycles, ±0.01) | draws real 13.40, HD plain 13.14, **DS slim plain 4.34**, the rest (`ps_fast`, 50 shadows) plain 13.10, no second draws 10.78, all plain 3.85 ms | **culprit: the DS slim shader's `texel()` decode ≈ 9 ms** (~736 polygons: wrap + format switch + 2–6 *dependent* VRAM loads per pixel: index, then palette; 4x4 compressed worst). HD shader 0.26, `ps_fast` rest 0.3, second draws 2.6 (partly the same DS cost). Fix planned: decode each frame's DS textures once (GPU compute) into a texel buffer, so DS pixels read 1 word like HD |
 | `hd_3d_ds_decode` ab (`f4252fab`, 5 cycles, ±0.01) | draws **off 13.32 → on 10.97 ms** (−2.35); native 14.70 → 12.37; 826 DS polys all decoded, 0 fallback; 55 textures, 150 080 texels a frame | works, but saved ~2.4 of the ~9 ms: the per-pixel decode was only part. The "DS plain" kind had also removed the alpha test and the translucent second draw's shading, and every texel read |
 | `hd_bench` (`d4720ebf`, 4 cycles × 800 frames, field) | **fps 29.3 real** (frame 34.1 ms); GPU 2D 17.6, 3D 12.7, pic 8.4; draws 11.5 incl. decode pass 0.70. Saves vs real (draws): decode off −0.39 (worse w/o decode), DS no texel read 1.83, DS opaque 1.64, DS one texel 1.19, **DS slim plain 6.49**, HD plain 0.26, rest plain 0.28, no second draws 1.93, all plain 6.98. 2D: **no elements −7.06 ms of 2D**, no sprites 0.82, no HD tiles 0 | already ~30 fps; drops follow the 2D's cost (2D 22 ms → 27.7 fps). DS texel read is now cheap (1.8); the DS slim shader's **ALU** (≈4.6 ms: plain vs no-read) is the 3D's biggest piece, then second draws (1.9, HD replacements "not opaque"), then the decode pass (0.7, redone every frame). 2D elements (7 ms) the biggest overall |
-| `hd_3d_ds_lean` + `hd_3d_ds_cache` + bench rows (cutout re-test) | pending: one ~4 min field run with `hd_bench = on` | lean DS shader 3.3 KB vs slim 9.7 KB (float maths, RGBA8 view of decoded texels); cache re-decodes only textures whose 16 KB VRAM pages changed |
+| `hd_3d_ds_lean` + `hd_3d_ds_cache` + bench rows (cutout re-test) + `gpu2d: quads:` log | pending: one ~4 min field run with `hd_bench = on` | lean DS shader 3.3 KB vs slim 9.7 KB (float maths, RGBA8 view of decoded texels); cache re-decodes only textures whose 16 KB VRAM pages changed |
 | `hd_3d_ds_probe` ab, decode on (pending) | kinds: real, one texel (same read, always a cache hit), no texel read (white opaque), opaque (real read, alpha 31); plus the decode pass's own time | splits the remaining ~6.6 ms into read locality / the read itself / alpha test + second draw |
 
 Before `hd_3d_split` (kept for history): what was left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,

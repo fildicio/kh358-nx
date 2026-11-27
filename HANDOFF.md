@@ -60,7 +60,7 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 - `hd_3d_once`, `hd_zcull`, `hd_3d_cache`, `hd_3d_early`, `hd_3d_slim`: on; each gained at most 0.5 ms
 - `hd_3d_probe` = ab splits the 3D cost: real 25, DS textures 23, no textures 14, plain colour 4 ms
 - `hd_3d_cutout` (cut-out HD textures drawn once): **no gain**, off. The second pass is already cheap.
-- Conclusion: the HD texel reads (~10 ms) and blending are the 3D cost, not shader size or pass count.
+- Conclusion (corrected by `hd_3d_texprobe`, see the test log): the HD texel reads are NOT the cost.
 
 ## 2026-11-27 findings (read first)
 
@@ -82,6 +82,23 @@ GPU time-slices the two queues, it does not run them together: **overlap is not 
 `hd_serial = on` (honest timings). GPU per frame, serial: 2D ~17.5 + 3D ~25 + picture 8.4 = ~51 ms.
 Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (17.5), then the picture.
 
+## Test log: every bottleneck test so far (field, standing still, handheld, GPU 384 MHz)
+
+| Test (setting) | Result | Verdict |
+|---|---|---|
+| `hd_3d_once/zcull/cache/early/slim` ab | each ≤0.5 ms | small wins, kept on |
+| `hd_3d_cutout` ab | no change | second pass already cheap, off |
+| `hd_3d_probe` ab (all 3D pixel shaders swapped) | real 25, DS textures 23, no textures 14, plain colour 4 ms | ~21 ms is pixel shading; raster + draw overhead ≤4 ms |
+| `hd_2d_probe` ab (CPU-side) | 2D real 21.4, no elements 11, no HD tiles 21, no sprites 21 | HUD elements were half the 2D |
+| `hd_2d_rows` (`559344a0`) ab | 2D 33–38 → 27–28 ms | ~7 ms off the 2D, but the whole frame did not speed up |
+| timeline logs (`e2e2603`) | settle 31.4 (3D fence 26.2, 2D 5.3); GPU serial 2D 17.3 + 3D 24.1 + picture 8.4; CPU 12.2 | GPU-bound, the 3D is the critical path; "sequences" 0 ms when idle |
+| `hd_serial` ab | identical, overlap 0.3 ms | GPU time-slices queues: overlap is not a lever |
+| `hd_3d_texprobe` ab (`d6a5b479`, slim HD shader only) | draws real 23.83, no texel maths 23.71, cached texels 23.66 ms | **HD texel maths + fetch ≈ 0.15 ms: GPU textures would gain nothing** |
+
+What is left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,
+two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), or plain fill/overdraw at
+1376x768 with blending. The next probe must split these.
+
 ## To do, in order
 
 1. [x] **Measured `559344a0`** (moving, rough): 2D rows off 33–38 ms, rows on 27–28 ms (~7 ms saved).
@@ -100,8 +117,8 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
    queue serialisation and picture-N vs 3D-(N+1), the seq line answers the 12–20 ms "sequences".
 2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
    (the old `seq-core` idea).
-3. [ ] **HD textures as real GPU textures** (tiled `DkImage` with mips, sampled by `native3d_hd.hlsl`).
-   Expected gain is at most about 2 ms (DS textures are only 2 ms faster than HD), so do it after 1–2.
+3. [-] **HD textures as real GPU textures**: dropped, `hd_3d_texprobe` measured the whole texel cost at
+   ~0.15 ms. SD `hd_3d_texprobe` back to off.
 4. [ ] **Cheaper knobs to offer the user**: GPU clock 768 MHz docked (the log shows 384); lower 3D
    resolution with FSR upscale.
 5. [ ] **Visual checks on hardware** of `hd_zcull`, `hd_3d_early`, `hd_3d_slim` (missing edges, holes,

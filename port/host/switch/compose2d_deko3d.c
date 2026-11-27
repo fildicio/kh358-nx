@@ -561,6 +561,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.height3d = H;
         const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
         element_sum[e] += p->desc2d[e][KD_ELEMENTS];
+        khdays_bench_scene(BENCH_ELEMS, (double)p->desc2d[e][KD_ELEMENTS]);
+        if (khdays_bench_step() != NULL) { /* the bench's other scene marker: the sprites the engine shows */
+            uint32_t shown = 0;
+            for (uint32_t i = 0; i < 128u; ++i) {
+                shown += (p->desc2d[e][KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE] & KDS_SHOWN) != 0u;
+            }
+            khdays_bench_scene(BENCH_SPRITES, (double)shown);
+        }
         cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
         cp.part = PASS_DOTS << 24 | rows;

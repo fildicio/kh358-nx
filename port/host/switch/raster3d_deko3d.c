@@ -386,6 +386,10 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
 static int inflight_columns, inflight_scale, inflight_native, inflight_rest;
+static struct { /* hd_bench's scene markers: the frame in flight's own counts (submit's, told once collected) */
+    int polys, native, late;
+    uint32_t entries;
+} inflight_scene;
 static uint64_t inflight_at;
 /* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 from then on */
 static int slow_at_n, slow_frames;
@@ -882,6 +886,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     inflight_scale = scale;
     inflight_at = at;
     timing.polys = list->npolys;
+    inflight_scene.polys = list->npolys;
+    inflight_scene.native = drawn_natively;
+    inflight_scene.late = late_polys;
+    inflight_scene.entries = entries;
     return 1;
 }
 
@@ -908,6 +916,13 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     timing.gpu += ticks_since(&at);
     armDCacheFlush(dkMemBlockGetCpuAddr(nx.finished), FINISHED_BYTES + STAMPS * 16u);
+    { /* the bench's scene markers: what this frame held, whatever drew it */
+        khdays_bench_scene(BENCH_POLYS, (double)inflight_scene.polys);
+        khdays_bench_scene(BENCH_NATIVE, (double)inflight_scene.native);
+        khdays_bench_scene(BENCH_REST, (double)(inflight_scene.polys - inflight_scene.native));
+        khdays_bench_scene(BENCH_TILES, (double)inflight_scene.entries);
+        khdays_bench_scene(BENCH_SEQS, (double)inflight_scene.late);
+    }
     {
         /* each report is {value, timestamp}; the spans are the GPU's own time, not the wait */
         const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);

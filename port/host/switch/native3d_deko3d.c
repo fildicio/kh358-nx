@@ -648,8 +648,8 @@ static int opaque_replacement(int32_t id)
         }
         if (clear == 0u && between == 0u) {
             opaque_known[id] = 1;
-        } else if (between == 0u && khdays_switch_settings()->hd_3d_cutout) {
-            opaque_known[id] = 3;
+        } else if (between == 0u) {
+            opaque_known[id] = 3; /* a cut-out: noted whatever hd_3d_cutout, used only when it is on (below) */
         } else if (said_not < 8) {
             ++said_not;
             log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x version %u: %zu of %zu texels clear, %zu "

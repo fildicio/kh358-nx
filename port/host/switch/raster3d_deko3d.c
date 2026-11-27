@@ -466,6 +466,13 @@ static int slim_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_3d_slim_ds this frame (ab: odd turns, cache_turn's) */
+static int slim_ds_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_slim_ds;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_early this frame (ab: odd turns, cache_turn's) */
 static int early_on(void)
 {
@@ -730,6 +737,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             frame.probe = probe_kind();
             frame.early = early_on() ? 1u : 0u;
             frame.slim = slim_on() ? 1u : 0u;
+            frame.slim_ds = slim_ds_on() ? 1u : 0u;
             frame.hd_texels = frame.vram_texels != 0u                          ? HD_TEXELS + 1u
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
@@ -845,6 +853,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
+                    : khdays_switch_settings()->hd_3d_slim_ds == 2 ? (slim_ds_on() ? " (hd_3d_slim_ds ab: on)" : " (hd_3d_slim_ds ab: off)")
                     : khdays_switch_settings()->hd_3d_slim == 2 ? (slim_on() ? " (hd_3d_slim ab: on)" : " (hd_3d_slim ab: off)")
                     : khdays_switch_settings()->hd_3d_early == 2 ? (early_on() ? " (hd_3d_early ab: on)" : " (hd_3d_early ab: off)")
                     : khdays_switch_settings()->hd_3d_cache == 2 ? (cache_on() ? " (hd_3d_cache ab: on)" : " (hd_3d_cache ab: off)")
@@ -875,9 +884,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         }
         {
             const unsigned *s = khdays_native3d_nx_slim;
-            log_present("gpu3d: hd_3d_slim's polygons (per frame): %u; not: no replacement %u, w buffer %u, decal %u, "
+            log_present("gpu3d: hd_3d_slim's polygons (per frame): HD %u, DS %u; not: w buffer %u, decal %u, "
                         "toon %u, shadow %u, wire %u, untextured %u, edge marking %u, effect/marker %u",
-                        s[NX_SLIM_HD] / 300u, s[NX_SLIM_NO_REPLACEMENT] / 300u, s[NX_SLIM_W] / 300u,
+                        s[NX_SLIM_HD] / 300u, s[NX_SLIM_DS] / 300u, s[NX_SLIM_W] / 300u,
                         s[NX_SLIM_DECAL] / 300u, s[NX_SLIM_TOON] / 300u, s[NX_SLIM_SHADOW] / 300u, s[NX_SLIM_WIRE] / 300u,
                         s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
             memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));

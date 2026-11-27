@@ -96,6 +96,7 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_3d_texprobe` ab (`d6a5b479`, slim HD shader only) | draws real 23.83, no texel maths 23.71, cached texels 23.66 ms | **HD texel maths + fetch ≈ 0.15 ms: GPU textures would gain nothing** |
 
 | `hd_3d_split` ab (`8dd5d464`, 4 cycles, very stable) | draws real 24.0, HD polygons plain 23.8, **other polygons plain 4.1**, all plain 3.9, one target 23.6 ms | **culprit: the ~563 non-HD polygons' shader (`ps_fast`/`ps_fast_z`/`ps_early_z`, 40 KB, 52 registers) ≈ 20 ms**; HD shader 0.3, 6 targets 0.4, fill floor 3.9 |
+| `hd_3d_slim_ds` ab (the fix for the row above) | *pending: stand in a field ~3 min* | slim DS shader (8.7 KB, 21 registers, vs `ps_fast` 40 KB, 52) for plain mode-0 polygons without a replacement; expect 3D draws ~24 → ~5–8 ms |
 
 Before `hd_3d_split` (kept for history): what was left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,
 two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), or plain fill/overdraw at

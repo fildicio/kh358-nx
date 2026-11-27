@@ -39,6 +39,8 @@
 #include "native3d_hd_early_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
+#include "native3d_ds_slim_frag_dksh.h"
+#include "native3d_ds_slim_early_frag_dksh.h"
 #include "native3d_z_frag_dksh.h"
 
 /* raster3d_deko3d.c's */
@@ -86,6 +88,7 @@ enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EF
 #define EFFECT_KEY(key, effect) ((key) | (effect) << 12)
 #define KEY_HD (1 << 16)     /* hd_3d_slim: a polygon native3d_hd.hlsl draws as native3d.hlsl would */
 #define KEY_SECOND (1 << 17) /* a mod's two-pass polygon's translucent draw (STENCIL_ANY_ID): hd_3d_early's too */
+#define KEY_DS (1 << 18)     /* hd_3d_slim_ds: KEY_HD's kind of polygon without a replacement (native3d_ds_slim.hlsl) */
 #define CLEAR_MASKS (-1)
 #define CLEAR_TRANSLUCENT (-2)
 #define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
@@ -95,7 +98,8 @@ static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImag
                                                DkImageFormat_RGBA8_Unorm, DkImageFormat_R32_Float};
 static const int target_output[TARGETS] = {0, OUT_FIRST, OUT_FOG, OUT_IDS, 0, OUT_DEPTH};
 
-enum { SHADERS_POLYGON, SHADERS_POLYGON_Z, SHADERS_REAR, SHADERS_EARLY, SHADERS_HD, SHADERS_HD_EARLY };
+enum { SHADERS_POLYGON, SHADERS_POLYGON_Z, SHADERS_REAR, SHADERS_EARLY, SHADERS_HD, SHADERS_HD_EARLY, SHADERS_DS, SHADERS_DS_EARLY,
+       SHADERS_COUNT };
 
 /* What a draw's key binds: gpu_native3d.c's pipeline, as deko3d's states. */
 typedef struct State {
@@ -112,7 +116,7 @@ static struct {
     DkDevice device;
     DkMemBlock code, params, images, corners;
     uint32_t corners_bytes;
-    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], rear_vs, rear_ps, pack;
+    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, rear_vs, rear_ps, pack;
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
@@ -121,6 +125,7 @@ static struct {
     int fast;    /* and the DS's textures too (hd_3d_cache: ps_fast, ps_fast_z) */
     int early;   /* hd_3d_early: two-pass polygons' translucent draws tested before shading (ps_early_z) */
     int slim;    /* hd_3d_slim: KEY_HD's polygons drawn by native3d_hd.hlsl */
+    int slim_ds; /* hd_3d_slim_ds: KEY_DS's drawn by native3d_ds_slim.hlsl */
     int split;   /* hd_3d_split: 1 KEY_HD's polygons plain, 2 the others plain, 3 all plain, 4 only target 0 written; 0 real */
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
 } n3;
@@ -183,7 +188,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_early_z_frag_dksh_size + native3d_hd_vert_dksh_size +
                                 native3d_hd_frag_dksh_size + native3d_hd_early_frag_dksh_size +
                                 native3d_hd_plain_frag_dksh_size + native3d_hd_plain_early_frag_dksh_size +
-                                22u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_ds_slim_frag_dksh_size + native3d_ds_slim_early_frag_dksh_size +
+                                24u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -226,6 +232,10 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                &n3.hd_plain_ps[0], &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_hd_plain_early_frag_dksh, native3d_hd_plain_early_frag_dksh_size,
                                &n3.hd_plain_ps[1], &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_ds_slim_frag_dksh, native3d_ds_slim_frag_dksh_size, &n3.ds_ps,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_ds_slim_early_frag_dksh, native3d_ds_slim_early_frag_dksh_size,
+                               &n3.ds_early_ps, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_vert_dksh, native3d_rear_vert_dksh_size, &n3.rear_vs,
                                &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_frag_dksh, native3d_rear_frag_dksh_size, &n3.rear_ps,
@@ -412,11 +422,12 @@ static void state_for(int key, int out, State *s)
                                                  DkCompareOp_Always};
         const int compare = key & 3, write = (key >> 2) & 1, rules = (key >> 3) & 7, blending = (key >> 6) & 1;
         const int key_out = (key >> 7) & (OUTPUTS - 1), z = (key >> 11) & 1, effect = (key >> 12) & 15;
-        const int hd = z && (key & KEY_HD) != 0 && n3.slim;
+        const int hd = z && (key & KEY_HD) != 0 && n3.slim, ds = z && (key & KEY_DS) != 0 && n3.slim_ds;
         /* hd_3d_early: no depth written, so the early tests' writes are the stencil's alone; a pixel discarded
          * there (a clear texel) still takes this polygon's ID, which only a same-ID translucent pixel would see */
         const int early = z && (rules == STENCIL_SECOND || (key & KEY_SECOND) != 0) && !write && effect == EFFECT_NONE && n3.early;
-        s->shaders = hd ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
+        s->shaders = hd   ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
+                     : ds ? (early ? SHADERS_DS_EARLY : SHADERS_DS)
                      : early ? SHADERS_EARLY
                      : z     ? SHADERS_POLYGON_Z
                              : SHADERS_POLYGON;
@@ -779,14 +790,17 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         const int depth_test = marker ? DEPTH_ALWAYS : (attr & 0x4000u) ? DEPTH_EQUAL : DEPTH_LESS;
         const int z = zbuffer && (depth_test != DEPTH_EQUAL || zcull);
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
-        /* hd_3d_slim: native3d_hd.hlsl's polygons (its header says which) */
-        const int hd = z && mode == 0u && alpha > 0u && textured && p->replacement >= 0 && (disp3dcnt & 0x20u) == 0u &&
-                       (p->flags & KHDAYS_G3D_EFFECT) == 0 && !marker
-                           ? KEY_HD
-                           : 0;
+        /* hd_3d_slim(_ds): native3d_hd.hlsl's polygons (its header says which), with a replacement (KEY_HD) or the
+         * DS's own texture or none (KEY_DS) */
+        const int common = z && mode == 0u && alpha > 0u && (disp3dcnt & 0x20u) == 0u &&
+                           (p->flags & KHDAYS_G3D_EFFECT) == 0 && !marker;
+        const int lean = !common                           ? 0
+                         : p->replacement < 0              ? KEY_DS
+                         : textured                        ? KEY_HD
+                                                           : 0;
         if (!(p->flags & hidden)) {
-            ++khdays_native3d_nx_slim[hd                     ? NX_SLIM_HD
-                                      : p->replacement < 0   ? NX_SLIM_NO_REPLACEMENT
+            ++khdays_native3d_nx_slim[lean == KEY_HD         ? NX_SLIM_HD
+                                      : lean == KEY_DS       ? NX_SLIM_DS
                                       : !z                   ? NX_SLIM_W
                                       : mode == 1u           ? NX_SLIM_DECAL
                                       : mode == 2u           ? NX_SLIM_TOON
@@ -797,11 +811,11 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                                                              : NX_SLIM_OTHER];
         }
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
-        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | hd;
+        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | lean;
         const int translucent_key =
             KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
                 out, z) |
-            hd;
+            lean;
         int ok;
         if (p->flags & hidden) {
             continue;
@@ -834,7 +848,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                 khdays_switch_settings()->hd_3d_once && no_translucent_pixels(list, p, textured, format, mode);
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
-                                       : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | hd;
+                                       : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | lean;
             if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {
                 return fail_here(__LINE__);
@@ -947,7 +961,7 @@ static void bind_rasterizer(DkCmdBuf cmd, int bias)
 
 static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
 {
-    static const DkShader *shaders[6][2];
+    static const DkShader *shaders[SHADERS_COUNT][2];
     shaders[SHADERS_POLYGON][0] = &n3.vs;
     const int others_plain = n3.split == 2 || n3.split == 3, hd_plain = n3.split == 1 || n3.split == 3;
     shaders[SHADERS_POLYGON][1] = others_plain ? &n3.ps_probe[1][0] : n3.probe != 0 ? &n3.ps_probe[n3.probe][0] : n3.fast ? &n3.ps_fast : n3.texels ? &n3.ps_tex : &n3.ps;
@@ -961,6 +975,10 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD][1] = hd_plain ? &n3.hd_plain_ps[0] : &n3.hd_ps;
     shaders[SHADERS_HD_EARLY][0] = &n3.hd_vs;
     shaders[SHADERS_HD_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_early_ps;
+    shaders[SHADERS_DS][0] = &n3.hd_vs;
+    shaders[SHADERS_DS][1] = others_plain ? &n3.hd_plain_ps[0] : &n3.ds_ps;
+    shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;
+    shaders[SHADERS_DS_EARLY][1] = others_plain ? &n3.hd_plain_ps[1] : &n3.ds_early_ps;
     if (was == NULL || was->shaders != s->shaders) {
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
     }
@@ -1055,6 +1073,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     /* native3d_hd.hlsl reads the replacements through the texture cache, its texel the nearest (smoothing off) */
     n3.slim = n3.texels && frame->slim != 0u && (frame->smooth & 1u) == 0u && frame->probe == 0u;
     n3.probe = n3.fast ? (int)frame->probe : 0; /* the probes read through the texture cache as ps_fast */
+    n3.slim_ds = n3.slim && n3.fast && frame->slim_ds != 0u; /* native3d_ds_slim.hlsl reads the DS's texels as ps_fast */
     n3.split = n3.slim && n3.fast && n3.probe == 0 && frame->split <= 4u ? (int)frame->split : 0; /* the plain ones read as ps_fast */
     if (n3.texels) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 3, dkMakeTextureHandle(frame->hd_texels - 1u, 0));

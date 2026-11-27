@@ -21,6 +21,7 @@ typedef struct KhdaysNative3dNxFrame {
      * fragment shader reads them as a storage buffer */
     uint32_t hd_texels;
     uint32_t slim;        /* hd_3d_slim: the commonest polygons by native3d_hd.hlsl */
+    uint32_t slim_ds;     /* hd_3d_slim_ds: and those without a replacement by native3d_ds_slim.hlsl (with slim) */
     uint32_t cutout;      /* hd_3d_cutout: cut-out replacements' polygons drawn once (with hd_3d_once) */
     uint32_t early;       /* hd_3d_early: the translucent draws' tests before their shading */
     uint32_t split;       /* hd_3d_split: 1 the slim polygons plain, 2 the others plain, 3 all plain, 4 only target 0 written */
@@ -61,7 +62,7 @@ extern int khdays_native3d_nx_fail_line; /* the line in native3d_deko3d.c of the
 enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };
 extern unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
 /* hd_3d_slim: the polygons native3d_hd.hlsl draws, and why the others with a replacement are not (raster3d_deko3d.c logs) */
-enum { NX_SLIM_HD, NX_SLIM_NO_REPLACEMENT, NX_SLIM_W, NX_SLIM_DECAL, NX_SLIM_TOON, NX_SLIM_SHADOW, NX_SLIM_WIRE,
+enum { NX_SLIM_HD, NX_SLIM_DS, NX_SLIM_W, NX_SLIM_DECAL, NX_SLIM_TOON, NX_SLIM_SHADOW, NX_SLIM_WIRE,
        NX_SLIM_UNTEXTURED, NX_SLIM_EDGES, NX_SLIM_OTHER, NX_SLIM_COUNT };
 extern unsigned khdays_native3d_nx_slim[NX_SLIM_COUNT];
 extern uint32_t khdays_native3d_nx_why_tex;

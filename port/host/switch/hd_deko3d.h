@@ -36,6 +36,9 @@ uint32_t khdays_hd_nx_entries(void);
  * that is not: drawn transparent, as compose_cpu.c's with no texels, not reading another picture). */
 int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height);
 
+/* Replacement `id`'s first texel's word in the buffer (the table's own entry word, 0: not on the GPU). */
+uint32_t khdays_hd_nx_first(uint32_t id);
+
 #ifdef __cplusplus
 }
 #endif

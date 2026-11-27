@@ -25,6 +25,9 @@
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
 #include "compose2d_comp_dksh.h"
+#include "quads2d_fix_comp_dksh.h"
+#include "quads2d_frag_dksh.h"
+#include "quads2d_vert_dksh.h"
 #include "hd_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
@@ -74,14 +77,108 @@ static uint32_t probe_kind(void)
 }
 static uint64_t element_sum[2]; /* the engines' elements over the timed frames */
 
-/* Fix 4's question (HANDOFF.md "2D as GPU quads"): could an element be drawn as a quad over the composed picture and
- * look the same? QUAD_SAFE: in a BG layer's slot, direct colour, that layer the topmost shown (no layer or
- * overlapping sprite above it), no blend effect on it, no window, no master brightness. Else the first reason. */
+/* Fix 4's question (HANDOFF.md "2D as GPU quads"): could an element be drawn as a quad over the composed
+ * picture and look the same? QUAD_SAFE: direct colour, in a BG layer's slot that nothing shows over -- no
+ * layer above but a text layer whose cells under the element are all left out, no sprite at or above its
+ * priority, no blend effect on it, no window, no master brightness. QUAD_INDEXED: the same, its texels
+ * palette indices -- a quad too, the fragment reads the palette itself (quads2d.frag.glsl). The
+ * sprite-slot ones are never quads: the compose shows them as it shows the sprites, from half their alpha.
+ * What the compose's own KEPT elements hide over one is write_desc's question, answered beside this. */
 enum { QUAD_SAFE, QUAD_SPRITE_SLOT, QUAD_INDEXED, QUAD_LAYER_ABOVE, QUAD_SPRITE_ABOVE, QUAD_BLEND, QUAD_WINDOW,
        QUAD_BRIGHTNESS, QUAD_KINDS };
 static uint64_t quad_sum[QUAD_KINDS];
+static double quads_drawn_sum, quads_kept_sum; /* hd_2d_quads: the quads drawn and elements kept a frame */
+static uint32_t quads_frames;
+static uint32_t quads_made[2], quads_kept[2]; /* this frame's, per engine (write_desc's) */
 
-static int quad_kind(const uint32_t *desc, const uint32_t *r)
+/* Two places' union, and whether one reaches over the other (write_desc's kept elements). */
+typedef struct QuadRect {
+    float x0, y0, x1, y1; /* x1 < x0: nothing in it yet */
+} QuadRect;
+
+static void quad_rect_add(QuadRect *u, float x0, float y0, float x1, float y1)
+{
+    if (u->x1 < u->x0) {
+        u->x0 = x0;
+        u->y0 = y0;
+        u->x1 = x1;
+        u->y1 = y1;
+    } else {
+        if (x0 < u->x0) {
+            u->x0 = x0;
+        }
+        if (y0 < u->y0) {
+            u->y0 = y0;
+        }
+        if (x1 > u->x1) {
+            u->x1 = x1;
+        }
+        if (y1 > u->y1) {
+            u->y1 = y1;
+        }
+    }
+}
+
+static int quad_rect_over(const QuadRect *u, float x0, float y0, float x1, float y1)
+{
+    return u->x1 >= u->x0 && u->x0 < x1 && u->x1 > x0 && u->y0 < y1 && u->y1 > y0;
+}
+
+/* Whether every cell of text layer `ob`'s map under element `r`'s place is left out (an element stands for
+ * it), so none of the layer can show over the element even with the layer on. `left`: the engine's
+ * left-out bits as words, NULL when there are none; the cells as kd_text has them, one look a cell. */
+static int text_left_out(const uint32_t *desc, const uint32_t *r, uint32_t ob, const uint32_t *left)
+{
+    const uint32_t kind = desc[ob + KDL_KIND], w = desc[ob + KDL_WIDTH], h = desc[ob + KDL_HEIGHT];
+    const uint32_t vofs = desc[ob + KDL_VOFS], hofs = desc[ob + KDL_HOFS];
+    const uint32_t l = (ob - KD_LAYERS) / KD_LAYER_WORDS;
+    float ex, ey, ew, eh;
+    int x0, x1, y0, y1, x, y;
+    if ((kind & 0xffu) != KDK_TEXT || left == NULL || desc[KD_LEFT_OUT] == 0u) {
+        return 0;
+    }
+    memcpy(&ex, &r[KE_X], 4);
+    memcpy(&ey, &r[KE_Y], 4);
+    memcpy(&ew, &r[KE_W], 4);
+    memcpy(&eh, &r[KE_H], 4);
+    x0 = (int)ex; /* the dot columns and rows the place reaches, as kd_element_texel's first test has them */
+    x1 = (int)(ex + ew);
+    y0 = (int)ey;
+    y1 = (int)(ey + eh);
+    if ((float)x1 >= ex + ew) {
+        --x1;
+    }
+    if ((float)y1 >= ey + eh) {
+        --y1;
+    }
+    if (x0 < 0) {
+        x0 = 0;
+    }
+    if (y0 < 0) {
+        y0 = 0;
+    }
+    if (x1 > (int)W - 1) {
+        x1 = (int)W - 1;
+    }
+    if (y1 > (int)H - 1) {
+        y1 = (int)H - 1;
+    }
+    for (y = y0; y <= y1;) {
+        const uint32_t sy = ((uint32_t)y + vofs) & (h - 1u), cy = sy >> 3;
+        for (x = x0; x <= x1;) {
+            const uint32_t sx = ((uint32_t)x + hofs) & (w - 1u);
+            const uint32_t bit = l * KE_CELLS + cy * 64u + (sx >> 3);
+            if ((left[bit >> 5] >> (bit & 31u) & 1u) == 0u) {
+                return 0;
+            }
+            x += (int)(8u - (sx & 7u)); /* the next dot lies in the next cell */
+        }
+        y += (int)(8u - (sy & 7u)); /* the next row lies in the next cell row */
+    }
+    return 1;
+}
+
+static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *left)
 {
     const uint32_t slot = r[KE_SLOT], b = slot & KES_NUMBER_MASK, flags = desc[KD_FLAGS];
     const uint32_t prio = (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
@@ -89,13 +186,11 @@ static int quad_kind(const uint32_t *desc, const uint32_t *r)
     if (slot & KES_SPRITES) {
         return QUAD_SPRITE_SLOT;
     }
-    if (!(slot & KES_DIRECT)) {
-        return QUAD_INDEXED;
-    }
     for (uint32_t o = 0; o < 4u; ++o) {
-        const uint32_t op = (desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
-        if (o != b && (flags >> (KDF_BG_ON_SHIFT + o)) & 1u && (op < prio || (op == prio && o < b))) {
-            return QUAD_LAYER_ABOVE;
+        const uint32_t ob = KD_LAYERS + o * KD_LAYER_WORDS, op = (desc[ob + KDL_KIND] >> 8) & 3u;
+        if (o != b && (flags >> (KDF_BG_ON_SHIFT + o)) & 1u && (op < prio || (op == prio && o < b)) &&
+            !text_left_out(desc, r, ob, left)) {
+            return QUAD_LAYER_ABOVE; /* a text layer's cells all left out under it shows nothing over it */
         }
     }
     memcpy(&ex, &r[KE_X], 4);
@@ -122,6 +217,9 @@ static int quad_kind(const uint32_t *desc, const uint32_t *r)
     if ((desc[KD_MASTER] & 31u) != 0u && ((desc[KD_MASTER] >> 14) & 3u) != 0u) {
         return QUAD_BRIGHTNESS;
     }
+    if (!(slot & KES_DIRECT)) {
+        return QUAD_INDEXED; /* a quad all the same: the fragment reads the palette itself */
+    }
     return QUAD_SAFE;
 }
 
@@ -131,6 +229,14 @@ static int once_on(void)
     return settings->hd_2d_ab ? (ab_turn & 1u) != 0 : settings->hd_2d_once;
 }
 #define DESC_ROOM 0x40000u                           /* ... then the elements and the parts left out */
+/* Fix 4, hd_2d_quads: the quads' own list at each description's end, where quads2d.vert.glsl reads it (its
+ * count, the N as a float, then QUAD_WORDS words a quad -- the same words quads2d.frag.glsl and
+ * quads2d_fix.comp.glsl read). Past anything write_desc lays out, inside DESC_ROOM. */
+#define QUAD_AT 63488u
+#define QUAD_HEAD 2u
+#define QUAD_WORDS 9u
+#define QUADS_MAX ((DESC_ROOM / 4u - QUAD_AT - QUAD_HEAD) / QUAD_WORDS)
+#define AT_COVER 0x800u /* the quads' Cover uniform, past the descriptors before the commands */
 #define WAIT_NS 100000000ll
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -177,11 +283,12 @@ enum {
 static struct {
     int state; /* 0 not tried, 1 ready, -1 given up */
     int pending;
+    int quads_broken; /* the quads' shaders would not load: the compose alone from then on */
     DkDevice device;
     DkQueue queue;
     DkCmdBuf cmdbuf;
     DkMemBlock code, fixed, images, screens;
-    DkShader compose;
+    DkShader compose, quad_vert, quad_frag, fix;
     DkImage dummy, out[2], pre[2];
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
@@ -205,6 +312,20 @@ static struct {
 static uint8_t built[DESC_ROOM];
 static uint8_t layer3d_made[SCREEN_BYTES];
 static int layer3d_valid;
+
+/* hd_2d_quads (fix 4, HANDOFF.md "2D as GPU quads"): the elements that nothing of the compose can show
+ * over leave it, drawn as the GPU's quads instead (write_desc, submit) -- the 2D is then composed once a
+ * DS dot at 2x as well. The bench's "2D quads" row turns it on, its other rows off, as any step's own. */
+static int quads_on(void)
+{
+    if (nx.quads_broken) {
+        return 0;
+    }
+    if (khdays_bench_step() != NULL) {
+        return khdays_bench_step()->quads;
+    }
+    return khdays_switch_settings()->hd_2d_quads;
+}
 
 void khdays_compose2d_nx_largest(int scale)
 {
@@ -240,12 +361,15 @@ static int open_nx(void)
     }
     nx.fixed_bytes = at;
     dkQueueMakerDefaults(&queue, nx.device);
-    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    /* the quads' draws need the graphics side as well (the header's own default flags are both at once) */
+    queue.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
     queue.perWarpScratchMemorySize = ALIGN(scratch, DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
-    nx.code = khdays_nx_make_block(nx.device, compose2d_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT,
+    nx.code = khdays_nx_make_block(nx.device,
+                                   compose2d_comp_dksh_size + quads2d_vert_dksh_size + quads2d_frag_dksh_size +
+                                       quads2d_fix_comp_dksh_size + 4u * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -256,6 +380,12 @@ static int open_nx(void)
     }
     if (!khdays_nx_load_shader(nx.code, compose2d_comp_dksh, compose2d_comp_dksh_size, &nx.compose, &code_at)) {
         return 0;
+    }
+    if (!khdays_nx_load_shader(nx.code, quads2d_vert_dksh, quads2d_vert_dksh_size, &nx.quad_vert, &code_at) ||
+        !khdays_nx_load_shader(nx.code, quads2d_frag_dksh, quads2d_frag_dksh_size, &nx.quad_frag, &code_at) ||
+        !khdays_nx_load_shader(nx.code, quads2d_fix_comp_dksh, quads2d_fix_comp_dksh_size, &nx.fix, &code_at)) {
+        nx.quads_broken = 1; /* the compose alone from then on: the elements stay in it, all else unchanged */
+        log_present("gpu2d: the quads' shaders would not load; hd_2d_quads stays off");
     }
     /* the two screens (rgba8: the word R | G << 8 | B << 16 | A << 24), and a small r32ui image for the
      * 3D's and the pass's images, which a split composition from layer3d (PASS_EACH) never reads */
@@ -301,13 +431,19 @@ static int open_nx(void)
             dkImageDescriptorInitialize(
                 (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + i * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, true, false);
         }
+        /* the quads' Cover uniform (quads2d.frag.glsl): both its draws take the texel's own alpha out, the
+         * split form's own 1 + F x 254 comes of the cover draw's constant 1/255 source factor (submit) */
+        *(float *)(fixed + AT_COVER) = 1.0f;
     }
     return 1;
 }
 
 /* Engine `e`'s description buffer, built in `built`: the description as the CPU's split composes it, the
- * palettes, the elements, the parts left out. Returns its bytes; 0: no room. */
-static uint32_t write_desc(const KhdaysFramePackage *p, int e)
+ * palettes, the elements, the parts left out. With hd_2d_quads the elements that nothing of the compose
+ * can show over (quad_kind, and nothing kept above them) leave it for the GPU's quads, their own list at
+ * the description's end, the lowest first; the rest keep the front of the records, and the description
+ * says how many of them. Returns its bytes; 0: no room. */
+static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int quads)
 {
     uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
@@ -315,8 +451,8 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
     if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) +
             (rows ? ROW_WORDS * 4u : 0u) >
-        DESC_ROOM) {
-        return 0;
+        (quads ? QUAD_AT * 4u : DESC_ROOM)) {
+        return 0; /* with the quads on, what the compose reads must stay clear of their list as well */
     }
     memcpy(desc, p->desc2d[e], sizeof(desc));
     desc[KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* onescreen_switch.c's compose_engine */
@@ -330,20 +466,136 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
     n += KHDAYS_DESC_WORDS * 4u;
     memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
     n += 0x400;
+    quads_made[e] = 0;
+    quads_kept[e] = count;
+    if (quads) {
+        float scale_f = (float)scale;
+        uint32_t *const q = (uint32_t *)(out + QUAD_AT * 4u);
+        q[0] = 0u;
+        memcpy(&q[1], &scale_f, 4); /* quads2d.vert.glsl's own N, its pixels' DS places */
+    }
     if (count != 0) {
+        static uint32_t order[1024], quad_rec[QUADS_MAX][QUAD_WORDS];
+        static uint64_t order_key[1024];
         uint32_t *records = (uint32_t *)(out + n);
-        memcpy(records, p->elements[e].records, count * KE_WORDS * 4u);
+        uint32_t left_words[KE_LEFT_CELL_WORDS];
+        uint32_t kept = 0, quad_n = 0;
+        const uint32_t live = desc[KD_ELEMENTS];
+        const uint32_t *kept_left = NULL;
+        QuadRect above[4], sprite_above[4];
+        if (count > 1024u) {
+            return 0; /* more elements than the port's own tables have room for: the CPU composes this one */
+        }
+        if (left) {
+            memcpy(left_words, p->left_out_cells[e], sizeof(left_words));
+            kept_left = left_words;
+        }
+        for (int i = 0; i < 4; ++i) {
+            above[i].x0 = sprite_above[i].x0 = 0.0f;
+            above[i].y0 = sprite_above[i].y0 = 0.0f;
+            above[i].x1 = sprite_above[i].x1 = -1.0f;
+            above[i].y1 = sprite_above[i].y1 = -1.0f;
+        }
+        /* the records in the DS's own top-to-bottom order (kd_top's: a priority's sprites first, then its
+         * layers, the lower layer index above), so every kept element's place is known before what is
+         * under it is judged; within a slot the records' own order already is that */
         for (uint32_t k = 0; k < count; ++k) {
-            uint32_t *r = records + k * KE_WORDS;
+            const uint32_t slot = p->elements[e].records[k * KE_WORDS + KE_SLOT];
+            const uint32_t g =
+                (slot & KES_SPRITES ? (slot & KES_NUMBER_MASK) * 16u + 1u
+                                    : ((desc[KD_LAYERS + (slot & KES_NUMBER_MASK) * KD_LAYER_WORDS + KDL_KIND] >>
+                                        8) &
+                                       3u) * 16u + 2u + (slot & KES_NUMBER_MASK));
+            const uint64_t key = ((uint64_t)g << 32) | k;
+            uint32_t t = k;
+            while (t != 0u && order_key[t - 1u] > key) {
+                order_key[t] = order_key[t - 1u];
+                order[t] = order[t - 1u];
+                --t;
+            }
+            order_key[t] = key;
+            order[t] = k;
+        }
+        for (uint32_t t = 0; t < count; ++t) {
+            const uint32_t k = order[t];
+            uint32_t r[KE_WORDS];
+            float ex, ey, ew, eh;
+            memcpy(r, p->elements[e].records + k * KE_WORDS, KE_WORDS * 4u);
             if (!khdays_hd_nx_holds(r[KE_IMAGE], r[KE_IW], r[KE_IH])) {
                 r[KE_IW] = 0; /* its image not on the GPU (no texels): drawn transparent, not another's */
                 r[KE_IH] = 0;
             }
-            if (desc[KD_ELEMENTS] != 0u) {
-                ++quad_sum[quad_kind(desc, r)];
+            memcpy(&ex, &r[KE_X], 4);
+            memcpy(&ey, &r[KE_Y], 4);
+            memcpy(&ew, &r[KE_W], 4);
+            memcpy(&eh, &r[KE_H], 4);
+            if (live != 0u) {
+                ++quad_sum[quad_kind(desc, r, kept_left)];
             }
+            if (quads && k < live && !(r[KE_SLOT] & (KES_SPRITES | KES_PICTURE)) && r[KE_IW] != 0u &&
+                r[KE_IH] != 0u && ew > 0.0f && eh > 0.0f) {
+                const int kind = quad_kind(desc, r, kept_left);
+                int blocked = kind != QUAD_SAFE && kind != QUAD_INDEXED;
+                uint32_t b = 0, pb = 0;
+                if (!blocked) {
+                    /* what the compose still keeps and draws over this element's slot: the kept elements
+                     * above it in the DS's order (the unions met so far -- its own slot's earlier ones
+                     * too), and the sprite-slot ones from the priorities that reach it, a sprite winning
+                     * the ties with the layers (kd_top) */
+                    b = r[KE_SLOT] & KES_NUMBER_MASK;
+                    pb = (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
+                    for (uint32_t o = 0; o < 4u && !blocked; ++o) {
+                        const uint32_t op = (desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
+                        if (op < pb || (op == pb && o <= b)) {
+                            blocked = quad_rect_over(&above[o], ex, ey, ex + ew, ey + eh);
+                        }
+                    }
+                    for (uint32_t s = 0; s <= pb && !blocked; ++s) {
+                        blocked = quad_rect_over(&sprite_above[s], ex, ey, ex + ew, ey + eh);
+                    }
+                }
+                if (!blocked && quad_n < QUADS_MAX) {
+                    const float right = ex + ew, bottom = ey + eh;
+                    const float fw = (float)r[KE_IW] / ew, fh = (float)r[KE_IH] / eh;
+                    uint32_t *const qw = quad_rec[quad_n];
+                    memcpy(qw + 0, &ex, 4);
+                    memcpy(qw + 1, &ey, 4);
+                    memcpy(qw + 2, &right, 4);
+                    memcpy(qw + 3, &bottom, 4);
+                    memcpy(qw + 4, &fw, 4);
+                    memcpy(qw + 5, &fh, 4);
+                    qw[6] = r[KE_IW] | r[KE_IH] << 16;
+                    qw[7] = khdays_hd_nx_first(r[KE_IMAGE]);
+                    qw[8] = ((r[KE_SLOT] & KES_DIRECT) != 0u ? 1u : 0u) |
+                            (((desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> KDL_EXT_SLOT_SHIFT) & 7u) << 1);
+                    ++quad_n;
+                    continue;
+                }
+            }
+            memcpy(records + kept * KE_WORDS, r, KE_WORDS * 4u);
+            if ((r[KE_SLOT] & KES_SPRITES) != 0u) {
+                quad_rect_add(&sprite_above[r[KE_SLOT] & KES_NUMBER_MASK], ex, ey, ex + ew, ey + eh);
+            } else {
+                quad_rect_add(&above[r[KE_SLOT] & KES_NUMBER_MASK], ex, ey, ex + ew, ey + eh);
+            }
+            ++kept;
         }
-        n += count * KE_WORDS * 4u;
+        if (quads) {
+            quads_kept[e] = kept;
+            desc[KD_ELEMENTS] = kept; /* the compose visits only what stayed in it */
+            memcpy(out + KD_ELEMENTS * 4u, &kept, 4u);
+        }
+        n += kept * KE_WORDS * 4u;
+        if (quads && quad_n != 0u) {
+            uint32_t *const q = (uint32_t *)(out + QUAD_AT * 4u);
+            q[0] = quad_n;
+            for (uint32_t k = 0; k < quad_n; ++k) {
+                /* the lowest first: the draws are plain src-over, so the later records and the lower
+                 * slots must blend under the earlier ones, as kd_element_layer stacks them */
+                memcpy(q + QUAD_HEAD + k * QUAD_WORDS, quad_rec[quad_n - 1u - k], QUAD_WORDS * 4u);
+            }
+            quads_made[e] = quad_n;
+        }
     }
     if (left) {
         memcpy(out + n, p->left_out_cells[e], KE_LEFT_CELL_WORDS * 4u);
@@ -461,12 +713,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
         return 0;
     }
+    const int quads_any = quads_on() && scale > 1 && probe_kind() != PROBE_NO_ELEMENTS;
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
 
     layer3d_same = layer3d_valid && memcmp(layer3d_made, p->layer3d, SCREEN_BYTES) == 0;
     for (int e = 0; e < 2; ++e) {
-        desc_bytes[e] = write_desc(p, e);
+        desc_bytes[e] = write_desc(p, e, scale, quads_any);
         if (desc_bytes[e] == 0) {
             made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
             return 0; /* more elements than the room: the CPU composes this frame */
@@ -485,9 +738,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
+            if (quads_any) {
+                memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM + QUAD_AT * 4u, built + QUAD_AT * 4u,
+                       (QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u);
+            }
         }
     }
     nx.dispatched = dispatch;
+    if (quads_any) {
+        quads_drawn_sum += (double)(quads_made[0] + quads_made[1]);
+        quads_kept_sum += (double)(quads_kept[0] + quads_kept[1]);
+        ++quads_frames;
+    }
     nx.scale = scale;
     nx.pending = 1;
     if (dispatch == 0) {
@@ -539,7 +801,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         layer3d_valid = 1;
     }
 
-    const int once = once_on() && scale >= ONCE_SCALE_LEAST;
+    /* with the quads the elements leave the compose, so its once-a-DS-dot pass pays at 2x as well: the
+     * hd_2d_ab measurement that kept it off at 2x was every element's dot composed at each of its places */
+    const int once = (once_on() || quads_any) && scale >= (quads_any ? 2 : ONCE_SCALE_LEAST);
     {
         static int said;
         if (once && !said) {
@@ -603,7 +867,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                            once ? dkMakeImageHandle(3 + (uint32_t)e) : dummy};
             const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)(dots ? 2 + e : e) * 0x100u, 0x100};
             const DkBufExtents inputs[8] = {
-                {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
+                {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
+                 quads_any ? (QUAD_AT + QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u : desc_bytes[e]},
                 {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
                 {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
                 {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
@@ -622,6 +887,108 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        if (quads_any) {
+            /* the quads' fix first: where one shows over a pixel the 2D composed nothing over (the split
+             * form's whole word zero, only the 3D there), the pixel becomes "the 3D whole" -- a mark the
+             * quads' own blending cannot make of zero (quads2d_fix.comp.glsl) */
+            const DkResHandle dummy = dkMakeImageHandle(0);
+            const DkShader *fix_sh[1] = {&nx.fix};
+            for (int e = 0; e < 2; ++e) {
+                const DkBufExtents fix_in[2] = {
+                    {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
+                     (QUAD_AT + QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u},
+                    hd,
+                };
+                const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
+                                               dummy};
+                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) {
+                    continue;
+                }
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, fix_sh, 1);
+                dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, fix_in, 2);
+                dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 6);
+                dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
+            }
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+            /* the quads themselves. The colour's draw makes the split form's K; the cover's makes its alpha
+             * byte, 1 + F x 254 with the element covering s of the dot: the source's constant 1/255 and the
+             * destination's 1 - s. The deko3d 0.5.0 bug that writes the colour's destination factor into
+             * the alpha's is dodged by each draw writing only its own channels -- and the alpha's
+             * destination wants that same factor anyway. Both draws pass over the whole list: the alpha's
+             * product does not care about the order, and the list is the lowest first for the colour's */
+            dkCmdBufSetBlendConst(nx.cmdbuf, 0.0f, 0.0f, 0.0f, 1.0f / 255.0f);
+            for (int e = 0; e < 2; ++e) {
+                DkImageView view;
+                DkRasterizerState raster;
+                DkDepthStencilState depth;
+                DkColorState color;
+                DkBlendState blend;
+                DkColorWriteState write;
+                DkViewport viewport;
+                DkScissor scissor;
+                const DkShader *quad_sh[2] = {&nx.quad_vert, &nx.quad_frag};
+                const DkBufExtents quad_in[3] = {
+                    {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
+                     (QUAD_AT + QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u},
+                    hd,
+                    {fixed_gpu + nx.area_at[e != 0 ? BBGEXT : ABGEXT], area_bytes(e != 0 ? BBGEXT : ABGEXT)},
+                };
+                const DkVtxAttribState attrib = {0, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0};
+                const DkVtxBufferState vbuf = {16, 0};
+                const DkBufExtents cover = {fixed_gpu + AT_COVER, 0x100};
+                DkImageView const *targets[1];
+                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) {
+                    continue;
+                }
+                dkImageViewDefaults(&view, &nx.out[e]);
+                targets[0] = &view;
+                dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
+                viewport.x = 0.0f;
+                viewport.y = 0.0f;
+                viewport.width = (float)(W * (uint32_t)scale);
+                viewport.height = (float)(H * (uint32_t)scale);
+                viewport.near = 0.0f;
+                viewport.far = 1.0f;
+                dkCmdBufSetViewports(nx.cmdbuf, 0, &viewport, 1);
+                scissor.x = 0;
+                scissor.y = 0;
+                scissor.width = W * (uint32_t)scale;
+                scissor.height = H * (uint32_t)scale;
+                dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
+                dkRasterizerStateDefaults(&raster);
+                raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing */
+                dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
+                memset(&depth, 0, sizeof(depth)); /* no depth target: every test off, not the defaults' on */
+                dkCmdBufBindDepthStencilState(nx.cmdbuf, &depth);
+                dkColorStateDefaults(&color);
+                dkColorStateSetBlendEnable(&color, 0, true);
+                dkCmdBufBindColorState(nx.cmdbuf, &color);
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_GraphicsMask, quad_sh, 2);
+                /* the vertex stage finds the quads itself (gl_VertexID); the attrib and its buffer are a
+                 * dummy: a state fully bound, fetching nothing the shader looks at */
+                dkCmdBufBindVtxBuffers(nx.cmdbuf, 0, quad_in, 1);
+                dkCmdBufBindVtxAttribState(nx.cmdbuf, &attrib, 1);
+                dkCmdBufBindVtxBufferState(nx.cmdbuf, &vbuf, 1);
+                dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Vertex, 0, quad_in, 1);
+                dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Fragment, 0, quad_in, 3);
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Fragment, 0, &cover, 1);
+                /* the colour's draw: K := s x colour + (1 - s) x K, the alpha byte left as it is */
+                dkBlendStateDefaults(&blend);
+                dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+                dkColorWriteStateDefaults(&write);
+                dkColorWriteStateSetMask(&write, 0, DkColorMask_RGB);
+                dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+                dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * quads_made[e], 1u, 0u, 0u);
+                /* the cover's draw: alpha byte := s + (1 - s) x byte, the colour channels left as they are */
+                dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha,
+                                       DkBlendFactor_ConstAlpha, DkBlendFactor_InvSrcAlpha);
+                dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+                dkColorWriteStateSetMask(&write, 0, DkColorMask_A);
+                dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+                dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * quads_made[e], 1u, 0u, 0u);
+            }
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        }
         for (int e = 0; e < 2; ++e) {
             DkImageView view;
             if (!(dispatch & (1u << e)) || scale != 1) {
@@ -703,13 +1070,21 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 for (int k = 0; k < QUAD_KINDS; ++k) {
                     all += quad_sum[k];
                 }
-                log_present("gpu2d: quads: elements per frame %.1f: quad-safe %.1f; not: sprite slot %.1f, indexed %.1f, "
-                            "layer above %.1f, sprite above %.1f, blend %.1f, window %.1f, brightness %.1f",
-                            (double)all / 300.0, (double)quad_sum[QUAD_SAFE] / 300.0,
-                            (double)quad_sum[QUAD_SPRITE_SLOT] / 300.0, (double)quad_sum[QUAD_INDEXED] / 300.0,
-                            (double)quad_sum[QUAD_LAYER_ABOVE] / 300.0, (double)quad_sum[QUAD_SPRITE_ABOVE] / 300.0,
-                            (double)quad_sum[QUAD_BLEND] / 300.0, (double)quad_sum[QUAD_WINDOW] / 300.0,
-                            (double)quad_sum[QUAD_BRIGHTNESS] / 300.0);
+                log_present("gpu2d: quads: elements per frame %.1f: quad-safe %.1f (direct %.1f, indexed %.1f, the "
+                            "fragment reads the palette); not: sprite slot %.1f, layer above %.1f, sprite above "
+                            "%.1f, blend %.1f, window %.1f, brightness %.1f",
+                            (double)all / 300.0, (double)(quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED]) / 300.0,
+                            (double)quad_sum[QUAD_SAFE] / 300.0, (double)quad_sum[QUAD_INDEXED] / 300.0,
+                            (double)quad_sum[QUAD_SPRITE_SLOT] / 300.0, (double)quad_sum[QUAD_LAYER_ABOVE] / 300.0,
+                            (double)quad_sum[QUAD_SPRITE_ABOVE] / 300.0, (double)quad_sum[QUAD_BLEND] / 300.0,
+                            (double)quad_sum[QUAD_WINDOW] / 300.0, (double)quad_sum[QUAD_BRIGHTNESS] / 300.0);
+            }
+            if (quads_frames != 0u) {
+                log_present("gpu2d: hd_2d_quads: %.1f quads and %.1f elements kept in the compose a frame "
+                            "(%u frames)",
+                            quads_drawn_sum / (double)quads_frames, quads_kept_sum / (double)quads_frames, quads_frames);
+                quads_drawn_sum = quads_kept_sum = 0.0;
+                quads_frames = 0u;
             }
             memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;

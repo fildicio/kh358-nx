@@ -46,7 +46,7 @@ cbuffer Params : register(b0, space2) {
     uint hud_width;     // its targets, texels (as wide as the 3D's at N)
     uint hud_height;
     uint part;          // the DS dot the dispatch starts at, in eighths (x in bits 0-11, y in 12-23), and
-                        // the pass in bits 24-25 (PASS_*), hd_2d_rows bit 26, hd_2d_probe bits 27-28 (PROBE_*)
+                        // the pass in bits 24-25 (PASS_*)
 };
 
 #define FINISH3D_SCALED
@@ -107,23 +107,7 @@ uint layer3d_at(uint x, int row)
 #define KD_STACK_SEEN(color, spr)                                                                    \
     (g_only_3d = (color)[1] == 0u && (color)[2] == 0u && (color)[3] == 0u && (spr).color == 0u && \
                  (spr).window == 0u)
-// hd_2d_probe (a test, `part` bits 27-28): a part of the composition left out, to time what it costs
-#define PROBE ((part >> 27) & 3u)
-#define PROBE_NO_ELEMENTS 1u
-#define PROBE_NO_HD_TILES 2u
-#define PROBE_NO_SPRITES 3u
-uint desc_word(uint i)
-{
-    const uint w = desc.Load(i * 4u);
-    if (PROBE == PROBE_NO_ELEMENTS && i == KD_ELEMENTS) {
-        return 0u;
-    }
-    if (PROBE == PROBE_NO_SPRITES && i == KD_FLAGS) {
-        return w & ~KDF_OBJ_ON;
-    }
-    return w;
-}
-#define KD_DESC(i) desc_word(i)
+#define KD_DESC(i) desc.Load((i) * 4u)
 #define KD_BG8(a) ((bg_mem.Load(((a) >> 2) * 4u) >> (((a) & 3u) * 8u)) & 0xffu)
 #define KD_BG16(a) ((bg_mem.Load(((a) >> 2) * 4u) >> (((a) & 2u) * 8u)) & 0xffffu)
 #define KD_OBJ8(a) ((obj_mem.Load(((a) >> 2) * 4u) >> (((a) & 3u) * 8u)) & 0xffu)
@@ -135,8 +119,8 @@ uint desc_word(uint i)
 #define KD_3D(x, row) layer3d_at((x), (row))
 #define KD_3D_KNOWN (source3d != 0u)
 // the maps after the memories: engine A's layers' 512 KB and sprites' 256 KB, engine B's 128 KB each
-#define KD_HD_BG(u) (PROBE == PROBE_NO_HD_TILES ? 0u : bg_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x20000u) + (u)) * 4u))
-#define KD_HD_OBJ(u) (PROBE == PROBE_NO_HD_TILES ? 0u : obj_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x10000u) + (u)) * 4u))
+#define KD_HD_BG(u) bg_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x20000u) + (u)) * 4u)
+#define KD_HD_OBJ(u) obj_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x10000u) + (u)) * 4u)
 #define KD_HD_FIRST(id) hd.Load((id) * 16u)
 #define KD_HD_WIDTH(id) hd.Load(((id) * 4u + 1u) * 4u)
 #define KD_HD_HEIGHT(id) hd.Load(((id) * 4u + 2u) * 4u)

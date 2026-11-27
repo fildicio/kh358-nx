@@ -107,6 +107,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_probe: a test */
     0,   /* hd_3d_split: a test */
     0,   /* hd_3d_slim_ds: off until tried on the Switch */
+    0,   /* hd_bench: a test */
     0,   /* hd_3d_ds_probe: a test */
     0,   /* hd_3d_ds_decode: off until tried on the Switch */
     0,   /* hd_pipeline: off until tried on the Switch */
@@ -166,6 +167,7 @@ static const char settings_default_file[] =
     "hd_3d_cutout = off     # on (with hd_3d_once): 3D polygons whose HD texture is cut out (each texel clear or solid, like leaves and fences) drawn in one pass, not two; its far, smaller copies keep hard edges (faster 3D); ab: one and two passes in turn every 300 frames, each timed in the log\n"
     "hd_2d_probe = off      # test: ab: the 2D real, without the port's elements, without HD tiles and without sprites in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_slim_ds = off    # on (with hd_3d_slim): the 3D polygons without an HD texture by a slim shader too (the 3D's biggest cost); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_bench = off         # test: on runs every test in turn (~8 s each, ~100 s a cycle; stand still in a field 3+ min), a table of their times in present.log; the tests' own settings then ignored\n"
     "hd_3d_ds_probe = off   # test (with hd_3d_ds_decode on): ab, the slim DS pixels in turn real, one texel, no texel read, opaque, each timed in the log\n"
     "hd_3d_ds_decode = off  # on (with hd_3d_slim_ds): their DS textures decoded once a picture on the GPU, each pixel then reads one word; ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
@@ -316,6 +318,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.hd_2d_probe);
         }
+    } else if (strcasecmp(key, "hd_bench") == 0) {
+        read_switch(key, value, &settings.hd_bench);
     } else if (strcasecmp(key, "hd_3d_ds_probe") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_3d_ds_probe = 2;
@@ -511,7 +515,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_bench=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -530,7 +534,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_3d_split == 2 ? "ab" : settings.hd_3d_split ? "on" : "off",
                     settings.hd_3d_slim_ds == 2 ? "ab" : settings.hd_3d_slim_ds ? "on" : "off",
                     settings.hd_3d_ds_decode == 2 ? "ab" : settings.hd_3d_ds_decode ? "on" : "off",
-                    settings.hd_3d_ds_probe == 2 ? "ab" : settings.hd_3d_ds_probe ? "on" : "off");
+                    settings.hd_3d_ds_probe == 2 ? "ab" : settings.hd_3d_ds_probe ? "on" : "off",
+                    settings.hd_bench ? "on" : "off");
     }
     free(text);
 }

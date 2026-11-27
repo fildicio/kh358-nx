@@ -443,6 +443,13 @@ static int cache_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_serial this frame (ab: the odd 300-frame turns wait, cache_turn's) */
+static int serial_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_serial;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 static int native_failed; /* this 300-frame turn's pictures the native 3D could not prepare */
 
 /* hd_3d_cutout this frame (ab: odd turns, cache_turn's) */
@@ -752,7 +759,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     inflight_native = native;
     inflight_rest = rest;
     if (after != NULL) {
-        dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
+        if (serial_on()) {
+            dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
+        }
         after = NULL;
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
@@ -816,7 +825,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
-                    khdays_switch_settings()->hd_3d_probe == 2 ? (probe_kind() == 1u   ? " (hd_3d_probe ab: plain)"
+                    khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
+                                                                            : " (hd_serial ab: the 3D beside the 2D)")
+                    : khdays_switch_settings()->hd_3d_probe == 2 ? (probe_kind() == 1u   ? " (hd_3d_probe ab: plain)"
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
@@ -863,6 +874,16 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         memset(&timing, 0, sizeof(timing));
     }
     return 1;
+}
+
+/* The 3D waited last's own stamps: its GPU start and end (the whole pass, native to finish, 614.4 MHz
+ * ticks; 0: not drawn), for onescreen_switch.c's timeline of the frame's three passes. */
+void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end)
+{
+    const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+    armDCacheFlush((void *)stamp, STAMPS * 16u);
+    *start = stamp[1];
+    *end = stamp[7];
 }
 
 DkFence *khdays_raster3d_nx_fence(void)

@@ -42,6 +42,10 @@ typedef struct KhdaysOneScreenNxPicture {
  * then be written again. 0: the GPU did not finish (given up: the CPU's pass from now on). */
 int khdays_onescreen_nx_idle(void);
 
+/* The picture waited last's GPU start and end (its stamps, 614.4 MHz ticks), for onescreen_switch.c's
+ * timeline of the frame's three passes. 0: no picture waited since one was drawn. */
+int khdays_onescreen_nx_stamp(uint64_t *start, uint64_t *end);
+
 /* Hands the GPU the picture `params` says from `one`'s shapes, keys, pieces and backdrop, the 2D images
  * `upper2d` and `lower2d` (compose2d's, at params->scale2d) and the 3D's unfinished targets `color3d` and
  * `attr3d` (raster3d's; NULL: none), and returns at once with what `out` says. `largest` is the scale the

@@ -60,6 +60,7 @@ static struct {
     int shown_signalled[2]; /* the present signalled the slot's `shown` (khdays_onescreen_nx_shown) */
     int slot;               /* the last picture's; -1 none in flight */
     int next;               /* the slot the next picture goes to */
+    int waited;             /* idle waited the last picture's fence: the stamps then one frame's own */
     /* the backdrop on the GPU: the picture it was made from, sampled as gfx_render.c's backdrop_on_card */
     const uint8_t *backdrop_of;
     int backdrop_w, backdrop_h;
@@ -238,6 +239,7 @@ int khdays_onescreen_nx_idle(void)
         /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks) */
         const uint64_t *stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
         armDCacheFlush((void *)stamp, 32);
+        nx.waited = 1; /* the stamps now the waited picture's own, until one is drawn again */
         nx.ticks += stamp[3] - stamp[1];
         if (++nx.pictures_timed == 300) {
             log_present("hd: the GPU's own time for the picture %.2f ms each", nx.ticks / GPU_TICKS_PER_MS / 300.0);
@@ -245,6 +247,25 @@ int khdays_onescreen_nx_idle(void)
             nx.pictures_timed = 0;
         }
     }
+    return 1;
+}
+
+/* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
+ * onescreen_switch.c's timeline of the frame's three passes. 0: no picture waited since one was drawn, so
+ * the stamps are not one frame's. */
+int khdays_onescreen_nx_stamp(uint64_t *start, uint64_t *end)
+{
+    const uint64_t *stamp;
+    if (nx.state <= 0 || !nx.waited) {
+        return 0;
+    }
+    stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
+    armDCacheFlush((void *)stamp, 32);
+    if (stamp[1] == 0 || stamp[3] < stamp[1]) {
+        return 0;
+    }
+    *start = stamp[1];
+    *end = stamp[3];
     return 1;
 }
 
@@ -500,6 +521,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     if (after3d != NULL) {
         dkQueueWaitFence(nx.queue, after3d);
     }
+    nx.waited = 0;
     memset(dkMemBlockGetCpuAddr(nx.stamps), 0, 32);
     armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), 32);
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));

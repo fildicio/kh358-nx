@@ -151,7 +151,7 @@ static const char settings_default_file[] =
     "upscale = linear       # fsr: AMD FSR 1 (EASU) grows the HD picture to the screen, sharper edges (for hd_scale 3 or less); linear: plain\n"
     "hd_2d_scale = 0        # with hd_2d: the 2D's (and text's) own sharpness, 1..6 below hd_scale is faster (2 at hd_scale 3: under half the 2D's cost); 0: hd_scale's\n"
     "hd_depth24 = off       # on: the 3D's depth buffer in half the memory (24-bit, the DS's own), its depth tests faster (test: same picture?); off: 32-bit float\n"
-    "hd_serial = off        # on: the GPU draws the 3D after the 2D, not both at once taking turns (test: faster? and true timings); off: both at once\n"
+    "hd_serial = off        # on: the GPU draws the 3D after the 2D, not both at once taking turns (test: faster? and true timings); ab: the two ways in turn every 300 frames, each timed in the log; off: both at once\n"
     "hd_2d_rows = off       # on: each 2D pixel looks only at the sprites on its row, not all 128 (test: faster 2D? same picture?); off: all\n"
     "hd_2d_ab = off         # test: hd_2d_once and hd_2d_rows taken in turn every 300 frames, each way timed in the log; off: as set\n"
     "hd_3d_once = off       # on: 3D polygons with a fully opaque HD texture drawn in one pass, not two (test: faster 3D? same picture?); off: two\n"
@@ -343,7 +343,11 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "hd_2d_rows") == 0) {
         read_switch(key, value, &settings.hd_2d_rows);
     } else if (strcasecmp(key, "hd_serial") == 0) {
-        read_switch(key, value, &settings.hd_serial);
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_serial = 2;
+        } else {
+            read_switch(key, value, &settings.hd_serial);
+        }
     } else if (strcasecmp(key, "hd_pipeline") == 0) {
         read_switch(key, value, &settings.hd_pipeline);
     } else if (strcasecmp(key, "hd_2d_once") == 0) {
@@ -480,7 +484,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
                     settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,
-                    settings.hd_pipeline ? "on" : "off", settings.hd_serial ? "on" : "off",
+                    settings.hd_pipeline ? "on" : "off",
+                    settings.hd_serial == 2 ? "ab" : settings.hd_serial ? "on" : "off",
                     settings.hd_depth24 ? "on" : "off", settings.hd_2d_rows ? "on" : "off",
                     settings.hd_2d_ab ? "on" : "off", settings.hd_3d_once ? "on" : "off",
                     settings.hd_zcull ? (settings.hd_depth24 ? "on" : "off (needs hd_depth24)") : "off",

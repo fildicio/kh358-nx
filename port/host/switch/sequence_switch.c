@@ -7,6 +7,9 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
+
+void log_present(const char *format, ...);
 
 #include "../../gfx/sequence_image.h"
 #include "../../runtime/mods/textures.h"
@@ -38,6 +41,20 @@ static struct {
     uint64_t hash;
 } drawn[DRAWN_SLOTS];
 static uint32_t drawn_count;
+
+/* The drawing's own cost, said every 300 frames: how many images drew again, how long each way took, and
+ * the worst of them (onescreen_switch.c's split logs the pass's whole span). */
+static unsigned seq_frames, seq_drawn, seq_skipped;
+static double seq_ms, seq_hash_ms, seq_frame_ms, seq_frame_worst, seq_worst_ms;
+static uint32_t seq_worst_output, seq_worst_count, seq_worst_w, seq_worst_h;
+
+/* The CPU's clock (seconds): only the differences are read. */
+static double seq_now(void)
+{
+    struct timespec at;
+    clock_gettime(CLOCK_MONOTONIC, &at);
+    return (double)at.tv_sec + (double)at.tv_nsec / 1.0e9;
+}
 
 static uint32_t word(uint32_t at)
 {
@@ -303,28 +320,35 @@ static void draw_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
     if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+        ++seq_skipped;
         return;
     }
     const int replacements = khdays_textures_replacements();
     const KhdaysTextureReplacement *r = (int)output < replacements ? khdays_textures_replacement((int)output) : NULL;
     if (r == NULL || r->rgba == NULL || khdays_textures_version((int)output) == 0) {
+        ++seq_skipped;
         return; /* not a UI image the runtime lets change */
     }
     const uint32_t face_id = image->words[KSI_FACE], hd_face_id = image->words[KSI_HD_FACE];
     if (face_id == output || hd_face_id == output) {
+        ++seq_skipped;
         return;
     }
     const uint32_t versions[2] = {version_of(face_id), version_of(hd_face_id)};
+    const double hash_at = seq_now();
     const uint64_t hash = hash_of(versions, sizeof(versions),
                                   hash_of(image, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u, 1469598103934665603ull));
+    seq_hash_ms += seq_now() - hash_at;
     uint32_t slot = 0;
     while (slot < drawn_count && drawn[slot].output != output) {
         ++slot;
     }
     if (slot < drawn_count && drawn[slot].hash == hash && drawn[slot].version == khdays_textures_version((int)output)) {
+        ++seq_skipped;
         return; /* already there */
     }
 
+    const double draw_at = seq_now();
     program = image->words;
     prepare(count);
     const int width = (int)image->words[KSI_WIDTH] < r->width ? (int)image->words[KSI_WIDTH] : r->width;
@@ -376,6 +400,19 @@ static void draw_image(const KhdaysSequenceImage *image)
         khdays_textures_read_end((int)face_id);
     }
 
+    {
+        const double drew = seq_now() - draw_at;
+        seq_ms += drew;
+        ++seq_drawn;
+        if (drew > seq_worst_ms) {
+            seq_worst_ms = drew;
+            seq_worst_output = output;
+            seq_worst_count = count;
+            seq_worst_w = (uint32_t)width;
+            seq_worst_h = (uint32_t)height;
+        }
+    }
+
     if (slot == drawn_count && drawn_count < DRAWN_SLOTS) {
         ++drawn_count;
     }
@@ -388,6 +425,7 @@ static void draw_image(const KhdaysSequenceImage *image)
 
 void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
 {
+    const double at = seq_now();
     draw_image(&p->sequence_image);
     draw_image(&p->enemy_image);
     for (int i = 0; i < 2; ++i) {
@@ -412,5 +450,24 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
     }
     for (int i = 0; i < 5; ++i) {
         draw_image(&p->label_images[i]);
+    }
+    {
+        const double frame = seq_now() - at;
+        seq_frame_ms += frame;
+        if (frame > seq_frame_worst) {
+            seq_frame_worst = frame;
+        }
+    }
+    if (++seq_frames == 300) {
+        log_present("seq: the HUD's own pictures: %u of the calls drew again (%u skipped), the whole pass "
+                    "%.2f ms each frame (its worst %.2f), the drawing %.2f ms each one drew (its worst "
+                    "%.2f: output %u, %ux%u, %u quads), the hashes %.3f ms each frame",
+                    seq_drawn, seq_skipped, seq_frame_ms / 300.0, seq_frame_worst,
+                    seq_drawn != 0 ? seq_ms / (double)seq_drawn : 0.0, seq_worst_ms, seq_worst_output,
+                    seq_worst_w, seq_worst_h, seq_worst_count, seq_hash_ms / 300.0);
+        seq_frames = 0;
+        seq_drawn = seq_skipped = 0;
+        seq_ms = seq_hash_ms = seq_frame_ms = seq_frame_worst = seq_worst_ms = 0.0;
+        seq_worst_output = seq_worst_count = seq_worst_w = seq_worst_h = 0;
     }
 }

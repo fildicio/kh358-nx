@@ -142,6 +142,9 @@ uint layer3d_at(uint x, int row)
 #define KD_ROWS_AT (KD_LEFT_AT + (KD_DESC(KD_LEFT_OUT) != 0u ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u))
 #define KD_SPRITE_ROW(row, k) \
     (((part >> 26) & 1u) != 0u && (uint)(row) < 192u ? desc.Load((KD_ROWS_AT + (uint)(row) * 4u + (k)) * 4u) : 0xffffffffu)
+// then each row's first 64 elements, two words a row (compose2d_deko3d.c)
+#define KD_ELEMENT_ROW(row, k) \
+    (((part >> 26) & 1u) != 0u && (uint)(row) < 192u ? desc.Load((KD_ROWS_AT + 192u * 4u + (uint)(row) * 2u + (k)) * 4u) : 0xffffffffu)
 #define KD_LOWEST_BIT(b) firstbitlow(b)
 
 #include "../gfx/compose.h"

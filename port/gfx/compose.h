@@ -979,6 +979,17 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
     return (t & KET_OPAQUE) != 0u ? t : 0u;
 }
 
+#ifdef KD_ELEMENT_ROW
+/* Which of elements 32k..32k+31 can show on `row` (KD_ELEMENT_ROW: the first 64's rows listed, a bit an
+ * element; past those, all), so a pixel visits only those, in order. */
+KD_FN uint kd_element_bits(int row, uint k, uint count)
+{
+    const uint left = count - k * 32u;
+    const uint bits = left >= 32u ? 0xffffffffu : (1u << left) - 1u;
+    return k < 2u ? bits & KD_ELEMENT_ROW(row, k) : bits;
+}
+#endif
+
 /* A shown colour (BGR555 with KD_OPAQUE, or KD_HD RGB888) as RGB888. */
 KD_FN uint kd_rgb8(uint c)
 {
@@ -1020,7 +1031,15 @@ KD_FN uint kd_element_layer(int b, int x, int row, uint color)
     const uint count = KD_DESC(KD_ELEMENTS);
     float r = 0.0f, g = 0.0f, bl = 0.0f, through = 1.0f; /* the colour so far, weighed; what still shows under it */
     uint e, under = 0u, c;
+#ifdef KD_ELEMENT_ROW
+    for (uint k = 0u; k * 32u < count && through > 0.0f && under == 0u; ++k) {
+        uint bits = kd_element_bits(row, k, count);
+        while (bits != 0u && through > 0.0f) {
+            e = k * 32u + KD_LOWEST_BIT(bits);
+            bits &= bits - 1u;
+#else
     for (e = 0u; e < count && through > 0.0f; ++e) {
+#endif
         const uint slot = KD_ELEMENT(e * KE_WORDS + KE_SLOT);
         uint t;
         if ((slot & KES_SPRITES) != 0u || (slot & KES_NUMBER_MASK) != (uint)b) {
@@ -1054,6 +1073,9 @@ KD_FN uint kd_element_layer(int b, int x, int row, uint color)
         under = c; /* an indexed texel under the direct ones: it covers the rest */
         break;
     }
+#ifdef KD_ELEMENT_ROW
+    }
+#endif
     if (through >= 1.0f) {
         return color;
     }
@@ -1087,7 +1109,15 @@ KD_FN KdSprite kd_element_sprites(int x, int row, KdSprite spr)
 {
     const uint count = KD_DESC(KD_ELEMENTS);
     uint e;
+#ifdef KD_ELEMENT_ROW
+    for (uint k = 0u; k * 32u < count; ++k) {
+        uint bits = kd_element_bits(row, k, count);
+        while (bits != 0u) {
+            e = k * 32u + KD_LOWEST_BIT(bits);
+            bits &= bits - 1u;
+#else
     for (e = 0u; e < count; ++e) {
+#endif
         const uint slot = KD_ELEMENT(e * KE_WORDS + KE_SLOT);
         const uint prio = slot & KES_NUMBER_MASK;
         uint t;
@@ -1106,6 +1136,9 @@ KD_FN KdSprite kd_element_sprites(int x, int row, KdSprite spr)
             return spr;
         }
     }
+#ifdef KD_ELEMENT_ROW
+    }
+#endif
     return spr;
 }
 

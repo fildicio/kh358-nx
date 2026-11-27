@@ -480,11 +480,11 @@ static unsigned probe_kind(void)
     return setting == 2 ? cache_turn & 3u : setting != 0 ? 1u : 0u;
 }
 
-/* hd_3d_texprobe: the slim polygons' shader this frame, 0 the real one (ab: real, no maths, cached texels in turn) */
-static unsigned texprobe_kind(void)
+/* hd_3d_split: this frame's kind, 0 real (ab: real, HD plain, others plain, all plain, one target in turn) */
+static unsigned split_kind(void)
 {
-    const int setting = khdays_switch_settings()->hd_3d_texprobe;
-    return setting == 2 ? cache_turn % 3u : setting != 0 ? 1u : 0u;
+    const int setting = khdays_switch_settings()->hd_3d_split;
+    return setting == 2 ? cache_turn % 5u : setting != 0 ? 3u : 0u;
 }
 
 static int cache_texels(void)
@@ -566,7 +566,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.clear_depth = io32(p->io3d, 0x54);
     frame.tex = p->tex;
     frame.cutout = cutout_on() ? 1u : 0u;
-    frame.texprobe = texprobe_kind();
+    frame.split = split_kind();
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -835,9 +835,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
                     khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
                                                                             : " (hd_serial ab: the 3D beside the 2D)")
-                    : khdays_switch_settings()->hd_3d_texprobe == 2 ? (texprobe_kind() == 1u   ? " (hd_3d_texprobe ab: no maths)"
-                                                                     : texprobe_kind() == 2u ? " (hd_3d_texprobe ab: cached texels)"
-                                                                                             : " (hd_3d_texprobe ab: real)")
+                    : khdays_switch_settings()->hd_3d_split == 2 ? (split_kind() == 1u   ? " (hd_3d_split ab: HD plain)"
+                                                                  : split_kind() == 2u ? " (hd_3d_split ab: others plain)"
+                                                                  : split_kind() == 3u ? " (hd_3d_split ab: all plain)"
+                                                                  : split_kind() == 4u ? " (hd_3d_split ab: one target)"
+                                                                                       : " (hd_3d_split ab: real)")
                     : khdays_switch_settings()->hd_3d_probe == 2 ? (probe_kind() == 1u   ? " (hd_3d_probe ab: plain)"
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"

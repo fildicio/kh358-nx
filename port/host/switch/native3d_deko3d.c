@@ -126,7 +126,8 @@ static struct {
     int early;   /* hd_3d_early: two-pass polygons' translucent draws tested before shading (ps_early_z) */
     int slim;    /* hd_3d_slim: KEY_HD's polygons drawn by native3d_hd.hlsl */
     int slim_ds; /* hd_3d_slim_ds: KEY_DS's drawn by native3d_ds_slim.hlsl */
-    int split;   /* hd_3d_split: 1 KEY_HD's polygons plain, 2 the others plain, 3 all plain, 4 only target 0 written; 0 real */
+    int split;   /* hd_3d_split: 1 the HD shader's polygons plain, 2 the DS slim shader's, 3 the rest's (ps_fast), 4 no second
+                  * (translucent) draws, 5 all plain; 0 real */
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
 } n3;
 
@@ -714,6 +715,7 @@ static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolyg
 
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
+static int no_second_draws; /* hd_3d_split's kind 4: a test of the second draws' cost (wrong edges) */
 
 static int flush_run(const KhdaysG3dList *list)
 {
@@ -725,7 +727,7 @@ static int flush_run(const KhdaysG3dList *list)
         }
     }
     for (int k = 0; k < run_count; ++k) {
-        if (run[k] & RUN_ONCE) {
+        if ((run[k] & RUN_ONCE) || no_second_draws) {
             ++khdays_native3d_nx_once;
             continue;
         }
@@ -917,6 +919,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     }
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
+    no_second_draws = frame->split == 4u;
     ds_known_count = 0;
     {
         static uint32_t said_cnt = 0xffffffffu;
@@ -963,7 +966,8 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
 {
     static const DkShader *shaders[SHADERS_COUNT][2];
     shaders[SHADERS_POLYGON][0] = &n3.vs;
-    const int others_plain = n3.split == 2 || n3.split == 3, hd_plain = n3.split == 1 || n3.split == 3;
+    const int hd_plain = n3.split == 1 || n3.split == 5, ds_plain = n3.split == 2 || n3.split == 5;
+    const int others_plain = n3.split == 3 || n3.split == 5;
     shaders[SHADERS_POLYGON][1] = others_plain ? &n3.ps_probe[1][0] : n3.probe != 0 ? &n3.ps_probe[n3.probe][0] : n3.fast ? &n3.ps_fast : n3.texels ? &n3.ps_tex : &n3.ps;
     shaders[SHADERS_POLYGON_Z][0] = &n3.vs;
     shaders[SHADERS_POLYGON_Z][1] = others_plain ? &n3.ps_probe[1][1] : n3.probe != 0 ? &n3.ps_probe[n3.probe][1] : n3.fast ? &n3.ps_fast_z : n3.texels ? &n3.ps_tex_z : &n3.ps_z;
@@ -976,9 +980,9 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD_EARLY][0] = &n3.hd_vs;
     shaders[SHADERS_HD_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_early_ps;
     shaders[SHADERS_DS][0] = &n3.hd_vs;
-    shaders[SHADERS_DS][1] = others_plain ? &n3.hd_plain_ps[0] : &n3.ds_ps;
+    shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : &n3.ds_ps;
     shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;
-    shaders[SHADERS_DS_EARLY][1] = others_plain ? &n3.hd_plain_ps[1] : &n3.ds_early_ps;
+    shaders[SHADERS_DS_EARLY][1] = ds_plain ? &n3.hd_plain_ps[1] : &n3.ds_early_ps;
     if (was == NULL || was->shaders != s->shaders) {
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
     }
@@ -995,11 +999,7 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
         dkCmdBufBindColorState(cmd, &s->color);
     }
     if (was == NULL || was->write.masks != s->write.masks) {
-        DkColorWriteState write = s->write;
-        for (uint32_t i = 1; n3.split == 4 && i < TARGETS; ++i) {
-            dkColorWriteStateSetMask(&write, i, 0); /* hd_3d_split's: the other targets' writes' cost */
-        }
-        dkCmdBufBindColorWriteState(cmd, &write);
+        dkCmdBufBindColorWriteState(cmd, &s->write);
     }
 }
 
@@ -1074,7 +1074,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     n3.slim = n3.texels && frame->slim != 0u && (frame->smooth & 1u) == 0u && frame->probe == 0u;
     n3.probe = n3.fast ? (int)frame->probe : 0; /* the probes read through the texture cache as ps_fast */
     n3.slim_ds = n3.slim && n3.fast && frame->slim_ds != 0u; /* native3d_ds_slim.hlsl reads the DS's texels as ps_fast */
-    n3.split = n3.slim && n3.fast && n3.probe == 0 && frame->split <= 4u ? (int)frame->split : 0; /* the plain ones read as ps_fast */
+    n3.split = n3.slim && n3.fast && n3.probe == 0 && frame->split <= 5u ? (int)frame->split : 0; /* the plain ones read as ps_fast */
     if (n3.texels) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 3, dkMakeTextureHandle(frame->hd_texels - 1u, 0));
     }

@@ -69,6 +69,7 @@ struct Present {
     dk::UniqueMemBlock pool_images; /* the swapchain's images */
     dk::UniqueMemBlock pool_data;   /* staging, vertices, descriptors, command memory */
     dk::UniqueMemBlock pool_code;   /* the two .dksh modules */
+    dk::UniqueMemBlock stamps;      /* the GPU's timestamps for present_one_gpu's draws */
     dk::Image framebuffers[NumFramebuffers];
     DkCmdList framebuffer_lists[NumFramebuffers];
     dk::UniqueSwapchain swapchain;
@@ -85,6 +86,10 @@ struct Present {
     unsigned staging_next = 0;
     unsigned frames = 0; /* presented; every so often one line of it reaches the SD */
     uint64_t stage_total[4], stage_max[4]; /* each stage's cost, since the SD's last report of it */
+    double draw_ms = 0.0;     /* the GPU's own time for present_one_gpu's draws (its timestamp reports, 614.4 MHz ticks) */
+    unsigned draw_timed = 0;  /* the draws of it that could be read, both stamps: since the last report */
+    uint64_t stamp_read[NumStaging] = {}; /* each slot's start stamp, the last one read: the slot's CPU paths leave
+                                           * the stamps of its last GPU draw in place */
     bool ready = false;
 };
 
@@ -240,6 +245,10 @@ constexpr uint32_t kSamplerOffset = kDescriptorsOffset + kDescriptors * DK_IMAGE
 constexpr uint32_t kUniformOffset =
     (kSamplerOffset + 2 * DK_SAMPLER_DESCRIPTOR_ALIGNMENT + DK_UNIFORM_BUF_ALIGNMENT - 1) & ~(DK_UNIFORM_BUF_ALIGNMENT - 1);
 constexpr uint32_t kUniformSize = DK_UNIFORM_BUF_ALIGNMENT;
+/* the GPU's own time for present_one_gpu's draws (khdays_present_one_gpu): {value, timestamp} reports, a start and an
+ * end for each staging slot's command memory, in the stamps block below (GPU-uncached, as the others' stamps: the CPU
+ * reads them once that slot's fence is signalled) */
+constexpr uint32_t kStampBytes = 32;
 constexpr uint32_t kCmdmemStaticOffset = (kUniformOffset + kUniformSize + 0xfff) & ~0xfffu;
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
@@ -437,6 +446,11 @@ int khdays_present_init(void)
     present.pool_data = dk::MemBlockMaker{present.device, (kDataPoolSize + 0xfff) & ~0xfffull}
                             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
                             .create();
+    /* The GPU's timestamps for present_one_gpu's draws: one 32-byte pair per staging slot. As the others' stamps
+     * (onescreen's nx.stamps): the GPU writes them uncached, the CPU reads them after its fence. */
+    present.stamps = dk::MemBlockMaker{present.device, DK_MEMBLOCK_ALIGNMENT}
+                         .setFlags(DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached)
+                         .create();
     /* The static lists' command memory is never given back and never cleared (a clear destroys
      * the lists a cmdbuf made), so it has its own slice of the data pool. */
     present.static_cmdbuf.addMemory(present.pool_data, kCmdmemStaticOffset, PerFrameCmdSize);
@@ -861,6 +875,17 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     }
     present.staging_next = (staging + 1) % NumStaging;
     present.queue.waitFence(present.fences[staging]);
+    {
+        /* the slot's last list is over: its stamps can be read (the CPU's own paths use the slots without writing
+         * them: a start read already is the last GPU draw's here) */
+        uint64_t *stamp = (uint64_t *)((uint8_t *)present.stamps.getCpuAddr() + staging * kStampBytes);
+        armDCacheFlush(stamp, kStampBytes);
+        if (stamp[1] != 0 && stamp[1] != present.stamp_read[staging] && stamp[3] >= stamp[1]) {
+            present.draw_ms += (double)(stamp[3] - stamp[1]) / 614400.0;
+            ++present.draw_timed;
+        }
+        present.stamp_read[staging] = stamp[1];
+    }
     if (present.gpu_pictures[slot] != image) {
         /* the slot's image is the same for the run: its descriptor written once */
         DkImageView view;
@@ -940,6 +965,8 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
             present.queue.waitFence(*ready); /* the picture made (onescreen's queue) */
         }
         present.cmdbuf.barrier(DkBarrier_None, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+        /* the GPU's own time for what follows (the backdrop's draw and the picture's): its start, its end after */
+        present.cmdbuf.reportCounter(DkCounter_Timestamp, present.stamps.getGpuAddr() + staging * kStampBytes);
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
         if (khdays_switch_settings()->upscale == 1 && rect[2] > (float)(columns * scale) + 0.5f) {
             /* FSR 1's EASU, only where the picture is grown (hd_scale 3 or less): shrinking needs none */
@@ -956,6 +983,8 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
             }
         }
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
+        present.cmdbuf.reportCounter(DkCounter_Timestamp,
+                                     present.stamps.getGpuAddr() + staging * kStampBytes + 16u);
         present.queue.submitCommands(present.cmdbuf.finishList());
     }
     if (done != nullptr) {
@@ -975,11 +1004,14 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     }
     if (++present.frames % 120 == 0) {
         log_present("present: %u frames, fence %.1f(%.0f) acquire %.1f(%.0f) build %.1f(%.0f) "
-                    "put %.1f(%.0f) ms, the GPU's picture at %dx",
+                    "put %.1f(%.0f) ms, the GPU's picture at %dx, its draws %.2f ms of the GPU's own time (%u read)",
                     present.frames, present.stage_total[0] / 3.0e8, present.stage_max[0] / 1.0e6,
                     present.stage_total[1] / 3.0e8, present.stage_max[1] / 1.0e6, present.stage_total[2] / 3.0e8,
                     present.stage_max[2] / 1.0e6, present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
-                    scale);
+                    scale, present.draw_timed != 0 ? present.draw_ms / (double)present.draw_timed : 0.0,
+                    present.draw_timed);
+        present.draw_ms = 0.0;
+        present.draw_timed = 0;
         for (int i = 0; i < 4; ++i) {
             present.stage_total[i] = present.stage_max[i] = 0;
         }

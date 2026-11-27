@@ -48,6 +48,10 @@ const DkImage *khdays_raster3d_nx_image(int attr);
 /* The fence the 3D in flight signals (NULL: none): another queue waits on it, the CPU not. */
 DkFence *khdays_raster3d_nx_fence(void);
 
+/* The 3D waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not drawn), for
+ * onescreen_switch.c's timeline once khdays_raster3d_nx_collect has returned 1. */
+void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end);
+
 #ifdef __cplusplus
 }
 #endif

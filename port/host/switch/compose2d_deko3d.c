@@ -647,3 +647,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
     }
     return 1;
 }
+
+/* The composition waited last's own stamps: its GPU start and end (614.4 MHz ticks; 0: not composed), for
+ * onescreen_switch.c's timeline of the frame's three passes. */
+void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end)
+{
+    const uint64_t *stamp =
+        (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.screens) + 2 * SCREEN_BYTES);
+    armDCacheFlush((void *)stamp, 48u);
+    *start = stamp[1];
+    *end = stamp[3];
+}

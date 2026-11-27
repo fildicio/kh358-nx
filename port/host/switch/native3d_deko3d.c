@@ -41,6 +41,8 @@
 #include "native3d_hd_plain_early_frag_dksh.h"
 #include "native3d_ds_slim_frag_dksh.h"
 #include "native3d_ds_slim_early_frag_dksh.h"
+#include "native3d_ds_lean_frag_dksh.h"
+#include "native3d_ds_lean_early_frag_dksh.h"
 #include "native3d_ds_decode_comp_dksh.h"
 #include "native3d_z_frag_dksh.h"
 
@@ -127,7 +129,7 @@ static struct {
     DkMemBlock code, params, images, corners, ds;
     uint32_t corners_bytes;
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
-    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_decode, rear_vs, rear_ps, pack;
+    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_decode, rear_vs, rear_ps, pack;
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
@@ -201,7 +203,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_hd_frag_dksh_size + native3d_hd_early_frag_dksh_size +
                                 native3d_hd_plain_frag_dksh_size + native3d_hd_plain_early_frag_dksh_size +
                                 native3d_ds_slim_frag_dksh_size + native3d_ds_slim_early_frag_dksh_size +
-                                native3d_ds_decode_comp_dksh_size + 25u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_ds_lean_frag_dksh_size + native3d_ds_lean_early_frag_dksh_size +
+                                native3d_ds_decode_comp_dksh_size + 27u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -248,6 +251,10 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_ds_slim_early_frag_dksh, native3d_ds_slim_early_frag_dksh_size,
                                &n3.ds_early_ps, &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_ds_lean_frag_dksh, native3d_ds_lean_frag_dksh_size, &n3.ds_lean_ps,
+                               &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_ds_lean_early_frag_dksh, native3d_ds_lean_early_frag_dksh_size,
+                               &n3.ds_lean_early_ps, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_ds_decode_comp_dksh, native3d_ds_decode_comp_dksh_size,
                                &n3.ds_decode, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_vert_dksh, native3d_rear_vert_dksh_size, &n3.rear_vs,
@@ -791,18 +798,94 @@ static int add_to_run(const KhdaysG3dList *list, int index, int opaque_key, uint
     return 1;
 }
 
-/* ---- hd_3d_ds_decode: the picture's jobs ---- */
+/* ---- hd_3d_ds_decode: the decoded textures, kept (hd_3d_ds_cache) ---- */
+
+/* A texture and palette decoded: where in the block, which texture and palette pages it was decoded from (bits 0-31
+ * the texture's, 32-37 the palettes') and the VRAM's change serial then; it is decoded again once one of them changed
+ * after. Without hd_3d_ds_cache the table is emptied every picture (all decoded again). */
+typedef struct {
+    uint32_t tex, pltt, first, at, checked;
+    uint64_t pages;
+} DsTexture;
 
 static int ds_decoding;       /* this picture's DS textures decoded (the frame's ds_texels, the block made) */
 static uint32_t *ds_slot;     /* a polygon's texture's first word in the decoded texels, NO_SLOT: decoded by its pixels */
 static int ds_slot_room;
-static uint32_t ds_jobs, ds_total; /* the picture's jobs and their texels */
-static uint32_t ds_gen = 1u, ds_hash_gen[DS_HASH], ds_hash_tex[DS_HASH], ds_hash_pltt[DS_HASH], ds_hash_first[DS_HASH];
-static uint32_t ds_hash_used;
+static uint32_t ds_jobs, ds_total; /* this picture's jobs and their texels (threads) */
+static uint32_t ds_misses;         /* this picture's textured DS polygons left NO_SLOT (native3d_ds_lean then not) */
+static int ds_lean;                /* hd_3d_ds_lean: this picture's DS polygons by native3d_ds_lean.hlsl */
+static DsTexture ds_table[DS_HASH];
+static uint8_t ds_table_used[DS_HASH];
+static uint32_t ds_entries, ds_alloc; /* the table's textures, the block's words given out */
+static int ds_flush = 1;              /* the table emptied before the next picture's (full, or the first) */
+static int ds_unrecorded;             /* a picture's jobs prepared, not recorded (its entries not decoded): flush */
+static uint32_t ds_fine = 2u;         /* the precision the kept texels were decoded at */
+static uint32_t ds_picture;           /* this picture's number, DsTexture.checked's */
+static const uint32_t *ds_serial;     /* the frame's VRAM page serials, and the serial now */
+static uint32_t ds_serial_now;
 unsigned khdays_native3d_nx_ds[NX_DS_COUNT];
 
-/* The first word of polygon `p`'s texture in the decoded texels, a job added the first time the picture draws it
- * (the same texture and palette, whatever the wrapping), or NO_SLOT when the block or the table is full. */
+#define TEX_PAGE_SHIFT 14 /* the frame package's 16 KB pages: 32 of texture (512 KB), 6 of palette (96 KB) */
+#define TEX_PAGE_COUNT 32u
+#define PAL_PAGE_COUNT 6u
+
+/* the pages texel() reads for texture `tex` with palette `pltt` (all palettes for 4x4 compressed: its blocks pick
+ * theirs) */
+static uint64_t ds_pages(uint32_t tex, uint32_t pltt, uint32_t texels)
+{
+    static const uint8_t bits[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    const uint32_t format = (tex >> 26) & 7u, at = (tex & 0xffffu) << 3;
+    const uint32_t bytes = texels * bits[format] / 8u;
+    uint64_t pages = 0;
+    for (uint32_t b = at & ~0x3fffu; b < at + bytes; b += 1u << TEX_PAGE_SHIFT) {
+        pages |= 1ull << ((b >> TEX_PAGE_SHIFT) & (TEX_PAGE_COUNT - 1u));
+    }
+    if (format == 5u) {
+        pages |= 0xffull << (0x20000u >> TEX_PAGE_SHIFT); /* slot 1: the blocks' palette indexes */
+        pages |= ((1ull << PAL_PAGE_COUNT) - 1ull) << TEX_PAGE_COUNT;
+    } else if (format != 7u) {
+        const uint32_t base = format == 2u ? pltt << 3 : pltt << 4;
+        const uint32_t first = (base >> TEX_PAGE_SHIFT) % PAL_PAGE_COUNT, last = ((base + 511u) >> TEX_PAGE_SHIFT) % PAL_PAGE_COUNT;
+        pages |= 1ull << (TEX_PAGE_COUNT + first);
+        pages |= 1ull << (TEX_PAGE_COUNT + last);
+    }
+    return pages;
+}
+
+/* whether one of `pages` changed after serial `at` */
+static int ds_changed(uint64_t pages, uint32_t at)
+{
+    for (uint32_t n = 0; n < TEX_PAGE_COUNT + PAL_PAGE_COUNT; ++n) {
+        if ((pages >> n) & 1u) {
+            if (ds_serial[n] > at) {
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* a job: the texture decoded into `first` this picture */
+static int ds_job(const DsTexture *t, uint32_t log2_width, uint32_t texels)
+{
+    uint32_t *job;
+    if (ds_jobs >= DS_JOBS) {
+        ++khdays_native3d_nx_ds[NX_DS_FULL];
+        return 0;
+    }
+    job = (uint32_t *)dkMemBlockGetCpuAddr(n3.ds) + 4u + 4u * ds_jobs;
+    job[0] = t->tex;
+    job[1] = t->pltt;
+    job[2] = t->first;
+    job[3] = ds_total << 4 | log2_width;
+    ds_total += texels;
+    ++ds_jobs;
+    return 1;
+}
+
+/* The first word of polygon `p`'s texture in the decoded texels: kept from a picture before while its pages are
+ * unchanged, else decoded this picture (a job); NO_SLOT when the block, the table or the jobs are full (its pixels
+ * decode it, and the table is emptied for the next picture). */
 static uint32_t ds_slot_for(const KhdaysG3dPolygon *p)
 {
     /* what texel() reads: the address, the size, the format and colour 0's transparency; the palette but for direct
@@ -810,32 +893,41 @@ static uint32_t ds_slot_for(const KhdaysG3dPolygon *p)
     const uint32_t tex = p->tex & 0x3ff0ffffu, format = (tex >> 26) & 7u, pltt = format == 7u ? 0u : p->pltt;
     const uint32_t log2_width = 3u + ((tex >> 20) & 7u), texels = 1u << (log2_width + 3u + ((tex >> 23) & 7u));
     uint32_t h = ((tex * 0x9e3779b1u) ^ (pltt * 0x85ebca6bu)) >> 21;
-    uint32_t first = NO_SLOT;
-    for (; ds_hash_gen[h] == ds_gen; h = (h + 1u) & (DS_HASH - 1u)) {
-        if (ds_hash_tex[h] == tex && ds_hash_pltt[h] == pltt) {
-            return ds_hash_first[h];
+    DsTexture *t;
+    for (; ds_table_used[h]; h = (h + 1u) & (DS_HASH - 1u)) {
+        t = &ds_table[h];
+        if (t->tex == tex && t->pltt == pltt) {
+            if (t->checked != ds_picture) {
+                if (ds_changed(t->pages, t->at)) {
+                    if (!ds_job(t, log2_width, texels)) {
+                        return NO_SLOT; /* still stale: decoded when a picture has room */
+                    }
+                    t->at = ds_serial_now;
+                }
+                t->checked = ds_picture;
+            }
+            return t->first;
         }
     }
-    if (ds_jobs < DS_JOBS && texels <= DS_TEXEL_WORDS - ds_total) {
-        uint32_t *job = (uint32_t *)dkMemBlockGetCpuAddr(n3.ds) + 4u + 4u * ds_jobs;
-        job[0] = tex;
-        job[1] = pltt;
-        job[2] = ds_total;
-        job[3] = log2_width;
-        first = ds_total;
-        ds_total += texels;
-        ++ds_jobs;
-    } else {
+    if (ds_entries >= DS_HASH / 2u || texels > DS_TEXEL_WORDS - ds_alloc) {
+        ds_flush = 1;
         ++khdays_native3d_nx_ds[NX_DS_FULL];
+        return NO_SLOT;
     }
-    if (ds_hash_used < DS_HASH / 4u) { /* kept a quarter full, so a look stays short */
-        ++ds_hash_used;
-        ds_hash_gen[h] = ds_gen;
-        ds_hash_tex[h] = tex;
-        ds_hash_pltt[h] = pltt;
-        ds_hash_first[h] = first;
+    t = &ds_table[h];
+    t->tex = tex;
+    t->pltt = pltt;
+    t->first = ds_alloc;
+    if (!ds_job(t, log2_width, texels)) {
+        return NO_SLOT;
     }
-    return first;
+    ds_table_used[h] = 1;
+    ++ds_entries;
+    ds_alloc += texels;
+    t->pages = ds_pages(tex, pltt, texels);
+    t->at = ds_serial_now;
+    t->checked = ds_picture;
+    return t->first;
 }
 
 static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t disp3dcnt, int out)
@@ -861,11 +953,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     memset(ds_slot, 0xff, (size_t)count * sizeof(uint32_t)); /* NO_SLOT */
     ds_jobs = 0u;
     ds_total = 0u;
-    ds_hash_used = 0u;
-    if (++ds_gen == 0u) { /* the table's marks wrapped: all of them old again */
-        memset(ds_hash_gen, 0, sizeof(ds_hash_gen));
-        ds_gen = 1u;
-    }
+    ds_misses = 0u;
+    ++ds_picture;
     for (int i = 0; i < count; ++i) {
         const uint32_t attr = list->polys[i].attr;
         shadows |= ((attr >> 4) & 3u) == 3u && ((attr >> 24) & 63u) != 0u;
@@ -920,6 +1009,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         if (lean == KEY_DS && textured && ds_decoding) {
             ds_slot[i] = ds_slot_for(p);
             ++khdays_native3d_nx_ds[ds_slot[i] != NO_SLOT ? NX_DS_DECODED : NX_DS_PIXELS];
+            ds_misses += ds_slot[i] == NO_SLOT;
         }
         if (p->flags & KHDAYS_G3D_EFFECT) {
             const int effect_depth = (p->flags & KHDAYS_G3D_EFFECT_NO_DEPTH_TEST) ? DEPTH_ALWAYS : DEPTH_LESS;
@@ -1011,7 +1101,20 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
     no_second_draws = frame->split == 4u;
-    ds_decoding = frame->ds_texels != 0u && n3.ds != NULL;
+    ds_decoding = frame->ds_texels != 0u && n3.ds != NULL && frame->vram_serial != NULL;
+    if (ds_decoding) {
+        const uint32_t fine = frame->fine != 0u;
+        ds_serial = frame->vram_serial;
+        ds_serial_now = frame->vram_serial_now;
+        if (ds_flush || ds_unrecorded || !frame->ds_cache || fine != ds_fine) { /* cache off: all again each picture */
+            memset(ds_table_used, 0, sizeof(ds_table_used));
+            ds_entries = 0u;
+            ds_alloc = 0u;
+            ds_flush = 0;
+            ds_fine = fine;
+        }
+        ds_unrecorded = 1;
+    }
     ds_known_count = 0;
     {
         static uint32_t said_cnt = 0xffffffffu;
@@ -1042,10 +1145,13 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     }
     memcpy(dkMemBlockGetCpuAddr(n3.corners), corners, bytes);
     memcpy((uint8_t *)dkMemBlockGetCpuAddr(n3.corners) + n3.slots_at, ds_slot, (size_t)count * sizeof(uint32_t));
+    /* the lean shader has no decode of its own: only when every DS polygon's texture is decoded */
+    ds_lean = ds_decoding && frame->ds_lean != 0u && frame->ds_rgba != 0u && ds_misses == 0u && frame->ds_probe == 0u;
     if (ds_jobs > 0u) {
         uint32_t *header = (uint32_t *)dkMemBlockGetCpuAddr(n3.ds);
         header[0] = ds_jobs;
         header[1] = ds_total;
+        header[2] = ds_fine;
         khdays_native3d_nx_ds[NX_DS_JOBS] += ds_jobs;
         khdays_native3d_nx_ds[NX_DS_TEXELS] += ds_total;
     }
@@ -1082,9 +1188,9 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD_EARLY][0] = &n3.hd_vs;
     shaders[SHADERS_HD_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_early_ps;
     shaders[SHADERS_DS][0] = &n3.hd_vs;
-    shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : &n3.ds_ps;
+    shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : ds_lean ? &n3.ds_lean_ps : &n3.ds_ps;
     shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;
-    shaders[SHADERS_DS_EARLY][1] = ds_plain ? &n3.hd_plain_ps[1] : &n3.ds_early_ps;
+    shaders[SHADERS_DS_EARLY][1] = ds_plain ? &n3.hd_plain_ps[1] : ds_lean ? &n3.ds_lean_early_ps : &n3.ds_early_ps;
     if (was == NULL || was->shaders != s->shaders) {
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
     }
@@ -1188,21 +1294,26 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     if (n3.fast) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 4, dkMakeTextureHandle(frame->vram_texels - 1u, 0));
     }
-    if (ds_decoding && ds_jobs > 0u) {
-        /* hd_3d_ds_decode: the picture's DS textures, decoded before the draws read them (the texture cache's copy
-         * of the last picture's dropped) */
-        const DkGpuAddr ds_gpu = dkMemBlockGetGpuAddr(n3.ds);
-        const DkShader *decode[] = {&n3.ds_decode};
-        const DkBufExtents decode_buffers[3] = {
-            buffers[2], {ds_gpu, DS_JOBS_BYTES}, {ds_gpu + DS_TEXELS_AT, ds_total * 4u}};
-        dkCmdBufBindShaders(cmd, DkStageFlag_Compute, decode, 1);
-        dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, decode_buffers, 3);
-        dkCmdBufDispatchCompute(cmd, (ds_total + 63u) / 64u, 1, 1);
-        dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+    if (ds_decoding) {
+        ds_unrecorded = 0;
+        if (ds_jobs > 0u) {
+            /* hd_3d_ds_decode: the picture's new and changed DS textures, decoded before the draws read them (the
+             * texture cache's copy of the last picture's dropped) */
+            const DkGpuAddr ds_gpu = dkMemBlockGetGpuAddr(n3.ds);
+            const DkShader *decode[] = {&n3.ds_decode};
+            const DkBufExtents decode_buffers[3] = {
+                buffers[2], {ds_gpu, DS_JOBS_BYTES}, {ds_gpu + DS_TEXELS_AT, DS_TEXEL_WORDS * 4u}};
+            dkCmdBufBindShaders(cmd, DkStageFlag_Compute, decode, 1);
+            dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, decode_buffers, 3);
+            dkCmdBufDispatchCompute(cmd, (ds_total + 63u) / 64u, 1, 1);
+            dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+        }
         if (khdays_native3d_nx_decode_stamp != 0) {
             dkCmdBufReportCounter(cmd, DkCounter_Timestamp, khdays_native3d_nx_decode_stamp); /* the decode done */
         }
-        dkCmdBufBindTexture(cmd, DkStage_Fragment, 5, dkMakeTextureHandle(frame->ds_texels - 1u, 0));
+        /* native3d_ds_lean reads the words as RGBA8 (its own view of them), native3d_ds_slim as uint */
+        dkCmdBufBindTexture(cmd, DkStage_Fragment, 5,
+                            dkMakeTextureHandle((ds_lean ? frame->ds_rgba : frame->ds_texels) - 1u, 0));
     }
 
     /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image

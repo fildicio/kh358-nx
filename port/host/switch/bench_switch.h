@@ -11,6 +11,9 @@ typedef struct KhdaysBenchStep {
     int ds_probe;  /* hd_3d_ds_probe's kind: 0 real, 1 one texel, 2 no texel read, 3 opaque */
     int split;     /* hd_3d_split's kind: 0 real, 1 HD plain, 2 DS slim plain, 3 the rest plain, 4 no second draws, 5 all */
     int probe2d;   /* hd_2d_probe's kind: 0 real, 1 no elements, 2 no HD tiles, 3 no sprites */
+    int lean;      /* hd_3d_ds_lean, -1: the setting's */
+    int cache;     /* hd_3d_ds_cache, -1: the setting's */
+    int cutout;    /* hd_3d_cutout, -1: the setting's */
 } KhdaysBenchStep;
 
 /* what a frame is timed by, each in ms */

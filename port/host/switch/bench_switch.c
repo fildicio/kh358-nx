@@ -15,19 +15,18 @@ void log_present(const char *format, ...);
 
 /* the tests: the 3D's slim DS pixels (decode on unless said), its other parts, the 2D's parts */
 static const KhdaysBenchStep steps[] = {
-    {"real (decode on)", 1, 0, 0, 0},
-    {"decode off", 0, 0, 0, 0},
-    {"DS one texel", 1, 1, 0, 0},
-    {"DS no texel read", 1, 2, 0, 0},
-    {"DS opaque", 1, 3, 0, 0},
-    {"DS slim plain", 1, 0, 2, 0},
-    {"HD plain", 1, 0, 1, 0},
-    {"rest plain", 1, 0, 3, 0},
-    {"no second draws", 1, 0, 4, 0},
-    {"3D all plain", 1, 0, 5, 0},
-    {"2D no elements", 1, 0, 0, 1},
-    {"2D no HD tiles", 1, 0, 0, 2},
-    {"2D no sprites", 1, 0, 0, 3},
+    /* name                 decode probe split 2d  lean cache cutout */
+    {"old (no lean/cache)", 1, 0, 0, 0, 0, 0, 0},
+    {"lean", 1, 0, 0, 0, 1, 0, 0},
+    {"cache", 1, 0, 0, 0, 0, 1, 0},
+    {"cutout", 1, 0, 0, 0, 0, 0, 1},
+    {"lean+cache+cutout", 1, 0, 0, 0, 1, 1, 1},
+    {"decode off", 0, 0, 0, 0, 0, 0, 0},
+    {"DS slim plain", 1, 0, 2, 0, 1, 1, 1},
+    {"no second draws", 1, 0, 4, 0, 1, 1, 1},
+    {"3D all plain", 1, 0, 5, 0, 1, 1, 1},
+    {"2D no elements", 1, 0, 0, 1, 1, 1, 1},
+    {"2D no sprites", 1, 0, 0, 3, 1, 1, 1},
 };
 #define STEPS (int)(sizeof(steps) / sizeof(steps[0]))
 

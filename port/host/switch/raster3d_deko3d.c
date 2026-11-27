@@ -77,7 +77,7 @@ enum {
     AT_RASTER_PARAMS = 0,
     AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
     AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, the native 3D's six targets, HD_TEXELS,
-                                                  VRAM_TEXELS */
+                                                  VRAM_TEXELS, DS_TEXELS, DS_RGBA (all 12) */
     AT_SAMPLERS = AT_DESCRIPTORS + 0x180,      /* one, for HD_TEXELS's handle */
     AT_DUMMY = AT_DESCRIPTORS + 0x200,
     AT_CMD = 0x1000,
@@ -97,13 +97,17 @@ static struct {
     DkFence fence;
     uint32_t vram_version[VRAM_PAGES];
     int vram_valid;
+    /* hd_3d_ds_cache: each page's picture number when it last changed (the frame package's version seen then) */
+    uint32_t serial_version[VRAM_PAGES], serial[VRAM_PAGES], serial_now;
+    int serial_valid;
     int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
 
-#define DESCRIPTORS 11
+#define DESCRIPTORS 12
 #define HD_TEXELS 8   /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
 #define VRAM_TEXELS 9 /* hd_3d_cache: the texture and palette slots (AT_VRAM) as a buffer texture */
 #define DS_TEXELS 10  /* hd_3d_ds_decode: the picture's DS textures decoded (native3d_ds_decode.hlsl), a word a texel */
+#define DS_RGBA 11    /* hd_3d_ds_lean: the same words as RGBA8 (native3d_ds_lean.hlsl) */
 
 /* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
 static int largest = 1, target_w, target_h;
@@ -387,8 +391,9 @@ static uint64_t inflight_at;
 static int slow_at_n, slow_frames;
 #define GRACE_NS 2000000000ll
 
-/* descriptor `slot`: `words` 32-bit words of `block` from `offset` as a buffer texture (R32_Uint) */
-static void describe_words(int slot, DkMemBlock block, uint32_t offset, uint32_t words)
+/* descriptor `slot`: `words` 32-bit words of `block` from `offset` as a buffer texture of `format` (R32_Uint, or
+ * RGBA8_Unorm: a word's bytes as four channels) */
+static void describe_format(int slot, DkMemBlock block, uint32_t offset, uint32_t words, DkImageFormat format)
 {
     uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     DkImageLayoutMaker maker;
@@ -398,7 +403,7 @@ static void describe_words(int slot, DkMemBlock block, uint32_t offset, uint32_t
     DkSampler sampler;
     dkImageLayoutMakerDefaults(&maker, nx.device);
     maker.type = DkImageType_Buffer;
-    maker.format = DkImageFormat_R32_Uint;
+    maker.format = format;
     maker.dimensions[0] = words;
     dkImageLayoutInitialize(&layout, &maker);
     dkImageInitialize(&image, &layout, block, offset);
@@ -407,6 +412,11 @@ static void describe_words(int slot, DkMemBlock block, uint32_t offset, uint32_t
                                 &view, false, false);
     dkSamplerDefaults(&sampler);
     dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(fixed + AT_SAMPLERS), &sampler);
+}
+
+static void describe_words(int slot, DkMemBlock block, uint32_t offset, uint32_t words)
+{
+    describe_format(slot, block, offset, words, DkImageFormat_R32_Uint);
 }
 
 /* hd_texcache: descriptor HD_TEXELS made the replacements' block, again whenever it changes. 0: off, or it cannot (a
@@ -459,6 +469,9 @@ static int native_failed; /* this 300-frame turn's pictures the native 3D could 
 static int cutout_on(void)
 {
     const int setting = khdays_switch_settings()->hd_3d_cutout;
+    if (khdays_bench_step() != NULL && khdays_bench_step()->cutout >= 0) {
+        return khdays_bench_step()->cutout;
+    }
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
@@ -520,7 +533,25 @@ static unsigned ds_probe_kind(void)
     return khdays_switch_settings()->hd_3d_ds_probe != 0 ? cache_turn % 4u : 0u;
 }
 
-/* hd_3d_ds_decode: descriptor DS_TEXELS + 1 (made once), 0 off or without the native 3D's block */
+/* hd_3d_ds_lean this frame */
+static int ds_lean_on(void)
+{
+    if (khdays_bench_step() != NULL && khdays_bench_step()->lean >= 0) {
+        return khdays_bench_step()->lean;
+    }
+    return khdays_switch_settings()->hd_3d_ds_lean != 0;
+}
+
+/* hd_3d_ds_cache this frame */
+static int ds_cache_on(void)
+{
+    if (khdays_bench_step() != NULL && khdays_bench_step()->cache >= 0) {
+        return khdays_bench_step()->cache;
+    }
+    return khdays_switch_settings()->hd_3d_ds_cache != 0;
+}
+
+/* hd_3d_ds_decode: descriptor DS_TEXELS + 1 (made once, with DS_RGBA), 0 off or without the native 3D's block */
 static uint32_t ds_texels(void)
 {
     static int made;
@@ -532,7 +563,8 @@ static uint32_t ds_texels(void)
     if (!made) {
         made = 1;
         describe_words(DS_TEXELS, block, offset, words);
-        log_present("gpu3d: hd_3d_ds_decode: the slim DS polygons' textures decoded once a picture (%u words)", words);
+        describe_format(DS_RGBA, block, offset, words, DkImageFormat_RGBA8_Unorm);
+        log_present("gpu3d: hd_3d_ds_decode: the slim DS polygons' textures decoded on the GPU (%u words)", words);
     }
     return DS_TEXELS + 1u;
 }
@@ -619,6 +651,23 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.split = split_kind();
     frame.ds_texels = nx.native ? ds_texels() : 0u;
     frame.ds_probe = ds_probe_kind();
+    if (frame.ds_texels != 0u) {
+        frame.ds_rgba = DS_RGBA + 1u;
+        frame.ds_lean = ds_lean_on() ? 1u : 0u;
+        frame.ds_cache = ds_cache_on() ? 1u : 0u;
+        /* the pages' change serials, before the copy below (hd_3d_ds_cache's decoded textures go stale by them) */
+        ++nx.serial_now;
+        for (int n = 0; n < VRAM_PAGES; ++n) {
+            const uint32_t version = n < TEX_PAGES ? p->tex_version[n] : p->texpal_version[n - TEX_PAGES];
+            if (!nx.serial_valid || nx.serial_version[n] != version) {
+                nx.serial_version[n] = version;
+                nx.serial[n] = nx.serial_now;
+            }
+        }
+        nx.serial_valid = 1;
+        frame.vram_serial = nx.serial;
+        frame.vram_serial_now = nx.serial_now;
+    }
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }

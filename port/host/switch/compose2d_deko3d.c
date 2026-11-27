@@ -58,7 +58,11 @@ static int rows_on(void)
     return settings->hd_2d_ab ? (ab_turn & 2u) != 0 : settings->hd_2d_rows;
 }
 
-/* hd_2d_probe = ab: compose2d.hlsl's PROBE_* this turn (0 real, 1 no elements, 2 no HD tiles, 3 no sprites) */
+/* hd_2d_probe = ab: a part of the 2D left out this turn, to time what it costs. Done on the CPU (the
+ * description and HD maps uploaded), so the shader stays the same. */
+#define PROBE_NO_ELEMENTS 1u
+#define PROBE_NO_HD_TILES 2u
+#define PROBE_NO_SPRITES 3u
 static unsigned probe_turn;
 static uint32_t probe_kind(void)
 {
@@ -262,6 +266,11 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e)
     memcpy(desc, p->desc2d[e], sizeof(desc));
     desc[KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* onescreen_switch.c's compose_engine */
     desc[KD_WIDE] = 0;                      /* the CPU's split reads the DS's 256 columns of layer3d */
+    if (probe_kind() == PROBE_NO_ELEMENTS) {
+        desc[KD_ELEMENTS] = 0;
+    } else if (probe_kind() == PROBE_NO_SPRITES) {
+        desc[KD_FLAGS] &= ~KDF_OBJ_ON;
+    }
     memcpy(out, desc, sizeof(desc));
     n += KHDAYS_DESC_WORDS * 4u;
     memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
@@ -353,6 +362,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (nx.state < 0 || hd.size == 0 || scale < 1) {
         return 0;
     }
+    {
+        static uint32_t made_kind; /* hd_2d_probe: the kind the kept images were composed with */
+        if (probe_kind() != made_kind) {
+            made[0].valid = made[1].valid = 0;
+            made_kind = probe_kind();
+        }
+    }
     if (nx.state == 0) {
         if (!open_nx()) {
             give_up("the GPU's 2D would not set up");
@@ -414,9 +430,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     /* the HD tiles' maps that changed, after their areas' pages (gfx_render.c's); a picture past the
      * GPU's table read as none (its tile the DS's own) */
     {
+        static int maps_off; /* hd_2d_probe: the maps uploaded as none */
         const uint32_t entries = khdays_hd_nx_entries();
-        const int all = !nx.version_valid || entries != nx.hd_entries;
+        const int off = probe_kind() == PROBE_NO_HD_TILES;
+        const int all = !nx.version_valid || entries != nx.hd_entries || off != maps_off;
         nx.hd_entries = entries;
+        maps_off = off;
         for (int a = 0; a <= BOBJ; ++a) {
             for (int n = 0; n < area[a].pages; ++n) {
                 const int page = area[a].first + n;
@@ -427,7 +446,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     uint32_t used = 0;
                     for (uint32_t k = 0; k < KHDAYS_FRAME_HD2D_PAGE_WORDS; ++k) {
                         const uint32_t word = from[k];
-                        to[k] = word != 0u && (word >> 20) - 1u >= entries ? 0u : word;
+                        to[k] = off || (word != 0u && (word >> 20) - 1u >= entries) ? 0u : word;
                         used |= to[k];
                     }
                     nx.hd_version[page] = p->hd2d_version[page];
@@ -463,7 +482,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
-        const uint32_t rows = (rows_on() ? 1u << 26 : 0u) | probe_kind() << 27; /* KD_SPRITE_ROW, PROBE */
+        const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
         element_sum[e] += p->desc2d[e][KD_ELEMENTS];
         cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));

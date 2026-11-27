@@ -37,6 +37,10 @@
 #include "native3d_hd_vert_dksh.h"
 #include "native3d_hd_frag_dksh.h"
 #include "native3d_hd_early_frag_dksh.h"
+#include "native3d_hd_nomath_frag_dksh.h"
+#include "native3d_hd_nomath_early_frag_dksh.h"
+#include "native3d_hd_cached_frag_dksh.h"
+#include "native3d_hd_cached_early_frag_dksh.h"
 #include "native3d_z_frag_dksh.h"
 
 /* raster3d_deko3d.c's */
@@ -110,7 +114,7 @@ static struct {
     DkDevice device;
     DkMemBlock code, params, images, corners;
     uint32_t corners_bytes;
-    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, rear_vs, rear_ps, pack;
+    DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_test_ps[3][2], rear_vs, rear_ps, pack;
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
@@ -119,6 +123,7 @@ static struct {
     int fast;    /* and the DS's textures too (hd_3d_cache: ps_fast, ps_fast_z) */
     int early;   /* hd_3d_early: two-pass polygons' translucent draws tested before shading (ps_early_z) */
     int slim;    /* hd_3d_slim: KEY_HD's polygons drawn by native3d_hd.hlsl */
+    int texprobe; /* hd_3d_texprobe: hd_test_ps's (1 no maths, 2 cached texels), 0 the real ones */
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
 } n3;
 
@@ -179,7 +184,9 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_notex_z_frag_dksh_size + native3d_ds_frag_dksh_size + native3d_ds_z_frag_dksh_size +
                                 native3d_early_z_frag_dksh_size + native3d_hd_vert_dksh_size +
                                 native3d_hd_frag_dksh_size + native3d_hd_early_frag_dksh_size +
-                                20u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_hd_nomath_frag_dksh_size + native3d_hd_nomath_early_frag_dksh_size +
+                                native3d_hd_cached_frag_dksh_size + native3d_hd_cached_early_frag_dksh_size +
+                                24u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -218,6 +225,14 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
         !khdays_nx_load_shader(n3.code, native3d_hd_frag_dksh, native3d_hd_frag_dksh_size, &n3.hd_ps, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_hd_early_frag_dksh, native3d_hd_early_frag_dksh_size,
                                &n3.hd_early_ps, &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_hd_nomath_frag_dksh, native3d_hd_nomath_frag_dksh_size,
+                               &n3.hd_test_ps[1][0], &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_hd_nomath_early_frag_dksh, native3d_hd_nomath_early_frag_dksh_size,
+                               &n3.hd_test_ps[1][1], &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_hd_cached_frag_dksh, native3d_hd_cached_frag_dksh_size,
+                               &n3.hd_test_ps[2][0], &code_at) ||
+        !khdays_nx_load_shader(n3.code, native3d_hd_cached_early_frag_dksh, native3d_hd_cached_early_frag_dksh_size,
+                               &n3.hd_test_ps[2][1], &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_vert_dksh, native3d_rear_vert_dksh_size, &n3.rear_vs,
                                &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_rear_frag_dksh, native3d_rear_frag_dksh_size, &n3.rear_ps,
@@ -949,9 +964,9 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_EARLY][0] = &n3.vs;
     shaders[SHADERS_EARLY][1] = &n3.ps_early_z;
     shaders[SHADERS_HD][0] = &n3.hd_vs;
-    shaders[SHADERS_HD][1] = &n3.hd_ps;
+    shaders[SHADERS_HD][1] = n3.texprobe != 0 ? &n3.hd_test_ps[n3.texprobe][0] : &n3.hd_ps;
     shaders[SHADERS_HD_EARLY][0] = &n3.hd_vs;
-    shaders[SHADERS_HD_EARLY][1] = &n3.hd_early_ps;
+    shaders[SHADERS_HD_EARLY][1] = n3.texprobe != 0 ? &n3.hd_test_ps[n3.texprobe][1] : &n3.hd_early_ps;
     if (was == NULL || was->shaders != s->shaders) {
         dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders[s->shaders], 2);
     }
@@ -1041,6 +1056,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     n3.early = n3.fast && frame->early != 0u; /* ps_early_z reads as ps_fast_z */
     /* native3d_hd.hlsl reads the replacements through the texture cache, its texel the nearest (smoothing off) */
     n3.slim = n3.texels && frame->slim != 0u && (frame->smooth & 1u) == 0u && frame->probe == 0u;
+    n3.texprobe = n3.slim && frame->texprobe <= 2u ? (int)frame->texprobe : 0;
     n3.probe = n3.fast ? (int)frame->probe : 0; /* the probes read through the texture cache as ps_fast */
     if (n3.texels) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 3, dkMakeTextureHandle(frame->hd_texels - 1u, 0));

@@ -25,7 +25,7 @@ OUT_DIR = os.path.join(ROOT, "port", "switch", "shaders")
 EXACT = os.path.join(ROOT, "scripts", "spirv-exact-idiv.py")
 SHADERS = ["raster3d", "compose2d", "native3d_pack", "native3d.vert", "native3d.frag", "native3d_z.frag",
            "native3d_tex.frag", "native3d_tex_z.frag", "native3d_fast.frag", "native3d_fast_z.frag", "native3d_floor.frag", "native3d_floor_z.frag",
-           "native3d_notex.frag", "native3d_notex_z.frag", "native3d_ds.frag", "native3d_ds_z.frag", "native3d_early_z.frag", "native3d_hd.vert", "native3d_hd.frag", "native3d_hd_early.frag",
+           "native3d_notex.frag", "native3d_notex_z.frag", "native3d_ds.frag", "native3d_ds_z.frag", "native3d_early_z.frag", "native3d_hd.vert", "native3d_hd.frag", "native3d_hd_early.frag", "native3d_hd_nomath.frag", "native3d_hd_nomath_early.frag", "native3d_hd_cached.frag", "native3d_hd_cached_early.frag",
            "native3d_rear.vert", "native3d_rear.frag", "onescreen"]
 # a stage's generated header suffix and GLSL extension (a name without a stage is a compute shader)
 STAGES = {"comp": "cs", "vert": "vs", "frag": "ps"}

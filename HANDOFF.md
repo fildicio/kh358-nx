@@ -65,18 +65,27 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 ## 2026-11-27 late: the four performance fixes (read first)
 
 User asked for: 1 lean DS shader, 2 decode only changed DS textures, 3 HD polygons drawn once, 4 2D as GPU quads.
-**1–3 done** (`75cfe28e`), **4 waiting on data** (user chose: bench first, then build).
+**1–3 done** (`75cfe28e`). **4 has its number** (27 Nov 16:5x run: the 2D elements cost 6.8 ms of the 2D's ~18, and
+the GPU is at the frame's budget): the next thing to build, design notes below.
 
-- **Card now**: build after the scene-robust bench (`hd_bench`, this commit) + the cut-out note fix, md5 checked.
-  `settings.ini`: `hd_3d_ds_decode = on`, `hd_3d_ds_lean = on`, `hd_3d_ds_cache = on`, `hd_bench = on`
-  (`hd_3d_cutout = off`, the bench toggles it).
-- **Next for the user**: stand ~5 min in a field (one bench cycle is ~2 min), then "check sd". Read the `bench:`
-  lines: every test now runs as 6 pairs of 30-frame slices, its own setting beside its base's (old, or
+- **Card now (27 Nov 17:15)**: build with the bench's lines split in three (`bench_switch.c`; the card's log keeps
+  239 signs a line, `present_deko3d.cpp`'s `kLogBytes`, and the one 300-sign line lost its whole tail on the first
+  run: every "saves vs base / pairs kept"), md5 `5d07e317ce4af4cc3df688e013a1947f`.
+  `settings.ini`: `hd_3d_ds_decode = on`, `hd_3d_ds_lean = on`, `hd_3d_ds_cache = on`, `hd_bench = off`,
+  `hd_3d_cutout = off` (its share measured ≈ 0: test log).
+- **The 16:5x run is read** (standing still in a field, 5.6 min: 2 bench cycles + most of a third): the test log's
+  `hd_bench` scene-robust row and "The ~34 ms frame" below. Its log: `build-switch/present-2026-11-27-bench-run.log`.
+- **Next for the user**: play normally (the bench off: no pulsing). Optional, only for the exact per-row "saves vs
+  old" numbers: `hd_bench = on`, stand still ~4 min (2 cycles) in one field, "check sd", then off again.
+- **What a bench run's lines mean**: every test now runs as 6 pairs of 30-frame slices, its own setting beside
+  its base's (old, or
   lean+cache+cutout for the 3D-part and 2D tests), 5 untimed frames at each switch; each line has the test's frame/GPU
   times, its scene (polys, native, rest, tile entries, sequences, 2D elements, sprites), its savings vs **its own**
   base slices, and how many pairs were kept + which scene count dropped the rest (>10 % apart = another scene).
   Trust a number only with most pairs kept and a field-like scene; the `cycle N done` table averages all cycles.
-  Then set `hd_bench = off`, keep the winners on.
+  Since the split each step is three lines: its times, then `vs <base>: base frame .. 3D .., saves frame .. 2D ..
+  3D .. draws ..` (positive = the test the faster), then its scene and `kept/dropped` pairs (the dropped ones'
+  markers named).
 - **1 `hd_3d_ds_lean`**: `native3d_ds_lean.hlsl` (+ `_early`) = `native3d_hd.hlsl` with `NATIVE3D_DS_LEAN`: reads
   the decoded texels as RGBA8 through descriptor `DS_RGBA 11` (raster3d `DESCRIPTORS 12`), float maths, no decode
   of its own. 3.3 KB dksh vs slim DS 9.7 KB, 21 regs, no spill. Used per picture only when every DS polygon got a
@@ -127,6 +136,31 @@ GPU time-slices the two queues, it does not run them together: **overlap is not 
 `hd_serial = on` (honest timings). GPU per frame, serial: 2D ~17.5 + 3D ~25 + picture 8.4 = ~51 ms.
 Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (17.5), then the picture.
 
+## 2026-11-27: the ~34 ms frame (task C), from the 16:5x run
+
+- **The floor is the game's own cadence.** A package is made only when the game draws a new frame (`display.c`
+  `khdays_display_vblank`: "the same frame again: nothing to draw"), and the field draws one every 2nd VBlank:
+  2 × 560190 / 33513982 s = **33.43 ms = 29.92 fps** (`rate 1.0000`: DS time = real time; 300 VBlanks per `game:`
+  line, `merged` 1 %). The cheapest row sits exactly there (`DS slim plain` 33.44). 60 fps cannot happen by design;
+  "steady 30 fps" means holding 33.43 in every scene.
+- **0.3–1.0 ms over it in the loaded rows because the GPU is full.** Per frame the three passes' spans (GPU stamps,
+  2D → 3D → picture with `hd_serial = on`) sum to 2D 17.4–18.1 + 3D 10.9 + picture 8.4 = **36.7–37.4 ms against the
+  33.4 ms period**, yet the period holds: ~3–4 ms of a frame's GPU time overlaps the next frame's (the timeline
+  measures 2D∥3D and picture∥3D, both 0.0; picture(N−1)∥2D(N) is not measured). GPU work ≈ 33 of the 33.4 ms: at the
+  limit, so a heavier scene drops frames (the 45 ms frames of the 3D = 25 ms runs).
+- **The window thread is not the limiter**: 147–149 frames per 5 s beat, 6–13 ms of CPU each (`hd: … on the window
+  thread` 5.7–7.8 ms; settle wait 3.0 = 2D 1.0 + 3D 2.0; GPU idle wait 2.8), the rest of each period in the
+  `frame_ready` wait (5 waits a frame: four 5 ms time-outs of `session_log`, then the package's wake). One hitch a
+  beat: the worst compose 43–61 ms (not found: a load, the beat's log work, or the SD commit).
+- **So the lever is GPU work**, and the order is: 2D elements (6.8: fix 4), DS slim ALU (5.4), second draws (1.7),
+  sprites (1.3); the picture pass (8.4) is a fixed cost.
+- Measurement caveats: (1) `hd: the GPU's own timeline` samples 61–73 of 300 frames, never consecutive ones: its
+  "GPU idle before the 2D" (97–128 ms) and "the picture and the 3D after it" mean nothing; the per-pass means and the
+  span are fine (the bench's GPU numbers are the same samples). (2) The 2D's measured time moves against the 3D's
+  (15.98 with `decode off`, 19.1–19.6 with the 3D plain): the DS VRAM the 3D reads seems to leave the 2D's texels
+  warm in the L2, so the 2D alone may be ~16 ms. (3) `cache` without `lean` (row 2): frame 35.1–37.8 with the
+  *shortest* span (35.7–35.9), a stall outside the GPU in that combination only (lean+cache+cutout is 33.9–34.1).
+
 ## Test log: every bottleneck test so far (field, standing still, handheld, GPU 384 MHz)
 
 | Test (setting) | Result | Verdict |
@@ -146,6 +180,7 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_3d_ds_decode` ab (`f4252fab`, 5 cycles, ±0.01) | draws **off 13.32 → on 10.97 ms** (−2.35); native 14.70 → 12.37; 826 DS polys all decoded, 0 fallback; 55 textures, 150 080 texels a frame | works, but saved ~2.4 of the ~9 ms: the per-pixel decode was only part. The "DS plain" kind had also removed the alpha test and the translucent second draw's shading, and every texel read |
 | `hd_bench` (`d4720ebf`, 4 cycles × 800 frames, field) | **fps 29.3 real** (frame 34.1 ms); GPU 2D 17.6, 3D 12.7, pic 8.4; draws 11.5 incl. decode pass 0.70. Saves vs real (draws): decode off −0.39 (worse w/o decode), DS no texel read 1.83, DS opaque 1.64, DS one texel 1.19, **DS slim plain 6.49**, HD plain 0.26, rest plain 0.28, no second draws 1.93, all plain 6.98. 2D: **no elements −7.06 ms of 2D**, no sprites 0.82, no HD tiles 0 | already ~30 fps; drops follow the 2D's cost (2D 22 ms → 27.7 fps). DS texel read is now cheap (1.8); the DS slim shader's **ALU** (≈4.6 ms: plain vs no-read) is the 3D's biggest piece, then second draws (1.9, HD replacements "not opaque"), then the decode pass (0.7, redone every frame). 2D elements (7 ms) the biggest overall |
 | `hd_3d_ds_lean` + `hd_3d_ds_cache` + bench rows (cutout re-test) + `gpu2d: quads:` log (`c71c920f`, 3 cycles) | old 29.4 fps (3D 12.4, draws 11.1). **lean: 3D −4.8…−6.0, draws −3.2…−4.2, span −6.5…−8.7, frame only −0.5** (frame ~34 ms not GPU-bound). cache: draws −2.3 but **3D +5, frame 40** (3D−draws gap 1.3→8.6 ms). cutout: **3D 34.6, 18.7 fps**. Rows after cache (decode off, plain, no elements) all degraded vs the previous bench; 2D no sprites row normal. Scene changed in cycle 1 (115→2364 polys). quads: ~12% quad-safe, ~65% indexed, ~23% layer above. **Run done while PLAYING (not standing still): cache/cutout/later rows unreliable; re-run standing still** | lean DS shader 3.3 KB vs slim 9.7 KB (float maths, RGBA8 view of decoded texels); cache re-decodes only textures whose 16 KB VRAM pages changed |
+| `hd_bench` scene-robust (`682fcaaf`; 27 Nov 16:5x, field standing still, 2 cycles + 60 % of a 3rd; scene 2337 polys all native, 11 2D elements, 128 sprites; the base sides were lost to the log cut) | **frame 33.4–34.5 ms (29.0–29.9 fps) in every row, whatever the GPU does.** GPU ms (test side; rows 5–10 against lean+cache+cutout: 2D 17.4–18.1, 3D 10.9, pic 8.4, draws 9.70, decode 0): decode off 3D 14.69 draws 13.50 (**+3.8**); DS slim plain draws 4.31 (**−5.4**); no second draws 7.98 (**−1.7**); 3D all plain 3.83 (−5.9: the plain-draw floor); 2D no elements 2D 11.30 (**−6.8**); 2D no sprites 16.80 (−1.3). Rows 1–4 (test side): lean (old+lean) draws 10.48 + decode 0.81; cache (old+cache) 9.30, polys 2082; cutout (old+cutout) 11.09; lean+cache+cutout 9.70 → cache + cutout together −0.8 = the decode pass they skip (0.81) and nothing more | decode + lean + cache = **3.8 ms of 3D GPU in this scene, keep on**; **cutout ≈ 0** (the second draws left, 1.7 ms, are alpha-tested textures it cannot skip). Left on the GPU, in order: 2D elements 6.8 (fix 4), DS slim ALU 5.4, second draws 1.7, sprites 1.3, picture 8.4. Cycle 1's first two rows caught the field's fade-in (polys 0 / 1569): stand still a few seconds before a run counts |
 | `hd_bench` scene-robust (this commit; pending on hardware) | each test = 6 pairs × (30 frames base, 30 frames test), 5 untimed at each switch; markers polys/native/rest/tile entries/sequences/2D elements/sprites; pairs >10 % apart dropped and named | the fix for the row above: cache, cutout and the later rows get real numbers standing still; also the cut-out-note bug (`opaque_known = 3` only when the setting was already on) |
 | `hd_3d_ds_probe` ab, decode on (pending) | kinds: real, one texel (same read, always a cache hit), no texel read (white opaque), opaque (real read, alpha 31); plus the decode pass's own time | splits the remaining ~6.6 ms into read locality / the read itself / alpha test + second draw |
 
@@ -166,14 +201,14 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
    (`seq: the HUD's own pictures: N of the calls drew again (M skipped), the whole pass .. (its worst ..),
    the drawing .. (its worst ..: output, WxH, quads), the hashes ..`). `hd_serial = ab` alternates per
    300-frame turn (odd: the 3D waits on the 2D's fence, even: beside it); the `gpu3d:` line says which
-   half ran. Deployed to the card (md5 checked). **To do: stand still ~3 min in a field, then read
-   `present.log`** — the settle split answers what the 33 ms waits for, the overlap numbers answer
-   queue serialisation and picture-N vs 3D-(N+1), the seq line answers the 12–20 ms "sequences".
-2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
-   (the old `seq-core` idea).
-2b. [ ] **A slim shader for the non-HD polygons** (like `native3d_hd.hlsl` for the HD ones): the common
-   case only (a DS texture's nearest texel, modulation, alpha test), the rare features (edges, toon, decal,
-   shadow, smoothing, effects) kept on `ps_fast`. Expected: 3D draws 24 -> ~5-8 ms, frame ~44 -> ~30 ms.
+   half ran. Deployed to the card (md5 checked). **Answered by the 16:5x run: "2026-11-27: the ~34 ms
+   frame"** — the settle is 3 ms and the window thread 6–13 ms; the 33.43 ms is the game's own 2-VBlank
+   cadence, and the loaded rows sit 0.3–1.0 ms over it because the GPU is at the budget.
+2. [ ] **Window-thread "sequences" (12–20 ms)**: standing still it is 0.1–0.3 ms (the 16:5x run), so it is
+   the HUD's pictures drawn again while the game moves. Find what it spends the time on; try moving it to
+   core 2 (the old `seq-core` idea). Lower priority: the window thread is not the limiter.
+2b. [x] **A slim shader for the non-HD polygons**: `hd_3d_slim_ds` (−10 ms), then `hd_3d_ds_decode` + lean
+   + cache (−3.8 ms more, 16:5x run). What is left of it: the DS slim shader's ALU, 5.4 ms a frame.
 3. [-] **HD textures as real GPU textures**: dropped, `hd_3d_texprobe` measured the whole texel cost at
    ~0.15 ms. SD `hd_3d_texprobe` back to off.
 4. [ ] **Cheaper knobs to offer the user**: GPU clock 768 MHz docked (the log shows 384); lower 3D
@@ -184,6 +219,17 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
 7. [ ] Mods still to bring (see the list below): HD cutscenes, HD menus/HUD layouts, KH2 Roxas models,
    theater BGM, HD PACK menu sounds/fonts, Twilight Town.
 8. [ ] User-side: delete the old public fork `fildicio/khdays-port-switch`.
+9. [ ] **Fix 4: 2D as GPU quads.** Its number is in (2D elements −6.8 ms of the 2D, the GPU at the frame's
+   budget): build option A (design in "the four performance fixes"), behind a `settings.ini` switch, the
+   bench's `2D no elements` row its yardstick; a bench row for it.
+10. [ ] **The GPU timeline, made honest**: `hd_timeline` samples 61–73 of 300 frames and never consecutive
+   ones (find why: `khdays_onescreen_nx_stamp`'s `waited`, or a stamp read 0), then measure
+   picture(N−1)∥2D(N): the passes sum to 37 ms against a 33.4 ms period, so ~3–4 ms overlap somewhere.
+11. [ ] **`hd_3d_ds_cache` without `hd_3d_ds_lean`**: frame 35.1–37.8 with the shortest GPU span (16:5x
+   row 2): a stall outside the GPU in that combination only. Not the shipping one, but it may hide a wait
+   the full combination pays too.
+12. [ ] **One hitch every 5 s beat** (the window thread's worst compose 43–61 ms): a load, the beat's own
+   log work, or the SD commit.
 
 ## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
 

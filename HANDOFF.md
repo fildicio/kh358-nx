@@ -46,7 +46,7 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
   but its pictures and models are only drawn once the Switch has HD 2D / GPU drawing (Phase 3).
 - Commit trailer: `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`
 
-## State at handoff (2026-11-26)
+## State at handoff (2026-11-27)
 
 Runs on hardware with HD (`hd_picture`, `hd_3d`, `hd_2d`), about 30 fps docked at best. Repo is the private
 `fildicio/kh358-nx`; `main` is local and ahead, push only when the user asks.
@@ -62,11 +62,27 @@ Frame cost in the field (`present.log`; the last run starts at the last `setting
 - `hd_3d_cutout` (cut-out HD textures drawn once): **no gain**, off. The second pass is already cheap.
 - Conclusion: the HD texel reads (~10 ms) and blending are the 3D cost, not shader size or pass count.
 
+## 2026-11-27 findings (read first)
+
+- `hd_2d_probe = ab` (commit `6ff1123d`, parts left out on the CPU; the first shader-side probe
+  `23136cc9` made compose2d 277 KB and faulted the GPU at the title: keep test code out of shaders):
+  2D real 21.4 ms, **no elements 11 ms**, no HD tiles 21 ms, no sprites 21 ms. The 22 HD elements were
+  half the 2D: each pixel looped over all of them 5 times.
+- Fix `559344a0`: per-row element bitmasks (`KD_ELEMENT_ROW`, after the sprite rows, under `hd_2d_rows`).
+  Deployed with `hd_2d_ab = on` (rows on/off alternate), `hd_2d_probe = off`. **Not yet measured.**
+- **Big catch:** the whole frame did NOT get faster when the 2D lost 10 ms (45.5 ms vs 42.8 ms real).
+  Frame ≈ "settle wait" 33 ms + window thread 12 ms (picture 12.2 ms on the window thread, GPU picture
+  8.5 ms). The 3D GPU (`gpu3d: native 25.2`, draws 23.8 ms) is the critical path, the 2D runs alongside.
+  So 2D work alone won't raise fps; the 3D draws and the settle → picture chain are what to attack.
+
 ## To do, in order
 
-1. [ ] **2D sprites as GPU quads** (`compose2d_deko3d.c`): today every 2D pixel walks the sprites in a
-   compute-style pixels pass (21–39 ms). Draw each sprite/BG tile as a textured quad with blending instead.
-   Multi-day job; start with sprites only, behind a new `hd_2d_quads = ab` switch, and compare times.
+1. [ ] **Measure `559344a0`** (`gpu2d: hd_2d_ab` lines: rows on vs off, same spot), check the HUD looks
+   the same. If good, leave `hd_2d_ab = off`, `hd_2d_rows = on`.
+1b. [ ] **Why is the frame 45 ms when the 3D GPU is 25 ms?** Map the timeline: settle wait (what it waits
+   for: 3D fence, 2D fence, or both?), picture 12.2 ms on the window thread vs 8.5 ms GPU. Look for
+   serialisation: 2D and 3D queues sharing the GPU, the picture waiting for both, no overlap of frame N's
+   picture with frame N+1's 3D. Add timing lines before changing anything.
 2. [ ] **Window-thread "sequences" (12–20 ms)**: find what it spends the time on; try moving it to core 2
    (the old `seq-core` idea).
 3. [ ] **HD textures as real GPU textures** (tiled `DkImage` with mips, sampled by `native3d_hd.hlsl`).

@@ -26,6 +26,9 @@ typedef struct KhdaysNative3dNxFrame {
     uint32_t early;       /* hd_3d_early: the translucent draws' tests before their shading */
     uint32_t split;       /* hd_3d_split: 1 HD plain, 2 DS slim plain, 3 the rest plain, 4 no second draws, 5 all plain */
     uint32_t probe;       /* hd_3d_probe: 1 plain (native3d_floor.hlsl), 2 no textures, 3 the DS's textures */
+    /* hd_3d_ds_decode: the decoded DS textures' buffer texture descriptor + 1 (khdays_native3d_nx_ds_texels's
+     * words), set before prepare; 0: each pixel decodes its texel */
+    uint32_t ds_texels;
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
 } KhdaysNative3dNxFrame;
@@ -66,6 +69,13 @@ enum { NX_SLIM_HD, NX_SLIM_DS, NX_SLIM_W, NX_SLIM_DECAL, NX_SLIM_TOON, NX_SLIM_S
        NX_SLIM_UNTEXTURED, NX_SLIM_EDGES, NX_SLIM_OTHER, NX_SLIM_COUNT };
 extern unsigned khdays_native3d_nx_slim[NX_SLIM_COUNT];
 extern uint32_t khdays_native3d_nx_why_tex;
+
+/* hd_3d_ds_decode: the block (NULL: none) and where in it the decoded texels are, for their buffer texture */
+DkMemBlock khdays_native3d_nx_ds_texels(uint32_t *offset, uint32_t *words);
+/* hd_3d_ds_decode's counts (raster3d_deko3d.c logs and clears them): the polygons whose texture was decoded and
+ * those each pixel decodes (the block or the table full), the jobs and their texels */
+enum { NX_DS_DECODED, NX_DS_PIXELS, NX_DS_FULL, NX_DS_JOBS, NX_DS_TEXELS, NX_DS_COUNT };
+extern unsigned khdays_native3d_nx_ds[NX_DS_COUNT];
 
 /* Whether the native 3D runs with Z-cull (hd_zcull with hd_depth24): its queue must allow it. */
 int khdays_native3d_nx_zcull(void);

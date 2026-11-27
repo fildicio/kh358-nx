@@ -164,7 +164,7 @@ static const char settings_default_file[] =
     "hd_3d_cutout = off     # on (with hd_3d_once): 3D polygons whose HD texture is cut out (each texel clear or solid, like leaves and fences) drawn in one pass, not two; its far, smaller copies keep hard edges (faster 3D); ab: one and two passes in turn every 300 frames, each timed in the log\n"
     "hd_2d_probe = off      # test: ab: the 2D real, without the port's elements, without HD tiles and without sprites in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_slim_ds = off    # on (with hd_3d_slim): the 3D polygons without an HD texture by a slim shader too (the 3D's biggest cost); ab: on and off in turn every 300 frames, each timed in the log\n"
-    "hd_3d_split = off      # test: ab: the 3D real, HD polygons plain, others plain, all plain, one target written in turn every 300 frames, each timed in the log; off: real\n"
+    "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
 

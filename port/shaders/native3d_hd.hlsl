@@ -11,6 +11,9 @@ ByteAddressBuffer polys : register(t0, space0);
 ByteAddressBuffer verts : register(t1, space0);
 ByteAddressBuffer vram : register(t2, space0);
 ByteAddressBuffer hd : register(t3, space0);
+// hd_3d_ds_decode: a word a polygon, its texture's first word in ds_texels (native3d_ds_decode.hlsl), or none
+ByteAddressBuffer ds_slots : register(t4, space0);
+#define NO_SLOT 0xffffffffu
 #else
 ByteAddressBuffer polys : register(t0, space2);
 ByteAddressBuffer verts : register(t1, space2);
@@ -21,6 +24,8 @@ Buffer<uint> hd_texels : register(t3, space2);
 // the DS's texture memory through the texture cache, as native3d_fast.hlsl's
 Buffer<uint> vram_texels : register(t4, space2);
 #define VRAM_WORD(byte) vram_texels[(byte) >> 2]
+// hd_3d_ds_decode's: the picture's DS textures decoded, a word a texel
+Buffer<uint> ds_texels : register(t5, space2);
 #endif
 #endif
 
@@ -34,7 +39,8 @@ struct Corner {
     float2 st : TEXCOORD0;                       // the texture coordinates, 16ths of a texel
     noperspective float z : TEXCOORD1;           // z over w, linear over the screen
     nointerpolation uint3 entry : TEXCOORD2;     // the replacement's first texel, width, height (hd_level's); KEY_DS:
-                                                 // the polygon's TEXIMAGE_PARAM, PLTT_BASE, whether it is textured
+                                                 // the polygon's TEXIMAGE_PARAM, PLTT_BASE, 1 textured (0 not), or its
+                                                 // texture's first word in ds_texels, TEXIMAGE_PARAM, 2 (decoded)
     nointerpolation float4 size : TEXCOORD3;     // the texture's width and height (ss, ts), the replacement's texels
                                                  // a texel of it, its last smaller copy (hd_levels)
     nointerpolation uint info : TEXCOORD4;       // bits 0-1 the draw's pixels, 2-5 repeat s, t and flip s, t, 6 fog,
@@ -48,7 +54,10 @@ Corner vs_main(uint2 c : TEXCOORD0)
     const Polygon p = polygon_at(c.y & 0x3fffffffu);
     // KEY_HD's polygons have a replacement, KEY_DS's none (polygon_color's two kinds of texel)
     const bool textured = ((p.tex >> 26) & 7u) != 0u && (disp3dcnt & 1u) != 0u;
-    const uint4 e = p.replacement >= 0 ? HD_WORD4((uint)p.replacement * 16u) : uint4(p.tex, p.pltt, textured ? 1u : 0u, 0u);
+    const uint slot = p.replacement < 0 && textured ? ds_slots.Load((c.y & 0x3fffffffu) * 4u) : NO_SLOT;
+    const uint4 e = p.replacement >= 0 ? HD_WORD4((uint)p.replacement * 16u)
+                    : slot != NO_SLOT  ? uint4(slot, p.tex, 2u, 0u)
+                                       : uint4(p.tex, p.pltt, textured ? 1u : 0u, 0u);
     const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
     Corner o;
     const float depth = clamp(v.z * 0.5f + 8388096.0f / 16777216.0f, 0.0f, 1.0f);
@@ -105,9 +114,18 @@ Targets ps_main(Corner i)
 #endif
     {
 #if defined(NATIVE3D_SLIM_DS)
-        // polygon_color's texel of the DS's own texture (texel(): the nearest, wrapped by the polygon's TEXIMAGE_PARAM);
-        // untextured, white and solid
-        const uint tx = i.entry.z != 0u ? texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y)) : 0x1f7fffu;
+        // polygon_color's texel of the DS's own texture (texel(): the nearest, wrapped by the polygon's TEXIMAGE_PARAM),
+        // decoded this picture (one read) or here; untextured, white and solid
+        uint tx = 0x1f7fffu;
+        if (i.entry.z == 2u) {
+            const uint param = i.entry.y;
+            const int ss = 8 << ((param >> 20) & 7u), ts = 8 << ((param >> 23) & 7u);
+            const int s = wrap((int)floor(st.x), ss, (param >> 16) & 1u, (param >> 18) & 1u);
+            const int t = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
+            tx = ds_texels[i.entry.x + (uint)(t * ss + s)];
+        } else if (i.entry.z != 0u) {
+            tx = texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y));
+        }
         const int4 t = int4(channel5((int)(tx & 31u)), channel5((int)((tx >> 5) & 31u)), channel5((int)((tx >> 10) & 31u)),
                             (int)((tx >> 16) & 31u));
 #else

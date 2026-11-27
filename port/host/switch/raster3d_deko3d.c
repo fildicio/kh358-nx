@@ -98,9 +98,10 @@ static struct {
     int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
 
-#define DESCRIPTORS 10
+#define DESCRIPTORS 11
 #define HD_TEXELS 8   /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
 #define VRAM_TEXELS 9 /* hd_3d_cache: the texture and palette slots (AT_VRAM) as a buffer texture */
+#define DS_TEXELS 10  /* hd_3d_ds_decode: the picture's DS textures decoded (native3d_ds_decode.hlsl), a word a texel */
 
 /* the targets' pixels: the widest picture at 1, or the HD picture's at the largest N asked before they were made */
 static int largest = 1, target_w, target_h;
@@ -495,6 +496,30 @@ static unsigned split_kind(void)
     return setting == 2 ? cache_turn % 6u : setting != 0 ? 5u : 0u;
 }
 
+/* hd_3d_ds_decode this frame (ab: odd turns, cache_turn's) */
+static int ds_decode_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_ds_decode;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
+/* hd_3d_ds_decode: descriptor DS_TEXELS + 1 (made once), 0 off or without the native 3D's block */
+static uint32_t ds_texels(void)
+{
+    static int made;
+    uint32_t offset, words;
+    DkMemBlock block;
+    if (!ds_decode_on() || (block = khdays_native3d_nx_ds_texels(&offset, &words)) == NULL) {
+        return 0u;
+    }
+    if (!made) {
+        made = 1;
+        describe_words(DS_TEXELS, block, offset, words);
+        log_present("gpu3d: hd_3d_ds_decode: the slim DS polygons' textures decoded once a picture (%u words)", words);
+    }
+    return DS_TEXELS + 1u;
+}
+
 static int cache_texels(void)
 {
     static int vram_made, said;
@@ -575,6 +600,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.tex = p->tex;
     frame.cutout = cutout_on() ? 1u : 0u;
     frame.split = split_kind();
+    frame.ds_texels = nx.native ? ds_texels() : 0u;
     for (int i = 0; i < 16; ++i) {
         frame.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
     }
@@ -855,6 +881,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
+                    : khdays_switch_settings()->hd_3d_ds_decode == 2 ? (ds_decode_on() ? " (hd_3d_ds_decode ab: on)" : " (hd_3d_ds_decode ab: off)")
                     : khdays_switch_settings()->hd_3d_slim_ds == 2 ? (slim_ds_on() ? " (hd_3d_slim_ds ab: on)" : " (hd_3d_slim_ds ab: off)")
                     : khdays_switch_settings()->hd_3d_slim == 2 ? (slim_on() ? " (hd_3d_slim ab: on)" : " (hd_3d_slim ab: off)")
                     : khdays_switch_settings()->hd_3d_early == 2 ? (early_on() ? " (hd_3d_early ab: on)" : " (hd_3d_early ab: off)")
@@ -893,6 +920,14 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
             memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));
         }
+        if (khdays_native3d_nx_ds[NX_DS_DECODED] + khdays_native3d_nx_ds[NX_DS_PIXELS] > 0u) {
+            const unsigned *d = khdays_native3d_nx_ds;
+            log_present("gpu3d: hd_3d_ds_decode (per frame): %u DS polygons read decoded texels, %u decode their own "
+                        "(%u textures past the limits); %u textures, %u texels decoded",
+                        d[NX_DS_DECODED] / 300u, d[NX_DS_PIXELS] / 300u, d[NX_DS_FULL] / 300u, d[NX_DS_JOBS] / 300u,
+                        d[NX_DS_TEXELS] / 300u);
+        }
+        memset(khdays_native3d_nx_ds, 0, sizeof(khdays_native3d_nx_ds));
         memset(khdays_native3d_nx_why, 0, sizeof(khdays_native3d_nx_why));
         ++cache_turn;
         memset(&timing, 0, sizeof(timing));

@@ -37,7 +37,7 @@ static const KhdaysBenchStep steps[] = {
 #define TEST 1
 
 static const char *const marker_name[BENCH_MARKERS] = {"polys",        "native", "rest",   "tiles",
-                                                       "sequences",    "2D elements", "sprites"};
+                                                       "seqs",   "elems",  "sprites"};
 
 static int cursor = 2; /* the slice now: a test's row * 2 + its side (a control slice gives its base's row); row 1 is the
                         * first test, row 0 its base */
@@ -147,19 +147,23 @@ static void log_step(int s)
         return;
     }
     const double frame = mean(s, TEST, BENCH_FRAME);
+    /* three lines: the card's log cuts a line at 239 signs (present_deko3d.cpp's kLogBytes), and one line with
+     * all of a step came to 300: its end -- the savings and the pairs kept -- never reached the card (27 Nov) */
     log_present("bench: %-17s frame %5.2f (%4.1f fps) | GPU 2D %5.2f 3D %5.2f pic %5.2f span %5.2f draws %5.2f "
-                "decode %4.2f | scene polys %.0f native %.0f rest %.0f tile entries %.0f sequences %.0f 2D elements "
-                "%.0f sprites %.0f | vs %s (frame %5.2f 3D %5.2f): frame %+5.2f 2D %+5.2f 3D %+5.2f draws %+5.2f | "
-                "%u of %u pairs kept, %u frames%s",
+                "decode %4.2f",
                 steps[s].name, frame, frame > 0.0 ? 1000.0 / frame : 0.0, mean(s, TEST, BENCH_2D),
                 mean(s, TEST, BENCH_3D), mean(s, TEST, BENCH_PIC), mean(s, TEST, BENCH_SPAN),
-                mean(s, TEST, BENCH_DRAWS), mean(s, TEST, BENCH_DECODE), scene_mean(s, TEST, BENCH_POLYS),
-                scene_mean(s, TEST, BENCH_NATIVE), scene_mean(s, TEST, BENCH_REST), scene_mean(s, TEST, BENCH_TILES),
-                scene_mean(s, TEST, BENCH_SEQS), scene_mean(s, TEST, BENCH_ELEMS), scene_mean(s, TEST, BENCH_SPRITES),
-                steps[b].name, mean(s, CONTROL, BENCH_FRAME), mean(s, CONTROL, BENCH_3D),
+                mean(s, TEST, BENCH_DRAWS), mean(s, TEST, BENCH_DECODE));
+    log_present("bench:   %-17s vs %s: base frame %5.2f 3D %5.2f, saves frame %+5.2f 2D %+5.2f 3D %+5.2f draws %+5.2f",
+                steps[s].name, steps[b].name, mean(s, CONTROL, BENCH_FRAME), mean(s, CONTROL, BENCH_3D),
                 mean(s, CONTROL, BENCH_FRAME) - frame, mean(s, CONTROL, BENCH_2D) - mean(s, TEST, BENCH_2D),
                 mean(s, CONTROL, BENCH_3D) - mean(s, TEST, BENCH_3D),
-                mean(s, CONTROL, BENCH_DRAWS) - mean(s, TEST, BENCH_DRAWS), kept[s], kept[s] + dropped[s],
+                mean(s, CONTROL, BENCH_DRAWS) - mean(s, TEST, BENCH_DRAWS));
+    log_present("bench:   %-17s scene polys %.0f native %.0f rest %.0f tiles %.0f seq %.0f elems %.0f sprites %.0f | "
+                "%u/%u pairs kept, %u frames%s",
+                steps[s].name, scene_mean(s, TEST, BENCH_POLYS), scene_mean(s, TEST, BENCH_NATIVE),
+                scene_mean(s, TEST, BENCH_REST), scene_mean(s, TEST, BENCH_TILES), scene_mean(s, TEST, BENCH_SEQS),
+                scene_mean(s, TEST, BENCH_ELEMS), scene_mean(s, TEST, BENCH_SPRITES), kept[s], kept[s] + dropped[s],
                 count[s][TEST][BENCH_FRAME], why);
 }
 

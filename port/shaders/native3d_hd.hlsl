@@ -1,5 +1,6 @@
-// native3d.hlsl's vs_main() and ps_main() for its commonest polygon alone (the Switch's hd_3d_slim, native3d_deko3d.c
-// KEY_HD): a replacement texture (HD) modulated by the vertex colour, alpha 1-31 (a mod's model's times its vertex
+// native3d.hlsl's vs_main() and ps_main() for its commonest polygons alone (the Switch's hd_3d_slim, native3d_deko3d.c
+// KEY_HD; with NATIVE3D_SLIM_DS hd_3d_slim_ds's KEY_DS, the DS's own texture or none): a replacement texture (HD)
+// modulated by the vertex colour, alpha 1-31 (a mod's model's times its vertex
 // alpha), no KH2 effect, no edge marking, the Z buffer's depth (native3d_z.hlsl), smoothing off. The vertex shader reads the polygon and its
 // replacement's entry once a corner and hands them over flat, so a pixel reads one texel and none of the list; the same
 // targets as native3d.hlsl's, the same values for these polygons.
@@ -16,6 +17,11 @@ ByteAddressBuffer verts : register(t1, space2);
 ByteAddressBuffer vram : register(t2, space2);
 Buffer<uint> hd_texels : register(t3, space2);
 #define HD_WORD(byte) hd_texels[(byte) >> 2]
+#if defined(NATIVE3D_SLIM_DS)
+// the DS's texture memory through the texture cache, as native3d_fast.hlsl's
+Buffer<uint> vram_texels : register(t4, space2);
+#define VRAM_WORD(byte) vram_texels[(byte) >> 2]
+#endif
 #endif
 
 #include "native3d_params.hlsli"
@@ -27,7 +33,8 @@ struct Corner {
     float4 shade : COLOR0;                       // the vertex colour (0-63 a channel), a mod's vertex alpha
     float2 st : TEXCOORD0;                       // the texture coordinates, 16ths of a texel
     noperspective float z : TEXCOORD1;           // z over w, linear over the screen
-    nointerpolation uint3 entry : TEXCOORD2;     // the replacement's first texel, width, height (hd_level's)
+    nointerpolation uint3 entry : TEXCOORD2;     // the replacement's first texel, width, height (hd_level's); KEY_DS:
+                                                 // the polygon's TEXIMAGE_PARAM, PLTT_BASE, whether it is textured
     nointerpolation float4 size : TEXCOORD3;     // the texture's width and height (ss, ts), the replacement's texels
                                                  // a texel of it, its last smaller copy (hd_levels)
     nointerpolation uint info : TEXCOORD4;       // bits 0-1 the draw's pixels, 2-5 repeat s, t and flip s, t, 6 fog,
@@ -39,7 +46,9 @@ Corner vs_main(uint2 c : TEXCOORD0)
 {
     const Vertex v = vertex_at((int)c.x);
     const Polygon p = polygon_at(c.y & 0x3fffffffu);
-    const uint4 e = HD_WORD4((uint)p.replacement * 16u);
+    // KEY_HD's polygons have a replacement, KEY_DS's none (polygon_color's two kinds of texel)
+    const bool textured = ((p.tex >> 26) & 7u) != 0u && (disp3dcnt & 1u) != 0u;
+    const uint4 e = p.replacement >= 0 ? HD_WORD4((uint)p.replacement * 16u) : uint4(p.tex, p.pltt, textured ? 1u : 0u, 0u);
     const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
     Corner o;
     const float depth = clamp(v.z * 0.5f + 8388096.0f / 16777216.0f, 0.0f, 1.0f);
@@ -48,7 +57,8 @@ Corner vs_main(uint2 c : TEXCOORD0)
     o.st = float2(v.s, v.t);
     o.z = v.z;
     o.entry = e.xyz;
-    o.size = float4(ss, ts, max((float)e.y / ss, (float)e.z / ts), (float)hd_levels(e));
+    o.size = p.replacement >= 0 ? float4(ss, ts, max((float)e.y / ss, (float)e.z / ts), (float)hd_levels(e))
+                                : float4(ss, ts, 1.0f, 0.0f);
     o.info = (c.y >> 30) | ((p.tex >> 16) & 15u) << 2 | ((p.attr >> 15) & 1u) << 6 | (((uint)p.flags >> 3) & 1u) << 7 |
              ((p.attr >> 24) & 63u) << 8 | ((uint)p.flags & G3D_MOD) << 12 | ((p.attr >> 16) & 31u) << 16;
     return o;
@@ -94,6 +104,13 @@ Targets ps_main(Corner i)
     return o;
 #endif
     {
+#if defined(NATIVE3D_SLIM_DS)
+        // polygon_color's texel of the DS's own texture (texel(): the nearest, wrapped by the polygon's TEXIMAGE_PARAM);
+        // untextured, white and solid
+        const uint tx = i.entry.z != 0u ? texel(i.entry.x, i.entry.y, (int)floor(st.x), (int)floor(st.y)) : 0x1f7fffu;
+        const int4 t = int4(channel5((int)(tx & 31u)), channel5((int)((tx >> 5) & 31u)), channel5((int)((tx >> 10) & 31u)),
+                            (int)((tx >> 16) & 31u));
+#else
         // hd_texel's nearest texel
         const float ss = i.size.x, ts = i.size.y;
         const float ws = wrapf(st.x, ss, (i.info >> 2) & 1u, (i.info >> 4) & 1u);
@@ -103,6 +120,7 @@ Targets ps_main(Corner i)
         const uint4 l = hd_level(uint4(i.entry, 0u), (int)round(lod));
         const float u = ws * (float)l.y / ss, v = wt * (float)l.z / ts;
         const int4 t = hd_at(l, clamp((int)floor(u), 0, (int)l.y - 1), clamp((int)floor(v), 0, (int)l.z - 1));
+#endif
         // polygon_color's modulation, its divisions by powers of two as shifts (all of it at or above 0)
         const int cmax = fine != 0u ? 255 : 63, shift = fine != 0u ? 8 : 6;
         const float vscale = fine != 0u ? 255.0f / 63.0f : 1.0f;

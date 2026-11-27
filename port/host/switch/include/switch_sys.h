@@ -105,7 +105,8 @@ typedef struct {
     int hd_3d_probe;      /* test: the 3D's pixels only their vertex colour (1), or real, that, untextured and DS-textured in turn (2) */
     int hd_3d_cutout;     /* native 3D: an HD texture all clear or solid texels has its smaller copies' alpha rounded, drawn once (2: once and twice in turn, a test) */
     int hd_2d_probe;      /* test (2): the 2D real, without elements, without HD tiles and without sprites in turn, each timed */
-    int hd_3d_split;   /* test (2): the 3D real, its HD polygons plain, the others plain, all plain, and only target 0 written in turn */
+    int hd_3d_split;      /* test (2): the 3D real, its HD polygons plain, the others plain, all plain, and only target 0 written in turn */
+    int hd_3d_slim_ds;    /* native 3D: hd_3d_slim's kind of polygon without a replacement by a slim shader too (2: on and off in turn, a test) */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

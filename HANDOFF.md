@@ -144,11 +144,12 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
 - [ ] **Twilight Town** (`data/mods/Twilight Town`, 404 MB): KH2 Twilight Town maps (tt02-tt37) replacing 13
   of Days's `tt` rooms: `files/mi/wd/wd_tt` (the world rebuilt, new collisions), `graphics/mi/wd/wd_tt#*/mdl`
   (gltf + PNGs, 200 MB), `studio/` (sources, 202 MB, the port ignores it: leave off the card).
-  **Do not stage before Phase 3**: the CPU path draws the DS rooms, but `wd_tt`'s KH2 collisions would
-  still load (invisible floors/walls). Stage `files/` + `graphics/` once the GPU draws replaced rooms.
+  Now testable (2026-11-27): mod models go through the port's g3d (`models.cpp` -> `khdays_g3d_clip_polygon`),
+  which the native 3D draws on the GPU. Stage `files/` + `graphics/` (not `studio/`) as its own test run, after the
+  30 fps work; watch RAM (200 MB of PNGs), load hitches and the 3D's GPU time (KH2 maps have far more polygons).
 - [ ] **HD PACK menus/HUD layouts** (5 languages): need HD 2D / GPU drawing (Phase 3).
 - [ ] **HD PACK KH2 models**: Roxas only (outfits/forms, `P_EX110`/`W_EX010` motions), his keyblades
-  (`ro_w*`), treasure boxes per world, prizes. Need GPU drawing (Phase 3).
+  (`ro_w*`), treasure boxes per world, prizes. Same path as Twilight Town: testable now, one at a time.
 - [ ] **HD cutscenes** (`data/cutscenes/cinematics`, 6 GB): 140 `.mp4` + subtitles + 105 theater
   BGM `.ogg` (`music/`). Need the HD movie player (Phase 4).
   Videos are 131x 720p, 2x 1080p, 7x 912x512 (avg 5.4 Mbps): re-encode H.264 720p ~2.5-3 Mbps (~3 GB);

@@ -95,6 +95,7 @@ void disable(const char *why)
     program = {};
     khdays_log("kh2 mission panel: %s; retaining Days panel", why);
     khdays_ui_changed();
+    khdays_ui_part_mark(KHDAYS_UI_TEXT);
 }
 Bounds frame_bounds(const seq::SequenceFrame &f)
 {
@@ -754,6 +755,7 @@ extern "C" void khdays_ui_mission_panel_frame(unsigned frame)
         settings_generation = khdays_hud_settings_generation();
         last_text.clear();
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
     }
     now = frame;
     khdays_situation_take(&context, frame);
@@ -769,8 +771,10 @@ extern "C" void khdays_ui_mission_panel_frame(unsigned frame)
         last_text.clear();
     }
     epoch = e;
-    if (enabled() && (active || (allowed && visible())))
+    if (enabled() && (active || (allowed && visible()))) {
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
+    }
 }
 extern "C" void khdays_ui_mission_panel_emit(void)
 {

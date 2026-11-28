@@ -165,6 +165,7 @@ void disable(const char *reason)
     for (auto &cells : upper_art_cells)
         cells.fill({});
     khdays_ui_changed();
+    khdays_ui_part_mark(KHDAYS_UI_TEXT);
     khdays_log("kh2 information: %s; keeping the Days banner", reason);
 }
 void close(Window &s)
@@ -212,6 +213,7 @@ void observe(int engine, const unsigned short *text, bool force)
         m.present = present;
         m.restored = false;
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
     }
 }
 void draw(Window &s)
@@ -329,8 +331,10 @@ extern "C" void khdays_ui_information_frame(unsigned frame)
                          context.camp_screen == KHDAYS_CAMP_NONE && !overlay(8) && !overlay(25) && !overlay(26) &&
                          !overlay(27) && !event && !(context.mission_start >= 9 && context.mission_start <= 11) &&
                          (!held || context.pause_mode);
-    if (allowed != context_allowed || (enabled && (windows[0].active || windows[1].active)))
+    if (allowed != context_allowed || (enabled && (windows[0].active || windows[1].active))) {
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
+    }
     context_allowed = allowed;
 }
 extern "C" void khdays_ui_information_message(const unsigned short *text)
@@ -358,6 +362,7 @@ extern "C" void khdays_ui_information_reset(void)
         s.previous = now;
     }
     khdays_ui_changed();
+    khdays_ui_part_mark(KHDAYS_UI_TEXT);
     khdays_log("kh2 information: caption context reset (%u)", epoch);
 }
 extern "C" unsigned khdays_ui_information_epoch(void)
@@ -374,6 +379,7 @@ extern "C" void khdays_ui_information_hold(int value, int leaving)
         ++messages[1].generation;
         messages[1].restored = true;
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
     }
 }
 extern "C" void khdays_ui_information_begin(void)

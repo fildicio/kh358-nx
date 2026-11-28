@@ -142,8 +142,10 @@ extern "C" void khdays_ui_kh2_party_frame(unsigned frame)
                               : low   ? gauge::HpGaugeStatus::Alert
                                       : gauge::HpGaugeStatus::Normal;
         }
-        if (was || s.valid)
+        if (was || s.valid) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
     }
     previous_frame = frame;
 }
@@ -241,6 +243,7 @@ extern "C" int khdays_ui_kh2_party_parent(int slot, KhdaysHudParent *out)
         config.enabled = s.valid = s.seen = false;
         s.program = {};
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
         return 0;
     }
 }

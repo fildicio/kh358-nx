@@ -121,8 +121,10 @@ extern "C" void khdays_ui_kh2_enemy_frame(unsigned frame)
             }
         }
     }
-    if (was || valid)
+    if (was || valid) {
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    }
     previous_frame = frame;
 }
 

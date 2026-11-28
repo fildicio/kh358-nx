@@ -67,6 +67,7 @@ struct Notification {
         pending = active = started = native = false;
         program = {};
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
         khdays_log("kh2 %s: %s; keeping the Days notification", name, why);
     }
     void load()
@@ -203,6 +204,7 @@ struct Notification {
             }
         }
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_TEXT);
     }
     void frame(unsigned frame)
     {
@@ -218,8 +220,10 @@ struct Notification {
         // The existing native-panel reset hook advances this epoch across map/HUD recreation.
         const unsigned epoch = khdays_ui_information_epoch();
         if (!field || !configured() || frame < previous || context_epoch != epoch) {
-            if (active || pending || started)
+            if (active || pending || started) {
                 khdays_ui_changed();
+                khdays_ui_part_mark(KHDAYS_UI_TEXT);
+            }
             if (started || retiring)
                 native_cells.fill({});
             pending = active = started = native = false;
@@ -236,8 +240,10 @@ struct Notification {
         // Hiding the HUD does not dismiss its native notification or repeat its request on return.
         if (!allowed) {
             program = {};
-            if (was_allowed)
+            if (was_allowed) {
                 khdays_ui_changed();
+                khdays_ui_part_mark(KHDAYS_UI_TEXT);
+            }
         }
         context_epoch = epoch;
         if (active && !khdays_link_paused() && frame >= previous)
@@ -252,10 +258,13 @@ struct Notification {
                     suppress(i >= 32 * 24 ? 3 : 1, int(xy % 32), int(xy / 32));
                 }
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_TEXT);
             retiring = std::any_of(native_cells.begin(), native_cells.end(), [](const auto &c) { return c.valid; });
         }
-        if (enabled() && (active || pending))
+        if (enabled() && (active || pending)) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_TEXT);
+        }
     }
     void begin()
     {

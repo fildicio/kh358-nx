@@ -59,6 +59,7 @@ extern "C" void khdays_ui_hud_settings_frame(void)
         previous = generation;
         khdays_ui_text_settings_changed();
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
     }
 }
 

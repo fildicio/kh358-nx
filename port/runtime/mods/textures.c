@@ -662,6 +662,19 @@ void khdays_textures_shown(const KhdaysG3dList *list)
 
 static void mark(KhdaysG3dPolygon *polys, int32_t n)
 {
+    /* the same (texture, palette) as one a moment ago answers again: a list's polygons
+     * come mostly of a few materials, and each answer is kept until the seen table
+     * grows, when it could change (seen_find's own hash probe is what this saves) */
+    enum { MEMO = 64, MEMO_MASK = MEMO - 1 };
+    static struct {
+        u32 param, pltt;
+        int replacement;
+    } memo[MEMO];
+    static int memo_seen = -1;
+    if (memo_seen != nseen) {
+        memset(memo, 0xff, sizeof(memo));
+        memo_seen = nseen;
+    }
     for (int i = 0; i < n; ++i) {
         KhdaysG3dPolygon *p = &polys[i];
         const u32 param = p->tex & 0x3ff0ffffu;
@@ -676,8 +689,21 @@ static void mark(KhdaysG3dPolygon *polys, int32_t n)
             p->replacement = khdays_texture_banks_replacement(KHDAYS_G3D_BANK_OF(p->replacement), p->tex, p->pltt);
             continue;
         }
-        s = format == 0 || nseen == 0 ? NULL : seen_find(param, format == 7 ? 0 : p->pltt);
+        if (format == 0) {
+            p->replacement = -1; /* no texture to name */
+            continue;
+        }
+        const u32 pltt = format == 7 ? 0u : p->pltt;
+        const u32 slot = (param * 2654435761u ^ pltt * 40503u) & (u32)MEMO_MASK;
+        if (memo[slot].param == param && memo[slot].pltt == pltt) {
+            p->replacement = memo[slot].replacement;
+            continue;
+        }
+        s = nseen == 0 ? NULL : seen_find(param, pltt);
         p->replacement = s != NULL ? s->replacement : -1;
+        memo[slot].param = param;
+        memo[slot].pltt = pltt;
+        memo[slot].replacement = p->replacement;
     }
 }
 

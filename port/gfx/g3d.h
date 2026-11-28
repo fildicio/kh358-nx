@@ -133,6 +133,31 @@ int khdays_g3d_finish(const KhdaysG3dList *from, const KhdaysG3dPreVertex *verti
  * from a draw of `resource`, until khdays_g3d_draw_end -- their key (above). */
 void khdays_g3d_draw_begin(const void *resource);
 
+/* KHDAYS_MODEL_ALIKE (runtime/mods/models.cpp): the polygons one model draw sent, kept
+ * to be sent again as they are while the draw's inputs hold. Between khdays_g3d_replay_mark
+ * and khdays_g3d_replay_take they are recorded off the list being built; khdays_g3d_replay_put
+ * sends them again, their places in the list rebased, the draw's ordinal restored, the
+ * character-shadow captures retaken for them. */
+typedef struct KhdaysG3dReplay {
+    int valid;
+    int32_t poly_base, vert_base, pre_base, pre_vert_base; /* where the draw's range began */
+    int32_t npolys, nverts, npre, npre_verts;
+    uint32_t ordinal; /* g.draw_ordinal where the draw's range ended */
+    KhdaysG3dPolygon *polys, *pre;
+    KhdaysG3dVertex *verts;
+    KhdaysG3dPreInfo *pre_info;
+    KhdaysG3dPreVertex *pre_verts;
+} KhdaysG3dReplay;
+
+void khdays_g3d_replay_init(KhdaysG3dReplay *replay);
+void khdays_g3d_replay_free(KhdaysG3dReplay *replay);
+void khdays_g3d_replay_mark(KhdaysG3dReplay *replay);
+int khdays_g3d_replay_take(KhdaysG3dReplay *replay);
+int khdays_g3d_replay_put(const KhdaysG3dReplay *replay);
+/* The 3D state a model draw's vertex colours and screen places depend on, beside its own
+ * matrices and material: the lights, the tint, the viewport, the widen, the shininess. */
+uint64_t khdays_g3d_draw_fingerprint(void);
+
 /* The texture bank the textures sent from now on are in (runtime/display/texture_banks.h): 0 the DS's
  * VRAM. */
 void khdays_g3d_texture_bank(int32_t bank);

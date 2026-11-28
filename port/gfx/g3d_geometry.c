@@ -1111,6 +1111,161 @@ int khdays_g3d_shadow_polygon(const KhdaysG3dClipVertex *v, int n, const Polygon
     return 1;
 }
 
+/* --- a model draw's polygons kept to be sent again (KHDAYS_MODEL_ALIKE, models.cpp) ------ */
+void khdays_g3d_replay_init(KhdaysG3dReplay *r)
+{
+    memset(r, 0, sizeof(*r));
+}
+
+void khdays_g3d_replay_free(KhdaysG3dReplay *r)
+{
+    free(r->polys);
+    free(r->verts);
+    free(r->pre);
+    free(r->pre_info);
+    free(r->pre_verts);
+    khdays_g3d_replay_init(r);
+}
+
+void khdays_g3d_replay_mark(KhdaysG3dReplay *r)
+{
+    r->valid = 0; /* until the draw's polygons are taken, an early return keeps none */
+    r->poly_base = building->npolys;
+    r->vert_base = building->nverts;
+    r->pre_base = building->npre;
+    r->pre_vert_base = building->npre_verts;
+}
+
+int khdays_g3d_replay_take(KhdaysG3dReplay *r)
+{
+    const int32_t npolys = building->npolys - r->poly_base, nverts = building->nverts - r->vert_base,
+                  npre = building->npre - r->pre_base, npre_verts = building->npre_verts - r->pre_vert_base;
+    if (npolys < 0 || nverts < 0 || npre < 0 || npre_verts < 0) {
+        return 0;
+    }
+    if (npolys > 0) {
+        KhdaysG3dPolygon *polys = (KhdaysG3dPolygon *)realloc(r->polys, (size_t)npolys * sizeof(*polys));
+        if (polys == NULL) {
+            return 0;
+        }
+        r->polys = polys;
+        KhdaysG3dVertex *verts = (KhdaysG3dVertex *)realloc(r->verts, (size_t)nverts * sizeof(*verts));
+        if (verts == NULL) {
+            return 0;
+        }
+        r->verts = verts;
+        memcpy(r->polys, &building->polys[r->poly_base], (size_t)npolys * sizeof(*r->polys));
+        memcpy(r->verts, &building->verts[r->vert_base], (size_t)nverts * sizeof(*r->verts));
+    }
+    if (npre > 0) {
+        KhdaysG3dPolygon *pre = (KhdaysG3dPolygon *)realloc(r->pre, (size_t)npre * sizeof(*pre));
+        if (pre == NULL) {
+            return 0;
+        }
+        r->pre = pre;
+        KhdaysG3dPreInfo *pre_info = (KhdaysG3dPreInfo *)realloc(r->pre_info, (size_t)npre * sizeof(*pre_info));
+        if (pre_info == NULL) {
+            return 0;
+        }
+        r->pre_info = pre_info;
+        KhdaysG3dPreVertex *pre_verts =
+            (KhdaysG3dPreVertex *)realloc(r->pre_verts, (size_t)npre_verts * sizeof(*pre_verts));
+        if (pre_verts == NULL) {
+            return 0;
+        }
+        r->pre_verts = pre_verts;
+        memcpy(r->pre, &building->pre[r->pre_base], (size_t)npre * sizeof(*r->pre));
+        memcpy(r->pre_info, &building->pre_info[r->pre_base], (size_t)npre * sizeof(*r->pre_info));
+        memcpy(r->pre_verts, &building->pre_verts[r->pre_vert_base], (size_t)npre_verts * sizeof(*r->pre_verts));
+    }
+    r->npolys = npolys;
+    r->nverts = nverts;
+    r->npre = npre;
+    r->npre_verts = npre_verts;
+    r->ordinal = g.draw_ordinal;
+    r->valid = 1;
+    return 1;
+}
+
+int khdays_g3d_replay_put(const KhdaysG3dReplay *r)
+{
+    if (!r->valid) {
+        return 0;
+    }
+    if (r->npolys > 0 &&
+        !khdays_g3d_list_reserve(building, building->npolys + r->npolys, building->nverts + r->nverts)) {
+        return 0;
+    }
+    if (r->npre > 0 && !pre_reserve(building, building->npre + r->npre, building->npre_verts + r->npre_verts)) {
+        return 0;
+    }
+    if (r->nverts > 0) {
+        memcpy(&building->verts[building->nverts], r->verts, (size_t)r->nverts * sizeof(*r->verts));
+        building->nverts += r->nverts;
+    }
+    for (int i = 0; i < r->npolys; ++i) {
+        KhdaysG3dPolygon *p = &building->polys[building->npolys];
+        *p = r->polys[i];
+        p->first += building->nverts - r->nverts - r->vert_base; /* the range's own, rebased */
+        ++building->npolys;
+    }
+    for (int i = 0; i < r->npre; ++i) {
+        const int32_t count = r->pre[i].count;
+        const int32_t from = r->pre[i].first - r->pre_vert_base; /* the range's own */
+        KhdaysG3dPolygon *p = &building->pre[building->npre];
+        *p = r->pre[i];
+        p->first += building->npre_verts - r->pre_vert_base;
+        building->pre_info[building->npre] = r->pre_info[i];
+        ++building->npre;
+        memcpy(&building->pre_verts[building->npre_verts], &r->pre_verts[from], (size_t)count * sizeof(*r->pre_verts));
+        building->npre_verts += count;
+        khdays_shadow_record(building); /* the capture retaken at the polygon's new place */
+    }
+    g.draw_ordinal = r->ordinal;
+    return 1;
+}
+
+uint64_t khdays_g3d_draw_fingerprint(void)
+{
+    /* the state a model draw's vertex colours and screen places depend on, beside its
+     * own matrices and material: the lights, the tint, the viewport, the widen, the
+     * shininess table (models.cpp KHDAYS_MODEL_ALIKE) */
+    uint64_t h = 0xcbf29ce484222325ull;
+    const uint8_t *bytes;
+    for (int i = 0; i < 4; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            h = (h ^ (uint64_t)(uint32_t)g.light_vec[i][c]) * 1099511628211ull;
+            h = (h ^ (uint64_t)(uint32_t)g.half_vec[i][c]) * 1099511628211ull;
+            h = (h ^ (uint64_t)(uint32_t)g.light_color[i][c]) * 1099511628211ull;
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        h = (h ^ (uint64_t)(uint32_t)g.diffuse[c]) * 1099511628211ull;
+        h = (h ^ (uint64_t)(uint32_t)g.ambient[c]) * 1099511628211ull;
+        h = (h ^ (uint64_t)(uint32_t)g.specular[c]) * 1099511628211ull;
+        h = (h ^ (uint64_t)(uint32_t)g.emission[c]) * 1099511628211ull;
+    }
+    bytes = (const uint8_t *)g.viewport;
+    for (int i = 0; i < (int)sizeof(g.viewport); ++i) {
+        h = (h ^ bytes[i]) * 1099511628211ull;
+    }
+    bytes = (const uint8_t *)g.tint;
+    for (int i = 0; i < (int)sizeof(g.tint); ++i) {
+        h = (h ^ bytes[i]) * 1099511628211ull;
+    }
+    bytes = (const uint8_t *)g.shininess;
+    for (int i = 0; i < (int)sizeof(g.shininess); ++i) {
+        h = (h ^ bytes[i]) * 1099511628211ull;
+    }
+    bytes = (const uint8_t *)&g.widen;
+    for (int i = 0; i < (int)sizeof(g.widen); ++i) {
+        h = (h ^ bytes[i]) * 1099511628211ull;
+    }
+    h = (h ^ (uint64_t)(uint32_t)g.shininess_on) * 1099511628211ull;
+    h = (h ^ (uint64_t)(uint32_t)g.tinted) * 1099511628211ull;
+    return h;
+}
+
 static void mod_polygon(const KhdaysG3dClipVertex *v, int n, uint32_t attr, uint32_t tex, uint32_t pltt,
                         int32_t replacement, int translucent_, int sky, int flags)
 {

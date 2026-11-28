@@ -146,16 +146,20 @@ extern "C" void khdays_ui_kh2_hp_frame(unsigned frame)
             khdays_link_player_hp(&hp, &maximum) && maximum > 0;
     if (!valid) {
         gauge_slot = -1;
-        if (was)
+        if (was) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
         last_frame = frame;
         return;
     }
     gauge_slot = Ov002_GetSeatHpGauge(int(Session_GetLocalPlayerIndex()));
     valid = gauge_slot >= 0 && gauge_slot < 4;
     if (!valid) {
-        if (was)
+        if (was) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
         return;
     }
     const int limit = std::max(0, khdays_link_player_limit_hp());
@@ -185,6 +189,10 @@ extern "C" void khdays_ui_kh2_hp_frame(unsigned frame)
                     : khdays_link_player_low_hp() ? gauge::HpGaugeStatus::Alert
                                                   : gauge::HpGaugeStatus::Normal;
     last_frame = frame;
+    /* KHDAYS_UI_ALIKE: the whole-frame path still says the part moved every VBlank it is up (below);
+     * the part's own mark fires only when its gauge's state or animation moved */
+    if (state_changed || (!khdays_link_paused() && (sample.damage_frame < 100.0f || sample.previous_hp != sample.hp)))
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
     if (!khdays_link_paused() || state_changed)
         khdays_ui_changed();
 }
@@ -219,6 +227,7 @@ extern "C" int khdays_ui_kh2_hp_parent(int slot, KhdaysHudParent *out)
         asset.reset();
         program = {};
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
         return 0;
     }
 }
@@ -387,6 +396,7 @@ extern "C" int khdays_ui_kh2_hp_compose(const KhdaysUiElement *face, const Khday
         asset.reset();
         program = {};
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
         return 0;
     }
 }

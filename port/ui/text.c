@@ -153,6 +153,19 @@ typedef struct Canvas {
     size_t information_room;
     uint32_t information_version;
     int information_scale;
+    /* KHDAYS_UI_ALIKE: its inputs as they were when it last emitted (text_probe) */
+    int probe_valid;
+    KhdaysRef probe_cc, probe_buffer;
+    uint32_t probe_bytes, probe_vram;
+    int probe_area_w, probe_area_h, probe_bpp, probe_param, probe_engine, probe_bg;
+    int probe_in_vram, probe_pending, probe_detached, probe_copied;
+    int probe_display_count, probe_ops_disabled, probe_hd_ready, probe_base_hd, probe_hd_image, probe_hd_scale;
+    int probe_image, probe_information, probe_display_information, probe_command_cache;
+    unsigned probe_information_epoch, probe_information_version, probe_button_signature;
+    KhdaysBgLayer probe_layer;
+    int probe_scroll_x, probe_scroll_y;
+    uint8_t *probe_map;
+    GlyphOp *probe_ops;
 } Canvas;
 
 static struct {
@@ -3416,6 +3429,203 @@ static int emit_information(Canvas *c, int ox, int oy, const KhdaysBgLayer *laye
                                       coverage);
 }
 
+/* --- the unchanged-frame probe (KHDAYS_UI_ALIKE) ------------------------------------
+ * Everything emit() asks of the DS for one canvas, compared with what it was when the
+ * canvas last emitted: its characters' pages as observe_vram compares them, the layer
+ * that places it and the map that says where, its glyph ops, and the port's own
+ * overlays that share it (the caption's scroll, the obtained and notification
+ * banners, the mission panel: their marks of themselves). A canvas whose inputs all
+ * hold needs no asking again; its elements and left-out cells are replayed as they
+ * were (elements.c). The snapshots are taken when emit() ends. */
+static int canvas_probe_holds(Canvas *c)
+{
+    if (!c->probe_valid || c->cc != c->probe_cc || c->buffer != c->probe_buffer || c->bytes != c->probe_bytes ||
+        c->area_w != c->probe_area_w || c->area_h != c->probe_area_h || c->bpp != c->probe_bpp ||
+        c->param != c->probe_param || c->engine != c->probe_engine || c->bg != c->probe_bg ||
+        c->vram != c->probe_vram || c->in_vram != c->probe_in_vram || c->pending != c->probe_pending ||
+        c->detached != c->probe_detached || c->copied != c->probe_copied ||
+        c->display_count != c->probe_display_count || c->ops_disabled != c->probe_ops_disabled ||
+        c->hd_ready != c->probe_hd_ready || c->base_hd != c->probe_base_hd || c->hd_image != c->probe_hd_image ||
+        c->hd_scale != c->probe_hd_scale || c->image != c->probe_image || c->information != c->probe_information ||
+        c->display_information != c->probe_display_information ||
+        c->command_cache != c->probe_command_cache || c->information_epoch != c->probe_information_epoch ||
+        c->information_version != c->probe_information_version ||
+        c->button_signature != c->probe_button_signature) {
+        return 0;
+    }
+    if (c->display_count > 0 &&
+        (c->display_ops == NULL ||
+         memcmp(c->display_ops, c->probe_ops, (size_t)c->display_count * sizeof(GlyphOp)) != 0)) {
+        return 0;
+    }
+    {
+        KhdaysBgLayer l;
+        if (!khdays_bg_text_layer(c->engine, c->bg, &l) || memcmp(&l, &c->probe_layer, sizeof(l)) != 0) {
+            return 0;
+        }
+        const uint8_t *map = khdays_bg_memory(c->engine, l.map);
+        if (map == NULL || memcmp(map, c->probe_map, (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+            return 0;
+        }
+    }
+    for (uint32_t at = 0; at < c->bytes;) {
+        uint32_t n = KHDAYS_VRAM_PAGE - (c->vram + at) % KHDAYS_VRAM_PAGE;
+        if (n > c->bytes - at) {
+            n = c->bytes - at;
+        }
+        const uint8_t *page = khdays_bg_memory(c->engine, c->vram + at);
+        if (!page || memcmp(page, c->seen + at, n) == 0) {
+            at += n;
+            continue;
+        }
+        return 0; /* its characters moved since it last emitted */
+    }
+    /* the caption canvas rides the caption scroll (display_layer takes it over) */
+    if (c->display_information && !c->engine && c->bg == 1 && khdays_ui_information_wants()) {
+        int x, y;
+        if (khdays_ui_information_text_scroll(&x, &y) && (x != c->probe_scroll_x || y != c->probe_scroll_y)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void canvas_probe_take(Canvas *c)
+{
+    c->probe_valid = 0; /* without room for the snapshots below, it is asked again */
+    c->probe_cc = c->cc;
+    c->probe_buffer = c->buffer;
+    c->probe_bytes = c->bytes;
+    c->probe_vram = c->vram;
+    c->probe_area_w = c->area_w;
+    c->probe_area_h = c->area_h;
+    c->probe_bpp = c->bpp;
+    c->probe_param = c->param;
+    c->probe_engine = c->engine;
+    c->probe_bg = c->bg;
+    c->probe_in_vram = c->in_vram;
+    c->probe_pending = c->pending;
+    c->probe_detached = c->detached;
+    c->probe_copied = c->copied;
+    c->probe_display_count = c->display_count;
+    c->probe_ops_disabled = c->ops_disabled;
+    c->probe_hd_ready = c->hd_ready;
+    c->probe_base_hd = c->base_hd;
+    c->probe_hd_image = c->hd_image;
+    c->probe_hd_scale = c->hd_scale;
+    c->probe_image = c->image;
+    c->probe_information = c->information;
+    c->probe_display_information = c->display_information;
+    c->probe_command_cache = c->command_cache;
+    c->probe_information_epoch = c->information_epoch;
+    c->probe_information_version = c->information_version;
+    c->probe_button_signature = c->button_signature;
+    c->probe_scroll_x = c->probe_scroll_y = 0;
+    if (c->display_information && !c->engine && c->bg == 1 && khdays_ui_information_wants()) {
+        int x, y;
+        if (khdays_ui_information_text_scroll(&x, &y)) {
+            c->probe_scroll_x = x;
+            c->probe_scroll_y = y;
+        }
+    }
+    if (!khdays_bg_text_layer(c->engine, c->bg, &c->probe_layer)) {
+        return;
+    }
+    {
+        const size_t bytes = (size_t)c->probe_layer.wt * (size_t)c->probe_layer.ht * 2u;
+        const uint8_t *map = khdays_bg_memory(c->engine, c->probe_layer.map);
+        uint8_t *grown = map != NULL ? (uint8_t *)realloc(c->probe_map, bytes) : NULL;
+        if (grown == NULL) {
+            return;
+        }
+        c->probe_map = grown;
+        memcpy(c->probe_map, map, bytes);
+    }
+    if (c->display_count > 0 && c->display_ops != NULL) {
+        GlyphOp *grown = (GlyphOp *)realloc(c->probe_ops, (size_t)c->display_count * sizeof(GlyphOp));
+        if (grown == NULL) {
+            return;
+        }
+        c->probe_ops = grown;
+        memcpy(c->probe_ops, c->display_ops, (size_t)c->display_count * sizeof(GlyphOp));
+    }
+    c->probe_valid = 1;
+}
+
+/* the banners that share the text part but sit outside its canvases: engine A's
+ * BG1, the layer the obtained banner and the notifications are placed on */
+static KhdaysBgLayer probe_banner_layer;
+static uint8_t *probe_banner_map;
+static int probe_banner_valid;
+
+static unsigned probe_part_version;
+static int probe_scale, probe_hd, probe_deck, probe_information_wants;
+static uint32_t probe_palette[2];
+static uint32_t probe_buttons;
+
+static int text_probe(void)
+{
+    KhdaysBgLayer l;
+    int there;
+    if (khdays_ui_part_version(KHDAYS_UI_TEXT) != probe_part_version || khdays_ui_scale() != probe_scale ||
+        hd_enabled() != probe_hd || khdays_ui_command_image_standing() != probe_deck ||
+        khdays_ui_information_wants() != probe_information_wants ||
+        khdays_button_icons_signature() != probe_buttons) {
+        return 1;
+    }
+    for (int e = 0; e < 2; ++e) {
+        if (khdays_ui_palette_hash(e) != probe_palette[e]) {
+            return 1;
+        }
+    }
+    there = khdays_bg_text_layer(0, 1, &l);
+    if (there != probe_banner_valid || (there && memcmp(&l, &probe_banner_layer, sizeof(l)) != 0)) {
+        return 1;
+    }
+    if (there) {
+        const uint8_t *map = khdays_bg_memory(0, l.map);
+        if (map == NULL || memcmp(map, probe_banner_map, (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+            return 1;
+        }
+    }
+    for (int i = 0; i < canvas_count; ++i) {
+        if (!canvas_probe_holds(&canvases[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void text_probe_take(void)
+{
+    probe_part_version = khdays_ui_part_version(KHDAYS_UI_TEXT);
+    probe_scale = khdays_ui_scale();
+    probe_hd = hd_enabled();
+    probe_deck = khdays_ui_command_image_standing();
+    probe_information_wants = khdays_ui_information_wants();
+    probe_palette[0] = khdays_ui_palette_hash(0);
+    probe_palette[1] = khdays_ui_palette_hash(1);
+    probe_buttons = khdays_button_icons_signature();
+    {
+        const int there = khdays_bg_text_layer(0, 1, &probe_banner_layer);
+        if (there) {
+            const size_t bytes = (size_t)probe_banner_layer.wt * (size_t)probe_banner_layer.ht * 2u;
+            const uint8_t *map = khdays_bg_memory(0, probe_banner_layer.map);
+            uint8_t *grown = map != NULL ? (uint8_t *)realloc(probe_banner_map, bytes) : NULL;
+            if (grown != NULL) {
+                probe_banner_map = grown;
+                memcpy(probe_banner_map, map, bytes);
+            }
+            probe_banner_valid = grown != NULL;
+        } else {
+            probe_banner_valid = 0;
+        }
+    }
+    for (int i = 0; i < canvas_count; ++i) {
+        canvas_probe_take(&canvases[i]);
+    }
+}
+
 static void emit(void)
 {
     const int profile = profiling();
@@ -3627,6 +3837,7 @@ static void emit(void)
                 if (khdays_ui_notification_cell(0, bg, col, row))
                     khdays_ui_left_out_cell(KHDAYS_UI_TEXT, 0, bg, col, row);
     khdays_ui_obtained_end();
+    text_probe_take(); /* what its inputs are now, for the frames that hold */
     if (profile) {
         const double ms = 1000.0 / CLOCKS_PER_SEC;
         const double total = (clock() - started) * ms;
@@ -3642,6 +3853,7 @@ void khdays_ui_text_init(void)
 {
     khdays_origin_want(); /* SDK font initialization can bypass the named loaders. */
     khdays_ui_register(KHDAYS_UI_TEXT, emit);
+    khdays_ui_register_probe(KHDAYS_UI_TEXT, text_probe);
 }
 
 void khdays_ui_text_settings_changed(void)

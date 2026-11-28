@@ -33,6 +33,7 @@
 #include "../../ui/prize_effects.h"
 #include "../../ui/kh2_information.h"
 #include "../../ui/kh2_obtained.h"
+#include "../../ui/autosave_notice.h"
 #include "../../ui/hud_options.h"
 #include "../../ui/kh2_mission_panel.h"
 #include "../../ui/reaction_command.h"
@@ -1727,6 +1728,7 @@ void khdays_display_vblank(u32 frame)
     khdays_ui_kh2_party_frame(frame);
     khdays_ui_kh2_labels_frame(frame);
     khdays_ui_kh2_portrait_frame(frame);
+    khdays_ui_autosave_notice_frame(frame);
     khdays_phase_end(KHDAYS_PHASE_CAP_UI, ui_at);
     if (!drawn(frame)) {
         gpu_input(&in);

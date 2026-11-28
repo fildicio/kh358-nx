@@ -596,6 +596,78 @@ static void emit_sprites(int index, int there)
     }
 }
 
+/* --- the unchanged-frame probe (KHDAYS_UI_ALIKE) -------------------------------------
+ * Everything emit() asks of the DS, compared with what it was when it last emitted:
+ * the palettes, each engine's display control, the sprites' OAM, and every BG layer
+ * with the whole map its pieces read -- beside the marks its own overlays make of
+ * themselves (minimap.cpp, kh2_hp_hud.cpp, the banners and gauges). 0: nothing moved,
+ * its elements and left-out bits stand as they were (elements.c). */
+static unsigned hud_probe_version;
+static int hud_probe_scale;
+static uint32_t hud_probe_palette[2], hud_probe_dispcnt[2];
+static int hud_probe_there[2][4];
+static KhdaysBgLayer hud_probe_layer[2][4];
+static uint8_t *hud_probe_map[2][4];
+static uint8_t hud_probe_oam[2][0x400];
+
+static int hud_probe(void)
+{
+    if (khdays_ui_part_version(KHDAYS_UI_HUD) != hud_probe_version || khdays_ui_scale() != hud_probe_scale) {
+        return 1;
+    }
+    for (int e = 0; e < 2; ++e) {
+        if (khdays_ui_palette_hash(e) != hud_probe_palette[e] || IO32(e ? 0x1000u : 0u) != hud_probe_dispcnt[e]) {
+            return 1;
+        }
+        if (memcmp(KHDAYS_W(0x07000000u + (uint32_t)e * 0x400u), hud_probe_oam[e], 0x400) != 0) {
+            return 1;
+        }
+        for (int bg = 0; bg < 4; ++bg) {
+            KhdaysBgLayer l;
+            const int there = khdays_bg_text_layer(e, bg, &l);
+            if (there != hud_probe_there[e][bg] ||
+                (there && memcmp(&l, &hud_probe_layer[e][bg], sizeof(l)) != 0)) {
+                return 1;
+            }
+            if (there) {
+                const uint8_t *map = khdays_bg_memory(e, l.map);
+                if (map == NULL ||
+                    memcmp(map, hud_probe_map[e][bg], (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void hud_probe_take(void)
+{
+    hud_probe_version = khdays_ui_part_version(KHDAYS_UI_HUD);
+    hud_probe_scale = khdays_ui_scale();
+    for (int e = 0; e < 2; ++e) {
+        hud_probe_palette[e] = khdays_ui_palette_hash(e);
+        hud_probe_dispcnt[e] = IO32(e ? 0x1000u : 0u);
+        memcpy(hud_probe_oam[e], KHDAYS_W(0x07000000u + (uint32_t)e * 0x400u), 0x400);
+        for (int bg = 0; bg < 4; ++bg) {
+            const int there = khdays_bg_text_layer(e, bg, &hud_probe_layer[e][bg]);
+            hud_probe_there[e][bg] = there;
+            if (!there) {
+                continue;
+            }
+            const size_t bytes = (size_t)hud_probe_layer[e][bg].wt * (size_t)hud_probe_layer[e][bg].ht * 2u;
+            const uint8_t *map = khdays_bg_memory(e, hud_probe_layer[e][bg].map);
+            uint8_t *grown = map != NULL ? (uint8_t *)realloc(hud_probe_map[e][bg], bytes) : NULL;
+            if (grown == NULL) {
+                hud_probe_there[e][bg] = 0; /* no room to hold it: the part is asked again */
+                continue;
+            }
+            hud_probe_map[e][bg] = grown;
+            memcpy(hud_probe_map[e][bg], map, bytes);
+        }
+    }
+}
+
 static void emit(void)
 {
     khdays_minimap_emit();
@@ -632,6 +704,7 @@ static void emit(void)
     khdays_ui_save_numbers_emit();            /* the port's: the files' numbers on the game's save lists */
     khdays_ui_autosave_notice_emit();         /* the port's: an autosave written or failed */
     khdays_ui_room_icons_emit();              /* the port's: the rooms' signal and lock on the game's list */
+    hud_probe_take(); /* what its inputs are now, for the frames that hold */
 }
 
 void khdays_ui_hud_init(void)
@@ -649,6 +722,7 @@ void khdays_ui_hud_init(void)
         }
     }
     khdays_ui_register(KHDAYS_UI_HUD, emit);
+    khdays_ui_register_probe(KHDAYS_UI_HUD, hud_probe);
     if (khdays_ui_mode(KHDAYS_UI_HUD) != KHDAYS_UI_OFF) {
         khdays_origin_want(); /* whether a piece is there depends on its characters' files */
     }

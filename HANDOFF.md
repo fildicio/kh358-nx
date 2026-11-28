@@ -176,6 +176,33 @@ DXC (the Linux build through Docker, the same 1.9.2609.5 as the committed header
 `PATH=~/tools/dxc/shim python3.15 port/tools/build_shaders.py <names>`, then
 `scripts/gen-switch-compute.py <name.frag ...>` (the stock python3 is 3.9; `write_text(newline=)` is 3.13+).
 
+## 28 Nov (later): the dialog stall is the GPU's, and `hd_3d_keep` had the frame-rate-first switch off
+
+The four CPU cuts of 27-28 Nov landed and were measured against the same dialog scene (pre-fix
+`present.log.prev15` vs the 28 Nov run, per frame at 5-6 fps): HUD collect 27-38 ms a block ->
+0.7-3.1 (the UI probe replay), elements 3.2 -> 2.4, skin 3.3 -> 3.4 (no change: the talking
+characters pose every frame, so the replay rightly does not skip), text collect unchanged
+(dialog text types letter by letter; the glyphs really change every frame). The frame stayed
+176 ms (263 pre-fix): **the stall was never CPU.** The phases sum to ~19 ms and the window thread
+waits 68 % of the second; before the stall the GPU ran 2D 16.6 + 3D 17.1 + picture 8.0 serial
+(`hd_serial = on`; overlap is not a lever, the 12:27 run), and no gpu3d/gpu2d/hd line prints inside
+the stall because those trigger every 300 calls, which is 51 s at 6 fps. The prime suspect is the
+3D at 3x with three close-up HD models; second the dialogue 2D under `hd_2d = all` (the text layers
+keep the per-pixel pass, fix 4 takes only elements under nothing).
+
+The user asked for a 30 fps lock: nothing to lock -- the game's own cadence is every 2nd VBlank
+(33.43 ms, "the ~34 ms frame" below); what is felt is slots slipped over budget, and in dialogs the
+GPU explosion above.
+
+**SD settings.ini now `hd_3d_keep = off`** (value only, no build; read once at the game's start, so
+a relaunch is needed). With `off`, `raster3d_deko3d.c` drops the 3D to 1x when one frame's GPU 3D
+goes over 100 ms or three running over 60, and logs `gpu3d: the 3D at 3x took .. ms ..: the 3D at
+1x from now on` -- the dialog's true 3D cost, the number no run has yet printed. Session latch
+(safe: the field's ~11 ms never trips it, so the field keeps its sharp 3D). Next run, read the
+dialog's `window: .. ms each`: if it holds ~33.4, done; if ~40, A/B `hd_2d = on` (menus only, the
+dialogue 2D falls to the DS's size); if the stall survives both, add a time-triggered print to the
+gpu3d/gpu2d/hd lines and rebuild.
+
 ## Test log: every bottleneck test so far (field, standing still, handheld, GPU 384 MHz)
 
 | Test (setting) | Result | Verdict |

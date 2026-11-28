@@ -233,8 +233,10 @@ extern "C" void khdays_ui_kh2_portrait_frame(unsigned frame)
                 slot.valid = true;
             }
         }
-        if (was || slot.valid)
+        if (was || slot.valid) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
     }
     previous_frame = frame;
 }

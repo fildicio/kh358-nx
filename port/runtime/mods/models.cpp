@@ -8,6 +8,10 @@
 #include "../core/phases.h"
 #include "../core/split.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
 #include "kh2_corridors.h"
 
 #include "../kh2_enemies/shell.h"
@@ -348,11 +352,146 @@ void hold_on_bone(Model &m, const Mat &root, const HoldingBone &holding_bone)
     }
 }
 
+// --- KHDAYS_MODEL_ALIKE: a draw whose inputs hold ----------------------------------------
+// The game's thread draws its models again every frame, and while a draw's inputs are what they
+// were last time -- the matrices it was sent, the camera and lights it is drawn with, the
+// animations playing on it -- the polygons it sent and its result matrices are what they were too.
+// They are kept per drawn object and sent again (g3d.h khdays_g3d_replay_*), instead of re-posing
+// and re-skinning every mesh. A model with its own cloth or its own clock is never held: its pose
+// moves with time (the cloth's simulation would freeze mid-swing). KHDAYS_MODEL_ALIKE=0 leaves
+// every draw recomputed.
+static int model_alike_on = -1;
+
+static bool model_alike(void)
+{
+    if (model_alike_on < 0) {
+        const char *v = std::getenv("KHDAYS_MODEL_ALIKE");
+        model_alike_on = v != nullptr && std::strcmp(v, "0") == 0 ? 0 : 1;
+    }
+    return model_alike_on != 0;
+}
+
+struct DrawHeld {
+    int valid = 0;
+    const Model *model = nullptr;
+    const void *object = nullptr;
+    std::vector<std::uint8_t> key;
+    KhdaysG3dReplay replay{};
+    std::vector<std::pair<bool, Mat>> results;
+    int has_results = 0;
+    std::uint32_t used = 0;
+};
+static DrawHeld held_draws[8];
+static std::uint32_t held_clock;
+
+static void hold_bytes(std::vector<std::uint8_t> &key, const void *data, std::size_t n)
+{
+    const auto *bytes = static_cast<const std::uint8_t *>(data);
+    key.insert(key.end(), bytes, bytes + n);
+}
+
+/* Everything one draw asks of the game and the 3D state, as one flat key. */
+static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const float pos[16], const float vecm[16],
+                           const float proj[16])
+{
+    const std::size_t nodes = m.node_rest_inverse.size();
+    key.clear();
+    hold_bytes(key, &nodes, sizeof(nodes));
+    if (nodes > 0) {
+        hold_bytes(key, node_sent.data(), nodes);
+        hold_bytes(key, node_matrix.data(), nodes * sizeof(Mat));
+    }
+    hold_bytes(key, pos, 16 * sizeof(float));
+    hold_bytes(key, vecm, 16 * sizeof(float));
+    hold_bytes(key, proj, 16 * sizeof(float));
+    const int given = posed_projection != nullptr;
+    hold_bytes(key, &given, sizeof(given));
+    if (given) {
+        hold_bytes(key, posed_projection, 16 * sizeof(float));
+    }
+    hold_bytes(key, &posed_hidden, sizeof(posed_hidden));
+    hold_bytes(key, &m.frames, sizeof(m.frames));
+    hold_bytes(key, &m.face_portrait, sizeof(m.face_portrait));
+    hold_bytes(key, &dialogue_speaker, sizeof(dialogue_speaker));
+    hold_bytes(key, &dialogue_typing, sizeof(dialogue_typing));
+    hold_bytes(key, &dialogue_typed, sizeof(dialogue_typed));
+    /* the face it plays resolves with time (talking expires six VBlanks after the typing
+     * stopped): hold what it resolves to now, not the clock that resolves it */
+    const bool talking =
+        dialogue_typing && khdays_events_vblank_count() - dialogue_typed <= 6U &&
+        std::find(m.face.speakers.begin(), m.face.speakers.end(), dialogue_speaker) != m.face.speakers.end();
+    hold_bytes(key, &talking, sizeof(talking));
+    for (const Playing &p : playing) {
+        hold_bytes(key, p.name.data(), p.name.size());
+        hold_bytes(key, &p.frame, sizeof(p.frame));
+        hold_bytes(key, &p.ratio, sizeof(p.ratio));
+        hold_bytes(key, &p.frames, sizeof(p.frames));
+    }
+    const std::size_t plays = playing.size();
+    hold_bytes(key, &plays, sizeof(plays));
+    for (const std::string &s : materials_playing) {
+        hold_bytes(key, s.data(), s.size());
+    }
+    const std::size_t textures = materials_playing.size();
+    hold_bytes(key, &textures, sizeof(textures));
+    hold_bytes(key, &material, sizeof(material));
+    const std::uint64_t print = khdays_g3d_draw_fingerprint();
+    hold_bytes(key, &print, sizeof(print));
+    float side_x = 0.0F, side_y = 0.0F;
+    const int cull = khdays_g3d_mod_cull_sides(&side_x, &side_y);
+    hold_bytes(key, &cull, sizeof(cull));
+    hold_bytes(key, &side_x, sizeof(side_x));
+    hold_bytes(key, &side_y, sizeof(side_y));
+    const unsigned no_culling = khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING;
+    hold_bytes(key, &no_culling, sizeof(no_culling));
+    const int shadow_sprite = khdays_shadow_has_sprite();
+    hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
+}
+
 void draw(Model &m)
 {
     const unsigned long long pose_at = khdays_phase_start(); // KHDAYS_PROFILE (phases.h)
     float pos[16], vecm[16], proj_f[16];
     khdays_g3d_matrices(pos, vecm, proj_f);
+    DrawHeld *held_draw = nullptr;
+    if (model_alike() && m.secondary == nullptr && !m.own_motion && offline_joints == nullptr &&
+        posed_now == nullptr) {
+        static std::vector<std::uint8_t> key;
+        draw_alike_key(key, m, pos, vecm, proj_f);
+        DrawHeld *slot = nullptr;
+        for (DrawHeld &h : held_draws) {
+            if (h.valid && h.object == drawn_object && h.model == &m) {
+                slot = &h;
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            slot = &held_draws[0];
+            for (DrawHeld &h : held_draws) {
+                if (h.used < slot->used) {
+                    slot = &h;
+                }
+            }
+            khdays_g3d_replay_free(&slot->replay);
+            slot->valid = 0;
+            slot->object = nullptr;
+            slot->model = nullptr;
+        }
+        slot->used = ++held_clock;
+        if (slot->valid && slot->key == key) {
+            // what it sent stands again, its result matrices with it
+            ++m.draws;
+            khdays_g3d_replay_put(&slot->replay);
+            if (slot->has_results && drawn_object != nullptr) {
+                node_results[drawn_object] = slot->results;
+            }
+            khdays_phase_end(KHDAYS_PHASE_MODEL_POSE, pose_at);
+            return;
+        }
+        khdays_g3d_replay_mark(&slot->replay);
+        slot->key = key;
+        held_draw = slot;
+    }
     if (posed_projection != nullptr)
         std::copy(posed_projection, posed_projection + 16, proj_f);
     Mat proj;
@@ -1112,6 +1251,21 @@ void draw(Model &m)
                    left_out, m.meshes.size());
     khdays_g3d_set_clip_owner(0);
     khdays_phase_end(KHDAYS_PHASE_MODEL_SKIN, skin_at);
+    if (held_draw != nullptr) {
+        // what this draw asked and what it sent, kept for the frames its inputs hold
+        held_draw->model = &m;
+        held_draw->object = drawn_object;
+        if (drawn_object != nullptr) {
+            const auto found = node_results.find(drawn_object);
+            held_draw->has_results = found != node_results.end();
+            if (held_draw->has_results) {
+                held_draw->results = found->second;
+            }
+        } else {
+            held_draw->has_results = 0;
+        }
+        held_draw->valid = khdays_g3d_replay_take(&held_draw->replay);
+    }
 }
 
 // Whether `path` (a mod's model replacing `name`, `mi/wd/wd_<code>#<member>/mdl/<model>`)

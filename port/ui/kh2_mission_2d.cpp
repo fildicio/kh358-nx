@@ -945,8 +945,10 @@ extern "C" void khdays_ui_kh2_mission_2d_frame(unsigned)
             forget_images(p);
         pieces.clear();
         serial = 0;
-        if (was)
+        if (was) {
             khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
         return;
     }
     if (v.serial != serial || v.file != file)
@@ -990,8 +992,10 @@ extern "C" void khdays_ui_kh2_mission_2d_frame(unsigned)
         p.sprites[0].y = p.y;
         visible = true;
     }
-    if (was || visible)
+    if (was || visible) {
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    }
 }
 
 extern "C" void khdays_ui_kh2_mission_2d_emit(void)

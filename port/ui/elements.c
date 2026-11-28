@@ -194,6 +194,248 @@ static uint8_t captured_cells[2][KE_LEFT_CELL_WORDS * 4];
 static int captured_any[2];
 static unsigned captured_layers[2];
 
+/* --- the unchanged-part fast path ---------------------------------------------------
+ * A part whose own inputs have not moved since it last emitted (its probe says so)
+ * is not asked again: its elements and its left-out bits are replayed as they were.
+ * The parts mark their own state changes with khdays_ui_part_mark, beside the
+ * khdays_ui_changed calls that already tell the display they moved. */
+static unsigned part_versions[KHDAYS_UI_PARTS];
+static int (*probes[KHDAYS_UI_PARTS])(void);
+static int alike_on = -1;
+
+void khdays_ui_part_mark(int part)
+{
+    if (part >= 0 && part < KHDAYS_UI_PARTS) {
+        ++part_versions[part];
+    }
+}
+
+unsigned khdays_ui_part_version(int part)
+{
+    return part >= 0 && part < KHDAYS_UI_PARTS ? part_versions[part] : 0;
+}
+
+void khdays_ui_register_probe(int part, int (*probe)(void))
+{
+    if (part >= 0 && part < KHDAYS_UI_PARTS) {
+        probes[part] = probe;
+    }
+}
+
+static int alike_enabled(void)
+{
+    if (alike_on < 0) {
+        const char *v = getenv("KHDAYS_UI_ALIKE");
+        alike_on = v == NULL || strcmp(v, "0") != 0;
+    }
+    return alike_on;
+}
+
+/* what one part emitted, and the left-out bits it set, to replay while its probe
+ * says nothing moved: the entries with `follows` relative to the slice, and the
+ * bits the part added to the cleared bitmaps of this collect */
+typedef struct PartSaved {
+    int valid, mode;
+    int count, count_room;
+    Entry *slice;
+    uint8_t cells[2][2][KE_LEFT_CELL_WORDS * 4];
+    uint8_t obj[2][2][KE_LEFT_OBJ_WORDS * 4];
+    uint8_t captured[2][KE_LEFT_CELL_WORDS * 4];
+    unsigned captured_layers[2];
+    int any_cells[2][2], any_obj[2][2], any_captured[2];
+} PartSaved;
+
+static PartSaved saved[KHDAYS_UI_PARTS];
+/* the bitmaps as they were when the part being asked began */
+static uint8_t before_cells[2][2][KE_LEFT_CELL_WORDS * 4];
+static uint8_t before_obj[2][2][KE_LEFT_OBJ_WORDS * 4];
+static uint8_t before_captured[2][KE_LEFT_CELL_WORDS * 4];
+static unsigned before_captured_layers[2];
+
+static void replay_part(const PartSaved *s)
+{
+    const int at = entry_count;
+    if (s->count > 0) {
+        while (entry_count + s->count > entry_room) {
+            const int room = entry_room ? entry_room * 2 : 64;
+            Entry *grown = (Entry *)realloc(entries, (size_t)room * sizeof(Entry));
+            if (grown == NULL) {
+                return; /* no room: this part draws nothing this frame */
+            }
+            entries = grown;
+            entry_room = room;
+        }
+        memcpy(&entries[at], s->slice, (size_t)s->count * sizeof(Entry));
+        for (int i = 0; i < s->count; ++i) {
+            Entry *n = &entries[at + i];
+            n->seq = at + i;
+            n->follows = s->slice[i].follows < 0 ? -1 : s->slice[i].follows + at;
+        }
+        entry_count = at + s->count;
+    }
+    for (int list = 0; list < 2; ++list) {
+        for (int e = 0; e < 2; ++e) {
+            if (s->any_cells[list][e]) {
+                for (int b = 0; b < (int)sizeof(s->cells[list][e]); ++b) {
+                    left_cells[list][e][b] |= s->cells[list][e][b];
+                }
+                left_any_cells[list][e] = 1;
+            }
+            if (s->any_obj[list][e]) {
+                for (int b = 0; b < (int)sizeof(s->obj[list][e]); ++b) {
+                    left_obj[list][e][b] |= s->obj[list][e][b];
+                }
+                left_any_obj[list][e] = 1;
+            }
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        if (s->any_captured[e]) {
+            for (int b = 0; b < (int)sizeof(s->captured[e]); ++b) {
+                captured_cells[e][b] |= s->captured[e][b];
+            }
+            captured_any[e] = 1;
+            captured_layers[e] |= s->captured_layers[e];
+        }
+    }
+}
+
+static void save_part(int part, int first)
+{
+    PartSaved *s = &saved[part];
+    const int count = entry_count - first;
+    if (count > 0) {
+        if (count > s->count_room) {
+            Entry *grown = (Entry *)realloc(s->slice, (size_t)count * sizeof(Entry));
+            if (grown == NULL) {
+                return; /* without room to save it, the part is asked again */
+            }
+            s->slice = grown;
+            s->count_room = count;
+        }
+        memcpy(s->slice, &entries[first], (size_t)count * sizeof(Entry));
+        for (int i = 0; i < count; ++i) {
+            if (s->slice[i].follows >= 0) {
+                s->slice[i].follows -= first; /* the slice's own entries */
+            }
+        }
+    }
+    s->count = count;
+    s->mode = khdays_ui_mode(part);
+    s->valid = 1;
+    for (int list = 0; list < 2; ++list) {
+        for (int e = 0; e < 2; ++e) {
+            int any = 0;
+            for (int b = 0; b < (int)sizeof(s->cells[list][e]); ++b) {
+                const uint8_t d = left_cells[list][e][b] & ~before_cells[list][e][b];
+                s->cells[list][e][b] = d;
+                any |= d != 0;
+            }
+            s->any_cells[list][e] = any;
+            any = 0;
+            for (int b = 0; b < (int)sizeof(s->obj[list][e]); ++b) {
+                const uint8_t d = left_obj[list][e][b] & ~before_obj[list][e][b];
+                s->obj[list][e][b] = d;
+                any |= d != 0;
+            }
+            s->any_obj[list][e] = any;
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        int any = 0;
+        for (int b = 0; b < (int)sizeof(s->captured[e]); ++b) {
+            const uint8_t d = captured_cells[e][b] & ~before_captured[e][b];
+            s->captured[e][b] = d;
+            any |= d != 0;
+        }
+        s->any_captured[e] = any;
+        s->captured_layers[e] = captured_layers[e] & ~before_captured_layers[e];
+    }
+}
+
+/* the ids of the entries placed already, to find an element's placed twin (a piece's
+ * other layers) without walking them all: open addressing over (source, id), first
+ * placed wins as the walk found it */
+static uint32_t *placed_hash;
+static int *placed_at;
+static uint8_t *placed_used;
+static int placed_room; /* a power of two */
+
+static uint32_t id_hash(int source, const char *text)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)source * 0x9e3779b9u;
+    while (*text != '\0') {
+        h = (h ^ (uint8_t)*text++) * 16777619u;
+    }
+    return h != 0 ? h : 1u;
+}
+
+static void placed_clear(int count)
+{
+    int room = 64;
+    while (room < count * 2) {
+        room <<= 1;
+    }
+    if (room > placed_room) {
+        /* fresh buffers (the table is cleared anyway), the old kept unless all grow */
+        uint32_t *hash = (uint32_t *)malloc((size_t)room * sizeof(*hash));
+        int *at = hash != NULL ? (int *)malloc((size_t)room * sizeof(*at)) : NULL;
+        uint8_t *used = at != NULL ? (uint8_t *)malloc((size_t)room) : NULL;
+        if (used != NULL) {
+            free(placed_hash);
+            free(placed_at);
+            free(placed_used);
+            placed_hash = hash;
+            placed_at = at;
+            placed_used = used;
+            placed_room = room;
+        } else {
+            free(hash);
+            free(at);
+            free(used);
+        }
+    }
+    if (placed_used != NULL) {
+        memset(placed_used, 0, (size_t)placed_room);
+    }
+}
+
+static int placed_find(int source, const char *id)
+{
+    const uint32_t h = id_hash(source, id);
+    for (int step = 0; step < placed_room; ++step) {
+        const int k = (int)((h + (uint32_t)step) & (uint32_t)(placed_room - 1));
+        if (!placed_used[k]) {
+            return -1;
+        }
+        if (placed_hash[k] == h) {
+            const Entry *t = &entries[placed_at[k]];
+            if (t->source == source && t->e.id != NULL && strcmp(t->e.id, id) == 0) {
+                return placed_at[k];
+            }
+        }
+    }
+    return -1;
+}
+
+static void placed_insert(int source, const char *id, int at)
+{
+    const uint32_t h = id_hash(source, id);
+    for (int step = 0; step < placed_room; ++step) {
+        const int k = (int)((h + (uint32_t)step) & (uint32_t)(placed_room - 1));
+        if (!placed_used[k]) {
+            placed_used[k] = 1;
+            placed_hash[k] = h;
+            placed_at[k] = at;
+            return;
+        }
+        if (placed_hash[k] == h && entries[placed_at[k]].source == source &&
+            entries[placed_at[k]].e.id != NULL && strcmp(entries[placed_at[k]].e.id, id) == 0) {
+            return; /* the first placed with this id is the twin the walk found */
+        }
+    }
+}
+
 void khdays_ui_register(int part, void (*emit)(void))
 {
     if (part >= 0 && part < KHDAYS_UI_PARTS) {
@@ -625,10 +867,25 @@ void khdays_ui_collect(int wide_margin, int upper)
     for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
         if (emitters[part] != NULL && khdays_ui_mode(part) != KHDAYS_UI_OFF) {
             const unsigned long long at = khdays_phase_start();
-            emitters[part]();
+            if (alike_enabled() && probes[part] != NULL && saved[part].valid &&
+                saved[part].mode == khdays_ui_mode(part) && probes[part]() == 0) {
+                /* its inputs have not moved since it last emitted: what it drew then
+                 * stands again, its elements and its left-out bits as they were */
+                replay_part(&saved[part]);
+            } else {
+                memcpy(before_cells, left_cells, sizeof(before_cells));
+                memcpy(before_obj, left_obj, sizeof(before_obj));
+                memcpy(before_captured, captured_cells, sizeof(before_captured));
+                memcpy(before_captured_layers, captured_layers, sizeof(before_captured_layers));
+                const int first = entry_count;
+                emitters[part]();
+                save_part(part, first);
+            }
             if (at != 0) {
                 part_ticks[part] += khdays_phase_start() - at;
             }
+        } else if (saved[part].valid) {
+            saved[part].valid = 0; /* off, or nothing emits for it: what it saved is stale */
         }
     }
     /* the layout's sections apply while an element of their id is there */
@@ -644,6 +901,7 @@ void khdays_ui_collect(int wide_margin, int upper)
     }
     khdays_ui_layout_frame(ids, entry_count < id_room ? entry_count : id_room);
     grouped = wide_margin > 0 && find_groups();
+    placed_clear(entry_count);
     for (int i = 0; i < entry_count; ++i) {
         Entry *n = &entries[i];
         n->seq = i;
@@ -656,11 +914,9 @@ void khdays_ui_collect(int wide_margin, int upper)
             continue;
         if (khdays_ui_mode(n->part) == KHDAYS_UI_ON) {
             /* if one with its id is placed already (a piece's other layers), it goes the same way */
-            for (int k = 0; k < i && n->leader < 0; ++k) {
-                if (entries[k].placed && entries[k].source == n->source && entries[k].e.id != NULL && n->e.id != NULL &&
-                    strcmp(entries[k].e.id, n->e.id) == 0) {
-                    n->leader = k;
-                }
+            const int found = n->e.id != NULL ? placed_find(n->source, n->e.id) : -1;
+            if (found >= 0) {
+                n->leader = found;
             }
             if (n->leader < 0) {
                 /* where the layout puts it (the check compares at the DS's place) */
@@ -668,6 +924,9 @@ void khdays_ui_collect(int wide_margin, int upper)
                 float x = n->box.x, y = n->box.y, w = n->box.w, h = n->box.h;
                 n->placed = khdays_ui_layout_place(n->e.id, &n->e.screen, upper, wide_margin, group, &x, &y, &w, &h,
                                                    &n->e.slot, &n->order);
+                if (n->placed && n->e.id != NULL) {
+                    placed_insert(n->source, n->e.id, i);
+                }
                 const float sx = n->box.w > 0 ? w / n->box.w : 1, sy = n->box.h > 0 ? h / n->box.h : 1;
                 n->e.x = x + (n->e.x - n->box.x) * sx;
                 n->e.y = y + (n->e.y - n->box.y) * sy;

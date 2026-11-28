@@ -167,40 +167,66 @@ void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxM
     memset(side, 0, sizeof(side));
     memset(across, 0, sizeof(across));
     {
-        /* The cells layers 1-3 cover: ~150000 pixel reads, ~6 ms on the Switch's game thread, so kept while
-         * the layers' words, the flags, the mosaic and their pages are the same (opacity reads no palette). */
-        enum { LAYER_WORDS = 3 * KD_LAYER_WORDS, PAGES = 32 };
-        static uint32_t key[3 + LAYER_WORDS + PAGES];
-        static int key_valid;
-        uint32_t now[3 + LAYER_WORDS + PAGES];
-        int cacheable = memory->bg_versions != NULL;
+        /* The cells layers 1-3 cover: ~150000 pixel reads, ~6 ms on the Switch's game thread, so kept
+         * while a layer's words and the versions of only the pages its own map and its characters
+         * occupy are the same (opacity reads no palette). Each layer holds alone: the dialog's text
+         * bumps the pages no piece of the HUD reads, and the 3D's own scroll (KD_HOFS3D) is read by
+         * no layer that can be cached here. */
+        enum { PAGES = 8, WORDS = 3 + KD_LAYER_WORDS + PAGES };
+        static uint32_t key[3][WORDS];
+        static uint8_t key_valid[3];
+        static uint8_t covered_l[3][24][32];
+        memset(covered, 0, sizeof(covered));
         for (int b = 1; b < 4; ++b) {
-            cacheable &= (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] & 0xffu) != KDK_3D;
-        }
-        now[0] = flags;
-        now[1] = desc[KD_MOSAIC];
-        now[2] = desc[KD_HOFS3D];
-        memcpy(now + 3, desc + KD_LAYERS + KD_LAYER_WORDS, LAYER_WORDS * sizeof(uint32_t));
-        if (cacheable) {
-            memcpy(now + 3 + LAYER_WORDS, memory->bg_versions, PAGES * sizeof(uint32_t));
-        }
-        if (!cacheable || !key_valid || memcmp(now, key, sizeof(now)) != 0) {
-            memset(covered, 0, sizeof(covered));
-            for (int cy = 0; cy < 24; ++cy) {
-                for (int cx = 0; cx < 32; ++cx) {
-                    for (int i = 0; i < 64 && !covered[cy][cx]; ++i) {
-                        const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
-                        for (int b = 1; b < 4; ++b) {
-                            if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
-                                covered[cy][cx] = 1;
-                                break;
+            const uint base = KD_LAYERS + (uint)b * KD_LAYER_WORDS;
+            uint32_t now[WORDS], pages[PAGES];
+            const uint32_t kind = KD_DESC(base + KDL_KIND);
+            int cacheable = memory->bg_versions != NULL && (kind & 0xffu) != KDK_3D, npages = 0;
+            now[0] = flags;
+            now[1] = desc[KD_MOSAIC];
+            now[2] = kind;
+            memcpy(now + 3, desc + base, KD_LAYER_WORDS * sizeof(uint32_t));
+            if (cacheable) {
+                /* the pages its map and its characters lie in, of the 32 its engine's BG memory has
+                 * (KHDAYS_FRAME_VRAM_PAGE, display/frame_package.h) */
+                const uint32_t map = KD_DESC(base + KDL_MAP), chars = KD_DESC(base + KDL_CHARS);
+                const uint32_t wt = KD_DESC(base + KDL_WIDTH) / 8u, ht = KD_DESC(base + KDL_HEIGHT) / 8u;
+                const uint32_t span = (kind & KDL_256COLOURS) != 0 ? 512u * 64u : 512u * 32u;
+                const uint32_t holds[2][2] = {{map, wt * ht * 2u}, {chars, span}};
+                for (int s = 0; s < 2; ++s) {
+                    const uint32_t first = holds[s][0] / 0x4000u,
+                                   last = (holds[s][0] + holds[s][1] - 1u) / 0x4000u;
+                    for (uint32_t p = first; p <= last && p < 32u; ++p) {
+                        int seen = 0;
+                        for (int k = 0; k < npages; ++k)
+                            seen |= pages[k] == p;
+                        if (!seen && npages < PAGES)
+                            pages[npages++] = p;
+                    }
+                }
+                for (int k = 0; k < PAGES; ++k)
+                    now[3 + KD_LAYER_WORDS + k] = k < npages ? memory->bg_versions[pages[k]] : 0u;
+            }
+            if (!cacheable || !key_valid[b - 1] || memcmp(now, key[b - 1], sizeof(now)) != 0) {
+                memset(covered_l[b - 1], 0, sizeof(covered_l[b - 1]));
+                for (int cy = 0; cy < 24; ++cy) {
+                    for (int cx = 0; cx < 32; ++cx) {
+                        for (int i = 0; i < 64 && !covered_l[b - 1][cy][cx]; ++i) {
+                            const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
+                            if ((flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
+                                covered_l[b - 1][cy][cx] = 1;
                             }
                         }
                     }
                 }
+                memcpy(key[b - 1], now, sizeof(now));
+                key_valid[b - 1] = (uint8_t)cacheable;
             }
-            memcpy(key, now, sizeof(key));
-            key_valid = cacheable;
+            for (int cy = 0; cy < 24; ++cy) {
+                for (int cx = 0; cx < 32; ++cx) {
+                    covered[cy][cx] |= covered_l[b - 1][cy][cx];
+                }
+            }
         }
     }
     /* the pieces: each group of covered cells that touch, and its side */

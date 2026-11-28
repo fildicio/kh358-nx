@@ -163,6 +163,19 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
   warm in the L2, so the 2D alone may be ~16 ms. (3) `cache` without `lean` (row 2): frame 35.1–37.8 with the
   *shortest* span (35.7–35.9), a stall outside the GPU in that combination only (lean+cache+cutout is 33.9–34.1).
 
+## 28 Nov: the DS folds; the clock lever built, then refused
+
+The lean/slim shaders' DS modulate folded exactly -- (t+1)(v+1)−1 as tv+t+v, (ea+1)(av6+1)−1 as
+ea·av6p+(av6p−1) (native3d_hd.hlsl; all small whole numbers, so equal) -- a couple of instructions a
+DS pixel, the first slice of the 5.4 (item 13 has the next). The `gpu_mhz` settings.ini lever was
+also built in this session -- and taken back out at the user's word: **no clock raising**. The GPU
+keeps the console's own clocks, as it always had (handheld 384, docked a game's 768; the `switch_sys.c`
+comment says "never raised past it" and stays true). Every GPU cut must come from the shaders and the
+geometry now, and they are worth the full amount at 384. The shader chain is restored either way:
+DXC (the Linux build through Docker, the same 1.9.2609.5 as the committed headers) in `~/tools/dxc`,
+`PATH=~/tools/dxc/shim python3.15 port/tools/build_shaders.py <names>`, then
+`scripts/gen-switch-compute.py <name.frag ...>` (the stock python3 is 3.9; `write_text(newline=)` is 3.13+).
+
 ## Test log: every bottleneck test so far (field, standing still, handheld, GPU 384 MHz)
 
 | Test (setting) | Result | Verdict |
@@ -186,6 +199,7 @@ Only "make the GPU do less" is left: the 3D draws (23.8 ms) first, then the 2D (
 | `hd_2d_quads` fix 4 (`b44f446b`; 27 Nov night run, ~4 min: menus, a scene change, a field) | quads ran the whole session, no errors, `quads_broken` never; 0.7 quads + 2.1 elements kept a frame (667 frames; elements 6.4: quad-safe 1.7, blocked by a layer above 4.0, by a sprite above 0.6); the once pass engaged at 2x, the 2D 10.87 ms (dots 4.70); the field at the cadence: frames 33.8 ms (worst 63.2), the window thread's whole frame 14.0 (GPU idle wait 2.6, sequences 3.1); the menus still 2D 18.8–21.9 + 3D 7.6–8.4 + picture 8.3–8.6 = over the 33.4 budget, one stretch of 103 frames at 46.2 ms each (worst 119.6, the scene change; boot's one-off 892 is the shader compile) | the field's 2D 17.4–18.1 → **10.87 (−6.5, the predicted −6.8)**, its frames at the floor, **kept on**; the text-layer scenes keep their per-pixel cost: the quads take only elements under nothing, never the layers themselves; the next lever the DS slim ALU (−5.4, the 3D) |
 | `hd_bench` scene-robust (this commit; pending on hardware) | each test = 6 pairs × (30 frames base, 30 frames test), 5 untimed at each switch; markers polys/native/rest/tile entries/sequences/2D elements/sprites; pairs >10 % apart dropped and named | the fix for the row above: cache, cutout and the later rows get real numbers standing still; also the cut-out-note bug (`opaque_known = 3` only when the setting was already on) |
 | `hd_3d_ds_probe` ab, decode on (pending) | kinds: real, one texel (same read, always a cache hit), no texel read (white opaque), opaque (real read, alpha 31); plus the decode pass's own time | splits the remaining ~6.6 ms into read locality / the read itself / alpha test + second draw |
+| The DS folds (this build; pending on hardware) | the lean/slim shaders' modulate folded exactly -- (t+1)(v+1)−1 as tv+t+v, (ea+1)(av6+1)−1 as ea·av6p+(av6p−1), the int forms the same -- a couple of instructions a DS pixel | their own number will not show above the log's noise; their value was restoring the chain for item 13, the wrap cascade, worth the full −1..−1.5 of the 5.4 with the clock left alone (the gpu_mhz lever was built this session and taken back out: no clock raising) |
 
 Before `hd_3d_split` (kept for history): what was left of the 3D's ~20 ms of pixel shading: the other parts of the slim shader (ddx/ddy, discard,
 two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), or plain fill/overdraw at
@@ -211,11 +225,13 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
    the HUD's pictures drawn again while the game moves. Find what it spends the time on; try moving it to
    core 2 (the old `seq-core` idea). Lower priority: the window thread is not the limiter.
 2b. [x] **A slim shader for the non-HD polygons**: `hd_3d_slim_ds` (−10 ms), then `hd_3d_ds_decode` + lean
-   + cache (−3.8 ms more, 16:5x run). What is left of it: the DS slim shader's ALU, 5.4 ms a frame.
+   + cache (−3.8 ms more, 16:5x run). What is left of it: the DS slim shader's ALU, 5.4 ms a frame --
+   the (t+1)(v+1)−1 folds of 28 Nov took the first slice of it; the wrap cascade (item 13) is the next.
 3. [-] **HD textures as real GPU textures**: dropped, `hd_3d_texprobe` measured the whole texel cost at
    ~0.15 ms. SD `hd_3d_texprobe` back to off.
-4. [ ] **Cheaper knobs to offer the user**: GPU clock 768 MHz docked (the log shows 384); lower 3D
-   resolution with FSR upscale.
+4. [x] **Cheaper knobs to offer the user**: the GPU clock one (`gpu_mhz`) was built and then refused --
+   **no clock raising**, the GPU keeps the console's own (384 handheld, 768 docked). Still open: lower
+   3D resolution with FSR upscale.
 5. [ ] **Visual checks on hardware** of `hd_zcull`, `hd_3d_early`, `hd_3d_slim` (missing edges, holes,
    flicker). None reported so far.
 6. [ ] **Loading hitches**: frames of 200–900 ms when entering areas (HD block regrow, texture fills).
@@ -241,6 +257,14 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
    the full combination pays too.
 12. [ ] **One hitch every 5 s beat** (the window thread's worst compose 43–61 ms): a load, the beat's own
    log work, or the SD commit.
+13. [ ] **Fix 6 candidate, DS wrap specialization** (the biggest honest cut left in the 5.4): the lean
+   shader wraps S and T through a 3-way branch cascade a pixel (`g3d_texels.hlsli` `wrap()`, ~24 int ops),
+   and the mode is a polygon constant. Two fixed-form variants -- repeat-repeat (`c & (size-1)`),
+   clamp-clamp (`min(max(c, 0), size-1)`) -- picked per draw with two free key bits (19-20: `KEY_DS` is 18,
+   and `bind_state` already switches shaders per draw); mixed modes keep the generic shader. 4 new dksh
+   (lean and lean_early; the slim path can stay generic -- it runs only when a texture missed the decode).
+   Expected −1..−1.5 of the 5.4, worth it all with the clock left alone (the gpu_mhz lever was refused):
+   the next GPU cut to build.
 
 ## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
 

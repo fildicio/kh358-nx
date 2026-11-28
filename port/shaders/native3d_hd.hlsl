@@ -133,9 +133,12 @@ Targets ps_main(Corner i)
         const float vscale = fine != 0u ? 255.0f / 63.0f : 1.0f;
         precise float3 vf = i.shade.xyz * vscale + 0.5f;
         const float3 v = clamp(floor(vf), 0.0f, cmaxf);
-        const float3 c = floor(((t.xyz + 1.0f) * (v + 1.0f) - 1.0f) * inv);
+        /* the DS's (t+1)(v+1)-1 as tv+t+v and (ea+1)(av6+1)-1 as ea*av6p+(av6p-1): the same small whole
+         * numbers, a couple of instructions fewer a pixel */
+        const float3 c = floor((t.xyz * v + t.xyz + v) * inv);
         const float ea = t.w != 0.0f ? t.w * 2.0f + 1.0f : 0.0f;
-        const float af = floor(((ea + 1.0f) * (float)(av6 + 1) - 1.0f) * (1.0f / 128.0f));
+        const float av6p = (float)(av6 + 1);
+        const float af = floor((ea * av6p + (av6p - 1.0f)) * (1.0f / 128.0f));
         const int a = (int)af;
         const bool opaque = af == 31.0f;
         const float3 rgb = c / cmaxf;
@@ -183,8 +186,9 @@ Targets ps_main(Corner i)
         precise float gf = i.shade.y * vscale + 0.5f;
         precise float bf = i.shade.z * vscale + 0.5f;
         const int rv = clamp((int)rf, 0, cmax), gv = clamp((int)gf, 0, cmax), bv = clamp((int)bf, 0, cmax);
-        const int3 c = ((t.xyz + 1) * (int3(rv, gv, bv) + 1) - 1) >> shift;
-        const int a = (((expand_alpha(t.w) + 1) * (av6 + 1) - 1) >> 6) >> 1;
+        const int3 c = (t.xyz * int3(rv, gv, bv) + t.xyz + int3(rv, gv, bv)) >> shift; /* (t+1)(v+1)-1 = tv+t+v */
+        const int ea = expand_alpha(t.w);
+        const int a = ((ea * av6 + ea + av6) >> 6) >> 1; /* (ea+1)(av6+1)-1 = ea*av6+ea+av6 */
         const bool opaque = a == 31;
         const float3 rgb = (float3)c / (float)cmax;
         const float s = opaque || (disp3dcnt & 8u) == 0u ? 1.0f : (float)(a + 1) / 32.0f;

@@ -37,164 +37,164 @@ layout(location = 5) out float out_var_SV_Target5;
 
 void main()
 {
-    vec2 _102 = in_var_TEXCOORD0 * vec2(0.0625);
-    vec2 _103 = dFdx(_102);
-    float _104 = length(_103);
-    vec2 _105 = dFdy(_102);
-    float _106 = length(_105);
-    uint _108 = in_var_TEXCOORD4 & 3u;
-    uint _112 = (in_var_TEXCOORD4 >> 6u) & 1u;
-    int _130;
+    vec2 _101 = in_var_TEXCOORD0 * vec2(0.0625);
+    vec2 _102 = dFdx(_101);
+    float _103 = length(_102);
+    vec2 _104 = dFdy(_101);
+    float _105 = length(_104);
+    uint _107 = in_var_TEXCOORD4 & 3u;
+    uint _111 = (in_var_TEXCOORD4 >> 6u) & 1u;
+    int _129;
     if ((in_var_TEXCOORD4 & 16384u) != 0u)
     {
-        _130 = int((float((in_var_TEXCOORD4 >> 16u) & 31u) * clamp(in_var_COLOR0.w, 0.0, 1.0)) + 0.5);
+        _129 = int((float((in_var_TEXCOORD4 >> 16u) & 31u) * clamp(in_var_COLOR0.w, 0.0, 1.0)) + 0.5);
     }
     else
     {
-        _130 = int((in_var_TEXCOORD4 >> 16u) & 31u);
+        _129 = int((in_var_TEXCOORD4 >> 16u) & 31u);
     }
-    int _137;
-    if (_130 != 0)
+    int _136;
+    if (_129 != 0)
     {
-        _137 = (_130 * 2) + 1;
+        _136 = (_129 * 2) + 1;
     }
     else
     {
-        _137 = 0;
+        _136 = 0;
     }
-    if (_130 == 0)
+    if (_129 == 0)
     {
         discard;
     }
-    uint _154;
+    uint _153;
     do
     {
-        float _144 = floor(in_var_TEXCOORD1 * 8388608.0);
-        if (_144 < (-8388096.0))
+        float _143 = floor(in_var_TEXCOORD1 * 8388608.0);
+        if (_143 < (-8388096.0))
         {
-            _154 = 0u;
+            _153 = 0u;
             break;
         }
-        if (_144 > 8389119.0)
+        if (_143 > 8389119.0)
         {
-            _154 = 16777215u;
+            _153 = 16777215u;
             break;
         }
-        _154 = uint(int(_144) + 8388096);
+        _153 = uint(int(_143) + 8388096);
         break;
     } while(false);
-    float _160 = _102.x;
-    float _193;
+    float _159 = _101.x;
+    float _192;
     do
     {
         if (((in_var_TEXCOORD4 >> 2u) & 1u) == 0u)
         {
-            _193 = clamp(_160, 0.0, in_var_TEXCOORD3.x - 0.001000000047497451305389404296875);
+            _192 = clamp(_159, 0.0, in_var_TEXCOORD3.x - 0.001000000047497451305389404296875);
             break;
         }
         if (((in_var_TEXCOORD4 >> 4u) & 1u) != 0u)
         {
-            float _175 = 2.0 * in_var_TEXCOORD3.x;
-            float _180 = _160 - ((floor(_160 / _175) * 2.0) * in_var_TEXCOORD3.x);
-            float _186;
-            if (_180 >= in_var_TEXCOORD3.x)
+            float _174 = 2.0 * in_var_TEXCOORD3.x;
+            float _179 = _159 - ((floor(_159 / _174) * 2.0) * in_var_TEXCOORD3.x);
+            float _185;
+            if (_179 >= in_var_TEXCOORD3.x)
             {
-                _186 = _175 - _180;
+                _185 = _174 - _179;
             }
             else
             {
-                _186 = _180;
+                _185 = _179;
             }
-            float _187 = in_var_TEXCOORD3.x - 0.001000000047497451305389404296875;
-            _193 = isnan(_187) ? _186 : (isnan(_186) ? _187 : min(_186, _187));
+            float _186 = in_var_TEXCOORD3.x - 0.001000000047497451305389404296875;
+            _192 = isnan(_186) ? _185 : (isnan(_185) ? _186 : min(_185, _186));
             break;
         }
-        _193 = _160 - (floor(_160 / in_var_TEXCOORD3.x) * in_var_TEXCOORD3.x);
+        _192 = _159 - (floor(_159 / in_var_TEXCOORD3.x) * in_var_TEXCOORD3.x);
         break;
     } while(false);
-    float _194 = _102.y;
-    float _227;
+    float _193 = _101.y;
+    float _226;
     do
     {
         if (((in_var_TEXCOORD4 >> 3u) & 1u) == 0u)
         {
-            _227 = clamp(_194, 0.0, in_var_TEXCOORD3.y - 0.001000000047497451305389404296875);
+            _226 = clamp(_193, 0.0, in_var_TEXCOORD3.y - 0.001000000047497451305389404296875);
             break;
         }
         if (((in_var_TEXCOORD4 >> 5u) & 1u) != 0u)
         {
-            float _209 = 2.0 * in_var_TEXCOORD3.y;
-            float _214 = _194 - ((floor(_194 / _209) * 2.0) * in_var_TEXCOORD3.y);
-            float _220;
-            if (_214 >= in_var_TEXCOORD3.y)
+            float _208 = 2.0 * in_var_TEXCOORD3.y;
+            float _213 = _193 - ((floor(_193 / _208) * 2.0) * in_var_TEXCOORD3.y);
+            float _219;
+            if (_213 >= in_var_TEXCOORD3.y)
             {
-                _220 = _209 - _214;
+                _219 = _208 - _213;
             }
             else
             {
-                _220 = _214;
+                _219 = _213;
             }
-            float _221 = in_var_TEXCOORD3.y - 0.001000000047497451305389404296875;
-            _227 = isnan(_221) ? _220 : (isnan(_220) ? _221 : min(_220, _221));
+            float _220 = in_var_TEXCOORD3.y - 0.001000000047497451305389404296875;
+            _226 = isnan(_220) ? _219 : (isnan(_219) ? _220 : min(_219, _220));
             break;
         }
-        _227 = _194 - (floor(_194 / in_var_TEXCOORD3.y) * in_var_TEXCOORD3.y);
+        _226 = _193 - (floor(_193 / in_var_TEXCOORD3.y) * in_var_TEXCOORD3.y);
         break;
     } while(false);
-    float _232 = (isnan(_106) ? _104 : (isnan(_104) ? _106 : max(_104, _106))) * in_var_TEXCOORD3.z;
-    bool _237;
+    float _231 = (isnan(_105) ? _103 : (isnan(_103) ? _105 : max(_103, _105))) * in_var_TEXCOORD3.z;
+    bool _236;
     if (in_var_TEXCOORD3.w > 0.0)
     {
-        _237 = _232 > 1.0;
+        _236 = _231 > 1.0;
     }
     else
     {
-        _237 = false;
+        _236 = false;
     }
-    float _243;
-    if (_237)
+    float _242;
+    if (_236)
     {
-        float _241 = log2(_232);
-        _243 = isnan(in_var_TEXCOORD3.w) ? _241 : (isnan(_241) ? in_var_TEXCOORD3.w : min(_241, in_var_TEXCOORD3.w));
+        float _240 = log2(_231);
+        _242 = isnan(in_var_TEXCOORD3.w) ? _240 : (isnan(_240) ? in_var_TEXCOORD3.w : min(_240, in_var_TEXCOORD3.w));
     }
     else
     {
-        _243 = 0.0;
+        _242 = 0.0;
     }
-    int _248 = int(roundEven(_243));
-    uint _250;
-    uint _253;
-    uint _255;
-    _250 = in_var_TEXCOORD2.x;
-    _253 = in_var_TEXCOORD2.z;
-    _255 = in_var_TEXCOORD2.y;
-    int _257 = 0;
+    int _247 = int(roundEven(_242));
+    uint _249;
+    uint _252;
+    uint _254;
+    _249 = in_var_TEXCOORD2.x;
+    _252 = in_var_TEXCOORD2.z;
+    _254 = in_var_TEXCOORD2.y;
+    int _256 = 0;
     for (;;)
     {
-        bool _269;
-        if (_257 < _248)
+        bool _268;
+        if (_256 < _247)
         {
-            bool _268;
-            if (_255 <= 1u)
+            bool _267;
+            if (_254 <= 1u)
             {
-                _268 = _253 > 1u;
+                _267 = _252 > 1u;
             }
             else
             {
-                _268 = true;
+                _267 = true;
             }
-            _269 = _268;
+            _268 = _267;
         }
         else
         {
-            _269 = false;
+            _268 = false;
         }
-        if (_269)
+        if (_268)
         {
-            _250 += (_255 * _253);
-            _253 = max((_253 >> 1u), 1u);
-            _255 = max((_255 >> 1u), 1u);
-            _257++;
+            _249 += (_254 * _252);
+            _252 = max((_252 >> 1u), 1u);
+            _254 = max((_254 >> 1u), 1u);
+            _256++;
             continue;
         }
         else
@@ -202,101 +202,103 @@ void main()
             break;
         }
     }
-    uvec4 _297 = texelFetch(hd_texels, int((((_250 + (uint(clamp(int(floor((_227 * float(_253)) / in_var_TEXCOORD3.y)), 0, int(_253) - 1)) * _255)) + uint(clamp(int(floor((_193 * float(_255)) / in_var_TEXCOORD3.x)), 0, int(_255) - 1))) * 4u) >> 2u));
-    uint _298 = _297.x;
-    bool _301 = Params.fine != 0u;
-    uint _304 = 0u;
-    uint _305 = 2u;
-    uint _306 = _301 ? 0u : 2u;
-    int _319 = int((_298 >> 24u) >> 3u);
-    int _321 = _301 ? 255 : 63;
-    float _326;
-    if (_301)
+    uvec4 _296 = texelFetch(hd_texels, int((((_249 + (uint(clamp(int(floor((_226 * float(_252)) / in_var_TEXCOORD3.y)), 0, int(_252) - 1)) * _254)) + uint(clamp(int(floor((_192 * float(_254)) / in_var_TEXCOORD3.x)), 0, int(_254) - 1))) * 4u) >> 2u));
+    uint _297 = _296.x;
+    bool _300 = Params.fine != 0u;
+    uint _303 = 0u;
+    uint _304 = 2u;
+    uint _305 = _300 ? 0u : 2u;
+    int _318 = int((_297 >> 24u) >> 3u);
+    int _320 = _300 ? 255 : 63;
+    float _325;
+    if (_300)
     {
         precise float _20 = 255.0 / 63.0;
-        _326 = _20;
+        _325 = _20;
     }
     else
     {
-        _326 = 1.0;
+        _325 = 1.0;
     }
-    precise float _21 = in_var_COLOR0.x * _326;
+    precise float _21 = in_var_COLOR0.x * _325;
     precise float _22 = _21 + 0.5;
-    precise float _23 = in_var_COLOR0.y * _326;
+    precise float _23 = in_var_COLOR0.y * _325;
     precise float _24 = _23 + 0.5;
-    precise float _25 = in_var_COLOR0.z * _326;
+    precise float _25 = in_var_COLOR0.z * _325;
     precise float _26 = _25 + 0.5;
-    int _354;
-    if (_319 != 0)
+    ivec3 _338 = ivec4(int((_297 & 255u) >> _305), int(((_297 >> 8u) & 255u) >> _305), int(((_297 >> 16u) & 255u) >> _305), _318).xyz;
+    ivec3 _339 = ivec3(clamp(int(_22), 0, _320), clamp(int(_24), 0, _320), clamp(int(_26), 0, _320));
+    int _352;
+    if (_318 != 0)
     {
-        _354 = (_319 * 2) + 1;
+        _352 = (_318 * 2) + 1;
     }
     else
     {
-        _354 = 0;
+        _352 = 0;
     }
-    int _360 = ((((_354 + 1) * (_137 + 1)) - 1) >> 6) >> 1;
-    bool _361 = _360 == 31;
-    vec3 _365 = vec3((((ivec4(int((_298 & 255u) >> _306), int(((_298 >> 8u) & 255u) >> _306), int(((_298 >> 16u) & 255u) >> _306), _319).xyz + ivec3(1)) * (ivec3(clamp(int(_22), 0, _321), clamp(int(_24), 0, _321), clamp(int(_26), 0, _321)) + ivec3(1))) - ivec3(1)) >> (ivec3(_301 ? 8 : 6) & ivec3(31))) / vec3(float(_321));
-    bool _366 = !_361;
-    bool _373;
-    if (_366)
+    int _357 = ((((_352 * _136) + _352) + _136) >> 6) >> 1;
+    bool _358 = _357 == 31;
+    vec3 _362 = vec3((((_338 * _339) + _338) + _339) >> (ivec3(_300 ? 8 : 6) & ivec3(31))) / vec3(float(_320));
+    bool _363 = !_358;
+    bool _370;
+    if (_363)
     {
-        _373 = (Params.disp3dcnt & 8u) == 0u;
+        _370 = (Params.disp3dcnt & 8u) == 0u;
     }
     else
     {
-        _373 = true;
+        _370 = true;
     }
-    float _380;
-    if (_373)
+    float _377;
+    if (_370)
     {
-        _380 = 1.0;
+        _377 = 1.0;
     }
     else
     {
-        _380 = float(_360 + 1) * 0.03125;
+        _377 = float(_357 + 1) * 0.03125;
     }
-    bool _394;
+    bool _391;
     if ((Params.disp3dcnt & 4u) != 0u)
     {
-        _394 = _360 <= int(Params.alpha_ref & 31u);
+        _391 = _357 <= int(Params.alpha_ref & 31u);
     }
     else
     {
-        _394 = _360 == 0;
+        _391 = _357 == 0;
     }
-    if (_394)
+    if (_391)
     {
         discard;
     }
-    bool _404;
-    if (!((_108 == 1u) ? _366 : false))
+    bool _401;
+    if (!((_107 == 1u) ? _363 : false))
     {
-        _404 = (_108 == 2u) ? _361 : false;
+        _401 = (_107 == 2u) ? _358 : false;
     }
     else
     {
-        _404 = true;
+        _401 = true;
     }
-    if (_404)
+    if (_401)
     {
         discard;
     }
-    bool _420;
-    if (_366)
+    bool _417;
+    if (_363)
     {
-        _420 = _112 == 0u;
+        _417 = _111 == 0u;
     }
     else
     {
-        _420 = true;
+        _417 = true;
     }
-    out_var_SV_Target0 = vec4(_365 * _380, _380);
-    out_var_SV_Target1 = vec4(_365, 1.0);
-    out_var_SV_Target2 = vec4(float(_112), 0.0, 0.0, float(_420));
-    out_var_SV_Target3 = vec4(float((in_var_TEXCOORD4 >> 8u) & 63u) * 0.0039215688593685626983642578125, 0.0, 0.0, float(_361));
-    out_var_SV_Target4 = vec4(_361 ? 0.0 : 1.0, float((in_var_TEXCOORD4 >> 7u) & 1u), 0.0, float(_360) * 0.0322580635547637939453125);
-    out_var_SV_Target5 = float(_154);
+    out_var_SV_Target0 = vec4(_362 * _377, _377);
+    out_var_SV_Target1 = vec4(_362, 1.0);
+    out_var_SV_Target2 = vec4(float(_111), 0.0, 0.0, float(_417));
+    out_var_SV_Target3 = vec4(float((in_var_TEXCOORD4 >> 8u) & 63u) * 0.0039215688593685626983642578125, 0.0, 0.0, float(_358));
+    out_var_SV_Target4 = vec4(_358 ? 0.0 : 1.0, float((in_var_TEXCOORD4 >> 7u) & 1u), 0.0, float(_357) * 0.0322580635547637939453125);
+    out_var_SV_Target5 = float(_153);
 }
 

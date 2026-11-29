@@ -13,19 +13,24 @@
  * Asynchronous: khdays_compose2d_nx_submit hands both dispatches to a queue of their own and returns,
  * so the CPU draws the 3D meanwhile; khdays_compose2d_nx_wait waits on the fence (100 ms at most;
  * past that the GPU route is given up for the rest of the run). The GPU writes the images, which are
- * copied into memory the CPU reads cached, after invalidating its cache. */
+ * copied into memory the CPU reads cached, after invalidating its cache. A queue deko3d found in error
+ * (a fault mid-compose) is handed nothing from then on: that next submit is what aborts the game
+ * (queue_died). */
 #include "compose2d_deko3d.h"
 
 #include <deko3d.h>
 #include <switch.h>
 
+#include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
 #include "compose2d_comp_dksh.h"
 #include "quads2d_fix_comp_dksh.h"
+#include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
 #include "quads2d_vert_dksh.h"
 #include "hd_deko3d.h"
@@ -43,13 +48,14 @@ void log_present(const char *format, ...);
 #define PAGE KHDAYS_FRAME_VRAM_PAGE
 #define SCREEN_BYTES (W * H * 4u)
 #define CMD_BYTES 0x10000u
+#define DUMP_CMD_BYTES 0x1000u /* hd_2d_dump: the copy's own command slice, beside the compose's list */
 /* compose2d.hlsl's passes (`part` bits 24-25): every output pixel, or each DS dot once (verdicts in `pre`) and
  * then the output pixels by them (docs/RENDERING.md, "The 2D once a DS dot"); from 3x, as gfx_render.c */
 #define PASS_EACH 0u
 #define PASS_DOTS 1u
 #define PASS_READ 2u
 #define ONCE_SCALE_LEAST 3 /* at 2x its pass at the DS size costs more than it saves (hd_2d_ab: 26 ms with it, 21 without) */
-#define IMAGES 5 /* the dummy, the two screens, the two engines' verdicts */
+#define IMAGES 6 /* the dummy, the two screens, the two engines' verdicts, the bands' atlas */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define ROW_WORDS (192u * 4u + 192u * 2u) /* hd_2d_rows: a row's 128 sprites in four words, then its first 64 elements in two */
 
@@ -91,10 +97,46 @@ static double quads_drawn_sum, quads_kept_sum; /* hd_2d_quads: the quads drawn a
 static uint32_t quads_frames;
 static uint32_t quads_made[2], quads_kept[2]; /* this frame's, per engine (write_desc's) */
 
+/* B2: the elements drawn into band images a frame, and each slot's range in the quads' list. The
+ * rectangles are kept between the frames an engine actually composes (the draws run only then, the
+ * description is written every frame), so the clear pass covers what the last one drew even when the
+ * frames between reused its image. */
+static uint64_t band_sum;
+static uint32_t bands_made[2];
+static uint32_t band_start[2][4], band_count[2][4];
+static int band_used[2]; /* this frame's, per engine: any of its slots drawn into a band */
+
 /* Two places' union, and whether one reaches over the other (write_desc's kept elements). */
 typedef struct QuadRect {
     float x0, y0, x1, y1; /* x1 < x0: nothing in it yet */
 } QuadRect;
+
+/* B2: each slot's drawn rectangle kept for the next frame that composes (the draws run only then, the
+ * description is written every frame), so its clear pass covers what the last one drew even when the
+ * frames between reused its image. */
+static QuadRect band_rect_last[2][4], band_rect_now[2][4];
+static uint32_t band_rect_word[2][4][4]; /* B2: the head's rectangle words, the clear's uniforms (submit) */
+static int band_was[2]; /* hd_2d_dump: the last waited compose's band_used, a 0->1 a scene's first banded frame */
+static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers, the composes since one, the cap */
+
+/* hd_2d_dump's writer: the files reach the card from a thread of their own. The card took near 0.7 s
+ * a 590 KB file here, and one of a dump's three stalled for good (the picture stood still, and the game
+ * with it: no abort, no crash report) -- not the thread that waits for the GPU's to spend. Each copy is
+ * taken out of the staging at once (the next copy rewrites it); the queue keeps a few images, past those
+ * they are not kept (present.log says which). What is still queued when the game ends is lost. */
+#define DUMP_KEPT 4u
+typedef struct DumpJob {
+    struct DumpJob *next;
+    uint32_t w, h;
+    uint32_t bytes; /* a file's own bytes (no BMP made of them): its size; 0 for a picture */
+    char name[40];
+    uint8_t pixels[]; /* RGBA8, the rows top-down; a file's own bytes when bytes is set */
+} DumpJob;
+static pthread_mutex_t dump_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t dump_wake = PTHREAD_COND_INITIALIZER;
+static DumpJob *dump_head, *dump_tail;
+static unsigned dump_kept;   /* the writer's images not yet on the card */
+static int dump_writer;      /* 0 not started, 1 up, -1 it would not: the files are written where the dump is */
 
 static void quad_rect_add(QuadRect *u, float x0, float y0, float x1, float y1)
 {
@@ -236,7 +278,29 @@ static int once_on(void)
 #define QUAD_HEAD 2u
 #define QUAD_WORDS 9u
 #define QUADS_MAX ((DESC_ROOM / 4u - QUAD_AT - QUAD_HEAD) / QUAD_WORDS)
+/* B2 (the menus' elements under text as band images): the bands' head in the description -- the atlas'
+ * N (0: none this frame), the four BG slots' blocks as nibbles (0xf: the slot keeps the walk), then
+ * each slot's drawn rectangle in atlas texels, x1/y1 one past the last. The band records themselves
+ * are the same list as the over-picture quads', past them: a band's draw is the same shaders reading
+ * its slot's range of it, into its own block of the atlas (submit). The atlas is one image,
+ * BAND_BLOCKS blocks of 256 x 192 at the largest N, the first four an engine's slots' own, so a
+ * place an element left is covered however the frames' slots come and go. */
+#define BAND_AT 32768u
+#define BAND_HEAD 18u
+#define BAND_BLOCKS 8u
+#define BAND_MAX (QUADS_MAX / 5u) /* a slot's records; all four and the over-picture quads fit the list */
 #define AT_COVER 0x800u /* the quads' Cover uniform, past the descriptors before the commands */
+/* B2: the bands' own uniforms, past the Cover: each banded slot's drawn rectangle (the head's four words,
+ * a clear's dispatch covers only it), then the draws' record bases -- the eight (engine, slot) band
+ * ranges and a ninth word of zero for the over-picture quads' own draws. Written each submit.
+ * Each one its own 0x100 page: a bound uniform's address must be DK_UNIFORM_BUF_ALIGNMENT (0x100)
+ * aligned or deko3d's checkBuffers rejects it (DkResult_MisalignedData), and the GPU traps the
+ * graphics constbuf write -- the old packed bases at 0x980 + i * 4 did exactly that: [b197:8e2],
+ * the 29 Nov 20:22 dump's size-addr words 0x100, 5, 0x07ab098c = fixed + 0x98c = AT_BAND_BASE(3).
+ * deko3d rounds a bind's size up to 0x100 itself, so one page holds one slot's whole rounded range. */
+#define AT_BAND 0x900u
+#define AT_BAND_RECT(e, s) (AT_BAND + ((e) * 4u + (s)) * 0x100u) /* eight used: e < 2 */
+#define AT_BAND_BASE(i) (AT_BAND + 0x1000u + (i) * 0x100u) /* past all sixteen rect pages, so never one */
 #define WAIT_NS 100000000ll
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -274,8 +338,9 @@ static uint32_t area_bytes(int a)
 enum {
     AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart; then their PASS_DOTS's (hd_2d_once) */
     AT_DESCRIPTORS = 0x400,
-    AT_CMD = 0x1000,
-    AT_LAYER3D = AT_CMD + CMD_BYTES,
+    AT_CMD = 0x2200, /* past the Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
+    AT_DUMPCMD = AT_CMD + CMD_BYTES, /* hd_2d_dump: the copy's own list; the compose's stays as the GPU read it */
+    AT_LAYER3D = AT_DUMPCMD + DUMP_CMD_BYTES,
     AT_DESC = AT_LAYER3D + SCREEN_BYTES, /* engine A's, then B's, DESC_ROOM apart */
     AT_AREAS = AT_DESC + 2 * DESC_ROOM,
 };
@@ -287,9 +352,11 @@ static struct {
     DkDevice device;
     DkQueue queue;
     DkCmdBuf cmdbuf;
-    DkMemBlock code, fixed, images, screens;
-    DkShader compose, quad_vert, quad_frag, fix;
-    DkImage dummy, out[2], pre[2];
+    DkQueue dump_queue; /* hd_2d_dump: the copies on their own channel, the compose's can already be dead */
+    DkCmdBuf dump_cmdbuf;
+    DkMemBlock code, fixed, images, screens, dump; /* dump: hd_2d_dump's staging, one image's worth */
+    DkShader compose, quad_vert, quad_frag, fix, band_clear;
+    DkImage dummy, out[2], pre[2], bands;
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
@@ -327,6 +394,14 @@ static int quads_on(void)
     return khdays_switch_settings()->hd_2d_quads;
 }
 
+/* B2 (hd_2d_bands): the compose's under-text elements as per-slot band images; off: they stay in the
+ * compose's walk, the quads' over-picture elements alone as they were (the lever is the escape hatch
+ * should the bands misbehave on the hardware, no rebuild needed) */
+static int bands_on(void)
+{
+    return khdays_switch_settings()->hd_2d_bands;
+}
+
 void khdays_compose2d_nx_largest(int scale)
 {
     if (nx.state == 0 && scale > nx.largest) {
@@ -341,13 +416,15 @@ static void give_up(const char *why)
     log_present("gpu2d: %s; the CPU composes the 2D from now on", why);
 }
 
+static void queue_died(void); /* after dump_frame: the fault frame's images go to the card first */
+
 static int open_nx(void)
 {
     DkQueueMaker queue;
     DkCmdBufMaker cmdbuf;
     DkImageLayoutMaker maker;
-    DkImageLayout dummy_layout, out_layout, pre_layout;
-    uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, pre_bytes, align;
+    DkImageLayout dummy_layout, out_layout, pre_layout, band_layout;
+    uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, pre_bytes, band_bytes, align;
     const uint32_t *header = (const uint32_t *)compose2d_comp_dksh;
     /* the .dksh's program entry: its 6th word the scratch memory a warp needs (24 KB for compose2d) */
     const uint32_t scratch = ((const uint32_t *)(compose2d_comp_dksh + header[4]))[5];
@@ -387,6 +464,11 @@ static int open_nx(void)
         nx.quads_broken = 1; /* the compose alone from then on: the elements stay in it, all else unchanged */
         log_present("gpu2d: the quads' shaders would not load; hd_2d_quads stays off");
     }
+    if (!khdays_nx_load_shader(nx.code, quads2d_band_clear_comp_dksh, quads2d_band_clear_comp_dksh_size,
+                               &nx.band_clear, &code_at)) {
+        nx.quads_broken = 1; /* the bands cannot be cleared: without them all else stands as it was */
+        log_present("gpu2d: the bands' clear would not load; hd_2d_quads stays off");
+    }
     /* the two screens (rgba8: the word R | G << 8 | B << 16 | A << 24), and a small r32ui image for the
      * 3D's and the pass's images, which a split composition from layer3d (PASS_EACH) never reads */
     dkImageLayoutMakerDefaults(&maker, nx.device);
@@ -405,13 +487,18 @@ static int open_nx(void)
     maker.dimensions[0] = W * (uint32_t)nx.largest;
     maker.dimensions[1] = H * (uint32_t)nx.largest;
     dkImageLayoutInitialize(&out_layout, &maker);
+    /* B2: the bands' atlas, its blocks stacked */
+    maker.dimensions[1] = BAND_BLOCKS * H * (uint32_t)nx.largest;
+    dkImageLayoutInitialize(&band_layout, &maker);
     align = dkImageLayoutGetAlignment(&out_layout);
     align = dkImageLayoutGetAlignment(&dummy_layout) > align ? dkImageLayoutGetAlignment(&dummy_layout) : align;
     align = dkImageLayoutGetAlignment(&pre_layout) > align ? dkImageLayoutGetAlignment(&pre_layout) : align;
+    align = dkImageLayoutGetAlignment(&band_layout) > align ? dkImageLayoutGetAlignment(&band_layout) : align;
     dummy_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&dummy_layout), align);
     out_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&out_layout), align);
     pre_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&pre_layout), align);
-    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes + 2 * pre_bytes,
+    band_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&band_layout), align);
+    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes + 2 * pre_bytes + band_bytes,
                                      DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (nx.images == NULL) {
         return 0;
@@ -421,9 +508,10 @@ static int open_nx(void)
     dkImageInitialize(&nx.out[1], &out_layout, nx.images, dummy_bytes + out_bytes);
     dkImageInitialize(&nx.pre[0], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes);
     dkImageInitialize(&nx.pre[1], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes + pre_bytes);
+    dkImageInitialize(&nx.bands, &band_layout, nx.images, dummy_bytes + 2 * out_bytes + 2 * pre_bytes);
     {
         uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
-        const DkImage *image[IMAGES] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1]};
+        const DkImage *image[IMAGES] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1], &nx.bands};
         memset(fixed, 0, nx.fixed_bytes); /* the HD maps and the VRAM display's room stay zero */
         for (int i = 0; i < IMAGES; ++i) {
             DkImageView view;
@@ -434,6 +522,30 @@ static int open_nx(void)
         /* the quads' Cover uniform (quads2d.frag.glsl): both its draws take the texel's own alpha out, the
          * split form's own 1 + F x 254 comes of the cover draw's constant 1/255 source factor (submit) */
         *(float *)(fixed + AT_COVER) = 1.0f;
+    }
+    if (khdays_switch_settings()->hd_2d_dump) {
+        /* debug: the dump's staging, one image's worth (the largest out); a copy a file, no reuse trouble.
+         * The copies go through a queue of the dump's own: a compose can fault the GPU mid-way (the crash
+         * being chased leaves the picture half composed), and the dead compose queue only tells at its next
+         * submit, which aborts the game -- a fresh channel still copies what the fault left in the images. */
+        nx.dump = khdays_nx_make_block(nx.device, W * (uint32_t)nx.largest * H * (uint32_t)nx.largest * 4u,
+                                       DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        if (nx.dump != NULL) {
+            dkQueueMakerDefaults(&queue, nx.device);
+            nx.dump_queue = dkQueueCreate(&queue);
+            dkCmdBufMakerDefaults(&cmdbuf, nx.device);
+            nx.dump_cmdbuf = dkCmdBufCreate(&cmdbuf);
+        }
+        if (nx.dump != NULL && nx.dump_queue != NULL && nx.dump_cmdbuf != NULL) {
+            log_present("gpu2d: hd_2d_dump on: a %u KB staging; every scene's first banded frame, every compose "
+                        "over 50 ms and every frame whose queue failed written into logs/ as BMP files (a failed "
+                        "queue's frame its command list too), by a "
+                        "thread of their own",
+                        (unsigned)(W * (uint32_t)nx.largest * H * (uint32_t)nx.largest * 4u / 1024u));
+        } else {
+            nx.dump = NULL; /* the trigger looks here: without a staging or a channel there are no dumps */
+            log_present("gpu2d: hd_2d_dump: the staging or its queue would not set up; no dumps");
+        }
     }
     return 1;
 }
@@ -468,18 +580,27 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
     n += 0x400;
     quads_made[e] = 0;
     quads_kept[e] = count;
+    band_used[e] = 0;
     if (quads) {
         float scale_f = (float)scale;
         uint32_t *const q = (uint32_t *)(out + QUAD_AT * 4u);
         q[0] = 0u;
-        memcpy(&q[1], &scale_f, 4); /* quads2d.vert.glsl's own N, its pixels' DS places */
+        memcpy(&q[1], &scale_f, 4); /* the fix pass's own N, the pixels' DS places it walks */
+        /* B2: the bands' head, filled once the records say what each slot draws (the map: every slot
+         * walks until its block is named) */
+        memset(out + BAND_AT * 4u, 0, BAND_HEAD * 4u);
+        *(uint32_t *)(out + (BAND_AT + 1u) * 4u) = 0xffffffffu;
+        bands_made[e] = 0;
+        for (int s = 0; s < 4; ++s) {
+            band_count[e][s] = 0;
+        }
     }
     if (count != 0) {
         static uint32_t order[1024], quad_rec[QUADS_MAX][QUAD_WORDS];
         static uint64_t order_key[1024];
         uint32_t *records = (uint32_t *)(out + n);
         uint32_t left_words[KE_LEFT_CELL_WORDS];
-        uint32_t kept = 0, quad_n = 0;
+        uint32_t kept = 0, quad_n = 0, band_total = 0;
         const uint32_t live = desc[KD_ELEMENTS];
         const uint32_t *kept_left = NULL;
         QuadRect above[4], sprite_above[4];
@@ -495,6 +616,34 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
             above[i].y0 = sprite_above[i].y0 = 0.0f;
             above[i].x1 = sprite_above[i].x1 = -1.0f;
             above[i].y1 = sprite_above[i].y1 = -1.0f;
+        }
+        /* B2: a BG slot takes a band image when every live record of it can be drawn apart -- no
+         * one-screen picture record among them (its place can be past the split's 256 columns, which
+         * the band's block does not hold) and none past the room -- else it keeps the walk for all of
+         * its records, their places among each other kept whole. The sprite slots never take one: the
+         * compose shows those from half their alpha, the draws do not. */
+        static uint32_t band_rec[4][BAND_MAX][QUAD_WORDS];
+        QuadRect band_rect[4];
+        int slot_bandable[4] = {1, 1, 1, 1};
+        int slot_room[4] = {(int)BAND_MAX, (int)BAND_MAX, (int)BAND_MAX, (int)BAND_MAX};
+        const int bands = quads && scale > 1 && bands_on();
+        for (int s = 0; s < 4; ++s) {
+            band_rect[s].x0 = band_rect[s].y0 = 0.0f;
+            band_rect[s].x1 = band_rect[s].y1 = -1.0f;
+        }
+        for (uint32_t k = 0u; k < count; ++k) {
+            const uint32_t slot = p->elements[e].records[k * KE_WORDS + KE_SLOT];
+            if ((slot & KES_SPRITES) != 0u || k >= live) {
+                if ((slot & KES_SPRITES) == 0u && k >= live) {
+                    slot_bandable[slot & KES_NUMBER_MASK] = 0; /* the walk's own keep it */
+                }
+                continue;
+            }
+            if ((slot & KES_PICTURE) != 0u) {
+                slot_bandable[slot & KES_NUMBER_MASK] = 0;
+            } else if (bands && --slot_room[slot & KES_NUMBER_MASK] < 0) {
+                slot_bandable[slot & KES_NUMBER_MASK] = 0;
+            }
         }
         /* the records in the DS's own top-to-bottom order (kd_top's: a priority's sprites first, then its
          * layers, the lower layer index above), so every kept element's place is known before what is
@@ -554,7 +703,8 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
                         blocked = quad_rect_over(&sprite_above[s], ex, ey, ex + ew, ey + eh);
                     }
                 }
-                if (!blocked && quad_n < QUADS_MAX) {
+                if (!blocked && quad_n + band_total < QUADS_MAX) { /* the over-picture quads and the
+                                                                       * bands share the list's room */
                     const float right = ex + ew, bottom = ey + eh;
                     const float fw = (float)r[KE_IW] / ew, fh = (float)r[KE_IH] / eh;
                     uint32_t *const qw = quad_rec[quad_n];
@@ -569,6 +719,31 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
                     qw[8] = ((r[KE_SLOT] & KES_DIRECT) != 0u ? 1u : 0u) |
                             (((desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> KDL_EXT_SLOT_SHIFT) & 7u) << 1);
                     ++quad_n;
+                    continue;
+                }
+                if (bands && blocked && k < live && (r[KE_SLOT] & KES_SPRITES) == 0u &&
+                    slot_bandable[r[KE_SLOT] & KES_NUMBER_MASK] != 0 && r[KE_IW] != 0u && r[KE_IH] != 0u &&
+                    ew > 0.0f && eh > 0.0f && quad_n + band_total < QUADS_MAX) {
+                    /* B2: kept from the compose as a band record instead (submit draws each slot's
+                     * range into its own block of the atlas, the compose reads that as the layer's
+                     * colour), the same nine words the over-picture quads' list holds */
+                    const uint32_t slot = r[KE_SLOT] & KES_NUMBER_MASK;
+                    const float right = ex + ew, bottom = ey + eh;
+                    const float fw = (float)r[KE_IW] / ew, fh = (float)r[KE_IH] / eh;
+                    uint32_t *const bw = band_rec[slot][band_count[e][slot]];
+                    memcpy(bw + 0, &ex, 4);
+                    memcpy(bw + 1, &ey, 4);
+                    memcpy(bw + 2, &right, 4);
+                    memcpy(bw + 3, &bottom, 4);
+                    memcpy(bw + 4, &fw, 4);
+                    memcpy(bw + 5, &fh, 4);
+                    bw[6] = r[KE_IW] | r[KE_IH] << 16;
+                    bw[7] = khdays_hd_nx_first(r[KE_IMAGE]);
+                    bw[8] = ((r[KE_SLOT] & KES_DIRECT) != 0u ? 1u : 0u) |
+                            (((desc[KD_LAYERS + slot * KD_LAYER_WORDS + KDL_KIND] >> KDL_EXT_SLOT_SHIFT) & 7u) << 1);
+                    ++band_count[e][slot];
+                    ++band_total;
+                    quad_rect_add(&band_rect[slot], ex, ey, ex + ew, ey + eh);
                     continue;
                 }
             }
@@ -586,15 +761,70 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
             memcpy(out + KD_ELEMENTS * 4u, &kept, 4u);
         }
         n += kept * KE_WORDS * 4u;
-        if (quads && quad_n != 0u) {
+        if (quads) {
             uint32_t *const q = (uint32_t *)(out + QUAD_AT * 4u);
-            q[0] = quad_n;
-            for (uint32_t k = 0; k < quad_n; ++k) {
+            uint32_t at = 0u;
+            q[0] = quad_n; /* the over-picture quads' own count: the fix and the skip pass read it */
+            for (uint32_t k = 0u; k < quad_n; ++k) {
                 /* the lowest first: the draws are plain src-over, so the later records and the lower
                  * slots must blend under the earlier ones, as kd_element_layer stacks them */
                 memcpy(q + QUAD_HEAD + k * QUAD_WORDS, quad_rec[quad_n - 1u - k], QUAD_WORDS * 4u);
+                ++at;
             }
             quads_made[e] = quad_n;
+            /* B2: the band records follow in the same list, each slot's own lowest first; the draws
+             * read their range of it, the compose reads none of them (its bands are the atlas) */
+            for (int s = 0; s < 4; ++s) {
+                band_start[e][s] = at;
+                for (uint32_t k = 0u; k < band_count[e][s]; ++k) {
+                    memcpy(q + QUAD_HEAD + at * QUAD_WORDS, band_rec[s][band_count[e][s] - 1u - k],
+                           QUAD_WORDS * 4u);
+                    ++at;
+                }
+                bands_made[e] += band_count[e][s];
+            }
+            if (bands) {
+                /* the head: the atlas' N, the slots' blocks (an engine's own four), each slot's drawn
+                 * rectangle with the last composed frame's, so the clear pass takes what it left too;
+                 * the compose guards its reads by the same rectangle, so the texels past one that
+                 * shrank, stale until cleared, are never read */
+                uint32_t *const bh = (uint32_t *)(out + BAND_AT * 4u);
+                const uint32_t bn = (uint32_t)nx.largest;
+                bh[0] = bn;
+                for (int s = 0; s < 4; ++s) {
+                    const uint32_t block = (uint32_t)(e * 4 + s);
+                    QuadRect rect = band_rect[s];
+                    if (band_count[e][s] == 0u) {
+                        continue; /* the nibble stays unset: the slot's records, kept in the walk, compose */
+                    }
+                    bh[1] = (bh[1] & ~(0xfu << (4u * s))) | (block << (4u * s));
+                    band_rect_now[e][s] = rect;
+                    if (band_rect_last[e][s].x1 >= band_rect_last[e][s].x0) {
+                        quad_rect_add(&rect, band_rect_last[e][s].x0, band_rect_last[e][s].y0,
+                                      band_rect_last[e][s].x1, band_rect_last[e][s].y1);
+                    }
+                    if (rect.x1 < rect.x0) {
+                        rect.x0 = rect.y0 = 0.0f;
+                        rect.x1 = rect.y1 = -1.0f; /* nothing drawn nor left: an empty rectangle */
+                    }
+                    bh[2u + 4u * s] = rect.x0 <= 0.0f ? 0u : (uint32_t)(rect.x0 * (float)bn);
+                    bh[3u + 4u * s] = (uint32_t)block * H * bn +
+                                      (rect.y0 <= 0.0f ? 0u : (uint32_t)(rect.y0 * (float)bn));
+                    bh[4u + 4u * s] = rect.x1 <= 0.0f ? 0u
+                                       : rect.x1 >= 256.0f ? W * bn
+                                                           : (uint32_t)(rect.x1 * (float)bn + 1.0f);
+                    bh[5u + 4u * s] = (uint32_t)block * H * bn +
+                                      (rect.y1 <= 0.0f ? 0u
+                                       : rect.y1 >= 192.0f ? H * bn
+                                                           : (uint32_t)(rect.y1 * (float)bn + 1.0f));
+                    band_rect_word[e][s][0] = bh[2u + 4u * s]; /* the clear's uniform: only this is
+                     * walked, not the atlas (the first build's whole-atlas clear jammed the GPU) */
+                    band_rect_word[e][s][1] = bh[3u + 4u * s];
+                    band_rect_word[e][s][2] = bh[4u + 4u * s];
+                    band_rect_word[e][s][3] = bh[5u + 4u * s];
+                }
+                band_used[e] = bands_made[e] != 0u;
+            }
         }
     }
     if (left) {
@@ -686,6 +916,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     uint32_t desc_bytes[2];
     unsigned dispatch = 0;
     int layer3d_same;
+    int two_d_same = 0; /* engine A's: its 2D alone still as its image was composed from */
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
     if (nx.state < 0 || hd.size == 0 || scale < 1) {
@@ -706,6 +937,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         nx.state = 1;
         log_present("gpu2d: the GPU composes the 2D (compose2d.comp, %u bytes of code), up to %dx",
                     compose2d_comp_dksh_size, nx.largest);
+    }
+    if (dkQueueIsInErrorState(nx.queue)) {
+        queue_died(); /* a fault's queue: the submit at the end of this function is what aborts the game */
+        return 0;
     }
     if (scale > nx.largest) {
         return 0;
@@ -728,6 +963,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             *current |= 1u << e; /* its image is this package's already */
         } else if (want & (1u << e)) {
             /* composed now: what it is made from kept, its description handed to the GPU */
+            if (e == 0) {
+                /* the 3D apart: its image would be reused whole but for layer3d (engine_same's
+                 * test), and of that only each dot's alpha and moved bits can change what the
+                 * split form composes -- the dots' pass then skips the rest (part bit 27) */
+                two_d_same = engine_same(p, e, desc_bytes[e], 1, scale);
+            }
             dispatch |= 1u << e;
             *current |= 1u << e;
             made[e].valid = 1;
@@ -740,7 +981,16 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
             if (quads_any) {
                 memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM + QUAD_AT * 4u, built + QUAD_AT * 4u,
-                       (QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u);
+                       (QUAD_HEAD + (quads_made[e] + bands_made[e]) * QUAD_WORDS) * 4u);
+                memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM + BAND_AT * 4u, built + BAND_AT * 4u,
+                       BAND_HEAD * 4u);
+            }
+            if (band_used[e]) {
+                for (int s = 0; s < 4; ++s) {
+                    if (band_count[e][s] != 0u) {
+                        band_rect_last[e][s] = band_rect_now[e][s]; /* what the atlas now holds */
+                    }
+                }
             }
         }
     }
@@ -748,6 +998,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (quads_any) {
         quads_drawn_sum += (double)(quads_made[0] + quads_made[1]);
         quads_kept_sum += (double)(quads_kept[0] + quads_kept[1]);
+        band_sum += (uint64_t)bands_made[0] + bands_made[1];
         ++quads_frames;
     }
     nx.scale = scale;
@@ -823,6 +1074,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale3d = 1;
         cp.width3d = W;
         cp.height3d = H;
+        cp.hud_width = quads_made[e]; /* the Switch's quads' count (hud3d never set on it): the skip
+                                         * pass's test for a quad over a dot (compose2d.hlsl) */
         const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
         element_sum[e] += p->desc2d[e][KD_ELEMENTS];
         khdays_bench_scene(BENCH_ELEMS, (double)p->desc2d[e][KD_ELEMENTS]);
@@ -833,11 +1086,24 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
             khdays_bench_scene(BENCH_SPRITES, (double)shown);
         }
-        cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows; /* from the top-left */
+        cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows |
+                  (band_used[e] ? 1u << 28 : 0u); /* B2: the compose reads the bands (compose2d.hlsl) */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
-        cp.part = PASS_DOTS << 24 | rows;
+        /* engine A, the 2D alone unchanged (two_d_same): each dot composed again only where its
+         * 3D alpha and moved bits changed, the rest left as it was (compose2d.hlsl, part bit 27) */
+        cp.part = PASS_DOTS << 24 | rows | (once && e == 0 && two_d_same ? 1u << 27 : 0u) |
+                  (band_used[e] ? 1u << 28 : 0u);
         memcpy(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u, &cp, sizeof(cp));
     }
+    /* B2: the bands' uniforms -- each slot's drawn rectangle for its own clear dispatch, the draws'
+     * record bases, and the zero the over-picture quads read as theirs */
+    for (int e = 0; e < 2; ++e) {
+        for (int s = 0; s < 4; ++s) {
+            memcpy(fixed + AT_BAND_RECT(e, s), band_rect_word[e][s], 0x10);
+            *(uint32_t *)(fixed + AT_BAND_BASE(e * 4 + s)) = band_start[e][s];
+        }
+    }
+    *(uint32_t *)(fixed + AT_BAND_BASE(8)) = 0u;
 
     dkCmdBufClear(nx.cmdbuf);
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
@@ -848,6 +1114,141 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
         dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES);
+        /* B2: the bands first, so the compose reads what this frame's elements draw into them. The
+         * clear pass takes each slot's drawn rectangle with what the last composed frame left in its
+         * block (write_desc's head), then the band draws are the quads' own -- the same shaders, the
+         * same list, each slot's range drawn into its own viewport of the atlas, so the band's N is
+         * the atlas', whatever the composed screen's. */
+        for (int e = 0; e < 2; ++e) {
+            if (!band_used[e] || !(dispatch & (1u << e))) {
+                continue;
+            }
+            {
+                const DkShader *clear_sh[1] = {&nx.band_clear};
+                const DkResHandle clear_images[1] = {dkMakeImageHandle(5u)};
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, clear_sh, 1);
+                dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, clear_images, 1);
+                /* only each slot's rectangle, the uniform's own extent: the first build walked the
+                 * whole atlas (98,304 groups a frame, an engine's each) and jammed the GPU behind
+                 * the compose's own timing, the frames ten times over budget wherever bands came */
+                for (int s = 0; s < 4; ++s) {
+                    const uint32_t *const r = band_rect_word[e][s];
+                    uint32_t w, h;
+                    const DkBufExtents clear_in[1] = {{fixed_gpu + AT_BAND_RECT(e, s), 0x10}};
+                    if (band_count[e][s] == 0u) {
+                        continue;
+                    }
+                    w = r[2] > r[0] ? r[2] - r[0] : 1u;
+                    h = r[3] > r[1] ? r[3] - r[1] : 1u;
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, clear_in, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, (w + 7u) / 8u, (h + 7u) / 8u, 1);
+                }
+            }
+        }
+        {
+            int any_bands = 0;
+            for (int e = 0; e < 2; ++e) {
+                any_bands |= band_used[e] && (dispatch & (1u << e)) != 0;
+            }
+            if (any_bands) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+            }
+        }
+        /* the band draws, one a slot. Src-over whole RGBA: the band's alpha is the cover the compose
+         * reads; the colour's destination factor is what the alpha's wants too, the deko3d 0.5.0 bug
+         * that writes it there harmless here */
+        for (int e = 0; e < 2; ++e) {
+            DkImageView view;
+            DkImageView const *targets[1];
+            DkRasterizerState raster;
+            DkDepthStencilState depth;
+            DkColorState color;
+            DkBlendState blend;
+            DkColorWriteState write;
+            DkViewport viewport;
+            DkScissor scissor;
+            const DkShader *quad_sh[2] = {&nx.quad_vert, &nx.quad_frag};
+            const DkBufExtents quad_in[3] = {
+                {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
+                 (QUAD_AT + QUAD_HEAD + (quads_made[e] + bands_made[e]) * QUAD_WORDS) * 4u},
+                hd,
+                {fixed_gpu + nx.area_at[e != 0 ? BBGEXT : ABGEXT], area_bytes(e != 0 ? BBGEXT : ABGEXT)},
+            };
+            const DkVtxAttribState attrib = {0, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0};
+            const DkVtxBufferState vbuf = {16, 0};
+            const DkBufExtents cover = {fixed_gpu + AT_COVER, 0x100};
+            int drew = 0;
+            if (!band_used[e] || !(dispatch & (1u << e))) {
+                continue;
+            }
+            for (int s = 0; s < 4; ++s) {
+                if (band_count[e][s] == 0u) {
+                    continue;
+                }
+                if (!drew) {
+                    drew = 1;
+                    dkImageViewDefaults(&view, &nx.bands);
+                    targets[0] = &view;
+                    dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
+                    dkRasterizerStateDefaults(&raster);
+                    raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing */
+                    dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
+                    memset(&depth, 0, sizeof(depth)); /* no depth target: every test off */
+                    dkCmdBufBindDepthStencilState(nx.cmdbuf, &depth);
+                    dkColorStateDefaults(&color);
+                    dkColorStateSetBlendEnable(&color, 0, true);
+                    dkCmdBufBindColorState(nx.cmdbuf, &color);
+                    dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_GraphicsMask, quad_sh, 2);
+                    /* the vertex stage finds the quads itself (gl_VertexID); the attrib and its
+                     * buffer are a dummy: a state fully bound, fetching nothing the shader looks at */
+                    dkCmdBufBindVtxBuffers(nx.cmdbuf, 0, quad_in, 1);
+                    dkCmdBufBindVtxAttribState(nx.cmdbuf, &attrib, 1);
+                    dkCmdBufBindVtxBufferState(nx.cmdbuf, &vbuf, 1);
+                    dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Vertex, 0, quad_in, 1);
+                    dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Fragment, 0, quad_in, 3);
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Fragment, 0, &cover, 1);
+                    dkBlendStateDefaults(&blend);
+                    dkBlendStateSetFactors(&blend, DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha,
+                                           DkBlendFactor_One, DkBlendFactor_InvSrcAlpha);
+                    dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+                    dkColorWriteStateDefaults(&write);
+                    dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);
+                    dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+                }
+                viewport.x = 0.0f;
+                viewport.y = (float)((e * 4 + s) * H * (uint32_t)nx.largest);
+                viewport.width = (float)(W * (uint32_t)nx.largest);
+                viewport.height = (float)(H * (uint32_t)nx.largest);
+                viewport.near = 0.0f;
+                viewport.far = 1.0f;
+                dkCmdBufSetViewports(nx.cmdbuf, 0, &viewport, 1);
+                scissor.x = 0;
+                scissor.y = (e * 4 + s) * H * (uint32_t)nx.largest;
+                scissor.width = W * (uint32_t)nx.largest;
+                scissor.height = H * (uint32_t)nx.largest;
+                dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
+                /* the Base uniform says the draw's records, firstVertex kept at zero: the range is the
+                 * shader's own read, not a draw-command offset the hardware's ID semantics would own */
+                {
+                    const DkBufExtents band_base[1] = {{fixed_gpu + AT_BAND_BASE(e * 4 + s), 4u}};
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 0, band_base, 1);
+                }
+                dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * band_count[e][s], 1u,
+                             0u, 0u);
+            }
+        }
+        {
+            int any_bands = 0;
+            for (int e = 0; e < 2; ++e) {
+                any_bands |= band_used[e] && (dispatch & (1u << e)) != 0;
+            }
+            if (any_bands) {
+                /* the draws' fragments out of their tile buffers and the atlas' caches invalid before
+                 * the compose reads them: without this the compose saw the just-cleared, empty bands
+                 * and every banded element -- the popups, the talking portrait -- read as transparent */
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Fragments, DkInvalidateFlags_Image);
+            }
+        }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
@@ -863,8 +1264,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                       dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES + 32u); /* the dots' end */
             }
             const DkResHandle dummy = dkMakeImageHandle(0);
-            const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
-                                           once ? dkMakeImageHandle(3 + (uint32_t)e) : dummy};
+            const DkResHandle images[7] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
+                                           once ? dkMakeImageHandle(3 + (uint32_t)e) : dummy,
+                                           band_used[e] ? dkMakeImageHandle(5u) : dummy};
             const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)(dots ? 2 + e : e) * 0x100u, 0x100};
             const DkBufExtents inputs[8] = {
                 {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
@@ -879,7 +1281,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             };
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
-            dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 6);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 7);
             if (dots) {
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
@@ -972,6 +1374,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Vertex, 0, quad_in, 1);
                 dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Fragment, 0, quad_in, 3);
                 dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Fragment, 0, &cover, 1);
+                /* the vertex stage's own base: the list's front, zero (the band draws read their range) */
+                {
+                    const DkBufExtents over_base[1] = {{fixed_gpu + AT_BAND_BASE(8), 4u}};
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 0, over_base, 1);
+                }
                 /* the colour's draw: K := s x colour + (1 - s) x K, the alpha byte left as it is */
                 dkBlendStateDefaults(&blend);
                 dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
@@ -1019,6 +1426,268 @@ DkFence *khdays_compose2d_nx_fence(void)
     return nx.state > 0 && nx.pending && nx.dispatched != 0 ? &nx.fence : NULL;
 }
 
+/* hd_2d_dump: one image out of the GPU into the staging (the copy engine de-swizzles the block layout),
+ * then onto the card as a 24-bit BMP. The copy is its own small list, in a slice of its own (AT_DUMPCMD):
+ * the compose's list at AT_CMD is left as the GPU read it, so the frame a fault killed goes to the card
+ * whole (queue_died). It goes through the dump's own queue, for
+ * the compose's channel can already have died at this frame (a fault mid-compose; submitting to the dead
+ * queue is what aborts the game), and a live channel still reads the images. The card's write is the
+ * writer thread's (dump_write below), never this one's. */
+static int dump_copy(const DkImage *image, const DkImageRect *rect)
+{
+    DkImageView view;
+    DkCopyBuf dst = {dkMemBlockGetGpuAddr(nx.dump), 0, 0};
+    DkFence fence;
+
+    if (dkQueueIsInErrorState(nx.dump_queue)) {
+        log_present("gpu2d dump: its own queue is in deko3d's error state; no more");
+        dump_done = 1;
+        return 0;
+    }
+    dkImageViewDefaults(&view, image);
+    dkCmdBufClear(nx.dump_cmdbuf);
+    dkCmdBufAddMemory(nx.dump_cmdbuf, nx.fixed, AT_DUMPCMD, DUMP_CMD_BYTES);
+    dkCmdBufCopyImageToBuffer(nx.dump_cmdbuf, &view, rect, &dst, 0);
+    dkCmdBufBarrier(nx.dump_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+    dkQueueSubmitCommands(nx.dump_queue, dkCmdBufFinishList(nx.dump_cmdbuf));
+    dkQueueSignalFence(nx.dump_queue, &fence, true);
+    dkQueueFlush(nx.dump_queue);
+    if (dkFenceWait(&fence, 2000000000ll) != DkResult_Success) {
+        log_present("gpu2d dump: the copy would not finish; no more");
+        dump_done = 1;
+        return 0;
+    }
+    return 1;
+}
+
+/* An RGBA8 image (the rows top-down) as a BMP into logs/: 24-bit, the rows bottom-up, padded. The whole
+ * file in ONE write: a row at a time (385 calls for a 512 x 384 picture) the card took seconds per file
+ * and twice stopped for good in the middle of one, the same second every log of the game stopped (29 Nov,
+ * 19:10 and 19:36) -- on the present thread the first time, on the writer thread the second, so it is the
+ * card's write that stalls, and takes the game's own card traffic with it. */
+static void dump_bmp(const char *name, uint32_t w, uint32_t h, const uint8_t *from)
+{
+    char path[96];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "sdmc:/switch/khdays/logs/%s", name);
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        log_present("gpu2d dump: %s would not open", name);
+        return;
+    }
+    {
+        const uint32_t row = (w * 3u + 3u) & ~3u;
+        const size_t size = 54u + (size_t)row * h;
+        uint8_t *const file = (uint8_t *)malloc(size);
+        uint32_t word, y;
+
+        if (file == NULL) {
+            fclose(f);
+            return;
+        }
+        memset(file, 0, 54);
+        file[0] = 'B';
+        file[1] = 'M';
+        file[10] = 54; /* the pixel array's offset */
+        file[14] = 40; /* the info header's size */
+        file[26] = 1;  /* the planes */
+        file[28] = 24; /* the bits a pixel */
+        word = 54u + row * h;
+        memcpy(file + 2, &word, 4);  /* the file's size */
+        word = w;
+        memcpy(file + 18, &word, 4); /* the width */
+        word = h;
+        memcpy(file + 22, &word, 4); /* the height, positive: the rows bottom-up */
+        word = row * h;
+        memcpy(file + 34, &word, 4); /* the pixel array's size */
+        for (y = h; y-- > 0;) {
+            const uint8_t *src = from + (size_t)y * w * 4u;
+            uint8_t *dst = file + 54u + (size_t)(h - 1u - y) * row; /* the picture's row y, bottom-up */
+            uint32_t x;
+
+            for (x = 0; x < w; ++x, src += 4) {
+                *dst++ = src[2]; /* B */
+                *dst++ = src[1]; /* G */
+                *dst++ = src[0]; /* R */
+            }
+            memset(dst, 0, row - w * 3u); /* the row's padding */
+        }
+        if (fwrite(file, 1, size, f) != size) {
+            log_present("gpu2d dump: %s written short", name);
+        }
+        free(file);
+    }
+    fclose(f);
+}
+
+/* A file's own bytes, in one write (as dump_bmp's): the command list the compose's channel was reading
+ * when a fault killed it. It goes to the card before the frame's pictures, so it is there whatever the
+ * card does with those. */
+static void dump_raw(const char *name, size_t bytes, const uint8_t *from)
+{
+    char path[96];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "sdmc:/switch/khdays/logs/%s", name);
+    f = fopen(path, "wb");
+    if (f == NULL) {
+        log_present("gpu2d dump: %s would not open", name);
+        return;
+    }
+    if (fwrite(from, 1, bytes, f) != bytes) {
+        log_present("gpu2d dump: %s written short", name);
+    }
+    fclose(f);
+}
+
+static void *dump_writer_main(void *unused)
+{
+    (void)unused;
+    for (;;) {
+        DumpJob *job;
+
+        pthread_mutex_lock(&dump_lock);
+        while (dump_head == NULL) {
+            pthread_cond_wait(&dump_wake, &dump_lock);
+        }
+        job = dump_head;
+        dump_head = job->next;
+        if (dump_head == NULL) {
+            dump_tail = NULL;
+        }
+        --dump_kept;
+        pthread_mutex_unlock(&dump_lock);
+        if (job->bytes != 0u) {
+            dump_raw(job->name, job->bytes, job->pixels);
+        } else {
+            dump_bmp(job->name, job->w, job->h, job->pixels);
+        }
+        free(job);
+    }
+    return NULL;
+}
+
+/* Bytes handed to the writer as a copy of their own, made here: the staging's image (w x h, RGBA8), or a
+ * file's own bytes (w 0). The next dump_copy rewrites the staging. */
+static void dump_write_bytes(const char *name, uint32_t w, uint32_t h, size_t bytes, const uint8_t *from)
+{
+    DumpJob *job;
+    pthread_t thread;
+
+    if (dump_writer < 0) {
+        if (w == 0u) {
+            dump_raw(name, bytes, from);
+        } else {
+            dump_bmp(name, w, h, from);
+        }
+        return;
+    }
+    job = (DumpJob *)malloc(sizeof(DumpJob) + bytes);
+    if (job == NULL) {
+        log_present("gpu2d dump: %s not kept: no memory for its copy", name);
+        return;
+    }
+    memcpy(job->pixels, from, bytes);
+    job->w = w;
+    job->h = h;
+    job->bytes = w == 0u ? (uint32_t)bytes : 0u;
+    snprintf(job->name, sizeof(job->name), "%s", name);
+    job->next = NULL;
+    pthread_mutex_lock(&dump_lock);
+    if (dump_writer == 0) {
+        dump_writer = pthread_create(&thread, NULL, dump_writer_main, NULL) == 0 ? 1 : -1;
+        if (dump_writer > 0) {
+            pthread_detach(thread);
+        }
+    }
+    if (dump_writer < 0 || dump_kept >= DUMP_KEPT) {
+        pthread_mutex_unlock(&dump_lock);
+        log_present("gpu2d dump: %s not kept: %s", name,
+                    dump_writer < 0 ? "no thread would start for the files" : "the writer has four images yet");
+        free(job);
+        return;
+    }
+    if (dump_tail != NULL) {
+        dump_tail->next = job;
+    } else {
+        dump_head = job;
+    }
+    dump_tail = job;
+    ++dump_kept;
+    pthread_cond_signal(&dump_wake);
+    pthread_mutex_unlock(&dump_lock);
+}
+
+/* The staging's image handed to the writer as a copy of its own. */
+static void dump_write(const char *name, uint32_t w, uint32_t h)
+{
+    dump_write_bytes(name, w, h, (size_t)w * h * 4u, (const uint8_t *)dkMemBlockGetCpuAddr(nx.dump));
+}
+
+/* hd_2d_dump: the two composed screens, then the engines' used band blocks (their n-sized region), each
+ * its own copy and file; present.log's line says the frame the files are of. */
+static void dump_frame(const char *why, uint32_t n)
+{
+    char name[40];
+    DkImageRect rect;
+    int e, s;
+
+    for (e = 0; e < 2; ++e) {
+        rect.x = rect.y = rect.z = 0;
+        rect.width = W * n;
+        rect.height = H * n;
+        rect.depth = 1;
+        snprintf(name, sizeof(name), "dump%03u-e%d-out.bmp", dump_seq, e);
+        if (dump_copy(&nx.out[e], &rect) != 0) {
+            dump_write(name, W * n, H * n);
+        }
+    }
+    for (e = 0; e < 2; ++e) {
+        if (!band_used[e]) {
+            continue;
+        }
+        for (s = 0; s < 4; ++s) {
+            if (band_count[e][s] == 0u) {
+                continue;
+            }
+            /* the atlas' block (e, s): the slots stacked at the largest N; its content at this frame's n */
+            rect.x = rect.z = 0;
+            rect.y = (4u * (uint32_t)e + (uint32_t)s) * H * (uint32_t)nx.largest;
+            rect.width = W * n;
+            rect.height = H * n;
+            rect.depth = 1;
+            snprintf(name, sizeof(name), "dump%03u-e%d-s%d-band.bmp", dump_seq, e, s);
+            if (dump_copy(&nx.bands, &rect) != 0) {
+                dump_write(name, W * n, H * n);
+            }
+        }
+    }
+    log_present("gpu2d dump %u (%s): the composed screens and the used band blocks at %ux into logs/, "
+                "the files dump%03u-*", dump_seq, why, n, dump_seq);
+    ++dump_seq;
+}
+
+/* deko3d's queue in its error state: a fault (or a submit that failed for good) killed the compose's
+ * channel. The fault frame's own fence gave no sign -- Queue::checkError releases the waiters itself --
+ * and the next submit or flush on the queue is what aborts the game (0x367: the 18:41 and 18:49 deaths).
+ * From here nothing is handed to it: the frame's images go to the card first when hd_2d_dump is on (the
+ * dump's own channel still reads them), then the CPU composes. */
+static void queue_died(void)
+{
+    if (nx.dump != NULL && dump_done == 0u) {
+        /* the list the channel was reading when it faulted, the first file of all (64 KB, one write): its
+         * words say which command carried the fault -- 29 Nov's was a method error in a constant buffer's
+         * address (stderr: [b197:8e2] = 0x07ab098c), and no bind in this file builds such an address */
+        char name[40];
+
+        snprintf(name, sizeof(name), "dump%03u-cmd.bin", dump_seq);
+        dump_write_bytes(name, 0u, 0u, CMD_BYTES, (const uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_CMD);
+        dump_frame("the compose's queue failed", (uint32_t)(nx.scale > 0 ? nx.scale : 1));
+    }
+    give_up("the GPU's queue is in deko3d's error state (a fault; nothing more is handed to it)");
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;
@@ -1031,6 +1700,42 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         /* the GPU busy (a slow 3D before it) ends in the grace; one that hung does not */
         give_up("the GPU did not finish the 2D in 2 seconds (hung)");
         return 0;
+    }
+    if (nx.dispatched != 0 && dkQueueIsInErrorState(nx.queue)) {
+        queue_died(); /* a fault's queue: the fence deko3d released is not the GPU's work finished */
+        return 0;
+    }
+    if (nx.dump != NULL && nx.dispatched != 0 && dump_done == 0u) {
+        /* hd_2d_dump: a scene's first banded frame and a compose far over budget leave their images on
+         * the card, the bands' misbehaviour looked at instead of guessed at */
+        const uint8_t *const scr = (const uint8_t *)dkMemBlockGetCpuAddr(nx.screens);
+        const uint64_t *const stamp = (const uint64_t *)(scr + 2 * SCREEN_BYTES);
+        double ms;
+        int first_band = 0, e;
+
+        armDCacheFlush((void *)stamp, 48u);
+        ms = stamp[3] > stamp[1] ? (double)(stamp[3] - stamp[1]) / 614400.0 : 0.0;
+        for (e = 0; e < 2; ++e) {
+            if (band_used[e] > band_was[e]) {
+                first_band = 1;
+            }
+            band_was[e] = band_used[e];
+        }
+        if (dump_seq >= 64u) {
+            dump_done = 1;
+            log_present("gpu2d dump: the cap of 64 dumps reached; no more files");
+        } else if (first_band) {
+            dump_gap = 0;
+            dump_frame("a scene's first banded frame", (uint32_t)(nx.scale > 0 ? nx.scale : 1));
+        } else if (ms > 50.0 && (dump_gap >= 8u || ms > 200.0)) {
+            char why[40];
+
+            dump_gap = 0;
+            snprintf(why, sizeof(why), "a %.1f ms compose", ms);
+            dump_frame(why, (uint32_t)(nx.scale > 0 ? nx.scale : 1));
+        } else {
+            ++dump_gap;
+        }
     }
     if (out_a != NULL && out_b != NULL && nx.scale != 1) {
         return 0; /* composed at N for the HD picture: no DS-sized copy */
@@ -1085,6 +1790,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             quads_drawn_sum / (double)quads_frames, quads_kept_sum / (double)quads_frames, quads_frames);
                 quads_drawn_sum = quads_kept_sum = 0.0;
                 quads_frames = 0u;
+            }
+            if (band_sum != 0u) {
+                log_present("gpu2d: bands: %.1f elements a frame drawn into their slots' band images, the "
+                            "compose's per-dot walk of them gone (the quads' own shaders draw them, the "
+                            "compose reads the bands as the layers' colours)",
+                            (double)band_sum / 300.0);
+                band_sum = 0;
             }
             memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;

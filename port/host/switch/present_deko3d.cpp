@@ -423,6 +423,12 @@ int khdays_present_init(void)
     uint32_t *backdrop;
     uint32_t code_size;
 
+    /* stdout kept on the card, a line at a time: deko3d_patched's own words go there (a gpfifo append or
+     * a channel kickoff retried, the per-second gpfifo counts -- third-party/deko3d/PATCHES.md); nothing
+     * else in the port prints to stdout but the KH2 AI tools. */
+    if (FILE *kept = freopen("sdmc:/switch/khdays/logs/stdout.log", "w", stdout)) {
+        setvbuf(stdout, nullptr, _IOLBF, 1024);
+    }
     present.device = dk::DeviceMaker{}.create();
     present.queue = dk::QueueMaker{present.device}.setFlags(DkQueueFlags_Graphics).create();
     present.cmdbuf = dk::CmdBufMaker{present.device}.create();

@@ -25,7 +25,8 @@ typedef struct KhdaysOneScreenNxParams {
     uint32_t piece_count;
     uint32_t animated, scale2d, cull, lists; /* lists: set by khdays_onescreen_nx_draw when cull is 2 */
     uint32_t scale3d, width3d, height3d, smooth3d;
-    uint32_t hud3d, list_tiles_x, unused6[2];
+    uint32_t hud3d, list_tiles_x, over2d, unused7; /* over2d: 1 a polygon drawn over all the 2D
+                                                   * (KHDAYS_G3D_OVER_2D): the lean pass off */
 } KhdaysOneScreenNxParams;
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the

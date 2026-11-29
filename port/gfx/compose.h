@@ -1025,8 +1025,12 @@ KD_FN uint kd_mix5(uint a, uint b, float t)
 
 /* Layer b's colour at (x, row) with the elements that take its slot, the topmost over the ones under
  * by its alpha, over the layer's own colour. Where the layer does not show either, the colour says how
- * much the elements let through (KD_SEE_THROUGH), composed with and without it (kd_through). */
-KD_FN uint kd_element_layer(int b, int x, int row, uint color)
+ * much the elements let through (KD_SEE_THROUGH), composed with and without it (kd_through).
+ *
+ * With KD_ELEMENT_BAND defined (compose2d.hlsl, B2), the elements that take a BG layer's slot are drawn
+ * apart, as the GPU's quads into per-slot band images (compose2d_deko3d.c): the band's texel at the
+ * place asked for is the slot's colour instead of the walk, which only a slot without a band takes. */
+KD_FN uint kd_element_layer_walk(int b, int x, int row, uint color)
 {
     const uint count = KD_DESC(KD_ELEMENTS);
     float r = 0.0f, g = 0.0f, bl = 0.0f, through = 1.0f; /* the colour so far, weighed; what still shows under it */
@@ -1100,6 +1104,21 @@ KD_FN uint kd_element_layer(int b, int x, int row, uint color)
                    << 24 |
                (uint)(r * k + 0.5f) | ((uint)(g * k + 0.5f) << 8) | ((uint)(bl * k + 0.5f) << 16);
     }
+}
+
+/* Layer b's colour at (x, row), the band form (B2): the slot's band image's texel when it has one
+ * (KD_ELEMENT_BAND, compose2d.hlsl), else the walk. */
+KD_FN uint kd_element_layer(int b, int x, int row, uint color)
+{
+#ifdef KD_ELEMENT_BAND
+    if (KD_BANDS_ON) {
+        const uint band = KD_ELEMENT_BAND(b);
+        if (band != KD_NO_BAND) {
+            return KD_ELEMENT_BAND_AT(b, band, x, row, color);
+        }
+    }
+#endif
+    return kd_element_layer_walk(b, x, row, color);
 }
 
 /* The topmost sprite at (x, row) with the elements that take the sprites'

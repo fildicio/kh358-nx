@@ -626,6 +626,12 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         log_present("gpu3d: the GPU draws the 3D (raster3d.comp, %u + %u bytes of code), targets %dx%d",
                     raster3d_comp_dksh_size, finish3d_comp_dksh_size, target_w, target_h);
     }
+    if (dkQueueIsInErrorState(nx.queue)) {
+        /* a fault's queue (deko3d's error state): the submit at the end of this function is what aborts
+         * the game, as the 2D's did (compose2d_deko3d.c's queue_died); the CPU draws from now on */
+        give_up("the GPU's queue is in deko3d's error state (a fault; nothing more is handed to it)");
+        return 0;
+    }
     if (columns * scale > target_w || H * scale > target_h) {
         return 0; /* larger than the targets made */
     }
@@ -902,7 +908,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     inflight_columns = 0;
     timing.overlap += at - inflight_at; /* the CPU's own work while the GPU drew */
-    if (dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success &&
+    if (!dkQueueIsInErrorState(nx.queue) && dkFenceWait(&nx.fence, WAIT_NS) != DkResult_Success &&
         dkFenceWait(&nx.fence, GRACE_NS) != DkResult_Success) {
         /* slow work ends in the grace; a GPU that hung does not */
         const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
@@ -912,6 +918,19 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     inflight_scale, timing.polys, inflight_native, inflight_rest, stamp[1] != 0, stamp[9] != 0,
                     stamp[3] != 0, stamp[5] != 0, stamp[7] != 0);
         give_up("the GPU did not finish the 3D in 2 seconds (hung)");
+        return 0;
+    }
+    if (dkQueueIsInErrorState(nx.queue)) {
+        /* a fault's queue: deko3d released this fence itself (Queue::checkError), so the wait said
+         * nothing; the next submit on the queue is what aborts the game. The reports say how far the
+         * GPU came before the fault. */
+        const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+        armDCacheFlush((void *)stamp, STAMPS * 16u);
+        log_present("gpu3d: its queue failed at %dx, %d polys (native %d, compute %d); reached: start %d, "
+                    "native draws %d, native pack %d, compute %d, end %d",
+                    inflight_scale, timing.polys, inflight_native, inflight_rest, stamp[1] != 0, stamp[9] != 0,
+                    stamp[3] != 0, stamp[5] != 0, stamp[7] != 0);
+        give_up("the GPU's queue is in deko3d's error state (a fault; nothing more is handed to it)");
         return 0;
     }
     timing.gpu += ticks_since(&at);

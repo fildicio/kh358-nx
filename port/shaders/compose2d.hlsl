@@ -20,8 +20,14 @@ ByteAddressBuffer hd : register(t7, space0);         // the replacements (host/r
 // the HUD's 3D drawn apart at N (gpu_raster3d.h), when the 3D is drawn coarser than the 2D
 [[vk::image_format("r32ui")]] RWTexture2D<uint> hud_color3d : register(u3, space1);
 [[vk::image_format("r32ui")]] RWTexture2D<uint> hud_attr3d : register(u4, space1);
-// the pass at the DS's size's verdicts (PRE_*): for DS dot (x, y), at (2x, y) its verdict, at (2x + 1, y) its colour
+// the pass at the DS's size's verdicts (PRE_*): for DS dot (x, y), at (2x, y) its verdict with the 3D's
+// alpha and moved bits in 8-13 and bit 2 set when this frame's pass left the dot as it was (its pixels
+// composed already), at (2x + 1, y) its colour
 [[vk::image_format("r32ui")]] RWTexture2D<uint> pre : register(u5, space1);
+// B2 (compose2d_deko3d.c): the band images -- the elements that take a BG layer's slot drawn apart as
+// the GPU's quads, eight blocks of 256 x 192 at the largest N stacked, read as the slot's colour
+// (compose.h kd_element_layer) so the text and the sprites compose over them by their own priorities
+[[vk::image_format("rgba8")]] RWTexture2D<unorm float4> bands : register(u6, space1);
 
 cbuffer Params : register(b0, space2) {
     uint scale;         // N
@@ -61,6 +67,11 @@ cbuffer Params : register(b0, space2) {
 #define PRE_EACH 0u    // composed at each output pixel: a replacement's or element's texel, or the 3D, is in it
 #define PRE_SAME 1u    // the same at every place in the DS dot: the colour composed once
 #define PRE_NOTHING 2u // the one-screen picture's source with only the 3D there: none of the 2D shows
+// the quads' list in the description (compose2d_deko3d.c's QUAD_AT, kept in sync): its count, the N as
+// a float, then nine words a quad, its rectangle first -- the skip pass reads each one's rectangle
+#define KD_QUAD_AT 63488u
+#define KD_QUAD_HEAD 2u
+#define KD_QUAD_WORDS 9u
 
 static uint g_fx, g_fy; // the output pixel's place inside its DS pixel
 static bool g_place_used;  // KD_PLACE_USED said: the place inside the DS pixel can decide the colour
@@ -147,11 +158,96 @@ uint layer3d_at(uint x, int row)
     (((part >> 26) & 1u) != 0u && (uint)(row) < 192u ? desc.Load((KD_ROWS_AT + 192u * 4u + (uint)(row) * 2u + (k)) * 4u) : 0xffffffffu)
 #define KD_LOWEST_BIT(b) firstbitlow(b)
 
+// B2 (compose2d_deko3d.c): the elements that take a BG layer's slot drawn apart into per-slot band
+// images, one atlas of eight blocks 256 x 192 at the compose's largest N, their draws the quads' own
+// shaders reading the same list past the over-picture records. The head in the description at
+// KD_BAND_AT: the atlas' N (0: none this frame), the four slots' blocks as nibbles (0xf: the slot
+// keeps the walk), then each slot's drawn rectangle in atlas texels, x1/y1 one past the last. `part`
+// bit 28 says the bands are on; the PC's compose never sets it (its elements walk as before), but
+// binds a dummy at the image's binding, which the branch never reads.
+#define KD_BAND_AT 32768u
+#define KD_NO_BAND 0xfu
+#define KD_BANDS_ON (((part >> 28) & 1u) != 0u)
+#define KD_ELEMENT_BAND(b) ((KD_DESC(KD_BAND_AT + 1u) >> (4u * (uint)(b))) & 0xfu)
+#define KD_ELEMENT_BAND_AT(slot, block, x, row, color) kd_element_band_at(slot, block, x, row, color)
+uint kd_element_band_at(uint slot, uint block, int x, int row, uint color);
+
 #include "../gfx/compose.h"
 
 float channel8(uint c6)
 {
     return (float)((c6 << 2) | (c6 >> 4)) / 255.0f; // as to_rgb888
+}
+
+// B2: a BG slot's band image read as compose.h's kd_element_layer's band form (compose2d_deko3d.c
+// write_desc): the slot's elements drawn apart over each other, their colour in the texel premultiplied
+// by their cover, the cover its alpha -- opaque, the walk's first opaque texel; nothing, the layer's
+// own colour; between, over it, or letting that much of what is under the layer show. The head's
+// rectangle holds every place the frame's elements draw into, so a texel outside it shows none of them
+// and the stale texels past one that shrank are never read. The pass at the DS's size reads the dot's
+// whole block as well: one texel all over it and the dot is composed once whatever its places,
+// anything varying and KD_PLACE_USED makes its verdict PRE_EACH, its pixels composed again each at its
+// own, the texel sharp at the output's N.
+uint kd_element_band_at(uint slot, uint block, int x, int row, uint color)
+{
+    const uint n = KD_DESC(KD_BAND_AT);
+    const uint head = KD_BAND_AT + 2u + 4u * slot;
+    const uint rx0 = KD_DESC(head), ry0 = KD_DESC(head + 1u), rx1 = KD_DESC(head + 2u),
+               ry1 = KD_DESC(head + 3u);
+    const uint px = (uint)(((float)x + KD_SUB_X) * (float)n);
+    const uint py = block * 192u * n + (uint)(((float)row + KD_SUB_Y) * (float)n);
+    if (px < rx0 || px >= rx1 || py < ry0 || py >= ry1) {
+        return color; /* outside the slot's drawn rectangle: none of its elements shows here */
+    }
+    const float4 t = bands.Load(uint2(px, py));
+    if (((part >> 24) & 3u) == PASS_DOTS) {
+        const uint bx = (uint)x * n;
+        const uint by = block * 192u * n + (uint)row * n;
+        if (bx + n > rx0 && bx < rx1 && by + n > ry0 && by < ry1) {
+            bool same = true;
+            for (uint dy = 0u; dy < n && same; ++dy) {
+                for (uint dx = 0u; dx < n; ++dx) {
+                    const uint qx = bx + dx, qy = by + dy;
+                    if (qx < rx0 || qx >= rx1 || qy < ry0 || qy >= ry1) {
+                        if (t.r != 0.0f || t.g != 0.0f || t.b != 0.0f || t.a != 0.0f) {
+                            same = false;
+                            break;
+                        }
+                        continue; /* outside the rectangle: nothing draws there */
+                    }
+                    if (any(bands.Load(uint2(qx, qy)) != t)) {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+            if (!same) {
+                KD_PLACE_USED();
+            }
+        }
+    }
+    const uint a = (uint)(t.a * 255.0f + 0.5f);
+    if (a == 0u) {
+        return color;
+    }
+    const uint rgb = (uint)(t.r * 255.0f + 0.5f) | ((uint)(t.g * 255.0f + 0.5f) << 8) |
+                     ((uint)(t.b * 255.0f + 0.5f) << 16);
+    if (a >= 255u) {
+        return KD_HD | rgb;
+    }
+    if (kd_shown(color) != 0u) {
+        /* the elements partly cover the layer's own colour: over it, as the walk over `under` */
+        const uint u = kd_rgb8(color);
+        const float rest = 1.0f - (float)a / 255.0f;
+        return KD_HD | (uint)(t.r * 255.0f + 0.5f + rest * (float)(u & 255u)) |
+               ((uint)(t.g * 255.0f + 0.5f + rest * (float)((u >> 8) & 255u)) << 8) |
+               ((uint)(t.b * 255.0f + 0.5f + rest * (float)((u >> 16) & 255u)) << 16);
+    }
+    /* nothing of the layer under them: their own colour, and how much shows through */
+    const uint seen = (uint)((1.0f - t.a) * 127.0f + 0.5f);
+    return KD_HD | (seen > 127u ? 127u : seen) << 24 |
+           (uint)(t.r / t.a * 255.0f + 0.5f) | ((uint)(t.g / t.a * 255.0f + 0.5f) << 8) |
+           ((uint)(t.b / t.a * 255.0f + 0.5f) << 16);
 }
 
 // The 3D the composition of (x, row) asks for, read before it: the column kd_layer, kd_alpha3d, kd_fine3d and
@@ -215,6 +311,10 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
         row = (int)(id.y / scale);
         if (pass == PASS_READ) {
             verdict = pre[uint2((uint)x * 2u, (uint)row)];
+            if ((verdict & 4u) != 0u) {
+                return; /* its dot left as it was this frame: its pixel composed already */
+            }
+            verdict &= 3u;
             if (verdict == PRE_NOTHING) {
                 out_screen[id] = float4(0.0f, 0.0f, 0.0f, 0.0f);
                 return;
@@ -224,18 +324,46 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
     g_place_used = false;
     g_3d_used = false;
     g_only_3d = false;
-    if (verdict == PRE_SAME) {
+    uint bits3d = 0u; // PASS_DOTS: the 3D's alpha and moved bits at the dot, kept with its verdict
+    if (pass == PASS_DOTS && (part >> 27) != 0u) {
+        /* the 2D as it was when the dot was last composed (compose2d_deko3d.c: the pages, the
+         * description and the HD tiles all the same), so of the 3D only its alpha and moved bits
+         * can change what the split form composes -- K is the 2D without the 3D, and the picture
+         * pass adds the 3D's own colour at its finer place. Those bits the same: the dot's verdict
+         * and colour are this frame's already, and bit 2 says its pixels keep what they have.
+         * Not under a quad: its element is drawn over the dot's pixels after the composition
+         * (write_desc's quads), so they are composed again to give the draw its base -- the count
+         * comes as hud_width, the Switch's quads' own (hud3d never set on it). */
+        bool quad_here = false;
+        for (uint k = 0u; k < hud_width && !quad_here; ++k) {
+            const uint at = KD_QUAD_AT + KD_QUAD_HEAD + k * KD_QUAD_WORDS;
+            const float ex = asfloat(KD_DESC(at)), ey = asfloat(KD_DESC(at + 1u));
+            const float right = asfloat(KD_DESC(at + 2u)), bottom = asfloat(KD_DESC(at + 3u));
+            quad_here = (float)id.x + 1.0f > ex && (float)id.x < right &&
+                        (float)id.y + 1.0f > ey && (float)id.y < bottom;
+        }
+        read3d_once(x, row);
+        bits3d = (g_3d_value >> 24) & 0x3fu;
+        const uint old = pre[uint2(id.x * 2u, id.y)];
+        if (!quad_here && ((old >> 8) & 0x3fu) == bits3d) {
+            pre[uint2(id.x * 2u, id.y)] = old | 4u;
+            return;
+        }
+        c6 = KD_DESC(KD_WIDE) != 0u ? kd_pixel_wide(x, row) : kd_pixel(x, row);
+    } else if (verdict == PRE_SAME) {
         c6 = pre[uint2((uint)x * 2u + 1u, (uint)row)];
     } else {
         read3d_once(x, row);
+        bits3d = (g_3d_value >> 24) & 0x3fu;
         c6 = KD_DESC(KD_WIDE) != 0u ? kd_pixel_wide(x, row) : kd_pixel(x, row);
     }
     if (pass == PASS_DOTS) {
         // the 3D at the DS's size (source3d 1) is the same at every place in the dot: composed once too
-        pre[uint2(id.x * 2u, id.y)] = !g_place_used && !g_3d_used ? PRE_SAME
+        pre[uint2(id.x * 2u, id.y)] = (!g_place_used && !g_3d_used ? PRE_SAME
                                       : nothing_shown()                          ? PRE_NOTHING
                                       : !g_place_used && source3d == 1u          ? PRE_SAME
-                                                                                 : PRE_EACH;
+                                                                                 : PRE_EACH)
+                                     | (bits3d << 8);
         pre[uint2(id.x * 2u + 1u, id.y)] = c6;
         return;
     }

@@ -9,6 +9,8 @@
   copied as they are (short clips, decoded ahead).
 - Walk (data/mods/HD PACK: days-mods/walk.txt + animations/walk): the analog walk; it draws the game's own
   skeletons, so it needs no GPU drawing.
+- Roxas Portrait, HUD (data/mods/<name>): graphics mods the Switch draws today -- the KH2 animated HUD
+  portraits (docs/KH2_PORTRAITS.md) and the HD 2D sheets (tiles2d.c) -- copied as they are.
 
 Left out until the Switch draws them (Phase 3): the HD PACK's menu overhaul, KH2 prizes, fonts, layouts and
 graphics. Its menu_sounds are the PC settings menu's only.
@@ -98,6 +100,18 @@ def stage_walk():
     print("Walk: days-mods/walk.txt + animations/walk")
 
 
+def stage_copy_mods():
+    """Graphics mods the Switch build already draws: KH2 HUD portraits, HD 2D sheets."""
+    for name in ("Roxas Portrait", "HUD"):
+        src = ROOT / "data/mods" / name
+        if not src.is_dir():
+            print(f"skip {name}: {src} not found")
+            continue
+        shutil.copytree(src, OUT / name, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".DS_Store"))
+        print(f"{name}: copied")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--sd", type=Path, help="the SD card's root: copy the staged mods to switch/khdays/mods")
@@ -107,6 +121,7 @@ def main():
     stage_music()
     stage_sound_packs()
     stage_walk()
+    stage_copy_mods()
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

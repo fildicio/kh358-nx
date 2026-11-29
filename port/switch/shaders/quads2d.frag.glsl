@@ -30,6 +30,9 @@ layout(binding = 0, std140) uniform Cover
 } cover;
 
 layout(location = 0) flat in uint quad;
+layout(location = 1) in vec2 ds; /* the pixel's place, DS pixels (interpolated from the quad's corners):
+                                     the band draws (compose2d_deko3d.c, B2) render into images of their
+                                     own N, so the place cannot come of the output pixel and a list head */
 
 layout(location = 0) out vec4 out_color;
 
@@ -46,9 +49,8 @@ float five(uint c) /* a BGR555 channel as 8 bits, kd_fine */
 void main()
 {
     const uint b = QUAD_AT + QUAD_HEAD + quad * QUAD_WORDS;
-    const float n = uintBitsToFloat(desc_1._m0[QUAD_AT + 1u]);
-    const float fx = gl_FragCoord.x / n;
-    const float fy = gl_FragCoord.y / n;
+    const float fx = ds.x;
+    const float fy = ds.y;
     const uint iw = desc_1._m0[b + 6u] & 0xffffu;
     const uint ih = desc_1._m0[b + 6u] >> 16;
     int u = int((fx - uintBitsToFloat(desc_1._m0[b])) * uintBitsToFloat(desc_1._m0[b + 4u]));

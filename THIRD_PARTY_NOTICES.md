@@ -276,6 +276,26 @@ package at build time (`installer/pinned.json` pins its SHA-256), into `installe
 (`tools/mods/menu_overhaul.py`) draw the mod's words with them on the player's computer. `tools/hd/hd_pause.py` takes
 the same fonts from a folder the player gives.
 
+## deko3d
+
+Project: deko3d — Nintendo Switch GPU API, by fincs (devkitPro)
+
+Upstream: <https://github.com/devkitPro/deko3d>
+
+Pinned version: tag `v0.5.0` (`include/`, `source/`, `LICENSE`); `generated/` is what
+upstream's Makefile makes with dekotools, taken from
+[SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD) at `44dc0e2` (built from the
+same sources).
+
+License: **zlib** (`third-party/deko3d/LICENSE`).
+
+Usage: linked into the Switch build (`deko3d_patched`, `port/switch/CMakeLists.txt`) in
+place of the devkitA64 image's `libdeko3d.a` — the same version, built from source for the
+fixes `third-party/deko3d/PATCHES.md` lists (the control memory `dkCmdBufClear` lost, a
+channel kickoff or gpfifo append retried instead of aborting the process, the separate
+alpha blend factor, and a queue's fault reported on stderr). The copy and its patches
+were first made for the author's Jak port.
+
 ## KH Melon Mix (acknowledgement)
 
 KH Melon Mix (by vitor251093, justedni, Kite2810 and contributors,

@@ -1471,6 +1471,15 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     op.a_upper = upper == 0 ? 1u : 0u;
     op.hide3d = one->hide3d_all ? 1u : 0u;
+    {
+        /* a polygon drawn over all the 2D (KHDAYS_G3D_OVER_2D): the picture's lean pass off this
+         * frame, a shown shape then blends such a 3D over it (ko_pixel's walk) */
+        uint32_t over = 0u;
+        for (int i = 0; i < p->list3d.npolys && over == 0u; ++i) {
+            over = (p->list3d.polys[i].flags & KHDAYS_G3D_OVER_2D) != 0 ? 1u : 0u;
+        }
+        op.over2d = over;
+    }
     if (one->backdrop != NULL && one->backdrop_w > 0 && one->backdrop_h > 0) {
         /* covering the picture (or inside it: backdrop_fit), its aspect kept, held at its anchor */
         const int pw = one->picture_w > 0 ? one->picture_w : one->backdrop_w;

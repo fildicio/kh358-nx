@@ -114,6 +114,8 @@ typedef struct {
     int hd_3d_ds_cache;   /* native 3D: decoded DS textures kept until their VRAM pages change */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
     int hd_2d_quads;      /* hd_2d: the elements that nothing of the compose shows over drawn as the GPU's quads (fix 4) */
+    int hd_2d_bands;      /* hd_2d: the compose's under-text elements as per-slot band images (B2); off: the quads alone */
+    int hd_2d_dump;       /* hd_2d: debug, the composed screens and the used band blocks to the card as BMP files */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

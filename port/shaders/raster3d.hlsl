@@ -493,18 +493,21 @@ void cs_main(uint3 id : SV_DispatchThreadID)
     const int x = (int)id.x, y = (int)id.y;
     const uint wbuffer = (swap_params >> 1) & 1u;
     Pixel px;
-    uint tile, first, last;
     if (id.x >= width || id.y >= height) {
         return;
+    }
+    const uint tile = min(id.y / scale / 8u, tiles_y - 1u) * tiles_x + min(id.x / scale / 8u, tiles_x - 1u);
+    const uint first = tiles.Load(tile * 4u);
+    const uint last = min(tiles.Load((tile + 1u) * 4u), entries);
+    if (resume != 0u && first == last) {
+        return; // a resumed tile with nothing held: the native's packed targets already stand in place,
+                // and the per-upscaled-pixel loads this skips are the resume pass's whole cost
     }
     if (resume != 0u) {
         px = resumed(id.xy);
     } else {
         px = rear_plane(x, y);
     }
-    tile = min(id.y / scale / 8u, tiles_y - 1u) * tiles_x + min(id.x / scale / 8u, tiles_x - 1u);
-    first = tiles.Load(tile * 4u);
-    last = min(tiles.Load((tile + 1u) * 4u), entries);
     bool marker_started=false;
     // the clip volumes this pixel shows (KHDAYS_G3D_CLIP, docs/RENDERING.md): their nearest depth, how many of
     // their triangles cover it, whether the coat's inside is laid yet and whether a surface has been drawn on it,

@@ -108,12 +108,13 @@ def registers4(glsl: str) -> str:
 
 def scale2d(glsl: str) -> str:
     """The Switch's picture finer than its 2D: onescreen.hlsl's source_at reads the screens at
-    Params.unused2 (the 2D's own N; 0: the picture's), the 3D and the picture at Params.scale."""
+    Params.unused2 (the 2D's own N; 0: the picture's), the 3D and the picture at Params.scale.
+    Every read it inlines -- ko_pixel's walk and the lean pass's -- is patched alike."""
     pattern = re.compile(r"int (_\d+) = int\(Params\.scale\);(\s*uvec2 _\d+ = uvec2\(uint\(clamp\(int\(floor\("
                          r"[^;]*\(256 \* \1\) - 1\)\)[^;]*\(192 \* \1\) - 1\)\)\);)")
     found = pattern.findall(glsl)
-    if len(found) != 1:
-        raise SystemExit(f"[compute] onescreen: source_at's read not found once ({len(found)})")
+    if not found:
+        raise SystemExit(f"[compute] onescreen: source_at's read not found ({len(found)})")
 
     def patch(m):
         scale = m.group(1)

@@ -236,7 +236,7 @@ add_custom_command(
 # GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
 set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp onescreen.comp native3d_pack.comp native3d.vert
     native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag
-    quads2d.vert quads2d.frag quads2d_fix.comp)
+    quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp)
 set(KHDAYS_GPU_DKSH)
 foreach(shader ${KHDAYS_GPU_SHADERS})
     string(REPLACE "." ";" parts "${shader}")
@@ -614,11 +614,24 @@ set_source_files_properties(
 set_source_files_properties(../runtime/movies/video.c PROPERTIES
     INCLUDE_DIRECTORIES "${MOBICLIP_PORTABLE}")
 
+# deko3d 0.5.0 built from source (third-party/deko3d: the devkitPro library's own sources with the fixes its
+# PATCHES.md lists), linked in place of the image's libdeko3d.a: dkCmdBufClear no longer loses control memory
+# (compose2d clears its command buffer every frame), a channel kickoff or gpfifo append that fails is drained
+# and retried instead of aborting the process, and a queue's fault says on stderr what it was. The headers
+# are the image's own files, so nothing else in the port changes.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third-party/deko3d ${CMAKE_BINARY_DIR}/third-party/deko3d
+    EXCLUDE_FROM_ALL)
+# Third-party, not written against MSVC: this directory's forced include (khdays_gcc.h, the port's own
+# sources' spelling of things) is taken off it.
+get_property(KHDAYS_DEKO3D_OPTIONS TARGET deko3d_patched PROPERTY COMPILE_OPTIONS)
+list(FILTER KHDAYS_DEKO3D_OPTIONS EXCLUDE REGEX "khdays_gcc")
+set_property(TARGET deko3d_patched PROPERTY COMPILE_OPTIONS "${KHDAYS_DEKO3D_OPTIONS}")
+
 add_dependencies(khdays_nro khdays-dksh)
 target_link_libraries(khdays_nro PRIVATE
     khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
-    deko3d nx)
+    deko3d_patched nx)
 # Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an
 # undefined-symbol root is what keeps it for scripts/check-switch-tls.py.
 target_link_options(khdays_nro PRIVATE "LINKER:--undefined=khdays_tls_probe")

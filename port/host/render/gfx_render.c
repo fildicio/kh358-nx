@@ -229,7 +229,7 @@ static SDL_GPUComputePipeline *make_pipeline_of(const unsigned char *dxil, unsig
 static SDL_GPUComputePipeline *make_pipeline(void)
 {
     return make_pipeline_of(compose2d_cs_dxil, compose2d_cs_dxil_size, compose2d_cs_spirv, compose2d_cs_spirv_size,
-                            compose2d_cs_msl, compose2d_cs_msl_size, COMPOSE2D_CS_ENTRY, 8, 6);
+                            compose2d_cs_msl, compose2d_cs_msl_size, COMPOSE2D_CS_ENTRY, 8, 7);
 }
 
 static void drop_shrunk(Shrunk *s)
@@ -1714,7 +1714,9 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
     }
     for (int e = 0; e < 2; ++e) {
         Compose2dParams cp;
-        SDL_GPUStorageTextureReadWriteBinding io[6];
+        /* B2: the seventh image is the bands' atlas (compose2d.hlsl) -- the PC never draws bands (its
+         * elements walk as before, `part` bit 28 never set), so a dummy is bound and never read */
+        SDL_GPUStorageTextureReadWriteBinding io[7];
         SDL_GPUBuffer *in[8];
         SDL_GPUComputePass *pass;
         const int b = e == 1;
@@ -1783,6 +1785,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
         io[3].texture = e == 0 && hud ? hud_color : dummy_hud[0]; /* read only */
         io[4].texture = e == 0 && hud ? hud_attr : dummy_hud[1];
         io[5].texture = pre2d[e];
+        io[6].texture = dummy3d[0]; /* B2: the bands' atlas, never read on the PC */
         /* Each DS dot composed once, then its output pixels only where their place can matter (PASS_DOTS,
          * PASS_READ): for a screen whose dots mostly are the same all over -- one that reads no 3D, or the
          * one-screen picture's source, which leaves the 3D's places out. Not below 3x, nor wider than the DS. */
@@ -1792,7 +1795,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
         if (once) {
             io[2].cycle = false; /* (not written by this pass: made anew by the next) */
             io[5].cycle = true;
-            pass = SDL_BeginGPUComputePass(cmd, io, 6, NULL, 0);
+            pass = SDL_BeginGPUComputePass(cmd, io, 7, NULL, 0);
             SDL_BindGPUComputePipeline(pass, compose);
             SDL_BindGPUComputeStorageBuffers(pass, 0, in, 8);
             for (int k = 0; k < part_count; ++k) {
@@ -1806,7 +1809,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
             io[2].cycle = true;
             io[5].cycle = false; /* read as the pass above left it */
         }
-        pass = SDL_BeginGPUComputePass(cmd, io, 6, NULL, 0);
+        pass = SDL_BeginGPUComputePass(cmd, io, 7, NULL, 0);
         SDL_BindGPUComputePipeline(pass, compose);
         SDL_BindGPUComputeStorageBuffers(pass, 0, in, 8);
         for (int k = 0; k < part_count; ++k) {
@@ -1830,7 +1833,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
     for (int i = 0; i < shop_count; ++i) {
         const int s = shop_s[i], v = shop_v[i], b = engine_on(p, s) == 1;
         Compose2dParams cp;
-        SDL_GPUStorageTextureReadWriteBinding io[6];
+        SDL_GPUStorageTextureReadWriteBinding io[7]; /* the seventh: the bands' atlas, a dummy (B2) */
         SDL_GPUBuffer *in[8];
         SDL_GPUComputePass *pass;
         SDL_zero(cp);
@@ -1858,7 +1861,8 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
         io[3].texture = dummy_hud[0];
         io[4].texture = dummy_hud[1];
         io[5].texture = pre2d[b]; /* (bound for the pipeline; not read: PASS_EACH) */
-        pass = SDL_BeginGPUComputePass(cmd, io, 6, NULL, 0);
+        io[6].texture = dummy3d[0]; /* B2: the bands' atlas, never read on the PC */
+        pass = SDL_BeginGPUComputePass(cmd, io, 7, NULL, 0);
         SDL_BindGPUComputePipeline(pass, compose);
         SDL_BindGPUComputeStorageBuffers(pass, 0, in, 8);
         SDL_PushGPUComputeUniformData(cmd, 0, &cp, sizeof(cp));
@@ -1877,6 +1881,7 @@ static int draw(const KhdaysFramePackage *p, int scale, int scale3d, int raster,
         const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[!upper];
         const uint32_t bd = one->frame == (int)KOS_UPPER ? desc_upper[KD_BACKDROP] : desc_lower[KD_BACKDROP];
         SDL_zero(op);
+        op.unused5[1] = 1u; /* the cbuffer's over2d: the lean pass kept off on the PC (ko_pixel's walk) */
         op.scale = (uint32_t)scale;
         op.width = (uint32_t)(one->columns * scale);
         op.height = (uint32_t)(KHDAYS_FRAME_H * scale);

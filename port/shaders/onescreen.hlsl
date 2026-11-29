@@ -62,7 +62,8 @@ cbuffer Params : register(b0, space2) {
     uint smooth3d;        // 1: the 3D read between its texels (smooth scaling)
     uint hud3d;           // 1: the HUD's 3D apart, over the rest (as wide as the picture, at N)
     uint list_tiles_x;    // cull 2: the tiles in a row
-    uint unused6;
+    uint over2d;          // 1: a 3D polygon drawn over all the 2D this frame (KHDAYS_G3D_OVER_2D): the
+                          // lean pass off, a shown shape blends such a 3D over it
     uint unused7;
 };
 
@@ -119,6 +120,12 @@ uint image_at(uint image, float x, float y)
     return hd.Load((first + (uint)y * w + (uint)x) * 4u);
 }
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
+/* the lean pass's ground (ko_ground, ko_pixel_lean in onescreen.h): the 3D and the backdrop at the
+ * texel, read only where they can show -- both defined below, so declared here for the include */
+uint x3d_at(uint2 at);
+uint backdrop_at(uint2 at);
+#define KO_X3D(at_x, at_y) x3d_at(uint2((at_x), (at_y)))
+#define KO_BACKDROP(at_x, at_y) backdrop_at(uint2((at_x), (at_y)))
 #include "../gfx/onescreen.h"
 
 // The 3D at the texel, 8-bit channels, bit 24 when it shows there; drawn over
@@ -323,9 +330,24 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
     if (id.x >= width || id.y >= height) {
         return;
     }
-    c = ko_pixel(((float)id.x + 0.5f) / (float)scale, ((float)id.y + 0.5f) / (float)scale, 1.0f / (float)scale,
-                 x3d_at(id.xy), all_shapes ? shape_count : tile_shape_count,
-                 rule, masters, backdrop_at(id.xy), (float)width / (float)scale / 2.0f, a_upper);
+    {
+        /* the tile's own shapes alone: one of the plain class (no effects, no keys, no shrinking),
+         * or none at all, takes the lean pass -- the source's one texel, the 3D and the backdrop
+         * read only where they can show. A frame with the 3D drawn over all the 2D (over2d) keeps
+         * ko_pixel's walk, its shapes blended with such a 3D; so does any other tile. */
+        const float px = ((float)id.x + 0.5f) / (float)scale, py = ((float)id.y + 0.5f) / (float)scale;
+        const float mid = (float)width / (float)scale / 2.0f;
+        if (listed && tile_shape_count == 0u) {
+            c = ko_ground(rule, masters, px, mid, id.x, id.y);
+        } else if (listed && over2d == 0u && tile_shape_count == 1u &&
+                   (KO_SHAPE(0u, KO_FLAGS) & ~KOF_LOWER) == 0u && KO_SHAPE(0u, KO_KEY_COUNT) == 0u &&
+                   ko_float(0u, KO_SCALE_X) >= 1.0f && ko_float(0u, KO_SCALE_Y) >= 1.0f) {
+            c = ko_pixel_lean(px, py, 0u, rule, masters, mid, a_upper, id.x, id.y);
+        } else {
+            c = ko_pixel(px, py, 1.0f / (float)scale, x3d_at(id.xy), all_shapes ? shape_count : tile_shape_count,
+                         rule, masters, backdrop_at(id.xy), mid, a_upper);
+        }
+    }
     out_picture[id.xy] = float4((float)(c & 255u) / 255.0f, (float)((c >> 8) & 255u) / 255.0f,
                                 (float)((c >> 16) & 255u) / 255.0f, 1.0f);
 }

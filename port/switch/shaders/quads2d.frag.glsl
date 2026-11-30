@@ -59,6 +59,18 @@ void main()
     v = v < int(ih) ? max(v, 0) : int(ih) - 1;
     const uint kind = desc_1._m0[b + 8u];
     const uint t = hd_1._m0[desc_1._m0[b + 7u] + uint(v) * iw + uint(u)];
+    if ((kind & 0x80u) != 0u) {
+        /* B2's stage bisector (compose2d_deko3d.c marks the band records with the bit only when
+           hd_2d_dump is on; the bit is free because the kind's own bits are the low four):
+           a fragment of one of the band draws reached a marked record -- the vertex stage's
+           Base load (base._rec, uam's suspected codegen bug) worked, the record's kind word
+           came back right, and the draw rasterized here. The green half dark when the hd texel
+           the record names came back with a low byte: the texel fetch read too. No canary
+           anywhere the banded content should be: the fault is before the fragment stage -- the
+           draw never ran, or the Base load never handed it this record. */
+        out_color = vec4(1.0, (t & 0xffu) != 0u ? 0.25 : 0.0, 1.0, 1.0);
+        return;
+    }
     vec3 rgb;
     float a;
     if ((kind & 1u) != 0u) {

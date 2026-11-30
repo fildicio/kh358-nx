@@ -32,7 +32,7 @@ your 29 Nov card ini** — edit `/Volumes/SWITCH SD/switch/khdays/settings.ini` 
 
     hd_3d = on            # WAS off (diagnostic): the HD picture's 3D, back on
     hd_2d_dump = off      # WAS on: the canary harness hitches; for T03/T05, not play
-    upscale = linear      # WAS fsr; see §3 — at hd_scale 3 it did nothing at 720p
+    upscale = linear      # WAS fsr; see §3 — EASU does run at hd_scale 3; linear is the eye-call
 
 Keep as they were: `gpu3d/gpu2d = on`, `native3d = on` (the mod models need it),
 `hd_picture = on`, `hd_scale = 3`, `hd_2d = on`, `hd_2d_scale = 2` (under half the 2D cost;
@@ -48,16 +48,20 @@ lists every key.
 FSR here is FSR 1's EASU: one extra full-screen pass that grows the base picture with sharper
 edges than linear. Two facts decide it:
 
-- It only runs when the base is **smaller** than the screen (`present_deko3d.cpp:977`,
-  "shrinking needs none"). At `hd_scale = 3` the base already exceeds 720p, so
-  `upscale = fsr` is a no-op handheld. At hd_scale ≤ 2 (or 4:3) it fires — `present.log`
-  says so: "upscale fsr: EASU grows the %ux%u picture to ...".
+- It runs exactly when the base is **smaller** than the screen (`present_deko3d.cpp:977`,
+  the code's own words: "only where the picture is grown (hd_scale 3 or less); shrinking
+  needs none"). At `hd_scale = 3` the 768×576 base IS grown, so `upscale = fsr` really
+  runs — HANDOFF saw it: "the 576p picture grows through EASU". Only at hd_scale 4
+  ("the display's" handheld multiplier, 1024×768) does the pass become a no-op.
+  present.log names it: "upscale fsr: EASU grows the %ux%u picture to ...".
 - It competes with the picture pass for the same 33.4 ms.
 
-**Recommendation: `linear` at 720p + hd_scale 3** — you are already supersampling; FSR would
-only blur. Worth one eye-test run with `fsr` only if you drop to hd_scale 2 to save GPU, or
-docked 1080p from a small base. Judge menu text, not the field. If present.log never says
-"EASU grows", the setting did nothing — that is the answer.
+**Recommendation: `linear` at 720p + hd_scale 3** — not because FSR would no-op (it
+wouldn't — see the bullet above), but because HANDOFF's own eye verdict says EASU rings
+on the DS's pixel art ("docked 960→1080 ×1.125 is fine linear. Keep `upscale = linear`").
+FSR is the choice if you want sharper 3D edges and accept the ring, and it costs one more
+full-screen pass inside the same 33.4 ms. Either way present.log tells the truth: an
+"EASU grows" line means fsr ran, its silence means linear.
 
 ## 4. The mods — what plays tonight, what waits
 

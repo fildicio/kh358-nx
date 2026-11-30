@@ -136,6 +136,10 @@ static pthread_mutex_t dump_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t dump_wake = PTHREAD_COND_INITIALIZER;
 static DumpJob *dump_head, *dump_tail;
 static unsigned dump_kept;   /* the writer's images not yet on the card */
+static int dump_hd_due = 1;  /* B2: an hd copy waits until the writer has emptied everything before
+                              * this frame -- one a scene is all the replay needs, and a big copy
+                              * queued among the small files is what made the writer drop them */
+static unsigned dump_busy;  /* the writer picked a job (its own counter's complement, plainly read) */
 static int dump_writer;      /* 0 not started, 1 up, -1 it would not: the files are written where the dump is */
 
 static void quad_rect_add(QuadRect *u, float x0, float y0, float x1, float y1)
@@ -375,6 +379,13 @@ static struct {
     uint32_t pages[KHDAYS_FRAME_2D_PAGES];
     uint32_t hd_pages[KHDAYS_FRAME_HD2D_PAGES];
     uint8_t desc[DESC_ROOM];
+    uint32_t quads, bands;          /* B2: the records the quads' list and the draws walked, and the
+                                     * band head that names the atlas blocks: part of what the image
+                                     * was made from, and past `bytes` -- engine_same must see them
+                                     * or a "no bands" head published by a frame without element
+                                     * records sticks while the frames after it band again (29 Nov:
+                                     * the dialog's face and the tutorial panels invisible) */
+    uint32_t band_head[BAND_HEAD];
 } made[2];
 static uint8_t built[DESC_ROOM];
 static uint8_t layer3d_made[SCREEN_BYTES];
@@ -740,7 +751,12 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
                     bw[6] = r[KE_IW] | r[KE_IH] << 16;
                     bw[7] = khdays_hd_nx_first(r[KE_IMAGE]);
                     bw[8] = ((r[KE_SLOT] & KES_DIRECT) != 0u ? 1u : 0u) |
-                            (((desc[KD_LAYERS + slot * KD_LAYER_WORDS + KDL_KIND] >> KDL_EXT_SLOT_SHIFT) & 7u) << 1);
+                            (((desc[KD_LAYERS + slot * KD_LAYER_WORDS + KDL_KIND] >> KDL_EXT_SLOT_SHIFT) & 7u) << 1) |
+                            (khdays_switch_settings()->hd_2d_dump != 0 ? 0x80u : 0u); /* B2's canary: the
+                             * bit is free (the kind's own bits are the low four, and only the
+                             * fragment stage reads the word -- the vertex stage never does), and
+                             * quads2d.frag.glsl answers it with a flat magenta, bisecting the
+                             * pipeline at the record itself */
                     ++band_count[e][slot];
                     ++band_total;
                     quad_rect_add(&band_rect[slot], ex, ey, ex + ew, ey + eh);
@@ -906,6 +922,16 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
             }
         }
     }
+    /* B2: the bands' state is part of what the image was made from, and it is past `bytes` -- the
+     * front's memcmp alone cannot see it. A frame whose package has no element records for the
+     * engine (write_desc's count == 0) still publishes a head, the "no bands" one, with the same
+     * front bytes as a frame that bands everything (KD_ELEMENTS 0 both ways); without this test
+     * the first such frame's head sticks, the compose after it reads no bands, and the banded
+     * elements show from neither the walk (they left it) nor the atlas (the head names none). */
+    if (made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
+        memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0) {
+        return 0;
+    }
     return memcmp(made[e].desc, built, bytes) == 0;
 }
 
@@ -978,6 +1004,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
+            made[e].quads = quads_made[e]; /* B2: the band state kept for engine_same's test */
+            made[e].bands = bands_made[e];
+            memcpy(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u);
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
             if (quads_any) {
                 memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM + QUAD_AT * 4u, built + QUAD_AT * 4u,
@@ -1087,7 +1116,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             khdays_bench_scene(BENCH_SPRITES, (double)shown);
         }
         cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows |
-                  (band_used[e] ? 1u << 28 : 0u); /* B2: the compose reads the bands (compose2d.hlsl) */
+                  (band_used[e] ? 1u << 28 : 0u) | /* B2: the compose reads the bands (compose2d.hlsl) */
+                  (nx.dump != NULL ? 1u << 29 : 0u); /* B2's echo: the atlas read out at the corner (band_echo) */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
         /* engine A, the 2D alone unchanged (two_d_same): each dot composed again only where its
          * 3D alpha and moved bits changed, the rest left as it was (compose2d.hlsl, part bit 27) */
@@ -1243,10 +1273,20 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 any_bands |= band_used[e] && (dispatch & (1u << e)) != 0;
             }
             if (any_bands) {
-                /* the draws' fragments out of their tile buffers and the atlas' caches invalid before
-                 * the compose reads them: without this the compose saw the just-cleared, empty bands
-                 * and every banded element -- the popups, the talking portrait -- read as transparent */
-                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Fragments, DkInvalidateFlags_Image);
+                /* the draws' texels out of the render target's tile buffers and into the atlas' memory,
+                 * its caches invalid, before the compose reads them. The TILED barrier is the one that
+                 * hands a raster pass's target to what comes after it (Example08's g-buffer:
+                 * DkBarrier_Tiles + Invalidate Image, "so that the next rendering step can access the
+                 * output from this step") -- but the 29 Nov canary run read the cleared emptiness
+                 * still (the head valid, the atlas' own dumps full of canary, every day-10 checkpoint
+                 * blank), so the render target comes off the 3D engine as well before the compute:
+                 * bands is the port's only raster-write the compute reads, and it stayed the bound
+                 * target while the compose's imageLoad ran beside it. Bound to none (the documented
+                 * disable, gpu_3d_base.cpp writes every target's format 0), with the barrier after it;
+                 * the quads' own pass rebinds its targets later in the list, so nothing else sees
+                 * this state. */
+                dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL);
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
             }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
@@ -1557,6 +1597,7 @@ static void *dump_writer_main(void *unused)
             dump_tail = NULL;
         }
         --dump_kept;
+        dump_busy = 1u;
         pthread_mutex_unlock(&dump_lock);
         if (job->bytes != 0u) {
             dump_raw(job->name, job->bytes, job->pixels);
@@ -1564,6 +1605,7 @@ static void *dump_writer_main(void *unused)
             dump_bmp(job->name, job->w, job->h, job->pixels);
         }
         free(job);
+        dump_busy = 0u;
     }
     return NULL;
 }
@@ -1633,6 +1675,41 @@ static void dump_frame(const char *why, uint32_t n)
     DkImageRect rect;
     int e, s;
 
+    /* B2: the words the band draws and the compose read, for the offline unit-check -- and the small
+     * files FIRST: the writer keeps at most DUMP_KEPT jobs, a frame makes seven of them, and what is
+     * queued behind a big one is what a full queue drops (29 Nov: every pages.bin lost behind the
+     * 80-112 MB hd copies). The hd itself only once until the writer has emptied everything before
+     * this frame: one a scene is all the replay pairs with the descriptions. */
+    {
+        const uint8_t *const cpu = (const uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+        const DkMemBlock hd_block = khdays_hd_nx_block();
+        const DkBufExtents hd = khdays_hd_nx_buffer();
+
+        snprintf(name, sizeof(name), "dump%03u-params.bin", dump_seq);
+        dump_write_bytes(name, 0u, 0u, (size_t)AT_DESCRIPTORS, cpu); /* the words the compose's
+                                                                          * passes read, both engines'
+                                                                          * pixels' then dots': the
+                                                                          * `part` word's band and echo
+                                                                          * bits among them (the head
+                                                                          * itself is in the desc bins) */
+        snprintf(name, sizeof(name), "dump%03u-pages.bin", dump_seq);
+        dump_write_bytes(name, 0u, 0u, (size_t)(AT_CMD - AT_COVER), cpu + AT_COVER);
+        for (e = 0; e < 2; ++e) {
+            snprintf(name, sizeof(name), "dump%03u-e%d-desc.bin", dump_seq, e);
+            dump_write_bytes(name, 0u, 0u,
+                             (size_t)(QUAD_AT + QUAD_HEAD + (quads_made[e] + bands_made[e]) * QUAD_WORDS) * 4u,
+                             cpu + AT_DESC + (size_t)e * DESC_ROOM);
+        }
+        if (dump_kept == 0u && dump_busy == 0u) { /* plain reads of the writer's own words: close
+                                                   * enough for when to allow one big copy again */
+            dump_hd_due = 1;
+        }
+        if (dump_hd_due && hd_block != NULL && hd.size != 0u) {
+            snprintf(name, sizeof(name), "dump%03u-hd.bin", dump_seq);
+            dump_write_bytes(name, 0u, 0u, (size_t)hd.size, (const uint8_t *)dkMemBlockGetCpuAddr(hd_block));
+            dump_hd_due = 0;
+        }
+    }
     for (e = 0; e < 2; ++e) {
         rect.x = rect.y = rect.z = 0;
         rect.width = W * n;
@@ -1651,20 +1728,35 @@ static void dump_frame(const char *why, uint32_t n)
             if (band_count[e][s] == 0u) {
                 continue;
             }
-            /* the atlas' block (e, s): the slots stacked at the largest N; its content at this frame's n */
-            rect.x = rect.z = 0;
-            rect.y = (4u * (uint32_t)e + (uint32_t)s) * H * (uint32_t)nx.largest;
-            rect.width = W * n;
-            rect.height = H * n;
+            /* B2: the block's content is only its head's rectangle -- band_rect_word[e][s] are
+             * exactly those words (the clear's uniform, the compose's guard, the block's y0
+             * already folded in), and the bands draw low in the block: the copy must be of that
+             * rectangle and not of the block's top-left n-sized region, which every past dump
+             * took -- rows the content never touched, so the whole "banded content invisible"
+             * chase went on over dumps that showed an empty region by construction */
+            rect.x = band_rect_word[e][s][0];
+            rect.y = band_rect_word[e][s][1];
+            rect.z = 0;
+            rect.width = band_rect_word[e][s][2] - band_rect_word[e][s][0];
+            rect.height = band_rect_word[e][s][3] - band_rect_word[e][s][1];
             rect.depth = 1;
             snprintf(name, sizeof(name), "dump%03u-e%d-s%d-band.bmp", dump_seq, e, s);
             if (dump_copy(&nx.bands, &rect) != 0) {
-                dump_write(name, W * n, H * n);
+                dump_write(name, rect.width, rect.height);
             }
         }
     }
-    log_present("gpu2d dump %u (%s): the composed screens and the used band blocks at %ux into logs/, "
-                "the files dump%03u-*", dump_seq, why, n, dump_seq);
+    for (e = 0; e < 2; ++e) {
+        if (band_used[e]) {
+            log_present("gpu2d dump %u: e%d band starts %u %u %u %u, counts %u %u %u %u", dump_seq, e,
+                        band_start[e][0], band_start[e][1], band_start[e][2], band_start[e][3],
+                        band_count[e][0], band_count[e][1], band_count[e][2], band_count[e][3]);
+        }
+    }
+    log_present("gpu2d dump %u (%s): the composed screens and the used band blocks at %ux, the "
+                "descriptions with the records (e0 %u+%u, e1 %u+%u) and the texels into logs/, the "
+                "files dump%03u-*", dump_seq, why, n, quads_made[0], bands_made[0], quads_made[1],
+                bands_made[1], dump_seq);
     ++dump_seq;
 }
 

@@ -250,6 +250,33 @@ uint kd_element_band_at(uint slot, uint block, int x, int row, uint color)
            ((uint)(t.b / t.a * 255.0f + 0.5f) << 16);
 }
 
+// B2's on-screen probe (hd_2d_dump, `part` bit 29 -- the Switch's submit sets it beside bit 28, the
+// PC's never has either): what the compose's own bands.Load returns at each banded slot's
+// drawn-rectangle centre, where the draws' canary lands. The corner's four squares read out the
+// words the compose read: grey part bit 28 clear, red the head's N zero, blue the slot's block
+// 0xf (it keeps the walk), cyan a block named with an empty rectangle; anything else is the atlas
+// itself -- magenta there says the raster-to-compute handoff works and the fault is in the
+// per-dot branch, black with a valid head says the load comes back the cleared emptiness.
+float4 band_echo(uint slot)
+{
+    if (((part >> 28) & 1u) == 0u) {
+        return float4(0.5f, 0.5f, 0.5f, 1.0f);
+    }
+    if (KD_DESC(KD_BAND_AT) == 0u) {
+        return float4(1.0f, 0.0f, 0.0f, 1.0f);
+    }
+    if (KD_ELEMENT_BAND(slot) == KD_NO_BAND) {
+        return float4(0.0f, 0.0f, 1.0f, 1.0f);
+    }
+    const uint head = KD_BAND_AT + 2u + 4u * slot;
+    const uint rx0 = KD_DESC(head), ry0 = KD_DESC(head + 1u), rx1 = KD_DESC(head + 2u),
+               ry1 = KD_DESC(head + 3u);
+    if (rx1 <= rx0 || ry1 <= ry0) {
+        return float4(0.0f, 1.0f, 1.0f, 1.0f);
+    }
+    return bands.Load(uint2((rx0 + rx1) / 2u, (ry0 + ry1) / 2u));
+}
+
 // The 3D the composition of (x, row) asks for, read before it: the column kd_layer, kd_alpha3d, kd_fine3d and
 // kd_moved3d ask for, or kd_pixel_wide's in its wider target; 0 outside the 3D's columns. Read even when the
 // composition then has no use for it (a forced blank): one read, wherever it is asked for.
@@ -309,6 +336,13 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
         g_fy = id.y % scale;
         x = (int)(id.x / scale);
         row = (int)(id.y / scale);
+        if (((part >> 29) & 1u) != 0u && id.x >= width - 64u && id.y >= height - 16u) {
+            // B2's on-screen probe (hd_2d_dump): the out's bottom-right corner, slot 0's square at
+            // its left -- band_echo's read of the atlas before anything else composes, so the
+            // corner stands whatever the verdicts say about the dot it lies in.
+            out_screen[id] = band_echo((id.x - (width - 64u)) / 16u);
+            return;
+        }
         if (pass == PASS_READ) {
             verdict = pre[uint2((uint)x * 2u, (uint)row)];
             if ((verdict & 4u) != 0u) {

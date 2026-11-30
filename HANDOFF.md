@@ -9,7 +9,7 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 2. Deploy (SD mounted at `/Volumes/SWITCH SD`):
    ```sh
    cd "/Volumes/SWITCH SD/switch/khdays/"
-   mv present.log present.log.prevN   # next free N is 27 — prev26 (the 20:04 run) is the last rotated; the card's present.log, logs/session-20261129-202144.log, stderr and dump000-* are the 20:21:44 crash run (preserved in the repo's dumps-1129-2022/) — rotate them too: .prev27 and logs/prev-2022-*
+   mv present.log present.log.prevN   # next free N is 28 — prev27 is the last rotated (the 20:21:44 crash run; its logs + dumps and the 20:46 run's are on the card as logs/prev-2022-* / logs/prev-2046-*, copied off into the repo's dumps-1129-2022/ + dumps-1129-2046/)
    cp <repo>/build-switch/khdays.nro . && cmp khdays.nro <repo>/build-switch/khdays.nro && sync
    ```
    The staged mods go with it: `python3 scripts/stage-switch-mods.py --sd "/Volumes/SWITCH SD"` re-copies
@@ -1018,6 +1018,60 @@ including `dump000-e0-s3-band.bmp`). The card still holds the same files un-rena
   the four to their runs, and bisect the menu death from the WIP branch and the pre-B2
   worktree (`../khdays-bisect-base`).
 
+## 29 Nov (21:45): killer #1 is dead on hardware — the 20:46 run passed the whole path; the canary build (`4721f93b`) is on the card
+
+The 20:32 alignment-fix binary (`bd8ea36c`) got its prescribed test 14 minutes after the
+deploy, and nobody had looked: `logs/stderr-20261129-204633.log` (now `prev-2046-`, copied
+off into `dumps-1129-2046/` with its session log) runs menu → scene 5's old fault window →
+the field:
+
+- **frame 5280, scene 2, 86 s** — past the 20:04/20:21:44 faults at f~3445–3480, past every
+  menu death's ~f1500. The session log ends mid-gameplay (Roxas in the field), no stop
+  reason — clean quit or silent end at 5280, either way both death windows were passed.
+- **the success line present**: `gpu2d: bands: 1.5 elements a frame drawn into their slots'
+  band images, the compose's per-dot walk of them gone` — bands on, the compose on the GPU.
+- **zero `[deko3d]` lines in 1222 stderr lines** — no error state, no `b197:8e2`, no
+  "the CPU composes the 2D from now on". The guard never fired.
+- Its one dump batch (menu, 20:46:54): `dumps-1129-2046/prev-2022-dump000-e*-out.bmp` — the
+  FIXED binary's composed frame, bytes-only evidence if B2's visibility wants it. The card's
+  `dump000-cmd.bin` (20:22:42) is still the 20:21:44 crash run's — the fixed run never wrote
+  one, it never faulted. The 20:21:44 originals stay in `dumps-1129-2022/`.
+- **No Atmosphère report after 18:49** — the 20:46 run (and the guard-survived 20:04 /
+  20:21:44 runs) raised no User Break. Killer #2 stays queued (intermittent ≠ disproven by
+  one clean pass), with no new reports to map.
+
+**Killer #1 (`[b197:8e2]`, the misaligned band-base binds) is verified dead on hardware.**
+
+**Deployed for B2 (21:10): the canary + dump build, NRO md5 `4721f93b74ff541a0a8e65d78488a657`**
+— `bd8ea36c` backed up first as `build-switch/khdays-2022run-bd8ea36c.nro` (the card was its
+only copy; byte-size-equal to the new build only because both fit the NRO's page alignment),
+cmp-identical on the card, sync'd. Rotated per the Loop: `present.log` → `.prev27`, the
+20:21:44 logs + all un-rotated `dump0*-*` → `logs/prev-2022-*` (52 files), the 20:46 pair →
+`logs/prev-2046-*`. On top of the alignment fix it carries the three B2 diagnostics
+(`compose2d_deko3d.c` + `quads2d.frag.glsl`):
+
+1. **The `0x80` frag canary** — `bw[8]` ORs `0x80u` only when `hd_2d_dump != 0` (unmarked
+   runs unaffected); the frag answers flat magenta, its green channel bright iff the
+   band texel's low byte is nonzero (a texel-fetch check in the same pixel).
+2. **The rect-copy fix** — `dump_frame`'s band block copies exactly `band_rect_word[e][s]`
+   (x, y, w, h as the clear's uniform recorded them), not the empty top-left n-sized region.
+   The retroactive invalidation stands: no prior band BMP ever contained band content.
+3. **The three bins + upgraded log** — `dumpNNN-eE-desc.bin` (per engine, up through
+   `quads_made + bands_made`), `dumpNNN-pages.bin` (`AT_CMD-AT_COVER`, 0x1A00 bytes),
+   `dumpNNN-hd.bin` (the whole hd DkMemBlock for the texel replay), plus the
+   `band starts/counts` log lines and a per-dump files summary.
+
+**The test (next hardware run): day-10 save → menu → field, the card's ini already right
+(`hd_2d_bands = on`, `hd_2d_dump = on`, `hd_2d_quads = on`, `hd_3d = off`).** Canary where
+banded content should be ⇒ the draw ran and the `base._rec` load lived — read the green
+channel for the texel verdict, then the fault is downstream of both. No canary ⇒
+pre-fragment: the draw never ran, or the Base load faulted silently. Copy the logs +
+`dumpNNN-*` off, run the offline desc/pages/hd replay (texel replay via the hd extents) to
+judge the `base._rec` uam-codegen hypothesis. **Set `hd_2d_dump = off` before judging
+perf.** After B2: killer #2 — read `crash_reports/01795973071_058228c2a9037000.log` end to
+end, bisect the menu death between `1856ba21` and `../khdays-bisect-base` (`1aa94431`).
+
+
 ## Test log: every bottleneck test so far (field, standing still, handheld, GPU 384 MHz)
 
 | Test (setting) | Result | Verdict |
@@ -1155,6 +1209,178 @@ two passes), the non-slim polygons (`ps_fast`, ~563/frame, DS texture decode), o
     memory at minute 1 against minute 10 of a session. A real leak ⇒ a patched deko3d (how:
     `switchwaker-hd/runtime/third_party/deko3d/PATCHES.md` in the deko3d reference), not a workaround.
     None ⇒ close it.
+
+## 29 Nov (22:30): the canary's verdict — the band draws all work; the compose never saw the bands (a head that stuck clobbered, a dump writer that dropped the pages, and a compose read still to prove itself)
+
+The 22:00:55 run (`stderr-20261129-220055`, everything copied off into `dumps-1129-2200/`,
+BMPs read as bytes only) reached frame 5880 in the field, no fault, no User Break, GPU compose
+throughout. The user's three symptoms were all real, and the dumps name them:
+
+- **The canary fired everywhere it should.** Every band BMP (the rect-copy fix works — the sizes
+  vary, 1.3–2.4 MB, no longer the empty top-left stub) is canary magenta where the bands drew:
+  the tutorial slot (`dump001-e0-s1`) 100%, the dialog slot (`dump003-e1-s0`) 8.3%,
+  `dump004-e0-s3` 20% — with both greens (`ff00ff` texel low byte zero, `ff40ff` nonzero: the hd
+  texel fetch ran too). The band records carry the mark (`dump003-e1`: kind `0x80/0x81`, base
+  `0x2c9d01`, the dialog strip at (-174,135)–(338,239)). **The draw side is proven end-to-end —
+  the uam `base._rec` suspicion is dead for the band draws.**
+- **The out images prove the compose's half broken.** `dump004-e0` has a valid head (n=4, slot 3,
+  rect y[2656..3072)), its atlas block 20% canary exactly at the records' place — and its out
+  has zero canary: the compose's band read contributed nothing even with the head right. The
+  browns of the dialog are the tile-layer window plus one quad fragment (`dump004-e0`'s out:
+  4,864 brown px at picture rows 304–319 — the 192x32 quad at (8,136)–(200,168)).
+- **And e1's head was clobbered.** `dump003/004/005/007-e1-desc` are byte-identical (md5
+  `2ee4d5f2`) with the marked dialog records but the head in the memset-zero init state (n=0,
+  all nibbles 0xf = "no bands"). The mechanism: `write_desc`'s head fill is inside
+  `if (count != 0)`, but the head's zero-init and the caller's head copy are not — a frame whose
+  package has no element records for the engine (the dialog's settle frames) publishes a
+  "no bands" head over the old records (the copy writes only `q[0..1]`, the stale records
+  survive), and `engine_same` — whose memcmp covers only the front `bytes`, which for an
+  all-banded frame and a count-0 frame are the same KD_ELEMENTS-0 words — never notices, so the
+  clobber sticks while every later frame bands again. The compose (and every frame that reuses
+  its out) reads "no bands": the banded elements are in neither the walk (they left it) nor the
+  atlas (the head names none) — the face, the tutorial panels, gone. That is the user's
+  "tutorials still not showing" and "the dialog is a brown box without the face".
+- **The "not HD" is two deliberate things, not the bug.** `scale2d = hd_2d && (!has3d || npolys
+  <= HD_2D_POLYS=64) ? hd_scale2d() : 1` (`onescreen_switch.c:1392`): the field runs hundreds of
+  3D polys, so its 2D composes at the DS's size by design; and `hd_3d=off` is still the
+  diagnostic setting. Both go back once the bands are closed.
+
+**Fixed this session (compose2d_deko3d.c, uncommitted with the rest of the B2 set):**
+
+1. `engine_same` now also compares `quads_made`/`bands_made` and the 18 head words (kept in
+   `made[e].quads/.bands/.band_head`, filled at dispatch) — a clobbered head can no longer
+   stick: the first banded frame after one republishes its head and recomposes.
+2. The dump writer's queue (`DUMP_KEPT` 4; a frame makes seven jobs) dropped every `pages.bin` —
+   queued last behind the 80–112 MB hd copies ("the writer has four images yet" all over
+   `present.log`; the run had 0 pages of 13). `dump_frame` now writes the pages and the two
+   descriptions first, and the hd only once per writer-idle period (`dump_hd_due`/`dump_busy`) —
+   one hd a scene is all the replay pairs with.
+
+**What the next run decides (the canary stays on, `hd_2d_dump=on`):** with the sticking fixed,
+the dialog composes with a valid head. Magenta face / tutorial panels on screen ⇒ the compose's
+band read (the uam-generated `imageLoad(bands)` branch — never exercised on the PC either, the
+PC never sets part bit 28) works end-to-end, and the run after it, `hd_2d_dump=off`, judges the
+real content. Still nothing ⇒ the compose's own band branch is killer #3, and the replay (pages
+now guaranteed) plus the desc/hd pairs in `dumps-1129-2200/` are the evidence. Expect the
+framerate to still look bad and the field 2D/3D at DS scale — none of that is this test's
+question.
+
+
+## 29 Nov (23:00): killer #3 found and fixed — the post-draw barrier was Fragments, the tiled render target never reached memory; the tiles-fix build (`d3162741`) is on the card
+
+**The headfix run (22:35, `bc224af3`, 92 s to a clean quit) proved both fixes and then handed
+over the verdict the section above was waiting for: no magenta, the tutorial still gone.**
+
+- **Fix A works.** The published heads are live now: e0's moves slot 3 → slot 1 between frames
+  (`dump000-e0` block 3 y[2304..2849), `dump001/002-e0` block 1 y[768..1536)), settle frames
+  honestly `n=0`, and `dump007-e1` is the frame that settles the old open question: **a valid
+  published head (slot 0 block 4, y[3072..3840)) on a dispatched engine**.
+- **Fix B works.** `pages.bin` 9 of 9, descs 9+9, outs kept every dump (the small-files-first
+  order; the band BMPs are still what `DUMP_KEPT=4` drops — 8 "not kept" this run, acceptable:
+  the outs and the words are the verdict, and the atlas' canary is twice-proven).
+
+**The evidence that named killer #3** (`dumps-1129-2235/`, `dump000-hd.bin` with it): the
+band BMPs still full of canary (8.3% and 3.3% on `dump005/007-e1-s0`), yet **wherever the
+head's rectangle lies the out is empty** — `dump004-e0`'s content is a strip at DS rows 32–39
+while its band rect is rows 88–192; `dump007-e1` (the smoking-gun frame above) has a valid head
+and an out that is **all black**; e1's outs go from 99.3% (`dump000`, before any band) to 0.0%
+the moment its bands start. The shader's entry explains the black exactly: a banded slot's walk
+is *replaced* by the atlas read, the reads yield alpha 0, the dots pass marks every banded dot
+`PRE_NOTHING`, and the each pass writes black. So the branch *runs* on hardware (otherwise the
+walk would have drawn the face as before B2) — **the `imageLoad(bands)` reads were returning the
+just-cleared emptiness all along.**
+
+**Why: `DkBarrier_Fragments` was the post-draw barrier** (`compose2d_deko3d.c`, the
+`any_bands` block before the compose). Fragments "orders the processing of fragments (similar to
+Vulkan renderpasses)" — it does not flush the tiled render target. The official sample for
+exactly this handoff — Example08's g-buffer, draw then read — is explicit:
+`cmdbuf.barrier(DkBarrier_Tiles, DkInvalidateFlags_Image)` with the comment *"Tiled barrier … +
+image cache flush so that the next rendering step can access the output from this step."* The
+band draws' canary sat in the tile buffers; the compute read the cleared image memory. (The BMP
+dumps see the canary because the dump's copy engine flushes tiles on its own.) One word is the
+fix — `DkBarrier_Fragments` → `DkBarrier_Tiles`, comment rewritten to cite Example08. The
+`native3d` Fragments use is the ZCull-only one and stays. The old comment's "without this the
+compose saw the just-cleared, empty bands" was true as far as it went — but its barrier was
+never the right one, and no earlier run could tell: the frankenhead meant the bands were never
+on with a valid head long enough to exercise it.
+
+**Deployed:** build clean (compile + link + tls-check PASS; C-only change, the dksh untouched),
+`khdays-tilesfix-d3162741.nro` backed up in `build-switch/`, card md5 `d3162741…` verified.
+Card rotated: `present.log` → `.prev29`, the run's logs (and the Nov-25 stragglers) →
+`logs/prev-2235/` (256 files). `b2-analyze.py` now auto-discovers whatever the writer kept
+(dropped BMPs are skipped, not fatal).
+
+**What the next run decides — the same single question, canary on, `hd_2d_dump=on`, ini
+untouched: magenta where the face / tutorial panels should be?** Magenta ⇒ the whole B2 chain
+closes end-to-end (draws → atlas → head → compose), and the run after, `hd_2d_dump=off`, judges
+the real content, then `hd_3d` and the `HD_2D_POLYS` field gate. Still nothing ⇒ what is left is
+the render target still bound while the compute reads (bind NULL targets before the compose) or
+the uam codegen of the branch — the next diagnostic would dump the params words (part bit 28 on
+hardware) and echo the atlas raw into the out's corner. Watch also: this 92-s run's stall line
+read "0 MB of memory free" (scene 2) — probably the known `dkCmdBufClear` leak (item 19) or the
+dump copies; it did not stop the run, but it is worth an eye on a longer one.
+
+## 30 Nov (day): the canary run's verdict — full no, and the echo build
+
+**The day-10 test of `d3162741` came back negative at all three checkpoints: no magenta at the
+day-card's name, none at the scene-2 dialog's face, none at the scene-5 tutorial.** The run
+itself was clean — no crash anywhere, it ended on its own in scene 2 at frame 5100 — and its
+evidence is pulled into the repo as `dumps-1129-2259/` (47 files). The log proves the test valid:
+`hd_2d_dump on` at boot, and the bands drew real records at every scene the user judged (dump 0:
+e0 slot 3, 2 records — the day-card's name; dump 9: e1 slot 2, 12 records — the tutorial's page).
+Offline the head is right too (`b2-band-head.py`: n=4, slot 3 block 3, x[0..1024) y[2304..2849)),
+the atlas' own BMPs are full of canary (the day-card's block 35.2% `ff00ff`/`ff40ff`, one slot
+100%), and the composed outs hold **0.00%** canary. So the chain stands broken at exactly one
+link: the draws write the atlas, the head names the blocks, and the compose's `imageLoad(bands)`
+still reads the just-cleared emptiness. The Tiles barrier — the right barrier for raster→raster
+(Example08) — does not by itself hand a raster-written render target to a following compute read.
+
+**The echo build (three changes, one attribution each):**
+
+1. **The render target comes off** (`compose2d_deko3d.c`, the `any_bands` block): after the band
+   draws, `dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL)` — the documented disable
+   (`gpu_3d_base.cpp` writes every target's format 0) — then the Tiles+Invalidate barrier. `bands`
+   is the port's only raster-write the compute reads, and it stayed the 3D engine's *bound*
+   target while the compose's imageLoad ran beside it; the quads' own pass rebinds its targets
+   later in the list, so nothing else sees the unbound state.
+2. **The on-screen echo** (`compose2d.hlsl` `band_echo`, `part` bit 29 — set by the Switch's
+   submit only when the dump staging exists, so unmarked runs and the PC are untouched): four
+   16×16 squares at each out's bottom-right corner, slot 0's at the left. Each square is the
+   compose's own `bands.Load` at that slot's head-rectangle centre — where the draws' canary
+   lands — painted before anything else composes, verdict-proof. The markers read out the words:
+   grey part bit 28 clear, red the head's N zero, blue the slot's block 0xf (it keeps the walk),
+   cyan a named block with an empty rectangle.
+3. **`dumpNNN-params.bin`** (`dump_frame`, first of the small files): the 0x400 bytes at
+   `AT_PARAMS` — both engines' pixels-pass and dots-pass words, the `part` bits 28/29 among them
+   (the head itself already rides in the desc bins).
+
+The artifacts regenerated through the chain (`PATH="$HOME/tools/dxc/shim:$PATH" python3.15
+port/tools/build_shaders.py compose2d`, then `python3.15 scripts/gen-switch-compute.py
+compose2d`; the corner test, markers and centre load all verified in the emitted GLSL), dksh
+rebuilt by the Docker build.
+
+**What the next run decides — canary on, ini untouched, judge on screen:**
+
+- **Magenta bands and/or squares** ⇒ the bound render target was the handoff's missing piece;
+  the B2 chain closes end-to-end. The run after, `hd_2d_dump=off`, judges the real content, then
+  `hd_3d` and the `HD_2D_POLYS` gate.
+- **Bands still blank but the squares magenta** ⇒ the load lives and the fault is the per-dot
+  branch — the uam codegen of `kd_element_band_at` or the verdict path. The params bin + desc
+  bins then feed the offline unit-check of that branch word by word.
+- **Squares black with a valid head** ⇒ the `imageLoad` itself comes back empty even with the
+  target off: the next suspect is the image-descriptor route on Maxwell (bind the atlas as a
+  sampled texture instead of a storage image), with the params bin ruling the words in or out.
+
+The squares land in the out BMPs too (the corner is inside the copy), so the same readout is in
+`dumps-*` whatever the screen says. Watch items unchanged: scene-5's first-frames crash (not B2,
+did not appear this run) and the "0 MB of memory free" line on longer runs.
+
+**Deployed (23:09): NRO md5 `7c484219d58efd6827d542e993c726f7`** — `khdays-bandecho-7c484219….nro`
+backed up in `build-switch/`, card copy md5-identical, `d3162741`'s backup verified before the
+swap (`khdays-tilesfix-d3162741.nro`). The failed run's card files are safe twice over: pulled
+into the repo as `dumps-1129-2259/` (58 files, hd.bin and pages.bin among them) and rotated on
+the card to `logs/prev-2259/`. The ini is untouched (`hd_2d_bands = on`, `hd_2d_dump = on`,
+`hd_2d_quads = on`, `hd_3d = off`).
 
 ## Mods to bring to the Switch (all gitignored, in `data/`; on the card under `sdmc:/switch/khdays/mods/`)
 

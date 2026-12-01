@@ -92,3 +92,7 @@ port/yacctab.py
 /port/host/render/generated/compose2d_plain_cs.h
 /port/host/render/generated/compose2d_tex_cs.h
 /port/host/render/generated/gl2d_stack_cs.h
+
+/ crash-*.jpg
+/dump000-*.png
+/dump000-*.bin

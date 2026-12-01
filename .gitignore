@@ -85,3 +85,10 @@ port/yacctab.py
 /b2-current-dumps-review.png
 /dump-contact.png
 /sd-*.png
+
+# The PC-side shader intermediates too big for the push guard (regenerable: build_shaders.py)
+/port/host/render/generated/compose2d_noel_cs.h
+/port/host/render/generated/compose2d_noel_tex_cs.h
+/port/host/render/generated/compose2d_plain_cs.h
+/port/host/render/generated/compose2d_tex_cs.h
+/port/host/render/generated/gl2d_stack_cs.h

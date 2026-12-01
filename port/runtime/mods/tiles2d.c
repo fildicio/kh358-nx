@@ -45,6 +45,14 @@ typedef struct Sheet {
 static Sheet *sheets;
 static int nsheets, cap_sheets;
 
+/* The last sheet sheet_met was asked for, and its index: a page's units come in runs of the same
+ * sheet (khdays_origin_of_bank reports the run), so this answers nearly every call without the
+ * name scan below. The name is copied, not borrowed: the caller's buffer is reused between calls,
+ * so keeping its pointer would compare against whatever the next call wrote there. The index is
+ * kept instead of a Sheet* because growing the array moves it. */
+static char sheet_last[160];
+static int sheet_last_index = -1;
+
 /* Sheet `name` (from `file` at `offset`) met: written out the first time
  * when the dump is on; with `hd`, the replacement a mod has for it
  * (mods/<Mod>/graphics/<name>.png), read once -- -1 if none, or it cannot
@@ -59,6 +67,9 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
     uint8_t *pixels;
     uint32_t *texels;
     Sheet *s = NULL;
+    if (sheet_last_index >= 0 && sheet_last_index < nsheets && strcmp(sheet_last, name) == 0) {
+        s = &sheets[sheet_last_index]; /* the same sheet as the unit before (a run) */
+    }
     for (int i = 0; i < nsheets && s == NULL; ++i) {
         if (strcmp(sheets[i].name, name) == 0)
             s = &sheets[i];
@@ -80,6 +91,8 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
                     sheet->columns);
         }
     }
+    snprintf(sheet_last, sizeof(sheet_last), "%s", name);
+    sheet_last_index = (int)(s - sheets);
     if (dump[0] != '\0' && !s->dumped) {
         s->dumped = 1;
         khdays_names_dump_sheet(file, offset, dump);

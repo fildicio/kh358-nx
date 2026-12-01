@@ -364,6 +364,8 @@ static void dma_unit(u32 source, u32 destination, int size)
         khdays_io_write(destination, size, before);
     } else {
         memcpy(KHDAYS_W(destination), value, size);
+        /* Mark VRAM pages dirty when DMA writes to them. */
+        khdays_vram_mark_range_dirty(destination, size);
     }
 }
 

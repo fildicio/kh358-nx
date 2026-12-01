@@ -27,7 +27,7 @@ Read `HANDOFF.md` next: it holds the current plan, todo list and hardware test n
   `prepare.py` needs pycparser 3+.
 - PC-only host functions (`port/host/app/window.c`) need Switch versions in
   `port/host/switch/window_switch.c`; Windows APIs are shimmed in `port/host/switch/include/windows.h`.
-- Deploy: SD card at `/Volumes/SWITCH SD`, game folder `switch/khdays/`. Rotate `present.log`,
+- Deploy (always replace `khdays.nro` itself, never a side NRO): SD card at `/Volumes/SWITCH SD`, game folder `switch/khdays/`. Rotate `present.log`,
   keep the previous NRO as a backup, copy the NRO, `cmp`, `sync`, then
   `scripts/stage-switch-mods.py --sd "/Volumes/SWITCH SD"`.
 

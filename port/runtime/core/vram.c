@@ -6,6 +6,7 @@
 #include "vram.h"
 #include "io.h"
 #include "window.h"
+#include "../display/display.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -14,6 +15,97 @@ static u8 store[KHDAYS_VRAM_TOTAL];
 static u8 current[KHDAYS_VRAM_BANKS]; /* the VRAMCNT values in effect */
 static KhdaysBankPlace place[KHDAYS_VRAM_BANKS];
 static KhdaysVramPages pages;
+
+/* Dirty page tracking: one bit per page, set on write, cleared after tracking. */
+#define DIRTY_BITS_PER_WORD 32
+#define DIRTY_WORDS ((KHDAYS_AREA_COUNT * KHDAYS_AREA_MAX_PAGES + DIRTY_BITS_PER_WORD - 1) / DIRTY_BITS_PER_WORD)
+static uint32_t dirty_pages[DIRTY_WORDS];
+
+static inline int dirty_index(int area, int page)
+{
+    return area * KHDAYS_AREA_MAX_PAGES + page;
+}
+
+void khdays_vram_mark_dirty(int area, int page)
+{
+    if (area < 0 || area >= KHDAYS_AREA_COUNT || page < 0 || page >= KHDAYS_AREA_MAX_PAGES) {
+        return;
+    }
+    const int idx = dirty_index(area, page);
+    dirty_pages[idx / DIRTY_BITS_PER_WORD] |= (1u << (idx % DIRTY_BITS_PER_WORD));
+}
+
+int khdays_vram_is_dirty(int area, int page)
+{
+    if (area < 0 || area >= KHDAYS_AREA_COUNT || page < 0 || page >= KHDAYS_AREA_MAX_PAGES) {
+        return 0;
+    }
+    const int idx = dirty_index(area, page);
+    return (dirty_pages[idx / DIRTY_BITS_PER_WORD] & (1u << (idx % DIRTY_BITS_PER_WORD))) != 0;
+}
+
+void khdays_vram_clear_dirty(int area, int page)
+{
+    if (area < 0 || area >= KHDAYS_AREA_COUNT || page < 0 || page >= KHDAYS_AREA_MAX_PAGES) {
+        return;
+    }
+    const int idx = dirty_index(area, page);
+    dirty_pages[idx / DIRTY_BITS_PER_WORD] &= ~(1u << (idx % DIRTY_BITS_PER_WORD));
+}
+
+void khdays_vram_clear_all_dirty(void)
+{
+    memset(dirty_pages, 0, sizeof(dirty_pages));
+}
+
+void khdays_vram_mark_all_dirty(void)
+{
+    memset(dirty_pages, 0xFF, sizeof(dirty_pages));
+}
+
+void khdays_vram_mark_range_dirty(u32 dest, u32 size)
+{
+    /* Map CPU address ranges to VRAM areas and mark affected pages dirty.
+     * The DS VRAM windows (GBATEK):
+     *   0x06000000-0x061fffff: Engine A BG (512 KB) + Engine B BG (128 KB at 0x06200000)
+     *   0x06200000-0x063fffff: Engine B BG (128 KB)
+     *   0x06400000-0x065fffff: Engine A OBJ (256 KB)
+     *   0x06600000-0x067fffff: Engine B OBJ (128 KB)
+     *   0x06800000-0x0689ffff: LCDC (not tracked by display capture)
+     */
+    
+    struct {
+        u32 base;
+        u32 size;
+        int area;
+    } windows[] = {
+        {0x06000000, 0x80000, KHDAYS_AREA_ABG},   /* Engine A BG: 512 KB */
+        {0x06200000, 0x20000, KHDAYS_AREA_BBG},   /* Engine B BG: 128 KB */
+        {0x06400000, 0x40000, KHDAYS_AREA_AOBJ},  /* Engine A OBJ: 256 KB */
+        {0x06600000, 0x20000, KHDAYS_AREA_BOBJ},  /* Engine B OBJ: 128 KB */
+    };
+    
+    for (int i = 0; i < 4; ++i) {
+        const u32 win_start = windows[i].base;
+        const u32 win_end = win_start + windows[i].size;
+        const int area = windows[i].area;
+        
+        /* Check if [dest, dest+size) overlaps [win_start, win_end). */
+        if (dest >= win_end || dest + size <= win_start) {
+            continue;
+        }
+        
+        /* Calculate the page range that was written. */
+        const u32 write_start = dest < win_start ? win_start : dest;
+        const u32 write_end = dest + size > win_end ? win_end : dest + size;
+        const int first_page = (write_start - win_start) / KHDAYS_VRAM_PAGE;
+        const int last_page = (write_end - 1 - win_start) / KHDAYS_VRAM_PAGE;
+        
+        for (int page = first_page; page <= last_page; ++page) {
+            khdays_vram_mark_dirty(area, page);
+        }
+    }
+}
 
 static u8 *bank_memory(int bank)
 {
@@ -57,6 +149,9 @@ void khdays_vram_control_written(void)
     if (!changed) {
         return;
     }
+    /* VRAM remapping invalidates all dirty tracking. */
+    khdays_vram_clear_all_dirty();
+    khdays_display_vram_remapped(); /* Force full tracking on next frame. */
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
         if (place[bank].cpu != 0) {
             memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(place[bank].cpu),

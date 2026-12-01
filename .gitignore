@@ -79,3 +79,9 @@ port/yacctab.py
 /shots/
 *.bmp
 
+
+# The offline-gate frame dumps and the on-screen evidence pictures (never for the repo)
+/dumps-*/
+/b2-current-dumps-review.png
+/dump-contact.png
+/sd-*.png

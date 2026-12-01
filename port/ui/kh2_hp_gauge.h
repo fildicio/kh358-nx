@@ -47,4 +47,13 @@ struct HpGaugeStyle final {
 assets::kh2::SequenceFrame evaluate_hp_gauge(const assets::kh2::SequenceData &data, const HpGaugeSample &sample,
                                              const HpGaugeStyle &style = {});
 
+// True while the composed gauge still moves as its sample advances: a damage
+// flash (the damage clips' blank restart is 100), the alert pulse (the alert
+// clips loop), or a one-shot intro/fade still inside its window. Normal and
+// Dead states are fully static in the shipped archives, so callers gate their
+// collects on this instead of marking every VBlank; a center_override clip is
+// assumed to move.
+bool hp_gauge_animating(const assets::kh2::SequenceData &data, const HpGaugeSample &sample,
+                        const HpGaugeStyle &style = {});
+
 } // namespace khdays::ui::kh2

@@ -9,6 +9,11 @@
 
 #include "../../gfx/g3d.h"
 
+/* A 3D list this small is a menu's (the camp's panel grid, the load menu's 1), the field's has hundreds: the
+ * experimental speed levers (hd_3d_once/early/slim/slim_ds/ds_decode/cutout/cache) are left out for it and the
+ * proven path draws it -- no speed to win there, and the panel grid's icons drew nothing with them on. */
+#define KHDAYS_NX_LEVER_POLYS 64
+
 /* What a picture is drawn with (gpu_native3d.h's KhdaysNative3dFrame). */
 typedef struct KhdaysNative3dNxFrame {
     int scale;    /* N: each DS pixel N x N of the targets' */

@@ -234,9 +234,11 @@ add_custom_command(
     COMMENT "dksh: present_easu.frag")
 # The 3D and the 2D on the GPU (raster3d_deko3d.c, native3d_deko3d.c, compose2d_deko3d.c): the PC's HLSL made
 # GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
-set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp onescreen.comp native3d_pack.comp native3d.vert
+set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp onescreen.comp native3d_pack.comp native3d.vert
     native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag
-    quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp)
+    quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
+    gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
+    gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag)
 set(KHDAYS_GPU_DKSH)
 foreach(shader ${KHDAYS_GPU_SHADERS})
     string(REPLACE "." ";" parts "${shader}")
@@ -574,6 +576,9 @@ add_executable(khdays_nro
     ../host/switch/onescreen_deko3d.c
     ../host/switch/native3d_deko3d.c
     ../host/switch/compose2d_deko3d.c
+    ../host/switch/gl2d_switch.c
+    ../host/switch/gl2d/gl2d_state.c
+    ../host/switch/gl2d/render2d.c
     ../host/switch/hd_deko3d.c
     ../host/switch/onescreen_switch.c
     ../host/switch/bench_switch.c
@@ -596,6 +601,8 @@ add_executable(khdays_nro
 target_include_directories(khdays_nro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch"
+    # the gl2d backend's own includes: "gfx/frame.h" as on the host
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
     "${KHDAYS_GEN}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/include"

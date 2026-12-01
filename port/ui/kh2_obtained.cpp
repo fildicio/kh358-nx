@@ -261,10 +261,16 @@ struct Notification {
             khdays_ui_part_mark(KHDAYS_UI_TEXT);
             retiring = std::any_of(native_cells.begin(), native_cells.end(), [](const auto &c) { return c.valid; });
         }
-        if (enabled() && (active || pending)) {
+        /* Mark only when the notification appears or disappears, not on every frame it stays up:
+         * continuous marking defeated the unchanged-frame text replay. Its animation and any text
+         * pixel change are caught by the canvas VRAM probe, so a steady active state needs no mark. */
+        const bool shown = enabled() && (active || pending);
+        static bool was_shown = false;
+        if (shown != was_shown) {
             khdays_ui_changed();
             khdays_ui_part_mark(KHDAYS_UI_TEXT);
         }
+        was_shown = shown;
     }
     void begin()
     {

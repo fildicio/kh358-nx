@@ -155,6 +155,7 @@ typedef struct Canvas {
     int information_scale;
     /* KHDAYS_UI_ALIKE: its inputs as they were when it last emitted (text_probe) */
     int probe_valid;
+    int probe_placed; /* whether it emitted any elements at all (display_layer placed it) */
     KhdaysRef probe_cc, probe_buffer;
     uint32_t probe_bytes, probe_vram;
     int probe_area_w, probe_area_h, probe_bpp, probe_param, probe_engine, probe_bg;
@@ -462,6 +463,14 @@ static void say(const char *format, ...)
     va_end(args);
     fprintf(stderr, "ui text: %s\n", line);
     khdays_log("ui text: %s", line);
+#ifdef KHDAYS_SWITCH
+    /* khdays_log is a no-op on the Switch (its file is the PC session log); present.log is the
+     * one that is actually read back, so say it there too. */
+    {
+        extern void log_present(const char *fmt, ...);
+        log_present("ui text: %s", line);
+    }
+#endif
 }
 
 static Canvas *find(KhdaysRef cc)
@@ -3437,12 +3446,30 @@ static int emit_information(Canvas *c, int ox, int oy, const KhdaysBgLayer *laye
  * banners, the mission panel: their marks of themselves). A canvas whose inputs all
  * hold needs no asking again; its elements and left-out cells are replayed as they
  * were (elements.c). The snapshots are taken when emit() ends. */
-static int canvas_probe_holds(Canvas *c)
+/* KHDAYS_PROFILE: which check of a canvas defeats its replay, and how often */
+enum {
+    CANVAS_WHY_VALID, CANVAS_WHY_FIELDS, CANVAS_WHY_OPS, CANVAS_WHY_LAYER, CANVAS_WHY_MAP, CANVAS_WHY_CHARS,
+    CANVAS_WHY_SCROLL, CANVAS_WHY_QUIET, CANVAS_WHY_COUNT
+};
+static int canvas_why[CANVAS_WHY_COUNT];
+static const char *const canvas_why_name[CANVAS_WHY_COUNT] = {
+    "invalid", "fields", "ops", "layer", "map", "chars", "scroll", "quiet",
+};
+
+static int canvas_probe_holds_valid(Canvas *c)
 {
-    if (!c->probe_valid || c->cc != c->probe_cc || c->buffer != c->probe_buffer || c->bytes != c->probe_bytes ||
+    if (c->cc != c->probe_cc || c->buffer != c->probe_buffer || c->bytes != c->probe_bytes ||
         c->area_w != c->probe_area_w || c->area_h != c->probe_area_h || c->bpp != c->probe_bpp ||
         c->param != c->probe_param || c->engine != c->probe_engine || c->bg != c->probe_bg ||
-        c->vram != c->probe_vram || c->in_vram != c->probe_in_vram || c->pending != c->probe_pending ||
+        c->vram != c->probe_vram ||
+        /* in_vram and pending are deliberately NOT probed. They are upload bookkeeping, not
+         * content: chars_loaded() sets pending = 1 on every character transfer, and the game
+         * re-transfers the same text every frame. emit() then clears pending and sets in_vram
+         * before the snapshot is taken, so the pair mismatched on every single frame and the
+         * replay could never fire (measured: 0 held in ~2800 calls, text 5-8 ms/frame).
+         * A transfer that really changed the glyphs is still caught below by the chars check,
+         * which memcmps the VRAM bytes against c->seen; a transfer that changed nothing now
+         * correctly holds. */
         c->detached != c->probe_detached || c->copied != c->probe_copied ||
         c->display_count != c->probe_display_count || c->ops_disabled != c->probe_ops_disabled ||
         c->hd_ready != c->probe_hd_ready || c->base_hd != c->probe_base_hd || c->hd_image != c->probe_hd_image ||
@@ -3451,20 +3478,80 @@ static int canvas_probe_holds(Canvas *c)
         c->command_cache != c->probe_command_cache || c->information_epoch != c->probe_information_epoch ||
         c->information_version != c->probe_information_version ||
         c->button_signature != c->probe_button_signature) {
+        ++canvas_why[CANVAS_WHY_FIELDS];
+        /* KHDAYS_PROFILE: which of the fields above is the one that moved. The check as a whole
+         * fires constantly; without this there is no telling which snapshot to drop. */
+        if (profiling()) {
+            static const char *said;
+            const char *which =
+                c->cc != c->probe_cc ? "cc" :
+                c->buffer != c->probe_buffer ? "buffer" :
+                c->bytes != c->probe_bytes ? "bytes" :
+                c->area_w != c->probe_area_w ? "area_w" :
+                c->area_h != c->probe_area_h ? "area_h" :
+                c->bpp != c->probe_bpp ? "bpp" :
+                c->param != c->probe_param ? "param" :
+                c->engine != c->probe_engine ? "engine" :
+                c->bg != c->probe_bg ? "bg" :
+                c->vram != c->probe_vram ? "vram" :
+                c->detached != c->probe_detached ? "detached" :
+                c->copied != c->probe_copied ? "copied" :
+                c->display_count != c->probe_display_count ? "display_count" :
+                c->ops_disabled != c->probe_ops_disabled ? "ops_disabled" :
+                c->hd_ready != c->probe_hd_ready ? "hd_ready" :
+                c->base_hd != c->probe_base_hd ? "base_hd" :
+                c->hd_image != c->probe_hd_image ? "hd_image" :
+                c->hd_scale != c->probe_hd_scale ? "hd_scale" :
+                c->image != c->probe_image ? "image" :
+                c->information != c->probe_information ? "information" :
+                c->display_information != c->probe_display_information ? "display_information" :
+                c->command_cache != c->probe_command_cache ? "command_cache" :
+                c->information_epoch != c->probe_information_epoch ? "information_epoch" :
+                c->information_version != c->probe_information_version ? "information_version" :
+                c->button_signature != c->probe_button_signature ? "button_signature" : "?";
+            if (which != said) {
+                said = which;
+                say("text_probe: canvas fields defeated by %s (bg %d engine %d information %d)", which, c->bg,
+                    c->engine, c->information);
+            }
+        }
         return 0;
     }
     if (c->display_count > 0 &&
         (c->display_ops == NULL ||
          memcmp(c->display_ops, c->probe_ops, (size_t)c->display_count * sizeof(GlyphOp)) != 0)) {
+        ++canvas_why[CANVAS_WHY_OPS];
         return 0;
     }
     {
         KhdaysBgLayer l;
         if (!khdays_bg_text_layer(c->engine, c->bg, &l) || memcmp(&l, &c->probe_layer, sizeof(l)) != 0) {
+            ++canvas_why[CANVAS_WHY_LAYER];
+            /* KHDAYS_PROFILE: the layer struct holds the map/char bases, the map's size, the
+             * scroll and the priority. Naming the field tells a layer that really moved from
+             * one whose scroll merely drifted. */
+            if (profiling()) {
+                static const char *said_layer;
+                const char *which =
+                    l.map != c->probe_layer.map ? "map-base" :
+                    l.chars != c->probe_layer.chars ? "chars-base" :
+                    l.wt != c->probe_layer.wt ? "wt" :
+                    l.ht != c->probe_layer.ht ? "ht" :
+                    l.hofs != c->probe_layer.hofs ? "hofs" :
+                    l.vofs != c->probe_layer.vofs ? "vofs" :
+                    l.colors256 != c->probe_layer.colors256 ? "colors256" :
+                    l.priority != c->probe_layer.priority ? "priority" : "not-a-text-layer";
+                if (which != said_layer) {
+                    said_layer = which;
+                    say("text_probe: canvas layer defeated by %s (bg %d engine %d, %d,%d -> %d,%d)", which,
+                        c->bg, c->engine, c->probe_layer.hofs, c->probe_layer.vofs, l.hofs, l.vofs);
+                }
+            }
             return 0;
         }
         const uint8_t *map = khdays_bg_memory(c->engine, l.map);
         if (map == NULL || memcmp(map, c->probe_map, (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+            ++canvas_why[CANVAS_WHY_MAP];
             return 0;
         }
     }
@@ -3478,16 +3565,43 @@ static int canvas_probe_holds(Canvas *c)
             at += n;
             continue;
         }
+        ++canvas_why[CANVAS_WHY_CHARS];
         return 0; /* its characters moved since it last emitted */
     }
     /* the caption canvas rides the caption scroll (display_layer takes it over) */
     if (c->display_information && !c->engine && c->bg == 1 && khdays_ui_information_wants()) {
         int x, y;
         if (khdays_ui_information_text_scroll(&x, &y) && (x != c->probe_scroll_x || y != c->probe_scroll_y)) {
+            ++canvas_why[CANVAS_WHY_SCROLL];
             return 0;
         }
     }
     return 1;
+}
+
+static int canvas_probe_holds(Canvas *c)
+{
+    /* A canvas that emitted nothing last time has nothing to replay, so it cannot defeat the
+     * replay. This must come BEFORE the probe_valid test: canvas_probe_take() leaves
+     * probe_valid = 0 whenever the canvas's BG is not currently a text layer, and emit() skips
+     * such a canvas (display_layer's !placed -> continue). Of the 19 canvases only a few are on
+     * screen at once, so the rest held probe_valid = 0 permanently and defeated the probe on
+     * every frame, for ever -- measured 'invalid 45-51' of 60 calls, 'quiet' never firing.
+     * A canvas that *did* emit has probe_placed = 1 and is checked in full below. */
+    if (!c->probe_placed)
+        return 1;
+    if (!c->probe_valid) {
+        ++canvas_why[CANVAS_WHY_VALID];
+        return 0;
+    }
+    /* emit() skips a canvas with neither flag set (nothing of it is in VRAM) and emits no elements
+     * for it. in_vram/pending are not compared as *snapshots* (see canvas_probe_holds_valid), but a
+     * canvas that had something to show and now has nothing must still be asked again. */
+    if (!c->in_vram && !c->pending) {
+        ++canvas_why[CANVAS_WHY_QUIET];
+        return 0;
+    }
+    return canvas_probe_holds_valid(c);
 }
 
 static void canvas_probe_take(Canvas *c)
@@ -3563,36 +3677,94 @@ static int probe_scale, probe_hd, probe_deck, probe_information_wants;
 static uint32_t probe_palette[2];
 static uint32_t probe_buttons;
 
+/* KHDAYS_PROFILE: what text_probe's last sixty calls found (says, then clears) */
+static void text_probe_report(int *calls, int *held, int canvases, int why[8])
+{
+    if (!profiling() || *calls < 60) {
+        return;
+    }
+    {
+        char by_check[128];
+        int n = 0;
+        by_check[0] = '\0';
+        for (int k = 0; k < CANVAS_WHY_COUNT; ++k) {
+            if (canvas_why[k] != 0 && n < (int)sizeof(by_check)) {
+                n += snprintf(by_check + n, sizeof(by_check) - (size_t)n, "%s%s %d", k ? ", " : "",
+                              canvas_why_name[k], canvas_why[k]);
+            }
+        }
+        say("text_probe: %d calls, %d held (replayed), canvases %d | defeats: meta %d palette %d banner %d "
+            "bannermap %d canvas %d (by check: %s)",
+            *calls, *held, canvases, why[0], why[1], why[2], why[3], why[4], by_check);
+    }
+    /* calls is reset too: it counts the calls since the last report, not since the start, or the
+     * report fires once and then never again. */
+    *calls = 0;
+    *held = 0;
+    memset(why, 0, 8 * sizeof(why[0]));
+    memset(canvas_why, 0, sizeof(canvas_why));
+}
+
 static int text_probe(void)
 {
     KhdaysBgLayer l;
     int there;
+    /* KHDAYS_PROFILE: which check defeats the unchanged-frame replay, and how often */
+    static int why[8], calls, held;
+    ++calls;
     if (khdays_ui_part_version(KHDAYS_UI_TEXT) != probe_part_version || khdays_ui_scale() != probe_scale ||
         hd_enabled() != probe_hd || khdays_ui_command_image_standing() != probe_deck ||
         khdays_ui_information_wants() != probe_information_wants ||
         khdays_button_icons_signature() != probe_buttons) {
+        ++why[0];
+        text_probe_report(&calls, &held, canvas_count, why);
         return 1;
     }
     for (int e = 0; e < 2; ++e) {
         if (khdays_ui_palette_hash(e) != probe_palette[e]) {
+            ++why[1];
+            text_probe_report(&calls, &held, canvas_count, why);
             return 1;
         }
     }
     there = khdays_bg_text_layer(0, 1, &l);
     if (there != probe_banner_valid || (there && memcmp(&l, &probe_banner_layer, sizeof(l)) != 0)) {
+        ++why[2];
+        text_probe_report(&calls, &held, canvas_count, why);
         return 1;
     }
     if (there) {
         const uint8_t *map = khdays_bg_memory(0, l.map);
         if (map == NULL || memcmp(map, probe_banner_map, (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+            ++why[3];
+            text_probe_report(&calls, &held, canvas_count, why);
             return 1;
         }
     }
     for (int i = 0; i < canvas_count; ++i) {
         if (!canvas_probe_holds(&canvases[i])) {
+            ++why[4];
+            if (profiling()) {
+                static int said_layout;
+                if (!said_layout) {
+                    said_layout = 1;
+                    int placed = 0, valid = 0, both = 0;
+                    for (int k = 0; k < canvas_count; ++k) {
+                        placed += canvases[k].probe_placed != 0;
+                        valid += canvases[k].probe_valid != 0;
+                        both += (canvases[k].probe_placed && canvases[k].probe_valid) != 0;
+                    }
+                    say("text_probe: layout of %d canvases: placed %d, valid %d, both %d "
+                        "(first defeat at %d: placed %d valid %d)",
+                        canvas_count, placed, valid, both, i, canvases[i].probe_placed, canvases[i].probe_valid);
+                }
+            }
+            text_probe_report(&calls, &held, canvas_count, why);
             return 1;
         }
     }
+    ++held;
+    text_probe_report(&calls, &held, canvas_count, why);
     return 0;
 }
 
@@ -3646,6 +3818,7 @@ static void emit(void)
         KhdaysUiElement e;
         KhdaysBgLayer l;
         int ox, oy, lw, lh, x, y;
+        c->probe_placed = 0; /* until display_layer places it below; every 'continue' emits nothing */
         if (!c->in_vram && !c->pending) {
             if (c->detached || (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer)) {
                 forget(c); /* let go, and no longer in VRAM */
@@ -3680,6 +3853,7 @@ static void emit(void)
         c->pending = 0;
         c->in_vram = 1;
         const int placed = display_layer(c, &l, &ox, &oy);
+        c->probe_placed = placed; /* text_probe: a canvas that emits nothing cannot defeat a replay */
         if (profile)
             elapsed[1] += clock() - stamp;
         if (!placed) {

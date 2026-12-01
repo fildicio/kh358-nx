@@ -21,4 +21,24 @@ const u8 *khdays_vram_bank(int bank);
 /* The same, for the display capture, which writes into the bank. */
 u8 *khdays_vram_bank_written(int bank);
 
+/* Dirty page tracking: mark a page as modified when written to. */
+void khdays_vram_mark_dirty(int area, int page);
+
+/* Check if a page is dirty (modified since last clear). */
+int khdays_vram_is_dirty(int area, int page);
+
+/* Clear dirty flag for a page (called after tracking). */
+void khdays_vram_clear_dirty(int area, int page);
+
+/* Clear all dirty flags (called on VRAM remap). */
+void khdays_vram_clear_all_dirty(void);
+
+/* Mark all pages dirty (conservative fallback until write hooks are implemented). */
+void khdays_vram_mark_all_dirty(void);
+
+/* Mark pages dirty for a memory range written by DMA or CPU.
+ * Called after DMA transfers or bulk memory writes to VRAM.
+ * `dest` is the DS address, `size` is the byte count. */
+void khdays_vram_mark_range_dirty(u32 dest, u32 size);
+
 #endif

@@ -181,6 +181,8 @@ extern "C" void khdays_ui_kh2_hp_frame(unsigned frame)
             sample.reaction = gauge::HpGaugeReaction::Small;
         } else if (hp > int(sample.hp))
             sample.previous_hp = float(hp);
+        else if (sample.damage_frame >= 100.0f)
+            sample.previous_hp = sample.hp; // the flash is over; the ghost no longer reads it
         sample.hp = float(hp);
     }
     sample.limit_hp = float(limit);
@@ -191,7 +193,7 @@ extern "C" void khdays_ui_kh2_hp_frame(unsigned frame)
     last_frame = frame;
     /* KHDAYS_UI_ALIKE: the whole-frame path still says the part moved every VBlank it is up (below);
      * the part's own mark fires only when its gauge's state or animation moved */
-    if (state_changed || (!khdays_link_paused() && (sample.damage_frame < 100.0f || sample.previous_hp != sample.hp)))
+    if (state_changed || (!khdays_link_paused() && gauge::hp_gauge_animating(asset->sequence, sample, config.style)))
         khdays_ui_part_mark(KHDAYS_UI_HUD);
     if (!khdays_link_paused() || state_changed)
         khdays_ui_changed();

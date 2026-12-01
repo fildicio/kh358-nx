@@ -2,6 +2,7 @@
 #include "../host/app/hud_settings.h"
 #include "kh2_party_hud.h"
 #include "kh2_hp_config.h"
+#include "kh2_hp_gauge.h"
 #include "kh2_portrait.h"
 #include "../gfx/kh2_sequence.h"
 #include "../host/render/kh2_sequence_asset.h"
@@ -119,8 +120,15 @@ extern "C" void khdays_ui_kh2_party_frame(unsigned frame)
         s.valid = khdays_hud_setting(KHDAYS_OPT_PARTY_HP) && khdays_textures_hd() && configs[std::size_t(i)].enabled &&
                   khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_ON &&
                   khdays_link_hud_portrait(i + 1, &icon, &hp, &maximum, &low);
+        bool changed = was != s.valid, reset = false;
         if (s.valid) {
+            const auto status = hp == 0 ? gauge::HpGaugeStatus::Dead
+                              : low   ? gauge::HpGaugeStatus::Alert
+                                      : gauge::HpGaugeStatus::Normal;
+            changed = changed || icon != s.icon || hp != int(s.sample.hp) || maximum != int(s.sample.max_hp) ||
+                      status != s.sample.status;
             if (!was || icon != s.icon || frame < previous_frame || maximum != int(s.sample.max_hp)) {
+                reset = frame < previous_frame; // a wrap can clear a mid-run flash with no content change
                 s.sample = {};
                 s.sample.hp = s.sample.previous_hp = float(hp);
                 s.sample.entering = true;
@@ -134,18 +142,20 @@ extern "C" void khdays_ui_kh2_party_frame(unsigned frame)
                     s.sample.reaction = gauge::HpGaugeReaction::Small;
                 } else if (hp > int(s.sample.hp))
                     s.sample.previous_hp = float(hp);
+                else if (s.sample.damage_frame >= 100.0f)
+                    s.sample.previous_hp = s.sample.hp; // the flash is over; the ghost no longer reads it
                 s.sample.hp = float(hp);
             }
             s.icon = icon;
             s.sample.max_hp = float(maximum);
-            s.sample.status = hp == 0 ? gauge::HpGaugeStatus::Dead
-                              : low   ? gauge::HpGaugeStatus::Alert
-                                      : gauge::HpGaugeStatus::Normal;
+            s.sample.status = status;
         }
-        if (was || s.valid) {
+        if (was || s.valid)
             khdays_ui_changed();
+        /* KHDAYS_UI_ALIKE: the slot's own mark fires only when its content moved or its gauge animates */
+        if (changed || reset || (s.valid && !khdays_link_paused() &&
+                                 gauge::hp_gauge_animating(asset->sequence, s.sample, configs[std::size_t(i)].style)))
             khdays_ui_part_mark(KHDAYS_UI_HUD);
-        }
     }
     previous_frame = frame;
 }

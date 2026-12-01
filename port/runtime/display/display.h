@@ -19,4 +19,7 @@ void khdays_display_vblank(u32 frame);
  * time. */
 u32 khdays_display_3d_serial(void);
 
+/* Called when VRAM is remapped: all pages must be tracked on the next frame. */
+void khdays_display_vram_remapped(void);
+
 #endif

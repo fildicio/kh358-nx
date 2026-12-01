@@ -28,7 +28,12 @@
 
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
+#include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "compose2d_comp_dksh.h"
+#include "compose2d_tex_comp_dksh.h"
+#include "compose2d_noel_comp_dksh.h"
+#include "compose2d_noel_tex_comp_dksh.h"
+#include "compose2d_plain_comp_dksh.h"
 #include "quads2d_fix_comp_dksh.h"
 #include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
@@ -56,6 +61,7 @@ void log_present(const char *format, ...);
 #define PASS_READ 2u
 #define ONCE_SCALE_LEAST 3 /* at 2x its pass at the DS size costs more than it saves (hd_2d_ab: 26 ms with it, 21 without) */
 #define IMAGES 6 /* the dummy, the two screens, the two engines' verdicts, the bands' atlas */
+#define HD_TEXELS IMAGES /* hd_2d_texcache: the HD block as a buffer texture, the descriptor after the images */
 #define DESC_BYTES (KHDAYS_DESC_WORDS * 4u + 0x400u) /* the description, then the palettes */
 #define ROW_WORDS (192u * 4u + 192u * 2u) /* hd_2d_rows: a row's 128 sprites in four words, then its first 64 elements in two */
 
@@ -74,6 +80,36 @@ static int rows_on(void)
 #define PROBE_NO_HD_TILES 2u
 #define PROBE_NO_SPRITES 3u
 static unsigned probe_turn;
+/* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
+static unsigned lever_turn;
+
+static int fast_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_2d_fast;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+static int texcache_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_2d_texcache;
+    return setting == 2 ? (int)((lever_turn >> 1) & 1u) : setting;
+}
+static int split_on(void)
+{
+    /* hd_2d_split = ab: the specialised composes on in odd 300-frame turns, the one big compose in the
+     * even ones, the gpu2d timings the measurement (fast_on's pattern) */
+    const int setting = khdays_switch_settings()->hd_2d_split;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int gl_on(void)
+{
+    /* hd_2d_gl = ab: the raster path in odd 300-frame turns, the per-pixel compose in the even ones,
+     * the gpu2d timeline the measurement. The bands and the probe keep the compute (their frames'
+     * elements draw twice over otherwise). = 8: the fault's own diagnosis -- the bisect ladder below
+     * cycles itself and the log names the stage it died in */
+    const int setting = khdays_switch_settings()->hd_2d_gl;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -123,8 +159,10 @@ static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers
  * a 590 KB file here, and one of a dump's three stalled for good (the picture stood still, and the game
  * with it: no abort, no crash report) -- not the thread that waits for the GPU's to spend. Each copy is
  * taken out of the staging at once (the next copy rewrites it); the queue keeps a few images, past those
- * they are not kept (present.log says which). What is still queued when the game ends is lost. */
-#define DUMP_KEPT 4u
+ * they are not kept (present.log says which). What is still queued when the game ends is lost.
+ * 12: a capture-mode frame is ~9 jobs of its own (params, pages, the two descs, mem, 3d, hd, the two
+ * out BMPs) and the capture dumps only start on an idle writer, so 12 holds one whole frame with room. */
+#define DUMP_KEPT 12u
 typedef struct DumpJob {
     struct DumpJob *next;
     uint32_t w, h;
@@ -342,6 +380,7 @@ static uint32_t area_bytes(int a)
 enum {
     AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart; then their PASS_DOTS's (hd_2d_once) */
     AT_DESCRIPTORS = 0x400,
+    AT_SAMPLERS = 0x700, /* hd_2d_texcache's one sampler, past the descriptors (HD_TEXELS + 1 of them) */
     AT_CMD = 0x2200, /* past the Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
     AT_DUMPCMD = AT_CMD + CMD_BYTES, /* hd_2d_dump: the copy's own list; the compose's stays as the GPU read it */
     AT_LAYER3D = AT_DUMPCMD + DUMP_CMD_BYTES,
@@ -360,6 +399,12 @@ static struct {
     DkCmdBuf dump_cmdbuf;
     DkMemBlock code, fixed, images, screens, dump; /* dump: hd_2d_dump's staging, one image's worth */
     DkShader compose, quad_vert, quad_frag, fix, band_clear;
+    DkShader compose_tex; /* hd_2d_texcache: compose2d_tex, the HD texels through the texture cache */
+    DkShader compose_noel, compose_noel_tex, compose_plain; /* hd_2d_split's specialised ones */
+    int texcache;         /* compose_tex loaded */
+    int split;             /* the specialised composes loaded */
+    uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
+    int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
@@ -429,6 +474,45 @@ static void give_up(const char *why)
 
 static void queue_died(void); /* after dump_frame: the fault frame's images go to the card first */
 
+/* hd_2d_texcache: descriptor HD_TEXELS made the HD block (all of it, as raster3d_deko3d.c's hd_texels), again
+ * whenever it changes; its sampler at AT_SAMPLERS. 0: off, not loaded, or too big for a buffer texture (2^27
+ * texels), and the compose reads them as a storage buffer. Called while the GPU reads nothing of the fixed pool. */
+static int hd_texels_ready(void)
+{
+    const DkMemBlock block = khdays_hd_nx_block();
+    if (!nx.texcache || block == NULL) {
+        return 0;
+    }
+    if (khdays_hd_nx_changes() != nx.hd_made_for) {
+        const uint32_t words = dkMemBlockGetSize(block) / 4u;
+        nx.hd_made_for = khdays_hd_nx_changes();
+        nx.hd_texels_ok = words > 0u && words <= (1u << 27);
+        if (nx.hd_texels_ok) {
+            uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
+            DkImageLayoutMaker maker;
+            DkImageLayout layout;
+            DkImage image;
+            DkImageView view;
+            DkSampler sampler;
+            dkImageLayoutMakerDefaults(&maker, nx.device);
+            maker.type = DkImageType_Buffer;
+            maker.format = DkImageFormat_R32_Uint;
+            maker.dimensions[0] = words;
+            dkImageLayoutInitialize(&layout, &maker);
+            dkImageInitialize(&image, &layout, block, 0);
+            dkImageViewDefaults(&view, &image);
+            dkImageDescriptorInitialize(
+                (DkImageDescriptor *)(fixed + AT_DESCRIPTORS + HD_TEXELS * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, false,
+                false);
+            dkSamplerDefaults(&sampler);
+            dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(fixed + AT_SAMPLERS), &sampler);
+        }
+        log_present("gpu2d: hd_2d_texcache: the HD texels through the texture cache %s (%u words)",
+                    nx.hd_texels_ok ? "on" : "off, too many for a buffer texture", words);
+    }
+    return nx.hd_texels_ok;
+}
+
 static int open_nx(void)
 {
     DkQueueMaker queue;
@@ -438,7 +522,21 @@ static int open_nx(void)
     uint32_t code_at = 0, at = AT_AREAS, dummy_bytes, out_bytes, pre_bytes, band_bytes, align;
     const uint32_t *header = (const uint32_t *)compose2d_comp_dksh;
     /* the .dksh's program entry: its 6th word the scratch memory a warp needs (24 KB for compose2d) */
-    const uint32_t scratch = ((const uint32_t *)(compose2d_comp_dksh + header[4]))[5];
+    const uint32_t *header_tex = (const uint32_t *)compose2d_tex_comp_dksh;
+    uint32_t scratch = ((const uint32_t *)(compose2d_comp_dksh + header[4]))[5];
+    if (khdays_switch_settings()->hd_2d_texcache) { /* the queue's scratch: the larger of the two */
+        const uint32_t tex = ((const uint32_t *)(compose2d_tex_comp_dksh + header_tex[4]))[5];
+        scratch = tex > scratch ? tex : scratch;
+    }
+    if (khdays_switch_settings()->hd_2d_split) { /* hd_2d_split's three: the queue must hold the largest */
+        const uint32_t noel = ((const uint32_t *)(compose2d_noel_comp_dksh + ((const uint32_t *)compose2d_noel_comp_dksh)[4]))[5];
+        const uint32_t noel_tex =
+            ((const uint32_t *)(compose2d_noel_tex_comp_dksh + ((const uint32_t *)compose2d_noel_tex_comp_dksh)[4]))[5];
+        const uint32_t plain = ((const uint32_t *)(compose2d_plain_comp_dksh + ((const uint32_t *)compose2d_plain_comp_dksh)[4]))[5];
+        scratch = noel > scratch ? noel : scratch;
+        scratch = noel_tex > scratch ? noel_tex : scratch;
+        scratch = plain > scratch ? plain : scratch;
+    }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {
         return 0;
@@ -457,7 +555,13 @@ static int open_nx(void)
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
     nx.code = khdays_nx_make_block(nx.device,
                                    compose2d_comp_dksh_size + quads2d_vert_dksh_size + quads2d_frag_dksh_size +
-                                       quads2d_fix_comp_dksh_size + 4u * DK_SHADER_CODE_ALIGNMENT,
+                                       quads2d_fix_comp_dksh_size + quads2d_band_clear_comp_dksh_size +
+                                       (khdays_switch_settings()->hd_2d_texcache ? compose2d_tex_comp_dksh_size : 0u) +
+                                       (khdays_switch_settings()->hd_2d_split
+                                            ? compose2d_noel_comp_dksh_size + compose2d_noel_tex_comp_dksh_size +
+                                                  compose2d_plain_comp_dksh_size
+                                            : 0u) +
+                                       (khdays_switch_settings()->hd_2d_split ? 9u : 6u) * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -468,6 +572,28 @@ static int open_nx(void)
     }
     if (!khdays_nx_load_shader(nx.code, compose2d_comp_dksh, compose2d_comp_dksh_size, &nx.compose, &code_at)) {
         return 0;
+    }
+    nx.hd_made_for = 0xffffffffu;
+    if (khdays_switch_settings()->hd_2d_texcache) {
+        nx.texcache = khdays_nx_load_shader(nx.code, compose2d_tex_comp_dksh, compose2d_tex_comp_dksh_size,
+                                            &nx.compose_tex, &code_at);
+        log_present("gpu2d: hd_2d_texcache: compose2d_tex %s (%u bytes of code)",
+                    nx.texcache ? "loaded" : "would not load, plain reads", compose2d_tex_comp_dksh_size);
+    }
+    if (khdays_switch_settings()->hd_2d_split) { /* the smaller specialised composes (compose2d_noel.hlsl) */
+        nx.split = khdays_nx_load_shader(nx.code, compose2d_noel_comp_dksh, compose2d_noel_comp_dksh_size,
+                                          &nx.compose_noel, &code_at) &&
+                   khdays_nx_load_shader(nx.code, compose2d_plain_comp_dksh, compose2d_plain_comp_dksh_size,
+                                          &nx.compose_plain, &code_at);
+        if (khdays_switch_settings()->hd_2d_texcache) {
+            nx.split = khdays_nx_load_shader(nx.code, compose2d_noel_tex_comp_dksh, compose2d_noel_tex_comp_dksh_size,
+                                             &nx.compose_noel_tex, &code_at) &&
+                       nx.split;
+        }
+        log_present("gpu2d: hd_2d_split: the element-free engines by the smaller composes %s (%u / %u / %u bytes)",
+                    nx.split ? "loaded" : "would not load, the one big compose", compose2d_noel_comp_dksh_size,
+                    khdays_switch_settings()->hd_2d_texcache ? compose2d_noel_tex_comp_dksh_size : 0u,
+                    compose2d_plain_comp_dksh_size);
     }
     if (!khdays_nx_load_shader(nx.code, quads2d_vert_dksh, quads2d_vert_dksh_size, &nx.quad_vert, &code_at) ||
         !khdays_nx_load_shader(nx.code, quads2d_frag_dksh, quads2d_frag_dksh_size, &nx.quad_frag, &code_at) ||
@@ -1105,7 +1231,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.height3d = H;
         cp.hud_width = quads_made[e]; /* the Switch's quads' count (hud3d never set on it): the skip
                                          * pass's test for a quad over a dot (compose2d.hlsl) */
-        const uint32_t rows = rows_on() ? 1u << 26 : 0u; /* compose2d.hlsl's KD_SPRITE_ROW */
+        const uint32_t bits = (rows_on() ? 1u << 26 : 0u) | /* compose2d.hlsl's KD_SPRITE_ROW */
+                              (khdays_switch_settings()->hd_2d_bilinear ? 1u << 30 : 0u) | /* its KD_HD_BILINEAR */
+                              (fast_on() ? 1u << 31 : 0u); /* its KD_HD_FAST */
         element_sum[e] += p->desc2d[e][KD_ELEMENTS];
         khdays_bench_scene(BENCH_ELEMS, (double)p->desc2d[e][KD_ELEMENTS]);
         if (khdays_bench_step() != NULL) { /* the bench's other scene marker: the sprites the engine shows */
@@ -1115,13 +1243,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
             khdays_bench_scene(BENCH_SPRITES, (double)shown);
         }
-        cp.part = (once ? PASS_READ : PASS_EACH) << 24 | rows |
+        cp.part = (once ? PASS_READ : PASS_EACH) << 24 | bits |
                   (band_used[e] ? 1u << 28 : 0u) | /* B2: the compose reads the bands (compose2d.hlsl) */
                   (nx.dump != NULL ? 1u << 29 : 0u); /* B2's echo: the atlas read out at the corner (band_echo) */
         memcpy(fixed + AT_PARAMS + (size_t)e * 0x100u, &cp, sizeof(cp));
         /* engine A, the 2D alone unchanged (two_d_same): each dot composed again only where its
          * 3D alpha and moved bits changed, the rest left as it was (compose2d.hlsl, part bit 27) */
-        cp.part = PASS_DOTS << 24 | rows | (once && e == 0 && two_d_same ? 1u << 27 : 0u) |
+        cp.part = PASS_DOTS << 24 | bits | (once && e == 0 && two_d_same ? 1u << 27 : 0u) |
                   (band_used[e] ? 1u << 28 : 0u);
         memcpy(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u, &cp, sizeof(cp));
     }
@@ -1138,12 +1266,33 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     dkCmdBufClear(nx.cmdbuf);
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
     {
-        const DkShader *compose[] = {&nx.compose};
+        const int texels = hd_texels_ready() && texcache_on(); /* hd_2d_texcache */
+        const DkShader *compose[] = {texels ? &nx.compose_tex : &nx.compose};
+        /* hd_2d_split: an engine whose frame has no element records -- so no bands and no quads either --
+         * composed by the smaller specialised shader, the same picture (compose2d_noel.hlsl). The plain one
+         * (no HD tiles either) needs element-free too, for an element's image is a replacement read from
+         * the HD block -- the reason element-free alone is not enough the other way. The probe and the dump
+         * keep the one big compose: their timings and captures are of it. */
+        const int split = nx.split && split_on() && nx.dump == NULL && probe_kind() == 0u;
+        int hd_any[2] = {0, 0};
+        if (split) {
+            for (int e = 0; e < 2; ++e) {
+                for (int k = 0; k < 2; ++k) {
+                    const int a = engine_areas[e][k];
+                    for (int n = 0; n < area[a].pages; ++n) {
+                        hd_any[e] |= nx.hd_used[area[a].first + n] != 0;
+                    }
+                }
+            }
+        }
         const uint32_t bank = p->desc2d[0][KD_VRAM] & 3u; /* compose_cpu.c's kd_vram16: 32 KB a bank */
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
-        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
+        if (texels) {
+            dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+        }
         /* B2: the bands first, so the compose reads what this frame's elements draw into them. The
          * clear pass takes each slot's drawn rectangle with what the last composed frame left in its
          * block (write_desc's head), then the band draws are the quads' own -- the same shaders, the
@@ -1290,7 +1439,60 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
-        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, compose, 1);
+        /* hd_2d_gl: an engine whose frame the raster path can take is composed by it instead -- the
+         * per-pixel emulation's frame becomes quads and one lean stack pass. Its inputs are the
+         * compose's OWN uploads (the CPU mirrors in `fixed' and the same GPU addresses), so nothing
+         * is copied for it; the coverage rule keeps the rest on the compute path */
+        int gl_done[2] = {0, 0};
+        if (gl_on() && probe_kind() == 0u && !band_used[0] && !band_used[1]) {
+            static int said;
+            for (int e = 0; e < 2; ++e) {
+                const int b = e != 0;
+                gl2d_render2d_inputs in;
+                KhdaysGl2dGpu gpu;
+                if (!(dispatch & (1u << e)) ||
+                    !khdays_gl2d_can(p->desc2d[e], p->desc2d[e][KD_ELEMENTS], (uint32_t)scale)) {
+                    continue;
+                }
+                memset(&in, 0, sizeof(in));
+                in.desc = (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM);
+                in.bg = fixed + nx.area_at[b ? BBG : ABG];
+                in.bgext = fixed + nx.area_at[b ? BBGEXT : ABGEXT];
+                in.obj = fixed + nx.area_at[b ? BOBJ : AOBJ];
+                in.objext = fixed + nx.area_at[b ? BOBJEXT : AOBJEXT];
+                in.hd = (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block());
+                in.hd_bytes = hd.size;
+                in.layer3d = e == 0 ? (const uint32_t *)(fixed + AT_LAYER3D) : NULL;
+                in.vram = fixed + nx.area_at[VRAM] + bank * 0x8000u;
+                in.scale = (uint32_t)scale;
+                in.engine_b = b;
+                memset(&gpu, 0, sizeof(gpu));
+                gpu.desc = fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM;
+                gpu.desc_bytes = desc_bytes[e];
+                gpu.layer3d = fixed_gpu + AT_LAYER3D;
+                gpu.layer3d_bytes = SCREEN_BYTES;
+                gpu.vram = fixed_gpu + nx.area_at[VRAM] + bank * 0x8000u;
+                gpu.vram_bytes = area_bytes(VRAM) - bank * 0x8000u;
+                gpu.bg = fixed_gpu + nx.area_at[b ? BBG : ABG];
+                gpu.bg_bytes = area_bytes(b ? BBG : ABG);
+                gpu.bgext = fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT];
+                gpu.bgext_bytes = area_bytes(b ? BBGEXT : ABGEXT);
+                gpu.obj = fixed_gpu + nx.area_at[b ? BOBJ : AOBJ];
+                gpu.obj_bytes = area_bytes(b ? BOBJ : AOBJ);
+                gpu.objext = fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT];
+                gpu.objext_bytes = area_bytes(b ? BOBJEXT : AOBJEXT);
+                gpu.hd = hd.addr;
+                gpu.hd_bytes = hd.size;
+                gpu.palette = fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM + KHDAYS_DESC_WORDS * 4u;
+                gl_done[e] =
+                    khdays_gl2d_compose(nx.cmdbuf, nx.device, &in, e == 0 ? 1u : 0u, &gpu, &nx.out[e],
+                                        (uint32_t)scale) != 0;
+            }
+            if ((gl_done[0] || gl_done[1]) && !said) {
+                said = 1;
+                log_present("gpu2d: hd_2d_gl: an engine composed by the raster path (said once)");
+            }
+        }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
         for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
@@ -1298,6 +1500,27 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (!(dispatch & (1u << e))) {
                 continue;
             }
+            if (gl_done[e]) {
+                continue; /* the raster path composed this engine whole */
+            }
+            const DkShader *pick[1] = {compose[0]};
+            if (split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u) {
+                pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
+                {
+                    static int said_noel, said_plain;
+                    if (pick[0] == &nx.compose_plain) {
+                        if (!said_plain) {
+                            said_plain = 1;
+                            log_present("gpu2d: hd_2d_split: an engine with no elements and no HD tiles by "
+                                        "compose2d_plain (said once)");
+                        }
+                    } else if (!said_noel) {
+                        said_noel = 1;
+                        log_present("gpu2d: hd_2d_split: an element-free engine by compose2d_noel (said once)");
+                    }
+                }
+            }
+            dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, pick, 1);
             if (once && !dots && e == (dispatch & 1u ? 0 : 1)) {
                 dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* the verdicts written */
                 dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
@@ -1322,6 +1545,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 7);
+            if (texels) { /* compose2d_tex.comp.glsl's hd_texels, binding 7 */
+                dkCmdBufBindTexture(nx.cmdbuf, DkStage_Compute, 7, dkMakeTextureHandle(HD_TEXELS, 0));
+            }
             if (dots) {
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
@@ -1343,7 +1569,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 };
                 const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
                                                dummy};
-                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) {
+                if (!(dispatch & (1u << e)) || gl_done[e] || quads_made[e] == 0u) {// gl2d: its elements drew in the raster fold
                     continue;
                 }
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, fix_sh, 1);
@@ -1379,7 +1605,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const DkVtxBufferState vbuf = {16, 0};
                 const DkBufExtents cover = {fixed_gpu + AT_COVER, 0x100};
                 DkImageView const *targets[1];
-                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) {
+                if (!(dispatch & (1u << e)) || gl_done[e] || quads_made[e] == 0u) {// gl2d: its elements drew in the raster fold
                     continue;
                 }
                 dkImageViewDefaults(&view, &nx.out[e]);
@@ -1646,7 +1872,7 @@ static void dump_write_bytes(const char *name, uint32_t w, uint32_t h, size_t by
     if (dump_writer < 0 || dump_kept >= DUMP_KEPT) {
         pthread_mutex_unlock(&dump_lock);
         log_present("gpu2d dump: %s not kept: %s", name,
-                    dump_writer < 0 ? "no thread would start for the files" : "the writer has four images yet");
+                    dump_writer < 0 ? "no thread would start for the files" : "the writer has twelve images yet");
         free(job);
         return;
     }
@@ -1700,6 +1926,18 @@ static void dump_frame(const char *why, uint32_t n)
                              (size_t)(QUAD_AT + QUAD_HEAD + (quads_made[e] + bands_made[e]) * QUAD_WORDS) * 4u,
                              cpu + AT_DESC + (size_t)e * DESC_ROOM);
         }
+        /* the SwitchGL migration's Step 0 (docs/SWITCHGL_MIGRATION.md): the memories the compose
+         * read this frame, byte-exact as the GPU had them -- the nine areas (the DS's tile maps,
+         * tilesets, sprite graphics, palettes-banks and the VRAM display's bank) and engine A's
+         * layer3d. Without them no offline renderer can reproduce out.bmp, so the offline gates
+         * (tools/tests/frame_diff.c) were impossible on the old dump format. Plain CPU reads of
+         * the same fixed block the desc bins come from: still this frame's, the next prepare has
+         * not run. mem.bin ~1.4 MB, 3d.bin 192 KB -- both ahead of hd.bin in the writer's queue. */
+        snprintf(name, sizeof(name), "dump%03u-mem.bin", dump_seq);
+        dump_write_bytes(name, 0u, 0u, (size_t)(nx.fixed_bytes - (uint32_t)AT_AREAS),
+                         cpu + AT_AREAS);
+        snprintf(name, sizeof(name), "dump%03u-3d.bin", dump_seq);
+        dump_write_bytes(name, 0u, 0u, (size_t)SCREEN_BYTES, cpu + AT_LAYER3D);
         if (dump_kept == 0u && dump_busy == 0u) { /* plain reads of the writer's own words: close
                                                    * enough for when to allow one big copy again */
             dump_hd_due = 1;
@@ -1715,6 +1953,16 @@ static void dump_frame(const char *why, uint32_t n)
         rect.width = W * n;
         rect.height = H * n;
         rect.depth = 1;
+        if ((nx.dispatched & (1u << e)) == 0u) {
+            /* this engine's image was not composed this frame (the picture's shapes read only
+             * the other one, compose2d's `need`): its out image holds an EARLIER frame's
+             * picture, not a reference this frame's desc and memory can reproduce -- the
+             * 12:05 capture's e1 "white dialog" was exactly that, judged a 99 % mismatch
+             * against a desc whose memory was empty. The desc and the memories still dump
+             * (the layer gates need no out.bmp); the harness says "not composed, skipped"
+             * when an engine's out.bmp is missing. */
+            continue;
+        }
         snprintf(name, sizeof(name), "dump%03u-e%d-out.bmp", dump_seq, e);
         if (dump_copy(&nx.out[e], &rect) != 0) {
             dump_write(name, W * n, H * n);
@@ -1754,7 +2002,8 @@ static void dump_frame(const char *why, uint32_t n)
         }
     }
     log_present("gpu2d dump %u (%s): the composed screens and the used band blocks at %ux, the "
-                "descriptions with the records (e0 %u+%u, e1 %u+%u) and the texels into logs/, the "
+                "descriptions with the records (e0 %u+%u, e1 %u+%u), the memory areas and the "
+                "layer3d and the texels into logs/, the "
                 "files dump%03u-*", dump_seq, why, n, quads_made[0], bands_made[0], quads_made[1],
                 bands_made[1], dump_seq);
     ++dump_seq;
@@ -1819,6 +2068,24 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         } else if (first_band) {
             dump_gap = 0;
             dump_frame("a scene's first banded frame", (uint32_t)(nx.scale > 0 ? nx.scale : 1));
+        } else if (khdays_switch_settings()->hd_2d_dump == 2) {
+            /* the capture mode (the SwitchGL migration's Step 0): one frame every 150 composes
+             * whatever the game is showing, its inputs and its reference for the offline
+             * frame-diff harness (tools/tests/frame_diff.c). ONLY when the writer is idle, so the
+             * whole frame's ~9 jobs (params, pages, descs, mem, 3d, hd, the two out BMPs) queue
+             * ahead of nothing and none is dropped -- the 04:07 capture lost every 3d.bin to the
+             * writer's cap, with the >50 ms trigger raining a dump every few composes (quads and
+             * once off make the composes heavy) and the queue never draining. That trigger stays
+             * for the play modes only; here it is off. 150, not 900: with the capture levers on,
+             * the composes run ~50-80 ms and the field presents at only a few a second, so 900
+             * was 3-4 MINUTES a dump -- the 11:57 session reached it exactly as it ended, and
+             * not one dump fired. 150 is 10-35 s at that rate, ~5 s in a menu. */
+            if (dump_gap >= 150u && dump_kept == 0u && dump_busy == 0u) {
+                dump_gap = 0;
+                dump_frame("the capture mode's sample", (uint32_t)(nx.scale > 0 ? nx.scale : 1));
+            } else {
+                ++dump_gap;
+            }
         } else if (ms > 50.0 && (dump_gap >= 8u || ms > 200.0)) {
             char why[40];
 
@@ -1861,6 +2128,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
                             (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 ++probe_turn;
+            }
+            if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
+                khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2) {
+                if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
+                    log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
+                                "frame: engine A %.1f, B %.1f",
+                                fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
+                                (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
+                }
+                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl): every 300 composes */
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;

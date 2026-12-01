@@ -453,9 +453,13 @@ static int hd_texels(int wanted)
 /* hd_3d_cache: descriptors VRAM_TEXELS (the texture and palette slots, made once) and HD_TEXELS (the replacements,
  * or the dummy when there are none) for native3d_fast.hlsl. 0: off, or the replacements cannot be one. */
 static unsigned cache_turn; /* hd_3d_cache = ab: odd 300-frame turns with it */
+static int small_list;      /* this frame's list is a menu's (KHDAYS_NX_LEVER_POLYS): the levers off for it */
 
 static int cache_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_cache;
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
@@ -472,6 +476,9 @@ static int native_failed; /* this 300-frame turn's pictures the native 3D could 
 /* hd_3d_cutout this frame (ab: odd turns, cache_turn's) */
 static int cutout_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_cutout;
     if (khdays_bench_step() != NULL && khdays_bench_step()->cutout >= 0) {
         return khdays_bench_step()->cutout;
@@ -482,6 +489,9 @@ static int cutout_on(void)
 /* hd_3d_slim this frame (ab: odd turns, cache_turn's) */
 static int slim_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_slim;
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
@@ -489,6 +499,9 @@ static int slim_on(void)
 /* hd_3d_slim_ds this frame (ab: odd turns, cache_turn's) */
 static int slim_ds_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_slim_ds;
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
@@ -496,6 +509,9 @@ static int slim_ds_on(void)
 /* hd_3d_early this frame (ab: odd turns, cache_turn's) */
 static int early_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_early;
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
@@ -521,6 +537,9 @@ static unsigned split_kind(void)
 /* hd_3d_ds_decode this frame (ab: odd turns, cache_turn's) */
 static int ds_decode_on(void)
 {
+    if (small_list) {
+        return 0;
+    }
     const int setting = khdays_switch_settings()->hd_3d_ds_decode;
     if (khdays_bench_step() != NULL) {
         return khdays_bench_step()->ds_decode;
@@ -610,6 +629,16 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     int sequences = 0, native = 0, drawn_natively = 0, rest, late_polys = 0;
     /* seq_late: the native 3D draws past the sequences (the HUD's), raster3d.hlsl only those after it */
     const int32_t late = khdays_switch_settings()->seq_late ? KHDAYS_G3D_SEQUENCE : 0;
+
+    small_list = list->npolys <= KHDAYS_NX_LEVER_POLYS;
+    {
+        static int said;
+        if (small_list && list->npolys > 1 && !said) {
+            said = 1;
+            log_present("gpu3d: a menu's 3D (%d polys, %d or fewer): the hd_3d speed levers off for it (said once)",
+                        list->npolys, KHDAYS_NX_LEVER_POLYS);
+        }
+    }
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;

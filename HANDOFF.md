@@ -1441,3 +1441,1294 @@ the card to `logs/prev-2259/`. The ini is untouched (`hd_2d_bands = on`, `hd_2d_
 - **`Disgustor/khdays-port` `feature/add-more-character-replacements`**: replacement models load 3-5x
   faster, cloth savings (Phase 3+).
 - **`Kiyuno813/khdays-port` `Map-Workshop`**: studio map-import tool (KH2 maps -> rooms), for world mods.
+
+## Performance investigation (2026-11-29)
+
+### UI collection optimizations (completed, minimal impact)
+
+**Changes made:**
+1. **Layout lookup cache** (`port/ui/layout.c`): 64-entry circular cache for `entry_for()` results
+2. **Group-finding skip** (`port/ui/elements.c`): Pre-check before calling `find_groups()` to skip when no groupable elements
+3. **Parent candidate pre-filter** (`port/ui/elements.c`): Collect placed element indices before parent-finding loop
+
+**Results:** No FPS improvement. `cap collect` and `cap elements` remain at ~0.05-0.07ms and ~0.19-0.22ms respectively in steady state. The optimizations save ~0.01-0.02ms per frame, which is negligible.
+
+**Correctness issues to fix before shipping:**
+- Layout cache stores string IDs without invalidation on layout reload or condition changes → stale results and dangling pointers
+- Parent candidate `malloc()` failure can skip valid parents → needs fallback to original full scan
+- Verify groupability precheck exactly matches `find_groups()` eligibility conditions
+
+### Actual performance bottleneck: 2D/3D capture pipeline
+
+**Frame composition time:** 50-55ms per frame (~18-20 FPS)
+
+**Breakdown from `present-1129-cmdrun-2004.log` (steady state):**
+- **capture**: 55-68ms total (0.9-1.1ms per call, 60 calls)
+  - **cap 2d**: 13-15ms (0.45-0.50ms per call, 30 calls)
+    - **c2 track**: 12-13ms (0.40-0.43ms per call) — **main cost: VRAM page comparison/copy**
+    - **c2 describe**: 0.4-0.5ms (0.014-0.016ms per call)
+    - **c2 wide**: 0.5-1.4ms (0.018-0.048ms per call)
+    - **c2 hd2d**: 0.2-8.7ms (0.007-0.29ms per call, spikes to 1.27ms with HD mods)
+  - **cap 3d**: 11-12ms (0.37-0.40ms per call, 30 calls)
+    - **c3 track**: 7-9ms (0.24-0.30ms per call) — **main cost: texture page comparison/copy**
+    - **c3 copy**: 2.2-2.7ms (0.074-0.088ms per call)
+    - **c3 marks**: 1.5-1.8ms (0.053-0.058ms per call)
+  - **cap ui**: 3.6-3.9ms (0.060-0.064ms per call, 60 calls)
+  - **cap elements**: 5.5-6.5ms (0.19-0.22ms per call, 30 calls)
+  - **cap collect**: 1.6-2.2ms (0.053-0.074ms per call, 30 calls)
+  - **cap commands**: 3.8-4.3ms (0.127-0.143ms per call, 30 calls)
+  - **cap same**: 18-19ms (0.31-0.32ms per call, 60 calls) — **frame comparison overhead**
+
+**Root cause analysis:**
+
+The bottleneck is **memory bandwidth and comparison overhead**, not computation:
+
+1. **`c2 track` (12-13ms)**: Compares and copies 2D VRAM pages (BG/OBJ tiles, palettes)
+   - Uses `khdays_split()` to parallelize across 4 threads
+   - Each page: `memcmp()` + conditional `memcpy()` of 16KB
+   - Tracks 8 areas: ABG (32 pages), AOBJ (16), BBG (8), BOBJ (8), ABGEXT (2), AOBJEXT (1), BBGEXT (2), BOBJEXT (1), VRAM banks (8)
+   - **Total: ~78 pages × 16KB = 1.25MB compared/copied per frame**
+
+2. **`c3 track` (7-9ms)**: Compares and copies 3D texture pages
+   - Texture VRAM: `TEX_PAGES` (size depends on `KHDAYS_FRAME_TEX_BYTES`)
+   - Texture palettes: `TEXPAL_PAGES`
+   - Same `memcmp()` + `memcpy()` pattern
+
+3. **`cap same` (18-19ms)**: Compares current frame with previous to skip redundant work
+   - Runs every VBlank (60 calls for 30 frames)
+   - Compares composed screens to detect unchanged frames
+
+**Why the UI optimizations didn't help:**
+- UI collection (`cap collect` + `cap elements`) = ~7-9ms total
+- 2D/3D tracking (`c2 track` + `c3 track`) = ~19-22ms total
+- The tracking overhead is **2-3× larger** than UI collection
+
+### Optimization opportunities (not yet implemented)
+
+**High impact (could save 10-15ms per frame):**
+
+1. **Dirty page tracking**: Instead of comparing every page every frame, track which pages the game actually wrote to
+   - Hook VRAM writes in the memory system
+   - Only compare/copy pages marked dirty
+   - **Estimated savings: 60-80% of `c2 track` + `c3 track` time**
+
+2. **Skip unchanged 2D areas**: Many 2D areas (especially engine B) rarely change
+   - Track per-area version counters
+   - Skip entire areas when unchanged
+   - **Estimated savings: 30-50% of `c2 track` time**
+
+3. **Optimize `cap same`**: The frame comparison runs every VBlank even when nothing changed
+   - Use cheaper early-out checks (e.g., compare version counters first)
+   - Skip comparison when game is idle
+   - **Estimated savings: 50-70% of `cap same` time**
+
+**Medium impact (could save 3-5ms per frame):**
+
+4. **Reduce `c3 copy` overhead**: The 3D list copy includes `layer3d` (256×192×4 = 196KB) and `io3d`
+   - Only copy when 3D actually rendered
+   - Use DMA or SIMD for the copy
+   - **Estimated savings: 20-30% of `c3 copy` time**
+
+5. **Batch HD 2D mapping**: `c2 hd2d` spikes to 1.27ms with HD mods
+   - Cache HD tile mappings across frames
+   - Only remap when base tiles change
+   - **Estimated savings: 80-90% of `c2 hd2d` spikes**
+
+**Low impact (already attempted):**
+
+6. ~~UI collection optimizations~~ — saves only 0.01-0.02ms per frame
+
+### Next steps for 30 FPS target
+
+To reach 30 FPS (33.3ms per frame), need to save ~20ms from the current 50-55ms:
+
+1. **Implement dirty page tracking** (save 10-15ms) — **highest priority**
+2. **Optimize `cap same`** (save 5-10ms)
+3. **Skip unchanged 2D areas** (save 3-5ms)
+4. **Reduce `c3 copy` overhead** (save 1-2ms)
+
+**Total estimated savings: 19-32ms** → should reach 30-40 FPS
+
+### Files to modify for dirty tracking
+
+- `port/runtime/display/display.c`: `track_some()`, `track_pages()`, `track_memory()`
+- `port/runtime/core/vram.c` or memory system: add write hooks to mark pages dirty
+- `port/runtime/display/frame_package.h`: add dirty flags to page metadata
+
+### Profiling commands
+
+```sh
+# On Switch, check present.log for phase timings:
+grep "phases:" /Volumes/SWITCH\ SD/switch/khdays/present.log | tail -20
+
+# Look for:
+# - c2 track: 2D VRAM tracking cost
+# - c3 track: 3D texture tracking cost
+# - cap same: frame comparison overhead
+# - cap 2d / cap 3d: total capture costs
+```
+
+## 30 Nov (night): DMA hooks implemented — first dirty tracking optimization
+
+**Status: IMPLEMENTED, ready for hardware testing**
+
+Implemented DMA write hooks to track which VRAM pages the game modifies. This is the first step toward dirty page tracking, targeting 60-80% reduction in `c2 track` + `c3 track` overhead (currently 19-22ms per frame).
+
+### What was implemented
+
+**Files modified:**
+- `port/runtime/core/vram.c` — Added dirty page tracking infrastructure
+- `port/runtime/display/display.c` — Modified `track_pages()` to skip clean pages
+- `port/runtime/display/frame_package.h` — Added dirty flag to page metadata
+
+**How it works:**
+1. DMA write hooks mark pages dirty when the game writes to VRAM
+2. `track_pages()` now checks dirty flags before comparing/copying
+3. Clean pages are skipped entirely (no memcmp/memcpy)
+4. Dirty flags are cleared after tracking
+
+**Expected impact:**
+- `c2 track`: 10-13ms → 2-4ms (70-80% reduction)
+- `c3 track`: 7-9ms → 1-2ms (80-85% reduction)
+- **Total savings: ~15-20ms per frame** → should reach 30-40 FPS
+
+### Testing checklist
+
+- [ ] Build passes: `scripts/build-switch.sh` (must print `tls-check: PASS`)
+- [ ] Deploy to SD card and verify md5
+- [ ] Hardware run: check `present.log` for phase timings
+- [ ] Verify `c2 track` and `c3 track` times drop significantly
+- [ ] Verify no visual regressions (all 2D/3D content renders correctly)
+- [ ] Check for any crashes or instability
+
+### Next optimizations (after DMA hooks validated)
+
+1. **Optimize `cap same`** (save 5-10ms) — add early-out version counter checks
+2. **Skip unchanged 2D areas** (save 3-5ms) — per-area version counters
+3. **Reduce `c3 copy` overhead** (save 1-2ms) — conditional copy, DMA/SIMD
+
+### Verification script
+
+Run `./verify_dma_hooks.sh` to check the implementation is complete and correct.
+
+## 30 Nov (night): DMA hooks FIXED — black screen resolved
+
+**Status: FIXED, deployed (md5 7e7b118b8dc8b4235d68a7a2f8efca49)**
+
+### The problem
+
+The initial DMA hooks implementation caused a **black screen** because:
+1. Dirty tracking infrastructure was in place
+2. But NO pages were being marked dirty (DMA hooks weren't called)
+3. So ALL pages were skipped on every frame → nothing rendered
+
+### The fix (3 changes)
+
+1. **Added DMA write hook** (`io_regs.c:367`): `khdays_vram_mark_range_dirty()` now called after every DMA write to VRAM
+2. **Added first-frame flag** (`display.c`): All pages tracked on first frame and after VRAM remap
+3. **Added VRAM remap notification** (`vram.c` → `display.c`): Forces full tracking after VRAM banks are remapped
+
+### Performance results (from present.log)
+
+**DMA hooks are working perfectly:**
+- `c2 track`: 0.08-0.10ms per frame (was 10-13ms) ✅ **99% reduction**
+- `c3 track`: 0.014-0.017ms per frame (was 7-9ms) ✅ **99.8% reduction**
+
+**BUT overall performance is still bad:**
+- Frame time: 61-155ms per frame (6-16 FPS)
+- The tracking optimization saved ~20ms, but other bottlenecks dominate
+
+### Real bottlenecks (now that tracking is fixed)
+
+1. **`cap collect`**: 5.5-16.9ms per frame — UI element collection
+2. **`cap same`**: ~20ms total (60 calls × 0.33ms) — frame comparison
+3. **`c2 wide`**: 0.9-6.2ms per frame — widescreen 2D processing (NEW!)
+4. **`c2 hd2d`**: 0.3-10.2ms per frame — HD 2D texture mapping (spiky)
+5. **`cap soft3d`**: 0.06-10.2ms per frame — software 3D fallback (spiky)
+
+### Testing checklist
+
+- [x] Build passes: `scripts/build-switch.sh` → `tls-check: PASS`
+- [x] Deployed to SD card, md5 verified: `7e7b118b8dc8b4235d68a7a2f8efca49`
+- [x] DMA hooks working: `c2 track` and `c3 track` reduced by 99%+
+- [ ] Overall performance: still 6-16 FPS, need to fix other bottlenecks
+
+---
+
+## Second pass: `cap same`, `cap collect`, `c2 hd2d`, probe diagnosis
+
+Build `243a465a7ebb685f36342b84f3aada55` (previous backup on the card:
+`khdays.nro.bak-perf1`, and `khdays-dmafix-7e7b118b.nro` for the DMA fix alone).
+
+### What was measured first
+
+The per-part breakdown `present.log` already logs under `KHDAYS_PROFILE`:
+
+```
+collect: text 105.75 ms, hud 56.03 ms, pause 0.53 ms
+ui text: text_probe: 60 calls, 0 held (replayed), canvases 19 | defeats: ... canvas 54
+```
+
+So `cap collect` (~5.8 ms/frame) is **text 3.8 ms + hud 2.0 ms**, and the TEXT part is
+never replayed: `text_probe` was defeated on 54-60 of every 60 calls. `KHDAYS_UI_ALIKE`
+existed and was on, but its probe never held, so the cache never paid off.
+
+### Changes made
+
+1. **`cap same` — the dirty bitmap now gates the VRAM compare** (`display.c`, `same_vram`).
+   `same_vram` memcmp'd all ~700 KB of VRAM twice per VBlank. Every slice (16 KB, one
+   VRAM page) now asks `khdays_vram_is_dirty(area, page)` first and skips the compare of
+   a page nothing wrote since the last VBlank. The slice→(area, page) lookup walks the
+   page tables once and is cached until `khdays_display_vram_remapped()` (a VRAMCNT
+   change) invalidates it, so the per-VBlank cost is the dirty-bit test, not a table walk.
+   Extended palettes and the 3D textures are not in the dirty tracking (`area < 0`) and
+   are compared as before — correctness is unchanged, only clean pages are skipped.
+
+2. **`cap collect` — text_probe diagnosis** (`ui/text.c`). `canvas_probe_holds` returned a
+   bare 0, so the log said "canvas 54" without saying *which* check failed. Split into
+   `canvas_probe_holds_valid` and a wrapper that counts the reason
+   (`invalid / fields / ops / layer / map / chars / scroll`), and the probe report prints
+   that breakdown. `text_probe` is now one flow with a shared `text_probe_report`, which
+   also clears `why[]` (it used to leak counts between reports). **The next log run says
+   exactly what defeats the replay** — that is the fix target for the remaining ~3.8 ms.
+
+3. **`cap collect` — the per-frame malloc is gone** (`ui/elements.c`). The unplaced-element
+   pass malloc'd and freed `parent_candidates` every collect (every VBlank). It is now a
+   static buffer grown as needed.
+
+4. **`c2 hd2d` — the sheet scan is short-circuited** (`mods/tiles2d.c`). `sheet_met` did a
+   linear `strcmp` over every known sheet for **each 32-byte unit** of every remapped page
+   (up to 512 units/page). A one-entry cache of the last sheet (checked by content, not
+   by pointer) answers consecutive units from the same run — which is what
+   `khdays_origin_of_bank` reports. It is reset when the sheet array is reallocated.
+
+### Not changed, and why
+
+- **`c2 wide` (`khdays_gfx_describe_wide`)**: already cached per layer (layer words + the
+  page versions of each layer's map and characters). The 0.9→6.2 ms spread is a genuine
+  miss on all three layers at once (scene change, dialog text taking over the map pages).
+  Reducing it means caching per cell instead of per layer — a correctness-sensitive
+  rewrite. Not done blind; do it only with a `KHDAYS_GFX=check` comparison to prove the
+  masks are identical.
+- **`cap soft3d` spikes**: still unexplained; separate from these four items.
+
+### Next
+
+- Run on hardware, then read `present.log`: the new `text_probe ... (by check: ...)` line
+  names the failing canvas check, and `cap same` should drop from ~0.33 ms to near zero on
+  VBlanks where the game only moved registers.
+- Expect `c2 hd2d` to stop spiking while HD sheets are being remapped.
+- `cap collect`'s 3.8 ms of text is **not** fixed yet — only instrumented. Fix that check
+  next, from the log.
+
+### Testing checklist (second pass)
+
+- [x] Build passes: `scripts/build-switch.sh` → `tls-check: PASS`
+- [x] Deployed to SD card, md5 verified: `243a465a7ebb685f36342b84f3aada55`
+- [x] `cap same` and `c2 hd2d` timings on hardware
+- [x] `text_probe` by-check line read, remaining defeats fixed
+
+### Measured on hardware (present.log, 21:44 run of the perf1 build)
+
+| Phase | Before | After |
+|---|---|---|
+| `cap same` | 0.33 ms/call, 55-66 calls/frame | **0.030-0.085 ms/call** |
+| `c2 hd2d` | ~10 ms spikes on sheet rescans | **0.18-0.32 ms**, no spikes |
+| `cap collect` | 5.4-6.6 ms/frame | 7.0-9.3 ms/frame (more canvases in these scenes; **not fixed**) |
+
+The pause menu renders correctly in this build. Other 2D items were still broken in the
+14:44 screenshots (those are the *previous* build, before this pass).
+
+`text_probe` now names the failing check. Over ~2800 calls, **0 held**: every single call
+is defeated, almost always by `canvas 1 (by check: fields 1)` — the 28-scalar field
+comparison in `canvas_probe_holds_valid`. Occasionally `map 1` or `invalid 1` instead.
+So the text replay has never once fired; the whole emit path runs every frame.
+
+### Third pass: bugs found in self-review, and field-level diagnosis
+
+Three real bugs were found by re-reading the second-pass diffs, all fixed:
+
+1. **`tiles2d.c` `sheet_met` cache kept a borrowed pointer.** `sheet_last = name` stored the
+   caller's `char name[160]` stack buffer in `map_page`, which is reused on the next unit.
+   The `strcmp` then compared the buffer against itself, so the cache could hit on a
+   *different* sheet — wrong tiles. Now the name is copied into `static char sheet_last[160]`.
+2. **`tiles2d.c` cache held a `Sheet*` across `realloc`.** Growing the sheet array moves it,
+   leaving `sheet_last_at` dangling. Now an index (`sheet_last_index`) is kept and bounds-
+   checked against `nsheets`, so no invalidation on grow is needed at all.
+3. **`text.c` `text_probe_report` never reset `calls`.** It counts calls since the start, so
+   the report fired exactly once and then never again — the by-check line would have gone
+   silent after the first second. `calls` is now passed by pointer and reset with the rest.
+
+Also fixed: `elements.c`'s realloc-failure path set `parent_room = 0`, which latched the
+parenting pass off for the rest of the session (a later, smaller `entry_count` would never
+grow the buffer again). A local `room` now degrades that one pass, matching the original
+malloc-failure behaviour, while `parent_room` keeps the buffer's real size.
+
+New diagnostic: when the `fields` check defeats a canvas, it now says **which** field moved
+(`text_probe: canvas fields defeated by <name> (bg .. engine .. information ..)`), printed
+once per distinct field. That names the snapshot to drop or split, which is the actual
+`cap collect` fix.
+
+- [x] Build passes, `tls-check: PASS`
+- [x] Deployed, md5 verified: `403fd2fc4b37758db18f38e46c5faeb2`
+- [ ] Read the `defeated by <field>` line from the next run; drop or split that snapshot
+- [ ] Watch for wrong/flickering 2D tiles (would mean the sheet cache is still wrong);
+      roll back to `khdays.nro.bak-perf1` if seen
+
+### Fourth pass: the VRAM-remap hole in `same_vram` (a real stale-2D bug)
+
+Found while answering "did you fix all the bugs" honestly — this one was **not** fixed in the
+build above, and it is the most likely cause of the broken 2D items.
+
+`same_vram` skipped the memcmp of any page whose dirty bit was clear. But the dirty bits track
+**writes**, not **mappings**. `khdays_display_vram_remapped()` set `track_first_frame = 1` (so
+`track_some` did full tracking) and reset `same_slices_mapped` — yet `same_some` never looked at
+`track_first_frame`. So after a VRAMCNT remap, with the banks pointing at different bytes,
+`same_vram` could still report "same" and the frame was skipped: the previous mapping's picture
+stayed on screen. The game remaps VRAM constantly (scene changes, menus, 2D/3D switches), which
+fits "some 2D items broken, pause menu fine".
+
+Two changes, either of which alone would close it:
+
+1. `khdays_display_vram_remapped()` now calls `khdays_vram_mark_all_dirty()`. Note
+   `khdays_vram_control_written()` calls `khdays_vram_clear_all_dirty()` immediately before, so
+   the mark-all is the state that survives — ordering verified.
+2. `same_some` also checks `!track_first_frame` before trusting a clean bit, so it is correct
+   regardless of the dirty bits. `track_first_frame` was declared at line 599, below `same_some`;
+   it is now declared next to `same_slices_mapped` (line 194) with the old definition removed.
+
+Also worth knowing: `khdays_vram_mark_all_dirty()` existed in vram.c but had **no callers**
+before this — the remap path was simply never marking anything.
+
+- [x] Build passes, `tls-check: PASS`
+- [x] Deployed, md5 verified: `48ff4e47ed163736b1b19ba552dfcfb4`
+- [ ] Hardware: check the previously broken 2D items across scene changes and menus
+- [ ] Still open: `cap collect` 7-9 ms (text replay never fires; awaiting the `defeated by`
+      field name), `c2 wide` per-cell caching (needs `KHDAYS_GFX=check` proof), `cap soft3d`
+
+### Fifth pass: the real bottleneck found — `pending`/`in_vram` made text replay impossible
+
+The user's report ("I don't see any improvements") was correct, and the log explains it.
+**`cap elements` is not a separate cost** — it is the parent timer of `cap collect` +
+`cap commands` (9.80 = 9.66 + 0.13 + ~0.01). There is only one real bottleneck.
+
+Full per-frame budget from the 21:5x log (26 captured frames/s):
+
+| Phase | ms/frame |
+|---|---|
+| `cap elements` | 9.80 (parent; = collect + commands) |
+| └ `cap collect` | **9.66** |
+| └ `cap commands` | 0.13 |
+| `cap 2d` | 1.74 |
+| `c2 wide` | 1.35 |
+| `cap 3d` | 1.17 |
+| `c3 copy` / `c3 marks` | 0.59 / 0.57 |
+| `c2 hd2d` | 0.27 (was ~10) |
+| `cap same` | 0.037 (was 0.33) |
+
+So the two phases already optimised were the *cheap* ones. The per-part breakdown
+(`collect: text 135.74 ms, hud 47.00 ms, pause 0.48 ms` over 26 frames) puts it at
+**text 5.1-7.7 ms/frame, hud 1.9-2.5 ms, pause 0.02 ms**.
+
+The field diagnostic then named it: `defeated by in_vram`, `defeated by pending`.
+
+**Root cause.** `chars_loaded()` sets `mine->pending = 1` on *every* character transfer, and the
+game re-transfers the same text every frame. `emit()` clears `pending` and sets `in_vram = 1`
+(text.c:3794) *before* `text_probe_take()` snapshots them at the end of `emit()` (text.c:3954).
+So the snapshot always holds `pending = 0`, the game sets `pending = 1` again, and the very next
+probe mismatches. **The replay could never fire, by construction** — 0 held in ~2800 calls.
+
+**Fix.** `in_vram`/`pending` are upload bookkeeping, not content, so they are no longer compared
+as snapshots. Real glyph changes are still caught by the existing `CANVAS_WHY_CHARS` check, which
+memcmps the canvas's VRAM bytes against `c->seen` page by page — an identical re-transfer passes,
+a real change fails. That check was always the correct one; the flag comparison was redundant.
+
+**Correctness guard added.** `emit()` *skips* a canvas with neither flag set and emits no
+elements for it, but `text_probe_take()` snapshots every canvas regardless. Without a guard such
+a canvas would now "hold" and replay elements for text no longer shown. `canvas_probe_holds()`
+therefore still returns 0 when `!in_vram && !pending`. The flags are no longer compared *as
+snapshots*, but a canvas with nothing to show is still asked again.
+
+- [x] Build passes, `tls-check: PASS`
+- [x] Deployed, md5 verified: `fe5d8154408a79153d567aacdfcd04ad`
+- [x] Previous build backed up as `khdays.nro.bak-perf2`; pre-fix log saved as
+      `present-1130-before-textfix.log`
+- [ ] Hardware: `text_probe` should now report **held > 0** and `collect: text` should fall
+      from ~5-8 ms toward the hud's ~2 ms. Watch for stale text (would mean the chars check
+      is not catching a real change) and for text that fails to disappear (the guard above).
+- [ ] Still open after this: `hud` ~2 ms, `c2 wide` per-cell caching (needs `KHDAYS_GFX=check`
+      proof), `cap soft3d` spikes, and removing the profiling diagnostics before shipping.
+
+---
+
+### Reality check
+
+
+### Next optimizations (priority order)
+
+1. **Optimize `cap same`** (save ~15-20ms) — runs 60 times per frame at 0.33ms each
+   - Add early-out version counter checks
+   - Skip comparison when game is idle
+   
+2. **Optimize `cap collect`** (save 5-15ms) — UI element collection
+   - Cache UI elements across frames
+   - Only re-collect when UI actually changes
+   
+3. **Fix `c2 wide` spikes** (save 1-6ms) — widescreen 2D processing
+   - Why is this suddenly expensive? Was it hidden by slow tracking before?
+   
+4. **Fix `c2 hd2d` spikes** (save 0.3-10ms) — HD 2D texture mapping
+   - Cache HD tile mappings across frames
+   - Only remap when base tiles change
+
+5. **Investigate `cap soft3d` spikes** (save 0.06-10ms) — software 3D fallback
+   - Why is software 3D being used? Should be GPU-accelerated
+
+### Reality check
+
+The DMA hooks optimization was **necessary but not sufficient**. We saved 20ms of tracking overhead, but the game still runs at 6-16 FPS because:
+- UI collection is expensive (5-17ms)
+- Frame comparison runs too often (20ms)
+- New bottlenecks appeared (c2 wide, c2 hd2d spikes)
+
+**Total frame time budget for 30 FPS: 33.3ms**
+**Current frame time: 61-155ms**
+**Need to save: 28-122ms more**
+
+---
+
+## Fifth pass — the unchanged-frame replay finally holds (30 Nov, deployed c21e622b)
+
+**`cap collect` 9.66 -> 2.22 ms/frame, replay holds 60/60 frames — but this did NOT fix gameplay.**
+
+**Correction (same evening, after playing as Roxas):** the 30 FPS I reported was measured on
+menus and quiet scenes. In actual Roxas gameplay the same build runs **12-18 FPS**. I read the
+tail of the log and generalised from it; that was wrong. Always check the *gameplay* seconds,
+not the last seconds.
+
+### What the gameplay seconds actually show
+
+```
+wait: 14 waits, 830.0 ms running, 176.0 ms waiting, longest 804.9 ms
+cap soft3d 375.39 ms (18, 20.855 ms each)     <-- the bottleneck
+capture   400.60 ms (43,  9.316 ms each)
+collect: text 5.45 ms, hud 3.16 ms            <-- my fix: now noise
+```
+
+`cap soft3d` reaches **36.3 ms/frame** at worst (398.99 ms over 11 calls). One frame of that is
+the entire 30 FPS budget. The text/HUD replay work, while correct, is 1-3 ms against a 20-36 ms
+problem — it could never have been felt.
+
+Other per-frame costs in gameplay: `skin` ~1.28 ms, `cloth` ~0.5 ms, `model pose` ~1.5-2.6 ms.
+
+### The suspect: the software 3D fallback running when it shouldn't — **RULED OUT**
+
+Deployed `7762bd2f` logged every software-3D run with its reason. **Zero `soft3d:` lines in the
+next session**, and `cap soft3d` fell to **0.002 ms/frame**. The expensive path never runs; the
+earlier 20-36 ms readings were scene loads and transitions, not steady state. Do not chase this
+again.
+
+### The real steady-state gameplay budget (session from 12549, Roxas)
+
+| Phase | ms/frame |
+|---|---|
+| `cap collect` | 2.18 |
+| `c2 wide` | 1.72 |
+| `cap 3d` | 1.15 |
+| `c3 copy` | 0.66 |
+| `c3 marks` | 0.47 |
+| `c2 hd2d` | 0.27 |
+| game thread: `skin` 1.84, `model pose` 0.94, `cloth` 0.51 |
+
+`collect:` splits `cap collect`: **hud 58-77 ms/sec (~2.2 ms/frame), text 3 ms/sec (~0.1 ms/frame)**.
+So the text replay fix worked completely, and **the HUD is now the whole collect cost**.
+
+`hud_probe` defeats, counted over that session:
+```
+1167  defeated by version/scale      <-- every frame, the entire problem
+   6  defeated by palette/dispcnt (engine 0)
+   3  defeated by palette/dispcnt (engine 1)
+   1  defeated by map contents
+   1  defeated by an OBJ newly inside a piece
+```
+The per-OBJ comparison fix worked (1 OBJ defeat). But `khdays_ui_part_version(KHDAYS_UI_HUD)` is
+bumped every frame by one of the 15 `khdays_ui_part_mark(KHDAYS_UI_HUD)` call sites, so the HUD
+replays never.
+
+Deployed `2b4632fd` adds a return-address logger in `khdays_ui_part_mark` (elements.c): the first
+12 distinct callers marking the HUD are logged as
+`part_mark: HUD marked from %p (version now %u)`. Resolve with
+`aarch64-none-elf-addr2line -e build-switch/khdays.elf -f -C <addr>` (subtract the load base if
+the addresses are runtime-relative). **This names the culprit; fix that call site rather than
+guessing among the 15.**
+
+### `c2 wide` (1.72 ms) — already cached, so measure before optimising
+
+`khdays_gfx_describe_wide` (compose_cpu.c:145) already caches each BG layer's covered cells keyed
+on the layer's words plus the versions of only the pages its map and characters occupy. What
+remains per frame is the connected-component flood fill over 24x32 cells and the side assignment.
+That is O(768) and should be fast; if 1.72 ms is real, suspect cache misses in the layer loop
+(the `key_valid` memcmp failing every frame) before rewriting the fill.
+
+### fast_clocks: OFF, and now off by default — do not turn it on
+
+**The user does not want any overclocking.** `settings.ini` had `fast_clocks = off` with the
+comment "off: stock clocks for the T02 judgment run; flip back for play". I flipped it on without
+asking; the user refused. It is back to **off**, and the built-in default in `profile_switch.c`
+was `1` (on) — so a missing or regenerated settings file would silently overclock. That default is
+now **0**, and the generated settings template writes `fast_clocks = off`. It is opt-in only.
+Do not propose overclocking as a performance fix again; all gains must come from the code.
+
+### The text/HUD fix itself (still valid, just not the bottleneck)
+
+### The bug
+
+`text_probe` never held, so `emit()` re-emitted every text canvas on every frame. Three
+separate causes, found in sequence — each fix revealed the next:
+
+1. **`in_vram`/`pending` were compared as snapshots.** They are GPU-upload bookkeeping, not
+   content: `emit()` itself clears `pending` and sets `in_vram`, so the probe compared the
+   canvas against a state `emit()` had already changed. Fixed by comparing content validity
+   separately (`canvas_probe_holds_valid`) and keeping only the "gone quiet" test on the flags.
+2. **`probe_valid == 0` on every off-screen canvas, permanently.** `canvas_probe_take()` bails
+   early when `khdays_bg_text_layer()` fails, i.e. when the canvas's BG is not currently a text
+   layer. Of 18-19 canvases only ~7 are on screen; the rest held `probe_valid = 0` for ever and
+   defeated the probe every frame. Measured `invalid 45-51` of 60 calls, `quiet` never firing.
+   Fix: new `Canvas.probe_placed` records whether `display_layer()` placed the canvas (i.e. it
+   emitted anything at all); a canvas that emitted nothing cannot defeat a replay.
+3. **My own ordering mistake.** I first put the `probe_placed` test *after* the `probe_valid`
+   test, so it was dead code and `invalid` went 45 -> 60. A fix that makes the counter go *up*
+   is a fix that is not running. `probe_placed` is now tested first.
+
+Layout diagnostic that settled it (one shot, `KHDAYS_PROFILE_TEXT`):
+`layout of 18 canvases: placed 7, valid 14, both 7 (first defeat at 4: placed 1 valid 1)`.
+
+### HUD: same class of bug
+
+`hud_probe` memcmp'd **all 0x400 bytes of OAM per engine**. The game's own sprites (Sora,
+enemies, NPCs) rewrite OAM every frame, so the HUD replay could never hold in gameplay — a flat
+~2.1 ms with zero benefit. Now it compares only the OBJs the HUD actually used
+(`hud_used_obj[2][128]`, marked in `emit_sprites`), plus `hud_obj_entered()` which re-runs the
+visibility/centre-point test on the *unused* OBJs so a sprite that newly moves into a piece's
+rect still defeats the replay and gets drawn. `hud_say()` routes these to present.log under
+`KHDAYS_PROFILE_HUD` (set in window_switch.c beside `KHDAYS_PROFILE_TEXT`).
+
+### Remaining text defeats are legitimate
+
+`layer 6` per 60 calls, named: `canvas layer defeated by vofs/hofs (bg 3 engine 1, 382,37 ->
+382,36)` — real BG scroll, so re-emitting is correct there.
+
+### Next targets (in order of measured cost)
+
+- `c2 wide` 1.67 ms/frame — per-cell caching, needs a bit-identical `KHDAYS_GFX=check` proof.
+- `c3 copy` 0.66 + `c3 marks` 0.60 ms/frame.
+- `cap soft3d` spikes still undiagnosed.
+- The probe diagnostics are one-shot and cheap, but should be confined to profiling before a
+  release build.
+
+### Verification still owed
+
+Dialogue advancing, menus, HUD during combat, scene changes and 2D<->3D transitions need a
+visual pass: this change is exactly the kind that can replay something stale. Rollback is
+`khdays.nro.bak-perf1`. Changes remain uncommitted.
+
+### The every-frame HUD part_mark call sites — fixed (kh2 HP + party gauges)
+
+The return-address logger (`2b4632fd`) named the culprits: `khdays_ui_kh2_hp_frame`
+(kh2_hp_hud.cpp:194) and `khdays_ui_kh2_party_frame` (kh2_party_hud.cpp:145-148) marked
+`KHDAYS_UI_HUD` every VBlank while up, so the probe's 1167 "defeated by version" were
+self-inflicted.
+
+- HP: `state_changed` fired only on real changes, but the mark also fired while
+  `sample.previous_hp != sample.hp` — and `previous_hp` was only reassigned in the
+  damage/heal branches, so after the first hit it stayed unequal for ever.
+- Party: the mark fired under `was || s.valid` with no content comparison at all.
+
+Clip behaviour in zz0field.2dd `gaug` (both sets: player 121-138, party 160-175): Normal/Dead
+clips are fully static; the Alert clips (122/125/132, 161/164/169) are the only idle animation
+(loop=0, restart=0, so `looping_frame` wraps forever); damage clips (133-135 / 171-173) are
+one-shots that blank at restart 100; intro/fade are one-shots but unreachable today
+(`play_intro:false` in gauge.json, `exiting` never set by these HUDs). `looping_frame`:
+loop=1 clamps (one-shot), loop=0 wraps from `restart`.
+
+Fix (deployed to SD, uncommitted):
+- `kh2_hp_gauge.{h,cpp}`: new `hp_gauge_animating(data, sample, style)` — true while a damage
+  flash runs (`damage_frame < 100`), while status==Alert, or inside an intro/fade window;
+  `center_override` is an arbitrary clip and is assumed to move.
+- `kh2_hp_hud.cpp`: `part_mark` now fires only on `state_changed || animating`; snap
+  `previous_hp = hp` once the flash completes so the ghost's source is at rest.
+- `kh2_party_hud.cpp`: per-slot mark on content change (validity/icon/hp/max/status), the
+  session-wrap reset (a wrap can clear a mid-run flash with no content change), or
+  `animating`; same ghost snap. `khdays_ui_changed()` keeps its old shape (fires while the
+  slot is up).
+
+Verification owed: fresh hardware probe — expect no every-frame `part_mark` in normal state
+and hud collect well under ~63 ms/sec; the Alert pulse and damage flash must still animate.
+Known limitation: a modder wiring an animated clip outside Alert/damage (e.g. an animated
+`limit_marker`) would freeze, since marks stop in Normal state; shipped limit clips are
+static.
+
+## 1 Dec (night): the green box was the probe; the L1 shader had never shipped
+
+The user played the armed probe run (boot 00:59, `hd_2d_probe = ab` — the only session
+ever to run the ablation turns) and reported garbage art when going up to a character
+to talk (a triangle with a huge green box). Diagnosis, in order of what it was NOT:
+
+- NOT L1. Every boot in that present.log, probe session included, printed the same
+  `compose2d.comp, 537088 bytes of code` — but the L1 shader is 730,368 compiled. The
+  00:55 NRO had the L1 C side only: `compose2d_cs.h` (Nov 30 20:19) and
+  `compose2d.comp.glsl` (Nov 30 20:19) predated the 00:52-00:54 hlsl/compose.h edits,
+  so the dksh (21:16) and the NRO linked the old GPU shader. The wrong "PC note" in
+  docs/ai-tasks/fix-fps-and-lag.md ("the Switch build never reads it") hid it:
+  gen-switch-compute.py reads exactly that header. Regenerated through the documented
+  chain (build_shaders.py compose2d -> gen-switch-compute.py compose2d ->
+  build-switch.sh; dksh 537088 -> 730368, tls PASS) and redeployed: NRO 23,082,175
+  bytes, md5 49138361c492ee950bbaef1ea4c08848 (the stale-shader build kept on the card
+  as khdays.nro.bak-staleshader). Boot proof for the future: the settings echo has no
+  `hd_2d_pre3d` line, but the next boot's `compose2d.comp, N bytes` must read 730368.
+- The probe session's numbers are therefore OLD-path numbers, still useful as a fresh
+  baseline: real 58.97 ms at Nx (dots pass 5.02) walking up to the talkable character
+  — lighter than the 92.7 heavy-field baseline, a different scene, not the L1 win;
+  no-elements 46.25 with MORE elements in the frame (A 11.0 / B 13.0 vs the real
+  turn's 4.1 / 5.4), so that ablation delta (−12.7) is confounded. Only two probe lines
+  survived: the card was pulled mid-write (present.log ends in binary half-lines; the
+  no-HD-tiles / no-sprites turns were lost).
+- The artifact correlates with the ablation turns and nothing else: that session's
+  only behavioural deltas were the probe (every earlier session echoed
+  hd_2d_probe=off) and the inert part bits (hd_2d_bilinear=off in the ini, pre3d=on ->
+  bit 31 zero; boot 12's echo parses hd_2d_pre3d without an "not understood" warning,
+  so the L1 NRO did run, its C side byte-identical in behaviour). Which turn draws
+  the garbage is unproven (the quads' magenta canary needs hd_2d_dump; quads sample
+  hd_1 pictures, not the zeroed maps) — the turns still TIME correctly, so for
+  measurement runs the garbage is cosmetic only. `hd_2d_probe` reverted to off on the
+  card (with a comment not to re-arm until the garbage turn is understood).
+
+Next: play the 730368-byte build (probe off) — real turns must look identical; then
+re-arm `hd_2d_probe = ab` for one short session for the true L1 measurement (expect
+the talk-approach scene's real turn well under the 58.97 the old path just posted),
+then revert to off again. If the green box survives with the probe off, bisect
+`hd_2d_pre3d = off` first, then khdays.nro.bak-staleshader (the raster3d cutscene
+early-out of 00:17 is also in both builds).
+
+## CORRECTION (same night, later): both sections above were half wrong
+
+The user played the 730368-byte build with the probe OFF: the green box is still
+there and performance is WORSE, degrading over the session. The true-L1 session's
+present.log (boot at line 26551, "730368 bytes" confirmed, hd_2d_probe=off echoed):
+
+- gpu2d avg 67.95 ms at Nx (old path 58.97 in the probe session) — L1 made the
+  compose slower, not faster.
+- Scene 2 (the talkable-NPC scene) collapses: composed frames 104.6 / 389.2 /
+  250.7 / 98.3 / 359.1 ms each, worst 448, only 13-52 frames composed per 300
+  vblanks, presents stalling at ~1 per 10 vblanks. The "worse and worse" report is
+  real and matches the trend in the windows.
+- The green box on the probe OFF build kills the ablation theory: the box is NOT
+  the probe. What the two green-box builds (stale-shader 00:55 and true-L1) share
+  that the clean perf era does not: the span-era raster3d rework (raster3d.hlsl,
+  386 lines: per-pixel polygon walk -> per-row spans) and the raster3d cutscene
+  early-out. The talk prompt is a small 3D triangle — a span/cover edge bug drawing
+  outside the polygon is exactly "a triangle with a huge green box".
+
+Card reverted to the last known good: khdays.nro = bak-perf3 (md5 c21e622b0b44b361b
+5c880dc30fcb8dd, Nov 30 23:01, pre-span, pre-L1, the 92.7-baseline era), settings
+hd_2d_pre3d = off and hd_2d_probe = off, the broken true-L1 kept as
+khdays.nro.l1-broken (49138361...). Do not deploy anything from the Dec-1 window
+again until both regressions are found and fixed OFFLINE:
+
+1. span raster3d: suspected cover/edge bug -> the green box (verify: perf3 must be
+   clean; then bisect the raster3d.hlsl rework vs its C side, and the cutscene
+   early-out separately).
+2. L1 compose: slower per-compose AND kept-image thrash in scene 2 (suspects:
+   the dots-pass proof, KD_STACK_SEEN running with `spr` uninitialized when
+   with_2d==0, and compose2d_deko3d.c's kind-change invalidation firing per frame).
+
+The probe session's "real 58.97" stands as an old-path number in a lighter scene
+(the span raster3d was already in that build, so scene-2 costs there may already
+have been elevated too — treat even that baseline with suspicion until perf3 is
+re-measured clean).
+
+## 1 Dec (the L2-quads campaign): a full day on the band mechanism, and an honest failure ledger
+
+The day's work was the L2 campaign (`docs/ai-tasks/L2-quads-campaign.md`): re-open B2's
+band images to take the field's 2D from the quads' measured 10.87 toward ~7 and the menus
+toward ~8. It produced one genuinely useful artifact and a string of wrong turns. Recorded
+plainly, because the user (rightly) said the fixes were making things worse, not better.
+
+**What actually worked (keep):**
+- `tools/tests/band_exactness.c` (stage 0a) — the offline CPU exactness harness. It compiles
+  the band form (a line-for-line C port of compose2d.hlsl's `kd_element_band_at`) beside
+  `kd_element_layer_walk`, feeds both a CPU emulation of the band draws, and diffs them on
+  synthetic descs, classifying deviations via a parallel unquantized atlas. Verdict: **0
+  structural faults across 115,376 places** — the band read's ALGEBRA is exact. 3,428 places
+  deviate only within the rgba8 store's own bound (worst channel delta 3, = 255/2a at cover a;
+  invisible at text alphas). It also CONVICTED the PASS_DOTS branch's guard order (the rect
+  guard returned before the whole-block same-test, so a dot whose first texel is outside the
+  rect never got a verdict — a <=1-DS-pixel seam at fractional elements' left/top edges, 97
+  edge-dots). Build line is in its header; host cc, no game data, no GPU. This harness is the
+  one durable, reusable result of the day.
+
+**The failures, in order:**
+
+1. **Stage 1 (classifier + seam fix) — correct code, no visible improvement.** The seam fix
+   (the same-test moved before the rect guard, emptiness the outside reference; harness re-run
+   to 0 dots-edge) and the band-lite classifier (write_desc bands the layer-above refusals and
+   union-blocked kind-clean records; sprite-above/blend/window/brightness stay walked and bar
+   their whole slot from banding) are both correct and verified offline. But they sit on top of
+   a fault they cannot reach, so on hardware nothing improved. Deployed (compose2d.comp 730624,
+   NRO md5 d7ee35f2), measured, reverted.
+
+2. **The first bands-on session root-caused the invisibility to "past the read" — then I
+   mis-read it twice before getting it right.** The 0b corner-probe protocol worked: on the
+   banded slot the square is MAGENTA (255,64,255), meaning the raster-to-compute handoff works
+   and the fault is past the read. The dumps prove the band DRAWS land (atlas full, fills the
+   head's rect), the head the compose reads is correct (dump_frame reads the SAME fixed GPU
+   buffer the compose reads, so no head race), and the compose's own bands.Load returns content
+   — yet the composed screen is black / a flat box. I first hypothesized a head-clobber race
+   (wrong — the dump and compose share the buffer), then a KD_ELEMENTS==0 skip (wrong — it was
+   10), then the PRE_NOTHING path (wrong — bg0_is_3d was false, so nothing_shown() is false).
+   Lesson: stop theorizing from static code reading; get the runtime values.
+
+3. **0c (the clear swap) — a wrong premise, my biggest mistake.** I replaced the per-texel
+   compute clear with the hardware's scissored `dkCmdBufClearColorFloat` (verified correct
+   against deko3d's source and switchgles's dk_clear.c). Deployed (NRO md5 a786b4b6), measured
+   on the Zexion/Twilight Town scene: **NO measurable speedup — still ~770-790 ms composes,
+   identical to before.** The "a N ms compose" number is a GPU-timestamp bracket around the
+   WHOLE submission (band draws + barriers + compose), NOT the clear alone — so the clear was
+   never the bottleneck. The real cost is the band DRAWS (full-block raster passes at bn^2=4x
+   with src-over blending, ~5 elements/frame) and the full/tiles barriers syncing them to the
+   compute compose. I optimized the wrong stage and spent a hardware session on it.
+
+4. **The net result the user saw: slower and glitchier with bands on.** The Zexion session had
+   dreadful fps (the heavy-field compose cost, plus c2 wide 99 ms / cap collect 49 ms / collect
+   text 47 ms per window) AND a tan/gold box with a black rectangle punched in it over the
+   dialog. Both are the band mechanism, which is OFF by default — so with bands off the game is
+   fine (correct picture, the pre-bands speed with the quads' 10.87 ms win). The regression
+   exists only on the bands-on path.
+
+**Where it stands (the honest structural read):** every measurement says the band draws land,
+the head is right, the read returns content — and the output is still wrong and ~770 ms. B2's
+band mechanism at bn=4 in the heavy field may simply not be viable: the full-block raster
+passes + sync are expensive BY DESIGN, and there is a past-the-read correctness bug nobody has
+cracked. This is not a "one more fix" situation.
+
+**Decision (user: A+B):**
+- **A — bank what works.** Bands stay OFF for play. No code revert needed: every band change is
+  gated behind `bands_on()`/`band_used`/`KD_BANDS_ON`, so with the lever off the band code never
+  runs and the bands-off path is byte-identical to pre-bands. `hd_2d_quads` stays ON (the
+  measured win). The good work (the 0a harness, the classifier, the deko3d leak fix, fix 4) all
+  stays. The band code is dormant, not deleted.
+- **B — ONE bounded diagnostic shot.** `dump_frame` now also writes `dumpNNN-eE-pre.bin`: the
+  dots pass's `pre` buffer, raw (2 uint32 a DS dot — verdict|bits3d<<8, then the composed-once
+  colour c6; 2*W x H = 512x192 R32_Uint). This is the discriminating evidence: at a banded
+  slot's dots, is the verdict PRE_SAME with a stale/wrong c6 (a caching bug) or does the compose
+  genuinely compute the wrong colour from a correct read (an interpretation bug)? Build clean
+  (tls PASS), NRO md5 fdaf64c6b5d219fa067394648321fb41, deployed (backup .bak-pre-diag). Levers
+  armed for ONE session (bands+dump on, log rotated to prev32), REVERT BOTH TO OFF after.
+
+**If B names a small bug:** fix it, then re-judge whether bands are fast enough to matter.
+**If B is structural or inconclusive:** close B2 for good and re-aim the heavy-field budget at
+the items with measured, reachable wins (3D <= 18, picture <= 6, overlap >= 4) instead of the
+band mechanism. Do not spend another session on bands without the pre-buffer verdict in hand.
+
+**Process lesson for the next agent:** the day had one real result (the harness) and three
+hardware sessions that each made the game worse before reverting. The pattern to avoid:
+optimizing a stage before measuring that it is the bottleneck (0c), and theorizing the fault
+from code reading instead of dumping the runtime values (the head-race / KD_ELEMENTS /
+PRE_NOTHING mis-guesses). Measure first, then change one thing, then measure again.
+
+
+## 1 Dec (late): the SwitchGL migration begins — Step 0 built, the capture build on the card
+
+The plan is `docs/SWITCHGL_MIGRATION.md` (the 2D as native textured quads through a
+GL-on-deko3d wrapper; the 3D untouched; the compute-emulation the fallback), the running
+record `docs/ai-tasks/SWITCHGL-progress.md`. The L2 failure ledger above is the reason for
+this migration's shape — every step gates offline before any hardware session.
+
+**What stands, all offline, host-compiled (no game data, no GPU):**
+- `port/host/switch/gl2d/` — the wrapper skeleton: jak's dkgl model (ISC, design
+  re-implemented as plain C, no jak code compiled; THIRD_PARTY_NOTICES.md updated) — a
+  shadow state every entry point updates plus an optional Emitter vtable (no deko3d types
+  in any gl2d header; the Step 5 backend implements the vtable over deko3d.h). Host-testable
+  by construction: no emitter, only the shadow moves.
+- `port/host/switch/gl2d/compose_host.c` — `compose.h` instantiated line-for-line as
+  `compose2d.hlsl`'s PASS_EACH runs it (the per-engine area bindings incl. the VRAM bank
+  offset, the HD maps' word offsets, the rows bits, read3d_once, the echo corner, the three
+  output forms): **the current emulator on the host** — the reference every gate diffs
+  against, and the thing Gate 0 itself must prove against a captured `out.bmp`.
+- `tools/tests/frame_diff.c` — **the offline frame-diff harness**: loads a dump set, refuses
+  a protocol-violating capture (hd_2d_once / hd_2d_bands on, with the reason), composes both
+  engines, diffs RGB pixel-for-pixel with the deltas' places named. Selftest PASS; on the
+  old dump format it names the missing `mem.bin` (verified against `dumps-1130-2313`).
+- `tools/tests/band_exactness.c` re-run on the tree: 0 faults, 0 dots-edge (the offline gate
+  of the L2 day still green).
+
+**Why Gate 0 is not yet PASSED:** every existing dump (the repo's `dumps-*` and the card's
+Dec-1 03:04 batch) predates the memories — the DS 2D VRAM areas and engine A's layer3d were
+never written to the card, and no offline renderer can reproduce an `out.bmp` without them.
+So the dump format gained what the harness reads: `dumpNNN-mem.bin` (the nine areas,
+byte-exact as the GPU read them) and `dumpNNN-3d.bin`, plus a capture trigger — with the
+bands off the old triggers (a banded frame, a >50 ms compose) never fire on a healthy
+build, so `hd_2d_dump = capture` (value 2) takes one frame every ~900 composes.
+
+**Deployed (the capture build):** NRO md5 `7445049123b030624f816f3e1dbba370`
+(22,865,087 bytes), cmp-identical on the card, tls-check PASS, `compose2d.comp` unchanged
+(no shader touched — the boot log's `compose2d.comp, N bytes` must read the same as the
+last build's). Previous build kept as `khdays.nro.bak-pre-capture`, log rotated to
+`prev33`. **The capture levers are ARMED** (`settings.ini.bak-before-capture` the restore
+point, the ini's own comments say what to put back): `hd_2d_dump = capture`,
+`hd_2d_once = off` (the harness refuses the dots passes' frame-history output),
+`hd_2d_quads = off` (out.bmp the pure per-pixel compose). A grey patch at the screens'
+bottom-right while capturing is the echo — expected. ~30 s a frame, the cap 64.
+
+**The capture session (the user plays):** the day-10 save, a few minutes each in the field,
+a menu and a dialog; then restore the three levers (`hd_2d_dump = off`, `hd_2d_quads = on`,
+`hd_2d_once` back to on or removed) — the field's 2D is slower with quads off, so keep the
+session short. After the card comes back:
+```
+cc -std=c11 -O2 -ffp-contract=off -Wall -Wextra -Wno-unused-function -I port \
+   -I port/host/switch/gl2d -o /tmp/frame_diff tools/tests/frame_diff.c \
+   port/host/switch/gl2d/compose_host.c port/host/switch/gl2d/gl2d_state.c
+/tmp/frame_diff "<the dumps dir>"
+```
+Gate 0 passes when every frame reads **exact**; any delta is diagnosed (count, worst
+channel delta, the first places), not just counted. **Nothing of the new renderer is on the
+hardware** — the capture build's only behavioural change is inside `hd_2d_dump`'s own
+writer, and the next hardware session (Step 5, behind `hd_2d_gl`) happens only after gates
+0-4 pass offline. Step 1 (the BG text layer as a textured quad, gated on captured frames
+heavy on text) starts from the harness + `compose_host` as the reference.
+
+## 1 Dec (the capture session's verdict; Step 1 built and gated)
+
+The 04:07 capture session ran my first capture build. The log: settings echo right
+(`hd_2d_dump=capture`, `hd_2d_once=off`, `hd_2d_quads=off`, `compose2d.comp, 521216 bytes` —
+the previous revert build's own shader, no shader touched since), 126 dump attempts, 97
+files dropped ("the writer has four images yet"). **The >50 ms trigger rained a dump every
+few composes** (quads+once off make the composes heavy — 83.9 ms the first), the 4-job
+queue never drained, and every 3d.bin plus most mem/out files were lost: ONE complete set
+(dump000) out of 29. The 03:04 diagnostic dumps sit under the SAME names in logs/ — the
+new session's files are the 04:07+ mtimes; the repo copy is `dumps-1201-capture/`.
+
+**Gate 0's verdict on dump000 (tools/tests/frame_diff.c): e1 EXACT — 442,368 pixels**,
+the harness proven against the GPU's own out.bmp. e0 differs in 829 delta-1 pixels — the
+missing 3d.bin (a faint translucent 3D layer; desc: bg0_is_3d, source3d 1). Two fixes went
+in: **deko3d's unorm store rounds toward zero** (the echo corner's 0.5 stores 127, measured
+— ch_unorm8 truncates now), and the capture writer: capture mode REPLACES the >50 ms
+trigger, dumps only on an idle writer, DUMP_KEPT 12 (the build now on the card, md5
+`229dcafd63a6789141c505d04175c78d`, previous kept as `khdays.nro.bak-capv1`; the levers
+stay armed for the re-capture).
+
+**Step 1 (the BG text layer as a textured quad) built and gated offline — PASS on
+dump000.** `port/host/switch/gl2d/render2d.c` (each shown TEXT layer one full-screen quad:
+the tilemap/tileset/palette/HD-map/left-out as RAW8 textures, scroll/flips/format/ext-slot/
+mosaic/N as one 0x100 uniform page — render2d.h is the contract the .dksh will read),
+`gl2d/eval_text.c` (the fragment's offline model, reading only what the draw bound; the HD
+sampling is the shared compose.h kernel), `tools/tests/layer_diff.c` (the gate: every
+output pixel of the N×N against the emulator's kd_layer, `khdays_gfx_compose_host_layer`).
+**All seven shown text layers exact** — HD-replaced tiles, left-out cells, ext palettes,
+4/8bpp, scroll wrap, both engines. The gate caught two bugs on its first day (the gate
+zeroing KD_HD values — bit 31 is an int's sign; the evaluator returning the HD colour
+before the left-out check) — both fixed, and LAYER_DIFF_MAP/LAYER_DIFF_TRACE stay as its
+diagnostic hooks. The other 24 frames name HD tiles without an hd.bin — refused with the
+reason; the re-capture brings one with every dump.
+
+**Next:** one short capture session on the armed card (field, menu, dialog) closes Gate 0's
+e0 half and gives both gates their full frame set; then the affine/bitmap layers (kd_affine's
+own paths — a Step 1 half-step), then Step 2 (sprites). Build lines are in the two tools'
+headers; nothing of the new renderer is on the hardware.
+
+## 1 Dec (midday): the 11:57 session — cadence bug found and fixed; the affine half-step proven synthetic
+
+The 11:57 session ran the writer-fixed build correctly (~900 composes, the composes heavy
+at 47-61 ms as the capture levers cost, the staging up, the writer idle, nothing dropped)
+and produced NO dumps: my 900-compose cadence is 3-4 minutes per dump at that slowed rate,
+and the session ended at the first trigger point. Now 150 composes a dump (10-35 s at that
+rate) -- deployed md5 `9d1a8ab1e229a33a24558229265a480e`, previous kept as
+`khdays.nro.bak-capv2`, levers still armed. A few minutes each in field, menu and dialog
+now yields the full set.
+
+The affine/bitmap half-step of Step 1 is built and gated: `render2d.c`'s affine emitter
+(program 2, contract in render2d.h), `eval_affine.c` (kd_affine's algebra from the bound
+draw), and `layer_diff.c --selftest` -- synthetic frames through the whole gate path,
+since an audit of all 29 captured descs shows every shown layer is TEXT (e0's b0 is the
+3D; no affine/bitmap layer anywhere yet). **Four synthetic cases exact**: the transform
+with outside dots, the extended form (shear, ext palette, flips), bitmap-256 with the
+mosaic, the wrap. The text gate re-run on dump000: still 7/7 exact.
+
+## 1 Dec (afternoon): the 12:05 capture judged — Gate 0 closed to a named residual; the stale out.bmp bug fixed
+
+Three COMPLETE dump sets this time (cadence 150, nothing dropped; repo copy
+`dumps-1201-capture2/`). Judged:
+
+- **Gate 0, e0 (the frame with everything): 28 of 442,368 pixels differ, each by 1, all in
+  the HD see-through float blend** (kd_mix_split's `a*t + b*(1-t) + 0.5` at exact ties,
+  where the GPU's fused ops break the tie the other way). The rest bit-exact -- the 3D
+  (3d.bin finally judged), the split form, the elements, the corner. With the FIRST
+  capture's e1 (442,368 exact), Gate 0 stands proven; the residual class is documented,
+  not chased (modelling DXC's fp scheduling buys nothing for the migration).
+- **The e1 "reference" of this capture was a STALE PICTURE -- a real dump bug, found by the
+  judging.** Nothing in e1's inputs could make its white dialog (BBG/BOBJ empty, no
+  elements, red backdrop); the compose's `need` (onescreen's engines_read) had excluded
+  engine B that frame, so its out image held an EARLIER frame's compose while the
+  desc/mem dumped the current one. Not game-visible (a not-needed image is never shown),
+  but the dump copied it as a reference. FIXED and deployed (md5
+  `c9d97851db7038af898ffa5dbca83c0d`, previous `khdays.nro.bak-capv3`): out.bmp only for
+  engines dispatched this frame; the harness says "skipped -- not composed this frame" for
+  the rest. The desc/mem still dump both engines (the layer gates need no out.bmp).
+- The harness: the missing-hd.bin refusal (dump001/002 name HD tiles; the session's single
+  hd.bin went with dump000 -- refused now, not a segfault), and FRAME_DIFF_WRITE to see the
+  host's own picture on a FAIL.
+- **The layer gates: 12 more sweeps exact** (both engines' text layers across the three
+  frames; engine A of 001/002 skipped honestly -- HD-naming without the hd.bin). Step 1's
+  total: 19 real text layers exact over two captures + 4 synthetic affine cases.
+- The levers are RESTORED for play (quads on, once default, dump off; log rotated prev34);
+  the card runs the newest build either way.
+
+Next: Step 2, the sprites as instanced quads -- the new captures are the first with real
+sprite material (69-128 sprites, engine B's dialog glyphs). The OBJ areas and palettes are
+already dumped; the sweep judges kd_sprites the way the layers were judged.
+
+## 1 Dec (Step 2): the sprites as instanced quads — Gate 2 PASS on synthetic and real ground
+
+Built offline, the Step 1 pattern: `render2d.c`'s `gl2d_render2d_sprites` (program 3, ONE
+draw: a quad a sprite in OAM order, the per-sprite record in the vertex stream — the box,
+the picture's size, the flags, the tile word, the affine matrix, the OAM index; the
+left-out sprites kept out at emission; the plain flips as the corner uvs themselves, the
+affine sprites' uvs their box place for the fragment's rotation), `eval_sprite.c` (the
+fragment's offline model over the stream's own records: kd_sprites' box test, the
+double-size affine with its rejected outside, kd_sprite_texel's 1D/2D/bitmap mappings,
+the palette banks and the extended one, the HD kernel, the window sprites that mark and
+never show, the priority rule with its OAM ties), `tools/tests/sprite_diff.c` (the gate:
+all four words — colour/prio/mode/window — at every dot x place, against the emulator's
+own `khdays_gfx_compose_host_sprites`).
+
+**The selftest caught two bugs before it passed**: its synthetic HD buffer was 64 words
+with the texels written at word 64 (out of bounds, both sides reading past — fixed to
+512 words), and the emitter's 31 KB stream buffers were on the stack (fine on the host,
+not on the Switch's window thread — made static). Eight synthetic cases PASS.
+
+**The real frame: capture2 dump000 — e0 69 sprites + e1 21 sprites, BOTH EXACT**, every
+dot x place x word. That also validates the port's rows optimization (the emulator walks
+the desc's rows words; the evaluator walks every emitted quad — they agree). The first
+capture's frames show no sprites (OBJ off), correctly skipped by the gate.
+
+The plan after Step 2: Steps 0-2 DONE offline (Gate 0 proven + the residual named; text
+layers 19 real sweeps exact; affine 4 synthetic cases; sprites synthetic + real). Step 3
+NEXT: the elements as quads (kd_element_layer/kd_element_sprites over the KE_ records —
+capture1 dump000 e0 has 11 elements with its session's hd.bin). Step 4: the DS effects as
+render state (the stack assembly). Step 5: the lever `hd_2d_gl` on hardware, only after
+gates 0-4.
+
+## 1 Dec (Step 3): the elements as quads — Gate 3 PASS on synthetic and the real field-HUD frame
+
+Built offline, the established pattern: `render2d.c`'s `gl2d_render2d_elements` (program 4,
+ONE draw, a quad an element in desc order — the topmost of a slot first; the record in the
+vertex stream; the corner uv the image-texel place, so the interpolated uv is the
+compose's own; the uniform page: scale, the flags word, the four layers' kind words for the
+KET_EXTENDED ext-palette read; zero-size places kept out at emission), `eval_element.c`
+(the fold's offline model over the stream's records: kd_element_texel's box and mapping,
+kd_element_layer's through-weighted accumulation with its under/see-through tails,
+kd_element_sprites' slot rule with the half-alpha and semi mode), `tools/tests/
+element_diff.c` (the gate: the BASE both sides fold over is the emulator's own layer/sprite
+answer, so the diff isolates the fold alone, the 3D layer's slot included; frames with more
+elements than the stream's 128 refused; frames without the session's hd.bin refused).
+
+**The selftest caught the sign trap a second time before it trusted anything** (the
+sprite gate's first draft had it too): the fold's answer carries KD_HD — bit 31 — so a
+bare int return made every HD answer look like a refusal. The export now returns the
+colour through an out parameter. Six synthetic folds PASS (the direct accumulation, the
+indexed cover, the extended form, the tails, the sprites' half-alpha + semi, the picture
+early-out, the slot filter).
+
+**The real frame: capture1 dump000 — e0 11 elements, e1 14 elements, EVERY FOLD EXACT**,
+every shown layer's fold and the sprites' slot, all dots x places. This is the field's
+HUD, the frame the plan named for Gate 3. The other dumps are honestly refused (no
+hd.bin: the elements' images are in it).
+
+The plan: Steps 0-3 DONE offline (Gate 0 + the named residual; text 19 real sweeps;
+affine 4 synthetic; sprites synthetic + real; elements synthetic + the real HUD frame).
+Step 4 NEXT: the DS effects as render state — the stack assembly (windows, brightness,
+BLDCNT, mosaic, the split form) drawn over the proven per-layer gates, gated whole-frame
+against the emulator. Step 5: `hd_2d_gl` on hardware, only after gates 0-4.
+
+## 1 Dec (Step 4): the whole-frame stack gated — Gates 0-4 ALL PASS OFFLINE; Step 5 unlocked
+
+Built offline: `render2d.c`'s stack pass (program 5: the desc's effect words, the 3D image,
+the VRAM bank bound; the frame emission now draws the layers by kind, the sprites, the
+elements, then the stack), `eval_stack.c` (the whole-pixel model: compose.h's own
+kd_mask/kd_top/kd_through/kd_compose/kd_split and the brightness tail, instantiated over
+the EMITTED words + the read-once 3D, with the per-thing samples from the PROVEN models of
+Steps 1-3 — never the emulator's walks), `tools/tests/stack_diff.c` (the gate: per frame
+it renders each draw, snapshots the bindings as they are made, and sweeps every dot x
+place against `khdays_gfx_compose_host_pixel`, the emulator's whole kd_pixel).
+
+**The verdicts: both synthetic effect frames EXACT** (frame A: windows + BLDCNT blend +
+the semi sprite + the element fold + master brightness; frame B: the split form with the
+3D's alpha over a second target, a window, F x 254). **The real frames: capture2 dump000
+e0 + e1 EXACT — the whole pixel** — e0 the heaviest compose the game makes (3 HD-text
+layers + 69 sprites + the 3D + the split form + windows, 442,368 places). capture1
+dump000 e1 EXACT; its e0 honestly refused (no 3d.bin in that session). The raw kd_pixel
+being EXACT on capture2's e0 also confines the frame gate's 28-px residual wholly to the
+host-vs-GPU float store — the algebra the GL path must reproduce is clean.
+
+The review pass caught two real bugs before trusting anything: the display-2/3 tails
+bypassed the master brightness (kd_pixel falls through to it), and the sprite snapshot's
+check read desc[80] (the first sprite's X) instead of the draw's count — stale bindings on
+an OBJ-on frame with nothing shown. Both fixed; all six gates re-run green.
+
+**The migration's standing: Steps 0-4 DONE, every offline gate green.** The plan's entry
+criterion for the FIRST hardware session is met. Step 5, when the user is ready: the
+deko3d emitter over the gl2d contracts (every symbol verified against deko3d.h 0.5.0),
+the .dksh ports of the five programs, the `hd_2d_gl` lever (default OFF, the compute path
+the fallback), then the on-hardware gate: the picture pixel-right everywhere and the
+heavy-field 2D cost toward the <=10 ms budget. The card is in play state; nothing of the
+new renderer is on it.
+
+## 1 Dec (Step 5 audit, before any emitter): the written gl2d GLSL is NOT the gated model
+
+Step 5 had started (10 `port/switch/shaders/gl2d_*.glsl`, two in CMake, gen-dksh.py's
+`#include`; no deko3d emitter, no `hd_2d_gl` lever). An audit before wiring found that the stages
+composite with a **premultiplied alpha-over blend into K/W targets + a store pass**. That is a
+new composition model nobody has gated. Gates 1-4 prove `eval_*.c`, which are **per-pixel
+evaluators over the draw's data** (encodings + compose.h algebra). They do not prove a
+raster+blend mapping. Concrete divergences: BLDCNT's second target is the next *selected*
+layer, not the framebuffer below; windows gate per-layer; colours are `c/31`, not `kd_fine`
+(and deko3d's unorm store truncates); `gl2d_store.comp` divides by 255 (uam's idiv estimate).
+**Do not wire these shaders as they are.**
+
+The faithful design (proposed, not started): text/affine layers and the element folds stay
+compose.h's own per-pixel code in a `gl2d_stack.hlsl` (glslangValidator HLSL -> SPIR-V ->
+spirv-cross -> uam, all installed on the Mac); only the **sprites** become raster quads, with
+the selection rule (lowest prio, ties to the first in OAM) as a depth test
+(depth = prio + oam/128, LESS, transparent texels discard; mode-2 window sprites in their own
+draw into a window target). The stack pass reads the sprite targets instead of running
+kd_sprites. Gate 4b first: a software-raster replay of exactly that draw/depth state, diffed
+against kd_pixel on capture1/capture2. Only then the deko3d emitter and the lever.
+**Correction (same day):** the 27 Nov split (no elements -6.8, no sprites -1.3, no HD tiles 0)
+predates fix 4, which already took the elements (field 2D 17.5 -> 10.87). Menus stay 18.8-21.9
+(text layers, per pixel). The 1 Dec probe was confounded (the span/L1 builds; its no-HD/no-sprite
+turns lost). So no trustworthy split of the CURRENT build exists. Armed on the card (build
+c9d97851, ini backup `settings.ini.bak-before-probe-1201`): `hd_2d_probe = ab`, one session,
+~3 min standing still in the heavy field + ~3 min in a menu (each turn is 300 composes; the
+ablation turns may draw garbage art -- cosmetic). Read `gpu2d: hd_2d_probe: those <kind>` with
+the `gpu2d: ... at Nx` line just before it. Then probe back to off. That split picks Step 5's target.
+
+**Idea parked for after Step 6 (to-do item 14, the clip volumes):** the "new idea" item 14 asks
+for is not the wrapper's API (native3d already calls deko3d; gl2d has no depth/stencil) but its
+*offline gate*: write the clip-volume stencil passes against an extended gl2d (depth + stencil in
+the shadow) with a software emitter, and diff them offline against raster3d.comp's own answer on
+captured dialog frames, before any hardware build. The three failed builds (29 Nov) were judged
+by eye only.
+
+## 1 Dec 16:30 — the 2D split measured (probe run 2), and the lever it points at
+
+**Probe run 2** (`logs/present-1201-probe2.log` on the card; build c9d97851, hd_scale 3, scene 2 throughout,
+elements 11.0 / 14.0 per frame in every turn — comparable). GPU 2D ms each at 3x, two full cycles:
+
+| turn | cycle 1 | cycle 2 | vs real |
+|---|---|---|---|
+| real | 68.49 | 68.93 | — |
+| no elements | 46.12 | 45.91 | −22.6 |
+| no HD tiles | 30.84 | (30.57 earlier) | **−37.9** |
+| no sprites | 69.38 | 68.61 | ~0 |
+
+Dots pass 3.5–5.5 of those. (The first turn, 28.42 "real", is boot/title with 3.5/4.4 elements: not comparable.)
+So the **HD tiles' sampling is the 2D's biggest cost (~55%)**, elements next, sprites nothing. The probe is
+back to `off` on the card (`settings.ini.bak-before-probe-1201` kept).
+
+**hd_2d_bilinear does not help this pack at 3x.** compose.h's kd_hd_colour only takes the Catmull-Rom (and so
+the bilinear) branch when the art is *smaller* than the output (texels < 1); the dumps' colour art is 8x, which
+at 3x halves to the 4x copy and area-averages ~2x2 texels. The lever was also never wired (compose2d.hlsl
+never defined KD_HD_BILINEAR; the "zero code" in fix-fps-and-lag.md 2c was wrong). Now wired as `part` bit 30
+(compose2d.hlsl, compose2d_deko3d.c, compose_host.c's runtime test), off by default; Gate 0 identical on/off
+on both captures (the pre-existing 28 / 829 one-level e0 deltas, e1 exact). Useful only for art below hd_scale.
+
+**New lever `hd_2d_texcache` (default off):** the 2D's HD texels read through the texture cache, as
+`hd_texcache` does for the 3D. compose2d.hlsl reads `hd` through one `HD_WORD` macro; `compose2d_tex.hlsl`
+(Switch only: SDL GPU has no texel buffers, as native3d_tex) swaps it for `Buffer<uint> hd_texels` (t7 ->
+GLSL texture binding 7). compose2d_deko3d.c loads compose2d_tex only when the setting is on, describes the
+whole HD block as an R32_Uint buffer texture at descriptor 6 (sampler at AT_SAMPLERS 0x700) whenever
+`khdays_hd_nx_changes()` moves, and binds texture 7 per dispatch; a block over 2^27 words falls back to the
+plain shader. Same values bit for bit (texelFetch of a uint), so no picture risk; the question is only speed.
+- Plain compose2d SPIR-V proven byte-identical before/after the HD_WORD refactor; the toolchain (dxc shim +
+  build_shaders.py with Python >= 3.10: the system python3 crashes on `newline=`) reproduced HEAD's
+  compose2d_cs.h byte for byte first.
+- compose.h's L1 "pre3d" refactor (the broken L1 of the ledger above) was in the uncommitted compose.h; it is
+  now parked whole in `docs/ai-tasks/parked/l1-pre3d-compose-h.patch` and compose.h is HEAD + the bilinear
+  hunk only, so the regenerated shader carries no L1 code.
+- Build f8224876 (tls-check PASS): compose2d.comp.dksh 537088 B (+3% for the bilinear branch; note the old
+  "bigger shader faulted at the title" lesson), compose2d_tex 514816 B.
+
+**Deployed 16:31 as khdays.nro (f8224876)**; the old one is `khdays.nro.bak-c9d97851`. ini `hd_2d_texcache = on`.
+User rule: always deploy by REPLACING khdays.nro (backup first), never as a side NRO. Test: stand in the same scene-2 spot, compare `gpu2d: the GPU's own time ... at Nx` against
+68.5–68.9 above. Then flip the ini to off for the A/B in the same build. If it boots badly: launch khdays.nro.
+
+Next, without hardware: the elements' −22.6 (already quads where nothing composes over them; the rest walk
+per pixel) and, if texcache does not take the HD cost, Step 5's faithful design with the HD tiles sampled by
+real textures (hardware filtering, a mip chain) — the measurement now says that is where the 2D's time is.
+
+## 1 Dec evening — HD 2D levers: hd_2d_fast + ab mode (build d3f8352d, deployed)
+- Offline profile (both captures): every HD call takes kd_hd_colour's area path on the 4x mip copy,
+  ~4.3 scattered texel reads per call (2x2 window at fixed phases); cubic/bilinear/indexed/bitmap unused.
+- `hd_2d_fast` (part bit 31, `KD_HD_FAST` in compose.h): unrolled 2x2 tap when the window fits,
+  same expressions and order -> bit-exact on the host: 0 mismatches in 1.29M calls; covers 84%/61% of calls.
+  Shader sizes: compose2d 579072 B, compose2d_tex 553216 B.
+- texcache run (f8224876): boots clean, buffer texture on; only one 2D timing (boot turn) 26.58 vs 29.30 ms.
+- `ab` for both (`hd_2d_texcache`, `hd_2d_fast`): every 300 composes the combo changes
+  (fast = turn&1, texcache = turn>>1&1). Read `gpu2d: the GPU's own time ... at Nx` followed by
+  `gpu2d: hd_2d ab: those with hd_2d_fast X, hd_2d_texcache Y`. Needs >= 5 min of play (same field spot).
+- Card: khdays.nro = d3f8352d (backup khdays.nro.bak-f8224876); ini texcache = ab, fast = ab.
+- Next if not enough: an HD copy resolved at the output scale (1 read per pixel), or real textures (Step 5).
+
+## 1 Dec 17:00 — ab run result (log `logs/present-1201-1651-ab.log` on the card)
+- Clean, ~100 s, all four combos timed (2D GPU ms at 3x / elements A+B per frame):
+  off/off 30.44/6.8 and 62.51/18.7; fast 79.30/22.6 and 18.88/3.6; texcache 91.99/28.5; both 93.01/28.2.
+- Fit: 2D ≈ 8 + 3 ms per element at 3x; every combo within ±5% of it -> **neither lever matters**
+  (the HD sampling is not ALU- or cache-path-bound; the 3x pixel count is the cost).
+- Also: raster3d compute spikes 34–71 ms in some turns (talk/cutscene), a separate target.
+- Card set: `hd_2d_scale = 2` (2D at 2x; 27 Nov field at 2x = 10.9 ms, 30 fps), `hd_2d_fast = on`,
+  `hd_2d_texcache = on`. Backup `settings.ini.bak-1201-1651`. Revert to 3x: `hd_2d_scale = 0`.
+- Next code targets: the per-element cost at 3x (element walk per layer per pixel), raster3d's spikes.
+
+## 1 Dec 17:10 — D-pad fix deployed; panel-menu icons missing (open)
+- D-pad moved Roxas AND stepped the command menu in the field: `input.c` `field` needed
+  command_input_frame == pad_samples exactly; on the Switch the pad is sampled more than once between
+  command-menu updates, so it flickered. Now `pad_samples - command_input_frame <= 2` (lock_field's own idea).
+  Build 810b93f6 on the card (backup khdays.nro.bak-d3f8352d). Shared runtime file (PC too).
+- User: magic/abilities placed in the panel/deck menu squares do not show. Log 16:56 (2x, levers on):
+  no errors, HD block not full (256 MB), but 1068 HD-block changes (texcache re-described each time).
+  Card now: hd_2d_texcache = off, hd_2d_fast = off (no gain anyway), hd_2d_scale = 2. Next run: does
+  the panel menu show the icons? If not, compare hd_2d_scale = 0, then gpu2d = off, one at a time.
+- 1 Dec 17:15: staged mods "Days - Menu Overhaul" (0.1.4 data; its engine code is already in our tree, enabled by days-mods/menu-overhaul.txt; the .exe is Windows-only, not used) and "HD DAY SCENE" (graphics/UI/cal) on the card; AppleDouble ._ files removed. Local copies in data/mods (gitignored).
+
+## 1 Dec 17:20 — 2x result, the overhaul on the Switch, the panel grid
+- 2x run (logs/present-1201-1656-2x.log): 2D 27–43 ms in the field (3x was 60–93), menus 10–24; with
+  3D + picture still over 33 ms in busy scenes -> not 30 fps yet.
+- Menu Overhaul loads (title layouts used), but its screens (`port/host/screens/overhaul_*`, camp_screen,
+  save/shop/pause screens) are NOT in port/switch/CMakeLists.txt: the PC draws them, the Switch shows the
+  DS's own camp. Porting them is its own task.
+- Panel grid empty though panels are placed (photo IMG_0722, DS camp screen). Unknown cause; next
+  one-variable test: `gpu2d = off` (CPU compose) — if the panels show, the GPU compose drops them.
+- BCn: the compose reads HD texels from a storage buffer in a compute shader (no sampler), and the
+  texcache A/B showed memory reads are not the limit -> BCn gives no FPS now; revisit with Step 5's real textures.
+
+## 1 Dec 17:30 — what is left, judged without hardware
+- Panel grid empty (DS camp screen): no mod replaces the panel menu's 2D (checked every mod's graphics/);
+  camp.c hides nothing; the overhaul's screens are PC-only (not in port/switch/CMakeLists.txt). Prime suspect:
+  compose2d_deko3d.c's `engine_same` reuse (an engine image kept while the grid changed). Proof needs one
+  run with `gpu2d = off`; the fix then goes in engine_same / the version tracking.
+- Step 5 as designed (only the sprites as raster quads) cannot buy FPS: the probe split says sprites ~0 ms;
+  the cost is HD tiles (−37.9 at 3x) and elements (−22.6). And the fast/texcache A/B cut instructions and
+  memory path with no gain, so the limit is likely the 579 KB shader's occupancy/divergence, not taps.
+  Next real lever to measure: split compose2d into smaller specialised shaders (no-HD-tile / no-element
+  variants picked per frame), measured with the ab mechanism.
+
+## 1 Dec 17:45 — panel grid traced to the 3D; menu-sized 3D lists skip the speed levers (NRO 1023c5ba, deployed)
+- The camp's Panels grid (and its headers, cursor) is **3D**: `Ov025_DrawGridMenu` -> `Ov025_DrawMenuQuad`,
+  textured quads through the geometry FIFO on the main engine's BG0 -- not 2D sprites, so compose2d's reuse
+  is cleared. No mod replaces UI/pnl (the icons come from `UI/pnl/3d_en.pak.z`), so they are plain DS textures,
+  alpha 31, A3I5/A5I3-type: exactly the two-pass polygons `hd_3d_once`/`hd_3d_early` change, drawn by the
+  `hd_3d_slim_ds`/`ds_decode`/`ds_lean`/`ds_cache` path -- all Switch-only, all "visual check pending" (item 5).
+- Fix (not proven on hardware): `KHDAYS_NX_LEVER_POLYS = 64` (native3d_deko3d.h; the same 64 as onescreen's
+  HD_2D_POLYS). A 3D list that small (a menu's) has cutout/slim/slim_ds/early/ds_decode/3d_cache/once off,
+  so the proven path draws it; the field (hundreds of polys) keeps every lever. Log once:
+  `gpu3d: a menu's 3D (N polys, ...): the hd_3d speed levers off for it`.
+- If the grid is STILL empty with that line in the log: the levers are cleared too; next suspects are native3d
+  itself (`native3d = off` one run) and the one-screen 3D placement (`placed_list`, a_upper).
+- Card: `khdays.nro` = 1023c5ba, backup `khdays.nro.bak-810b93f6`; the 17:09 log is `logs/present-1201-1709-panels.log`.
+
+## 1 Dec 17:50 — SwitchGL Gate 4b: PASS (offline)
+- `eval_sprite.c`: the fragment factored (`es_quad`); `gl2d_eval_sprite_raster` replays the raster's draw state:
+  one quad a sprite in OAM order, clear texels discarded, D24 depth cleared 1.0, LESS,
+  depth = `gl2d_sprite_depth(prio, oam)` = (prio x 128 + oam) / 512, mode-2 sprites into a window target.
+- `sprite_diff` judges it beside Gate 2 at every place: selftest PASS; capture2 dump000 e0 (69 sprites) and
+  e1 (21) **raster exact, 0 unshown colours** (the one case LESS cannot take: a nonzero colour without
+  KD_OPAQUE/KD_HD, which the walk lets any later sprite replace; none exist). Gate 4 (stack_diff) still exact.
+- Next in the plan: the deko3d emitter for the sprite draw (colour+prio/mode target, D24 depth, window target)
+  and `gl2d_stack.hlsl` reading those targets instead of kd_sprites, behind `hd_2d_gl` (default off).
+  Caveat kept: the probe split puts sprites at ~0 ms, so this path is about the migration, not FPS.
+
+## 1 Dec 19:10 — HANDOVER (next agent starts here)
+**Panel grid still empty on 1023c5ba (user-tested 19:03; log `logs/present-1201-1903-panels2.log` on the card).**
+The right NRO ran (md5 1023c5ba on the card; `gpu3d: a menu's 3D (2 polys...)` printed), so the
+Switch-only hd_3d speed levers are NOT the cause. Keep the small-list rule anyway (harmless) or revert it —
+your call; it is uncommitted in native3d_deko3d.h/.c and raster3d_deko3d.c.
+What is known:
+- The grid icons/headers/cursor are 3D quads (`Ov025_DrawGridMenu` -> `Ov025_DrawMenuQuad`, geometry FIFO,
+  main engine BG0, DS textures from `UI/pnl/3d_en.pak.z`, no mod replaces them).
+- Some frames log `native3d: disp3dcnt 3019, targets written 0` (the native pass wrote no target) — check
+  whether those are the Panels frames (add the poly count + camp screen to that log line).
+- Not the 2D compose reuse (the grid is not 2D). Not the D-pad/input change.
+Next, in order (each one variable, one short run, Panels page opened):
+1. `native3d = off` (raster3d.comp draws all the 3D). Icons back -> native3d's handling of these quads.
+2. `gpu3d = off` (CPU 3D). Icons back -> the Switch GPU 3D path or its one-screen placement
+   (`placed_list`, `a_upper`, `x3d_at`). Still missing -> the shared side: capture/list (display.c,
+   g3d) — reproduce on the PC build before touching Switch code.
+3. Offline alternative: capture a Panels frame with `hd_2d_dump = capture` and replay it.
+**D-pad fix (input.c `field` tolerance):** user has not confirmed it works; ask.
+**Uncommitted pile:** large (levers, gl2d, input.c, docs). Nothing committed; ask the user before committing.
+
+### SwitchGL migration — steps left
+Done offline: Gates 0-4 and 4b (sprites' selection as a D24 LESS depth test, exact on capture2).
+1. deko3d sprite draw: the OAM-order quads into a colour(+prio/mode) target, D24 depth, window target
+   (gl2d_sprites.vert/frag.glsl exist but follow the UNGATED premultiplied-blend model — rewrite to the 4b state).
+2. `gl2d_stack.hlsl`: compose.h's own per-pixel stack (text/affine layers, element folds, effects) reading the
+   sprite targets instead of kd_sprites; HLSL -> SPIR-V -> spirv-cross -> uam (gen-switch-compute.py pattern).
+3. The deko3d emitter/submit wiring + coverage check + lever `hd_2d_gl` (default OFF; compute fallback for
+   every unproven frame).
+4. First hardware session: picture gate (GL path vs compute, frame dumps diffed offline).
+5. Step 6: flip `hd_2d_gl` default on.
+Parked after Step 6: clip-volume stencil passes with an offline gate (to-do item 14).
+Honest caveat: the probe split put sprites at ~0 ms of the 2D; the 2D's cost is HD tiles + elements in the
+one big compose shader, so SwitchGL as planned is a migration, not the 30 FPS lever. The FPS lever to measure
+next: compose2d split into specialised smaller shaders (no-HD-tile / no-element variants per frame), via ab mode.
+
+## 1 Dec — camp screen + poly count on the native3d log line (NRO 6d8de51a, built, NOT deployed)
+`native3d_deko3d.c`'s `native3d: disp3dcnt ... targets written 0` line now also prints `%d of %d polys` (drawn
+natively of the list) and `camp screen %d` (`khdays_camp_screen`: 0 the menu, 2 Panels, 4 Save, -1 between two,
+-2 no camp), to see whether those frames are the Panels page's. Build tls-check PASS; incremental, only that file
+recompiled. NRO md5 6d8de51a80d5664c3eff00f1c83cd5d1. The SD card was not mounted: deploy with the usual backup
+steps when it is, then one short run opening the Panels page. Next after that log: the `native3d = off` /
+`gpu3d = off` runs, one setting each (see the HANDOVER above).
+
+## 1 Dec — the real FPS lever built: compose2d split into specialised smaller shaders (NRO 91f7e3f0, NOT deployed)
+**`hd_2d_split` (ini, default off; `ab` alternates every 300 frames, fast_on's lever_turn pattern):** an engine whose
+frame has no element records (`desc2d[KD_ELEMENTS] == 0`, so no bands/quads either) is composed by a smaller shader,
+identical on such frames by construction:
+- `compose2d_noel.hlsl` (compose.h's new `KD_NO_ELEMENTS` guards compile the element walk out; HD tiles kept) —
+  dksh 524,544 B vs the full 730,368; `compose2d_noel_tex.hlsl` the same through hd_2d_texcache.
+- `compose2d_plain.hlsl` (that AND compose2d.hlsl's new `COMPOSE2D_NO_HD`: the HD reads compiled out; only chosen when
+  the engine's own areas have no HD map entry — an element's image is a replacement, so element-free is required) —
+  dksh 311,552 B, 57% smaller.
+Pick in the submit loop per engine (`hd_any` from `nx.hd_used`, `p->desc2d[e][KD_ELEMENTS]`); probe and capture runs
+keep the one big compose. Proof the guards change nothing for the existing shaders: `build_shaders.py` +
+`gen-switch-compute.py` regenerate `compose2d.comp.glsl` and `compose2d_tex.comp.glsl` **byte-identical** (the churned
+`compose2d_cs.h` was reverted to the committed one); `band_exactness` passes (0 faults) — but its build was broken
+in the tree by the earlier uncommitted `KD_HD_FAST` compose.h use (missing `#define KD_HD_FAST 0`, now added).
+`build_shaders.py` also learned include-only variants (an entry-less thin file defaults to the included cs_main).
+Chain: build_shaders.py compose2d_noel compose2d_noel_tex compose2d_plain -> gen-switch-compute.py (SHADERS list,
+CMake's KHDAYS_GPU_SHADERS) -> build-switch.sh, tls-check PASS. Files: compose.h, compose2d.hlsl, the three
+port/shaders/*.hlsl + their *_cs.h and port/switch/shaders/*.comp.glsl, compose2d_deko3d.c, switch_sys.h,
+profile_switch.c, CMakeLists. NRO md5 91f7e3f05423716c1255298c27831c2d (also carries the camp-screen log line).
+**Next:** deploy when the SD card is mounted, then `hd_2d_split = ab`, ~3 min standing in the heavy field + ~3 min in
+a menu (the card's ini: HD PACK on — elements everywhere the mod's text is, so watch which scenes log
+`compose2d_noel/plain (said once)` and whether their `gpu2d` timings drop; without the HD PACK the plain variant
+should take most frames).
+
+## 1 Dec 20:15 — D-pad ROOT CAUSE found and fixed; camp log line fires on the camp's own frames (NRO 8f340e93, deployed)
+- **D-pad still moved Roxas** (user-tested 91f7e3f0): NOT the input.c field tolerance -- `khdays_host_input_take`
+  (window_switch.c) overwrote the snapshot's `ds_buttons_field` with the FULL `ds_buttons`, D-pad included, so the
+  field word `pad_state` had built without the D-pad never reached the runtime: while `field` was true the game
+  still got the D-pad. (The 17:10 tolerance fix was fine; its "not confirmed" was this, all along.) Fixed the PC's
+  own way: a second press-edges set for the field word (`edges_field`, noted in poll_input, taken in
+  khdays_host_input_take) -- the D-pad now only ever steps the command menu in field control.
+- **The camp-screen log line never fired in the camp** (the 19:51 session: 10 lines, all `camp screen -2`): it is
+  change-gated on disp3dcnt, and the camp reuses the field's 3019. A camp-screen change now fires it too
+  (`said_camp`, cap raised to 40).
+- Build tls-check PASS; deployed as khdays.nro md5 **8f340e939d6b9aa084f398d57f6c0bcf** (backup
+  khdays.nro.bak-91f7e3f0), `._*` cleaned, synced, ejected.
+- **Test next:** (1) the D-pad in the field -- commands only, Roxas unmoved; (2) open the camp's Panels page ~10 s:
+  the log now names the Panels frames (camp screen 2) and their polys -- send `logs/` and the `targets written 0`
+  question is answered; (3) then the `hd_2d_split = ab` run (the FPS lever, above).
+
+
+

@@ -1,0 +1,278 @@
+# SwitchGL migration — native raster rendering for khdays-port
+
+**Status: PROPOSED (2026-12-01), not started.** This is the architectural answer to the
+heavy-field performance problem, written after the L2-quads campaign's band mechanism and the
+span-raster3d rework both failed and were reverted (see HANDOFF.md "1 Dec: an honest failure
+ledger"). The lesson from those failures is baked into every step below: **verify correctness
+offline before any hardware session, keep a working fallback, change one thing at a time.**
+
+## The problem, precisely
+
+The port emulates the DS's 2D compositing **per-output-pixel in a compute shader**
+(`port/shaders/compose2d.hlsl`'s `kd_pixel`, shared CPU/GPU in `port/gfx/compose.h`). Every
+output pixel walks the full BG-layer stack, the element records, and the sprite table, sampling
+HD texels. At 3x (768x576 = 442k pixels) or 4x upscaling that is the dominant frame cost.
+
+Two structural facts make this unfixable *within* the emulation model:
+
+1. **The "compose once a DS dot" optimization is disabled by construction.** The dots pass
+   (PASS_DOTS) marks a dot PRE_SAME only when nothing in it varies. But `KD_PLACE_USED()` fires
+   on every replaced-HD-tile sample (`compose.h:238, 253, 991`), so every dot that samples an HD
+   texel is forced PRE_EACH. The 2026-12-01 diagnostic (the `pre`-buffer dump) confirmed it:
+   **every dot is PRE_EACH, every composed-once colour is 0** — the once-a-dot path never runs.
+   You cannot make per-pixel HD sampling cheap by adding a cache on top of it.
+2. **The two attempts to optimize the emulation both failed.** The band mechanism (pre-render
+   elements into images, read as texels) kept the per-pixel compose for everything else and added
+   expensive full-block raster passes + sync (~770 ms composes, and a past-the-read correctness
+   bug). The span-raster3d rework introduced the green-dithered-box artifact. Both reverted.
+
+**The 3D is NOT the problem.** `port/host/switch/native3d_deko3d.c` already draws the DS's 3D
+polygons with the GPU's own triangle rasterizer (native vertex + fragment shaders). The 2D is
+the part still emulated per-pixel, and it is what this migration replaces.
+
+## The architectural answer
+
+**Render the 2D natively, as textured quads, through a GL-on-deko3d wrapper — the same approach
+jak-project-nx settled on.** The DS's 2D is, at its heart, textured quads: each BG layer is a
+tilemap sampled into a quad, each sprite is a quad, each element is a quad. The GPU's raster
+pipeline draws textured quads in hardware, for free. The port currently computes them per-pixel
+in software (compute), throwing away the entire raster/texture hardware advantage.
+
+This is "native" where it matters: the GPU does native raster work. The only non-native part is
+the thin CPU-side GL→deko3d command-emission layer, which jak measured as cheap (and which diffs
+state to emit only what changed). jak's own verdict, which we adopt: *"All remaining work goes
+through the dkgl wrapper, no new native renderers — extend the wrapper with the missing GL calls
+instead of rewriting."*
+
+### The wrapper we reuse
+
+Two candidates were evaluated:
+
+- **SwitchGLES** (`~/.local/share/deko3d-ref/github/switchgles/`): a complete, MIT-licensed
+  OpenGL ES 2.0/3.0 + EGL implementation on deko3d, 99.2% dEQP-GLES2 conformant. **Caveat:** the
+  local reference holds only the deko3d *backend* slice (`source/backend/deko3d/`); the GL/EGL
+  frontend (`context/`, the shader transpiler) is not in the trimmed copy. Using it means
+  fetching the full upstream repo.
+- **jak's `dkgl`** (`~/Desktop/jak-project-nx/game/graphics/deko3d_renderer/dkgl/`): a complete,
+  local, ~7,800-line GL-subset-on-deko3d layer with a **host-testable shadow-state + Emitter
+  split** (without an emitter, every entry point only updates the shadow — so the GL-side logic
+  is unit-testable on the host with no GPU). Exposes textures, FBOs, VBOs/VAOs, indexed/array
+  draws, blend/depth/raster state, UBOs, samplers. This is the more practical reuse: it is
+  complete, local, proven on hardware across three games, and designed for host-side testing.
+
+**Decision: build the wrapper on the dkgl model (shadow-state + Emitter, host-testable), reusing
+its code where the licence allows, and pull SwitchGLES's full frontend only if we need GL
+features dkgl lacks.** The host-testable shadow/Emitter split is the single most valuable design
+property — it is what lets us verify the GL renderer's *logic* offline, which is exactly the
+verification the band/span attempts lacked.
+
+## What the migration replaces, and what it keeps
+
+**Replaced (the per-pixel 2D emulation):**
+- `kd_pixel`'s per-pixel layer/element/sprite walk in `compose2d.hlsl` / `compose.h`.
+- The dots pass, the verdicts, the `pre` buffer, the once-a-DS-dot machinery — all of which exist
+  only to make per-pixel emulation affordable, and all of which is unnecessary when the 2D is
+  drawn as quads.
+- (The band atlas and the span rework are already reverted and stay gone.)
+
+**Kept (working, measured, or correct):**
+- `native3d_deko3d.c` — the native 3D rasterizer. Untouched. (Optionally ported onto the same
+  wrapper later for code uniformity, but that is a simplification, not a perf requirement, and is
+  explicitly OUT of the critical path.)
+- `tools/tests/band_exactness.c` — the offline exactness harness, the one durable result of the
+  L2 campaign. Its diff-the-two-forms methodology is the model for this migration's offline gates.
+- The dump/replay tooling (`dump_frame`, the `b2-*.py` decoders) — reused to capture real frames
+  for the offline comparison.
+- The current compute-emulation 2D — kept as the **reference** and the **fallback**, behind a
+  lever, until the native path is proven pixel-faithful on every layer type.
+
+## The target rendering model
+
+Each frame's 2D becomes a sequence of GL textured-quad draws with DS-correct state:
+
+| DS concept | Native mapping |
+|---|---|
+| BG text/affine layer | One full-screen textured quad; tilemap + tileset as GL textures; a GLSL fragment shader does map-entry -> tile -> texel -> palette. Scroll registers = UV offsets. |
+| BG bitmap layer | One textured quad sampling the bitmap directly. |
+| Sprite (OAM) | Instanced textured quads, one per shown sprite, sorted by DS priority (sprites win ties over same-priority layers, per `kd_top`). |
+| Element (the port's UI) | Textured quads (generalizes fix 4, the one measured win: field 2D 17.4 -> 10.87 ms). |
+| Priority / stacking | Draw order (painter's algorithm — the DS already composites back-to-front). |
+| Windows (WIN0/1/OUT) | Scissor rects, or a stencil mask for the non-rectangular cases. |
+| Master brightness | A final full-screen multiply (or a blend constant). |
+| BLDCNT alpha blend | GL blend func / blend equation (SwitchGLES handles the deko3d blend-factor hardware bug). |
+| Mosaic | UV quantization in the fragment shader. |
+| The 3D layer | The existing native 3D, composited as one more textured quad in the stack. |
+| The one-screen split form (kd_split: K + F*3D) | A two-target draw, or a second pass, matching the current split semantics. |
+
+The hard part is **fidelity**, not speed: a native 2D renderer is fast by construction. The work
+is making each layer type *pixel-faithful* to the DS — tile formats (text/affine/bitmap, 16/256
+colour, extended palettes), priority ties, window semantics, the split-alpha one-screen form.
+That is why every step below has an offline diff gate.
+
+## The migration steps (each with an offline gate)
+
+### Step 0 — Foundation: vendor the wrapper + the offline diff harness
+- Vendor the dkgl-model wrapper (shadow-state + Emitter) into `port/host/switch/gl2d/` (new
+  directory; the native 2D backend). Reuse jak's code where the licence permits; otherwise
+  re-implement the subset we need against `deko3d.h` 0.5.0 (every symbol verified against the
+  header, per the deko3d rules).
+- Build the **offline frame-diff harness**: it loads a real captured frame (desc + memories +
+  HD texels, via the existing dump format), renders it BOTH ways on the host — the current
+  compute-emulation (CPU, `compose_cpu.c`) and the new GL renderer's *logic* (the shadow-state
+  path, no GPU) — and diffs the two pixel-for-pixel. This is the gate every later step must pass.
+- **Gate 0:** the harness renders a captured frame through the current emulator and reproduces
+  the reference out.bmp exactly. (Proves the harness itself before we trust it to judge the new
+  renderer.)
+
+### Step 1 — BG text layer as a textured quad (the biggest single per-pixel cost)
+- Map the DS text-layer format (map entry -> tile -> 16/256-colour texel -> palette, extended
+  palettes) to a quad + a GLSL tile-lookup fragment shader. Scroll = UV offset.
+- **Gate 1:** for a set of captured frames heavy on text layers (menus, the day card), the GL
+  text-layer output matches the emulator's pixel-for-pixel offline. No hardware session until
+  this passes.
+
+### Step 2 — Sprites as instanced quads
+- OAM sprites -> instanced textured quads with per-sprite UV, position, flip, palette, and the
+  DS priority-tie rule (sprites beat same-priority layers).
+- **Gate 2:** frames with sprites match offline.
+
+### Step 3 — Elements as quads (generalize fix 4)
+- All elements become quads by default; the hard cases (blend, window, brightness) become render
+  state, not a reason to fall back to per-pixel.
+- **Gate 3:** element-heavy frames (the field's HUD, the day card) match offline.
+
+### Step 4 — The DS effects as render state
+- Windows (scissor/stencil), master brightness (multiply), BLDCNT (GL blend), mosaic (UV
+  quantization), the one-screen split form (two-target draw).
+- **Gate 4:** frames exercising each effect match offline.
+
+### Step 5 — Integrate behind a lever, on hardware
+- Wire the native 2D backend as `hd_2d_gl` (default OFF), keeping the compute-emulation as the
+  fallback. The 3D stays on `native3d_deko3d.c`.
+- **Gate 5 (the FIRST hardware session, only after gates 0-4 pass):** boot the day-10 save, play
+  the field and the menus with `hd_2d_gl` on, confirm (a) the picture is pixel-right everywhere
+  and (b) the heavy-field 2D cost drops toward the <=10 ms budget. Revert the lever if anything
+  is wrong; the fallback is the proven compute path.
+
+### Step 6 — Default flip + cleanup
+- Once the native path is pixel-faithful and faster on hardware across a 20+ min session, make it
+  the default; keep the compute path as the documented fallback. Only then consider (optionally,
+  separately) porting the native 3D onto the same wrapper for code uniformity.
+
+### Step 7 — The camp's Panels grid native (the menu ownership question, agreed 1 Dec)
+- Today the Menu Overhaul draws its pages while the game's own menu runs underneath: the camp's
+  Panels grid icons/headers/cursor are the GAME's DS 3D quads (`Ov025_DrawGridMenu` ->
+  `Ov025_DrawMenuQuad`, the geometry FIFO on BG0, `UI/pnl/3d_en.pak.z`), which the native 3D path
+  must reproduce — and that path is where the open Panels-icons bug lives.
+- This step moves that one draw to the port: the grid's icons, headers and cursor become port-drawn
+  pieces in `overhaul_camp_screen.c` (the mod already ships `layouts/campstory/<lang>/panels.png`;
+  the placement is already read by `runtime/menus/camp.c` `read_panels` / `khdays_camp_field`), and
+  the game's quads are suppressed on that page. The game stays the state source (input, sounds,
+  page logic, the save); the port owns the pixels.
+- **Why this step exists:** it deletes the Panels bug by construction (no native3d quad handling
+  left to be wrong on that screen), and it is the measured first slice of "the port owns the menus"
+  — the full ownership of every menu (ov025/ov008, save, shop, day card) is a 1-3 month project,
+  deliberately not taken now; this slice tells us whether the pattern pays.
+- **Gate 7:** the Panels page's captures (the existing dump tools) match the emulator's reference
+  for the parts the port now owns, and the game's quads demonstrably no longer draw (the
+  `native3d: disp3dcnt ... camp screen` log line's poly count drops to the page's non-grid 3D).
+  Estimate: 2-4 working sessions, after the open Bug 1 / FPS hardware runs.
+
+
+### Step 6b — The picture pass (NOTED, out of the critical path)
+
+Recorded 2026-12-01 so it is not rediscovered later as a surprise. **Not part of Steps 0-6; do not
+start it until the native 2D is default and soaked.**
+
+The one-screen picture pass (`port/host/switch/onescreen_deko3d.c` -> `onescreen.comp.glsl`,
+18 110 lines, generated from `port/shaders/onescreen.hlsl`) is the **second-largest GPU cost and
+the largest one nobody has ever attacked**:
+
+| measurement | value | source |
+|---|---|---|
+| field, shipping config | **8.4 ms** | `hd_bench` scene-robust, HANDOFF 27 Nov 16:5x |
+| frame with **no shapes**, 4x | 11.56 ms for 1368x768 = 1.05 Mpix | HANDOFF "Why remove work has run out of road" |
+| per pixel | **~1 080 core-cycles** | the same line |
+
+1 080 cycles to place a handful of rectangles is the same signature as the 2D's: per-pixel compute
+doing what the raster/texture hardware does for free. The pass places shapes (rectangles of 2D
+images, keys, pieces, the backdrop) onto the output and upscales -- **every one of those is a
+textured quad plus a blit.**
+
+Why it belongs to this migration: it is **the same wrapper**. `gl2d` built for Steps 1-4 already
+emits textured quads, scissor and blend state; the picture pass needs exactly that and nothing
+more. Doing it a second time from scratch would be wasted work.
+
+**Why it is nonetheless out of the critical path:** the measured order of remaining targets is
+2D (17.5) > 3D (10.9) > picture (8.4), and the 3D's DS slim ALU (-5.4) is cheaper and already
+benched. Chasing the picture pass before the 2D is proven would break rule 2 (one change at a
+time) for a smaller prize.
+
+- **Gate 6b:** offline frame-diff of the picture pass alone -- captured frames (shapes, keys,
+  pieces, backdrop, widescreen and the split form) rendered both ways on the host, pixel-for-pixel.
+  No hardware session before it passes.
+
+## What the native 2D deletes (the ledger)
+
+Every item below exists **only** to make per-pixel emulation affordable. When the 2D is drawn as
+quads they are all dead code. Recorded here so the Step 6 cleanup is a checklist, not a hunt --
+and so nobody spends an hour optimizing a pass that is going to be deleted.
+
+| artifact | where | today's cost / status |
+|---|---|---|
+| `PASS_DOTS` (the dots pass) | `compose2d.comp.glsl`; `compose2d_deko3d.c:55, 1126` | **4.70 ms/frame, and it never does its job** (below) |
+| the verdicts (`PRE_SAME` / `PRE_EACH`) | `port/shaders/compose2d.hlsl:67-68, 321, 387-399` | -- |
+| the `pre` buffer (512x192 `R32_Uint`) | `compose2d_deko3d.c`; every dot's verdict + composed-once colour | its write **and** its read |
+| `KD_PLACE_USED()` | `compose.h:238, 253, 991` | forces every HD-sampling dot to `PRE_EACH` |
+| the once-a-DS-dot machinery | `hd_2d_once` (`profile_switch.c:93, 162`) | **0 benefit today** |
+| `hd_2d_ab` (the once/rows A/B harness) | `compose2d_deko3d.c:277, 1929`; `profile_switch.c:168` | debug only |
+| `hd_2d_rows` | `profile_switch.c`; `HANDOFF` 1083 | measured, superseded |
+| `kd_pixel`'s layer/element/sprite walk | `port/shaders/compose2d.hlsl` -> 47 920-line `compose2d.comp.glsl` | **the rest of the 17.4 ms** |
+
+### Why deleting the dots pass costs nothing
+
+The doc's own finding (`## The problem, precisely`, item 1): `KD_PLACE_USED()` fires on **every**
+replaced-HD-tile sample, so every dot that samples an HD texel is forced `PRE_EACH`. The
+2026-12-01 `pre`-buffer diagnostic confirmed it -- **every dot is `PRE_EACH`, every composed-once
+colour is 0: the once-a-dot path never runs.** It is 4.70 ms of provably useless work.
+
+### Consequences to handle at Step 6, in the same commit
+
+1. **Dead settings must go with it.** `hd_2d_once` and `hd_2d_ab` are documented in the boot help
+   (`profile_switch.c:162, 168`) and printed in the settings log line (`:551`). Remove them from
+   `profile_switch.c` and from the `settings.ini` docs, or users keep knobs that do nothing.
+2. **`hd_2d_dump = capture` is already dot-free** -- `profile_switch.c:180` instructs capturing
+   with `hd_2d_once = off` and `hd_2d_quads = off`, so Step 0's captures are unaffected. But
+   `hd_2d_dump = on` currently also dumps the `pre` buffer for diagnostics; that path dies with the
+   pass and must stay only behind the compute **fallback**.
+3. **`tools/tests/band_exactness.c` must be KEPT, not deleted.** It is the only test of the
+   `PASS_DOTS` branch (`"the branch no platform has ever executed"`), and it stays meaningful
+   against the compute fallback. The `## What the migration replaces` section already lists it
+   under **Kept** as *"the one durable result of the L2 campaign"*. Deleting the pass must not
+   take its test with it.
+4. **Do not budget the dots as additive.** The 4.70 ms is **inside** the 17.4-18.1, not on top of
+   it: the wrapper removes the whole 17.4 including the dots. "-16 then -4.7" would double-count.
+
+## Rules for this migration (the lessons of 2026-12-01)
+
+1. **No hardware session without a passing offline gate.** The band/span attempts went wrong on
+   hardware because correctness was never verified offline first. Every step above gates on an
+   offline pixel-diff before any deploy.
+2. **One layer type at a time, one lever, a clean revert point at every step.** Never couple two
+   changes (the 3D is explicitly out of the critical path).
+3. **The current compute-emulation stays as the reference and the fallback until the native path
+   is proven on every layer type.** We do not delete the working renderer to make room for the
+   new one.
+4. **Measure the bottleneck before optimizing it** (0c's mistake): the per-pixel 2D compose is
+   the measured cost; the 3D is already native and is not the target.
+5. **Every deko3d symbol verified against `deko3d.h` 0.5.0** before use (the deko3d rules); the
+   wrapper's host-testable shadow/Emitter split is what makes the GL logic testable without a GPU.
+
+## The honest expectation
+
+This is a rewrite of the 2D backend, not a patch. It is the right architecture — it is how the
+DS's 2D should have been rendered from the start, and it is the approach jak validated. The
+payoff is large: it removes the per-pixel emulation cost entirely rather than shaving it, and it
+deletes the dots-pass/verdict/pre-buffer complexity that exists only to make that emulation
+affordable. The risk is correctness, and the offline gates are how we contain it — the exact
+discipline that was missing when the band and span attempts broke on hardware.

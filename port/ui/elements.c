@@ -207,6 +207,28 @@ void khdays_ui_part_mark(int part)
 {
     if (part >= 0 && part < KHDAYS_UI_PARTS) {
         ++part_versions[part];
+#ifdef KHDAYS_SWITCH
+        /* KHDAYS_PROFILE: which caller keeps bumping this part's version. A part marked every
+         * frame can never replay, and the mark sites are too many to read; the return address
+         * names the culprit in one run. */
+        if (part == KHDAYS_UI_HUD && getenv("KHDAYS_PROFILE") != NULL) {
+            extern void log_present(const char *format, ...);
+            const void *caller = __builtin_return_address(0);
+            static const void *seen[12];
+            static int seen_count;
+            int known = 0;
+            for (int i = 0; i < seen_count; ++i) {
+                if (seen[i] == caller) {
+                    known = 1;
+                    break;
+                }
+            }
+            if (!known && seen_count < 12) {
+                seen[seen_count++] = caller;
+                log_present("part_mark: HUD marked from %p (version now %u)", caller, part_versions[part]);
+            }
+        }
+#endif
     }
 }
 
@@ -900,7 +922,20 @@ void khdays_ui_collect(int wide_margin, int upper)
         ids[i] = entries[i].e.id;
     }
     khdays_ui_layout_frame(ids, entry_count < id_room ? entry_count : id_room);
-    grouped = wide_margin > 0 && find_groups();
+    /* Only find groups when there are elements that could be grouped:
+     * not placed, no layout name, on screen 0, with positive size. */
+    int any_groupable = 0;
+    if (wide_margin > 0) {
+        for (int i = 0; i < entry_count; ++i) {
+            const Entry *n = &entries[i];
+            if (n->follows < 0 && n->e.screen == 0 && n->e.w > 0.0f && n->e.h > 0.0f &&
+                khdays_ui_mode(n->part) == KHDAYS_UI_ON && !khdays_ui_layout_names(n->e.id)) {
+                any_groupable = 1;
+                break;
+            }
+        }
+    }
+    grouped = any_groupable && find_groups();
     placed_clear(entry_count);
     for (int i = 0; i < entry_count; ++i) {
         Entry *n = &entries[i];
@@ -939,43 +974,71 @@ void khdays_ui_collect(int wide_margin, int upper)
      * HUD piece), moves with it: with the smallest one of its own engine that
      * holds the middle of what the screen shows of it (a canvas can be wider
      * than the screen) */
-    for (int i = 0; i < entry_count; ++i) {
-        Entry *n = &entries[i];
-        const Entry *parent = NULL;
-        float mx, my;
-        if (n->placed || khdays_ui_mode(n->part) != KHDAYS_UI_ON) {
-            continue;
+    /* Pre-filter: collect indices of entries that can be parents (placed, positive size).
+     * The list is kept between frames (grown as needed): the collect runs every VBlank, and a
+     * malloc/free pair per frame was a measurable part of its time. */
+    {
+        static int *parent_candidates;
+        static int parent_room; /* how many entries the buffer holds, once allocated */
+        int candidate_count = 0;
+        int room = parent_room;
+        if (entry_count > room) {
+            int *grown = (int *)realloc(parent_candidates, (size_t)entry_count * sizeof(int));
+            if (grown != NULL) {
+                parent_candidates = grown;
+                parent_room = room = entry_count;
+            } else {
+                /* Out of memory: no candidates this pass, so unplaced elements keep their design
+                 * coordinates (what the original malloc-failure path did). parent_room keeps the
+                 * buffer's real size so a later pass can use it, and growing is retried then. */
+                room = 0;
+            }
         }
-        if (n->leader >= 0) {
-            parent = &entries[n->leader];
-            goto follow;
-        }
-        mx = ((n->dx > 0.0f ? n->dx : 0.0f) + (n->dx + n->dw < 256.0f ? n->dx + n->dw : 256.0f)) / 2.0f;
-        my = ((n->dy > 0.0f ? n->dy : 0.0f) + (n->dy + n->dh < 192.0f ? n->dy + n->dh : 192.0f)) / 2.0f;
-        for (int k = 0; k < entry_count; ++k) {
+        for (int k = 0; k < entry_count && candidate_count < room; ++k) {
             const Entry *q = &entries[k];
-            if (k == i || !q->placed || q->source != n->source || q->dw <= 0.0f || q->dh <= 0.0f || mx < q->dx ||
-                my < q->dy || mx >= q->dx + q->dw || my >= q->dy + q->dh) {
+            if (q->placed && q->dw > 0.0f && q->dh > 0.0f) {
+                parent_candidates[candidate_count++] = k;
+            }
+        }
+        for (int i = 0; i < entry_count; ++i) {
+            Entry *n = &entries[i];
+            const Entry *parent = NULL;
+            float mx, my;
+            if (n->placed || khdays_ui_mode(n->part) != KHDAYS_UI_ON) {
                 continue;
             }
-            if (parent == NULL || q->dw * q->dh < parent->dw * parent->dh) {
-                parent = q;
+            if (n->leader >= 0) {
+                parent = &entries[n->leader];
+                goto follow;
             }
-        }
-    follow:
-        if (parent != NULL) {
-            const float sx = parent->e.w / parent->dw, sy = parent->e.h / parent->dh;
-            n->e.x = parent->e.x + (n->dx - parent->dx) * sx;
-            n->e.y = parent->e.y + (n->dy - parent->dy) * sy;
-            n->e.w = n->dw * sx;
-            n->e.h = n->dh * sy;
-            n->e.screen = parent->e.screen;
-            n->order = parent->order;
-            if (n->leader >= 0 &&
-                (n->dslot & (KES_SPRITES | KES_NUMBER_MASK)) == (parent->dslot & (KES_SPRITES | KES_NUMBER_MASK))) {
-                /* of its id and its layer (a piece's mods' tiles over it, ui/hud.c): its layer too */
-                n->e.slot =
-                    (n->e.slot & ~(KES_SPRITES | KES_NUMBER_MASK)) | (parent->e.slot & (KES_SPRITES | KES_NUMBER_MASK));
+            mx = ((n->dx > 0.0f ? n->dx : 0.0f) + (n->dx + n->dw < 256.0f ? n->dx + n->dw : 256.0f)) / 2.0f;
+            my = ((n->dy > 0.0f ? n->dy : 0.0f) + (n->dy + n->dh < 192.0f ? n->dy + n->dh : 192.0f)) / 2.0f;
+            for (int ci = 0; ci < candidate_count; ++ci) {
+                const int k = parent_candidates[ci];
+                const Entry *q = &entries[k];
+                if (k == i || q->source != n->source || mx < q->dx || my < q->dy || mx >= q->dx + q->dw ||
+                    my >= q->dy + q->dh) {
+                    continue;
+                }
+                if (parent == NULL || q->dw * q->dh < parent->dw * parent->dh) {
+                    parent = q;
+                }
+            }
+        follow:
+            if (parent != NULL) {
+                const float sx = parent->e.w / parent->dw, sy = parent->e.h / parent->dh;
+                n->e.x = parent->e.x + (n->dx - parent->dx) * sx;
+                n->e.y = parent->e.y + (n->dy - parent->dy) * sy;
+                n->e.w = n->dw * sx;
+                n->e.h = n->dh * sy;
+                n->e.screen = parent->e.screen;
+                n->order = parent->order;
+                if (n->leader >= 0 &&
+                    (n->dslot & (KES_SPRITES | KES_NUMBER_MASK)) == (parent->dslot & (KES_SPRITES | KES_NUMBER_MASK))) {
+                    /* of its id and its layer (a piece's mods' tiles over it, ui/hud.c): its layer too */
+                    n->e.slot = (n->e.slot & ~(KES_SPRITES | KES_NUMBER_MASK)) |
+                                (parent->e.slot & (KES_SPRITES | KES_NUMBER_MASK));
+                }
             }
         }
     }

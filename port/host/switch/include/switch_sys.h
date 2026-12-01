@@ -114,8 +114,19 @@ typedef struct {
     int hd_3d_ds_cache;   /* native 3D: decoded DS textures kept until their VRAM pages change */
     int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
     int hd_2d_quads;      /* hd_2d: the elements that nothing of the compose shows over drawn as the GPU's quads (fix 4) */
+    int hd_2d_bilinear;   /* hd_2d: HD tiles sampled bilinear (4 taps) not Catmull-Rom (16): ~4x less sampling, a little softer */
+    int hd_2d_fast;       /* hd_2d: the HD area average's taps unrolled (compose.h, the same bits) */
+    int hd_2d_texcache;   /* hd_2d: the compose reads the HD texels through the texture cache (compose2d_tex), not plain loads */
     int hd_2d_bands;      /* hd_2d: the compose's under-text elements as per-slot band images (B2); off: the quads alone */
-    int hd_2d_dump;       /* hd_2d: debug, the composed screens and the used band blocks to the card as BMP files */
+    int hd_2d_dump;       /* hd_2d: debug, the composed screens and the used band blocks to the card as BMP files;
+                             2 (capture): the SwitchGL migration's frames, every ~900 composes, with the memory
+                             areas and the layer3d for the offline frame-diff harness */
+    int hd_2d_pre3d;      /* hd_2d: where the dots pass proves no 2D shows over the wide 3D, its pixels composed of the 3D alone */
+    int hd_2d_split;     /* hd_2d: an engine's frame with no elements (and plain: no HD tiles either) composed by a
+                             smaller specialised shader (compose2d_noel / compose2d_plain), off: the one big compose */
+    int hd_2d_gl;       /* hd_2d: the raster 2D backend (the SwitchGL migration's gl2d) takes the frames its
+                             coverage rule allows -- quads and the elements' fold atlas, one lean stack pass;
+                             ab: the two ways in turn, timed; off: the per-pixel compute emulation */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

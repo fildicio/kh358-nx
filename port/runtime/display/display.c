@@ -180,12 +180,55 @@ static struct {
     int same;
 } same_slices[SAME_SLICES];
 
+/* Where a slice's bytes sit in the page table (area, page) to ask whether anything wrote them
+ * since the last VBlank; -1 when the slice lies in no area the writes are tracked in (the extended
+ * palettes and the 3D's textures: compared always, as before). */
+static struct {
+    int area, page;
+    const u8 *at; /* the bytes it was found for (the banks move when the mapping does) */
+} same_slices_at[SAME_SLICES];
+static int same_slices_mapped; /* same_slices_at holds the slices of the current layout */
+
+/* Set for the first frame and after a VRAM remap: every page is compared then, however clean its
+ * dirty bit. Declared here because same_some (above its definition) needs it too. */
+static int track_first_frame = 1;
+
 static void same_some(void *ctx, int begin, int end)
 {
     (void)ctx;
     for (int i = begin; i < end; ++i) {
+        /* A page nothing wrote since the last VBlank cannot differ from what was kept then: skipping the
+         * ~16 KB memcmp of a clean page is the whole of VRAM when the game only moves its registers (the
+         * common case, a VBlank between the game's 3D frames). track_first_frame is the exception: on the
+         * first frame and after a remap last_drawn holds no picture of this layout yet, so "clean" must
+         * not be taken to mean "same". */
+        if (!track_first_frame && same_slices_at[i].area >= 0 &&
+            !khdays_vram_is_dirty(same_slices_at[i].area, same_slices_at[i].page)) {
+            same_slices[i].same = 1;
+            continue;
+        }
         same_slices[i].same = same_part(same_slices[i].mine, same_slices[i].now, same_slices[i].size);
     }
+}
+
+/* Which area and page a bank's byte at `offset` lies in (the page tables: the bank's place in the area
+ * depends on VRAMCNT). -1 when no area tracks it. */
+static void bank_page_at(int bank, u32 offset, int *area, int *page)
+{
+    const KhdaysVramPages *vram = khdays_vram_pages();
+    const u8 *at = khdays_vram_bank(bank) + offset;
+    for (int a = 0; a < KHDAYS_AREA_COUNT; ++a) {
+        const int pages = (int)(khdays_vram_area_size[a] / KHDAYS_VRAM_PAGE);
+        for (int p = 0; p < pages && p < KHDAYS_AREA_MAX_PAGES; ++p) {
+            if (vram->page[a][p] == at) {
+                *area = a;
+                *page = p;
+                return;
+            }
+        }
+    }
+    *area = -1;
+    *page = -1;
 }
 
 static int same_vram(void)
@@ -206,6 +249,10 @@ static int same_vram(void)
             same_slices[count].mine = mine + at;
             same_slices[count].now = now + at;
             same_slices[count].size = left < SAME_SLICE ? left : SAME_SLICE;
+            if (!same_slices_mapped || same_slices_at[count].at != now + at) {
+                bank_page_at(bank, (u32)at, &same_slices_at[count].area, &same_slices_at[count].page);
+                same_slices_at[count].at = now + at;
+            }
             ++count;
         }
     }
@@ -213,6 +260,7 @@ static int same_vram(void)
     for (int i = 0; i < count; ++i) {
         same &= same_slices[i].same;
     }
+    same_slices_mapped = 1;
     return same;
 }
 
@@ -548,10 +596,22 @@ static u32 list3d_serial; /* moves on with each new list shown */
 static u64 list3d_time;   /* the VBlank the list was first shown at */
 static int list3d_cut;    /* a cut: nothing to draw between it and the list before */
 static u32 list3d_scene = ~0u;
+/* track_first_frame is declared next to same_some, which also reads it. */
 
 u32 khdays_display_3d_serial(void)
 {
     return list3d_serial;
+}
+
+void khdays_display_vram_remapped(void)
+{
+    track_first_frame = 1; /* Force full tracking on next frame after VRAM remap. */
+    same_slices_mapped = 0; /* the slices' (area, page) are found again */
+    /* The banks moved, so the bytes a slice points at are no longer the ones last_drawn kept.
+     * The dirty bits say nothing about that (they track writes, not mappings), so every page is
+     * marked dirty: without this same_vram would call the remapped VRAM "same" and the frame
+     * would be skipped, leaving the previous mapping's picture on screen. */
+    khdays_vram_mark_all_dirty();
 }
 
 /* VBlank for the 3D: the list a SwapBuffers closed is shown from now on, and
@@ -595,6 +655,7 @@ typedef struct {
     const uint8_t *now; /* NULL: none mapped, read as zeros */
     uint8_t *seen, *out;
     uint32_t *version, *out_version;
+    int area, page; /* for dirty tracking (-1 = untracked) */
 } TrackPage;
 static TrackPage track_list[256];
 static int track_count;
@@ -606,6 +667,20 @@ static void track_some(void *ctx, int begin, int end)
     for (int i = begin; i < end; ++i) {
         const TrackPage *t = &list[i];
         const uint8_t *now = t->now != NULL ? t->now : zero;
+        
+        /* Dirty page tracking: skip comparison for pages not written to.
+         * On the first frame or after VRAM remap, all pages are dirty. */
+        if (!track_first_frame && t->area >= 0 && !khdays_vram_is_dirty(t->area, t->page)) {
+            /* Page is clean: no writes since last frame, skip memcmp entirely.
+             * Still need to sync output on first frame or after VRAM remap. */
+            if (*t->out_version != *t->version) {
+                memcpy(t->out, t->seen, KHDAYS_FRAME_VRAM_PAGE);
+                *t->out_version = *t->version;
+            }
+            continue;
+        }
+        
+        /* Page is dirty (or untracked): do full comparison and copy if changed. */
         if (memcmp(t->seen, now, KHDAYS_FRAME_VRAM_PAGE) != 0) {
             memcpy(t->seen, now, KHDAYS_FRAME_VRAM_PAGE);
             ++*t->version;
@@ -614,6 +689,11 @@ static void track_some(void *ctx, int begin, int end)
             memcpy(t->out, t->seen, KHDAYS_FRAME_VRAM_PAGE);
             *t->out_version = *t->version;
         }
+        
+        /* Clear dirty flag after tracking. */
+        if (t->area >= 0) {
+            khdays_vram_clear_dirty(t->area, t->page);
+        }
     }
 }
 
@@ -621,9 +701,11 @@ static void track_run(void)
 {
     khdays_split(track_some, track_list, track_count, 4);
     track_count = 0;
+    track_first_frame = 0; /* After first run, only dirty pages are tracked. */
 }
 
-static void track_add(const uint8_t *now, uint8_t *seen, uint32_t *version, uint8_t *out, uint32_t *out_version)
+static void track_add(const uint8_t *now, uint8_t *seen, uint32_t *version, uint8_t *out, uint32_t *out_version,
+                      int area, int page)
 {
     if (track_count == (int)(sizeof(track_list) / sizeof(track_list[0]))) {
         track_run();
@@ -634,6 +716,8 @@ static void track_add(const uint8_t *now, uint8_t *seen, uint32_t *version, uint
     t->out = out;
     t->version = version;
     t->out_version = out_version;
+    t->area = area;
+    t->page = page;
 }
 
 /* One area's pages, as the 3D engine reads them, into `seen`; those `out` holds an older count of into
@@ -643,7 +727,7 @@ static void track_pages(int area, uint8_t *seen, uint32_t *version, int pages, u
     const KhdaysVramPages *vram = khdays_vram_pages();
     for (int n = 0; n < pages; ++n) {
         const size_t at = (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
-        track_add(vram->page[area][n], seen + at, version + n, out + at, out_version + n);
+        track_add(vram->page[area][n], seen + at, version + n, out + at, out_version + n, area, n);
     }
 }
 
@@ -653,7 +737,8 @@ static void track_memory(const uint8_t *from, uint8_t *seen, uint32_t *version, 
 {
     for (int n = 0; n < pages; ++n) {
         const size_t at = (size_t)n * KHDAYS_FRAME_VRAM_PAGE;
-        track_add(from != NULL ? from + at : NULL, seen + at, version + n, out + at, out_version + n);
+        /* track_memory is used for non-VRAM memory (banks), so no dirty tracking. */
+        track_add(from != NULL ? from + at : NULL, seen + at, version + n, out + at, out_version + n, -1, -1);
     }
 }
 
@@ -669,6 +754,7 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
         {KHDAYS_AREA_ABGEXT, KHDAYS_2D_ABGEXT, 2}, {KHDAYS_AREA_AOBJEXT, KHDAYS_2D_AOBJEXT, 1},
         {KHDAYS_AREA_BBGEXT, KHDAYS_2D_BBGEXT, 2}, {KHDAYS_AREA_BOBJEXT, KHDAYS_2D_BOBJEXT, 1},
     };
+    
     unsigned long long at_phase = khdays_phase_start();
     for (int e = 0; e < 2; ++e) {
         khdays_gfx_describe(in->io, in->palette, in->oam, e, &latch2d[e], p->desc2d[e]);
@@ -1482,6 +1568,22 @@ static void draw_3d_for_next(u32 frame, int want)
     } else {
         static uint32_t before[PIXELS];
         software_3d_off = 0;
+#ifdef KHDAYS_SWITCH
+        /* KHDAYS_PROFILE: the software 3D is the port's most expensive fallback and it must never
+         * run while the window draws the 3D itself. Saying why it ran is the only way to tell a
+         * genuine fallback (a shot, a check) from a want that never arrived. */
+        extern void log_present(const char *format, ...);
+        if (getenv("KHDAYS_PROFILE") != NULL) {
+            static int said;
+            if (said < 8) {
+                ++said;
+                log_present("soft3d: the SOFTWARE 3D ran at frame %u: want %x (3D %d), record %d, checkcomp %d, "
+                                   "hostchecks %d, trace2d %d, shot %d",
+                                   frame, want, (want & KHDAYS_WANT_3D) != 0, record_dir != NULL, check_composition,
+                                   host_checks(), trace_2d != NULL, shot_at(frame + 1));
+            }
+        }
+#endif
         memcpy(before, layer3d, sizeof(layer3d));
         show_list();
         khdays_gpu3d_draw(gpu3d_ref(), khdays_g3d_shown(), khdays_io_host, khdays_vram_pages(), layer3d);

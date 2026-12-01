@@ -54,6 +54,10 @@ def c_array(name: str, data: bytes) -> str:
 def build(source: Path, dxc: str, cross: str, versions: str, work: Path) -> None:
     text = source.read_text(encoding="utf-8")
     stages = [(entry, stage) for entry, stage in STAGES.items() if re.search(rf"\b{entry}\s*\(", text)]
+    if not stages and re.search(r"^\s*#include", text, re.M):
+        # a thin variant that only defines macros and includes another shader (compose2d_noel.hlsl's
+        # kind): its entry is the included file's, dxc sees it after preprocessing
+        stages = [("cs_main", "cs")]
     if not stages:
         sys.exit(f"build_shaders: {source.name} has none of {', '.join(STAGES)}")
     for entry, stage in stages:

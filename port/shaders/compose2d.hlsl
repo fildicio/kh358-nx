@@ -12,7 +12,20 @@ ByteAddressBuffer bgext_mem : register(t3, space0);  // the extended palettes
 ByteAddressBuffer objext_mem : register(t4, space0);
 ByteAddressBuffer vram_mem : register(t5, space0);   // the bank a VRAM display shows
 ByteAddressBuffer layer3d_mem : register(t6, space0); // the 3D at 1x (256x192), for source3d 1
+#if defined(COMPOSE2D_HD_TEXELS)
+// the replacements read through the texture cache (compose2d_tex.hlsl, the Switch's hd_2d_texcache): a word a texel
+Buffer<uint> hd_texels : register(t7, space0);
+#define HD_WORD(i) hd_texels[(i)]
+#elif defined(COMPOSE2D_NO_HD)
+// compose2d_plain.hlsl (hd_2d_split): this frame's engine has no HD tile, no replacement and no element image
+// (compose2d_deko3d.c proves it before choosing the shader), so the HD reads are compiled out. The buffer stays
+// declared -- the C side binds the same eight either way -- but is never read.
+ByteAddressBuffer hd : register(t7, space0);
+#define HD_WORD(i) (0u * (i))
+#else
 ByteAddressBuffer hd : register(t7, space0);         // the replacements (host/render/gpu_hd.h)
+#define HD_WORD(i) hd.Load((i) * 4u)
+#endif
 
 [[vk::image_format("r32ui")]] RWTexture2D<uint> color3d : register(u0, space1); // raster3d's, for source3d 2
 [[vk::image_format("r32ui")]] RWTexture2D<uint> attr3d : register(u1, space1);
@@ -132,18 +145,18 @@ uint layer3d_at(uint x, int row)
 // the maps after the memories: engine A's layers' 512 KB and sprites' 256 KB, engine B's 128 KB each
 #define KD_HD_BG(u) bg_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x20000u) + (u)) * 4u)
 #define KD_HD_OBJ(u) obj_mem.Load((((KD_DESC(KD_FLAGS) & KDF_ENGINE_B) != 0u ? 0x8000u : 0x10000u) + (u)) * 4u)
-#define KD_HD_FIRST(id) hd.Load((id) * 16u)
-#define KD_HD_WIDTH(id) hd.Load(((id) * 4u + 1u) * 4u)
-#define KD_HD_HEIGHT(id) hd.Load(((id) * 4u + 2u) * 4u)
-#define KD_HD_INFO(id) hd.Load(((id) * 4u + 3u) * 4u)
-#define KD_HD_TEXEL(i) hd.Load((i) * 4u)
+#define KD_HD_FIRST(id) HD_WORD((id) * 4u)
+#define KD_HD_WIDTH(id) HD_WORD((id) * 4u + 1u)
+#define KD_HD_HEIGHT(id) HD_WORD((id) * 4u + 2u)
+#define KD_HD_INFO(id) HD_WORD((id) * 4u + 3u)
+#define KD_HD_TEXEL(i) HD_WORD(i)
 #define KD_SUB_X (((float)g_fx + 0.5f) / (float)scale)
 #define KD_SUB_Y (((float)g_fy + 0.5f) / (float)scale)
 #define KD_PIXEL (1.0f / (float)scale) // an output pixel's size, in DS pixels
 // the port's elements (gfx/elements.h): after the description and its palettes; their images are
 // replacements (host/render/gpu_hd.h), their texels where the replacement's table puts them
 #define KD_ELEMENT(i) desc.Load((KHDAYS_DESC_WORDS + 256u + (i)) * 4u)
-#define KD_EL_TEXEL(image, i) hd.Load((hd.Load((image) * 16u) + (i)) * 4u)
+#define KD_EL_TEXEL(image, i) HD_WORD(HD_WORD((image) * 4u) + (i))
 #define KD_ASFLOAT(u) asfloat(u)
 #define KD_LEFT_AT (KHDAYS_DESC_WORDS + 256u + KD_DESC(KD_ELEMENTS) * KE_WORDS)
 #define KD_LEFT_OUT_CELL(c) (KD_DESC(KD_LEFT_OUT) != 0u ? (desc.Load((KD_LEFT_AT + ((c) >> 5)) * 4u) >> ((c) & 31u)) & 1u : 0u)
@@ -171,6 +184,11 @@ uint layer3d_at(uint x, int row)
 #define KD_ELEMENT_BAND(b) ((KD_DESC(KD_BAND_AT + 1u) >> (4u * (uint)(b))) & 0xfu)
 #define KD_ELEMENT_BAND_AT(slot, block, x, row, color) kd_element_band_at(slot, block, x, row, color)
 uint kd_element_band_at(uint slot, uint block, int x, int row, uint color);
+// hd_2d_bilinear (`part` bit 30, the Switch's settings.ini): HD tiles drawn larger than their texels
+// sampled 2 x 2 bilinear, not 4 x 4 Catmull-Rom (compose.h's kd_hd_colour). The PC never sets it.
+#define KD_HD_BILINEAR (((part >> 30) & 1u) != 0u)
+// hd_2d_fast (`part` bit 31): the HD area average's taps unrolled when it covers at most 2 x 2 texels (compose.h)
+#define KD_HD_FAST (((part >> 31) & 1u) != 0u)
 
 #include "../gfx/compose.h"
 
@@ -359,7 +377,7 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
     g_3d_used = false;
     g_only_3d = false;
     uint bits3d = 0u; // PASS_DOTS: the 3D's alpha and moved bits at the dot, kept with its verdict
-    if (pass == PASS_DOTS && (part >> 27) != 0u) {
+    if (pass == PASS_DOTS && ((part >> 27) & 1u) != 0u) {
         /* the 2D as it was when the dot was last composed (compose2d_deko3d.c: the pages, the
          * description and the HD tiles all the same), so of the 3D only its alpha and moved bits
          * can change what the split form composes -- K is the 2D without the 3D, and the picture

@@ -126,6 +126,18 @@ port does.
 
 ## Vulkan SDK (build tools)
 
+## jak-project-nx `dkgl` (design reference, re-implemented)
+
+- project: the OpenGOAL Team's `jak-project-nx`, its `game/graphics/deko3d_renderer/dkgl/`
+  GL-subset-on-deko3d layer;
+- upstream: https://github.com/OpenGOAL-Project/jak-project-nx (a local copy at
+  `~/Desktop/jak-project-nx`, the working tree of Nov 2026);
+- licence: ISC (Copyright (c) 2020-2026 OpenGOAL Team);
+- use: **design reference only** — `port/host/switch/gl2d/` re-implements the
+  shadow-state + Emitter model in plain C at this port's own size; no jak source is
+  compiled or vendored here. Kept as the record of where the design comes from
+  (docs/SWITCHGL_MIGRATION.md, "The wrapper we reuse").
+
 Project: LunarG Vulkan SDK — `dxc` (the DirectX Shader Compiler) and
 `spirv-cross`
 

@@ -78,7 +78,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* gpu3d: the GPU draws the 3D */
     1,   /* gpu2d: the GPU composes the 2D */
     0,   /* session_log */
-    1,   /* fast_clocks: CPU, GPU and memory raised */
+    0,   /* fast_clocks: stock clocks; the user does not want overclocking (opt-in in settings.ini) */
     1,   /* hd_graphics: the mods' models and textures */
     1,   /* native3d: the GPU's own triangles */
     0,   /* hd_picture: the CPU's one-screen pass, at the DS's size */
@@ -114,8 +114,14 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_3d_ds_cache: off until tried on the Switch */
     0,   /* hd_pipeline: off until tried on the Switch */
     0,   /* hd_2d_quads: the elements as the GPU's quads, off until the Switch tries it */
+    0,   /* hd_2d_bilinear: HD tiles bilinear (4 taps) not Catmull-Rom (16), off: sharpest */
+    0,   /* hd_2d_fast: the HD area average unrolled, off until tried on the Switch */
+    0,   /* hd_2d_texcache: the 2D's HD texels through the texture cache, off until tried on the Switch */
     1,   /* hd_2d_bands: the compose's under-text elements as band images (B2), on with hd_2d_quads; the ini lever turns it off */
     0,   /* hd_2d_dump: debug, the composed screens and the used band blocks to the card as BMPs; off */
+    1,   /* hd_2d_pre3d: dots proven 3D-only composed of the 3D alone; on, the ini lever turns it off */
+    0,   /* hd_2d_split: the smaller specialised composes, off until the Switch tries them */
+    0,   /* hd_2d_gl: the raster 2D backend, off until the first hardware gate passes */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -145,7 +151,7 @@ static const char settings_default_file[] =
     "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n"
     "gpu2d = on             # on: the GPU composes the 2D screens; off: the CPU does (slower)\n"
     "session_log = off      # on: the game's own log (mods, models) to logs/session-*.log\n"
-    "fast_clocks = on       # on: CPU 1785, GPU 384, memory 1600 MHz while playing (more speed, more battery)\n"
+    "fast_clocks = off      # off: stock clocks (default). on: CPU 1785, GPU 384, memory 1600 MHz (overclock)\n"
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
     "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
@@ -172,8 +178,14 @@ static const char settings_default_file[] =
     "hd_3d_cutout = off     # on (with hd_3d_once): 3D polygons whose HD texture is cut out (each texel clear or solid, like leaves and fences) drawn in one pass, not two; its far, smaller copies keep hard edges (faster 3D); ab: one and two passes in turn every 300 frames, each timed in the log\n"
     "hd_2d_probe = off      # test: ab: the 2D real, without the port's elements, without HD tiles and without sprites in turn every 300 frames, each timed in the log; off: real\n"
     "hd_2d_quads = off       # on (with hd_2d): the elements drawn as the GPU's quads over the composed picture, the 2D composed once a DS dot (fix 4: faster 2D, the same picture; the once pass at 2x comes with it); off: every pixel composes them\n"
+    "hd_2d_bilinear = off    # on (with hd_2d): HD tiles drawn larger than their texels (art smaller than hd_scale) sampled bilinear (4 taps) instead of Catmull-Rom (16): a little softer; off: sharpest\n"
+    "hd_2d_fast = off        # on (with hd_2d): the HD tiles' area average done as an unrolled 2 x 2 (the same picture bit for bit; test: faster?); ab: on in odd 300-frame turns (gpu2d logs which); off: the general loop\n"
+    "hd_2d_texcache = off    # on (with hd_2d): the 2D reads the HD tiles through the GPU's texture cache, as hd_texcache does for the 3D (the same picture; test: faster?); ab: on in turns 2-3 of every 4 (with hd_2d_fast = ab, all four pairs); off: plain reads\n"
     "hd_2d_bands = on        # on (with hd_2d_quads, B2): the compose's under-text elements drawn into per-slot band images first, their per-dot walk gone; off: only the quads' over-picture elements, as before B2\n"
-    "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; the game hitches a moment each\n"
+    "hd_2d_split = off       # on: an engine's frame with no elements (plain: none and no HD tiles either) composed by a smaller specialised shader, the same picture; ab: on and off in turn every 300 frames, each timed in the log; off: the one big compose\n"
+    "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
+    "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
+    "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
     "hd_3d_slim_ds = off    # on (with hd_3d_slim): the 3D polygons without an HD texture by a slim shader too (the 3D's biggest cost); ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_bench = off         # test: on runs every test in turn, each beside slices of its base setting (~12 s each, ~2 min a cycle; stand still in a field 4+ min), pairs whose scene changed left out; a table of their times in present.log; the tests' own settings then ignored\n"
     "hd_3d_ds_probe = off   # test (with hd_3d_ds_decode on): ab, the slim DS pixels in turn real, one texel, no texel read, opaque, each timed in the log\n"
@@ -394,10 +406,41 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_2d_rows);
     } else if (strcasecmp(key, "hd_2d_quads") == 0) {
         read_switch(key, value, &settings.hd_2d_quads);
+    } else if (strcasecmp(key, "hd_2d_bilinear") == 0) {
+        read_switch(key, value, &settings.hd_2d_bilinear);
+    } else if (strcasecmp(key, "hd_2d_fast") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_fast = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d_fast);
+        }
+    } else if (strcasecmp(key, "hd_2d_texcache") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_texcache = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d_texcache);
+        }
     } else if (strcasecmp(key, "hd_2d_bands") == 0) {
         read_switch(key, value, &settings.hd_2d_bands);
+    } else if (strcasecmp(key, "hd_2d_split") == 0) {
+        read_switch(key, value, &settings.hd_2d_split);
+    } else if (strcasecmp(key, "hd_2d_gl") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_gl = 2;
+        } else if (strcasecmp(value, "diag") == 0 || strcmp(value, "8") == 0) {
+            settings.hd_2d_gl = 8; /* the fault's self-running diagnosis (the bisect ladder) */
+        } else {
+            read_switch(key, value, &settings.hd_2d_gl);
+        }
     } else if (strcasecmp(key, "hd_2d_dump") == 0) {
-        read_switch(key, value, &settings.hd_2d_dump);
+        if (strcasecmp(value, "capture") == 0 || strcmp(value, "2") == 0) {
+            settings.hd_2d_dump = 2; /* the SwitchGL migration's capture mode: a frame every
+                                       * ~900 composes for the offline frame-diff harness */
+        } else {
+            read_switch(key, value, &settings.hd_2d_dump);
+        }
+    } else if (strcasecmp(key, "hd_2d_pre3d") == 0) {
+        read_switch(key, value, &settings.hd_2d_pre3d);
     } else if (strcasecmp(key, "hd_serial") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_serial = 2;
@@ -535,7 +578,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -557,7 +600,12 @@ void khdays_switch_settings_load(void)
                     settings.hd_3d_ds_probe == 2 ? "ab" : settings.hd_3d_ds_probe ? "on" : "off",
                     settings.hd_3d_ds_lean ? "on" : "off", settings.hd_3d_ds_cache ? "on" : "off",
                     settings.hd_bench ? "on" : "off", settings.hd_2d_quads ? "on" : "off",
-                    settings.hd_2d_bands ? "on" : "off", settings.hd_2d_dump ? "on" : "off");
+                    settings.hd_2d_bands ? "on" : "off",
+                    settings.hd_2d_dump == 2 ? "capture" : settings.hd_2d_dump ? "on" : "off",
+                    settings.hd_2d_bilinear ? "on" : "off", settings.hd_2d_texcache == 2 ? "ab" : settings.hd_2d_texcache ? "on" : "off",
+                    settings.hd_2d_fast == 2 ? "ab" : settings.hd_2d_fast ? "on" : "off",
+                    settings.hd_2d_split == 2 ? "ab" : settings.hd_2d_split ? "on" : "off",
+                    settings.hd_2d_gl == 2 ? "ab" : settings.hd_2d_gl ? "on" : "off");
     }
     free(text);
 }

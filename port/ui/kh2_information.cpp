@@ -331,10 +331,17 @@ extern "C" void khdays_ui_information_frame(unsigned frame)
                          context.camp_screen == KHDAYS_CAMP_NONE && !overlay(8) && !overlay(25) && !overlay(26) &&
                          !overlay(27) && !event && !(context.mission_start >= 9 && context.mission_start <= 11) &&
                          (!held || context.pause_mode);
-    if (allowed != context_allowed || (enabled && (windows[0].active || windows[1].active))) {
+    /* Mark the text part only on a real transition: the context becoming (un)allowed, or a caption
+     * window opening/closing. The previous form also marked every frame a window stayed active,
+     * which defeated the unchanged-frame text replay and forced a full re-emit each frame. The
+     * window's text content changing is caught separately by the canvas VRAM probe. */
+    const bool window_active = enabled && (windows[0].active || windows[1].active);
+    static bool was_window_active = false;
+    if (allowed != context_allowed || window_active != was_window_active) {
         khdays_ui_changed();
         khdays_ui_part_mark(KHDAYS_UI_TEXT);
     }
+    was_window_active = window_active;
     context_allowed = allowed;
 }
 extern "C" void khdays_ui_information_message(const unsigned short *text)

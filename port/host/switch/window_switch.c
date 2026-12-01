@@ -40,7 +40,7 @@ int khdays_onescreen_switch_hd_scale(void);
 /* The latest snapshot and the presses since it, as the PC's window keeps them. */
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static KhdaysInputSnapshot input;
-static KhdaysPressEdges edges;
+static KhdaysPressEdges edges, edges_field;
 
 /* The plain two-screen frames of khdays_host_present (the packages' fallback, and all there is
  * before khdays_host_start has run): three deep, the game fills the next one and never waits (a
@@ -254,6 +254,10 @@ static void poll_input(void)
     }
     pthread_mutex_lock(&input_lock);
     khdays_press_edges_note(&edges, input.ds_buttons, snapshot.ds_buttons);
+    /* the field word's own edges: while the player has field control it is the buttons WITHOUT the
+     * D-pad (pad_state's ds_buttons_field -- the D-pad is the command menu's there), and it must
+     * reach the game without the full word's D-pad ever mixed back in */
+    khdays_press_edges_note(&edges_field, input.ds_buttons_field, snapshot.ds_buttons_field);
     input = snapshot;
     pthread_mutex_unlock(&input_lock);
 }
@@ -450,6 +454,8 @@ int khdays_host_start(void)
         /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
          * present.log: events.c, phases.c */
         setenv("KHDAYS_PROFILE", "1", 1);
+        setenv("KHDAYS_PROFILE_TEXT", "1", 1); /* text_probe: why the unchanged-frame replay is defeated */
+        setenv("KHDAYS_PROFILE_HUD", "1", 1);  /* hud_probe: the same question for the field's HUD */
         setenv("KHDAYS_SECONDARY_PROFILE", "1", 1); /* the cloth's cost by step, every ten seconds */
     }
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
@@ -628,7 +634,7 @@ void khdays_host_input_take(KhdaysInputSnapshot *out)
     pthread_mutex_lock(&input_lock);
     *out = input;
     out->ds_buttons = khdays_press_edges_take(&edges, input.ds_buttons);
-    out->ds_buttons_field = out->ds_buttons;
+    out->ds_buttons_field = khdays_press_edges_take(&edges_field, input.ds_buttons_field);
     pthread_mutex_unlock(&input_lock);
     {
         /* each new press as the game's frame takes it: a press logged by the pad and not here never

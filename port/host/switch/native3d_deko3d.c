@@ -16,6 +16,7 @@
 
 #include "../../gfx/character_shadow.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/menus/camp.h"
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
 #include "native3d_frag_dksh.h"
@@ -1028,7 +1029,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
             const int once =
-                khdays_switch_settings()->hd_3d_once && no_translucent_pixels(list, p, textured, format, mode);
+                khdays_switch_settings()->hd_3d_once && list->npolys > KHDAYS_NX_LEVER_POLYS &&
+                no_translucent_pixels(list, p, textured, format, mode);
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | lean;
@@ -1118,12 +1120,21 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     ds_known_count = 0;
     {
         static uint32_t said_cnt = 0xffffffffu;
-        static int said_out = -1, said_times;
-        if ((said_cnt != (frame->disp3dcnt & 0xffffu) || said_out != n3.outputs) && said_times++ < 20) {
+        static int said_out = -1, said_camp = -9, said_times;
+        /* the camp's screen (`khdays_camp_screen`): 0 the menu, 2 Panels, 4 Save; -1 between two,
+         * -2 no camp -- whether the "targets written 0" frames are the Panels page's (the empty grid).
+         * The camp's own disp3dcnt can be the field's, so a camp-screen change fires the line too */
+        int story;
+        const int camp = khdays_camp_screen(&story);
+        if ((said_cnt != (frame->disp3dcnt & 0xffffu) || said_out != n3.outputs || said_camp != camp) &&
+            said_times++ < 40) {
             said_cnt = frame->disp3dcnt & 0xffffu;
             said_out = n3.outputs;
-            log_present("native3d: disp3dcnt %04x, targets written %x (first 1, fog 2, ids 4, depth 8), zcull %s",
-                        (unsigned)said_cnt, (unsigned)said_out, khdays_native3d_nx_zcull() ? "on" : "off");
+            said_camp = camp;
+            log_present("native3d: disp3dcnt %04x, targets written %x (first 1, fog 2, ids 4, depth 8), "
+                        "%d of %d polys, camp screen %d, zcull %s",
+                        (unsigned)said_cnt, (unsigned)said_out, count, list->npolys, camp,
+                        khdays_native3d_nx_zcull() ? "on" : "off");
         }
     }
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {

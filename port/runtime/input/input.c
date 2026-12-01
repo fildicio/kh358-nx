@@ -326,7 +326,9 @@ static u16 player_buttons(void)
 {
     const KhdaysGameControls *game = khdays_controls_state();
     const int on = (snapshot.enhancements & KHDAYS_ENH_DPAD_COMMAND_MENU) != 0;
-    const int field = on && pad_samples > 0 && game->command_input_frame == pad_samples;
+    /* (the pad can be sampled more than once between two command-menu updates -- slow frames, the 3D on
+     * both screens -- so a sample or two late still counts, or the D-pad would move Roxas in between) */
+    const int field = on && game->command_input_frame != 0u && pad_samples - game->command_input_frame <= 2u;
     u16 buttons = field ? snapshot.ds_buttons_field : snapshot.ds_buttons;
     /* The KH2 camera with lock-on on its own buttons: the player's own R (the right stick's click) centres the
      * camera and does not reach the game, whose R is the lock-on's: two quick clicks would lock on. */

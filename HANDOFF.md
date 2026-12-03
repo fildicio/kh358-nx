@@ -3345,3 +3345,36 @@ should take most frames).
 - SD: hd_2d_dump = off. Log of the diag run: logs/present-1203-diag.log (prev54; next free 55).
 - Next: test the day card + Saïx box. If good, try restoring the HD branch (its "uam faults"
   verdicts were taken while this leak hid every draw, so they may be wrong too).
+
+### 3 Dec 09:52 — leak fix confirmed on hardware; HD-restore test deployed (NRO 65233234)
+- User: day banner + Saïx box back with 15ef9a01 (committed locally as d049052a by Cline; not pushed).
+  Log logs/present-1203-leakfix.log (prev55, clean; next free 56).
+- Cline session 1796243026371_ft4t1 overflowed its context (894 msgs) and emitted garbage
+  commands (harmless: bash rejected them). Do not reuse it.
+- 65233234 = GL2D_NO_HD removed (text) + real HD map read (affine), uncommitted. Box should be HD.
+  If it faults/closes: restore 15ef9a01 (khdays.nro.bak-15ef9a01) and `git checkout` the two shaders.
+
+### 3 Dec 09:56 — HD-restore verdict: NO fault, but the box is gone again (reverted to 15ef9a01)
+- 65233234 at Saïx (Album 2026120309555600/5800): no crash, clean log (logs/present-1203-hdrestore.log,
+  prev56; next free 57), but the dialogue box is MISSING and a junk tile shows at the bottom centre.
+  So the old "uam faults on kd_hd" verdict is wrong (no fault now); the real bug is that the gl2d
+  HD branch reads the wrong data (transparent / garbage). The compute path draws the same HD fine.
+- Reverted: SD back on 15ef9a01, shaders `git checkout` to d049052a (GL2D_NO_HD on).
+- Next for HD: compare the text frag's HD read with compose.h's kd_hd/KD_HD_BG (hdoff 0x20000 words
+  for engine A? map word layout id+1 in bits 20-31, tile in 0-19 per tiles2d.h) and the hd binding
+  (gpu.hd at SSBO 3). A hd_2d_dump = capture run with HD on gives the data to check offline.
+
+### 3 Dec 10:05 — the HD bug: inexact integer division in gl2d_kd.glsl (deployed, see md5 below)
+- gl2d's hand-written GLSL goes straight to uam, skipping scripts/spirv-exact-idiv.py. kd_hd's
+  `tile % columns` / `tile / columns` (and the bitmap's `unit / units`, the mosaic `%`) were float
+  estimates, off by one on whole quotients -> wrong HD-sheet tile: the clear box, the junk tiles.
+  This was also the old "uam miscompiles kd_hd" story.
+- Fix: kd_udiv/kd_umod (float estimate + integer correction, verified exact for a < 2^20,
+  b 1..255 with ±1 estimates) in gl2d_kd.glsl, used for all of those; GL2D_NO_HD off; affine HD read
+  restored. Fallback NRO: khdays.nro.bak-15ef9a01.
+- NRO md5 16e31e25.
+
+### 3 Dec 10:25 — gl2d HD tiles confirmed on hardware (NRO 16e31e25)
+- Diag builds (text frag, then affine frag) showed kd_hd returns HD colours once kd_udiv/kd_umod make the division exact.
+- The "DAY missing" report on 16e31e25 was a mid-fade screenshot: the same 16e31e25 later showed DAY 11 and the box in full.
+- `GL2D_HD_DIAG` (R = clear, G = HD colour, B = table word) stays in the text and affine frags, off by default.

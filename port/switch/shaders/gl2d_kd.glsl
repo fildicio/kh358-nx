@@ -24,6 +24,30 @@ float kd_floorf(float x)
 
 int kd_clampi(int x, int lo, int hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
+/* Exact a / b and a % b for a variable b != 0 (scripts/spirv-exact-idiv.py's rule, by hand):
+ * uam lowers an integer division by a variable to a float reciprocal that is off by one when
+ * the quotient is whole (6 / 3 -> 1), which picked the wrong tile of an HD sheet (3 Dec: the
+ * dialogue box clear, junk tiles). The float estimate, then integer correction steps. */
+uint kd_udiv(uint a, uint b)
+{
+    uint q = uint(float(a) / float(b));
+    if (q * b > a) {
+        q -= 1u;
+    }
+    if (q * b > a) {
+        q -= 1u;
+    }
+    if (a - q * b >= b) {
+        q += 1u;
+    }
+    if (a - q * b >= b) {
+        q += 1u;
+    }
+    return q;
+}
+
+uint kd_umod(uint a, uint b) { return a - kd_udiv(a, b) * b; }
+
 /* Catmull-Rom's weight for a texel `d` texels from where it is read (0 from 2 on). */
 float kd_cubic(float d)
 {
@@ -71,8 +95,8 @@ uint kd_hd_index(uint id, uint tile, float u, float v)
     const uint info = KD_HD_INFO(id);
     const uint scale = (info >> 8) & 0xffu, columns = info >> 16, side = 8u * scale;
     uint x = uint(u * float(scale)), y = uint(v * float(scale)), texel;
-    x = (x < side ? x : side - 1u) + (tile % columns) * side;
-    y = (y < side ? y : side - 1u) + (tile / columns) * side;
+    x = (x < side ? x : side - 1u) + kd_umod(tile, columns) * side;
+    y = (y < side ? y : side - 1u) + kd_udiv(tile, columns) * side;
     if (x >= KD_HD_WIDTH(id) || y >= KD_HD_HEIGHT(id)) {
         return 0u;
     }
@@ -105,8 +129,8 @@ uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
         }
     }
     k = float(side) / 8.0; /* texels in a DS pixel */
-    ox = (tile % columns) * side;
-    oy = (tile / columns) * side;
+    ox = kd_umod(tile, columns) * side;
+    oy = kd_udiv(tile, columns) * side;
     if (texels < 1.0 && scale == 1u) {
         /* a sheet at the DS's own size: its texels are DS pixels, drawn as the game's own
          * are -- sharp, the texel under the pixel */
@@ -210,8 +234,8 @@ uint kd_hd_bitmap(uint entry, uint at, float fu, float fv)
     if ((info & 4u) == 0u || units == 0u || rows == 0u) {
         return 0u;
     }
-    x = uint(((float((unit % units) * 16u + ((at & 31u) >> 1)) + fu) * float(width)) / float(units * 16u));
-    y = uint(((float(unit / units) + fv) * float(height)) / float(rows));
+    x = uint(((float(kd_umod(unit, units) * 16u + ((at & 31u) >> 1)) + fu) * float(width)) / float(units * 16u));
+    y = uint(((float(kd_udiv(unit, units)) + fv) * float(height)) / float(rows));
     if (x >= width || y >= height) {
         return 0u;
     }

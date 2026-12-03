@@ -3384,3 +3384,79 @@ should take most frames).
   (dots 7.49), quads 0.8 + 3.5 elements kept a frame. Compare: the 2 Dec compute-only numbers 14.10 / 33.34.
 - Card ini now `hd_2d_gl = ab` (backup settings.ini.bak-1047). Next run: ~3 min field + ~3 min Saïx dialogue,
   then split the log's gpu2d lines by turn (odd = gl2d, even = compute).
+
+## 3 Dec afternoon — the port's overlay screens on deko3d: the HD menus are the Switch's own now (NRO 5f85ebf0, DEPLOYED)
+
+User: "port everything except the prizes". Done:
+
+- **The screens themselves** (the PC's window.c "redraw" overlay block, compiled unchanged): layout_screen.c,
+  save/cine/day/room/mod/select/ds_select_pages/shop/camp/overhaul_camp/camp_look/mod_faces/movie_pause/
+  modern_pause/kh2_seq -- all in port/switch/CMakeLists.txt now. Their SDL lands in the new
+  **screens_deko3d.cpp**: a deko3d-backed SDL renderer whose every call records into the present's
+  own frame list, between the picture's draw and the submit (khdays_present_one_gpu calls
+  khdays_screens_overlay; one list and one fence cover both). One vertex/fragment pair
+  (shaders/overlay.vert|frag.glsl, gen-dksh as the present's): a quad in clip space, its texture
+  place and modulated colour, the mods baked into vertex colours; blend per draw (dk::BlendState,
+  composed customs mapped); clip = scissor; logical presentation letterboxed CPU-side; render
+  targets = the screens' composed cards (every texture made UsageRender); RenderGeometry expanded
+  CPU-side; RenderClear a full-target quad (dkCmdBufClear leaks). Textures: images in growable
+  blocks (khdays_nx_make_block), 96 descriptor slots, uploads through a 3x24 MB staging keyed to
+  the present's fence cycle; vertices in a 3x8 MB arena the same cycle covers. PerFrameCmdSize
+  0x10000 -> 0x20000. **The two readbacks take NULL** (the enemy viewer's page, the shop's takeover
+  snapshot: the call sites' own fallbacks, one log line) -- a target readback is a later task.
+  khdays_gfx_render_shop stays a stub (host_stubs.c): the shop draws the CPU-composed DS screens
+  without the HD-tiles card.
+- **The switch-off**: the SD flag `sdmc:/switch/khdays/noscreens` (the dslayout/twoscreens pattern,
+  looked for once) turns the overlays off without a rebuild. The log says "screens: up" at the first
+  pass, "screens: N of M passes drew, ..." every 120 passes, and each refusal once.
+- **host_stubs.c**: the camp/shop Q&A stubs are gone (the real screens answer onescreen.c now);
+  kept: the pad icons, movie_subtitles; added: khdays_settings_is_open (0), khdays_devices_sdl_button
+  (INVALID). modern_pause.c now owns the game-pause publishers -- the KH2 pause PICTURE is still
+  unproven (modern_pause gates on it; the DS pause keeps drawing if it says not ready).
+- **window_switch.c**: khdays_present_one_picture() (one_screen_on, gpu_present.c's question), and
+  khdays_cine_screen_buttons each window-thread pass (the PC event loop's).
+- **The SDL shim** (include/SDL3/SDL.h) grew the whole renderer/surface/event surface the screens
+  name; sdl3_shim.c's dormant texture stubs moved into screens_deko3d.cpp. room_screen's static
+  `signal` renamed `ping_bars` (the toolchain's signal() clash). png_io.h gained extern "C" guards
+  (the C++ facade mangled its names).
+- **The pack's data**: stage-switch-mods.py stages the HD PACK's layouts/fonts/graphics as
+  "HD PACK" (prize.pak.z left out by name); the card already held a full manual copy -- the prizes
+  (days-mods/kh2-prizes.txt + graphics/mo/prize.pak.z) REMOVED from the card per the user's ask.
+  fonts.cpp/models.cpp/kh2_corridors etc. were already in the NRO; the HD menus' pieces now read.
+- **Build**: tls-check PASS, dksh-check PASS (60 modules), bindings-check PASS (7 stages). Card:
+  khdays.nro = 5f85ebf0 (backup khdays.nro.bak-16e31e25, the last gl2d build), present.log -> prev62.
+- **Next**: the user plays. Watch: "screens: up" and the 120-pass line; the title, camp (story and
+  mission), save list, Moogle shop, day card, character select by eye. If a menu looks wrong:
+  `touch noscreens` on the card to go back to the DS menus, and bring the log. The KH2 pause picture
+  and the shop's HD-tiles card are the two known-not-drawn pieces.
+
+## 3 Dec 14:35 — the 5f85ebf0 run's crash found and fixed: devices_switch's NULL profile (NRO c6f6d8e5, DEPLOYED)
+
+- The user's 14:10 run of the screens build died ~3 s into the intro (present.log 42 lines, the last
+  "frame 180, scene 1"). Atmosphere's report (archived as `crash-reports-1203/01796307039_*`): data
+  abort, fault address 0x4, and the stack symbolizes clean on the matching ELF (the card NRO's md5
+  equals the tree's build): **`khdays_movie_pause_draw+0x48` ← `khdays_screens_overlay` ←
+  `khdays_present_one_gpu` ← the window thread**. The faulting pair: `bl khdays_devices_profile;
+  ldr w0, [x0, #0x4]` — profile NULL, `->language` read.
+- **Root cause**: `devices_switch.c` returned NULL ("no bindings to show"), written when only
+  guarded icon code could reach it. The ported screens read the profile the way the PC's window.c
+  does, unguarded: movie_pause/modern_pause's `->language`, modern_pause's `->video.one_screen`,
+  layout_screen's input columns, room_screen's pad column. movie_pause_draw runs every present
+  (the overlay's pause look), so the first run past the title hit it.
+- **The fix**: `devices_switch.c` now owns a REAL static `KhdaysProfile` — every input slot
+  `KHDAYS_NO_INPUT` (the prompts stay the DS's own words, as the NULL intended), `language` from
+  `khdays_settings_game_language()` (the same source the game's own text reads), `video.one_screen`
+  from `!two_screens`. Filled by `khdays_devices_switch_init()`, called in `khdays_host_start` right
+  after the settings load, so the profile is complete before the game thread (reaction_command)
+  or the window thread (the screens) first reads it — no lazy-init race.
+- Swept the same class in the other stubs: `pad_icon_name`/`pad_input_name` (only called for a bound
+  input, and there are none), `khdays_pad_icon_png` (layout_screen checks NULL),
+  `khdays_gfx_render_shop` (the shop's own fallback), `khdays_devices_sdl_button` (INVALID →
+  room_screen's is_pad false) — all safe.
+- Gates before the card: tls-check PASS, dksh-check PASS (60 modules), bindings-check PASS; the six
+  offline selftests PASS (frame_diff, element_diff, stack_diff, layer_diff, sprite_diff,
+  band_exactness). The dumps-1203-box/fault replays REFUSE (capture-format reasons, not failures).
+- Card: khdays.nro = **c6f6d8e5** (backup khdays.nro.bak-5f85ebf0, the crashed build),
+  present.log.prev63 = the 14:10 crash session. **Next run = the acceptance test again**: title
+  clean, the HD menus by eye (camp, save list, day card), no crash; `noscreens` still turns the
+  overlays off.

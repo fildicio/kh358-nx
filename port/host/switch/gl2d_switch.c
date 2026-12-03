@@ -844,11 +844,14 @@ static void release_frame_objects(void)
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
 {
     int b;
-    /* elements still in the desc (hd_2d_quads took the quad-safe ones out) go to the compute path:
-       the fold atlas drew nothing on hardware (2 Dec: the talk window missing) -- see gl2d_stack.hlsl's
-       header, the coverage rule it was written for */
-    if (elements != 0u) {
-        return 0;
+    /* kept elements draw on the raster path since 3 Dec: the 2 Dec "the fold atlas drew nothing"
+       was the default-CULL bug eating EVERY gl2d draw (the can() refusal was its stopgap, HANDOFF
+       22:00), dead since; the CB1 constbuf, stale-page and kd_udiv fixes came after, and Gate 3
+       (element_diff --selftest: the fold algebra) and Gate 4 (stack_diff: the fold under windows,
+       BLDCNT and brightness) stayed exact throughout. The one honest limit left is the element
+       stream's own cap: beyond it render2d.c drops the tail silently, so the compute composes */
+    if (elements > 128u) {
+        return 0; /* render2d.c's static element stream holds 128 records' worth -- the compute path composes it */
     }
     if (scale > 4u) {
         return 0; /* the targets' and the fold atlas's memory above 4x */

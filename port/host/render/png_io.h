@@ -6,6 +6,10 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Reads a PNG as 8-bit RGBA (width * height * 4 bytes, rows top to bottom).
  * Returns the pixels, to be freed with khdays_png_free, or NULL with the
  * reason in *error. */
@@ -32,5 +36,9 @@ uint8_t *khdays_png_read_indexed(const char *path, int *width, int *height, uint
  * failed. */
 const char *khdays_png_write_indexed(const char *path, const uint8_t *indices, int width, int height,
                                      const uint8_t *palette, int colours, int transparent0);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

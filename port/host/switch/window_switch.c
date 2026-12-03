@@ -34,6 +34,9 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
 void khdays_onescreen_switch_flush(void);
 int khdays_onescreen_switch_hd_scale(void);
 
+/* The static profile the ported screens read (devices_switch.c): filled once, at host start. */
+void khdays_devices_switch_init(void);
+
 #define W 256
 #define H 192
 
@@ -379,6 +382,12 @@ static void *window_thread(void *unused)
             khdays_events_hitch();
         }
         poll_input();
+        { /* MODO CINE's chapters, the port's list (the PC's event loop feeds it every pass): the
+           * buttons the game held back while the list was up */
+            extern void khdays_cine_screen_buttons(uint16_t buttons);
+            extern int khdays_cinelist_seen(void);
+            khdays_cine_screen_buttons((uint16_t)khdays_cinelist_seen());
+        }
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
             /* the newest finished package: the swap hands the one the window held back to the
              * game, which fills it next (a package the window never got to is dropped) */
@@ -443,6 +452,9 @@ int khdays_host_start(void)
     khdays_switch_settings_load(); /* the port's own settings (profile_switch.c): read from the
      * card before any thread asks -- the window's, the pad's and the diagnostics' first reads, and the
      * present's (hd_picture: its framebuffers' size) */
+    khdays_devices_switch_init(); /* the static profile (devices_switch.c) the ported screens
+     * read: the language and the one-screen present, no bindings. Here, complete before the
+     * game thread (reaction_command) or the window thread (the screens) first asks */
     if (!khdays_present_init()) {
         return 0;
     }
@@ -613,6 +625,14 @@ int khdays_host_graphics_flags(void)
         flags |= KHDAYS_HOST_HD_GRAPHICS;
     }
     return flags;
+}
+
+/* The one-picture mode as the overlay screens ask it (the PC's gpu_present.c answers the same
+ * question): whether the window holds one composed picture. Their whole-window layouts draw
+ * only then -- the two-screen present has no window of the picture's own to cover. */
+int khdays_present_one_picture(void)
+{
+    return one_screen_on();
 }
 
 KhdaysFramePackage *khdays_host_frame_begin(void)

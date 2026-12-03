@@ -22,6 +22,7 @@
 #include <pthread.h>
 
 #include "../render/two_screens.h"
+#include "screens_deko3d.h"
 #include "switch_sys.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
@@ -40,7 +41,7 @@ constexpr unsigned ScreenW = 256, ScreenH = 192;
 constexpr unsigned PictureMaxW = 768; /* the one-screen picture's widest (KHDAYS_GPU2D_MAX_COLUMNS) */
 constexpr unsigned ScreenBytes = ScreenW * ScreenH * 4;
 constexpr unsigned StagingBytes = PictureMaxW * ScreenH * 4; /* one one-picture, wider than two screens */
-constexpr unsigned PerFrameCmdSize = 0x10000;
+constexpr unsigned PerFrameCmdSize = 0x20000; /* a frame's own list: the picture's draws and the overlay screens' too */
 
 struct Vertex {
     float x, y;
@@ -991,6 +992,13 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
         present.cmdbuf.reportCounter(DkCounter_Timestamp,
                                      present.stamps.getGpuAddr() + staging * kStampBytes + 16u);
+        /* the port's overlay screens (screens_deko3d.cpp): the camp and its pages, the save and
+         * shop lists, the day and chapter cards, drawn onto this same list over the picture, as
+         * the PC's window draws them over its own. Recorded here -- between the picture's draw
+         * and the submit -- so one list and one fence cover both; the pass leaves the framebuffer
+         * bound again, its scissor whole. */
+        khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
+                               present.framebuffers[target], staging);
         present.queue.submitCommands(present.cmdbuf.finishList());
     }
     if (done != nullptr) {

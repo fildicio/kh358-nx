@@ -232,6 +232,26 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
     COMMENT "dksh: present_easu.frag")
+# The overlay screens' pair (screens_deko3d.cpp): a quad in clip space, its texture place and its
+# modulated colour, the blend state bound per draw by the facade.
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay_vert_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
+            --stage vert --output "${DKSH_DIR}/overlay.vert.dksh"
+            --header "${DKSH_DIR}/overlay_vert_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: overlay.vert")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/overlay.frag.dksh" "${DKSH_DIR}/overlay_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/overlay.frag.dksh"
+            --header "${DKSH_DIR}/overlay_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: overlay.frag")
 # The 3D and the 2D on the GPU (raster3d_deko3d.c, native3d_deko3d.c, compose2d_deko3d.c): the PC's HLSL made
 # GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
 set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp onescreen.comp native3d_pack.comp native3d.vert
@@ -256,7 +276,8 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
     list(APPEND KHDAYS_GPU_DKSH "${DKSH_DIR}/${shader}.dksh")
 endforeach()
 add_custom_target(khdays-dksh DEPENDS
-    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_easu.frag.dksh" ${KHDAYS_GPU_DKSH})
+    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_easu.frag.dksh"
+    "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay.frag.dksh" ${KHDAYS_GPU_DKSH})
 
 # --- The libraries, as the PC build shapes them (port/CMakeLists.txt), portable as they are ---
 add_library(khdays-gpu STATIC ../gpu/gpu2d.c ../gpu/gpu3d.c ../gpu/texdecode.c ../gpu/vram_map.c)
@@ -499,6 +520,27 @@ add_executable(khdays_nro
     ../host/render/png_io.c
     ../host/screens/ui_font.cpp
     ../host/screens/ui_text.c
+    # host/screens' port's own screens, drawn natively on deko3d (screens_deko3d.cpp's SDL
+    # facade records into the present's list): the PC's window.c "redraw" overlay block, the
+    # same sources the PC builds (port/CMakeLists.txt). khdays_gfx_render_shop stays a stub
+    # (host_stubs.c): the PC composes the shop's DS screens with HD tiles on its SDL GPU.
+    ../host/switch/screens_deko3d.cpp
+    ../host/screens/layout_screen.c
+    ../host/screens/save_screen.c
+    ../host/screens/cine_screen.c
+    ../host/screens/day_screen.c
+    ../host/screens/room_screen.c
+    ../host/screens/mod_screen.c
+    ../host/screens/select_screen.c
+    ../host/screens/ds_select_pages.c
+    ../host/screens/camp_screen.c
+    ../host/screens/overhaul_camp_screen.c
+    ../host/screens/camp_look.c
+    ../host/screens/mod_faces.c
+    ../host/screens/movie_pause.cpp
+    ../host/screens/shop_screen.c
+    ../host/screens/modern_pause.c
+    ../host/screens/kh2_seq.cpp
     ../host/net/net_stub.c
     # ui: the port's own presentation, described here and composed by the CPU compose
     ../ui/elements.c

@@ -430,7 +430,21 @@ static void read_setting(const char *key, char *value)
         } else if (strcasecmp(value, "diag") == 0 || strcmp(value, "8") == 0) {
             settings.hd_2d_gl = 8; /* the fault's self-running diagnosis (the bisect ladder) */
         } else {
-            read_switch(key, value, &settings.hd_2d_gl);
+            /* the numeric bisect modes pass straight through: 3 draws alone, 4 the stack alone,
+             * 5/6/7 the layers/sprites/elements part-draws + the stack (the box's bisect),
+             * 9-13 the ladder's stages. Anything else stays read_switch's honest on/off */
+            int n = 0, digits = value[0] != '\0';
+            for (const char *p = value; *p != '\0'; ++p) {
+                if (*p < '0' || *p > '9') {
+                    digits = 0;
+                }
+                n = n * 10 + (*p - '0');
+            }
+            if (digits && n >= 3 && n <= 13) {
+                settings.hd_2d_gl = n;
+            } else {
+                read_switch(key, value, &settings.hd_2d_gl);
+            }
         }
     } else if (strcasecmp(key, "hd_2d_dump") == 0) {
         if (strcasecmp(value, "capture") == 0 || strcmp(value, "2") == 0) {

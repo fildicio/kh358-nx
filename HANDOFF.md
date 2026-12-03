@@ -9,7 +9,8 @@ Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 2. Deploy (SD mounted at `/Volumes/SWITCH SD`):
    ```sh
    cd "/Volumes/SWITCH SD/switch/khdays/"
-   mv present.log present.log.prevN   # next free N is 28 — prev27 is the last rotated (the 20:21:44 crash run; its logs + dumps and the 20:46 run's are on the card as logs/prev-2022-* / logs/prev-2046-*, copied off into the repo's dumps-1129-2022/ + dumps-1129-2046/)
+   mv present.log present.log.prevN   # next free N is **50** (49 = the 3 Dec DS-fallback run;
+   # one reuse mistake overwrote an old log -- verdicts survive in this file)
    cp <repo>/build-switch/khdays.nro . && cmp khdays.nro <repo>/build-switch/khdays.nro && sync
    ```
    The staged mods go with it: `python3 scripts/stage-switch-mods.py --sd "/Volumes/SWITCH SD"` re-copies
@@ -2732,3 +2733,615 @@ should take most frames).
 
 
 
+
+## 2 Dec 00:10 — hd_2d_gl startup freeze: fix deployed (NRO md5 2b62eff2), untested
+- Ladder result (old build): the clear quad alone passed; any stage that ran the stack dispatch hung.
+- Cause: the stack bound gl2d's own 8-image descriptor set on compose2d's command buffer and never
+  restored it. compose2d's per-pixel passes then used handles (`1+e`, `3+e`, `5`, `HD_TEXELS`) beyond that set.
+  Fix: compose2d rebinds its image and sampler sets after the gl2d block.
+- Also fixed: both engines record before the submit, so engine B overwrote engine A's descriptor slot 0,
+  uniforms and vertices. Each engine now has its own half (`SCRATCH_ROOM`, `SET_BYTES`), and a barrier sits before the shared targets' clear.
+- Note: `hd_2d_gl = diag` (8) logs as `on` in the settings line; the parser is fine.
+- SD: `hd_2d_gl = on`. If it still freezes, set `hd_2d_gl = off`. Backup: `khdays.nro.bak-66246ebd`.
+- 00:20 follow-up: 2b62eff2 no longer hung but hit `GPU method error (irq 0x10) [b1c0:54a]` (illegal method).
+  Root cause: gl2d passed `DkStageFlag_*` masks (1/16/32) to `dkCmdBufBindUniformBuffers/StorageBuffers/Images`,
+  which take a `DkStage` index (0/4/5). C allows the enum mix silently. Fixed to `DkStage_*`; deployed (test pending).
+- 00:25: fd6db104 ran with no faults, but no text showed (the DS text is drawn as elements).
+  Fixed in the gl2d elements draw: (1) it inherited the sprites' window-pass colour mask (target 0 off),
+  so it now binds `write_all`; (2) its vertex buffer pointed at `el_at - indices->bytes`, now `el_at - verts->bytes`. Deployed, test pending.
+
+### 2 Dec 00:40 – blue screen in the camp menu (hd_2d_gl)
+- Cause (likely): `replay()` put layer draws into `view[1 + layer_draws]` (draw order), but the stack reads `layer_tex[b]` per BG. A hidden or 3D BG emits no draw, so later BGs landed in the wrong target and the stack saw empty layers (backdrop blue).
+- Fix: `gl2d_ctx.layer` is set by the text/affine emitters, stored in `Gl2dDraw.layer` by `hook_draw`, and the replay renders into `view[1 + layer]`. Deployed 3c200fac; awaiting a hardware test.
+
+### 2 Dec 17:40 – NPC dialogue text missing (hd_2d_gl): fold atlas not fully cleared
+- 17:31 run on 3c200fac: no crash, but talk text invisible. (The 00:25 run's silent death at 106 s had no report/fault line; `stall:` "0 MB free" is a broken `svcGetSystemInfo` call in win32_shim.c, not real.)
+- Cause (likely): `clear_targets()` set no scissor; deko3d scissor is GPU state that persists, so the clear inherited the last element draw's 192-row block and left the atlas's other blocks stale. `over_cover` (InvDstAlpha) then adds nothing where old coverage is full -> new text never shows.
+- Fix: the clear sets a full-atlas scissor (W*s x 8*H*s). Deployed NRO md5 0253e5df (backup khdays.nro.bak-3c200fac); test pending. If text is still missing: `hd_2d_gl = 7` (elements only) to bisect, or `hd_2d_gl = off`.
+- 17:55: scissor fix NOT enough (user-tested 0253e5df). Real cause: with hd_2d_quads on, write_desc moves quad-safe elements (dialogue text) out of the desc into the quad list; gl2d only sees the kept ones, and the quad pass skipped gl_done engines -> nobody drew them. Fix: the quads' fix + draw passes now run for gl2d engines too (over nx.out[e]). Deployed NRO md5 12aa4ea9 (backup khdays.nro.bak-0253e5df); test pending.
+- 18:14 test (12aa4ea9, screenshot emuMMC Album 2026120218141500): talk TEXT now shows (via the quad pass), but the talk WINDOW behind it is missing -> gl2d's own element fold (atlas, kept elements) still draws nothing on hardware. Fix (stopgap, matches gl2d_stack.hlsl's header): khdays_gl2d_can refuses an engine whose uploaded desc still has kept elements (desc[KD_ELEMENTS] after write_desc) -> compute path. Deployed 7ebb6bf1 (backup khdays.nro.bak-12aa4ea9). If the window is still missing it is a BG layer, not an element: bisect with hd_2d_gl = 5 (layers only). Open item: debug the fold atlas raster (blend order of over_premult with topmost-first is also suspect).
+- 19:54 test (7ebb6bf1): command menu panel now shows (it was a kept element -> compute fallback worked). Talk WINDOW still missing although gl2d still composes some engines with 0 kept elements -> the window is not an element: sprites or a BG layer drawn by gl2d (its sprite shaders are the ungated model, per the Step 5 audit). Card ini set hd_2d_gl = off (backup settings.ini.bak-*) to confirm: window back => gl2d's sprites/layers; then bisect with hd_2d_gl = 5 / 6.
+
+### 2 Dec 20:23–20:45 — the off-test verdict: the box IS gl2d's; the 5/6/7 bisect modes were no-ops (fixed, NRO 029d60d5)
+- The user's `hd_2d_gl = off` run (echo `hd_2d_gl=off`, present.log line 2362; screenshot Album
+  2026120220231300): **the Saïx dialogue BOX is back** behind the text — the A/B against
+  2026120219543300 (on: the text floats with no frame) is direct. So the box is drawn by gl2d's
+  sprite or BG-layer pass (the elements are already refused in can(), the quad pass draws the
+  text), and the compute path is fully healthy.
+- Before arming the bisect, the modes were audited and found BROKEN: `replay()`'s draws guard
+  excluded 5/6/7 AND the stack condition listed only 0/1/4/10-13 — so `hd_2d_gl = 5/6/7` drew
+  NOTHING and never ran the stack: the taken engines' out image would sit stale, a meaningless
+  test. `ab` (2) also missed the stack: its raster turns stale AND its gpu2d timings short — the
+  "unmeasured speed gain" the risk list wants would have measured wrong. The inner per-program
+  checks (the 486/511/554 `debug` tests) already picked the parts correctly; only the two guards
+  contradicted them.
+- Fix (gl2d_switch.c `replay()`): the draws run for every mode but 4/9/10-13 (5/6/7 draw their own
+  part, 3 everything); the stack runs for every mode but 3 (draws alone) and 9 (clears alone); a
+  said-once log names the part mode (`gpu2d: hd_2d_gl = 6: the sprites' draws alone of the frame,
+  then the stack (the box's bisect)`) — needed because numeric modes echo as plain `on`.
+- Deployed NRO md5 029d60d5fe1134770929d54d079eabec (backup khdays.nro.bak-7ebb6bf1),
+  cmp-identical, `._*` cleaned, synced, ejected. Ini `hd_2d_gl = 6` (sprites only). The off-test's
+  log is preserved as `logs/present-1202-2023-offtest.log` (and present.log.prev28 — see the
+  rotation mistake note in the Loop section above).
+- **Next run (talk to Saïx, hd_2d_gl = 6)**: the box SHOWS -> the sprite pass draws it fine, the
+  culprit is the LAYER draws or their stack read (then set 5 to confirm the layers alone miss it);
+  the box MISSING -> it is a BG layer, or the sprite draw itself is broken — set `hd_2d_gl = 5`:
+  box shows -> the sprite pass clobbers it in the full path; still missing -> each part broken
+  alone. The command panel must keep showing either way (kept elements -> compute). Expect the
+  part-mode line once in the log; `hd_2d_gl=on` in the echo is normal for 5/6/7.
+
+### 2 Dec 20:45–21:10 — the parser had rejected "6" (fixed); the 20:46 crash pair IS the recurring death, now with reports; the perf verdict
+- **The bisect did not run**: the 20:45 session's log says `settings: hd_2d_gl: "6" should be on or
+  off; the default is kept` — read_switch only takes on/off/1/0, so the session was plain off.
+  Fixed (profile_switch.c): the hd_2d_gl branch passes numeric 3–13 straight through (ab=2, diag=8
+  unchanged); anything else stays read_switch's honest on/off.
+- **The session died at 20:46 — TWO crash reports (01796244391/01796244396), and they are the
+  recurring death's first captured evidence.** Identical signature to the Dec 1 18:59 report AND
+  the Nov 30 02:05 one: User Break, `svcBreak(0, <a stack word>, 4)`, X3=0x202, every other
+  register zeroed, PC/LR inside the small "hbl" module (hbl+0x4040 in three of them; Dec 1 a
+  different hbl build, ED0945C3, at +0x3810 — two loader binaries, one signature, so the
+  terminate path is a runtime routine both link). The word at the break address holds 8 in both.
+  It is NOT the game's code: port/host/switch has no svcBreak/abort/assert anywhere (grepped), and
+  the 24 MB khdays module never appears in these reports — the Nov 29 crash DID name
+  `khdays + 0xca79a0`, so real in-game faults are listed. With hd_2d_gl=off this build's bisect
+  changes are dead code, and the class predates gl2d (Nov 30) — the long-standing death, now
+  with reports; the 00:25 "silent" one was likely this class too. **Next diagnostic (not done):
+  disassemble `/atmosphere/hbl.nsp` (40,946 B, on the card) around +0x4040 and +0x3810, matching
+  the module build IDs, to name the terminate path.** The three reports are copied to the repo's
+  `crash-reports-1202/`.
+- **Performance (the risk list's "unmeasured gain"), the 2 Dec on/off sessions (same Saïx route,
+  hd_2d_scale 2, build 7ebb6bf1)**: raster (on) gpu2d **17.38 ms** at Nx (dots 7.36), timeline
+  2D **20.9** (3D 6.2, picture 7.3) then **41.1**; compute (off) gpu2d **14.10** (dots 4.49) and
+  **33.34** (dots 5.70), timeline 2D **37.0** and **33.3**. **No measurable gain** — level to
+  slightly slower, exactly as the plan's caveat predicted: sprites are ~0 ms of the 2D (the probe
+  split), the cost is HD tiles + elements, and the element-keeping engines refuse to the compute
+  anyway, so the raster only ever takes the cheap engines. The dialogue is equal both ways
+  (window: 57.9 vs 56.2 ms each) because its engines refuse via kept elements. The honest
+  single-variable measurement is `hd_2d_gl = ab` — only valid NOW, because ab's raster turns
+  never ran the stack before this session's fix.
+- Deployed NRO md5 **55ce7596** (backup khdays.nro.bak-029d60d5), cmp-identical, synced. Ini
+  `hd_2d_gl = 6` (parses now). The 20:45 session is preserved as `logs/present-1202-2045-crash.log`
+  (present.log.prev35; next free N is 36).
+- **Next run (Saïx, hd_2d_gl = 6 — for real this time)**: the echo still prints `hd_2d_gl=on`
+  (numeric modes echo as on); the said-once `gpu2d: hd_2d_gl = 6: the sprites' draws alone of the
+  frame, then the stack` line is the proof the mode took. Box shows -> the LAYER draws are the
+  culprit (then 5); still missing -> set 5. If the game dies again, note the time and check
+  atmosphere/crash_reports for a new pair (class B, the signature above).
+
+### 2 Dec (later) — the mode-6 verdict read offline: the box is a text-BG layer; mode 5 is the discriminator
+- User's mode-6 run: **the box still missing, everything else normal** — consistent with the box
+  NOT being a sprite (mode 6 skips the layers). The field/menus look normal in every mode because
+  their engines carry kept elements -> compute; the dialogue's engine (0 kept) is the only
+  gl2d-taken engine the user looks at closely, so ANY gl2d layer/sprite/stack fault would show
+  only there — keep that in mind before blaming scene-specific state.
+- Offline analysis (dumps-1201-capture, the frame the gates proved exact): engine A (the 3D
+  screen) = BG0 3D + **three TEXT layers (512x256 / 256x256 x2, HD-mapped)** + split + blend
+  armed, 11 elements; engine B = four TEXT layers + windows armed, 14 elements. The dialogue
+  text is elements (the quad pass draws it); **the box is one of the dialogue engine's TEXT BG
+  layers**. render2d.c's emission conditions (BG_ON + kind) mirror the model's, and
+  unit_extents binds desc/bg/bgext/hd correctly for program 1 — no offline suspect left; the
+  model is exact, so the fault is deko3d-side only (the layer draw's bindings/state, or the
+  stack's layer-target read), and only hardware can split those.
+- **Plan**: one more Saïx run with `hd_2d_gl = 5` (layers only + stack). Box SHOWS -> the layer
+  path works; the full path's loss is the sprite pass's interference (sprite target/prio coverage
+  feeding the stack). Box MISSING -> the text-layer draw (program 1) or the stack's layer read is
+  broken on hardware; the suspects then are the layer draw's deko3d bindings (it binds no vertex
+  buffer — the vert is gl_VertexID-only — and only a Fragment-stage uniform+storage set) and the
+  layer targets' descriptor slots (1..4) as the stack binds them.
+
+### 2 Dec 21:55 — mode 6 twice-confirmed (the part-mode line printed, both sessions); class B struck a 5th time; mode 5 armed
+- The user's two sprites-only sessions both logged `gpu2d: hd_2d_gl = 6: the sprites' draws alone
+  of the frame, then the stack` — the bisect chain (parser -> mode -> part-draws -> stack) is
+  proven working end to end, and the box was missing both times (expected: mode 6 skips the
+  layers, and the box is a text-BG layer).
+- A 5th class-B report at 20:59 (01796245141, same User Break / hbl+0x4040 signature, this one
+  with a crash-dialog .jpg) — copied to crash-reports-1202/. The mode-6 sessions otherwise ran
+  clean (no faults, no stall lines).
+- Ini now `hd_2d_gl = 5` (layers only + stack) — the discriminator, no rebuild needed. Log rotated:
+  the mode-6 sessions preserved as `logs/present-1202-mode6.log` (present.log.prev36; next free
+  N is 37).
+- **Next run (Saïx, hd_2d_gl = 5)**: proof line `gpu2d: hd_2d_gl = 5: the layers' draws alone of
+  the frame, then the stack`. Box SHOWS -> the sprite pass interferes in the full path (then the
+  fix is in the sprite targets' coverage/prio as the stack reads them). Box MISSING -> the
+  text-layer draw or the stack's layer read is broken on hardware; go into program 1's deko3d
+  bindings and the layer-target descriptor slots 1..4 with that certainty.
+
+### 2 Dec 22:00 — ROOT CAUSE FOUND: deko3d's default CULL was eating every gl2d raster draw
+- The user's mode-5 run: **no box, just text** — the layers' draws alone also drew nothing visible.
+  Combined with mode 6 (sprites nothing visible) and the 18:14 fold atlas ("drew nothing"), the
+  pattern was that NO gl2d raster draw ever landed — while compose2d's own quads pass (raster,
+  same cmdbuf/queue) and the stack (compute) demonstrably work.
+- The cause, verified in deko3d.h 0.5.0 (lines 808-820): **`dkRasterizerStateDefaults` sets
+  cullMode = DkFace_Back, frontFace = CCW** — deko3d culls back faces BY DEFAULT (GL does not).
+  gl2d's emitter never disabled it:
+  - the sprites'/elements' quads (corners 0,0 / w,0 / w,h / 0,h in y-down DS pixels, indices
+    0-1-2 / 0-2-3) wind CW in clip space -> **culled whole**;
+  - the layer quad AND the MRT-7 clear quad share the corner order (0,0)(0,192)(256,0) /
+    (256,192)(0,192)(256,0) -> **two triangles of OPPOSITE winding: one drawn, one culled** —
+    half a layer, half a clear, every frame, and the targets' other halves held stale bytes for
+    the stack to read.
+  - compose2d's own quads pass knew this all along: compose2d_deko3d.c:1373 sets
+    `raster.cullMode = DkFace_None /* the quads wound either way: cull nothing */`.
+- Fix (gl2d_switch.c, both paths): `raster.cullMode = DkFace_None` in `clear_targets()` and in
+  `replay()` right after their `dkRasterizerStateDefaults`. One class, one line each.
+- **Every symptom of the 2 Dec campaign is this one bug**: the dialogue box (a text-BG layer,
+  half-culled at best on a stale target), the fold atlas that drew nothing (the elements' quads
+  culled whole — which drove the can() refusal of kept-elements engines), the sprites invisible,
+  and the confusing half-cleared targets underneath the stack. The offline gates never saw it
+  because the evaluators replay the DRAW MODEL, not the raster state.
+- **Open after this fix**: the kept-elements refusal in can() is now likely unnecessary (the
+  fold-atlas failure was probably the cull, not the blend order) — test with the box first, then
+  consider relaxing can() and re-testing the fold (hd_2d_gl = 7 / the 17:40 suspects).
+- Deployed NRO md5 **fa1c1166** (backup khdays.nro.bak-55ce7596), cmp-identical, synced. Ini
+  `hd_2d_gl = on` — the FULL path's acceptance test (box + text + panel; sprites and folds
+  should draw now too). The mode-5 session is preserved as `logs/present-1202-mode5.log`
+  (present.log.prev37; next free N is 38). **Next run: talk to Saïx — the box should finally
+  show; if anything is still off, `off` is the safe state and 5/6/7 the bisects.** Also watch the
+  panel menu (a kept element -> compute, unchanged) and, by eye, the gl2d-taken engines' sprites.
+
+### 2 Dec 22:20 — the cull fix did NOT restore the box; the decisive evidence dump built instead
+- User's 21:23 run (NRO fa1c1166, hd_2d_gl=on, echo + `an engine composed by the raster path` in
+  the log, two screenshots 2026120221232300/35): **the box is still missing**. Culling was real
+  (the defaults are verified) but not the whole fault — stop guessing, get evidence.
+- Built (NRO md5 **ebc33a87**, tls-check PASS, deployed, backup khdays.nro.bak-fa1c1166): the
+  gl2d targets now ride the dump — when a frame's engines were composed by the raster path and
+  `hd_2d_dump = capture` is on, `dump_frame` copies the four BG-layer targets out of the GPU
+  first (before the writer's cap can drop them) as `dumpNNN-gl2d-t0..3.bmp`. The out BMPs of the
+  same frame are the raster path's own composed result (capture does NOT suppress the gl2d block,
+  only the split lever checks `nx.dump == NULL`).
+- The reading, offline, is decisive: **targets all zero** -> not even the clear quad lands (the
+  graphics pipeline itself: the .dksh load, the pipeline binds, the vertex-less draw) -> hunt
+  there. **The box in a layer target** -> the draws are right and the STACK's image read is the
+  fault -> hunt the stack's descriptor handles. **Targets garbage/half** -> the state between.
+- Ini: `hd_2d_dump = capture` + `hd_2d_gl = on`. **Evidence run: go to Saïx and stay in the
+  dialogue ~1-2 minutes** (the capture fires every 150 composes, ~10 s at the dialogue's rate,
+  only when the writer is idle). The 21:23 session is preserved as
+  `logs/present-1202-cullfix.log` (present.log.prev38; next free N is 39).
+- Note for the reading: the capture's cadence + writer-idle gate mean most dumps will come from
+  the standing dialogue; a dump WITHOUT `gl2d-t*.bmp` files is a compute-composed frame (fine,
+  the next one is the raster's).
+
+### 2 Dec 22:35 — THE EVIDENCE READ: the layer targets are ALL ZERO; two real state bugs fixed (NRO 11b3c71e)
+- The user's evidence run (21:35 session, log preserved as `logs/present-1202-evidence.log`):
+  two captures, and **all four layer targets are 100% zero in both** — not even the clear quad
+  landed. The whole gl2d graphics pipeline produced no fragments, while the same queue's quads
+  pass and the stack (compute) provably work. The dumps are copied to `dumps-1202-gl2d/`.
+- The bind-level diff against the working quads pass then found the divergences (both real bugs,
+  either could be the killer):
+  1. **Half-initialized GPU state structs**: gl2d's `DkDepthStencilState depth_less/depth_off/
+     depth_always` set only 4 of the struct's 12 bitfields — the rest (stencil ops/compares,
+     padding) were STACK GARBAGE bound to the GPU. The quads pass deliberately zeroes its own
+     ("no depth target: every test off"). Same class: `DkVtxAttribState attribs[4]/el_attribs[3]`
+     left `isFixed`/`isBgra`/padding unassigned (the quads pass fully zeroes its initializer).
+  2. **The attribute-less draws bound no vertex state at all** (no VtxAttribState, no
+     VtxBufferState, no VtxBuffers) — while the quads pass, whose vertex is ALSO gl_VertexID-only,
+     binds a dummy with the comment "a state fully bound, fetching nothing the shader looks at".
+- Fix (gl2d_switch.c): `dkDepthStencilStateDefaults` + the explicit fields for all three depth
+  states; `memset` on all attrib arrays; a dummy vertex state (a 0x100 extent into the scratch)
+  built and bound for the clear quad and every layer draw. The cull fix stays (it was real too).
+- Deployed NRO md5 **11b3c71e** (backup khdays.nro.bak-ebc33a87), cmp-identical, synced. Ini
+  unchanged: `hd_2d_gl = on` + `hd_2d_dump = capture` — **the diagnostic stays armed, so the next
+  run verifies itself**: if the fix works, `dumpNNN-gl2d-t*.bmp` become non-zero AND the box
+  should be visible by eye. If the targets are still zero, the next suspects are the shaders'
+  runtime behaviour (the .dksh are structurally sound -- control 0x100 + code matching every file
+  -- but have never executed anywhere) and the layer program's own bindings.
+
+### 2 Dec (reference) — ggdrn/KH-DAYS-VITA: how the other port of the same decomp does the 2D
+- The Vita port (recompiles the same khdays-decomp for the Vita, story+Mission Mode playable,
+  30 fps locked) renders the DS 2D **on the CPU, as a GBATEK-faithful scanline compositor**
+  (`platform/hw/gpu2d.c`): per scanline each BG renders into a `uint16_t row[W]`, the sprites into
+  a col/prio/alpha/window line struct, then one per-pixel pass composes by priority, cuts the
+  windows, applies BLDCNT and master brightness. NEON where available; registers read once a
+  frame (no HBlank changes, no mosaic, no mode-6 large bitmap). Engine A's 3D layer: the CPU
+  row carries an alpha CODE where the 3D is frontmost, and the GPU (vitaGL) composites the 3D
+  over it — the same handoff idea as our split form (kd_split); their GPU does the 3D at 1-3x
+  (`render_scale`) and the presentation, NOTHING else.
+- **They have no GPU-raster 2D path at all** — nothing equivalent to our gl2d campaign; no
+  emitter, no deko3d-style state, no equivalent bugs. Their discipline mirrors our best
+  practices though: synthetic HOST tests (`tools/gpu2d_test`) like our gates, and a
+  `kh_gpu2d_dump_layers` per-layer dump — the same evidence-dump idea as our target readback.
+- Against ours: our compute path is the same family but per-PIXEL (kd_pixel walks the whole
+  stack a dot) where theirs is per-LAYER scanlines + a priority compose -- the classic
+  structure, vectorisable, and the reason their "~5x faster" rework worked. BUT their 2D never
+  upscales: no HD tiles, no HD text, no elements/HUD replacements -- the very things that
+  dominate OUR 2D cost (the probe split: HD tiles -37.9, elements -22.6 of the 2D ms), so their
+  cost is not comparable to ours. Their `docs/one-screen-menus.md` single-screen field mode
+  uses "khdays-port's HUD layout" (hw/fieldhud.c) -- they cite our port.
+- **Takeaways**: (1) a CPU/compute DS-2D compose is a proven ship-it path (their game is fully
+  playable on a weaker handheld than ours); (2) nobody has GPU-rastered this 2D -- gl2d is
+  genuinely new ground, and the current fault hunt has no shortcut from them; (3) IF the 2D
+  cost ever needs another cut, the per-layer scanline + priority-compose structure (their
+  gpu2d.c) is the classic cheaper alternative to our per-pixel walk.
+
+### 2 Dec 23:00 — fix 3's verdict: targets STILL all-zero; the canary clear built (NRO 1c038705)
+- The state-init fix build (11b3c71e) made no difference on hardware (user-tested 21:46): the
+  four layer targets **still 0.00% nonzero**, and — the new evidence — **engine A's raster-composed
+  out image is 100% black** (engine B, compute-composed, a normal 99% picture; the captured
+  dialogue frame's e0 backdrop IS black and split-form passes the 3D to the picture pass, so a
+  black out is exactly "the stack composed zeros correctly"). The stack is healthy; the raster
+  draws produce nothing. Preserved: `dumps-1202-gl2d/fix3-*` + `logs/present-1202-zerotargets.log`
+  (present.log.prev40; next free N is 41).
+- **A blind spot in my own evidence, now closed**: the clear fragment wrote `vec4(0.0)` — a
+  WORKING clear and a dead pipeline both produce all-zero targets, indistinguishable. Worse, the
+  clear declared ONE output while the MRT binds seven targets — the clear only ever wrote target
+  0; six targets were never cleared at all (a real bug regardless).
+- The canary build: gl2d_clear.frag now writes opaque magenta to SEVEN outputs (all the MRT's
+  targets). The next capture splits it cleanly: **magenta targets** -> the clear quad executes,
+  the pipeline is alive, and whatever draws over the canary names the remaining fault per layer;
+  **still-zero targets** -> the clear quad itself never executes -> the fault is below the
+  shaders, and the next step is binding compose2d's PROVEN quads2d.vert/frag on the clear quad
+  to split shader-content vs draw-setup.
+- Deployed NRO md5 **1c038705** (backup khdays.nro.bak-11b3c71e), cmp-identical, synced, ejected.
+  Ini unchanged (`hd_2d_gl = on` + `hd_2d_dump = capture`). **Next run: Saïx, a minute in the
+  dialogue — the screen itself is diagnostic now: magenta backgrounds mean the pipeline lives.**
+
+### 2 Dec 23:20 — the canary never landed either: the clear quad does not EXECUTE; the three-way split built (NRO 343ecb48)
+- The canary build's captures (user-tested ~21:59): the layer targets **still 100% black with the
+  magenta clear** — the clear quad never executes at all. Culling, state-init, vertex-state and
+  now shader-content are all ruled irrelevant: a trivial constant-writing quad does not run. The
+  same list's compute dispatches and the quads-pass graphics draws DO run (the dialogue text
+  shows), so the list executes and graphics works — only gl2d's draws don't.
+- What remains different about gl2d's draws: **the MRT-7 + depth render-target bind** — a bind no
+  other graphics pass on this queue ever makes (the fold atlas is 8*H tall among H-tall screens,
+  a mixed-size MRT, plus a Z24S8 depth nobody else binds here). Preserved:
+  `dumps-1202-gl2d/fix4-*` + `logs/present-1202-canary-zero.log` (present.log.prev41; next free
+  N is 42).
+- Built (NRO md5 **343ecb48**, tls-check PASS, deployed, backup khdays.nro.bak-1c038705):
+  **three canary draws** in clear_targets, one verdict per dumped target —
+  - `t0`: the existing MRT-7 + depth canary (unchanged);
+  - `t1`: the SAME canary into ONE target with NO depth bind (`zero_depth`, every test off) —
+    lands => the MRT-7/depth bind is the killer (then the fix: clear per target);
+  - `t2`: the PROVEN quads2d vertex (records from a valid scratch extent, via the new
+    `khdays_compose2d_quad_shader()` accessor in compose2d_deko3d.c) + gl2d's own clear frag —
+    lands where t1 does not => gl2d's own VERTEX stage is the broken piece; neither lands =>
+    the setup before any shader is at fault.
+- **Next run: Saïx, a minute in the dialogue.** The screen and the `dumpNNN-gl2d-t0..3.bmp` split
+  the fault three ways; the decision table above names the fix for each outcome.
+
+### 2 Dec 23:55 — THE ROOT CAUSE, FOUND OFFLINE: gl_VertexID's DRIVER CONSTBUF; THE CB1 FIX (NRO 5137fdd2)
+- The three-canary run (343ecb48): **no magenta anywhere** — even the draw with the PROVEN
+  quads2d vertex produced nothing. That killed every remaining setup theory and sent the hunt to
+  the .dksh binaries themselves, decoded with deko3d's own `dksh.h` struct (the parse: type,
+  num_gprs, **constbuf1_off/sz** per program).
+- The finding, reproducible offline with uam: **gl2d's layer/clear vertices compiled to the
+  DRIVER's constbuf-1 system-values table (`cb1 off=512 sz=192`) — the lowering uam chose for
+  their gl_VertexID-only shaders — while the proven quads2d.vertex's gl_VertexID compiled to a
+  NATIVE register (`cb1 0,0`)**. No shader had ever successfully run a cb1 on the compose's queue
+  (quads = cb1 0; the computes use the control-command path; native3d.frag's cb1 runs on ITS OWN
+  queue) — gl2d's draws were the first, and they produced no fragments, faultlessly, through
+  four earlier real-but-insufficient fixes. t2's separate death: the canary frag's seven outputs
+  against one bound target.
+- The fix: **the corners now come from a vertex buffer as an attribute** — gl2d_layer.vert and
+  gl2d_clear.vert take `layout(location = 0) in vec2 ds_pos` (the present/native3d pattern, all
+  cb1 0,0); the emitter writes the six corners into the scratch's tail (`CORNER_AT`,
+  write_corners()) and binds them as the layer/clear draws' real vertex state. Verified offline
+  before the build: the new verts compile `cb1(0,0)` (512-byte dksh vs the old 1024). The magenta
+  canary clear stays one more run for the by-eye verdict; the moot t1/t2 canaries were removed.
+- Deployed NRO md5 **5137fdd2** (backup khdays.nro.bak-343ecb48), cmp-identical, synced — the
+  card left MOUNTED (the user's word). Ini unchanged (`hd_2d_gl = on` + `hd_2d_dump = capture`).
+  The no-magenta session preserved as `logs/present-1202-nomagenta.log` (present.log.prev42;
+  next free N is 43); its dumps as `dumps-1202-gl2d/fix5-*`.
+- **Next run: Saïx.** Expected: the dialogue's gl2d-taken engine shows the magenta canary with
+  the layers drawn over it — **the brown box finally visible** — and `dumpNNN-gl2d-t*.bmp` come
+  back non-zero. Then: restore the clear's zeros (the canary out), verify the field, and the
+  acceptance is met.
+- **The campaign's lessons, for the record**: (1) compile-clean means nothing — the .dksh were
+  structurally perfect and totally dead; (2) deko3d program headers are decodable offline
+  (dksh.h) — check a NEW shader's cb1/gprs against a PROVEN one before hardware; (3) the
+  offline gates prove the model, never the emitter — an emitter needs its own hardware-verifiable
+  evidence path (the target readback) from day one.
+
+### 3 Dec 00:30 — lesson (2) made permanent: the dksh audit in the build (scripts/check-dksh.py)
+- `scripts/check-dksh.py` decodes every .dksh module's headers with deko3d's own dksh.h struct
+  (magic, section sizes, the stage from the filename, gprs, and above all the driver CONSTBUF-1)
+  and FAILS the build on any cb1 the whitelist does not name as hardware-proven. Wired into
+  scripts/build-switch.sh beside the tls check: the build now prints `dksh-check: PASS, 58
+  modules` (both PASS and FAIL paths tested; the FAIL message names the module and the fix).
+- The audit's first run refined the evidence too: the WHOLE native3d fragment family (z, early_z,
+  fast, fast_z, hd, hd_early, tex, tex_z -- each cb1 16 bytes) and finish3d.comp (cb1 64) carry
+  driver constbufs and are proven on the 3D's own queues -- so the whitelist defaults to them.
+  The COMPOSE queue has proven only cb1-free shaders; a cb1 in anything new there is the 2 Dec
+  campaign's class of silent death until a hardware run proves otherwise.
+- This is the harness answer for the emitter side (the Vita port's gpu2d_test pattern applied to
+  our own root cause): our model-side gates (tools/tests/) were already ahead of theirs; the gap
+  was build-time shader-header sanity, now closed.
+
+### 3 Dec 00:35 — THE CB1 VERDICT FROM THE 00:26 RUN: the pipeline LIVES (magenta!); the NEXT bug is a LOUD fault; the Vita contributions recorded in the migration plan
+- The user's 00:26 run of the CB1-fix build (5137fdd2): the first gl2d frame **faulted the
+  compose's GPU queue** (present.log lines 49-50: "the compose's queue failed" -> give_up -> the
+  CPU composes the 2D from now on — the game kept playing ~30 s on the fallback, then closed with
+  no report, likely the capture mode's card traffic: the on-card hd.bin is 11 MB of an 83 MB write,
+  cut off mid-write — the known writer hazard).
+- **The CB1 fix is CONFIRMED**: the fault frame's `dump000-gl2d-t0..3.bmp` are **100% magenta,
+  all four targets** — the first gl2d graphics draw ever to land fragments on this hardware. The
+  cb1 diagnosis was right; five builds of state fixes were necessary-but-insufficient; the
+  driver-constbuf was the killer.
+- The fault itself is the NEXT bug, and it is LOUD (a real method/GPU fault, not a silent
+  nothing): on the fault frame the clear executed, then the TEXT-layer draws ran FOR THE FIRST
+  TIME EVER (the frame's e0: 3D + three TEXT layers, 0 elements — the dialogue class). Prime
+  suspect: the first-ever execution of the text layer draw's fragment (gl2d_text.frag) or its
+  bindings. **Evidence preserved in the repo: `dumps-1203-fault/`** — the port's own
+  `dump000-cmd.bin` (64 KB, the exact command list the channel died on), both descs, params,
+  the magenta targets, the outs. **Next: decode the cmd.bin against deko3d's pushbuffer encoding
+  (github/deko3d/source/maxwell/command.h in the local reference) and name the faulting method.**
+- Ini: `hd_2d_dump = off` again (its job is done; the writer hazard likely killed the session),
+  `hd_2d_gl = on` stays (the fault is one-per-session: give_up falls back to the CPU 2D and the
+  game plays — proven by the 30 s). The fault session preserved as
+  `logs/present-1203-fault.log` (present.log.prev43; next free N is 44). Card left MOUNTED.
+- The user also asked for the Vita-port takeaways in the migration plan: done —
+  `docs/SWITCHGL_MIGRATION.md`'s new final section ("What the KH-DAYS-VITA port contributed"),
+  the four contributions in order of value, no code copied.
+
+### 3 Dec 01:35 — the fault pinned to the TEXT DRAW's execution; the probe build deployed (NRO 6f330d5b)
+- The user's 00:36 run (no capture, same build 5137fdd2): **the same fault, deterministic** —
+  the raster path took an engine, the compose's queue faulted at the first raster frame (the
+  title, scene 1), give_up -> CPU 2D, the game played ~30 s and closed (no report — the close is
+  the recurring class; the writer-hazard theory is DEAD, capture was off this time).
+- The 00:26 fault frame's command list decoded word-by-word against deko3d's pushbuffer format
+  (`dumps-1203-fault/dump000-cmd.bin`, 384 commands, the walk validated): **the whole method
+  stream is SANE** — both engines' MRT clears with the CB1-fixed shader binds (gprs 4 + 28,
+  cb1size 0), the layer draws' program binds (gprs 4 + 23 = layer_vert + text_frag), the corner
+  vertex binds, the uniform/storage binds — every value matches the code's intent. And on that
+  frame the sprites were OFF (OBJ_ON 0) and elements 0: **the only draws that executed were the
+  clears (proven, magenta) and ONE text-layer draw per engine. THE FAULT IS THE TEXT LAYER
+  DRAW'S EXECUTION** — its fragment, the only component that had never executed anywhere.
+  Both outs stale -> the stacks never ran -> the fault precedes them. The storage guards in
+  gl2d_kd.glsl match compose.h's model line for line, and the compute reads the same data every
+  frame without faulting — so the HD-read theory is dead too.
+- **A second real bug found and fixed on the way**: the elements' fragment declares desc at
+  SSBO slot 1 / bgext 2 / hd 3, but `unit_extents(4)` bound desc at 0 — an elements draw would
+  have read bgext as its description. Fixed: slot 0 a valid scratch dummy, desc/bgext/hd at
+  1/2/3 (gl2d_switch.c).
+  **RETRACTED (3 Dec 01:50): there was NO elements bug.** The elements bind their own local
+  `inputs[3]` (desc, bgext, hd) at `firstId=1` — slots 1/2/3, matching the frag exactly;
+  `unit_extents(4)` is a DEAD BRANCH, never called. The claim was made without reading the call
+  site's firstId — the exact class of assumption the new audit forbids. The dead branch keeps a
+  correct-for-firstId=0 layout with the story in its comment.
+- **The probe build (NRO 6f330d5b, tls + dksh checks PASS)**: gl2d_text.frag's body is
+  `#ifdef GL2D_TEXT_PROBE`'d out — the fragment writes magenta and reads NOTHING (256 bytes of
+  code, 4 registers, cb1 0,0), same declared bindings. **The next run splits it:**
+  - **Magenta where the layers drew (the title screen's background) and no fault** -> the draw
+    setup is PROVEN; the fault is in the text algebra's own execution (then: bisect the body in
+    halves, or audit the TGSI's addressing against the evaluator);
+  - **Still faults** -> the setup differs from the clear's somewhere (the one-target RT bind /
+    no-depth / the uniform+storage binds), and the split moves there.
+- Deployed NRO md5 **6f330d5b** (backup khdays.nro.bak-5137fdd2), cmp-identical, synced, the
+  card left mounted. Ini unchanged (`hd_2d_gl = on`, dump off). The 00:36 session preserved as
+  `logs/present-1203-fault2.log` (present.log.prev44; next free N is 45).
+- **3 Dec 01:50 — the bindings audit (scripts/check-gl2d-bindings.py, in build-switch.sh beside
+  the dksh check; the build prints `bindings-check: PASS, 7 shader stages audited`)**: every gl2d
+  shader's declared `layout(binding = N)` against the emitter's actual bind CALLS, including
+  their firstId offsets — the elements' firstId=1 being the fact the false claim above
+  missed. Both paths tested (PASS on the tree; the doctored elements frag fails naming both
+  sides). The Vita port's discipline applied to our weakest seam: never assume two files agree
+  -- check the contract, mechanically, before hardware. The build's three gates now: tls-check,
+  dksh-check, bindings-check.
+
+### 3 Dec 02:15 — the probe's verdict: SETUP PROVEN (magenta, 1800+ VBlanks, NO fault); the body bisect step 1 deployed (NRO b6ec2ab8)
+- The probe run (6f330d5b, user-tested 01:35, screenshots 20261203013533/37): **magenta drawn
+  where the layers drew, and the log shows NO fault at all** — 1800+ VBlanks, scenes 1 -> 5 -> 2,
+  the gl2d path alive the whole session (and the app outlived the usual ~30 s: the earlier
+  closes were tied to the fault/give_up path, not the card or the writer). **The draw setup is
+  fully proven; the killer is inside the text algebra's body.**
+- The TGSI audit of the real body (uam -t): 16 of ~21 buffer loads are the HD path
+  (BUFFER[3] — kd_hd's mip-walked area taps), and the compiler warns "non-constant integer
+  division/modulo... floating point emulation with precision loss" (the mosaic's %). The HD
+  machinery is by far the body's biggest, most complex read path.
+- **Bisect step 1 (NRO b6ec2ab8, deployed, backup khdays.nro.bak-6f330d5b, card mounted)**: the
+  body is back ON, kd_hd bypassed — a GREEN mark where an HD tile would be, the cheap reads
+  (left_out cells, map entry, tile texels, palettes) live. **Next run:**
+  - **Clean + green marks where the title's HD text should be** -> kd_hd's machinery is the
+    fault -> bisect INSIDE gl2d_kd.glsl's kd_hd (the mip walk, the area taps, the info decode);
+  - **Still faults** -> the cheap reads (a much smaller area to audit: the cells read, the map
+    read, the texel reads, the palettes).
+  - Either way the title's DS text should be visible (blurry, 1x) — the first time the gl2d path
+    shows real layer content on hardware.
+
+### 3 Dec 02:45 — step 1's verdict read: kd_hd was NEVER INVOKED (the maps are all zero); step 2 deployed (NRO 220c8cd0)
+- The user's step-1 run (b6ec2ab8, 01:41 screenshots): **no fault over 2100+ VBlanks (title ->
+  scene 5 -> scene 2), and NO green** — the HD map words on those frames were zero, so the
+  `hd != 0u` branch never even opened. Verified offline from the fault frame's own memory
+  (dump000-mem.bin, the ABG/BBG map areas decoded with compose2d's area layout):
+  **engine A's map (words 0x20000-0x24000) and engine B's (0x3E000-0x3F000) are ENTIRELY ZERO**
+  — kd_hd was never invoked in the runs that faulted, either. Yet compiling kd_hd out = clean,
+  compiling it in = fault. **The suspect is kd_hd's COMPILED PRESENCE (~15 KB, 16 unrolled
+  TGSI loads, ~700 temporaries squeezed into 23 gprs, zero scratch) — a codegen-level fault,
+  not an execution fault.**
+- Step 2 (NRO 220c8cd0, deployed, backup khdays.nro.bak-b6ec2ab8): kd_hd fully compiled back in
+  (the dksh is 17,408 bytes, 23 gprs) but behind a guard on the RUNTIME buffer word
+  (`hd == 0x7fffffffu`) that the optimizer cannot fold and no real map word equals — the
+  presence without the execution. (A guard on the UNIFORM was tried first: uam folded it away —
+  the dksh came out 2816 bytes, kd_hd gone; the lesson: only runtime buffer reads pin code in
+  this compiler.) **Next run:**
+  - **Faults** -> the mere presence of kd_hd's codegen breaks the draw -> then the SASS diff
+    (uam -r, big vs small) hunts the bad sequence, or kd_hd gets restructured/shrunk (the
+    movie-mip WHILE, the unrolled taps), or the pragmatic fallback: DS-only layers in the
+    raster with the HD text through the elements path;
+  - **Clean** -> the fault is not mere presence; the step-1/step-0 difference narrows to the
+    `hd != 0u` branch's own structure, and the premise gets re-examined.
+- The step-1 session preserved as `logs/present-1203-step1.log` (present.log.prev46; next free
+  N is 47). Card left mounted.
+
+### 3 Dec 08:30 — step 2 CLEAN: a UAM CODEGEN BUG, named by elimination; the working form deployed (NRO bbcb2ec2)
+- The step-2 run (220c8cd0, user-tested 08:15, screenshots show **the title's DS text and menus
+  drawn by the raster path** — real layer content on hardware for the first time): **2100+
+  VBlanks, no fault.** kd_hd fully compiled in (17,408 bytes, 23 gprs), never executed.
+- **The verdict, by elimination**: the original faults and step 2 runs the SAME runtime path
+  (hd==0 -> the else chain, the same cheap reads executed) with the SAME kd_hd code compiled in
+  and the same register count. The only difference is the code layout the compiler chose for
+  the branch structure around kd_hd — the plain `if (hd != 0u) { kd_hd... }` form produces
+  broken code (a GPU-level fault in un-executed, un-jumped-to code), the nested/shaped form
+  does not. **A uam codegen bug, sensitive to the Shader's branch shape, not its behaviour.**
+- The working form (NRO bbcb2ec2, deployed, backup khdays.nro.bak-220c8cd0): the clean-compiling
+  structure kept, the condition widened to `hd != 0u && hd != 0x7fffffffu` — every REAL map word
+  (>= 1, != the magic) passes through to kd_hd; hd==0 falls to the DS reads as always. The green
+  mark stays one more run as the probe-lineage marker (it now only marks the impossible
+  hd==0x7fffffff word). The text frag remains full-size (17,408 bytes, 23 gprs) — HD support
+  intact.
+- **Next run = the full acceptance test, the campaign's goal**: boot to the title (clean + the
+  DS text as seen), then **talk to Saïx — the brown box around his text should finally show**
+  (the dialogue's text-BG layer, drawn by the working raster path). The command panel should
+  keep showing. If the box appears: acceptance met — then the green mark comes out, the canary
+  clear goes back to zeros, and the commit offer.
+- The uam codegen bug itself (findable later via `uam -r` SASS diff, big vs small form) is worth
+  reporting upstream — it silently faults a whole draw from un-executed code.
+
+### 3 Dec 08:50 — the compound gamble FAILED (lesson taken); the bug CHARACTERIZED in TGSI/SASS; the DS-fallback build deployed (NRO 810b0969)
+- The compound form (`hd != 0u && hd != 0x7fffffffu`) FAULTED at boot (user run 08:15 session,
+  preserved as logs/present-1203-compound-fault.log, prev48) — changing the condition was another
+  shape change and I gambled a run on it instead of reading the compiler first. Card reverted to
+  the proven step-2 build while the analysis ran.
+- **The characterization (three forms compiled with uam -r/-t, all in /tmp + the analysis in the
+  09:00 session)**: the faulting forms and the clean form differ from the shader's ENTRY
+  INSTRUCTION — uam lays out the entry differently by the predicate shape around kd_hd
+  (`USNE` (not-equal) guarding kd_hd = fault, proven twice; the single `USEQ` (equal-to-magic)
+  nesting = clean). The TGSI shows the exact divergence at the branch: fault1 = kd_hd directly
+  under `UIF(hd!=0)`; fault2 = kd_hd under `SNE&&SNE`; clean = kd_hd under a single `SEQ`. A
+  weak entry-instruction oracle was built (three known signatures) but a fourth size-dependent
+  encoding defeated classification — a real Maxwell disassembler (Ryujinx-class) is the tool for
+  the upstream report.
+- **The green-matter finding**: the 1201 dialogue capture's engine-A HD map has 592 live words —
+  dialogue frames DO have HD-mapped BG tiles, so the green-else build would show a GREEN box at
+  Saïx. The codegen fix matters for the acceptance, not just polish.
+- **The DS-fallback build (NRO 810b0969, deployed, dksh byte-matched the analyzed compile;
+  backups: bak-220c8cd0-proven AND bak-220c8cd0)**: the PROVEN predicate chain kept exactly
+  (kd_hd nested behind `hd == 0x7fffffffu` — dead but harmless, the hardware-proven form);
+  the else now renders the DS tile for real HD tiles (DS quality, correct, no green). Semantics:
+  every layer correct at DS quality in the raster path; the HD tile sharpening waits for the uam
+  bug's upstream fix (or a SASS-verified restructure).
+- **Next run = the acceptance test**: title clean (as the last two runs), then **Saïx — the
+  dialogue BOX should show at DS quality** (soft, not green), the text over it, the command
+  panel, no crash. That meets the campaign's acceptance ("the text and its box; the panel; no
+  silent close") — the HD polish of the box is follow-up work behind the uam bug.
+- Card left mounted; log next free N is 49.
+
+### 3 Dec 09:05 — the magenta box explained (the canary itself) and RETIRED; the acceptance build deployed (NRO 05f3edc2)
+- The user's run of the DS-fallback build (810b0969, screenshots 08:35): **no fault in the log**
+  (1462 lines, scenes 1 -> 5 -> 2 clean) — the build is good. The magenta box seen at the
+  dialogue is the CANARY CLEAR still in the targets: layers that are OFF emit no draw, their
+  targets keep the canary, and the stack composes that magenta as if it were layer content —
+  exactly the dialogue box's region. Not a new fault; the last diagnostic artifact.
+- **The canary retired**: gl2d_clear.frag back to all-zero outputs (the true "nothing drew
+  here" semantics), keeping the seven-output fix. Build 05f3edc2 (three gates PASS, deployed,
+  backup khdays.nro.bak-810b0969, card mounted). The DS-fallback session preserved as
+  logs/present-1203-dsfallback.log (prev49; next free N is 50).
+- **Next run = the acceptance test for real**: title clean, **Saïx — the dialogue BOX should
+  show at DS quality (brown, soft — its HD tiles take the DS fallback)**, the text over it, the
+  command panel, no crash. That is the campaign's acceptance met; the HD sharpening of replaced
+  tiles is follow-up work behind the uam codegen bug (upstream report material in /tmp +
+  HANDOFF).
+
+### 2 Dec (reference, 2) — KH-DAYS-VITA's 60 FPS and 2D-perf playbook, read from their commits and resumo doc
+- **Their 60 fps is GEOMETRY INTERPOLATION, not frame doubling** (docs/resumo_e_proximos_passos.md,
+  0.4.6-0.4.10): present every VBlank (60 Hz) and re-draw the 3D with the models' vertices
+  INTERPOLATED between the game's 30 Hz logic frames — model-by-model pairing (same type + the
+  same texture coordinates, the nearest candidate), particles skipped, scrolling textures
+  (water/sky) interpolated in position, the blend fraction from the hardware VBlank counter.
+  Result: "~300 of 300 frames interpolated each 10 s, 98% of vertices paired, much less judder."
+  The 2D is NOT interpolated yet (their own remaining-cost list: "interpolate the scrolling 2D
+  backgrounds", "the 3D sent twice per game frame"). 0.6.0: **dynamic 3D resolution at 60 fps**
+  (3x -> 2x in 0.5x steps while delayed, back up after).
+- **Their 30 fps lock**: the swap interval set to 2 in the display queue (a thread-counter
+  alternative FAILED, 20 swaps/s) — the same every-2nd-VBlank conclusion as ours.
+- **Their 2D "~5x"**: per-layer scanlines + MASK-based composition ("the two frontmost layers
+  found a layer at a time with masks, not a search per pixel"), then NEON on the hot loops
+  (engine A 15.1 -> 13.2 ms, B 24.6 -> 22.6 ms, median fps 51.8 -> 53.5 on a 444 MHz A9), plus
+  0.4.0's **2D pipelined across two frames** and 0.5.7's pause-blur drawn in bands on two cores.
+  All at native 256x192 with NO HD — not directly transplantable to our HD compute path, but the
+  STRUCTURE is the same one our gl2d targets+stack embody (per-layer renders + a cheap compose),
+  and the pipelined-across-frames idea applies to our compute passes too.
+- **3D details worth checking against ours**: opaque texels of A3I5/A5I3 textures write depth
+  "as on the DS" (the Larxene/Marluxia/Xion hair-hole fix, confirmed by a polygon dump) — verify
+  our native3d's alpha-tested draws do the same; opaque polygons use a no-discard shader for GPU
+  headroom; dual-3D scenes keep per-screen 3D state on toggle.
+- **What we take, in order**: (1) the 60fps recipe as the documented target (park it until the
+  GPU budget allows — our field is 36-48 ms serial GPU per 30 Hz frame; interpolation doubles the
+  3D draws, so dynamic 3D resolution comes first); (2) gl2d (once the hardware fault is dead) is
+  our equivalent of their per-layer structure; (3) their measurement discipline (profile one line
+  in 8, hash-identical outputs over thousands of random states) matches our gates.
+
+### 3 Dec 08:55: THE MISSING DAY TEXT AND DIALOGUE BOX: STALE UNIFORM PAGES IN THE EMITTER (NRO e4e961fd)
+- The 05f3edc2 run (no canary): no fault, ~2400 VBlanks, but the day text and the dialogue box
+  disappear. The 09:05 note's "the magenta is just the canary" was WRONG. With blending off,
+  any fragment overwrites the canary, so magenta meant that NO draw wrote those pixels, or that
+  the stack read the targets with the wrong page. With the zero clear, those same pixels now come
+  out transparent.
+- **Root cause (gl2d_switch.c)**: `hook_bind_program` copied the program's page at BIND time.
+  `gl2d_bind_program` fires the hook only when the program CHANGES, and render2d calls it
+  BEFORE `gl2d_program_uniform`. So the first text layer drew with the PREVIOUS compose's page
+  (the other engine's or last frame's), and every later same-program draw (BG1..3, the sprites'
+  window pass) reused that stale page. The stack dispatch took `last_bind`, i.e. a stale
+  scale/source3d. The offline gates never saw it, because they read the shadow at draw time:
+  the emitter's own seam again.
+- **Fix**: `snapshot_page(program)` copies `g.ctx.state.programs[p-1].uniforms` at each draw and
+  at the stack dispatch; the bind_program hook is gone. Built (three gates PASS) and deployed as
+  e4e961fd (backup khdays.nro.bak-05f3edc2). Log preserved as logs/present-1203-nobox.log
+  (prev50; next free N is 51).
+- **Next run**: the title, then a day-change screen (the "Day N" text), then Saïx: the box and its
+  text should both show.
+
+### 3 Dec 09:05: stale-page fix not enough (e4e961fd: clean, bug the same); the HD branch compiled OUT (NRO see below)
+- The e4e961fd run: clean (1026 lines, scenes 1 -> 5 -> 2), day text and box still missing. Log:
+  logs/present-1203-stalepage.log (prev51; next free N is 52). The stale-page fix stays (a real bug).
+- The Vita port (ggdrn/KH-DAYS-VITA platform/hw/gpu2d.c) has NO GPU 2D: a CPU scanline renderer at
+  256x192. Nothing GPU-side to borrow; our stack already models its windows/blend/brightness via compose.h.
+- The new lead: the title (drawn fine) has only hd == 0 tiles; the day card and dialogue box are
+  HD-replaced (hd != 0, 592 live words in the 1201 capture). That branch never ran on hardware
+  and sits beside the proven uam miscompile. Now `hd = 0u` under GL2D_NO_HD in gl2d_text.frag, and
+  unconditionally in gl2d_affine.frag (which still had the miscompiled `if (hd != 0u) { kd_hd }`
+  shape). Sizes: text 17408 -> 2816, affine -> 5120. Every tile now takes the DS read.
+- Next run: day card + Saïx. Box shows (DS quality) -> the HD branch was it. Still missing -> run
+  `hd_2d_dump = capture` once on the dialogue and read the layer targets (dumpNNN-gl2d-t*.bmp).
+
+### 3 Dec 09:05: HD compiled out, still missing (e7d97008); capture armed
+- The e7d97008 run: clean; screenshots 20261203090041 (day card: only "11", the DAY banner
+  missing) and 090052 (Saïx: text yes, box no). The HD branch is ruled out too.
+- The Cline session 1796243026371_ft4t1 is the same campaign as these HANDOFF entries (nothing new there).
+- The dialogue capture's descs (dumps-1201-capture2, decoded with /tmp/desc.py): engine A BG1 is
+  512x256 text with elements 11-14; engine B has windows 0/1 on and four 16-colour text BGs.
+- Ini: `hd_2d_dump = capture` (backup settings.ini.bak-0903). Log: logs/present-1203-nohd.log
+  (prev52). Next: stand in the Saïx dialogue for ~30 s, then read dumpNNN-gl2d-t0..3.bmp. Box in a
+  target -> the stack's read or its windows; no box in any target -> the layer draw (the uniform/data
+  for that BG).
+
+### 3 Dec — capture: every gl2d layer target is all zero; diag build e111b4a2
+- dump000-002 (`dumps-1203-box/`): t0..t3 are zero everywhere while e0-out has content. The
+  magenta probe proved fragments land, so the real text frag writes (0,0,0,0): its inputs read zero.
+- NRO e111b4a2 = `GL2D_TEXT_DIAG` in gl2d_text.frag: each text-layer pixel shows
+  R = uniform page arrived (mask/scale/width != 0), G = map entry non-zero, B = cell left out.
+  Black = uniforms AND bg read zero; red only = bg_mem read zero; blue = left_out hides all.
+  Remove the define after the screenshot. SD settings.ini still has hd_2d_dump = capture.
+
+### 3 Dec 09:30 — ROOT CAUSE: the shadow's object tables leaked (NRO 15ef9a01)
+- Diag e111b4a2 at Saïx (Album 2026120309150100): NO diag colour anywhere -> the text frag never
+  ran. The old "magenta probe proves the draws land" was the magenta CANARY (same colour): never proof.
+- Cause: render2d's bind_common/bind_left_out gen new textures/buffers/VAOs every draw; the shadow
+  holds 64/16/8 and the Switch never deleted (the offline gates use a fresh ctx per frame). After
+  ~8 layer draws gl2d_gen_vao returned 0 -> text_layer returned 0 -> no draw, silently, forever.
+  Offline repro (one ctx, 12 frames): `111111110000` without release, `111111111111` with it.
+- Fix: `release_frame_objects()` after `replay()` (gl2d_switch.c). Also `in.hd = NULL` in
+  compose2d_deko3d.c: render2d memcpy'd the ~15 MB HD buffer into the shadow per draw; the
+  replay only reads gpu.hd. Diag define removed; GL2D_NO_HD kept (box at DS quality).
+- SD: hd_2d_dump = off. Log of the diag run: logs/present-1203-diag.log (prev54; next free 55).
+- Next: test the day card + Saïx box. If good, try restoring the HD branch (its "uam faults"
+  verdicts were taken while this leak hid every draw, so they may be wrong too).

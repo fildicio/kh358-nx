@@ -163,6 +163,7 @@ int gl2d_render2d_text_layer(gl2d_ctx *ctx, const gl2d_render2d_inputs *in, int 
         return 0;
     }
     ensure_programs(ctx, 1u); /* program 1: the text layer's own */
+    ctx->layer = b;
     draw_layer(ctx, 1u, u, sizeof(u), quad_vao, in);
     return 1;
 }
@@ -206,6 +207,7 @@ int gl2d_render2d_affine_layer(gl2d_ctx *ctx, const gl2d_render2d_inputs *in, in
         return 0;
     }
     ensure_programs(ctx, 2u); /* programs 1 and 2: the affine layer's own is the second */
+    ctx->layer = b;
     draw_layer(ctx, 2u, u, sizeof(u), quad_vao, in);
     return 1;
 }

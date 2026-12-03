@@ -47,6 +47,7 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 void log_present(const char *format, ...);
+const DkShader *khdays_compose2d_quad_shader(int frag); /* gl2d_switch.c reads it: the proven pair */
 
 #define W 256
 #define H 192
@@ -154,6 +155,7 @@ static QuadRect band_rect_last[2][4], band_rect_now[2][4];
 static uint32_t band_rect_word[2][4][4]; /* B2: the head's rectangle words, the clear's uniforms (submit) */
 static int band_was[2]; /* hd_2d_dump: the last waited compose's band_used, a 0->1 a scene's first banded frame */
 static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers, the composes since one, the cap */
+static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path compose an engine -- its targets go to the card at the wait */
 
 /* hd_2d_dump's writer: the files reach the card from a thread of their own. The card took near 0.7 s
  * a 590 KB file here, and one of a dump's three stalled for good (the picture stood still, and the game
@@ -415,6 +417,13 @@ static struct {
     int largest, scale; /* the images' N (made for), the pending composition's */
     unsigned dispatched; /* the engines the pending submit composes (0: both reused, no fence) */
 } nx;
+
+/* gl2d's canary debugging (gl2d_switch.c's clear_targets): the PROVEN quads2d vertex, for the
+ * draw that splits gl2d's own shader content from the draw setup entirely. */
+const DkShader *khdays_compose2d_quad_shader(int frag)
+{
+    return frag ? &nx.quad_frag : &nx.quad_vert;
+}
 
 /* What each engine's image was composed from: its description buffer, its pages' versions, the HD
  * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
@@ -1451,7 +1460,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 gl2d_render2d_inputs in;
                 KhdaysGl2dGpu gpu;
                 if (!(dispatch & (1u << e)) ||
-                    !khdays_gl2d_can(p->desc2d[e], p->desc2d[e][KD_ELEMENTS], (uint32_t)scale)) {
+                    !khdays_gl2d_can(p->desc2d[e],
+                                     ((const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM))[KD_ELEMENTS],
+                                     (uint32_t)scale)) {
                     continue;
                 }
                 memset(&in, 0, sizeof(in));
@@ -1460,8 +1471,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 in.bgext = fixed + nx.area_at[b ? BBGEXT : ABGEXT];
                 in.obj = fixed + nx.area_at[b ? BOBJ : AOBJ];
                 in.objext = fixed + nx.area_at[b ? BOBJEXT : AOBJEXT];
-                in.hd = (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block());
-                in.hd_bytes = hd.size;
+                /* no CPU copy of the HD buffer: the replay reads gpu.hd, and render2d would
+                   memcpy all of it (~15 MB) into the shadow on every draw */
+                in.hd = NULL;
+                in.hd_bytes = 0;
                 in.layer3d = e == 0 ? (const uint32_t *)(fixed + AT_LAYER3D) : NULL;
                 in.vram = fixed + nx.area_at[VRAM] + bank * 0x8000u;
                 in.scale = (uint32_t)scale;
@@ -1491,6 +1504,16 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if ((gl_done[0] || gl_done[1]) && !said) {
                 said = 1;
                 log_present("gpu2d: hd_2d_gl: an engine composed by the raster path (said once)");
+            }
+            if (gl_done[0] || gl_done[1]) {
+                gl2d_dump_due = 1; /* hd_2d_dump: the raster's own targets go to the card at the wait */
+            }
+            if (gl_done[0] || gl_done[1]) {
+                /* the raster path bound its own 8-image set: the compose's handles below index ours */
+                dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
+                if (texels) {
+                    dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                }
             }
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
@@ -1569,7 +1592,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 };
                 const DkResHandle images[6] = {dummy, dummy, dkMakeImageHandle(1 + (uint32_t)e), dummy, dummy,
                                                dummy};
-                if (!(dispatch & (1u << e)) || gl_done[e] || quads_made[e] == 0u) {// gl2d: its elements drew in the raster fold
+                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) { /* gl2d too: write_desc took these out of its desc */
                     continue;
                 }
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, fix_sh, 1);
@@ -1605,7 +1628,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const DkVtxBufferState vbuf = {16, 0};
                 const DkBufExtents cover = {fixed_gpu + AT_COVER, 0x100};
                 DkImageView const *targets[1];
-                if (!(dispatch & (1u << e)) || gl_done[e] || quads_made[e] == 0u) {// gl2d: its elements drew in the raster fold
+                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) { /* gl2d too: write_desc took these out of its desc */
                     continue;
                 }
                 dkImageViewDefaults(&view, &nx.out[e]);
@@ -1900,6 +1923,26 @@ static void dump_frame(const char *why, uint32_t n)
     char name[40];
     DkImageRect rect;
     int e, s;
+
+    /* the raster path's own layer targets FIRST (the SwitchGL fault's decisive evidence, and the
+     * writer's cap drops what is queued LAST): all-zero targets say not even the clear quad
+     * landed; the box in one of them says the draws are right and the stack's read is the fault.
+     * The sprites' and the fold's blocks can follow once the layers' verdict is in. */
+    if (gl2d_dump_due) {
+        for (e = 0; e < 4; ++e) {
+            const DkImage *img = khdays_gl2d_target((uint32_t)e);
+
+            rect.x = rect.y = rect.z = 0;
+            rect.width = W * n;
+            rect.height = H * n;
+            rect.depth = 1;
+            snprintf(name, sizeof(name), "dump%03u-gl2d-t%d.bmp", dump_seq, e);
+            if (img != NULL && dump_copy(img, &rect) != 0) {
+                dump_write(name, W * n, H * n);
+            }
+        }
+        gl2d_dump_due = 0;
+    }
 
     /* B2: the words the band draws and the compose read, for the offline unit-check -- and the small
      * files FIRST: the writer keeps at most DUMP_KEPT jobs, a frame makes seven of them, and what is

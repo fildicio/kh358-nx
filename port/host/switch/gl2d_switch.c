@@ -39,6 +39,8 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 void log_present(const char *format, ...);
+const DkShader *khdays_compose2d_quad_shader(int frag); /* compose2d_deko3d.c's: the PROVEN quads2d
+                                                           pair (the canary debugging reads it) */
 
 #define W 256
 #define H 192
@@ -51,12 +53,19 @@ void log_present(const char *format, ...);
 #define VERT_ROOM 0x10000u
 #define INDEX_ROOM 0x1000u
 #define BINDS 16 /* bind_program events a frame: 4 layers, the sprites' two, the stack's */
+/* Both engines record into the one command buffer before it is submitted, so each engine owns a
+ * half of the CPU-written scratch and of the descriptor set: one shared copy would hold only the
+ * last engine's data by the time the GPU runs the first engine's commands. */
+#define SCRATCH_ROOM (UNIFORM_ROOM + VERT_ROOM + INDEX_ROOM)
+#define CORNER_AT (SCRATCH_ROOM - 0x100u) /* the CB1 fix's six-corner vertex buffer: the tail */
+#define SET_BYTES (8u * DK_IMAGE_DESCRIPTOR_ALIGNMENT)
 
 typedef struct Gl2dDraw {
     uint32_t program;
     uint32_t count;  /* vertices (the layers' 6) or indices (the sprites') */
     uint32_t bind;   /* the bind_program event whose uniform page the draw runs under */
     uint32_t vao;    /* the shadow's VAO name (the sprites' own vertex and index buffers) */
+    uint32_t layer;  /* a layer draw's BG: it renders into layer target 1 + layer */
 } Gl2dDraw;
 
 static struct {
@@ -81,8 +90,9 @@ static struct {
     uint32_t draws_n, layer_draws;
     DkGpuAddr spr_index; /* where the sprite draw's indices landed in the scratch */
 
-    uint8_t *scratch_cpu; /* the uniforms and the vertex/index data, one CPU-written block */
+    uint8_t *scratch_cpu; /* the uniforms and the vertex/index data: this engine's half */
     DkGpuAddr scratch_gpu;
+    uint32_t set_at;      /* this engine's descriptor set: its byte offset in `descriptors' */
 
     gl2d_ctx ctx;
 } g;
@@ -98,14 +108,23 @@ static void hook_frame_begin(void *user)
     g.last_bind = 0;
 }
 
-static void hook_bind_program(void *user, uint32_t name, const uint8_t *uniforms, uint32_t bytes)
+/* THE STALE-PAGE FIX (3 Dec): the page is copied from the shadow when the draw (or the stack's
+ * dispatch) happens, never at bind time. bind_program fires only when the program CHANGES and
+ * BEFORE gl2d_program_uniform writes the new page, so the old hook gave a layer the previous
+ * call's page (the other engine's or last frame's) and gave a second same-program draw (BG1
+ * after BG0, the sprites' window pass, the stack) its predecessor's page. Those are the missing
+ * day text and dialogue box, and the stale stack page is the magenta of 3 Dec. */
+static uint32_t snapshot_page(uint32_t program)
 {
-    (void)user;
-    (void)name; /* the draw's own state names the program; the page is what the bind owns */
-    if (bytes <= UNIFORMS && g.binds_n < BINDS) {
-        memcpy(g.bind_pages[g.binds_n], uniforms, bytes);
-        g.last_bind = g.binds_n++;
+    if (g.binds_n >= BINDS) {
+        return BINDS - 1u;
     }
+    memset(g.bind_pages[g.binds_n], 0, UNIFORMS);
+    if (program >= 1u && program <= GL2D_MAX_PROGRAMS && g.ctx.state.programs[program - 1].used) {
+        memcpy(g.bind_pages[g.binds_n], g.ctx.state.programs[program - 1].uniforms, UNIFORMS);
+    }
+    g.last_bind = g.binds_n;
+    return g.binds_n++;
 }
 
 static void hook_draw(void *user, uint32_t mode, uint32_t first, uint32_t count, const gl2d_state *s)
@@ -116,8 +135,9 @@ static void hook_draw(void *user, uint32_t mode, uint32_t first, uint32_t count,
     if (g.draws_n < MAX_DRAWS && count != 0u) {
         g.draws[g.draws_n].program = s->program;
         g.draws[g.draws_n].count = count;
-        g.draws[g.draws_n].bind = g.last_bind;
+        g.draws[g.draws_n].bind = snapshot_page(s->program);
         g.draws[g.draws_n].vao = s->vao;
+        g.draws[g.draws_n].layer = (uint32_t)g.ctx.layer;
         ++g.draws_n;
     }
 }
@@ -133,7 +153,7 @@ static int open(DkDevice device)
         NULL,          /* blend: the layer and sprite draws take none */
         NULL,          /* scissor: none */
         NULL,          /* viewport: the emitter sets its own */
-        hook_bind_program,
+        NULL,          /* bind_program: the pages are taken at draw time (snapshot_page) */
         NULL,          /* bind_texture: the GPU table is the driver's, not the shadow's */
         NULL,          /* bind_fbo */
         NULL,          /* bind_vao: the draw's own state carries it */
@@ -155,10 +175,11 @@ static int open(DkDevice device)
                                       gl2d_clear_vert_dksh_size + gl2d_clear_frag_dksh_size +
                                       10u * DK_SHADER_CODE_ALIGNMENT,
                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
-    g.scratch = khdays_nx_make_block(device, UNIFORM_ROOM + VERT_ROOM + INDEX_ROOM,
+    g.scratch = khdays_nx_make_block(device, 2u * SCRATCH_ROOM,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    /* the descriptor set: the seven images the stack reads, the out screen's slot written per frame */
-    g.descriptors = khdays_nx_make_block(device, 8u * DK_IMAGE_DESCRIPTOR_ALIGNMENT,
+    /* two descriptor sets (one an engine): the seven images the stack reads, the out screen's slot
+     * written per frame */
+    g.descriptors = khdays_nx_make_block(device, 2u * SET_BYTES,
                                         DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (g.code == NULL || g.scratch == NULL || g.descriptors == NULL) {
         return 0;
@@ -238,8 +259,11 @@ static int make_targets(void)
         at = (at + align - 1u) & ~(align - 1u);
         dkImageInitialize(all[i], &layout, g.images, at);
         dkImageViewDefaults(&g.view[1 + i], all[i]);
-        dkImageDescriptorInitialize((DkImageDescriptor *)(descriptors + (1u + (uint32_t)i) * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
-                                   &g.view[1 + i], true, false);
+        for (uint32_t set = 0; set < 2u; ++set) {
+            dkImageDescriptorInitialize((DkImageDescriptor *)(descriptors + set * SET_BYTES +
+                                                              (1u + (uint32_t)i) * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                       &g.view[1 + i], true, false);
+        }
         at += size;
     }
     /* the elements' fold atlas: one image, eight blocks of the screen's size stacked (the four BG
@@ -251,8 +275,11 @@ static int make_targets(void)
     fold_bytes = (uint32_t)dkImageLayoutGetSize(&layout);
     dkImageInitialize(&g.el_fold, &layout, g.images, at);
     dkImageViewDefaults(&g.view[7], &g.el_fold);
-    dkImageDescriptorInitialize((DkImageDescriptor *)(descriptors + 7u * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &g.view[7],
-                               true, false);
+    for (uint32_t set = 0; set < 2u; ++set) {
+        dkImageDescriptorInitialize((DkImageDescriptor *)(descriptors + set * SET_BYTES +
+                                                          7u * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                   &g.view[7], true, false);
+    }
     at += fold_bytes;
     dkImageLayoutMakerDefaults(&maker, g.device);
     maker.flags = DkImageFlags_UsageRender;
@@ -291,13 +318,19 @@ static void unit_extents(uint32_t program, DkBufExtents out[4])
         out[2].size = 0x400u;
         out[3].addr = gpu->hd;
         out[3].size = gpu->hd_bytes;
-    } else if (program == 4u) { /* the elements: desc (the palette at its own word), bgext, hd */
-        out[0].addr = gpu->desc;
-        out[0].size = gpu->desc_bytes;
-        out[1].addr = gpu->bgext;
-        out[1].size = gpu->bgext_bytes;
-        out[2].addr = gpu->hd;
-        out[2].size = gpu->hd_bytes;
+    } else if (program == 4u) { /* DEAD BRANCH: the elements bind their own local inputs[3]
+                                   (desc, bgext, hd) at firstId=1 -- slots 1/2/3, matching the
+                                   frag's declarations; unit_extents is never called for them.
+                                   Kept correct for any future firstId=0 call: slot 0 a dummy,
+                                   desc/bgext/hd at 1/2/3 (3 Dec: an earlier comment here
+                                   claimed a binding bug that was NOT one -- the call site's
+                                   firstId was the missing fact) */
+        out[0].addr = g.scratch_gpu;
+        out[0].size = 0x100u;
+        out[1].addr = gpu->desc;
+        out[1].size = gpu->desc_bytes;
+        out[2].addr = gpu->bgext;
+        out[2].size = gpu->bgext_bytes;
         out[3].addr = gpu->hd;
         out[3].size = gpu->hd_bytes;
     } else { /* the sprites: obj, objext, palette, hd */
@@ -310,6 +343,19 @@ static void unit_extents(uint32_t program, DkBufExtents out[4])
         out[3].addr = gpu->hd;
         out[3].size = gpu->hd_bytes;
     }
+}
+
+/* THE CB1 FIX (2 Dec, the fault hunt's end): the six corners as (x, y) DS pixels, the vertex
+ * buffer the clear/layer stages take as an attribute. Taking the corners from gl_VertexID
+ * instead compiled to the DRIVER's constbuf-1 system-values table (the .dksh carried cb1
+ * off=512 sz=192) -- a path no shader ever successfully ran on the compose's queue, and every
+ * gl2d draw produced no fragments, faultlessly, through four earlier fixes. The attribute is
+ * the pattern of every proven stage (present.vert, native3d.vert: all cb1 0,0). */
+static void write_corners(void)
+{
+    static const float corners[6][2] = {{0.0f, 0.0f},    {0.0f, 192.0f},  {256.0f, 0.0f},
+                                       {256.0f, 192.0f}, {0.0f, 192.0f}, {256.0f, 0.0f}};
+    memcpy(g.scratch_cpu + CORNER_AT, corners, sizeof(corners));
 }
 
 static void clear_targets(void)
@@ -328,16 +374,38 @@ static void clear_targets(void)
     DkDepthStencilState depth_always;
     DkBlendState replaces[7]; /* one a colour target: the MRT's own seven */
     DkViewport viewport;
+    DkScissor scissor;
+    /* the dummy vertex state the working quads pass binds for its own gl_VertexID-only draws
+       ("a state fully bound, fetching nothing the shader looks at") -- here it carries the
+       CORNER buffer the CB1-fixed shaders actually read (write_corners above) */
+    DkVtxAttribState corner_attrib;
+    DkVtxBufferState corner_vbuf;
+    DkBufExtents corner_vb[1];
     int i;
 
     dkCmdBufBindRenderTargets(g.cmdbuf, targets, 7, &g.view[8]);
     dkCmdBufBindShaders(g.cmdbuf, DkStageFlag_GraphicsMask, sh, 2);
     dkRasterizerStateDefaults(&raster);
+    raster.cullMode = DkFace_None; /* the clear quad must land whatever way it wound -- the same
+                                      default-cull trap as the draws below (2 Dec: the targets
+                                      never cleared either) */
     dkCmdBufBindRasterizerState(g.cmdbuf, &raster);
     dkColorStateDefaults(&color);
     dkCmdBufBindColorState(g.cmdbuf, &color);
     dkColorWriteStateDefaults(&write);
     dkCmdBufBindColorWriteState(g.cmdbuf, &write);
+    memset(&corner_attrib, 0, sizeof(corner_attrib)); /* the whole struct: the unassigned fields
+        are stack garbage the GPU reads otherwise */
+    corner_attrib.size = DkVtxAttribSize_2x32;
+    corner_attrib.type = DkVtxAttribType_Float;
+    corner_vbuf.stride = 8u;
+    corner_vbuf.divisor = 0u;
+    write_corners();
+    corner_vb[0].addr = g.scratch_gpu + CORNER_AT;
+    corner_vb[0].size = 0x40u;
+    dkDepthStencilStateDefaults(&depth_always); /* no half-set GPU state: the quads pass zeroes
+        its own ("no depth target: every test off") -- the unassigned stencil fields of a stack
+        struct are garbage the GPU reads */
     depth_always.depthTestEnable = 1;
     depth_always.depthWriteEnable = 1;
     depth_always.stencilTestEnable = 0;
@@ -359,6 +427,16 @@ static void clear_targets(void)
     viewport.near = 0.0f;
     viewport.far = 1.0f;
     dkCmdBufSetViewports(g.cmdbuf, 0, &viewport, 1);
+    /* the scissor is GPU state that outlives the command buffer: the last element draw left it on
+       one 192-row block, so without this the clear missed the atlas's other seven blocks */
+    scissor.x = 0;
+    scissor.y = 0;
+    scissor.width = W * g.scale;
+    scissor.height = 8u * H * g.scale;
+    dkCmdBufSetScissors(g.cmdbuf, 0, &scissor, 1);
+    dkCmdBufBindVtxAttribState(g.cmdbuf, &corner_attrib, 1); /* the corners' vertex state */
+    dkCmdBufBindVtxBufferState(g.cmdbuf, &corner_vbuf, 1);
+    dkCmdBufBindVtxBuffers(g.cmdbuf, 0, corner_vb, 1);
     dkCmdBufDraw(g.cmdbuf, DkPrimitive_Triangles, 6u, 1, 0, 0);
     dkCmdBufBindRenderTargets(g.cmdbuf, NULL, 0, NULL);
 }
@@ -368,9 +446,11 @@ static void replay(void)
     DkViewport viewport;
     DkScissor scissor;
     DkBlendState blend_off;
-    int debug = khdays_switch_settings()->hd_2d_gl; /* the fault's bisect: 3 all the draws alone, 4
-                                                       the stack alone, 5 layers only, 6 sprites
-                                                       only, 7 elements only, 8 the ladder cycling */
+    int debug = khdays_switch_settings()->hd_2d_gl; /* the bisect: 3 all the draws alone (no stack),
+                                                       4 the stack alone, 9 the clears alone, 5 layers
+                                                       only, 6 sprites only, 7 elements only -- each
+                                                       its own draws + the stack, so the picture
+                                                       names the culprit; 8 the ladder cycling */
     static const int ladder[4] = {10, 11, 12, 13}; /* the clear quad alone first (the MRT-7 bind, the
                                                       one command nothing proven ever did), the stack,
                                                       then each draw kind, all together last */
@@ -393,16 +473,33 @@ static void replay(void)
     DkDepthStencilState depth_less, depth_off;
     DkVtxBufferState vbuf;
     DkVtxAttribState attribs[4];
+    /* the corners' vertex state (the CB1 fix, write_corners above): the layer stages read the
+       corner buffer as an attribute -- the clear's own, below */
+    DkVtxAttribState corner_attrib;
+    DkVtxBufferState corner_vbuf;
+    DkBufExtents corner_vb[1];
     uint32_t i, sprites_at = 0;
     DkGpuAddr spr_index = 0;
 
+    /* the targets are shared by both engines: the other engine's stack must finish reading them
+     * before this engine's clear overwrites them */
+    dkCmdBufBarrier(g.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
     clear_targets();
     dkRasterizerStateDefaults(&raster);
+    raster.cullMode = DkFace_None; /* deko3d's default culls back faces (DkFace_Back, front CCW):
+                                      every gl2d quad wound the wrong way and the GPU culled it
+                                      whole -- the layers, the sprites, the elements' folds all
+                                      drew nothing on hardware (2 Dec: the box missing in every
+                                      bisect mode). compose2d's own quads pass sets the same
+                                      ("the quads wound either way: cull nothing") */
     dkColorStateDefaults(&color);
     dkColorWriteStateDefaults(&write_all);
     write_window = write_all;
     dkColorWriteStateSetMask(&write_window, 0, 0);           /* the colour target untouched */
     dkColorWriteStateSetMask(&write_window, 1, DkColorMask_A); /* the window bit's own channel */
+    dkDepthStencilStateDefaults(&depth_less); /* no half-set GPU state: the unassigned stencil
+        fields of a stack struct are garbage the GPU reads -- the quads pass zeroes its own */
+    dkDepthStencilStateDefaults(&depth_off);
     depth_less.depthTestEnable = 1;
     depth_less.depthWriteEnable = 1;
     depth_less.stencilTestEnable = 0;
@@ -422,6 +519,16 @@ static void replay(void)
     scissor.width = W * g.scale;
     scissor.height = H * g.scale;
     dkBlendStateDefaults(&blend_off); /* the layers take no blend: bound, never inherited */
+    memset(attribs, 0, sizeof(attribs)); /* the whole structs: the unassigned fields (isFixed,
+        isBgra) are stack garbage the GPU reads otherwise */
+    memset(&corner_attrib, 0, sizeof(corner_attrib));
+    corner_attrib.size = DkVtxAttribSize_2x32;
+    corner_attrib.type = DkVtxAttribType_Float;
+    corner_vbuf.stride = 8u;
+    corner_vbuf.divisor = 0u;
+    write_corners();
+    corner_vb[0].addr = g.scratch_gpu + CORNER_AT;
+    corner_vb[0].size = 0x40u;
     vbuf.stride = GL2D_SV_WORDS * 4u;
     vbuf.divisor = 0;
     attribs[0].bufferId = 0;
@@ -448,9 +555,17 @@ static void replay(void)
             log_present("gpu2d: hd_2d_gl = 3: the draws alone, the stack dispatch left out (the fault's bisect)");
         }
     }
-    if (debug != 4 && debug != 5 && debug != 6 && debug != 7 && debug != 9 && debug != 10 &&
-        debug != 11 && debug != 12 && debug != 13) { /* the draws: the bisect's stack- and clear-alone
-                                                        modes leave them out */
+    if (debug >= 5 && debug <= 7) {
+        static int said_part;
+        if (!said_part) {
+            said_part = 1;
+            log_present("gpu2d: hd_2d_gl = %d: the %s' draws alone of the frame, then the stack (the box's bisect)",
+                        debug, debug == 5 ? "layers" : debug == 6 ? "sprites" : "elements");
+        }
+    }
+    if (debug != 4 && debug != 9 && debug != 10 && debug != 11 && debug != 12 && debug != 13) {
+        /* the draws: the stack- and clear-alone modes leave them out; 5/6/7 draw their own part
+           (the per-program checks below pick it out), 3 draws everything */
     for (i = 0; i < g.draws_n; ++i) {
         const Gl2dDraw *d = &g.draws[i];
         DkBufExtents inputs[4];
@@ -462,8 +577,8 @@ static void replay(void)
             }
             /* one full-screen layer quad into the b-th target (the frame's own b order) */
             const DkShader *sh[2] = {&g.layer_vert, d->program == 1u ? &g.text_frag : &g.affine_frag};
-            const DkImageView *targets[1] = {&g.view[1 + g.layer_draws]};
-            if (g.layer_draws >= 4u) {
+            const DkImageView *targets[1] = {&g.view[1 + (d->layer & 3u)]};
+            if (d->layer >= 4u) {
                 continue;
             }
             ++g.layer_draws;
@@ -471,14 +586,19 @@ static void replay(void)
             unit_extents(d->program, inputs);
             dkCmdBufBindRenderTargets(g.cmdbuf, targets, 1, NULL);
             dkCmdBufBindShaders(g.cmdbuf, DkStageFlag_GraphicsMask, sh, 2);
+            /* the corners' vertex state: the layer quads read the corner buffer as their
+               attribute (the CB1 fix -- gl2d_layer.vert's header has the story) */
+            dkCmdBufBindVtxAttribState(g.cmdbuf, &corner_attrib, 1);
+            dkCmdBufBindVtxBufferState(g.cmdbuf, &corner_vbuf, 1);
+            dkCmdBufBindVtxBuffers(g.cmdbuf, 0, corner_vb, 1);
             dkCmdBufBindRasterizerState(g.cmdbuf, &raster);
             dkCmdBufBindColorState(g.cmdbuf, &color);
             dkCmdBufBindColorWriteState(g.cmdbuf, &write_all);
             dkCmdBufBindDepthStencilState(g.cmdbuf, &depth_off);
             dkCmdBufBindBlendStates(g.cmdbuf, 0, &blend_off, 1);
             dkCmdBufSetScissors(g.cmdbuf, 0, &scissor, 1);
-            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Fragment, 0, uniform, 1);
-            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStageFlag_Fragment, 0, inputs, 4);
+            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Fragment, 0, uniform, 1);
+            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStage_Fragment, 0, inputs, 4);
             dkCmdBufSetViewports(g.cmdbuf, 0, &viewport, 1);
             dkCmdBufDraw(g.cmdbuf, DkPrimitive_Triangles, d->count, 1, 0, 0);
         } else if (d->program == 3u) {
@@ -514,9 +634,9 @@ static void replay(void)
             dkCmdBufBindColorState(g.cmdbuf, &color);
             dkCmdBufBindColorWriteState(g.cmdbuf, window ? &write_window : &write_all);
             dkCmdBufBindDepthStencilState(g.cmdbuf, window ? &depth_off : &depth_less);
-            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Vertex, 0, uniform, 1);
-            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Fragment, 0, uniform, 1);
-            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStageFlag_Fragment, 0, inputs, 4);
+            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Vertex, 0, uniform, 1);
+            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Fragment, 0, uniform, 1);
+            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStage_Fragment, 0, inputs, 4);
             dkCmdBufBindVtxAttribState(g.cmdbuf, attribs, 4);
             dkCmdBufBindVtxBufferState(g.cmdbuf, &vbuf, 1);
             dkCmdBufBindVtxBuffers(g.cmdbuf, 0, vb, 1);
@@ -562,8 +682,8 @@ static void replay(void)
             dkBlendStateSetOps(&replace, DkBlendOp_Add, DkBlendOp_Add);
             dkBlendStateSetFactors(&replace, DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One,
                                    DkBlendFactor_Zero);
+            memset(el_attribs, 0, sizeof(el_attribs)); /* the whole structs, as the sprites' above */
             el_attribs[0].bufferId = 0;
-            el_attribs[0].offset = 0;
             el_attribs[0].size = DkVtxAttribSize_4x32;
             el_attribs[0].type = DkVtxAttribType_Float;
             el_attribs[1].bufferId = 0;
@@ -580,7 +700,7 @@ static void replay(void)
                 const DkBufExtents inputs[3] = {{g.gpu->desc, g.gpu->desc_bytes},
                                                 {g.gpu->bgext, g.gpu->bgext_bytes},
                                                 {g.gpu->hd, g.gpu->hd_bytes}};
-                const DkBufExtents vb[1] = {{g.scratch_gpu + VERT_AT + el_at - indices->bytes, verts->bytes}};
+                const DkBufExtents vb[1] = {{g.scratch_gpu + VERT_AT + el_at - verts->bytes, verts->bytes}};
                 const DkBufExtents uniform[1] = {{g.scratch_gpu + i * UNIFORMS, UNIFORMS}};
                 const DkShader *el_sh[2] = {&g.elements_vert, &g.elements_frag};
 
@@ -588,10 +708,11 @@ static void replay(void)
                 dkCmdBufBindShaders(g.cmdbuf, DkStageFlag_GraphicsMask, el_sh, 2);
                 dkCmdBufBindRasterizerState(g.cmdbuf, &raster);
                 dkCmdBufBindColorState(g.cmdbuf, &color);
+                dkCmdBufBindColorWriteState(g.cmdbuf, &write_all); /* not the sprites' window mask */
                 dkCmdBufBindDepthStencilState(g.cmdbuf, &depth_off);
-                dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Vertex, 0, uniform, 1);
-                dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Fragment, 0, uniform, 1);
-                dkCmdBufBindStorageBuffers(g.cmdbuf, DkStageFlag_Fragment, 1, inputs, 3);
+                dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Vertex, 0, uniform, 1);
+                dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Fragment, 0, uniform, 1);
+                dkCmdBufBindStorageBuffers(g.cmdbuf, DkStage_Fragment, 1, inputs, 3);
                 dkCmdBufBindVtxAttribState(g.cmdbuf, el_attribs, 3);
                 dkCmdBufBindVtxBufferState(g.cmdbuf, &vbuf, 1);
                 dkCmdBufBindVtxBuffers(g.cmdbuf, 0, vb, 1);
@@ -631,7 +752,7 @@ static void replay(void)
             }
         }
     }
-    } /* debug != 4: the draws' half of the bisect */
+    } /* the draws' half: every mode but the stack- and clear-alone ones */
 
     /* the raster's targets off the engines and into the compute's reach, then the stack: the eight
      * images by the emitter's own descriptor set (the out screen's slot written per frame). */
@@ -642,20 +763,15 @@ static void replay(void)
             log_present("gpu2d: hd_2d_gl = 4: the stack dispatch alone (the fault's bisect)");
         }
     }
-    if (debug == 0 || debug == 1 || debug == 4 || (debug >= 10 && debug <= 13)) { /* the stack: the
-                                                                                     normal ways, the
-                                                                                     bisect's modes; the
-                                                                                     draws-only ones leave
-                                                                                     it out */
+    if (debug != 3 && debug != 9) { /* the stack: every mode runs it -- on and ab's raster turns, the
+                                      part-draws bisect (5/6/7), the ladder's own stages -- except
+                                      the draws-alone (3) and clears-alone (9) fault modes */
     dkCmdBufBarrier(g.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
     {
         const DkShader *sh[1] = {&g.stack};
-        uint32_t stack_bind = g.last_bind; /* the stack's bind is the frame's last one */
+        const uint32_t stack_bind = snapshot_page(5u); /* render2d_stack's page: program 5 */
         DkBufExtents inputs[3];
         DkResHandle images[8];
-        if (stack_bind >= BINDS) {
-            stack_bind = BINDS - 1u;
-        }
         memcpy(g.scratch_cpu + STACK_SLOT, g.bind_pages[stack_bind], UNIFORMS);
         inputs[0].addr = g.gpu->desc;
         inputs[0].size = g.gpu->desc_bytes;
@@ -683,11 +799,11 @@ static void replay(void)
         {
             const DkBufExtents uniform[1] = {{g.scratch_gpu + STACK_SLOT, UNIFORMS}};
             dkCmdBufBindShaders(g.cmdbuf, DkStageFlag_Compute, sh, 1);
-            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStageFlag_Compute, 0, uniform, 1);
-            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStageFlag_Compute, 0, inputs, 3);
+            dkCmdBufBindUniformBuffers(g.cmdbuf, DkStage_Compute, 0, uniform, 1);
+            dkCmdBufBindStorageBuffers(g.cmdbuf, DkStage_Compute, 0, inputs, 3);
         }
-        dkCmdBufBindImageDescriptorSet(g.cmdbuf, dkMemBlockGetGpuAddr(g.descriptors), 8);
-        dkCmdBufBindImages(g.cmdbuf, DkStageFlag_Compute, 0, images, 8);
+        dkCmdBufBindImageDescriptorSet(g.cmdbuf, dkMemBlockGetGpuAddr(g.descriptors) + g.set_at, 8);
+        dkCmdBufBindImages(g.cmdbuf, DkStage_Compute, 0, images, 8);
         dkCmdBufDispatchCompute(g.cmdbuf, (W * g.scale) / 8u, (H * g.scale) / 8u, 1);
     }
     } /* debug != 3: the stack's half of the bisect */
@@ -695,11 +811,45 @@ static void replay(void)
 
 /* ---- the driver --------------------------------------------------------------------------- */
 
+const DkImage *khdays_gl2d_target(uint32_t i)
+{
+    if (!g.open || i > 6u) {
+        return NULL;
+    }
+    return i == 6u ? &g.el_fold
+         : i == 5u ? &g.spr_meta
+         : i == 4u ? &g.spr_colour
+                   : &g.layer[i];
+}
+
+/* THE TABLE LEAK (3 Dec): render2d generates new textures, buffers and VAOs for every draw and
+ * the shadow's tables hold only 64/16/8. The offline gates start a fresh context per frame; the
+ * Switch kept one forever, so after the title's first frames gl2d_gen_vao returned 0 and every
+ * layer draw was dropped silently (the zero targets, the missing day banner and dialogue box).
+ * The replay has copied what it needs into the scratch, so the frame's objects go here. */
+static void release_frame_objects(void)
+{
+    uint32_t name;
+    for (name = 1; name <= GL2D_MAX_VAOS; ++name) {
+        gl2d_delete_vao(&g.ctx, name);
+    }
+    for (name = 1; name <= GL2D_MAX_BUFFERS; ++name) {
+        gl2d_delete_buffer(&g.ctx, name);
+    }
+    for (name = 1; name <= GL2D_MAX_TEXTURES; ++name) {
+        gl2d_delete_texture(&g.ctx, name);
+    }
+}
+
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
 {
     int b;
-    (void)elements; /* the elements' folds ARE the raster path's (the atlas of eight blocks): the
-                       field's HUD frames -- the very ones this path exists for -- are eligible */
+    /* elements still in the desc (hd_2d_quads took the quad-safe ones out) go to the compute path:
+       the fold atlas drew nothing on hardware (2 Dec: the talk window missing) -- see gl2d_stack.hlsl's
+       header, the coverage rule it was written for */
+    if (elements != 0u) {
+        return 0;
+    }
     if (scale > 4u) {
         return 0; /* the targets' and the fold atlas's memory above 4x */
     }
@@ -730,8 +880,11 @@ int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_in
     }
     /* the out screen's view into the descriptor set's slot 0 (the engine's own image) */
     dkImageViewDefaults(&view, out);
-    dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(g.descriptors)), &view, true,
-                               false);
+    g.set_at = cpu->engine_b ? SET_BYTES : 0u;
+    g.scratch_cpu = (uint8_t *)dkMemBlockGetCpuAddr(g.scratch) + (cpu->engine_b ? SCRATCH_ROOM : 0u);
+    g.scratch_gpu = dkMemBlockGetGpuAddr(g.scratch) + (cpu->engine_b ? SCRATCH_ROOM : 0u);
+    dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(g.descriptors) + g.set_at),
+                               &view, true, false);
 
     g.cmdbuf = cmdbuf;
     g.gpu = gpu;
@@ -741,5 +894,6 @@ int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_in
     gl2d_render2d_frame(&g.ctx, cpu); /* the layers by their kind, the sprites, the elements (none) */
     gl2d_render2d_stack(&g.ctx, cpu, source3d);
     replay();
+    release_frame_objects();
     return 1;
 }

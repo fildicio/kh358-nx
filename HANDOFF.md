@@ -3460,3 +3460,100 @@ User: "port everything except the prizes". Done:
   present.log.prev63 = the 14:10 crash session. **Next run = the acceptance test again**: title
   clean, the HD menus by eye (camp, save list, day card), no crash; `noscreens` still turns the
   overlays off.
+
+## 3 Dec 15:20 — the save-load crash decoded and fixed: the overlay pair's SASS shared one code slot (NRO 3df4bb0e, DEPLOYED)
+
+- Filippo's two runs of c6f6d8e5 (14:22 and 14:31, the SD back after both) closed the game at the
+  **save load, at the day card's first frames** -- the first screen that ever drew through
+  screens_deko3d.cpp ("one screen: frame 1413, day-counter"; the stderr's only screens summary:
+  "2 of 120 passes drew, 20 draws (20 quads)", then the fault). Atmosphere reports
+  `crash-reports-1203/01796307764_*` and `01796308283_*` (identical sizes; the 14:22 log pair
+  pulled too): **User Break** (`svcBreak` reason 0), PC `svcBreak+0`, the stack
+  `khdays_present_one_gpu -> dkQueueAcquireImage -> dk::detail::RaiseError -> libnx diagAbort` --
+  the port refusing a queue in error state, exactly as designed. The queue's own error lines are
+  the stderr tail of both sessions (workspace `logs/sd-1203/`):
+  `[deko3d] Queue (0) entered error state ... GPU method error (irq 0x00200000) [b197:585] = 0x00000000`.
+- **The method decoded**: `0x585` is `VertexEndGl` (`engine_3d.def:531`), and nobody in the port
+  or the library writes it -- except **draw.mme:33**, the draw macro's own draw kickoff
+  (`VertexEndGl'0 to addr'mem`). So the engine rejected the kickoff write of an overlay draw:
+  the queue is the PRESENT queue (id 0; compose is id 1 from the 29-Nov fault), the fault is at
+  the first overlay draw of the session, and what is invalid at a kickoff is the program state:
+  **the engine loads a stage's program lazily at the first draw that uses it.**
+- **Root cause**: screens_deko3d.cpp's `load_shader` put BOTH dksh modules' code at
+  `pool_code` offset 0 and made both `dk::Shader`s with `dk::ShaderMaker{backend.pool_code, 0}`
+  -- the vertex's SASS loaded first, the fragment's memcpy then **overwrote it at the same
+  offset**. Both shader objects pointed at the same bytes (the fragment's). The vertex stage's
+  program load at the day card's first overlay draw read fragment-typed SASS for a vertex slot,
+  the engine rejected the program at the kickoff, and the method error landed on the macro's own
+  VertexEndGl write. The title and the DS load menu never faulted because no facade screen had
+  drawn yet (the title's pictures are the onescreen composer's own mod support; the save list is
+  the DS's own menu) -- the day card was the first facade draw ever.
+- The proof the rest is innocent: `logs/present-1203-affinediag.log` (this morning's gl2d build,
+  hd_zcull=on) ran the day card AND the camp's 2414-poly frames clean on the same queue; zcull
+  and native3d were never the variable.
+- **The fix**: `load_shader` now takes `uint32_t &code_offset`, copies each module's code at its
+  own offset and advances it by `code_sz` rounded up to `DK_SHADER_CODE_ALIGNMENT` (0x100) --
+  verbatim the proven shape of `present_deko3d.cpp:388` (which loads three modules that way).
+  The pair is 512 + 768 bytes in a 256 KB code block.
+- Gates: tls-check PASS (263 sites), dksh-check PASS (60 modules), bindings-check PASS
+  (7 stages); build green (`scripts/build-switch.sh`, incremental).
+- Card: khdays.nro = **3df4bb0e** (md5 3df4bb0e461e97480570ab17701fe10f, verified both sides),
+  present.log.prev64 = the 14:31 crash session's present.log (the 14:22/14:31 sessions and
+  stderrs also live in the workspace `logs/sd-1203/`). NOTE: **c6f6d8e5 was not preserved** -- the
+  deploy's backup copy raced the overwrite (the tool ran the copies concurrently), so the
+  bak-c6f6d8e5 file held the new bytes and was removed; nothing of value lost, c6f6d8e5 faulted at
+  every save load. The real fallbacks are md5-verified intact: `khdays.nro.bak-5f85ebf0` (the
+  screens build before the NULL-profile fix) and `khdays.nro.bak-16e31e25` (the last gl2d build).
+- **Next run**: load the save again. The day card should draw through the facade and the game
+  should live past it; then the acceptance list as before (title, camp story and mission, save
+  list, Moogle shop, day card, character select). If a menu looks wrong: `touch noscreens` on
+  the card goes back to the DS menus, and bring the log. The KH2 pause picture and the shop's
+  HD-tiles card remain the two known-not-drawn pieces.
+
+## 3 Dec 15:50 — the 3df4bb0e run: the save-load crash DEAD; a silent field close instead (NRO c1e25abe, DEPLOYED)
+
+- Filippo's 15:31 run of 3df4bb0e: **the day card drew through the facade** -- "screens: 21 of
+  120 passes drew, 201 draws (201 quads)", zero `[deko3d]` lines, gpfifo health lines all
+  0-retry -- and the game went ON: scene 5 -> 2 (the field), Roxas running, model pose/cloth/skin
+  every frame, ~10 s of healthy play (the last logged second: 403 ms running, longest wait
+  18.5 ms). **The [b197:585] killer of the 14:22/14:31 runs is dead.** Sessions preserved in
+  `logs/sd-1203/` (session/stderr 153130 + present.log; the card's copy is present.log.prev65).
+- Filippo's report decomposes into three things:
+  - **"The days word disappeared"** -- the KNOWN morning bug, not new: the 09:05 entry's
+    "day card: only '11', the DAY banner missing" (the ui-hud "defeated by version/scale"
+    family). The facade's card drew (the session even logged "day card: day 11 to 11, its title
+    shown"); the missing banner is the standing 2D campaign's subject, unchanged by the fix.
+  - **"Everything was flashing"** -- the scene 5->2 transition, where the game thread stalled
+    637/623/345/239 ms loading the field (session f1415-f1526). NOT a facade state leak: the
+    picture pass rebinds its complete state every frame (present_deko3d.cpp:930-938, its
+    bindColorState disables blending whatever the overlay left; the static lists only bind the
+    swapchain targets). Needs a screenshot to judge beyond the stalls.
+  - **"Then it closed the app"** -- a SILENT death: the logs stop mid-second (f2018, 33.8 s in),
+    **no Atmosphere report** (the newest is still the 14:31 pair), **no erpt** (the three
+    atmosphere/erpt_reports files at 15:30/15:31 predate the 15:31:30 session and belong to other
+    apps -- sphaira et al.), no `[deko3d]` line, and every one of the port's stop paths leaves a
+    flushed stderr line -- `khdays_hal_unimplemented`/`abi_gap` (fprintf+fflush), `diag.c`'s
+    exit(12) pair (fprintf+fflush), `leave_when_asked` (commits first), `OS_ResetSystem`
+    (fprintf+fflush), the hang_trap (logs, then a report-writing crash) -- EXCEPT ONE:
+    **`khdays_context_started`'s exit(3) (context_switch.c:67) -- "an entry must never return:
+    stop the process at once" -- which said nothing.** An entry coming back = the one stop with
+    no report and no line; an hbmenu-process exit is also invisible to erpt, so the whole death
+    matched. This is the port's long-standing intermittent class (Nov 30 02:05, Dec 1 18:59, the
+  Dec 2 20:46 hbl pairs, the Dec 2 00:25 silent one; 24 Nov's note ties the field's start to
+  thread churn).
+- **The arming (the only code change):** `khdays_context_started` now prints
+  `khdays-native: a context entry returned (entry %p, context %p): stopping` (stderr, flushed)
+  before its exit(3). The entry's address names the context that came back against the ELF --
+  the game's main, a DS thread's entry, or the boot after a reset. A future silent death now
+  splits cleanly: **the line present = ours, and it names who returned; the line absent = the
+  host's kill** (hbmenu/hbl), which is precisely the fact the class-B hunt has needed.
+- Gates: tls-check PASS (263 sites), dksh-check PASS (60 modules), bindings-check PASS
+  (7 stages); build green.
+- Card: khdays.nro = **c1e25abe** (md5 c1e25abeedf8b6eeb8748075603065c9, verified with a single
+  sequential backup->copy->md5 chain -- the 15:20 deploy's backup raced when the tool ran the
+  commands concurrently; this one cannot), backup khdays.nro.bak-3df4bb0e (the working fix
+  build), present.log.prev65 = the 15:32 session.
+- **Next run**: play to the field again. If the app closes silently, bring the card: the stderr
+  tail either names the returned entry (decode it against the matching ELF) or says the host did
+  it. The day banner and the Saïx box stay the 2D campaign's open items; the KH2 pause picture
+  and the shop's HD-tiles card remain the facade's two known-not-drawn pieces.

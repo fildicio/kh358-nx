@@ -199,8 +199,14 @@ SDL_Renderer &r = renderer_state; /* the one renderer, as the screens' calls see
 
 namespace {
 
-/* A .dksh module (present_deko3d.cpp's loader of the same shape). */
-bool load_shader(const unsigned char *dksh, unsigned size, dk::Shader &shader)
+/* A .dksh module: its control words to host memory, its code to the code pool at code_offset,
+ * the offset advanced per shader (present_deko3d.cpp's loader of the same shape). Two shaders
+ * must never share the pool's first bytes -- the pair's first build put them both at offset 0,
+ * the fragment's code over the vertex's, and the engine's lazy program load (at the first draw
+ * that uses the stage) then read fragment SASS for the vertex slot and rejected the kickoff:
+ * [b197:585] = 0, the draw macro's own VertexEndGl write, the present queue in error state, the
+ * process gone -- at the day card, the first screen that ever drew through here. */
+bool load_shader(const unsigned char *dksh, unsigned size, dk::Shader &shader, uint32_t &code_offset)
 {
     const OverlayDkshHeader *header = (const OverlayDkshHeader *)dksh;
     void *control;
@@ -212,9 +218,14 @@ bool load_shader(const unsigned char *dksh, unsigned size, dk::Shader &shader)
         return false;
     }
     memcpy(control, dksh, header->control_sz);
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(backend.pool_code), dksh + header->control_sz,
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(backend.pool_code) + code_offset, dksh + header->control_sz,
            header->code_sz);
-    dk::ShaderMaker{backend.pool_code, 0}.setControl(control).setProgramId(0).initialize(shader);
+    dk::ShaderMaker{backend.pool_code, code_offset}
+        .setControl(control)
+        .setProgramId(0)
+        .initialize(shader);
+    code_offset = (code_offset + header->code_sz + DK_SHADER_CODE_ALIGNMENT - 1) &
+                  ~(DK_SHADER_CODE_ALIGNMENT - 1);
     free(control);
     return true;
 }
@@ -376,9 +387,10 @@ bool make_backend(void)
                                                  DkMemBlockFlags_Code);
     backend.pool_data = khdays_nx_make_block(r.device, kDataPoolSize,
                                              DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    uint32_t code_offset = 0u;
     if (backend.pool_code == NULL || backend.pool_data == NULL ||
-        !load_shader(overlay_vert_dksh, overlay_vert_dksh_size, backend.vertex) ||
-        !load_shader(overlay_frag_dksh, overlay_frag_dksh_size, backend.fragment)) {
+        !load_shader(overlay_vert_dksh, overlay_vert_dksh_size, backend.vertex, code_offset) ||
+        !load_shader(overlay_frag_dksh, overlay_frag_dksh_size, backend.fragment, code_offset)) {
         backend.state = -1;
         log_present("screens: the backend would not make (pools or shaders); the DS's own menus stay");
         return false;

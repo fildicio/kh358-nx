@@ -176,6 +176,7 @@ typedef struct gl2d_ctx {
     gl2d_emitter emitter; /* NULL hooks: the host-test mode, the shadow only */
     int in_frame;
     gl2d_state last; /* the shadow the last emission ran under, so only changes emit */
+    int layer;       /* the BG (0-3) the next layer draw is for: its target is the stack's layer_tex[b] */
 } gl2d_ctx;
 
 void gl2d_init(gl2d_ctx *ctx, const gl2d_emitter *emitter /* NULL: host-test mode */);

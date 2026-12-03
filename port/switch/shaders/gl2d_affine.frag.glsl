@@ -143,7 +143,9 @@ void main()
             const uint tx = (entry & 0x400u) != 0u && k == 3u ? 7u - uint(px & 7) : uint(px & 7);
             const uint ty = (entry & 0x800u) != 0u && k == 3u ? 7u - uint(py & 7) : uint(py & 7);
             at = aff_._chars + (k == 2u ? entry : entry & 0x3ffu) * 64u;
-            hd = bg_1._m0[aff_._hdoff + ((at & mask) >> 5)];
+            /* 3 Dec: kd_hd compiled out, as in gl2d_text.frag (the uam miscompile of this exact
+               `if (hd != 0u) { kd_hd }` shape); HD tiles take the DS read */
+            hd = 0u;
             if (hd != 0u) {
                 const float su = kd_affine_sub(refx + pa * x, pa, pb);
                 const float sv = kd_affine_sub(refy + pc * x, pc, pd_);

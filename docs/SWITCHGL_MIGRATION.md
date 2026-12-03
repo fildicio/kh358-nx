@@ -276,3 +276,30 @@ payoff is large: it removes the per-pixel emulation cost entirely rather than sh
 deletes the dots-pass/verdict/pre-buffer complexity that exists only to make that emulation
 affordable. The risk is correctness, and the offline gates are how we contain it — the exact
 discipline that was missing when the band and span attempts broke on hardware.
+
+## What the KH-DAYS-VITA port contributed to this migration (3 Dec, recorded)
+
+The other port of the same decomp (ggdrn/KH-DAYS-VITA, Vita, playable at 30 fps) was studied
+end to end. Nothing of its CODE was copied (no license on that repo, and its stack is
+Vita-specific); what it contributed, in order of value to THIS migration:
+
+1. **The evidence-dump habit.** Their `kh_gpu2d_dump_layers` (each BG/sprite layer photographed
+   separately for debugging) is the pattern behind our gl2d target readback
+   (`dumpNNN-gl2d-t0..3.bmp` + `khdays_gl2d_target()`): the tool that finally showed the GPU was
+   drawing NOTHING, after five builds of theory. Making the machine show the evidence instead of
+   guessing is the single habit this campaign was missing.
+2. **Validation of the reference path.** Their whole game runs on a CPU-side, GBATEK-faithful
+   2D compose (their `gpu2d.c`) — the same family as our compute path — with no GPU-raster 2D
+   anywhere. Ours is therefore a legitimate ship state, and their per-layer scanline structure is
+   the same shape our gl2d targets+stack take (the cheaper structure, if we ever restructure).
+3. **The pre-hardware test discipline, completed on our side.** Their synthetic host test
+   (`tools/gpu2d_test`) matched our existing offline gates; what we lacked was build-time shader
+   sanity, which the 2 Dec root cause turned into `scripts/check-dksh.py` (now in
+   `scripts/build-switch.sh` beside the tls check): decode every .dksh header with deko3d's own
+   dksh.h struct and fail on any unproven driver constbuf-1 — the exact class that killed five
+   builds, now one red build line instead.
+4. **Parked for after the correctness gate:** their 60 fps technique (present every VBlank with
+   the 3D models' vertices interpolated between the game's 30 Hz frames, plus dynamic 3D
+   resolution), and their one-screen menu designs (title/New Game/story/Theater/Save — read the
+   game's own state, draw our own composition; a per-screen adaptation, not a code copy). Both are
+   recorded in HANDOFF.md's reference sections with their measured numbers.

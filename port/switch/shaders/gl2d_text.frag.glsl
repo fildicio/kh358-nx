@@ -16,6 +16,11 @@
 // offsets, the left-out cells' base, and N.
 #version 460
 
+/* THE BODY BISECT, step 1 (3 Dec): the probe run proved the setup (magenta, 1800+ VBlanks, no
+   fault) -- the killer is in this body. Step 1 bypasses kd_hd (the HD machinery, 16 of the ~21
+   TGSI loads) with a green mark; the cheap reads stay live. */
+#define GL2D_NO_HD
+
 layout(binding = 0, std430) readonly buffer desc_buf
 {
     uint _m0[];
@@ -94,6 +99,10 @@ uint left_out(uint cell)
 
 void main()
 {
+#ifdef GL2D_TEXT_PROBE
+    out_color = vec4(1.0, 0.0, 1.0, 1.0);
+    return;
+#else
     const uint n = text_._scale;
     const float place_x = (gl_FragCoord.x - 0.5) / float(n);
     const float place_y = (gl_FragCoord.y - 0.5) / float(n);
@@ -118,6 +127,20 @@ void main()
     }
     y = (uint(row) + text_._vofs) & (text_._height - 1u);
     sx = (uint(x) + text_._hofs) & (text_._width - 1u);
+#ifdef GL2D_TEXT_DIAG
+    /* 3 Dec diag: R = the uniform page arrived, G = the map read non-zero, B = left out */
+    {
+        const uint screen = text_._map + (y >> 8) * (text_._width > 256u ? 2u : 1u) * 0x800u +
+                            ((y >> 3) & 31u) * 64u;
+        const uint ea = (screen + (sx >> 8) * 0x800u + ((sx >> 3) & 31u) * 2u) & text_._mask & ~1u;
+        const uint e = (bg_1._m0[ea >> 2] >> ((ea & 2u) * 8u)) & 0xffffu;
+        const bool ok = text_._mask != 0u && text_._scale != 0u && text_._width != 0u;
+        out_color = vec4(ok ? 1.0 : 0.0, e != 0u ? 1.0 : 0.0,
+                         left_out(text_._cells + (y >> 3) * 64u + (sx >> 3)) != 0u ? 1.0 : 0.0,
+                         1.0);
+        return;
+    }
+#endif
     /* the cells an element stands for: the layer shows nothing there, said BEFORE the HD
      * word or the tile is used (a replaced tile under an element is still left out) */
     if (left_out(text_._cells + (y >> 3) * 64u + (sx >> 3)) != 0u) {
@@ -138,8 +161,48 @@ void main()
         const uint stride = (text_._flags & 1u) != 0u ? 64u : 32u;
 
         at = text_._chars + tile * stride;
+#ifdef GL2D_NO_HD
+        /* 3 Dec 09:00: the hd != 0 branch (the HD-replaced tiles: the day card, the dialogue
+           box) never drew on hardware -- the title (all hd == 0) did. kd_hd and its branch are
+           compiled OUT (step 1's proven-clean shape): every tile takes the DS read below. */
+        hd = 0u;
+#else
         hd = bg_1._m0[text_._hdoff + ((at & text_._mask) >> 5)];
+#endif
         if (hd != 0u) {
+#ifdef GL2D_NO_HD
+            /* THE CODEGEN GUARD (3 Dec, the hunt's end): uam miscompiles kd_hd whenever it sits
+               directly inside `if (hd != 0u)` or behind a compound `!=` test — the whole draw
+               faults on hardware from the entry instruction, no matter the data (proven three
+               ways); nested behind this single equality it compiles clean (proven, 2100+
+               VBlanks). No real map word equals the magic, so kd_hd is unreachable until the
+               uam bug is pinned upstream; a REAL HD tile takes the else: the DS tile at DS
+               quality (correct, soft) — not the green it showed in the probe builds. */
+            if (hd == 0x7fffffffu) {
+                const float fu = (entry & 0x400u) != 0u ? 1.0 - sub_x : sub_x;
+                const float fv = (entry & 0x800u) != 0u ? 1.0 - sub_y : sub_y;
+                const uint r = kd_hd(hd, float(px) + fu, float(py) + fv, 1.0 / float(n),
+                                     1.0 / float(n));
+                if ((r & KD_HD) != 0u) {
+                    out_color = vec4(vec3(float(r & 255u), float((r >> 8) & 255u),
+                                          float((r >> 16) & 255u)) / 255.0,
+                                     (128.0 + float((r >> 24) & 0x7fu)) / 255.0);
+                    return;
+                }
+                index = r & 0xffu;
+            } else {
+                /* a real HD tile under the codegen bug: the DS tile at DS quality (the shared
+                   tail below reads the palette and writes the output) */
+                if ((text_._flags & 1u) != 0u) {
+                    const uint a8 = (at + py * 8u + px) & text_._mask;
+                    index = (bg_1._m0[a8 >> 2] >> ((a8 & 3u) * 8u)) & 0xffu;
+                } else {
+                    const uint a8 = (at + py * 4u + px / 2u) & text_._mask;
+                    const uint pair = (bg_1._m0[a8 >> 2] >> ((a8 & 3u) * 8u)) & 0xffu;
+                    index = (px & 1u) != 0u ? pair >> 4 : pair & 15u;
+                }
+            }
+#else
             /* the HD tile's own place: the flips turn the place inside the DS pixel */
             const float fu = (entry & 0x400u) != 0u ? 1.0 - sub_x : sub_x;
             const float fv = (entry & 0x800u) != 0u ? 1.0 - sub_y : sub_y;
@@ -152,6 +215,7 @@ void main()
                 return;
             }
             index = r & 0xffu;
+#endif
         } else if ((text_._flags & 1u) != 0u) {
             const uint a8 = (at + py * 8u + px) & text_._mask;
             index = (bg_1._m0[a8 >> 2] >> ((a8 & 3u) * 8u)) & 0xffu;
@@ -178,4 +242,5 @@ void main()
                                  31.0, 128.0 / 255.0);
         }
     }
+#endif /* GL2D_TEXT_PROBE */
 }

@@ -46,4 +46,9 @@ int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale);
 int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_inputs *cpu,
                         uint32_t source3d, const KhdaysGl2dGpu *gpu, DkImage *out, uint32_t scale);
 
+/* The raster path's own target images, for hd_2d_dump's readback of a frame the raster composed:
+ * 0-3 the BG layers', 4-5 the sprites' two, 6 the elements' fold atlas. NULL when the backend has
+ * not made its targets (or the index is past the seven). */
+const DkImage *khdays_gl2d_target(uint32_t i);
+
 #endif /* KHDAYS_GL2D_SWITCH_H */

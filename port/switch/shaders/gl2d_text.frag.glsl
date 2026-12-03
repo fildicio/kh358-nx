@@ -19,7 +19,7 @@
 /* THE BODY BISECT, step 1 (3 Dec): the probe run proved the setup (magenta, 1800+ VBlanks, no
    fault) -- the killer is in this body. Step 1 bypasses kd_hd (the HD machinery, 16 of the ~21
    TGSI loads) with a green mark; the cheap reads stay live. */
-#define GL2D_NO_HD
+/* GL2D_NO_HD (off): kd_hd compiled out; the 3 Dec "uam miscompile" was the inexact division (kd_udiv) */
 
 layout(binding = 0, std430) readonly buffer desc_buf
 {
@@ -119,10 +119,10 @@ void main()
     if ((text_._flags & 0x80000000u) != 0u) {
         const uint mw = (text_._flags >> 16) & 31u, mh = (text_._flags >> 24) & 31u;
         if (mw != 0u) {
-            x -= x % int(mw);
+            x -= int(kd_umod(uint(x), mw));
         }
         if (mh != 0u) {
-            row -= row % int(mh);
+            row -= int(kd_umod(uint(row), mh));
         }
     }
     y = (uint(row) + text_._vofs) & (text_._height - 1u);
@@ -208,6 +208,12 @@ void main()
             const float fv = (entry & 0x800u) != 0u ? 1.0 - sub_y : sub_y;
             const uint r = kd_hd(hd, float(px) + fu, float(py) + fv, 1.0 / float(n),
                                  1.0 / float(n));
+#ifdef GL2D_HD_DIAG
+            /* 3 Dec diag: R = kd_hd said clear, G = an HD colour, B = the table word readable */
+            out_color = vec4(r == 0u ? 1.0 : 0.0, (r & KD_HD) != 0u ? 1.0 : 0.0,
+                             KD_HD_INFO((hd >> 20) - 1u) != 0u ? 1.0 : 0.0, 1.0);
+            return;
+#endif
             if ((r & KD_HD) != 0u) {
                 out_color = vec4(vec3(float(r & 255u), float((r >> 8) & 255u),
                                       float((r >> 16) & 255u)) / 255.0,

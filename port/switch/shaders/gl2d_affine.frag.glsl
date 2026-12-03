@@ -115,10 +115,10 @@ void main()
     if ((aff_._flags & 0x80000000u) != 0u) {
         const uint mw = (aff_._flags >> 16) & 31u, mh = (aff_._flags >> 24) & 31u;
         if (mw != 0u) {
-            x -= x % int(mw);
+            x -= int(kd_umod(uint(x), mw));
         }
         if (mh != 0u) {
-            row -= row % int(mh);
+            row -= int(kd_umod(uint(row), mh));
         }
     }
     /* the reference point for this row, then the step along it */
@@ -143,15 +143,19 @@ void main()
             const uint tx = (entry & 0x400u) != 0u && k == 3u ? 7u - uint(px & 7) : uint(px & 7);
             const uint ty = (entry & 0x800u) != 0u && k == 3u ? 7u - uint(py & 7) : uint(py & 7);
             at = aff_._chars + (k == 2u ? entry : entry & 0x3ffu) * 64u;
-            /* 3 Dec: kd_hd compiled out, as in gl2d_text.frag (the uam miscompile of this exact
-               `if (hd != 0u) { kd_hd }` shape); HD tiles take the DS read */
-            hd = 0u;
+            hd = bg_1._m0[aff_._hdoff + ((at & mask) >> 5)];
             if (hd != 0u) {
                 const float su = kd_affine_sub(refx + pa * x, pa, pb);
                 const float sv = kd_affine_sub(refy + pc * x, pc, pd_);
                 const uint r = kd_hd(hd, float(tx) + ((entry & 0x400u) != 0u && k == 3u ? 1.0 - su : su),
                                      float(ty) + ((entry & 0x800u) != 0u && k == 3u ? 1.0 - sv : sv),
                                      kd_affine_reach(pa, pb), kd_affine_reach(pc, pd_));
+#ifdef GL2D_HD_DIAG
+                /* 3 Dec diag: R = kd_hd said clear, G = an HD colour, B = the table word readable */
+                out_color = vec4(r == 0u ? 1.0 : 0.0, (r & KD_HD) != 0u ? 1.0 : 0.0,
+                                 KD_HD_INFO((hd >> 20) - 1u) != 0u ? 1.0 : 0.0, 1.0);
+                return;
+#endif
                 if ((r & KD_HD) != 0u) {
                     out_color = vec4(vec3(float(r & 255u), float((r >> 8) & 255u),
                                           float((r >> 16) & 255u)) / 255.0,

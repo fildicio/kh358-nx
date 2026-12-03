@@ -11,9 +11,15 @@
   skeletons, so it needs no GPU drawing.
 - Roxas Portrait, HUD (data/mods/<name>): graphics mods the Switch draws today -- the KH2 animated HUD
   portraits (docs/KH2_PORTRAITS.md) and the HD 2D sheets (tiles2d.c) -- copied as they are.
+- The HD PACK itself (data/mods/HD PACK): its layouts/ (the HD menus), fonts/ (the NFTR replacements)
+  and graphics/ (the KH2 models and textures) now that the Switch draws the port's overlay screens on
+  deko3d (screens_deko3d.cpp) and the 2D/3D paths are HD. The PRIZES are left out on purpose
+  (days-mods/kh2-prizes.txt and graphics/mo/prize.pak.z): the user asked for everything but them, and
+  the prize models' composer (khdays_gfx_render_shop's own kind) is a later task of its own. Its
+  menu_sounds stay out too (the PC settings menu's only), and its animations/walk are the Walk mod's.
 
-Left out until the Switch draws them (Phase 3): the HD PACK's menu overhaul, KH2 prizes, fonts, layouts and
-graphics. Its menu_sounds are the PC settings menu's only.
+Left out until they are drawn: the prizes above. The KH2 prizes' days-mods marker and models stay
+in the pack's folder untouched.
 
 Usage: scripts/stage-switch-mods.py [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
 Needs `flac` and `7zz` (or `7z`) on PATH."""
@@ -112,6 +118,28 @@ def stage_copy_mods():
         print(f"{name}: copied")
 
 
+def stage_hd_pack():
+    """The HD PACK's own data, minus the prizes: its layouts (the HD menus the overlay screens
+    draw from), its fonts (the NFTR replacements, fonts.cpp's) and its graphics (the KH2 models
+    and world textures, drawn by the GPU paths). The pack's days-mods markers stay out: walk.txt
+    is the Walk mod's, menu-overhaul.txt is the Days - Menu Overhaul mod's (already on the card),
+    and kh2-prizes.txt is the one left out with graphics/mo/prize.pak.z."""
+    if not (PACK / "layouts").is_dir():
+        print(f"skip HD PACK: {PACK}/layouts not found")
+        return
+    dest = OUT / "HD PACK"
+    ignore = shutil.ignore_patterns(".DS_Store", "._*", "prize.pak.z")
+    for folder in ("layouts", "fonts", "graphics"):
+        if not (PACK / folder).is_dir():
+            print(f"skip HD PACK's {folder}: {PACK / folder} not found")
+            continue
+        shutil.copytree(PACK / folder, dest / folder, dirs_exist_ok=True, ignore=ignore)
+        print(f"HD PACK: {folder}/ copied")
+    for prize in sorted((dest / "graphics").glob("**/prize.pak.z")):
+        shutil.rmtree(prize)
+        print(f"HD PACK: {prize.relative_to(dest)} left out (the prizes)")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--sd", type=Path, help="the SD card's root: copy the staged mods to switch/khdays/mods")
@@ -122,6 +150,7 @@ def main():
     stage_sound_packs()
     stage_walk()
     stage_copy_mods()
+    stage_hd_pack()
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

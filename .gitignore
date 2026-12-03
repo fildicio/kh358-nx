@@ -94,5 +94,6 @@ port/yacctab.py
 /port/host/render/generated/gl2d_stack_cs.h
 
 /crash-*.jpg
+/crash-reports-*/
 /dump000-*.png
 /dump000-*.bin

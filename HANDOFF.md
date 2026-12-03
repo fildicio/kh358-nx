@@ -3378,3 +3378,9 @@ should take most frames).
 - Diag builds (text frag, then affine frag) showed kd_hd returns HD colours once kd_udiv/kd_umod make the division exact.
 - The "DAY missing" report on 16e31e25 was a mid-fade screenshot: the same 16e31e25 later showed DAY 11 and the box in full.
 - `GL2D_HD_DIAG` (R = clear, G = HD colour, B = table word) stays in the text and affine frags, off by default.
+
+### 3 Dec 10:47 — the gl2d speed test armed (hd_2d_gl = ab)
+- The hd_2d_gl = on session with HD (logs/present-1203-hdon.log, prev61; next free 62): gpu2d 19.48 ms at Nx
+  (dots 7.49), quads 0.8 + 3.5 elements kept a frame. Compare: the 2 Dec compute-only numbers 14.10 / 33.34.
+- Card ini now `hd_2d_gl = ab` (backup settings.ini.bak-1047). Next run: ~3 min field + ~3 min Saïx dialogue,
+  then split the log's gpu2d lines by turn (odd = gl2d, even = compute).

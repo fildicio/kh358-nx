@@ -32,6 +32,7 @@
 #include "gl2d_stack_comp_dksh.h"
 #include "gl2d_text_frag_dksh.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* raster3d_deko3d.c's own */
@@ -95,6 +96,9 @@ static struct {
     uint32_t set_at;      /* this engine's descriptor set: its byte offset in `descriptors' */
 
     gl2d_ctx ctx;
+
+    /* the frame's draws by program, counted in hook_draw for a fault's summary (khdays_gl2d_describe) */
+    uint32_t last_layers, last_sprites, last_elements;
 } g;
 
 /* ---- the shadow's frame: record only ------------------------------------------------------- */
@@ -106,6 +110,9 @@ static void hook_frame_begin(void *user)
     g.layer_draws = 0;
     g.binds_n = 0;
     g.last_bind = 0;
+    g.last_layers = 0;
+    g.last_sprites = 0;
+    g.last_elements = 0;
 }
 
 /* THE STALE-PAGE FIX (3 Dec): the page is copied from the shadow when the draw (or the stack's
@@ -132,7 +139,19 @@ static void hook_draw(void *user, uint32_t mode, uint32_t first, uint32_t count,
     (void)user;
     (void)mode;
     (void)first;
-    if (g.draws_n < MAX_DRAWS && count != 0u) {
+    if (count == 0u) {
+        return;
+    }
+    /* the tally first, whatever the tables have room for: a fault's summary wants the frame's shape
+       (an element record is a quad, six indices; a sprite pass six a sprite) */
+    if (s->program == 4u) {
+        g.last_elements += count / 6u;
+    } else if (s->program == 3u) {
+        ++g.last_sprites;
+    } else {
+        ++g.last_layers;
+    }
+    if (g.draws_n < MAX_DRAWS) {
         g.draws[g.draws_n].program = s->program;
         g.draws[g.draws_n].count = count;
         g.draws[g.draws_n].bind = snapshot_page(s->program);
@@ -822,6 +841,12 @@ const DkImage *khdays_gl2d_target(uint32_t i)
                    : &g.layer[i];
 }
 
+void khdays_gl2d_describe(char *out, unsigned n)
+{
+    snprintf(out, n, "the last raster frame: %u layer draws, %u sprite passes, %u element records",
+             (unsigned)g.last_layers, (unsigned)g.last_sprites, (unsigned)g.last_elements);
+}
+
 /* THE TABLE LEAK (3 Dec): render2d generates new textures, buffers and VAOs for every draw and
  * the shadow's tables hold only 64/16/8. The offline gates start a fresh context per frame; the
  * Switch kept one forever, so after the title's first frames gl2d_gen_vao returned 0 and every
@@ -844,14 +869,21 @@ static void release_frame_objects(void)
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
 {
     int b;
-    /* kept elements draw on the raster path since 3 Dec: the 2 Dec "the fold atlas drew nothing"
-       was the default-CULL bug eating EVERY gl2d draw (the can() refusal was its stopgap, HANDOFF
-       22:00), dead since; the CB1 constbuf, stale-page and kd_udiv fixes came after, and Gate 3
-       (element_diff --selftest: the fold algebra) and Gate 4 (stack_diff: the fold under windows,
-       BLDCNT and brightness) stayed exact throughout. The one honest limit left is the element
-       stream's own cap: beyond it render2d.c drops the tail silently, so the compute composes */
-    if (elements > 128u) {
-        return 0; /* render2d.c's static element stream holds 128 records' worth -- the compute path composes it */
+    /* Kept elements go to the COMPUTE path again (3 Dec 20:43, after the noscreens A/B). The rule
+       that drew them here ("kept elements draw on the raster path since 3 Dec", 14:28) is the one
+       GPU-side change between the last field-proven build (16e31e25, 10:25: 154 s in the field at
+       10:52 and 11:10) and c1e25abe, whose three field runs (15:31, 19:56, 20:43) all died the same
+       way: `GPU page fault (info 0x00001040), Address: 0x0000000000, Read` on this queue 4.3-5.3 s
+       after `scene 5 -> 2`, right after the field's first mission-panel frame -- and the OS kills a
+       process ~6 s after any GPU fault (deko3d's Primer, Queue > error state; the card's 11 faulted
+       sessions all end +360 frames after their fault). The 20:43 run had the overlay screens off
+       and died identically, so the elements' frames on this path are what is left. Element-free
+       frames (the title, the menus) stay here: two days of them without a fault. What in an
+       element-bearing frame reads address 0 is not in the binds (every declared slot is bound, every
+       area has its size): with `hd_2d_dump=on` the faulted list names the draw -- the way back is
+       that list, then the test rule `elements > 128u` (the stream's cap, render2d.c's static). */
+    if (elements != 0u) {
+        return 0; /* the compute path composes it */
     }
     if (scale > 4u) {
         return 0; /* the targets' and the fold atlas's memory above 4x */

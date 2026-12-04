@@ -156,6 +156,8 @@ static uint32_t band_rect_word[2][4][4]; /* B2: the head's rectangle words, the 
 static int band_was[2]; /* hd_2d_dump: the last waited compose's band_used, a 0->1 a scene's first banded frame */
 static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers, the composes since one, the cap */
 static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path compose an engine -- its targets go to the card at the wait */
+static unsigned last_gl;         /* the last submit's engines the raster path composed (bit 0 = e0, bit 1 = e1): a fault's summary */
+static uint32_t last_elements[2]; /* ... and that submit's element counts, the frames' shape (queue_died) */
 
 /* hd_2d_dump's writer: the files reach the card from a thread of their own. The card took near 0.7 s
  * a 590 KB file here, and one of a dump's three stalled for good (the picture stood still, and the game
@@ -1505,6 +1507,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 said = 1;
                 log_present("gpu2d: hd_2d_gl: an engine composed by the raster path (said once)");
             }
+            /* what this submit handed the raster path: a fault's summary reads it (queue_died) */
+            last_gl = (unsigned)((gl_done[0] ? 1u : 0u) | (gl_done[1] ? 2u : 0u));
+            for (int e = 0; e < 2; ++e) {
+                last_elements[e] =
+                    ((const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM))[KD_ELEMENTS];
+            }
             if (gl_done[0] || gl_done[1]) {
                 gl2d_dump_due = 1; /* hd_2d_dump: the raster's own targets go to the card at the wait */
             }
@@ -2059,6 +2067,16 @@ static void dump_frame(const char *why, uint32_t n)
  * dump's own channel still reads them), then the CPU composes. */
 static void queue_died(void)
 {
+    {
+        /* the shape of the compose the channel died on, said whatever hd_2d_dump says (the card's
+           three field deaths of 3 Dec left no dump to read): which engines the raster path took,
+           the frame's element counts, the raster's own draws */
+        char what[128];
+        khdays_gl2d_describe(what, sizeof(what));
+        log_present("gpu2d: the faulted compose: the raster path took %s; elements e0 %u, e1 %u; %s",
+                    last_gl == 3u ? "e0 and e1" : last_gl == 1u ? "e0" : last_gl == 2u ? "e1" : "no engine",
+                    (unsigned)last_elements[0], (unsigned)last_elements[1], what);
+    }
     if (nx.dump != NULL && dump_done == 0u) {
         /* the list the channel was reading when it faulted, the first file of all (64 KB, one write): its
          * words say which command carried the fault -- 29 Nov's was a method error in a constant buffer's

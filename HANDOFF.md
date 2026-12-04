@@ -4136,3 +4136,10 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Cutscene pause (shot 15:51:17): it is the movie pause (draw_plain), shade 150 over a fully black picture.
   825108b0 changed only the shade's extent; the black behind is a separate, still unexplained issue.
 - Stale menu panels: still open. Cause not found.
+
+### 4 Dec: hdcheck diagnostic (29d11038, NRO md5 74b1b48e on SD)
+- The overlay after closing Roxas's menu: dump002 shows BG1's map clean (blank or deck cells only), yet el1's
+  528x400 HD image holds the panels. `hd_deko3d.c` `check_elements` (KHDAYS_PROFILE, every 150th sync, 24 reports)
+  logs `hdcheck` lines: CPU vs GPU texels of each element image >= 64x64.
+- Read: `differ` > 0 -> the GPU copy is stale (upload/version bug in hd_deko3d.c); `differ 0` with high cpu ink ->
+  the CPU texels are wrong (text.c build_extra / elements.c image recycling).

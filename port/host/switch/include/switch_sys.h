@@ -127,6 +127,8 @@ typedef struct {
     int hd_2d_gl;       /* hd_2d: the raster 2D backend (the SwitchGL migration's gl2d) takes the frames its
                              coverage rule allows -- quads and the elements' fold atlas, one lean stack pass;
                              ab: the two ways in turn, timed; off: the per-pixel compute emulation */
+    int hd_3d_ds_wrap;  /* native 3D: hd_3d_ds_lean's polygons that repeat (or clamp) both ways drawn by a variant
+                           without the per-pixel wrap choice; ab: on and off in turn, timed */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -37,6 +37,7 @@ typedef struct KhdaysNative3dNxFrame {
     uint32_t ds_probe; /* hd_3d_ds_probe: 0 real, 1 one texel, 2 no texel read, 3 opaque (native3d_hd.hlsl) */
     uint32_t ds_rgba;  /* the same words' RGBA8 buffer texture descriptor + 1 (native3d_ds_lean.hlsl's) */
     uint32_t ds_lean;  /* hd_3d_ds_lean: the DS polygons by native3d_ds_lean.hlsl when all their textures are decoded */
+    uint32_t ds_wrap;  /* hd_3d_ds_wrap: those repeating or clamping both ways by its wrap variants (with ds_lean) */
     uint32_t ds_cache; /* hd_3d_ds_cache: decoded textures kept while their VRAM pages are unchanged */
     /* the texture (0-31) then palette (32-37) 16 KB pages' change serials, and the serial now (hd_3d_ds_cache);
      * NULL: no decode */

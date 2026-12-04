@@ -4215,3 +4215,12 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Plan status: steps 4-6 done, 3 skipped (1.7-1.9 ms), and 7 (loading hitches) and 8 (log
   print) are not FPS work. The biggest remaining cost is the 2D compose (~31 ms GPU); hd_2d_gl
   (raster) measured slower (16:00 note).
+
+### 4 Dec 19:36 -- 80affca3 (hd_2d_scale = 1 + hd_2d_text, kh2_pause = off): log logs/sd-1204-1936/ (prev92)
+- 1x 2D: 6.5-9.7 ms GPU; the text sharp (shot 193447), the boxes/portraits too soft: back to hd_2d_scale = 2.
+- Old DS pause (kh2_pause = off) shown in shot 193508; Filippo calls it broken too (what exactly: open).
+- Day card shot 193330: a vertical line under the centre of "DAY 11" (maybe the card's own animation; unconfirmed).
+- NEW LEAD, slow until a pause: `window: N frames composed` swings between ~5 ms each (150 a beat) and
+  35-66 ms each (90-120 a beat) while the GPU's own work is similar (2D 8.7, 3D 9-23 with clip-tile compute
+  10-20 ms); the slow beats show `2D and 3D settle wait 17.3 (3D 15.7)`: the window waits for the GPU, as if
+  the pipeline serialized. Pausing brings back the fast state. Not yet explained.

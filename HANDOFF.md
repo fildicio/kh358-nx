@@ -4230,3 +4230,7 @@ card-wide table below is from every `stderr-*.log` still on the card.
   game's cells under the picture still show, though pause.cpp emit_pictures leaves out every cell of p.x..p.w,
   p.y..p.h on pv.layer and compose2d passes left_out_cells (compose2d_deko3d.c:1049). So the rim is drawn by
   something else (another layer or sprites): needs an hd_2d_dump = capture frame of the pause to see which.
+- 19:50 DEBUG boot set on the SD (settings.ini.bak-1950 = the play settings): hd_2d_quads = off, hd_2d_once = off,
+  hd_2d_dump = capture. Ask: a cutscene pause held ~60 s, a day card. Reads: is the rim gone with quads off
+  (quads/left-out bug) or not (compose left-out bug); the capture's left-out bits and layers say which.
+  The HD PACK and the Overhaul ship the same layouts/pause/*.png (same md5); no HD tiles for etcicon.

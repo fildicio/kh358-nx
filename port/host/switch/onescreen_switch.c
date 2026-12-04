@@ -876,11 +876,6 @@ static void compose_engine(int e)
         }
     } else {
         desc_copy[e][KD_FLAGS] |= KDF_SPLIT;
-        /* as gfx_render.c's source3d 0: the split form counts the 3D opaque (the GPU 3D leaves layer3d zero) */
-        KhdaysGfxMemory split_memory = memory[e];
-        split_memory.layer3d = NULL;
-        khdays_gfx_compose_cpu_split(desc_copy[e], &split_memory, split[e]);
-        return;
     }
     khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
 }

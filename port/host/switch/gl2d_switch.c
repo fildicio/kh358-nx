@@ -705,15 +705,16 @@ static void replay(void)
                 continue;
             }
             /* the elements' quads, each record into its own fold-atlas block: the layers' slots in
-             * the stream's own order (the topmost first -- the premultiplied over-fold's blend
-             * accumulates the eval's algebra), then the sprites' priorities in REVERSE (the
+             * the stream's own order (the topmost first -- the UNDER-fold's blend (over_cover)
+             * accumulates the eval's algebra, each new record blending under the fold so far, as
+             * kd_element_layer_walk stacks them), then the sprites' priorities in REVERSE (the
              * replace-fold's: the topmost drawn last wins whole) */
             const gl2d_vao *vao = vao_named(d->vao);
             const gl2d_buffer *verts = vao != NULL ? buffer_named(vao->vertex_buffer) : NULL;
             const gl2d_buffer *indices = vao != NULL ? buffer_named(vao->index_buffer) : NULL;
             const uint32_t records = d->count / 6u;
             const DkImageView *targets[1] = {&g.view[7]};
-            DkBlendState over_premult, over_cover, replace;
+            DkBlendState over_cover, replace;
             DkVtxAttribState el_attribs[3];
             uint32_t k, el_at;
 
@@ -728,11 +729,10 @@ static void replay(void)
             memcpy(g.scratch_cpu + VERT_AT + el_at, indices->data, indices->bytes);
             sprites_at = el_at + indices->bytes;
             memcpy(g.scratch_cpu + i * UNIFORMS, g.bind_pages[d->bind], UNIFORMS);
-            dkBlendStateDefaults(&over_premult); /* a direct element: premultiplied over */
-            dkBlendStateSetOps(&over_premult, DkBlendOp_Add, DkBlendOp_Add);
-            dkBlendStateSetFactors(&over_premult, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_One,
-                                   DkBlendFactor_InvSrcAlpha);
-            dkBlendStateDefaults(&over_cover); /* an indexed element: the rest of the fold's own cover */
+            dkBlendStateDefaults(&over_cover); /* a layer-slot element folds UNDER what is above it:
+             * records draw topmost-first, so each new one blends under the fold so far (a direct's
+             * premultiplied (C*a,a), an indexed's whole-cover (C,1)) -- kd_element_layer_walk's
+             * r += through*a*C; through *= 1-a */
             dkBlendStateSetOps(&over_cover, DkBlendOp_Add, DkBlendOp_Add);
             dkBlendStateSetFactors(&over_cover, DkBlendFactor_InvDstAlpha, DkBlendFactor_One,
                                    DkBlendFactor_InvDstAlpha, DkBlendFactor_One);
@@ -785,7 +785,14 @@ static void replay(void)
                     {
                         DkScissor el_sc = scissor;
                         el_sc.y = (slot & 0x3u) * 192u * g.scale;
-                        dkCmdBufBindBlendStates(g.cmdbuf, 0, (slot & 0x8u) != 0u ? &over_premult : &over_cover, 1);
+                        dkCmdBufBindBlendStates(g.cmdbuf, 0, &over_cover, 1); /* both forms fold UNDER:
+                             the records draw topmost-first (render2d.c), so each new record must blend
+                             under the fold so far -- over_cover (InvDstAlpha, One) = fold + (1-a)*src,
+                             which is kd_element_layer_walk's r += through*a*C; through *= 1-a. The old
+                             over_premult (One, InvSrcAlpha = src OVER fold) inverted the stack: the
+                             bottom record rose to the top -- a panel's fill swallowed its art (white /
+                             black boxes). The index cover is the same fold: dst.a -> 1 after an indexed
+                             record hides all below, as walk's `under = c; break`. */
                         dkCmdBufSetViewports(g.cmdbuf, 0, &el_view, 1);
                         dkCmdBufSetScissors(g.cmdbuf, 0, &el_sc, 1); /* the block's own slice */
                     }

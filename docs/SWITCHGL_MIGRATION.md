@@ -1,6 +1,8 @@
 # SwitchGL migration — native raster rendering for khdays-port
 
-**Status: PROPOSED (2026-12-01), not started.** This is the architectural answer to the
+**Status: IN PROGRESS (updated 2026-12-04).** Steps 0-4 are built and their offline gates ALL
+PASS; Step 5 (hardware) is where the work stands — see the **Progress** section at the end for
+the exact state and what blocks Gate 5. This is the architectural answer to the
 heavy-field performance problem, written after the L2-quads campaign's band mechanism and the
 span-raster3d rework both failed and were reverted (see HANDOFF.md "1 Dec: an honest failure
 ledger"). The lesson from those failures is baked into every step below: **verify correctness
@@ -303,3 +305,54 @@ Vita-specific); what it contributed, in order of value to THIS migration:
    resolution), and their one-screen menu designs (title/New Game/story/Theater/Save — read the
    game's own state, draw our own composition; a per-screen adaptation, not a code copy). Both are
    recorded in HANDOFF.md's reference sections with their measured numbers.
+
+## Progress (the running gate log — append, never rewrite)
+
+### 1 Dec — Steps 0-4 built and gated OFFLINE: Gates 0-4 ALL PASS (plus Gate 4b)
+- Step 0: the wrapper skeleton (shadow-state + Emitter, `port/host/switch/gl2d_switch.c`,
+  `gl2d_ctx`), the offline frame-diff harness (`tools/tests/frame_diff.c`, `element_diff.c`,
+  `stack_diff.c`), the dump extension. Gate 0 closed to a characterized residual (a real
+  dump-referencing bug found and fixed on the way).
+- Steps 1-3: text layers, sprites (Gate 4b: the sprites' selection as a depth test), elements —
+  each PASS on real captured frames offline.
+- Step 4: the whole-frame stack gated — windows, BLDCNT, brightness, the split form (Gate 4 +
+  Gate 4b). The gl2d shader set aligned to the target contract, uam-clean; the emitter written.
+- Build-time harnesses born here: `scripts/check-dksh.py` (dksh headers vs the driver-constbuf
+  whitelist) and `scripts/check-gl2d-bindings.py` (declared bindings vs the emitter's bind calls,
+  firstId offsets included) — both in `scripts/build-switch.sh`, both PASS.
+
+### 2-3 Dec — Step 5 on hardware: the raster path draws, the faults named
+- The CB1 driver-constbuf was the five-builds killer (dksh-check exists because of it). After it:
+  the first gl2d fragments landed (the magenta canary), then the text-draw fault, the shadow
+  table-leak (gen_* returning 0 after 64/16/8 objects — release_frame_objects per frame), the
+  stale-page fix, and kd_udiv/kd_umod (exact integer division for the HD sheets).
+- **3 Dec 10:25: gl2d HD tiles confirmed on hardware** (NRO 16e31e25): the field ran 154 s clean.
+- **3 Dec 15:31/19:56/20:43: the field died three times** with `GPU page fault (info 0x00001040),
+  Address: 0x0000000000, Read` on the compose queue 4.3-5.3 s after `scene 5 -> 2`. By elimination
+  the element-bearing frames' raster draws are what is left (the 20:43 A/B had the overlay
+  screens OFF and died the same). **Mitigation (committed): `khdays_gl2d_can` refuses any
+  element-bearing frame** — the heavy field's 2D is back on the compute path; element-free frames
+  (title, menus) stay on the raster path. This is why Gate 5's second half is unclaimed.
+
+### Gate 5's blockers (the current work, top first)
+1. **The address-0 read inside an element-bearing frame's raster draws.** NOT the binds
+   (bindings-check PASS: every declared slot bound, every area sized) — it is value-driven. The
+   way back (HANDOFF 3 Dec 21:20): run with `hd_2d_dump = on` so the faulted compose writes
+   `dumpNNN-cmd.bin` and `queue_died`'s summary names the draw; then restore the test rule
+   `elements > 128u` (render2d.c's stream cap). Suspects named there: the layers reading the
+   left-out words, the sprites under `KD_LEFT_OUT`, the elements, the stack over their fold.
+2. **The gl2d A/B speed test (`hd_2d_gl = ab`) was armed 3 Dec 10:47 and never read back** — the
+   campaign pivoted to the overlay screens. It is the single measurement Gate 5 is judged on.
+   (Read it together with the known numbers: compute-only 14.10/33.34 ms at Nx on 2 Dec;
+   `hd_2d_gl = on` 19.48 (dots 7.49) on 3 Dec 10:47's log.)
+3. Gate 5's acceptance as written: boot the day-10 save, field + menus pixel-right everywhere,
+   heavy-field 2D toward the <=10 ms budget. Only then Step 6.
+
+### Step 7 (the Panels grid) — its bug is root-caused, the ownership move NOT started
+- The missing-icons bug was not native3d's and not the overlay's: `lower_whole` cards need the 3D
+  inside engine A's compose (the new `KHDAYS_WANT_LAYER3D` want; committed 4 Dec), and the slots'
+  colours were the 6-bit layer3d read as 8-bit (`KDF_FINE` kept on in whole_a; committed 4 Dec).
+  The step itself — the port drawing the grid's icons/headers/cursor and suppressing the game's
+  quads — is still ahead, after Bug 1 / the FPS runs.
+
+### Step 6b (the picture pass) — parked as planned. Not started.

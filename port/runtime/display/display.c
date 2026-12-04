@@ -1555,8 +1555,8 @@ static KhdaysGpu3d *gpu3d_ref(void)
 
 static void draw_3d_for_next(u32 frame, int want)
 {
-    if ((want & KHDAYS_WANT_3D) && record_dir == NULL && !check_composition && !host_checks() && trace_2d == NULL &&
-        !shot_at(frame + 1)) {
+    if ((want & KHDAYS_WANT_3D) && !(want & KHDAYS_WANT_LAYER3D) && record_dir == NULL && !check_composition &&
+        !host_checks() && trace_2d == NULL && !shot_at(frame + 1)) {
         const int swapping = show_list();
         if (!software_3d_off) {
             memset(layer3d, 0, sizeof(layer3d));
@@ -1579,7 +1579,7 @@ static void draw_3d_for_next(u32 frame, int want)
                 ++said;
                 log_present("soft3d: the SOFTWARE 3D ran at frame %u: want %x (3D %d), record %d, checkcomp %d, "
                                    "hostchecks %d, trace2d %d, shot %d",
-                                   frame, want, (want & KHDAYS_WANT_3D) != 0, record_dir != NULL, check_composition,
+                                   frame, want, (want & KHDAYS_WANT_3D) != 0 && !(want & KHDAYS_WANT_LAYER3D), record_dir != NULL, check_composition,
                                    host_checks(), trace_2d != NULL, shot_at(frame + 1));
             }
         }

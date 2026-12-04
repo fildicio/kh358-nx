@@ -446,6 +446,8 @@ static struct {
 static uint8_t built[DESC_ROOM];
 static uint8_t layer3d_made[SCREEN_BYTES];
 static int layer3d_valid;
+static int whole_wanted; /* khdays_compose2d_nx_whole_a: the composition shows the lower screen whole (lower_whole) */
+static int whole_a;      /* this submit's: engine A whole, its 3D in it -- it is the lower screen (p->upper != 0) */
 
 /* hd_2d_quads (fix 4, HANDOFF.md "2D as GPU quads"): the elements that nothing of the compose can show
  * over leave it, drawn as the GPU's quads instead (write_desc, submit) -- the 2D is then composed once a
@@ -474,6 +476,11 @@ void khdays_compose2d_nx_largest(int scale)
     if (nx.state == 0 && scale > nx.largest) {
         nx.largest = scale;
     }
+}
+
+void khdays_compose2d_nx_whole_a(int on)
+{
+    whole_wanted = on;
 }
 
 static void give_up(const char *why)
@@ -715,7 +722,22 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
         return 0; /* with the quads on, what the compose reads must stay clear of their list as well */
     }
     memcpy(desc, p->desc2d[e], sizeof(desc));
-    desc[KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* onescreen_switch.c's compose_engine */
+    desc[KD_FLAGS] |= KDF_FINE;
+    if (e == 0 && whole_a) {
+        /* the story's Panels page (onescreen.c's lower_whole), as gfx_render.c's whole_a: engine A -- the lower
+         * screen -- composed WHOLE, its 3D in it from layer3d, not apart from it in the split form; without the
+         * master brightness (the port's screen draws the game's fade itself). The pass then shows the card's
+         * texels as they are (alpha 0, KOF_FORCE), the 3D not read again over the picture (hide3d all). */
+        desc[KD_FLAGS] &= ~(uint32_t)KDF_SPLIT;
+        desc[KD_MASTER] = 0;
+        if (desc[KD_FLAGS] & KDF_BG0_IS_3D) {
+            /* layer3d is the software 3D's DS colour (6 bits a channel), not 8-bit: read as KDF_FINE it came out
+             * ~4x too dark (the locked slots' grey as black). gfx_render.c sets FINE only for an 8-bit 3D. */
+            desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+        }
+    } else {
+        desc[KD_FLAGS] |= KDF_SPLIT; /* onescreen_switch.c's compose_engine */
+    }
     desc[KD_WIDE] = 0;                      /* the CPU's split reads the DS's 256 columns of layer3d */
     if (probe_kind() == PROBE_NO_ELEMENTS) {
         desc[KD_ELEMENTS] = 0;
@@ -1111,7 +1133,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
         return 0;
     }
-    const int quads_any = quads_on() && scale > 1 && probe_kind() != PROBE_NO_ELEMENTS;
+    whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
+    const int quads_any = quads_on() && scale > 1 && probe_kind() != PROBE_NO_ELEMENTS && !whole_a;
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
 
@@ -1126,7 +1149,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             *current |= 1u << e; /* its image is this package's already */
         } else if (want & (1u << e)) {
             /* composed now: what it is made from kept, its description handed to the GPU */
-            if (e == 0) {
+            if (e == 0 && !whole_a) {
                 /* the 3D apart: its image would be reused whole but for layer3d (engine_same's
                  * test), and of that only each dot's alpha and moved bits can change what the
                  * split form composes -- the dots' pass then skips the rest (part bit 27) */
@@ -1217,10 +1240,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         memcpy(layer3d_made, p->layer3d, SCREEN_BYTES);
         layer3d_valid = 1;
     }
+    {
+        static int said_whole;
+        if (whole_a && (dispatch & 1u) && !said_whole) {
+            said_whole = 1;
+            log_present("gpu2d: engine A composed whole with its 3D from layer3d, the story's Panels page's card "
+                        "(said once)");
+        }
+    }
 
     /* with the quads the elements leave the compose, so its once-a-DS-dot pass pays at 2x as well: the
-     * hd_2d_ab measurement that kept it off at 2x was every element's dot composed at each of its places */
-    const int once = (once_on() || quads_any) && scale >= (quads_any ? 2 : ONCE_SCALE_LEAST);
+     * hd_2d_ab measurement that kept it off at 2x was every element's dot composed at each of its places.
+     * Not with engine A whole: its dots are not the split form's (gfx_render.c's `split`: once only split) */
+    const int once = !whole_a && (once_on() || quads_any) && scale >= (quads_any ? 2 : ONCE_SCALE_LEAST);
     {
         static int said;
         if (once && !said) {
@@ -1461,7 +1493,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const int b = e != 0;
                 gl2d_render2d_inputs in;
                 KhdaysGl2dGpu gpu;
-                if (!(dispatch & (1u << e)) ||
+                if (!(dispatch & (1u << e)) || (e == 0 && whole_a) || /* whole: the compose's form, not the raster path's */
                     !khdays_gl2d_can(p->desc2d[e],
                                      ((const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM))[KD_ELEMENTS],
                                      (uint32_t)scale)) {

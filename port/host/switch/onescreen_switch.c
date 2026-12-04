@@ -463,6 +463,11 @@ static KhdaysG3dVertex *placed_verts;
 static int32_t placed_room;
 static int lower_whole; /* this frame's composition shows the lower screen whole (KhdaysComposition) */
 
+int khdays_onescreen_switch_lower_whole(void)
+{
+    return lower_whole;
+}
+
 /* Room for `n` HUD pieces, as many boxes and groups: 0 when there is none. */
 static int hud_pieces_for(int n)
 {
@@ -861,7 +866,17 @@ static struct {
 static void compose_engine(int e)
 {
     memcpy(desc_copy[e], job.p->desc2d[e], sizeof(desc_copy[e]));
-    desc_copy[e][KD_FLAGS] |= KDF_SPLIT | KDF_FINE; /* the pass's sources: gfx_render.c's */
+    desc_copy[e][KD_FLAGS] |= KDF_FINE; /* the pass's sources: gfx_render.c's */
+    if (e == 0 && lower_whole && job.p->upper != 0) {
+        /* engine A whole, its 3D in it from layer3d (gfx_render.c's whole_a, compose2d_deko3d.c's write_desc):
+         * the story's Panels page's card, not the split form */
+        desc_copy[e][KD_MASTER] = 0;
+        if (desc_copy[e][KD_FLAGS] & KDF_BG0_IS_3D) {
+            desc_copy[e][KD_FLAGS] &= ~(uint32_t)KDF_FINE; /* layer3d is 6-bit DS colour (compose2d_deko3d.c) */
+        }
+    } else {
+        desc_copy[e][KD_FLAGS] |= KDF_SPLIT;
+    }
     khdays_gfx_compose_cpu_split(desc_copy[e], &memory[e], split[e]);
 }
 
@@ -1635,6 +1650,10 @@ static void switch_frame(const KhdaysFramePackage *p)
     hud_shape_count = composition.shape3d_count;
     hud_programs = p->sequence3d_images;
     lower_whole = composition.lower_whole;
+    /* the card whole with its 3D in it: engine A composed so (the GPU's compose from the next submit on), and the
+     * game's thread told to draw the software 3D's picture for it (KHDAYS_WANT_LAYER3D, window_switch.c) -- the
+     * Switch's compose reads no raster targets, the 3D comes to it from layer3d */
+    khdays_compose2d_nx_whole_a(lower_whole);
     if (composition.screens == KHDAYS_SCREENS_UPPER || composition.screens == KHDAYS_SCREENS_LOWER) {
         if (one_made && !khdays_onescreen_makes_picture(p)) {
             drop_early_3d();

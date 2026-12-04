@@ -334,13 +334,33 @@ Vita-specific); what it contributed, in order of value to THIS migration:
   element-bearing frame** — the heavy field's 2D is back on the compute path; element-free frames
   (title, menus) stay on the raster path. This is why Gate 5's second half is unclaimed.
 
+### 4 Dec — the element path root-caused and fixed offline; back on the raster path
+- **The Saix box's missing draw was an off-by-one, not the fault.** The replay indexed the
+  shadow's object tables by raw GL2D name (`buffers[vao->vertex_buffer]`) while `gl2d_state.c`
+  keeps name N at slot N-1. A sprite/element draw whose VAO was the last used read the NEXT,
+  unused (zeroed) slot, resolved its vertex/index buffers to nothing, and drew nothing (the box).
+  Layers were immune — they bind the corner buffer directly, never `d->vao` — which is exactly
+  why the title/menus (element-free) ran clean while element-bearing frames looked wrong.
+- **Defence in depth: no draw may bind a zero address.** `vao_named`/`buffer_named` convert a
+  1-based name to its slot (NULL = none/unused/out of range, never a wild read); each sprite/
+  element draw skips-and-logs rather than bind a zero address — including the window pass whose
+  `spr_index` is still 0 (no colour pass before it), which would have made `dkCmdBufBindIdxBuffer`
+  bind address 0 and the index fetch READ it. That is the address-0 signature's shape.
+- **`khdays_gl2d_can` restored to the plan's test rule `elements > 128u`** (the stream's cap) —
+  kept elements back on the raster path now the draws are guarded.
+- Offline gates **PASS**: tls-check, dksh-check, bindings-check (build 45c1d59f, commit 9bc89cf0).
+  This is the offline gate green that unblocks the next hardware session (plan rule 1).
+- **Honest caveat:** the field's address-0 READ was never in the binds, so a residual fault is a
+  new signature to chase. That is why the first field run arms `hd_2d_dump = on`: if it still
+  faults, `dumpNNN-cmd.bin` + `queue_died`'s summary name the draw. If it runs clean, the fix is
+  proven and the overdue `hd_2d_gl = ab` A/B follows with the dump off.
+
 ### Gate 5's blockers (the current work, top first)
-1. **The address-0 read inside an element-bearing frame's raster draws.** NOT the binds
-   (bindings-check PASS: every declared slot bound, every area sized) — it is value-driven. The
-   way back (HANDOFF 3 Dec 21:20): run with `hd_2d_dump = on` so the faulted compose writes
-   `dumpNNN-cmd.bin` and `queue_died`'s summary names the draw; then restore the test rule
-   `elements > 128u` (render2d.c's stream cap). Suspects named there: the layers reading the
-   left-out words, the sprites under `KD_LEFT_OUT`, the elements, the stack over their fold.
+1. **The address-0 read inside an element-bearing frame's raster draws — FIXED offline 4 Dec**
+   (see the 4 Dec entry: the VAO/buffer off-by-one + the never-bind-zero guard, `elements > 128u`
+   restored). NOT the binds (bindings-check PASS). The remaining proof is hardware: run the field
+   with `hd_2d_dump = on`. Clean = the fix holds and Gate 5's second half is claimable; a fault =
+   `dumpNNN-cmd.bin` names the draw, a NEW signature to chase (not this one).
 2. **The gl2d A/B speed test (`hd_2d_gl = ab`) was armed 3 Dec 10:47 and never read back** — the
    campaign pivoted to the overlay screens. It is the single measurement Gate 5 is judged on.
    (Read it together with the known numbers: compute-only 14.10/33.34 ms at Nx on 2 Dec;

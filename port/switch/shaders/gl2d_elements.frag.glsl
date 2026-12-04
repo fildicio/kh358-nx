@@ -120,6 +120,17 @@ void main()
     if ((texel & 0x100u) == 0u) { /* KET_OPAQUE: an indexed texel shows whole */
         discard;
     }
+    if ((slot & 0x4u) != 0u) {
+        /* the sprites' slot: kd_element_sprites' own answer -- the sprite palette at 256 + the index
+           (the OBJ half of the palette RAM), never the extended palette (kd_element_sprites does not
+           walk it). The old code read the BG palette (pal16(index)) and routed sprite-slot texels
+           through kd_ext_color with a LAYER's kind, so a sprite-slot element (the portrait frame, the
+           map panel) took a wrong -- often solid white -- colour. */
+        const uint c = pal16(256u + (texel & 0xffu)) & 0x7fffu;
+        out_color = vec4(vec3(float(c & 31u), float((c >> 5) & 31u),
+                              float((c >> 10) & 31u)) / 31.0, 1.0);
+        return;
+    }
     if ((texel & 0x200u) != 0u) { /* KET_EXTENDED: the slot layer's extended palette */
         const uint layer = slot & 0x3u;
         const uint kind = layer == 0u ? el_._kind0 : (layer == 1u ? el_._kind1

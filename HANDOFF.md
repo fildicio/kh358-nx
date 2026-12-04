@@ -4286,3 +4286,16 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Frame now GPU-bound in the field: 2D 23-29, 3D 9-17 (partly overlapped), picture 6-9 ms; 2D start to picture
   end 42-46 ms. Game thread runs ~40%, waits ~60% (`wait:`). No clock raising (user's rule).
 - `cpu:` lines miss the game, window, log and sound threads (pinned first at boot; cause unknown) -- use `wait:` for the game thread.
+
+## 4 Dec (23:10): gpu2d census (51fb07a8), deployed, untested
+
+Measure-first for the 2D (the GPU's biggest cost, 23-29 ms in the field). Compression/shrinking the HD 2D
+sheets was ruled out: only 6 sheets (~28 MB) are used and kd_hd_colour already reads a pre-shrunk mip.
+The idea on the table is a per-dot temporal reuse (compose at 2x only the DS dots that changed). Two log
+lines per engine every 300 composes, no shader change, no lever (cost: one image copy on 2 composes in 300):
+- `gpu2d census: engine X's composes, why not reused`: engine_same's first failed test per compose
+  (engine A from the 3D-less test). Shows if a page version or a desc region bumps every frame for nothing.
+- `gpu2d census: engine X's DS dots`: the `pre` verdict mix (kept / once / nothing / at each place) and,
+  of the at-each-place dots, the share whose verdict and first-place colour equal the compose before.
+  High (>70%) = per-dot reuse pays; low = the per-pixel cost itself must shrink.
+Next: read those lines from the next field boot, then decide.

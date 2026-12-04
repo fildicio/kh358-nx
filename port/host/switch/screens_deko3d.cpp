@@ -128,7 +128,7 @@ struct SDL_Renderer {
 namespace {
 
 constexpr unsigned kArenaSlots = 3;         /* the present's staging cycle: its fence covers ours */
-constexpr uint32_t kArenaBytes = 8u << 20;  /* one pass's vertices; a camp page is a few hundred KB */
+constexpr uint32_t kArenaBytes = 8u << 20;
 constexpr uint32_t kStagingBytes = 24u << 20; /* one pass's uploads: a screen's atlas and backdrop */
 constexpr uint32_t kDescriptors = 96;
 constexpr uint32_t kSamplers = 4;           /* nearest/linear, clamp/wrap */
@@ -163,6 +163,18 @@ struct ImageBlock {
     std::vector<FreePlace> freed;
 };
 
+/* A picture that did not fit the pass's upload staging: kept whole for the passes after (the newest of
+ * a texture wins), copied in bands as the staging has room. The screens free their pixels the moment
+ * the texture is made (SDL_DestroySurface, khdays_png_free, the glyph image), so a refused upload used
+ * to be a piece with no picture for the rest of the run: the camp's text, command buttons and panel
+ * icons on 3 Dec 21:27 -- one pass's atlases, font strings and icon sheet past 24 MB. */
+struct PendingUpload {
+    SDL_Texture *texture;
+    uint8_t *pixels; /* the texture's whole picture: `pitch` bytes a row, the texture's height of rows */
+    int pitch;
+    uint32_t rows_at; /* the rows already copied, from the top */
+};
+
 /* The whole backend's state, the window thread's alone. */
 struct Backend {
     int state;                /* 0 not made, 1 ready, -1 given up */
@@ -170,12 +182,13 @@ struct Backend {
     DkMemBlock pool_data;     /* arena + staging + descriptors + samplers */
     DkMemBlock pool_code;     /* the two .dksh modules */
     std::vector<ImageBlock> images;
+    std::vector<PendingUpload> pending; /* the pictures kept for the passes after */
     dk::Shader vertex, fragment;
     SDL_Texture *white;
     int descriptor_used[kDescriptors];
     /* the pass's counters, for the log */
     unsigned passes, drew, draws, quads;
-    uint32_t arena_peak;
+    uint32_t arena_peak, upload_kept; /* the arena's most; the KB of pictures kept for later passes */
     int blocked_said, upload_blocked_said;
 };
 
@@ -302,36 +315,118 @@ void write_descriptor(const SDL_Texture *t)
     r.cmdbuf->barrier(DkBarrier_Full, DkInvalidateFlags_Descriptors);
 }
 
-/* Rows of RGBA into a texture's image, through the pass's own staging slot (the same three-slot
- * cycle the present's fence covers). Returns false when the pass's staging ran out. */
-bool upload_texture(SDL_Texture *t, const void *pixels, int pitch)
+/* Rows of a picture into a texture's image through the pass's own staging slot (the same three-slot
+ * cycle the present's fence covers): rows row0..row0+n of the texture, as one copy. The staging has
+ * been asked first (rows_that_fit). */
+bool copy_rows(SDL_Texture *t, const uint8_t *pixels, int pitch, uint32_t row0, uint32_t n)
 {
-    const uint32_t bytes = (uint32_t)t->w * (uint32_t)t->h * 4u;
-    if (r.upload_at + bytes > kStagingBytes) {
-        if (!backend.upload_blocked_said) {
-            backend.upload_blocked_said = 1;
-            log_present("screens: a pass's uploads went past the %u MB staging; a piece keeps its "
-                        "old pixels", kStagingBytes >> 20);
-        }
-        return false;
-    }
-    uint8_t *const at = (uint8_t *)dkMemBlockGetCpuAddr(backend.pool_data) + kStagingOffset +
-                        (uint32_t)r.staging * kStagingBytes + r.upload_at;
-    for (int y = 0; y < t->h; ++y) {
-        memcpy(at + (size_t)y * t->w * 4u, (const uint8_t *)pixels + (size_t)y * (size_t)pitch,
-               (size_t)t->w * 4u);
-    }
+    const uint32_t row_bytes = (uint32_t)t->w * 4u;
+    uint8_t *const base = (uint8_t *)dkMemBlockGetCpuAddr(backend.pool_data) + kStagingOffset +
+                          (uint32_t)r.staging * kStagingBytes;
     const uint32_t at32 = r.upload_at;
-    r.upload_at = (r.upload_at + bytes + 0xffu) & ~0xffu;
+    for (uint32_t y = 0; y < n; ++y) {
+        memcpy(base + at32 + (size_t)y * row_bytes, pixels + (size_t)(row0 + y) * (size_t)pitch, row_bytes);
+    }
+    r.upload_at = (at32 + n * row_bytes + 0xffu) & ~0xffu;
     DkImageView view;
     dkImageViewDefaults(&view, &t->image);
     r.cmdbuf->copyBufferToImage(
-        {dkMemBlockGetGpuAddr(backend.pool_data) + kStagingOffset +
-             (uint32_t)r.staging * kStagingBytes + at32,
-         (uint32_t)t->w * 4u, (uint32_t)t->h},
-        view, {0, 0, 0, (uint32_t)t->w, (uint32_t)t->h, 1}, 0);
+        {dkMemBlockGetGpuAddr(backend.pool_data) + kStagingOffset + (uint32_t)r.staging * kStagingBytes + at32,
+         row_bytes, n},
+        view, {0, row0, 0, (uint32_t)t->w, n, 1}, 0);
     r.cmdbuf->barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     return true;
+}
+
+/* The rows of the texture's picture, from `row0`, that the pass's staging still has room for (none
+ * past the texture's height, none once the staging is full -- also when the last copy's alignment
+ * took it a little past the end). */
+uint32_t rows_that_fit(const SDL_Texture *t, uint32_t row0)
+{
+    const uint32_t row_bytes = (uint32_t)t->w * 4u;
+    uint32_t n;
+    if (row_bytes == 0u || r.upload_at >= kStagingBytes || row0 >= (uint32_t)t->h) {
+        return 0;
+    }
+    n = (kStagingBytes - r.upload_at) / row_bytes;
+    if (n > (uint32_t)t->h - row0) {
+        n = (uint32_t)t->h - row0;
+    }
+    return n;
+}
+
+/* A texture's kept picture, dropped: the texture is going, or a newer picture of it arrived (an older
+ * one drained later would copy over the newer). */
+void forget_pending(SDL_Texture *t)
+{
+    for (size_t k = 0; k < backend.pending.size();) {
+        if (backend.pending[k].texture == t) {
+            free(backend.pending[k].pixels);
+            backend.pending.erase(backend.pending.begin() + (long)k);
+        } else {
+            ++k;
+        }
+    }
+}
+
+/* The picture kept for the passes after, from its `rows_at` row. false only when memory is out: then
+ * the piece keeps its old pixels, as before. */
+bool defer_upload(SDL_Texture *t, const uint8_t *pixels, int pitch, uint32_t rows_at)
+{
+    const size_t bytes = (size_t)pitch * (size_t)t->h;
+    uint8_t *const copy = (uint8_t *)malloc(bytes);
+    if (copy == NULL) {
+        if (!backend.blocked_said) {
+            backend.blocked_said = 1;
+            log_present("screens: no memory to keep a %u x %u picture for the passes after; the piece "
+                        "keeps its old pixels", (unsigned)t->w, (unsigned)t->h);
+        }
+        return false;
+    }
+    memcpy(copy, pixels, bytes);
+    backend.pending.push_back(PendingUpload{t, copy, pitch, rows_at});
+    return true;
+}
+
+/* Rows of RGBA into a texture's image: what the pass's staging has room for now, the rest kept for
+ * the passes after (defer_upload, drain_pending). Returns false only when that could not be kept
+ * either. */
+bool upload_texture(SDL_Texture *t, const void *pixels, int pitch)
+{
+    forget_pending(t);
+    const uint32_t now = rows_that_fit(t, 0u);
+    if (now != 0u) {
+        copy_rows(t, (const uint8_t *)pixels, pitch, 0u, now);
+    }
+    if (now >= (uint32_t)t->h) {
+        return true;
+    }
+    if (!backend.upload_blocked_said) {
+        backend.upload_blocked_said = 1;
+        log_present("screens: a pass's uploads went past the %u MB staging; the rest is kept for the "
+                    "passes after (said once)", kStagingBytes >> 20);
+    }
+    backend.upload_kept += (uint32_t)(((uint64_t)t->w * 4u * ((uint32_t)t->h - now)) >> 10);
+    return defer_upload(t, (const uint8_t *)pixels, pitch, now);
+}
+
+/* The pictures kept, at a pass's start: the head of the queue first, a band at a time as this pass's
+ * staging has room; what does not fit waits for the pass after. A finished picture is freed. */
+void drain_pending(void)
+{
+    while (!backend.pending.empty()) {
+        PendingUpload &p = backend.pending.front();
+        const uint32_t now = rows_that_fit(p.texture, p.rows_at);
+        if (now == 0u) {
+            break;
+        }
+        copy_rows(p.texture, p.pixels, p.pitch, p.rows_at, now);
+        p.rows_at += now;
+        if (p.rows_at >= (uint32_t)p.texture->h) {
+            free(p.pixels);
+            backend.pending.erase(backend.pending.begin());
+        }
+    }
 }
 
 } /* namespace */
@@ -368,7 +463,8 @@ SDL_Texture *screens_make_texture(const void *pixels, int w, int h)
     }
     write_descriptor(t);
     if (pixels != NULL && !upload_texture(t, pixels, w * 4)) {
-        /* the texture is still made: its pixels are whatever the block held, until an update */
+        /* the texture is still made: its pixels are whatever the block held (memory was out for the
+           kept picture -- upload_texture's word) */
     }
     return t;
 }
@@ -686,7 +782,9 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
         const DkShader *const shaders[2] = {&backend.vertex, &backend.fragment};
         cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, shaders});
         cmdbuf.bindRasterizerState(rasterizer);
-        cmdbuf.bindColorWriteState({});
+        /* dk::ColorWriteState (all channels on), never `{}`: that is the C DkColorWriteState zeroed,
+         * masks 0 -- every draw runs, faultless, and writes no pixel */
+        cmdbuf.bindColorWriteState(dk::ColorWriteState{});
         cmdbuf.bindVtxAttribState({3, kVertexAttribs});
         cmdbuf.bindVtxBufferState({1, kVertexBuffers});
         cmdbuf.bindImageDescriptorSet(dkMemBlockGetGpuAddr(backend.pool_data) + kDescriptorsOffset,
@@ -704,6 +802,8 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
     r.arena_at = 0;
     r.arena_full = 0;
     r.upload_at = 0;
+    /* the pictures the passes before could not stage, as much of them as this pass's staging takes */
+    drain_pending();
 
     /* the screens, in the PC window.c "redraw" order: the lists over the game's own pages, the
      * shop before the camp (whose black comes over it), the camp with the Menu Overhaul's pages
@@ -740,12 +840,14 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
     }
     if (backend.passes % 120 == 0) {
         if (backend.drew != 0 || backend.draws != 0) {
-            log_present("screens: %u of %u passes drew, %u draws (%u quads), the arena at %u of %u KB",
-                        backend.drew, backend.passes, backend.draws, backend.quads,
-                        backend.arena_peak >> 10, kArenaBytes >> 10);
+            log_present("screens: %u of %u passes drew, %u draws (%u quads), the arena at %u of %u KB, "
+                        "%u KB of pictures kept for later passes",
+                        backend.drew, backend.passes, backend.draws, backend.quads, backend.arena_peak >> 10,
+                        kArenaBytes >> 10, backend.upload_kept);
         }
         backend.passes = backend.drew = backend.draws = backend.quads = 0;
         backend.arena_peak = 0;
+        backend.upload_kept = 0;
     }
 }
 
@@ -816,6 +918,7 @@ void SDL_DestroyTexture(SDL_Texture *texture)
         bind_target();
     }
     r.bound_handle = -1; /* the slot's handle may have been the one bound */
+    forget_pending(texture); /* its kept picture, if a pass could not stage it */
     backend.descriptor_used[texture->descriptor] = 0;
     backend.images[(size_t)texture->block].freed.push_back({texture->offset, texture->bytes});
     free(texture);

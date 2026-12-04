@@ -200,7 +200,7 @@ static const char settings_default_file[] =
     "hd_2d_drop = off       # on: a 2D too slow for the GPU at N (a heavy cutscene) composed at the DS's size until the scene is light again\n"
 "kh2_pause = on         # off: the game's own DS pause instead of the Menu Overhaul's KH2-look one\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
-    "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed\n"
+    "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
@@ -381,6 +381,8 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "hd_3d_clip_tiles") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_3d_clip_tiles = 2;
+        } else if (strcasecmp(value, "skip") == 0) {
+            settings.hd_3d_clip_tiles = 3;
         } else {
             read_switch(key, value, &settings.hd_3d_clip_tiles);
         }
@@ -649,7 +651,10 @@ void khdays_switch_settings_load(void)
                     settings.hd_2d_split == 2 ? "ab" : settings.hd_2d_split ? "on" : "off",
                     settings.hd_2d_gl == 2 ? "ab" : settings.hd_2d_gl ? "on" : "off",
                     settings.hd_3d_ds_wrap == 2 ? "ab" : settings.hd_3d_ds_wrap ? "on" : "off",
-                    settings.hd_3d_clip_tiles == 2 ? "ab" : settings.hd_3d_clip_tiles ? "on" : "off",
+                    settings.hd_3d_clip_tiles == 3   ? "skip"
+                    : settings.hd_3d_clip_tiles == 2 ? "ab"
+                    : settings.hd_3d_clip_tiles      ? "on"
+                                                     : "off",
                     settings.hd_2d_drop ? "on" : "off", settings.hd_2d_text ? "on" : "off",
                     settings.kh2_pause ? "on" : "off");
     }

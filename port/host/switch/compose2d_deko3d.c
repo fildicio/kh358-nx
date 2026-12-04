@@ -1267,7 +1267,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         cp.scale = (uint32_t)scale;
         cp.width = W * (uint32_t)scale;
         cp.height = H * (uint32_t)scale;
-        cp.source3d = e == 0 ? 1u : 0u; /* the CPU's: engine A's layer3d, B none */
+        /* as gfx_render.c's: only engine A whole reads layer3d. The split form must not: the GPU 3D leaves
+         * layer3d zero (display.c), so kd_split would count the 3D transparent and show what lies behind it */
+        cp.source3d = e == 0 && whole_a ? 1u : 0u;
         cp.fine = 1;
         cp.scale3d = 1;
         cp.width3d = W;
@@ -1532,7 +1534,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 gpu.hd_bytes = hd.size;
                 gpu.palette = fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM + KHDAYS_DESC_WORDS * 4u;
                 gl_done[e] =
-                    khdays_gl2d_compose(nx.cmdbuf, nx.device, &in, e == 0 ? 1u : 0u, &gpu, &nx.out[e],
+                    khdays_gl2d_compose(nx.cmdbuf, nx.device, &in, 0u /* split: the 3D opaque, as cp.source3d */, &gpu, &nx.out[e],
                                         (uint32_t)scale) != 0;
             }
             if ((gl_done[0] || gl_done[1]) && !said) {

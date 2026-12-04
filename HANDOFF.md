@@ -4156,3 +4156,12 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - To read: `gpu3d: the GPU's own time ... (hd_3d_ds_wrap ab: on|off)` lines, standing still in a field.
 - 4 Dec result (present.log.prev86, field, steady turns): 3D draws on 6.82-6.88 ms vs off 7.92-8.06 ms, i.e. -1.1 ms
   (-14%), no visual faults reported. `hd_3d_ds_wrap` now defaults on; SD set to `on`. Next: plan step 5 (`hd_3d_keep` latch).
+
+### 4 Dec: plan step 5, the hd_3d_keep latch climbs back (c5536787)
+- Before: with `hd_3d_keep = off` one heavy frame (>100 ms, or 3 over 60 ms) put the 3D at 1x for the whole session.
+- Now at 1x, `1x GPU time x N^2` predicts the cost at N (overestimates: polygon work does not grow); under 40 ms for
+  60 frames running puts it back at N. Each trip doubles the frames needed (up to 16x) so an edge scene can't flap.
+- Deployed NRO d5d8cac6 (previous `khdays.nro.bak-dswrap-fc93120a`); SD `hd_3d_keep = off`.
+- To read: `gpu3d: the 3D at 3x took ..: the 3D at 1x until N quiet frames` in a dialog close-up, then
+  `gpu3d: the 3D back at 3x (..)` after returning to the field. Expected numbers: dialog 1x ~23 ms -> 207 predicted
+  (stays 1x); field ~1-2 ms -> <20 predicted (climbs back).

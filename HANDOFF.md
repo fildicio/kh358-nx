@@ -4270,3 +4270,10 @@ card-wide table below is from every `stderr-*.log` still on the card.
   Images whose pictures are not all in the HD buffer stay on the CPU. Log: `seq: the GPU drew ...` every 300 frames.
 - Check next boot: that log line, the "sequences" split, and the HUD (portrait, HP bar, command deck, radar) looks right.
   If broken: `seq_gpu = off`.
+
+## 4 Dec: GPU/CPU audit (22332a9b, deployed with 7764e291)
+- 20:37 boot: compose always on the GPU ("0 by the CPU instead"); text 3x over 2D at 2x active (hd_2d_text).
+- Cores (Horizon gives apps 0-2; 3 is the OS's): game thread alone on 0, waiting 84-97% of each second;
+  window + log + SDL on 1; sound + helpers + model imports on 2. Window thread was the limit (HUD 9-24 ms),
+  now on the GPU. Next limit: the GPU itself in heavy scenes (2D 22 + 3D 9 + picture 8 ms ~ 30 FPS).
+- New `cpu:` line every 5 s: each pinned thread's % of its core. `probe_log = off` stops ~1300 stderr writes a boot.

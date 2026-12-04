@@ -4277,3 +4277,12 @@ card-wide table below is from every `stderr-*.log` still on the card.
   window + log + SDL on 1; sound + helpers + model imports on 2. Window thread was the limit (HUD 9-24 ms),
   now on the GPU. Next limit: the GPU itself in heavy scenes (2D 22 + 3D 9 + picture 8 ms ~ 30 FPS).
 - New `cpu:` line every 5 s: each pinned thread's % of its core. `probe_log = off` stops ~1300 stderr writes a boot.
+
+## 4 Dec 22:50: GPU HUD worked + faster; speckles fixed (24d07c53, deployed, untested)
+- logs/sd-1204-2247: `seq: the GPU drew 61-129 pictures / 300 frames, 0 left to the CPU, 0.5-1.2 ms a frame`;
+  window split "sequences" 0-1 ms (was 9-24). Screenshots: speckles on the INFORMATION banner, minimap, Attack.
+- Cause: kh2_sequence.comp started with only an L2 invalidate; its readonly words come through the texture
+  cache (stale last-frame lines). Now Shader|Descriptors|Image|L2 like every pass, plus a barrier between pictures.
+- Frame now GPU-bound in the field: 2D 23-29, 3D 9-17 (partly overlapped), picture 6-9 ms; 2D start to picture
+  end 42-46 ms. Game thread runs ~40%, waits ~60% (`wait:`). No clock raising (user's rule).
+- `cpu:` lines miss the game, window, log and sound threads (pinned first at boot; cause unknown) -- use `wait:` for the game thread.

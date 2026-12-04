@@ -39,6 +39,10 @@ int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height);
 /* Replacement `id`'s first texel's word in the buffer (the table's own entry word, 0: not on the GPU). */
 uint32_t khdays_hd_nx_first(uint32_t id);
 
+/* How often replacement `id`'s place was filled from its CPU texels: a picture the GPU drew there
+ * (sequence_switch.c) is gone when this moves. */
+uint32_t khdays_hd_nx_fills(uint32_t id);
+
 #ifdef __cplusplus
 }
 #endif

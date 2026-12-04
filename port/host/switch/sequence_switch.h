@@ -14,6 +14,12 @@ extern "C" {
  * not drawn again. Call it before khdays_hd_nx_sync. */
 void khdays_sequence_nx_draw(const KhdaysFramePackage *p);
 
+/* seq_gpu on and its pass not given up: khdays_sequence_nx_gpu draws them instead (the HD path's frames) */
+int khdays_sequence_nx_gpu_on(void);
+/* The images drawn on the GPU into the HD buffer's places, waited for. Call it after khdays_hd_nx_sync; an
+ * image the GPU cannot take (its pictures not on it) drawn by the CPU, on the GPU from the next sync. */
+void khdays_sequence_nx_gpu(const KhdaysFramePackage *p);
+
 #ifdef __cplusplus
 }
 #endif

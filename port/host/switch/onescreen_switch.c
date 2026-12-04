@@ -1433,10 +1433,17 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     HD_SPLIT(0);
     khdays_bench_frame();
     hd_timeline(); /* the frame before's three passes: their fences all waited now */
-    khdays_sequence_nx_draw(p);
+    const int seq_gpu = khdays_sequence_nx_gpu_on();
+    if (!seq_gpu) {
+        khdays_sequence_nx_draw(p);
+    }
     HD_SPLIT(1);
     khdays_hd_nx_sync(p);
     HD_SPLIT(2);
+    if (seq_gpu) {
+        khdays_sequence_nx_gpu(p); /* into the places the sync just made, the GPU idle */
+        HD_SPLIT(1);
+    }
     khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
@@ -1647,7 +1654,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         early_3d(p, columns);
     }
     khdays_onescreen_switch_flush();
-    if (pipelined) {
+    if (pipelined && !khdays_sequence_nx_gpu_on()) {
         /* the KH2 HUD's pictures: the CPU's own memory (hd_frame's sync copies them), drawn while the GPU works */
         const double at = seconds_now();
         khdays_sequence_nx_draw(p);

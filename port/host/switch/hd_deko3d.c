@@ -43,7 +43,7 @@ static struct {
     int full_said, table_said;
 } hd;
 
-static uint32_t *places, *versions, *drawn, room;
+static uint32_t *places, *versions, *drawn, *fills, room;
 
 static uint32_t *table(void)
 {
@@ -112,6 +112,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     const uint32_t bytes = (uint32_t)(r->width * r->height) * 4u;
     const uint32_t smaller = words_of(id, r) * 4u - bytes;
     ++hd.changes;
+    ++fills[id];
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
     memcpy(out, r->rgba, bytes);
@@ -274,7 +275,8 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         places = (uint32_t *)realloc(places, n * sizeof(uint32_t));
         versions = (uint32_t *)realloc(versions, n * sizeof(uint32_t));
         drawn = (uint32_t *)realloc(drawn, n * sizeof(uint32_t));
-        if (places == NULL || versions == NULL || drawn == NULL) {
+        fills = (uint32_t *)realloc(fills, n * sizeof(uint32_t));
+        if (places == NULL || versions == NULL || drawn == NULL || fills == NULL) {
             hd.state = -1;
             log_present("hd: no memory for the replacement graphics' places");
             return 0;
@@ -285,6 +287,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         places[id] = NOWHERE;
         versions[id] = 0;
         drawn[id] = 0;
+        fills[id] = 0;
         write_entry(id);
     }
     hd.known = entries;
@@ -397,4 +400,9 @@ uint32_t khdays_hd_nx_first(uint32_t id)
         return 0u;
     }
     return table()[id * 4u];
+}
+
+uint32_t khdays_hd_nx_fills(uint32_t id)
+{
+    return hd.state > 0 && id < hd.known ? fills[id] : 0u;
 }

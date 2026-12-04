@@ -27,7 +27,9 @@ u32 khdays_events_vblank_count(void);
 #define ROLLED 0x5574u
 #define PROGRESS 0x5578u
 #define TITLE_DAY 0x5598u
-#define SEEN_FRAMES 2u /* the card is gone when its update did not run for longer */
+#define SEEN_FRAMES 15u /* the card is gone when its update did not run for longer (a quarter second: a slow
+                          * frame, the Switch's, A pressed and the fade out loading, took the port's card off and
+                          * on, the DS card showing between and the HD one starting over) */
 #define ROLLING 1      /* the phase rolling the counter */
 #define FADE_IN 16     /* the game's fade in before it (Ov004_FadeInTransition: a level an update) */
 #define HD_RECENT 500u /* ms: the port's card is up when drawn this lately */

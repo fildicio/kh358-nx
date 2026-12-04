@@ -125,6 +125,7 @@ typedef struct Canvas {
     uint32_t image_version;
     int said_shown; /* the trace: 1 reported where it is shown, 2 reported that it is not */
     int said_obj;   /* the trace: reported that it was loaded into the sprites' characters */
+    uint32_t diag_key; /* text_diag: what it last reported of this canvas (0: nothing yet) */
     char id[48];
     GlyphOp *ops;
     int op_count, op_room, ops_disabled;
@@ -3798,6 +3799,88 @@ static void text_probe_take(void)
     }
 }
 
+/* --- The placed canvases, said once each time their state moves (4 Dec) -------------------
+ * The field showed the last menu page's text: a canvas is placed as soon as one visible cell
+ * references a character it owns, and its HD artwork covers each operation's whole clip. An
+ * operation the game overwrote by a write nothing hooked keeps that artwork unless
+ * invalidate_draws heard of it. This counts, per placed canvas, the operations whose own native
+ * pixels are still what VRAM holds of it (live), wholly gone (dead), partly gone (partial), the
+ * characters it still owns, the visible cells that reference it, and whether its snapshot of
+ * VRAM is current. One line a canvas a state: the field's answer in one run. */
+static unsigned text_diag_tick; /* emit()'s calls: the diagnostic looks once in twenty */
+
+static void text_diag(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int x, int y)
+{
+    int live = 0, dead = 0, partial = 0, owned = 0, copies = 0, stale_bytes = 0;
+    const uint32_t x0 = (uint32_t)l->hofs >> 3, y0 = (uint32_t)l->vofs >> 3;
+    uint32_t key;
+    if (text_diag_tick % 20u != 0u)
+        return; /* a look four times a second at most: scrolling text would otherwise speak every frame */
+    if (!c->seen)
+        return;
+    for (int i = 0; i < c->display_count; ++i) {
+        const GlyphOp *op = &c->display_ops[i];
+        int ink = 0, there = 0;
+        if (!op->native_saved || op->native_glyph)
+            continue;
+        for (int gy = 0; gy < op->source_h; ++gy) {
+            for (int gx = 0; gx < op->source_w; ++gx) {
+                const int sx = op->source_x + gx, sy = op->source_y + gy;
+                const int at = ((gy / 8) * 2 + gx / 8) * (8 * op->native_saved) + (gy & 7) * op->native_saved +
+                               (gx & 7) / (8 / op->native_saved);
+                const unsigned mine = op->native_saved == 4 ? (op->native_pixels[at] >> ((gx & 1) * 4)) & 15u
+                                                            : op->native_pixels[at];
+                if (!mine || sx < 0 || sy < 0 || sx >= c->area_w * 8 || sy >= c->area_h * 8)
+                    continue;
+                ++ink;
+                there += pixel(c, c->seen, sx, sy) == mine;
+            }
+        }
+        if (ink == 0)
+            continue;
+        if (there == ink)
+            ++live;
+        else if (there == 0)
+            ++dead;
+        else
+            ++partial;
+    }
+    for (int tile = 0; tile < c->area_w * c->area_h; ++tile)
+        owned += c->owned[tile] != 0;
+    /* the visible cells whose character is the canvas's, as canvas_char judges them */
+    for (int cy = (int)y0; cy < (int)y0 + 25 && cy < (int)y0 + 192 / 8 + 1; ++cy) {
+        for (int cx = (int)x0; cx < (int)x0 + 33; ++cx) {
+            if (canvas_char(c, l, khdays_bg_map_entry(c->engine, l, cx, cy)) >= 0)
+                ++copies;
+        }
+    }
+    for (uint32_t at = 0; at < c->bytes;) {
+        uint32_t n = KHDAYS_VRAM_PAGE - (c->vram + at) % KHDAYS_VRAM_PAGE;
+        const uint8_t *page;
+        if (n > c->bytes - at)
+            n = c->bytes - at;
+        page = khdays_bg_memory(c->engine, c->vram + at);
+        if (page == NULL)
+            stale_bytes += (int)n; /* unmapped: nothing can vouch for these characters */
+        else
+            for (uint32_t i = 0; i < n; ++i)
+                stale_bytes += page[i] != c->seen[at + i];
+        at += n;
+    }
+    key = (uint32_t)(c->display_count * 0x25 + live) * 0x31u + (uint32_t)dead * 7u + (uint32_t)partial * 131u +
+          (uint32_t)owned * 3u + (uint32_t)copies * 8191u + (uint32_t)(stale_bytes != 0) * 17u +
+          ((uint32_t)ox << 20) + ((uint32_t)oy << 12) + ((uint32_t)x << 6) + (uint32_t)y;
+    if (key == c->diag_key)
+        return;
+    c->diag_key = key;
+    say("text_diag: canvas %08x engine %c BG%d vram +%u chars +%u %dx%d param %d detached %d hd %d: placed "
+        "from cell %d,%d at %d,%d; glyphs %d (live %d, dead %d, partial %d); owned characters %d; cells on "
+        "screen %d; VRAM unlike its snapshot in %d bytes; extra %d",
+        c->cc, c->engine ? 'B' : 'A', c->bg, c->vram, l->chars, c->area_w, c->area_h, c->param, c->detached,
+        c->hd_image >= 0, ox, oy, x, y, c->display_count, live, dead, partial, owned, copies, stale_bytes,
+        c->extra != NULL);
+}
+
 static void emit(void)
 {
     const int profile = profiling();
@@ -3807,6 +3890,7 @@ static void emit(void)
     const int scale = khdays_ui_scale();
     uint32_t palettes[2] = {0};
     unsigned palettes_valid = 0;
+    ++text_diag_tick;
     khdays_ui_information_begin();
     khdays_ui_mission_panel_emit();
     khdays_ui_obtained_begin();
@@ -3928,6 +4012,7 @@ static void emit(void)
         lh = l.ht * 8;
         x = ((ox * 8 - l.hofs) % lw + lw) % lw;
         y = ((oy * 8 - l.vofs) % lh + lh) % lh;
+        text_diag(c, &l, ox, oy, x, y);
         e.id = c->id;
         e.screen = c->engine;
         e.slot = (uint32_t)c->bg;

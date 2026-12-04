@@ -117,12 +117,57 @@ def scale2d(glsl: str) -> str:
     if not found:
         raise SystemExit(f"[compute] onescreen: source_at's read not found ({len(found)})")
 
+    places = []
+
     def patch(m):
         scale = m.group(1)
         read = re.sub(r"\* _\d+\)\), 0, \((256|192)", lambda r: f"* float({scale}))), 0, ({r.group(1)}", m.group(2))
-        return f"int {scale} = int(Params.unused2 != 0u ? Params.unused2 : Params.scale);{read}"
+        # the same place at the picture's N, where hd_2d_text's overlay is read
+        place = re.search(r"uvec2 (_\d+) =", read).group(1)
+        places.append(place)
+        read_n = re.sub(rf"\b{scale}\b", "int(Params.scale)", read).replace(f"uvec2 {place} =", f"uvec2 {place}_n =", 1)
+        return f"int {scale} = int(Params.unused2 != 0u ? Params.unused2 : Params.scale);{read}{read_n}"
 
-    return pattern.sub(patch, glsl)
+    glsl = pattern.sub(patch, glsl)
+    return text_overlay(glsl, places)
+
+
+def text_overlay(glsl: str, places: list) -> str:
+    """hd_2d_text: the over-picture quads (the text) drawn apart at the picture's N (compose2d_deko3d.c), as
+    textures 0 (upper) and 1 (lower), Params.unused7 bit 1 / bit 2 saying each is there. Over the 2D's texel
+    it does what the quads' two draws did over it at the 2D's N: the colour P + (1 - A) K, the alpha byte
+    A + (1 - A) byte, a zero word first made "the 3D whole" (quads2d_fix.comp.glsl)."""
+    declared = "layout(binding = 7, r32ui) uniform readonly uimage2D hud_attr3d;\n"
+    if declared not in glsl:
+        raise SystemExit("[compute] onescreen: the images' declarations not found")
+    glsl = glsl.replace(declared, declared + """layout(binding = 0) uniform sampler2D upper_text;
+layout(binding = 1) uniform sampler2D lower_text;
+
+vec4 text_over(vec4 t, uvec2 at, uint which)
+{
+    if ((Params.unused7 & which) == 0u)
+    {
+        return t;
+    }
+    vec4 o = which == 1u ? texelFetch(upper_text, ivec2(at), 0) : texelFetch(lower_text, ivec2(at), 0);
+    if (o.w == 0.0)
+    {
+        return t;
+    }
+    if (t == vec4(0.0))
+    {
+        t = vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    return vec4(o.xyz + (1.0 - o.w) * t.xyz, o.w / 255.0 + (1.0 - o.w) * t.w);
+}
+""", 1)
+    for place in places:
+        for image, which in (("upper2d", "1u"), ("lower2d", "2u")):
+            load = f"imageLoad({image}, ivec2({place}))"
+            if load not in glsl:
+                raise SystemExit(f"[compute] onescreen: {load} not found")
+            glsl = glsl.replace(load, f"text_over({load}, {place}_n, {which})")
+    return glsl
 
 
 def main() -> int:

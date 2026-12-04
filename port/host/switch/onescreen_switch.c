@@ -1360,11 +1360,18 @@ static int hd_scale2d(void)
     return set > 0 && set < n ? set : n;
 }
 
+/* hd_2d_text: the text drawn apart at the picture's N, over a 2D composed coarser (compose2d_deko3d.c) */
+static int text_apart(void)
+{
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    return settings->hd_2d_text && settings->hd_2d_quads && hd_scale2d() < hd_scale();
+}
+
 /* The HD 2D's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale): its text and HUD
- * drawn at the size compose2d reads them */
+ * drawn at the size compose2d reads them; with hd_2d_text at the picture's, for the text drawn apart */
 int khdays_onescreen_switch_hd_scale(void)
 {
-    return hd_scale2d();
+    return text_apart() ? hd_scale() : hd_scale2d();
 }
 
 
@@ -1430,6 +1437,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     HD_SPLIT(1);
     khdays_hd_nx_sync(p);
     HD_SPLIT(2);
+    khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
@@ -1517,7 +1525,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper), khdays_compose2d_nx_image(upper ^ 1),
                                   drawn ? khdays_raster3d_nx_image(0) : NULL,
-                                  drawn ? khdays_raster3d_nx_image(1) : NULL, khdays_compose2d_nx_fence(),
+                                  drawn ? khdays_raster3d_nx_image(1) : NULL, khdays_compose2d_nx_text(upper, scale),
+                                  khdays_compose2d_nx_text(upper ^ 1, scale), khdays_compose2d_nx_fence(),
                                   drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
         hd_settle();
         ++hd_fallbacks;

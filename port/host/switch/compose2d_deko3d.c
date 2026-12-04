@@ -418,6 +418,11 @@ static struct {
     int version_valid;
     int largest, scale; /* the images' N (made for), the pending composition's */
     unsigned dispatched; /* the engines the pending submit composes (0: both reused, no fence) */
+    /* hd_2d_text: the over-picture quads (the text) drawn apart at the picture's N, onescreen.comp reading
+     * them over the 2D (scripts/gen-switch-compute.py's text_overlay); text_n: the N each holds (0: none) */
+    DkMemBlock text_block;
+    DkImage text[2];
+    int text_n[2], text_next, text_broken;
 } nx;
 
 /* gl2d's canary debugging (gl2d_switch.c's clear_targets): the PROVEN quads2d vertex, for the
@@ -469,6 +474,45 @@ static int quads_on(void)
 static int bands_on(void)
 {
     return khdays_switch_settings()->hd_2d_bands;
+}
+
+void khdays_compose2d_nx_text_next(int n)
+{
+    nx.text_next = n;
+}
+
+const DkImage *khdays_compose2d_nx_text(int e, int n)
+{
+    return nx.state > 0 && (e == 0 || e == 1) && n > 0 && nx.text_n[e] == n ? &nx.text[e] : NULL;
+}
+
+/* hd_2d_text's two images at the largest N, made the first time they are wanted */
+static int text_images(void)
+{
+    DkImageLayoutMaker maker;
+    DkImageLayout layout;
+    uint32_t align, bytes;
+    if (nx.text_block != NULL || nx.text_broken) {
+        return !nx.text_broken;
+    }
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.flags = DkImageFlags_UsageRender; /* drawn into by the quads, then read as a texture */
+    maker.format = DkImageFormat_RGBA8_Unorm;
+    maker.dimensions[0] = W * (uint32_t)nx.largest;
+    maker.dimensions[1] = H * (uint32_t)nx.largest;
+    dkImageLayoutInitialize(&layout, &maker);
+    align = dkImageLayoutGetAlignment(&layout);
+    bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&layout), align);
+    nx.text_block = khdays_nx_make_block(nx.device, 2 * bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (nx.text_block == NULL) {
+        nx.text_broken = 1;
+        log_present("gpu2d: no memory for hd_2d_text's images (2 x %u KB): the text stays in the 2D", bytes / 1024u);
+        return 0;
+    }
+    dkImageInitialize(&nx.text[0], &layout, nx.text_block, 0);
+    dkImageInitialize(&nx.text[1], &layout, nx.text_block, bytes);
+    log_present("gpu2d: the text drawn apart at the picture's N (hd_2d_text): 2 x %u KB", bytes / 1024u);
+    return 1;
 }
 
 void khdays_compose2d_nx_largest(int scale)
@@ -1135,6 +1179,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     }
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
     const int quads_any = quads_on() && scale > 1 && probe_kind() != PROBE_NO_ELEMENTS && !whole_a;
+    const int text_n = nx.text_next;
+    /* hd_2d_text: the quads into their own images at text_n, finer than the 2D, not into the 2D's */
+    const int text = quads_any && text_n > scale && text_n <= nx.largest && text_images();
+    nx.text_next = 0;
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);
 
@@ -1621,10 +1669,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         if (quads_any) {
             /* the quads' fix first: where one shows over a pixel the 2D composed nothing over (the split
              * form's whole word zero, only the 3D there), the pixel becomes "the 3D whole" -- a mark the
-             * quads' own blending cannot make of zero (quads2d_fix.comp.glsl) */
+             * quads' own blending cannot make of zero (quads2d_fix.comp.glsl). hd_2d_text: onescreen.comp's */
             const DkResHandle dummy = dkMakeImageHandle(0);
             const DkShader *fix_sh[1] = {&nx.fix};
-            for (int e = 0; e < 2; ++e) {
+            for (int e = 0; e < 2 && !text; ++e) {
                 const DkBufExtents fix_in[2] = {
                     {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
                      (QUAD_AT + QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u},
@@ -1646,7 +1694,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
              * destination's 1 - s. The deko3d 0.5.0 bug that writes the colour's destination factor into
              * the alpha's is dodged by each draw writing only its own channels -- and the alpha's
              * destination wants that same factor anyway. Both draws pass over the whole list: the alpha's
-             * product does not care about the order, and the list is the lowest first for the colour's */
+             * product does not care about the order, and the list is the lowest first for the colour's.
+             * hd_2d_text: the same two draws into a cleared image at text_n -- its colour P and cover A,
+             * which onescreen.comp puts over the 2D as these draws would have: P + (1 - A) K, and the alpha
+             * byte A / 255 + (1 - A) byte; so the cover's draw keeps A itself there (One, not 1/255: 8 bits would
+             * round A / 255 away) */
             dkCmdBufSetBlendConst(nx.cmdbuf, 0.0f, 0.0f, 0.0f, 1.0f / 255.0f);
             for (int e = 0; e < 2; ++e) {
                 DkImageView view;
@@ -1668,24 +1720,33 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const DkVtxBufferState vbuf = {16, 0};
                 const DkBufExtents cover = {fixed_gpu + AT_COVER, 0x100};
                 DkImageView const *targets[1];
-                if (!(dispatch & (1u << e)) || quads_made[e] == 0u) { /* gl2d too: write_desc took these out of its desc */
+                const uint32_t n = (uint32_t)(text ? text_n : scale);
+                if (!(dispatch & (1u << e)) || (quads_made[e] == 0u && !text)) { /* gl2d too: write_desc took these out of its desc */
                     continue;
                 }
-                dkImageViewDefaults(&view, &nx.out[e]);
+                dkImageViewDefaults(&view, text ? &nx.text[e] : &nx.out[e]);
                 targets[0] = &view;
                 dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
                 viewport.x = 0.0f;
                 viewport.y = 0.0f;
-                viewport.width = (float)(W * (uint32_t)scale);
-                viewport.height = (float)(H * (uint32_t)scale);
+                viewport.width = (float)(W * n);
+                viewport.height = (float)(H * n);
                 viewport.near = 0.0f;
                 viewport.far = 1.0f;
                 dkCmdBufSetViewports(nx.cmdbuf, 0, &viewport, 1);
                 scissor.x = 0;
                 scissor.y = 0;
-                scissor.width = W * (uint32_t)scale;
-                scissor.height = H * (uint32_t)scale;
+                scissor.width = W * n;
+                scissor.height = H * n;
                 dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
+                if (text) {
+                    dkColorWriteStateDefaults(&write);
+                    dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+                    dkCmdBufClearColorFloat(nx.cmdbuf, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
+                    if (quads_made[e] == 0u) {
+                        continue;
+                    }
+                }
                 dkRasterizerStateDefaults(&raster);
                 raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing */
                 dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
@@ -1717,13 +1778,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * quads_made[e], 1u, 0u, 0u);
                 /* the cover's draw: alpha byte := s + (1 - s) x byte, the colour channels left as they are */
                 dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha,
-                                       DkBlendFactor_ConstAlpha, DkBlendFactor_InvSrcAlpha);
+                                       text ? DkBlendFactor_One : DkBlendFactor_ConstAlpha,
+                                       DkBlendFactor_InvSrcAlpha);
                 dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
                 dkColorWriteStateSetMask(&write, 0, DkColorMask_A);
                 dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
                 dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * quads_made[e], 1u, 0u, 0u);
             }
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        }
+        for (int e = 0; e < 2; ++e) {
+            if (dispatch & (1u << e)) {
+                nx.text_n[e] = text ? text_n : 0; /* a reused engine keeps its text as its 2D */
+            }
         }
         for (int e = 0; e < 2; ++e) {
             DkImageView view;

@@ -132,6 +132,8 @@ typedef struct {
     int hd_2d_drop;       /* hd_2d: the 2D at N too slow for the GPU composed at 1x until the scene is light */
     int hd_3d_clip_tiles; /* native 3D: a list with a mod's clip volumes drawn natively, raster3d.comp redrawing only
                              the tiles the volumes touch (else it draws the whole list); ab: on and off in turn */
+    int hd_2d_text;       /* hd_2d_quads' over-picture quads (the text) drawn apart at hd_scale, over the 2D at
+                             hd_2d_scale (compose2d_deko3d.c, onescreen.comp) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

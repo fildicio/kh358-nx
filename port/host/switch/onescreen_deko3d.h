@@ -25,8 +25,10 @@ typedef struct KhdaysOneScreenNxParams {
     uint32_t piece_count;
     uint32_t animated, scale2d, cull, lists; /* lists: set by khdays_onescreen_nx_draw when cull is 2 */
     uint32_t scale3d, width3d, height3d, smooth3d;
-    uint32_t hud3d, list_tiles_x, over2d, unused7; /* over2d: 1 a polygon drawn over all the 2D
-                                                   * (KHDAYS_G3D_OVER_2D): the lean pass off */
+    uint32_t hud3d, list_tiles_x, over2d, text; /* over2d: 1 a polygon drawn over all the 2D
+                                                 * (KHDAYS_G3D_OVER_2D): the lean pass off; text (Params.unused7,
+                                                 * set by khdays_onescreen_nx_draw): hd_2d_text's overlays,
+                                                 * bit 1 the upper's, bit 2 the lower's */
 } KhdaysOneScreenNxParams;
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the
@@ -49,12 +51,13 @@ int khdays_onescreen_nx_stamp(uint64_t *start, uint64_t *end);
 
 /* Hands the GPU the picture `params` says from `one`'s shapes, keys, pieces and backdrop, the 2D images
  * `upper2d` and `lower2d` (compose2d's, at params->scale2d) and the 3D's unfinished targets `color3d` and
- * `attr3d` (raster3d's; NULL: none), and returns at once with what `out` says. `largest` is the scale the
+ * `attr3d` (raster3d's; NULL: none), hd_2d_text's overlays `upper_text` and `lower_text` (compose2d's text at
+ * params->scale; NULL: none), and returns at once with what `out` says. `largest` is the scale the
  * images are made for at the first call (the largest asked from then on). 0: not handed (the CPU's pass). */
 int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
                              const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
-                             const DkImage *attr3d, DkFence *after2d, DkFence *after3d, int largest,
-                             KhdaysOneScreenNxPicture *out);
+                             const DkImage *attr3d, const DkImage *upper_text, const DkImage *lower_text,
+                             DkFence *after2d, DkFence *after3d, int largest, KhdaysOneScreenNxPicture *out);
 
 /* The present took picture `slot` and will signal its `done` (a GPU wait on a fence never signalled would
  * never end: only a signalled one is waited for). */

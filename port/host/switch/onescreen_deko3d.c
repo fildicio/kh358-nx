@@ -39,12 +39,14 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 /* The fixed pool's pieces, by offset. */
 enum {
     AT_PARAMS = 0,
-    AT_DESCRIPTORS = 0x100, /* onescreen.comp's eight images */
-    AT_DUMMY = AT_DESCRIPTORS + 0x100,
+    AT_DESCRIPTORS = 0x100, /* onescreen.comp's eight images, then hd_2d_text's two textures */
+    AT_DUMMY = AT_DESCRIPTORS + 0x200,
+    AT_SAMPLERS = AT_DUMMY + 0x100, /* hd_2d_text's one sampler (read by texelFetch: its filter unused) */
     AT_CMD = 0x1000,
     FIXED_BYTES = AT_CMD + CMD_BYTES,
 };
 #define DESCRIPTORS 8
+#define TEXT_TEXTURES 2 /* hd_2d_text: the upper's and the lower's text drawn apart at N, descriptors 8 and 9 */
 
 static struct {
     int state; /* 0 not tried, 1 ready, -1 given up */
@@ -118,6 +120,12 @@ static int open_nx(int largest)
         return 0;
     }
     memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
+    {
+        DkSampler sampler;
+        dkSamplerDefaults(&sampler);
+        dkSamplerDescriptorInitialize(
+            (DkSamplerDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_SAMPLERS), &sampler);
+    }
 
     /* the two pictures at the largest scale asked; the stand-ins for a missing 3D, HUD or backdrop */
     image_layout(&picture, DkImageFormat_RGBA8_Unorm, (uint32_t)(MAX_COLUMNS * largest), (uint32_t)(H * largest));
@@ -214,7 +222,7 @@ static void describe(int index, const DkImage *image)
     dkImageDescriptorInitialize(
         (DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESCRIPTORS +
                               (uint32_t)index * DK_IMAGE_DESCRIPTOR_ALIGNMENT),
-        &view, true, false);
+        &view, index < DESCRIPTORS, false); /* the images loaded and stored; past them, textures */
 }
 
 int khdays_onescreen_nx_idle(void)
@@ -397,8 +405,8 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
 
 int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one,
                              const DkImage *upper2d, const DkImage *lower2d, const DkImage *color3d,
-                             const DkImage *attr3d, DkFence *after2d, DkFence *after3d, int largest,
-                             KhdaysOneScreenNxPicture *out)
+                             const DkImage *attr3d, const DkImage *upper_text, const DkImage *lower_text,
+                             DkFence *after2d, DkFence *after3d, int largest, KhdaysOneScreenNxPicture *out)
 {
     const uint32_t only_shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
     const int tiles_x = (int)((params->width / (params->scale > 0 ? params->scale : 1u) + BIN - 1) / BIN);
@@ -457,6 +465,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         to->cull = params->cull == 2u ? (bin_words != 0 ? 2u : 0u) : params->cull;
         to->lists = only_shape_bytes / 4u;
         to->list_tiles_x = (uint32_t)tiles_x;
+        to->text = (upper_text != NULL ? 1u : 0u) | (lower_text != NULL ? 2u : 0u);
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
             log_present("hd: the CPU lists the picture's tiles (hd_cull cpu): %u words, %d tiles a row", bin_words,
@@ -471,6 +480,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     describe(5, backdrop != NULL ? backdrop : &nx.dummy_rgba);
     describe(6, &nx.dummy_word);
     describe(7, &nx.dummy_word);
+    describe(DESCRIPTORS, upper_text != NULL ? upper_text : &nx.dummy_rgba);
+    describe(DESCRIPTORS + 1, lower_text != NULL ? lower_text : &nx.dummy_rgba);
 
     dkCmdBufClear(nx.cmdbuf);
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
@@ -502,11 +513,17 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
-        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS + TEXT_TEXTURES);
+        dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
         dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, shaders, 1);
         dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, buffers, 4);
         dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &uniforms, 1);
         dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, DESCRIPTORS);
+        {
+            const DkResHandle text[TEXT_TEXTURES] = {dkMakeTextureHandle(DESCRIPTORS, 0),
+                                                     dkMakeTextureHandle(DESCRIPTORS + 1, 0)};
+            dkCmdBufBindTextures(nx.cmdbuf, DkStage_Compute, 0, text, TEXT_TEXTURES);
+        }
         dkCmdBufDispatchCompute(nx.cmdbuf, (params->width + 7u) / 8u, (params->height + 7u) / 8u, 1);
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);

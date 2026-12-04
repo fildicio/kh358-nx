@@ -75,6 +75,26 @@ layout(binding = 4, rgba8) uniform writeonly image2D out_picture;
 layout(binding = 5, rgba8) uniform readonly image2D backdrop_image;
 layout(binding = 6, r32ui) uniform readonly uimage2D hud_color3d;
 layout(binding = 7, r32ui) uniform readonly uimage2D hud_attr3d;
+layout(binding = 0) uniform sampler2D upper_text;
+layout(binding = 1) uniform sampler2D lower_text;
+
+vec4 text_over(vec4 t, uvec2 at, uint which)
+{
+    if ((Params.unused7 & which) == 0u)
+    {
+        return t;
+    }
+    vec4 o = which == 1u ? texelFetch(upper_text, ivec2(at), 0) : texelFetch(lower_text, ivec2(at), 0);
+    if (o.w == 0.0)
+    {
+        return t;
+    }
+    if (t == vec4(0.0))
+    {
+        t = vec4(0.0, 0.0, 0.0, 1.0);
+    }
+    return vec4(o.xyz + (1.0 - o.w) * t.xyz, o.w / 255.0 + (1.0 - o.w) * t.w);
+}
 
 shared uint tile_shapes[64];
 shared uint tile_pieces[128];
@@ -7251,16 +7271,17 @@ void main()
                     }
                     int _9858 = int(Params.unused2 != 0u ? Params.unused2 : Params.scale);
                     uvec2 _9867 = uvec2(uint(clamp(int(floor((uintBitsToFloat(shapes._m0[(((_9775 * 20u) + 1u) * 4u) >> 2u]) + ((_1080 - _6428) / uintBitsToFloat(shapes._m0[(((_9797 * 20u) + 16u) * 4u) >> 2u]))) * float(_9858))), 0, (256 * _9858) - 1)), uint(clamp(int(floor((uintBitsToFloat(shapes._m0[(((_9820 * 20u) + 2u) * 4u) >> 2u]) + ((_1085 - _6449) / uintBitsToFloat(shapes._m0[(((_9842 * 20u) + 17u) * 4u) >> 2u]))) * float(_9858))), 0, (192 * _9858) - 1)));
+                    uvec2 _9867_n = uvec2(uint(clamp(int(floor((uintBitsToFloat(shapes._m0[(((_9775 * 20u) + 1u) * 4u) >> 2u]) + ((_1080 - _6428) / uintBitsToFloat(shapes._m0[(((_9797 * 20u) + 16u) * 4u) >> 2u]))) * float(int(Params.scale)))), 0, (256 * int(Params.scale)) - 1)), uint(clamp(int(floor((uintBitsToFloat(shapes._m0[(((_9820 * 20u) + 2u) * 4u) >> 2u]) + ((_1085 - _6449) / uintBitsToFloat(shapes._m0[(((_9842 * 20u) + 17u) * 4u) >> 2u]))) * float(int(Params.scale)))), 0, (192 * int(Params.scale)) - 1)));
                     bool _9868 = true;
                     bool _9869 = false;
                     vec4 _9877;
                     if (_6493)
                     {
-                        _9877 = imageLoad(lower2d, ivec2(_9867));
+                        _9877 = text_over(imageLoad(lower2d, ivec2(_9867)), _9867_n, 2u);
                     }
                     else
                     {
-                        _9877 = imageLoad(upper2d, ivec2(_9867));
+                        _9877 = text_over(imageLoad(upper2d, ivec2(_9867)), _9867_n, 1u);
                     }
                     uint _9899 = ((uint((_9877.x * 255.0) + 0.5) | (uint((_9877.y * 255.0) + 0.5) << 8u)) | (uint((_9877.z * 255.0) + 0.5) << 16u)) | (uint((_9877.w * 255.0) + 0.5) << 24u);
                     uint _9900 = _9899 >> 24u;
@@ -17282,14 +17303,15 @@ void main()
                                 }
                                 int _5439 = int(Params.unused2 != 0u ? Params.unused2 : Params.scale);
                                 uvec2 _5448 = uvec2(uint(clamp(int(floor((_5346 + _5430) * float(_5439))), 0, (256 * _5439) - 1)), uint(clamp(int(floor((_5368 + _5429) * float(_5439))), 0, (192 * _5439) - 1)));
+                                uvec2 _5448_n = uvec2(uint(clamp(int(floor((_5346 + _5430) * float(int(Params.scale)))), 0, (256 * int(Params.scale)) - 1)), uint(clamp(int(floor((_5368 + _5429) * float(int(Params.scale)))), 0, (192 * int(Params.scale)) - 1)));
                                 vec4 _5456;
                                 if (_5318)
                                 {
-                                    _5456 = imageLoad(lower2d, ivec2(_5448));
+                                    _5456 = text_over(imageLoad(lower2d, ivec2(_5448)), _5448_n, 2u);
                                 }
                                 else
                                 {
-                                    _5456 = imageLoad(upper2d, ivec2(_5448));
+                                    _5456 = text_over(imageLoad(upper2d, ivec2(_5448)), _5448_n, 1u);
                                 }
                                 uint _5478 = ((uint((_5456.x * 255.0) + 0.5) | (uint((_5456.y * 255.0) + 0.5) << 8u)) | (uint((_5456.z * 255.0) + 0.5) << 16u)) | (uint((_5456.w * 255.0) + 0.5) << 24u);
                                 bool _5485;

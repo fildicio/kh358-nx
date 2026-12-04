@@ -398,6 +398,7 @@ static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
+    uint64_t clip_timed, clip_ticks;                   /* those collected, their raster3d.comp ticks */
     uint32_t draws;
     int polys;
 } timing;
@@ -427,7 +428,7 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 }
 
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
-static int inflight_columns, inflight_scale, inflight_native, inflight_rest;
+static int inflight_columns, inflight_scale, inflight_native, inflight_rest, inflight_clipped;
 static struct { /* hd_bench's scene markers: the frame in flight's own counts (submit's, told once collected) */
     int polys, native, late;
     uint32_t entries;
@@ -981,6 +982,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         armDCacheFlush(stamps, STAMPS * 16u);
     }
     inflight_native = native;
+    inflight_clipped = clipped;
     inflight_rest = rest;
     if (after != NULL) {
         if (serial_on()) {
@@ -1061,6 +1063,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
             khdays_bench_add(BENCH_DECODE, (double)(stamp[11] - stamp[1]) / GPU_TICKS_PER_MS);
         }
         timing.raster_ticks += stamp[5] - stamp[3];
+        if (inflight_clipped) {
+            ++timing.clip_timed;
+            timing.clip_ticks += stamp[5] - stamp[3];
+        }
         timing.finish_ticks += stamp[7] - stamp[5];
         if (inflight_scale > 1 && !slow_at_n && !khdays_switch_settings()->hd_3d_keep) {
             slow_frames = total_ms > 60.0 ? slow_frames + 1 : 0;
@@ -1136,9 +1142,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         }
         if (timing.clip_frames > 0) {
             log_present("gpu3d: hd_3d_clip_tiles: %llu of 300 frames with clip volumes drawn natively, raster3d.comp "
-                        "redrawing %.1f%% of their tiles",
+                        "redrawing %.1f%% of their tiles in %.2f ms each",
                         (unsigned long long)timing.clip_frames,
-                        100.0 * (double)timing.fresh_tiles / (double)timing.clip_all_tiles);
+                        100.0 * (double)timing.fresh_tiles / (double)timing.clip_all_tiles,
+                        timing.clip_timed ? (double)timing.clip_ticks / GPU_TICKS_PER_MS / (double)timing.clip_timed
+                                          : 0.0);
         }
         if (native_failed > 0) {
             log_present("gpu3d: the native 3D failed %d of 300 frames (raster3d.comp drew them whole), the last at "

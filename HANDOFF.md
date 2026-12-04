@@ -3557,3 +3557,414 @@ User: "port everything except the prizes". Done:
   tail either names the returned entry (decode it against the matching ELF) or says the host did
   it. The day banner and the Saïx box stay the 2D campaign's open items; the KH2 pause picture
   and the shop's HD-tiles card remain the facade's two known-not-drawn pieces.
+
+## 3 Dec 19:56 — the c1e25abe run: the same silent field close, and the armed line ABSENT
+
+- Filippo's 19:56:19 run of c1e25abe: title, save load, the facade's day card ("day 11 to 11, its
+  title shown"), scene 5 -> 2 at f1736 with the field's 621/625 ms loading stalls, then ~8 s of
+  field play; the logs stop at **f2340 (39.0 s)**, mid-line in the session log. Zero `[deko3d]`
+  errors (gpfifo lines all 0-retry), **no Atmosphere crash report**, and **no
+  `khdays-native: a context entry returned` line** in the stderr.
+- By the 15:50 arming that means **our exit(3) did not fire: the stop was not a returned context
+  entry.** Every other port stop path also leaves a flushed line, so the kill came from outside the
+  port's own stop paths (host/hbl or the OS) -- the class-B silent death, now reproduced twice in a
+  row at the field (f2018 at 15:33, f2340 now), ~8-10 s after the scene 5 -> 2 load.
+- erpt: `fbf72ef8` (19:56:52, in-session) is category **sphaira**, 2520-0000, running app
+  058228c2a9037000 -- the same pair as 15:31's `9c576246`; `67a922ad` (19:56:16) predates the
+  session. Not a game report; meaning of sphaira's 2520-0000 still unknown.
+- The stall lines' "0 MB of memory free" reads 0 from the title on (both sessions), so it is not
+  evidence of exhaustion by itself.
+- Logs preserved in `logs/sd-1203/` (session/stderr 195619, stdout-195619.log, present-195619.log).
+- **A/B armed (20:01)**: Filippo suspects the new menu mods (the facade). The 19:56 log shows the
+  facade live in the field too ("71 of 120 passes drew"). `noscreens` touched on the card, same
+  NRO c1e25abe. Next run: play to the field and stay >60 s. Still closes = the facade is cleared
+  (the class-B death predates it: Nov 30, Dec 1, Dec 2); no close = the facade's field passes are
+  the suspect, bisect inside screens_deko3d.cpp next. Remove `noscreens` afterwards either way.
+
+## 3 Dec 20:43 — the noscreens A/B: the facade is cleared; the "silent" close is the OS's GPU-fault kill (documented), and the fault is a NULL read on the compose queue
+
+Evidence: `logs/sd-1203/` — `session-20261203-204305.log`, `stderr-20261203-204305.log`, `stdout-204305.log`,
+`present-204305.log` (lines 1–1393 are the 19:56 session, already saved as `present-195619.log`), the five
+`erpt-*.log` files (raw, from `atmosphere/erpt_reports/`) and `erpt-reports-parsed.log` (their decode). The
+card-wide table below is from every `stderr-*.log` still on the card.
+
+- **The A/B's answer first: the flag was honoured, and the game died all the same.** stderr line 54
+  `screens: the overlay menus asked off by the SD flag noscreens` (present.log:1440); nothing of the facade came
+  up, nothing of it drew. Title -> save -> the day card (`scene 1 -> 5`, 26.2 s f1560) -> `scene 5 -> 2` at
+  29.896 s f1786 -> the field's 625/600 ms stalls -> ~10 s of field -> the logs stop at **40.133 s (session
+  f2398, cut mid-line; stderr `frame 2400`, mtime 20:43:46)**. Same shape as 15:31 (f2018, 33.8 s) and 19:56
+  (f2340, 39.0 s). **The facade is not the cause**; no bisect inside screens_deko3d.cpp is due.
+- **Two claims of the 15:50 and 19:56 sections are withdrawn: all three deaths DID leave a `[deko3d]` fault
+  block, and DID leave an erpt report about the game.** The block is in `stderr-*.log`, not in stdout's
+  gpfifo lines (those count retries, not faults -- the 19:56 read looked only there). The report is the
+  3917-byte `atmosphere/erpt_reports/*` file written in the fault's second; the 3765-byte pair beside it
+  is the launcher's (`nn.olsc.EventHandler`, 2123-0011, in every session ~15 s into the app's life, before the
+  session log's first line; each Sphaira launch is a reboot, `ElapsedTimeSincePowerOn` 60/68/63 s), which the
+  15:50 read took for the whole trio.
+- **The fault, to the word, 3/3 (15:31 / 19:56 / 20:43):** `[deko3d] Queue (1) entered error state ... info32:
+  31, status 65535 ... GPU page fault (info 0x00001040), Address: 0x0000000000, Access type: Read`, then
+  `gpu2d: the GPU's queue is in deko3d's error state ... the CPU composes the 2D from now on`. Queue (1) is
+  compose2d's own queue (the `hd_2d_gl` raster backend's). It lands 4.3-5.3 s after `scene 5 -> 2` -- 15:31:
+  between f1620 and f1680 (~28 s); 19:56: f1980-f2040 (~33.5 s); 20:43: f2040-f2100, **35.0 s** (erpt's
+  OccurrenceTimestamp 20:43:40 = session 35.0 s) -- always on the same lines: `hd: the GPU's replacement
+  graphics now 128 MB` -> `gpu3d: hd_3d_ds_decode` -> `native3d: hd_3d_once: replacement 21 (1024x1024) /
+  22` -> `gpu3d: hd_3d_cache` -> `one screen: frame N, field [hud mission-panel information-mod]` -> the
+  fault. (The "now 128 MB" line is in every session since 29 Nov -- the field's normal HD heap growth, not
+  the trigger by itself.)
+
+- **The kill is the OS's, on a timer, and deko3d's own manual says so.** Primer (`~/.local/share/deko3d-ref/
+  Primer.md:408`): *"Even though deko3d can recover from GPU errors, the operating system seems to be
+  programmed to kill processes that have crashed the GPU a few seconds afterwards. Currently it is not known
+  if this behavior of the OS can be disabled ... a few seconds of grace are available."* The card agrees,
+  **11 of 11**: every queue-1 fault since 29 Nov whose run went on is followed by the last
+  `khdays-native: frame` line exactly **+360 frames** later (the lines' granularity is 60, so 5-7 s at
+  60 fps; wall-clock 5.2-6.5 s: fault 20:43:40, last write 20:43:46) -- 1 Dec 21:52/22:00/22:21/23:36 (method
+  errors, irq 0x10), 2 Dec 00:10, 3 Dec 00:25/00:36/08:21 (page faults 0x700/0x400/0xa00 at the title), and
+  the three field deaths. The 29 Nov 20:21 one stops at +189 and is recorded neither as a death nor as a
+  quit. No port line, no flush (the session log cut mid-line), no Atmosphere report: a termination is not an
+  exception, so `fatal` has nothing to write. The 14:22 and 14:31 deaths differ only in that the port's own
+  `svcBreak` on a dead queue (0x367, queue **0**, method error irq 0x200000 -- the overlay pair's shared
+  code slot, the 15:20 section) reached the process before the OS's timer did.
+- **The erpt report, decoded** (a tag-length-value stream: names `0xA0|len` or `0xD9 len`; values `c2/c3`
+  bool, `cc` u8, `ce/d2` u32 big-endian, `d3` u64 big-endian, `c5` array -- `erpt-reports-parsed.log`):
+  the three death reports are **`ErrorCode 2520-0000`** (module 520, the GPU driver's) with
+  **`GpuErrorChannelId 3, GpuErrorType 0, GpuErrorFaultInfo 4160 (= 0x1040), GpuErrorWriteAccess False,
+  GpuErrorFaultAddress 0`** -- deko3d's block, from the kernel's side -- plus `RunningApplicationId
+  058228c2a9037000`, `RunningApplicationTitle Kingdom Hearts 358/2 Days`, `ApplicationAliveTime 41/46/46`
+  (the app's age at the *fault*: ~11 s before the session log's t=0), `AbortFlag False`, `HasSyslogFlag
+  True`. So: **fault -> the OS logs it at once -> ~6 s later it kills the process.** "Category sphaira" is
+  only the forwarder's nacp (`AcpApplicationErrorCodeCategory = sphaira`). The 14:31 report is the same
+  2520-0000 with `GpuErrorChannelId 2, GpuErrorType 11` (the method error), the port's crash on the same
+  second.
+- **What this does to the class-B hunt.** The field deaths are neither a returned context entry nor an
+  hbl/hbmenu kill -- the armed line was right to stay silent. They are the OS's GPU-fault kill, which no CPU
+  fallback outlives: **the "the fault is survivable" claim of 29 Nov 20:21 is withdrawn** -- the port
+  survives the fault, the process never survives the minute; `queue_died`'s CPU fallback is a 6-second
+  reprieve, not a recovery. From now on a "silent close" reads in one step: the `[deko3d]` block in stderr
+  names the fault, the +360 is the OS. The hbl-signature reports (`05e73605...`, `0544faa9...`,
+  `058e96aa...`: Nov 30 02:05, Dec 1 18:59, Dec 2 20:46 -- crashes *inside hbl*, other program IDs) remain
+  class B's own and are a different thing.
+- **The prime suspect for the fault -- in the facade's commit, but not the facade:** 7234e4bd also changed
+  `khdays_gl2d_can` (gl2d_switch.c:846) from `elements != 0 -> the compute path` to `elements > 128 -> the
+  compute path`. Since 3 Dec 14:28 the **raster gl2d path draws the field's kept elements** (`cap elements
+  53-84 ms` in the death second) on compose2d's queue -- the queue that faults. Before that rule it drew
+  them never, and the field lived 154 s (3 Dec 10:52/11:10, f9240). A **Read at address 0x0** is a
+  descriptor nobody wrote: the elements' `DkResHandle images[8]` (gl2d_switch.c:774) and the per-set
+  `dkImageDescriptorInitialize` (:263/:279/:889) -- an element of the field's first mission-panel frame
+  naming a set or slot whose descriptor is still zero. gl2d's title-time page faults (00:25/00:36/08:21,
+  info 0x700/0x400/0xa00) were this same backend's, fixed by the CB1/stale-page/kd_udiv commits; this is
+  its next.
+- **Next A/B (one line, no shader work):** put `if (elements != 0u) return 0;` back -- the elements to the
+  compute path again -- same save, field, > 60 s. **Lives** -> the raster element path is the faulting
+  side; then `hd_2d_dump=on` on the card makes `queue_died` write the faulted compose list
+  (`dumpNNN-cmd.bin`, 29 Nov 20:00) and the bound handle names the element. **Dies the same way** -> the
+  fault is in the compute path's field elements after all, and the list dump is the next step either way.
+  (`hd_2d_gl=off` in settings.ini is the build-free, slower form of the same test.) No dump was written by
+  the three deaths: `hd_2d_dump=off` on the card.
+- Card: khdays.nro unchanged (**c1e25abe**, md5 re-verified). **`noscreens` removed** with its `._`
+  sidecar -- the facade is on again. Nothing committed: this file (and the 19:56 entry) are the working
+  tree's; `docs/ROADMAP-30FPS-720P.md` carries a 2-line change from before this entry.
+
+## 3 Dec 21:20 — the fix built and deployed: the field's elements back on the compute path (NRO 833d92fe, DEPLOYED; backup c1e25abe)
+
+- **The change, one rule:** `khdays_gl2d_can` (gl2d_switch.c) refuses element-bearing frames again
+  (`elements != 0` goes back to the compute path). The rule of 7234e4bd (14:28, `elements > 128`) is, by
+  elimination, what killed the field: the git log names it the one GPU-side change between the last
+  field-proven build (16e31e25, 10:25 -- the field 154 s at 10:52 and 11:10) and c1e25abe besides the
+  overlay screens, and the 20:43 noscreens run took the screens out and died the same. Element-free
+  frames (the title, the menus) stay on the raster path: two days of them without a fault. The field
+  goes back to the compose of the morning builds (its elements on the compute path, `hd_2d_quads` as
+  before) -- slower than the 14:28 rule meant it to be, and alive: a GPU fault costs the process ~6 s
+  later whatever the port does (the 20:43 section), so the rule's speed is bought with the session.
+- **What the fix does NOT do: name the address-0 read.** By inspection every storage-buffer slot the
+  elements draw declares is bound (bindings-check), every bind's address is non-zero (hd's `make_block`
+  makes the new block before destroying the old; `khdays_compose2d_nx_submit` refuses `hd.size == 0`;
+  every area has its pages), the sprites' window pass never comes without its colour pass
+  (render2d.c:339), and the corner, sprite and element vertex buffers and their index buffers all carry
+  real addresses. So the NULL is value-driven inside an element-bearing frame's draws -- the layers
+  reading the left-out words, the sprites under `KD_LEFT_OUT`, the elements, the stack over their fold
+  -- and the faulted list is what names it: `hd_2d_dump=on` on the card, `dumpNNN-cmd.bin` at the
+  fault. The 128-record test rule goes back only after that read.
+- **Diagnostics, so the next fault names its draw whatever hd_2d_dump says:** gl2d counts its frame's
+  draws by program in `hook_draw` (`khdays_gl2d_describe`: layer draws, sprite passes, element
+  records), and `queue_died` logs, before its give-up, `gpu2d: the faulted compose: the raster path
+  took e0 and e1` (or `e0`, `e1`, `no engine`)`; elements e0 N, e1 N; the last raster frame: ...`.
+- Gates: tls-check PASS (263 sites), dksh-check PASS (60 modules), bindings-check PASS (7 stages); the
+  build is clean (no warnings). Card: khdays.nro = **833d92fe** (md5 833d92fee65423e9f8d77b5d735d455c,
+  one sequential backup -> copy -> md5 chain; backup khdays.nro.bak-c1e25abe verified), present.log ->
+  .prev66 (the 19:56 and 20:43 sessions, both in `logs/sd-1203/`), the stray `._khdays.nro` removed.
+- **Next run:** the save, the field, > 60 s (the morning's runs stayed 154 s there). Expected: no
+  `[deko3d]` block in stderr, the field's text and HUD drawn by the compute path as on the morning
+  builds, the raster path still composing the title and the menus. **Dies the same way anyway** -> the
+  fault is not the raster elements': the new `the faulted compose:` line says what the raster took,
+  and `hd_2d_dump=on` gives the list. Not committed: this file, the three switch sources and the
+  pre-existing ROADMAP change are the working tree's.
+
+
+## 3 Dec 21:50 — the facade's lost uploads: kept and drained in bands (NRO e9196f6a, DEPLOYED)
+
+- Finishes the Cline session 1796330361794_ep2hd (stopped by its usage limit mid-edit). Its 21:27 run
+  of 833d92fe confirmed the gl2d fix (no queue-1 fault, 44 s of field, ended by Filippo) and showed
+  the camp's text/command buttons and the Panels grid blank: `screens: a pass's uploads went past
+  the 24 MB staging` -- refused uploads were dropped and their pixels freed by the callers.
+- The fix (screens_deko3d.cpp): `upload_texture` copies what fits now (`copy_rows`), keeps the rest
+  (`defer_upload`, a private copy of the picture) and each pass's start drains the queue in bands
+  (`drain_pending`). Added on review: any new upload or destroy of a texture first drops its kept
+  picture (`forget_pending`) -- else an older kept picture drained later would copy over a newer one.
+  The log's 120-pass line now says how many KB were kept.
+- Gates PASS (tls 263, dksh 60, bindings 7); card NRO e9196f6a (md5 e9196f6aad706c9c859d735d60a5781e),
+  backup khdays.nro.bak-833d92fe, present.log.prev67 = the 21:27 session (also logs/sd-1203/).
+- **Next run**: open the camp and the Panels screen: the text, command buttons and panel icons should
+  draw (maybe a frame or two late). Still open: the day card's "DAY" word (data verified correct by
+  Cline; needs this run's log + a capture) and the command menu (`hud_probe: defeated by version/scale`).
+
+## 3 Dec 22:45 — the e9196f6a run read: the Menu Overhaul's status page draws its picture but none of the overlay's own pieces (DIAG NRO 1dc23cd7, DEPLOYED)
+
+- The 21:48 screenshot (`sd-1203-2148.jpg`, log `logs/sd-1203-2148-present.log`, session log
+  `logs/sd-1203/session-2148.log`, card `present.log.prev68`): the story menu's status page. What shows is
+  the PICTURE pass's work only -- the pattern, the chara/deck plates (their four coloured bars are IN the
+  atlas piece, checked), Roxas's 3D model. Nothing of `draw_menu_own`: no option list, no MENU pill, no name,
+  stat words, numbers, description, prompt. `screens: 120 of 120 passes drew, 128604 quads` (1072 a pass):
+  the overlay RECORDS the draws, the screen never shows them. The 21:27 Panels screenshot's visible text is
+  the DS upper-screen card (the picture pass's), so no screenshot has ever shown an overlay-drawn piece.
+- The 21:27 verdict ("the staging refused the camp's text") was therefore incomplete: with the kept uploads
+  (e9196f6a, "82071 KB kept") the camp's pieces are still absent. Not the cause (or not the only one).
+- Checked by reading, not found: the overlay shaders (plain texture * colour), the vertex layout, the
+  deferral/drain code (sound as read), descriptor count (no "every slot" line), no SDL_Log from the screens
+  (load succeeded), no readback/rotation refusals. deko3d's bindRenderTargets has no fragment flush, the
+  facade never binds a depth-stencil state -- both open.
+- **Diag build 1dc23cd7** (md5 1dc23cd7e9f263566869fdfa0fd9a3ca, backup `khdays.nro.bak-e9196f6a`):
+  `screens_deko3d.cpp` -- the first geometry on each texture logs its size/descriptor/rows/first vertex
+  (`screens: diag geometry on ...`), and shows that texture's top-left 64x64 OPAQUE along the screen's top
+  (k-th at x = 8 + 72k, up to 10): a row of squares at the top = overlay draws reach the screen and what
+  the squares hold = what the GPU has of each texture (black/empty = the upload is lost). Every 120 passes:
+  `screens: diag textures: N live, M incomplete, pending K`; big uploads: `screens: diag upload WxH rows
+  a..b of H`. `overhaul_camp_screen.c`: `camp menu: diag ok/story/font/atlas/glyphs` and the frame's
+  scale/offset (SDL_Log -> the card's `logs/stderr-*.log`).
+- **Next run**: open the camp's status page, photograph it. (1) No squares at the top: the overlay's draws
+  do not reach the framebuffer at all -- suspect the facade's state (depth-stencil / a flush) vs the
+  picture's. (2) Squares, black: the textures' pictures never land -- the upload/deferral path. (3) Squares
+  with glyphs and pieces: the textures are fine, the pieces are drawn somewhere else (positions/target:
+  read the `diag geometry` positions and the frame line).
+
+## 4 Dec 00:05 — the 1dc23cd7 run's verdict: NO overlay draw reaches the screen (DIAG NRO cdb81000, DEPLOYED)
+
+- The 23:29 screenshot (`sd-1203-2329-diag.jpg`, logs in `logs/sd-1203-diag/`, card `present.log.prev69`)
+  is the camp's MAIN menu, and pixel-for-pixel the backdrop PICTURE (diffed against camp_backdrop.png:
+  only JPEG noise, the MENU pill's edges and the model box differ). The MENU pill, the frame, "munny" are
+  all IN camp_backdrop.png -- not overlay draws. So nothing the overlay draws has ever been seen.
+- What the diag lines cleared: every texture's picture lands (the deferral drains: `2048x1800 rows
+  0..1047` then `1047..1800`; `0 incomplete`, the two "incomplete" 1280x720 / 512x384 are render targets,
+  no upload by design); the layout loads (`camp menu: diag ok 1 story 1 ... font 768x102 atlas 2048x1800,
+  81 glyphs, 170 pieces, 24 texts`, frame scale 0.667); the font's glyph quads are emitted at sane places
+  (`diag geometry on 768x102 ... at 143,177 uv .250,.333 rgba 0 0 0 .70` = the shadow pass); the ROM
+  strings were read (no "not read" line). My corner squares showed once per texture only (a flaw in that
+  probe: `geom_said` made them a single transient frame) -- hence not in the screenshot.
+- Checked and NOT it: the samplers (4 made: nearest/linear x clamp/repeat; `texture_handle` picks
+  linear*2+wrap, so linear-clamp gets the repeat sampler -- a wrong wrap mode, harmless here), the
+  vertex layout (20-byte vertex, 3 attribs, as the present's own), the shaders (same declarations as
+  present.frag), no GPU error lines in the session log, deko3d does no L2 invalidation at submit but the
+  present's vertices use the same CpuUncached|GpuCached flags and draw.
+- **Diag build cdb81000** (md5 cdb81000f908b060c75ac2e66ddb2b0d, backup `khdays.nro.bak-1dc23cd7`; the
+  pre-diag NRO is still `khdays.nro.bak-e9196f6a`): EVERY pass, after the screens, on the framebuffer:
+  an opaque WHITE 64x64 square at the top right (the overlay's own white pixel through its own pipeline),
+  and up to 8 texture corners (64x64, opaque, the font's among them) along the bottom left.
+- **Next run**: any menu screenshot. (1) No white square: the overlay's draws never execute on the GPU --
+  the pipeline/state the facade binds (vs the picture's), the vertex buffer's address/slot, or the
+  shaders' dksh; then bind the PRESENT's shaders+state for the white quad to split it. (2) White square,
+  black corners: the texture path (descriptor set / handles). (3) White square and corners with content:
+  the screens' own draws are wrong (places, targets, clip) -- then log every quad's rect for one pass.
+
+## 4 Dec 00:15 — the cdb81000 verdict stands; the CANARY LADDER is deployed (DIAG NRO 7a5b7502)
+
+- The 23:39-23:41 run (screenshots 202612032340xx/2341xxxx, logs `logs/sd-1203-diag3/`, card
+  `present.log.prev70`): "there was nothing" -- no white square, again. And now stronger: intervals
+  of `screens: 63 of 120 passes drew, 57904 draws (57904 quads)` -- the camp menu screens' own
+  draws WERE recorded (load-menu → title → camp-menu in stderr), thousands of quads, plus the
+  every-pass white square, and not one pixel of it is on screen. The overlay's whole command
+  stream lands in the list and the GPU executes the list (the picture on the same list shows), so
+  something about the overlay's draws themselves is inert.
+- Static checks this round, all clean: overlay.vert's TGSI is sane (DCL IN[0..2], OUT
+  POSITION/GENERIC[0..1], simple MOVs; raw SASS in `build-diag/uam/`), the built dksh is
+  byte-identical to a fresh uam run (vert and frag), and deko3d's BindProgram/CodeSegMgr put every
+  shader in one device-wide code segment with per-block offsets -- no per-memblock code addressing
+  bug. The pre-entry region of overlay.vert's code (the driver's register header at code offset
+  0..0x30) differs from present.vert's only in ways its TGSI explains. Eye-diffing 128 bytes of
+  Maxwell SASS is a dead end: on-hardware bisection instead.
+- **Diag build 7a5b7502** (md5 7a5b7502604326d3bd5e6d8f3e00d522, backup `khdays.nro.bak-7a5b7502`;
+  the ladder's arena now stops 4 KB short of each 8 MB slot, that tail is the fixed canary region):
+  every pass, at pass end, ALL on the framebuffer:
+  - **A** white 64x64 at top right, y 8..72 (the overlay pipeline, the cycling arena) -- as before.
+  - **B** same, y 80..144, after rebinding EVERYTHING the pass binds (shaders, rasterizer, color
+    write, attribs, buffers, descriptor sets, target) from scratch.
+  - **C** same, y 160..224, after `barrier(None, Image|L2Cache)` -- L2 staleness of the arena.
+  - **D** same, y 240..304, vertices from a FIXED never-cycled region (last slot's tail).
+  - **E** (drawn by present_deko3d after the overlay pass, same list) a copy of the picture's quad,
+    top LEFT, y ~0.98..0.62 in clip, on the PRESENT's own shaders/state/vertex buffer.
+  - **F** just under E, y ~0.58..0.22, same present state but vertices in the OVERLAY's pool_data
+    (the fixed region +2048, no barrier).
+- Read any menu screenshot: B but not A → B's fresh rebind fixes it (state clobbered mid-pass);
+  C but not A → L2 staleness of the arena; A-D not but E shows → the list after the overlay is fine, overlay
+  state; E not → the overlay's recording breaks the whole rest of the list; E shows but F not →
+  the overlay's vertex MEMORY path (memblock/address/visibility); D+F vs A/C splits shaders
+  (D,F from the same fixed memory: D overlay-shaders, F present-shaders). NOTHING at all, not
+  even E, with the picture visible → the framebuffer/swapchain image itself.
+- present.log rotation: next free N is 71.
+
+## 4 Dec 00:40 — THE LADDER'S VERDICT: E and F VISIBLE, A-D DEAD → shaders vs vertex format (DIAG NRO d83465d8)
+
+- The 23:58 run (screenshot `sd-1204-0005-ladder.jpg`, `logs/sd-1204-diag4/`, card prev71): the top-LEFT
+  of the status page now shows TWO identical stacked miniature panels (pixel-art character + status
+  bars) = **E and F both drew**. E = the present's own shaders/state/vertex buffer, drawn AFTER the
+  overlay's pass on the same list; F = the same present shaders but vertices in the OVERLAY's own
+  pool_data arena, fixed region, NO barrier. So: the list after the overlay is FINE, the framebuffer
+  is FINE, the overlay's vertex MEMORY (pool, address, CPU→GPU visibility, no-L2-invalidate) is FINE,
+  state-after-overlay is FINE.
+- The top-RIGHT (A/B/C/D, the overlay's own shaders + 3-attrib 20-byte vertex format, four variants
+  including full rebind, L2 invalidate, fixed memory): all absent -- and their regions still show the
+  backdrop pattern's icons (max RGB 36-44), so not even a black/degenerate square landed. A dead
+  texture would have painted a black square; the texture path is not it either.
+- **Remaining suspects, exactly two:** the overlay's .dksh shaders (the 2 Dec 23:55 "silent
+  no-fragment SASS" class) vs the overlay's vertex FORMAT binding (3 attribs, the 4x8-Unorm colour
+  attrib, 20-byte stride -- F worked with 2 attribs/16 bytes). Everything else is cleared by
+  hardware evidence.
+- **Diag build d83465d8** (md5 d83465d80b2535917bb4709bacd505dc, backup `khdays.nro.bak-d83465d8`;
+  B/C/D/corners removed, A kept for continuity, fixed region now: G at +512, H's vertices at +1280,
+  F at +2048):
+  - **A** white square top right, y 8..72 (overlay shaders + overlay format) -- as before.
+  - **G** white square top right, y 80..144: the overlay's SHADERS + pool + white texture, but the
+    PRESENT's vertex format (2 attribs, 16-byte stride), vertices at the fixed region.
+  - **E** (as before) picture copy top left, y ~7..137.
+  - **F** (as before) picture copy top left, y ~151..281, overlay arena.
+  - **H** picture copy top left, y ~296..426 (clip 0.18..-0.18): the PRESENT's proven shaders, but
+    the OVERLAY's vertex format (3 attribs, 20-byte stride, colour 255s), vertices at fixed +1280.
+- **Read the next menu screenshot:** G visible + A dead → the 3-attrib/20-byte vertex format binding
+  is the killer (fix: rework the overlay's vertex format). G dead + H visible → the overlay's
+  shaders are the killer (then diff their control/entry words against present's and fix uam output).
+  Both G and H dead → the shaders AND something in the overlay's own bindings both (unlikely).
+  G and H both visible → the difference is per-draw state inside the real pass (blend/clip/target
+  sequencing), not format or shaders.
+- present.log rotation: next free N is 72.
+
+## 4 Dec 01:00 — G dead, H visible: the OVERLAY SHADERS are the killer (DIAG NRO 068f32a1)
+
+- The 00:09 run (screenshot `sd-1204-0009-gh.jpg`, `logs/sd-1204-diag5/`, card prev72): the left column
+  shows THREE identical stacked miniature panels = E, F and **H all drew** (row profile repeats with
+  period 144 px). So the overlay's 3-attrib/20-byte vertex format binding is INNOCENT — the present's
+  shaders draw fine over it. Right column: **G dead** (overlay shaders + present's clean 16-byte
+  format), A dead as always, regions still showing the backdrop's icons.
+- Static round on the shaders: dksh layout decoded exactly (control 0x100, code at 0x100, entry 0x30,
+  the "uam" name string at code+0, real SASS from code+0x80); program headers of all four shaders are
+  structurally identical (cb1 0/0, scratch 0, same frag union words) EXCEPT num_gprs: overlay.vert 8,
+  overlay.frag 6 vs present.vert/frag 4/4. TGSI of all four is sane and overlay.vert's POSITION path
+  is instruction-identical to present.vert's. The shader-pair difference vs present: a 3rd attribute
+  (vec4 colour), a 2nd vec4 varying, one MUL in the frag, and the gprs counts. bind_blend checked
+  correct (NONE disables blending properly) — the blend state was never the killer.
+- Remaining suspects: the overlay shaders' SASS (uam lowering) — OR the overlay's sampler descriptors
+  (E/F/H used the present's samplers; A/G/B and all the screens' draws sample through the overlay's).
+- **Diag build 068f32a1** (md5 068f32a1a74083c6ae8b30240bac241c, backup `khdays.nro.bak-068f32a1`;
+  fixed region map: G +512, M1 +640, M2 +1024, K +1144, H +1280, N +1440, F +2048):
+  - **A** white square top right y 8..72 (overlay pair) — dead baseline.
+  - **G** white square y 80..144 (overlay pair, present format) — dead baseline.
+  - **M1** y 160..224: present.vert + overlay.frag (present format) — dead = overlay.frag guilty.
+  - **M2** y 240..304: overlay.vert + present.frag (overlay format) — dead = overlay.vert guilty.
+  - **K** y 320..384: the overlay pair with num_gprs patched 8/6→16/16 (loaded as separate dk::Shader
+    objects at load time, header word at dksh+0x20) — alive = uam under-declared the register file,
+    and the FIX is to patch the headers.
+  - **E/F/H** left column picture copies (controls, alive).
+  - **N** left column below H (clip y -0.22..-0.58): the present's whole pipeline but the OVERLAY's
+    sampler descriptor set bound — dead/garbage = the overlay's samplers are the killer; identical to
+    E = samplers innocent, shaders convicted.
+- Read: M1/M2 split which shader; K is a direct fix candidate; N clears or convicts the samplers. If
+  M1+M2 are BOTH visible, the pair only fails together (linkage/interface) — restructure the
+  interface (single varying) next.
+- present.log rotation: next free N is 73.
+
+### 4 Dec — ROOT CAUSE of the invisible overlay: a ZEROED colour-write mask (NRO 1af82f4b)
+- The 068f32a1 run (logs/sd-1204-diag6): E, F, H, N visible; A, G, M1, M2, K dead (not even a black
+  square). N alive = the overlay's samplers innocent. M1/M2/K were invalid anyway (degenerate
+  triangles: vertex 2 = 0, 4 = 3; x used `1 - 2*72*c2x`). Overlay dksh decoded: SASS/SPH correct, no cb1.
+- **The cause**: the overlay pass bound `cmdbuf.bindColorWriteState({})`. The parameter is the C
+  `DkColorWriteState`, so `{}` is `masks = 0`: every colour channel write-disabled. Every draw after
+  it (the menus AND the A/G/M/K canaries) ran faultlessly and wrote nothing. E/F/H/N lived because
+  the present rebinds its own `color_write`. The "shaders convicted" verdict was wrong: shaders and
+  the mask were always bound together.
+- Fix: `cmdbuf.bindColorWriteState(dk::ColorWriteState{})` (the C++ wrapper's ctor sets 0xFFFFFFFF).
+  Lesson: with deko3d never pass `{}` for a state struct; use the `dk::` C++ type.
+- Deployed **1af82f4b** (backup khdays.nro.bak-068f32a1), cmp OK, synced, mods staged; present.log ->
+  prev73 (next N 74). Diags still in: expect the white square A (and G) at top right, E/F/H/N top
+  left, and the menus drawn. After confirmation: strip the diags and commit.
+
+### 4 Dec 00:45 — colour-write fix CONFIRMED on hardware; diags stripped (NRO 8c4807f0); panel-icons test armed
+- 1af82f4b run (logs/sd-1204-fixed): the day card, camp, status and Panels pages all draw. The fix holds.
+- All diag code removed: A/G/M1/M2/K, texture/upload logs and corner probes (screens_deko3d.cpp);
+  E/F/H/N plus the diag accessors (present_deko3d.cpp, screens_deko3d.h, both reverted to HEAD);
+  the "camp menu: diag" lines (overhaul_camp_screen.c, reverted). Deferred uploads and the fix kept.
+- Still open: the Panels page's grid shows empty squares, with no placed-panel icons. This is the OLD
+  bug (1 Dec 17:10–19:10): the icons are DS 3D quads (Ov025_DrawMenuQuad), not the overlay.
+  Its step 1 was never run, so it is armed now: `native3d = off` appended to settings.ini (marked TEST).
+  Icons back -> native3d's handling of the grid quads; still missing -> step 2 `gpu3d = off`.
+- Deployed **8c4807f0** (backup khdays.nro.bak-1af82f4b), cmp OK, synced; present.log -> prev74.
+  REMOVE the `native3d = off` line after the run.
+
+### 4 Dec — the panel-grid icons: ROOT CAUSE by reading (the gpu3d = off test would have lied); fix built (NRO see below)
+- Built and DEPLOYED **7d61e786** (backup khdays.nro.bak-8c4807f0; cmp OK, synced; settings.ini untouched,
+  `gpu3d = on`). Test: camp menu -> Panels page with placed panels. Look for the log line "gpu2d: engine A
+  composed whole with its 3D from layer3d" (once) and the icons in the grid. Rollback = the backup.
+- The game DOES emit the icon quads: decomp `Ov025_DrawGridMenu` draws one quad per *active* cell (cursor, 9
+  column headers, 8 row headers, 40 cells), so the log's "2 polys" is exactly Potion + Fire. raster3d draws them.
+- Why they never reach the card: `onescreen.c camp_cards` sets `lower_whole` + `hide3d_all` -- the 3D must come
+  INSIDE engine A's compose. The PC composes engine A non-split and reads the raster targets (`source3d = 2`,
+  gfx_render.c `whole_a`). The Switch's compose reads `p->layer3d` (compose2d_deko3d.c `source3d = 1`), and
+  display.c `draw_3d_for_next` memsets layer3d whenever WANT_3D is set ("the window draws the 3D itself").
+  `gpu3d = off` does NOT clear WANT_3D on the Switch (window_switch.c `khdays_host_frame_wants`), so that run
+  would still have shown empty squares and blamed the capture side. Not run; settings.ini untouched.
+- Fix (Switch only, mirrors the PC): new want `KHDAYS_WANT_LAYER3D` -- onescreen_switch.c sets it from the
+  frame's `composition.lower_whole` (sticky, via `khdays_onescreen_switch_lower_whole`), display.c then runs the
+  software 3D into layer3d as without WANT_3D (a 2-poly list: cheap); compose2d_deko3d.c composes engine A
+  WHOLE (`KDF_SPLIT` cleared, `KD_MASTER` 0, as gfx_render.c's whole_a) for those frames, `once`/quads/gl2d kept
+  off for it; the CPU `compose_engine` the same form. Log once: "gpu2d: engine A composed whole with its 3D from
+  layer3d". Expected: the Panels card shows the icons (DS-resolution, 1x inside a 2x compose). First frame of
+  the page may lack them (the want reaches the game's thread a VBlank later). Exiting the page: one frame where
+  the split compose sees a filled layer3d = the PC's normal path.
+- The status page's "Panels" preview is NOT this: `overhaul_camp_screen.c story_panels` draws the overhaul's own
+  icons from the game's grid (`v->panel`, `place panels 1436 352 240 384`, 5x8 of 48) while the plate art
+  (status_plate.png) has squares only in its lower rows; the icons sit at grid row 0 (cells 0/3/4). Same code on
+  the PC: compare there before calling it a bug.
+
+### 4 Dec 00:50 — MESSAGE FOR THE NEXT AGENT: panel-grid icons still missing; native3d cleared; gpu3d = off armed
+- Run 00:46 (8c4807f0, `native3d=off` confirmed in the log's settings line; evidence in
+  logs/sd-1204-native3doff/): the four screen clones and the test squares are GONE (the strip worked).
+  The Panels page's grid (the DS lower screen inside the overhaul's frame) still shows EMPTY squares
+  while the list says Potion 1/3 and Fire 1/2 are placed. So **native3d is NOT the cause.**
+- Hint: the status page's small "Panels" preview DOES show 3 icons, but in a row ABOVE its grid
+  (screenshot s-2026120400484200.jpg). Check whether the overhaul draws that preview itself
+  (overhaul_camp_screen.c story_panels / panels_*) and whether its icon y offset is wrong. It may be a
+  second, separate bug.
+- gpu3d logs: the menu's 3D list is only **2 polys** ("a menu's 3D (2 polys...)"), and raster3d drew
+  "2 polys" in one window. A grid with placed icons should be more quads. Check whether the game
+  even emits the icon quads (g3d capture / display.c) before blaming the renderer.
+- **Armed now: step 2, `gpu3d = off`** — REVERTED at the user's request (00:51): settings.ini is back
+  to its original (`gpu3d = on`, no native3d line). The step-2 test is NOT armed; arm it only if Filippo agrees.
+  (present.log was rotated to prev75.)
+  Icons back -> the Switch GPU 3D path (raster3d / one-screen placement placed_list, a_upper, x3d_at).
+  Still missing -> the shared side (capture/list, display.c, g3d) or the overhaul's lower-screen
+  framing. Reproduce on the PC build before touching Switch code.
+- (If armed later: `gpu3d = off` also turns off hd_graphics.)
+- Uncommitted, all green on hardware: the colour-write fix, deferred uploads, Cline's gl2d crash fix,
+  the diag strip. Not committed: ask Filippo. Leave docs/ROADMAP typo and the decomp submodule alone.
+
+## 4 Dec — Panels slots: unlocked vs locked squares look the same (OPEN)
+- After the layer3d/whole_a fix the icons show. Measured cell brightness (09:45 shot): unlocked rows 0-2 = 16, locked rows 3-7 = 21 (barely different, maybe inverted). Before the fix: all 16.
+- Evidence: logs/sd-1204-panels/ (shot, video frames, crops, present.log).
+- ARMED on the card (settings.ini backup: settings.ini.bak-0412): hd_2d_dump = capture, hd_2d_quads = off, hd_2d_once = off (new line at the end). present.log rotated to prev76.
+- Next: copy the new dumps from the card's logs/, run tools/tests/frame_diff.c on the Panels frame, and inspect engine A's desc (BLDCNT/BLDALPHA, windows, 3D alpha). Suspects: Switch whole_a always sets KDF_FINE (the PC only sets it when the 3D is fine); source3d 1 vs the PC's 2.
+- Minor bug: compose2d_deko3d.c submit computes quads_any with the previous submit's whole_a.
+- RESTORE after the run: cp settings.ini.bak-0412 settings.ini.
+
+## 4 Dec 10:30 — Panels slots: ROOT CAUSE + fix deployed (fa454dc4, backup .bak-7d61e786)
+- Capture (logs/sd-1204-capture, dump008): the game draws the LOCKED slots as 3D grey quads (layer3d 0x1f171515); unlocked slots have no 3D (black BG).
+- layer3d is the software 3D's 6-bit DS colour, but whole_a always set KDF_FINE, so the compose read it as 8-bit RGB: ~4x too dark (grey 82 -> 21, near the black 16).
+- Fix: whole_a clears KDF_FINE when KDF_BG0_IS_3D (compose2d_deko3d.c write_desc + onescreen_switch.c compose_engine), as gfx_render.c does. Also quads_any now uses this submit's whole_a.
+- Card restored: settings.ini from .bak-0412 (capture off). present.log -> prev77.
+- To test: Panels page; locked rows should be clearly grey, the icons' colours brighter. Rollback = .bak-7d61e786.

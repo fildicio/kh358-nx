@@ -5,14 +5,17 @@
 #include "sequence_switch.h"
 
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
 
 void log_present(const char *format, ...);
+int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 
 #include "../../gfx/sequence_image.h"
 #include "../../runtime/mods/textures.h"
+#include "switch_sys.h"
 
 typedef struct {
     float r, g, b, a;
@@ -316,6 +319,112 @@ static uint32_t version_of(uint32_t id)
     return id == 0xffffffffu ? 0u : khdays_textures_version((int)id);
 }
 
+/* The picture being drawn, as draw_rows reads it (the window thread and the helper alike). */
+static struct {
+    Pic face, hd_face, mask;
+    float scale;
+    uint32_t *out;
+    int width, height, stride;
+    uint32_t count, insert, radar;
+} rows;
+
+/* Rows `first`, first + step, ... of the picture: each texel the program's quads in order, only those
+ * whose box holds the row looked at (the same texels as testing them all). */
+static void draw_rows(int first, int step)
+{
+    uint32_t active[KSI_MAX_QUADS];
+    const uint32_t count = rows.count, insert = rows.insert;
+    for (int y = first; y < rows.height; y += step) {
+        const float aty = (float)y + 0.5f;
+        uint32_t n = 0;
+        for (uint32_t q = 0; q < count; ++q) {
+            if (y >= quads[q].y0 && y <= quads[q].y1) {
+                active[n++] = q;
+            }
+        }
+        for (int x = 0; x < rows.width; ++x) {
+            const float atx = (float)x + 0.5f;
+            uint32_t depth = 0;
+            int inserted = 0;
+            C4 colour = {0.0f, 0.0f, 0.0f, rows.radar != 0 ? 255.0f : 0.0f};
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t q = active[i];
+                C4 src;
+                uint32_t blend;
+                if (!inserted && insert != 0 && q >= insert - 1u) {
+                    colour = text_over(colour, atx, aty, rows.face, rows.hd_face);
+                    inserted = 1;
+                }
+                if (sample(q, x, y, atx, aty, &depth, &src, &blend)) {
+                    colour = blend_with(colour, src, blend);
+                }
+            }
+            if (insert == 0 || (!inserted && insert - 1u <= count)) {
+                colour = text_over(colour, atx, aty, rows.face, rows.hd_face);
+            }
+            if (rows.radar != 0) {
+                colour.a *= radar_alpha(atx / rows.scale, aty / rows.scale, rows.mask);
+            }
+            rows.out[(size_t)y * (size_t)rows.stride + (size_t)x] = pack(colour);
+        }
+    }
+}
+
+/* seq_split: a helper on the third core drawing the odd rows while the window thread draws the even */
+static pthread_mutex_t helper_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t helper_go = PTHREAD_COND_INITIALIZER, helper_done = PTHREAD_COND_INITIALIZER;
+static unsigned helper_given, helper_finished;
+static int helper_state; /* 0 not started, 1 running, -1 would not start */
+
+static void *helper_main(void *unused)
+{
+    unsigned seen = 0;
+    (void)unused;
+    khdays_switch_sys_pin(2, "the HUD's helper");
+    for (;;) {
+        pthread_mutex_lock(&helper_lock);
+        while (helper_given == seen) {
+            pthread_cond_wait(&helper_go, &helper_lock);
+        }
+        seen = helper_given;
+        pthread_mutex_unlock(&helper_lock);
+        draw_rows(1, 2);
+        pthread_mutex_lock(&helper_lock);
+        helper_finished = seen;
+        pthread_cond_broadcast(&helper_done);
+        pthread_mutex_unlock(&helper_lock);
+    }
+    return NULL;
+}
+
+static int helper_start(void)
+{
+    if (helper_state == 0) {
+        pthread_t thread;
+        helper_state = pthread_create(&thread, NULL, helper_main, NULL) == 0 ? 1 : -1;
+        log_present(helper_state > 0 ? "seq: the HUD's pictures drawn by two cores (seq_split)"
+                                     : "seq: the HUD's helper would not start: one core draws");
+    }
+    return helper_state > 0;
+}
+
+static void helper_run(void)
+{
+    pthread_mutex_lock(&helper_lock);
+    ++helper_given;
+    pthread_cond_signal(&helper_go);
+    pthread_mutex_unlock(&helper_lock);
+}
+
+static void helper_wait(void)
+{
+    pthread_mutex_lock(&helper_lock);
+    while (helper_finished != helper_given) {
+        pthread_cond_wait(&helper_done, &helper_lock);
+    }
+    pthread_mutex_unlock(&helper_lock);
+}
+
 static void draw_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
@@ -361,36 +470,23 @@ static void draw_image(const KhdaysSequenceImage *image)
             khdays_textures_read_begin((int)hd_face_id);
         }
     }
-    const Pic face = pic(face_id), hd_face = pic(hd_face_id), mask = pic(radar - 1u);
-    const float scale = number(KSI_SCALE);
-    uint32_t *out = khdays_textures_change_begin((int)output);
-    for (int y = 0; y < height; ++y) {
-        const float aty = (float)y + 0.5f;
-        for (int x = 0; x < width; ++x) {
-            const float atx = (float)x + 0.5f;
-            uint32_t depth = 0;
-            C4 colour = {0.0f, 0.0f, 0.0f, radar != 0 ? 255.0f : 0.0f};
-            for (uint32_t q = 0; q <= count; ++q) {
-                if (insert == q + 1u) {
-                    colour = text_over(colour, atx, aty, face, hd_face);
-                }
-                if (q == count) {
-                    break;
-                }
-                C4 src;
-                uint32_t blend;
-                if (sample(q, x, y, atx, aty, &depth, &src, &blend)) {
-                    colour = blend_with(colour, src, blend);
-                }
-            }
-            if (insert == 0) {
-                colour = text_over(colour, atx, aty, face, hd_face);
-            }
-            if (radar != 0) {
-                colour.a *= radar_alpha(atx / scale, aty / scale, mask);
-            }
-            out[(size_t)y * (size_t)r->width + (size_t)x] = pack(colour);
-        }
+    rows.face = pic(face_id);
+    rows.hd_face = pic(hd_face_id);
+    rows.mask = pic(radar - 1u);
+    rows.scale = number(KSI_SCALE);
+    rows.out = khdays_textures_change_begin((int)output);
+    rows.width = width;
+    rows.height = height;
+    rows.stride = r->width;
+    rows.count = count;
+    rows.insert = insert;
+    rows.radar = radar;
+    if (khdays_switch_settings()->seq_split && helper_start()) {
+        helper_run(); /* the odd rows there, the even ones here */
+        draw_rows(0, 2);
+        helper_wait();
+    } else {
+        draw_rows(0, 1);
     }
     khdays_textures_change_end((int)output);
     if (faces) {
@@ -462,9 +558,9 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
         log_present("seq: the HUD's own pictures: %u of the calls drew again (%u skipped), the whole pass "
                     "%.2f ms each frame (its worst %.2f), the drawing %.2f ms each one drew (its worst "
                     "%.2f: output %u, %ux%u, %u quads), the hashes %.3f ms each frame",
-                    seq_drawn, seq_skipped, seq_frame_ms / 300.0, seq_frame_worst,
-                    seq_drawn != 0 ? seq_ms / (double)seq_drawn : 0.0, seq_worst_ms, seq_worst_output,
-                    seq_worst_w, seq_worst_h, seq_worst_count, seq_hash_ms / 300.0);
+                    seq_drawn, seq_skipped, seq_frame_ms / 0.3, seq_frame_worst * 1000.0,
+                    seq_drawn != 0 ? seq_ms * 1000.0 / (double)seq_drawn : 0.0, seq_worst_ms * 1000.0,
+                    seq_worst_output, seq_worst_w, seq_worst_h, seq_worst_count, seq_hash_ms / 0.3);
         seq_frames = 0;
         seq_drawn = seq_skipped = 0;
         seq_ms = seq_hash_ms = seq_frame_ms = seq_frame_worst = seq_worst_ms = 0.0;

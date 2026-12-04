@@ -136,6 +136,7 @@ typedef struct {
     int hd_2d_text;       /* hd_2d_quads' over-picture quads (the text) drawn apart at hd_scale, over the 2D at
                              hd_2d_scale (compose2d_deko3d.c, onescreen.comp) */
     int kh2_pause; /* the Menu Overhaul's KH2-look pause (modern_pause.c); off: the game's own DS pause */
+    int seq_split; /* the KH2 HUD's CPU drawing (sequence_switch.c) shared with a helper on core 2 */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

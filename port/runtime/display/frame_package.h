@@ -31,6 +31,10 @@ enum {
     KHDAYS_WANT_2D = 1 << 3,          /* the port's own 2D: the screens' descriptions and what they read */
     KHDAYS_WANT_MOVIE = 1 << 4,       /* the 2D may show a movie's picture (video.h): composed in 8 bits */
     KHDAYS_WANT_SITUATION = 1 << 5,   /* the one-screen picture's inputs */
+    KHDAYS_WANT_LAYER3D = 1 << 6,     /* the software 3D's picture too (layer3d), though the window draws the 3D
+                                       * itself: the host composes engine A's screen WITH its 3D for a card (the
+                                       * story's Panels page, onescreen.c's lower_whole), and reads the 3D there
+                                       * from layer3d -- the Switch, whose compose has no raster targets to read */
 };
 
 /* KHDAYS_WANT_2D: the memory the screens' layers and sprites read (as the

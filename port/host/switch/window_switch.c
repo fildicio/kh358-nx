@@ -33,6 +33,7 @@ void log_present(const char *format, ...);
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
 void khdays_onescreen_switch_flush(void);
 int khdays_onescreen_switch_hd_scale(void);
+int khdays_onescreen_switch_lower_whole(void);
 
 /* The static profile the ported screens read (devices_switch.c): filled once, at host start. */
 void khdays_devices_switch_init(void);
@@ -589,7 +590,11 @@ int khdays_host_frame_wants(void)
      * two-screen present (the wants 0 the port ran before the composer) over what settings.ini
      * says (screens = two): a console that shows the composer wrong needs no rebuild, and no file
      * edit either, to go back. */
-    return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION)
+    /* KHDAYS_WANT_LAYER3D: the last composition showed the lower screen whole with its 3D in it (the story's
+     * Panels page's card), so the software 3D draws layer3d for the compose as well (display.c's
+     * draw_3d_for_next): the page lasts many frames, the first without its icons. */
+    return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION |
+                              (khdays_onescreen_switch_lower_whole() ? KHDAYS_WANT_LAYER3D : 0))
                            : 0;
 }
 

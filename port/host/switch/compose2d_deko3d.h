@@ -23,6 +23,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
  * the images): its images are made for it at the first submit, so it is said before. */
 void khdays_compose2d_nx_largest(int scale);
 
+/* The composition shows the lower screen whole with its 3D in it (onescreen.c's camp_cards: lower_whole, the
+ * story's Panels page's card): from now on engine A -- when it is the lower screen -- is composed whole, its 3D
+ * in it read from the package's layer3d (gfx_render.c's whole_a), not in the split form. Set before each submit
+ * from the frame's own composition (onescreen_switch.c, after khdays_onescreen_prepare). */
+void khdays_compose2d_nx_whole_a(int on);
+
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */

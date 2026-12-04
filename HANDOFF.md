@@ -4234,3 +4234,11 @@ card-wide table below is from every `stderr-*.log` still on the card.
   hd_2d_dump = capture. Ask: a cutscene pause held ~60 s, a day card. Reads: is the rim gone with quads off
   (quads/left-out bug) or not (compose left-out bug); the capture's left-out bits and layers say which.
   The HD PACK and the Overhaul ship the same layouts/pause/*.png (same md5); no HD tiles for etcicon.
+
+### 4 Dec 20:09: the flashes found (597fbeb7) -- logs/sd-1204-2009
+- Shots 200459-200502 (opening credits, mv/802.mods): the movie at 2/3 on the right (171x128 at 171,32 = side
+  by side), then 4:3 with blue bands. Cause: composition.c's common rule picks upper / lower / side by side
+  from `situation.content`, which onescreen.c re-measured every frame (16x12 grid "not all alike") and took
+  without a log; fades flipped it. Fix: `steady_content` holds a new value for 30 packages; a scene change takes it at once.
+  Not hd_3d_clip_tiles (no clip volumes in a movie). The debug boot's dumps did not catch the pause (taken every 900).
+- SD back to the play settings (settings.ini.bak-1950), present.log.prev93; NRO 597fbeb7 (previous khdays.nro.bak-80affca3).

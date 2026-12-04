@@ -4197,3 +4197,10 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Clip tiles in play: 9.5-23 ms of compute per clip frame (1.9-3.7% of tiles).
 - SD `hd_2d_drop = off`. Text at 3x (`hd_2d_scale = 3`) would cost ~2.25x the 2D (~60 ms in dialogs): not affordable
   with compose2d. The real fix for sharp text: draw the text separately at full resolution over the picture.
+
+### 4 Dec 19:05: hd_2d_scale = 3 test (logs/sd-1204-1904, SD present.log.prev90)
+- User: the text is finally sharp ("the real text"), but the speed is a disaster.
+- Log: the 2D's own GPU time is 44.8-67.0 ms a frame at 3x (29.8 average over 300 frames; dots pass 5.24), against
+  26-31 ms at 2x; whole frame 38-44 ms on the window thread. SD back to `hd_2d_scale = 2`.
+- Next candidate: the text overlay. Compose the 2D at 2x without the text elements, then draw the text elements
+  (HD font canvases) as quads over the final picture at 3x (see the hd_2d_quads "elements as quads" work).

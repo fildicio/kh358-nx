@@ -21,6 +21,7 @@
  * way (khdays_nx_make_block), their descriptors in ninety-six slots of the same CPU block. Nothing
  * here clears with dkCmdBufClear (stock deko3d leaks it); SDL_RenderClear is a full-target quad. */
 #include "screens_deko3d.h"
+#include "switch_sys.h"
 
 #include <switch.h>
 
@@ -821,7 +822,9 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
         glove |= khdays_camp_screen_draw(&r);
         glove |= khdays_shop_screen_draw_over(&r);
         khdays_mod_screen_draw(&r);
-        khdays_movie_pause_draw(&r);
+        if (khdays_switch_settings()->kh2_pause) {
+            khdays_movie_pause_draw(&r); /* off: never ready, so the game draws its own DS pause */
+        }
         if (backend.quads != before) {
             ++backend.drew;
         }

@@ -4116,3 +4116,12 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - **NEXT (one boot):** field -> pause menu (Holo-Missions) -> close -> wait ~20 s in the field (both ab turns)
   -> screenshot. Then read `ui text: text_diag:` lines in present.log: they name the stale canvas and why it is
   placed; the fix goes in text.c's ownership/invalidate path, not gl2d.
+
+### 4 Dec 15:55 -- stale menu panels: cause found, fix d31f36c1 (NRO a69fbe70) deployed, untested
+- 15:40 run (logs/sd-1204-1540, local only): the leftovers showed on both the raster turn and the compute turn,
+  so gl2d is not the cause. text_diag: dead = 0 everywhere, and the text canvases match VRAM.
+- Cause: the Switch passed source3d 1 in the one-screen split form. The GPU 3D leaves layer3d zero (display.c
+  draw_3d_for_next), so kd_split read a3 = 0, counted the 3D transparent and showed the menu's leftover BG
+  content behind it. The DS's opaque 3D hides that content. The PC passes 0 there (gfx_render.c:1744).
+- Fix: source3d 0 for split (compute, gl2d raster, CPU pass with layer3d NULL). Only engine A whole keeps 1.
+- To test: open and close the menu in the field, and also the pause menu (shade fix 825108b0 still unverified).

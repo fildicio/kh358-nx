@@ -1404,7 +1404,10 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     /* the 2D at N (the mods' HD tiles and elements sharp) where it costs little: a menu, its 3D a few
      * polygons; the field's 2D (recomposed each frame, 16 times the dots at 4x) stays the DS's */
     const int hd_2d = khdays_switch_settings()->hd_2d;
-    const int scale2d = hd_2d == 2 || (hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS)) ? hd_scale2d() : 1;
+    const int scale2d = (hd_2d == 2 || (hd_2d && (!has3d || p->list3d.npolys <= HD_2D_POLYS))) &&
+                                !khdays_compose2d_nx_slow()
+                            ? hd_scale2d()
+                            : 1;
 
     double split = at;
     (void)settled;

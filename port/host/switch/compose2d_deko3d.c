@@ -2122,6 +2122,55 @@ static void queue_died(void)
     give_up("the GPU's queue is in deko3d's error state (a fault; nothing more is handed to it)");
 }
 
+/* hd_2d_drop: a 2D at N over DROP_MS three frames running (or DROP_ONCE_MS once) is composed at 1x until the
+ * scene is light again: its 1x time times what N cost it then (the first 1x frame's ratio, at most N squared:
+ * the dots pass does not grow with N) stays under RECOVER_MS for quiet_needed frames running; each drop doubles
+ * quiet_needed (up to 16x), so a scene on the edge cannot flap. */
+#define DROP_MS 20.0
+#define DROP_ONCE_MS 50.0
+#define DROP_RECOVER_MS 16.0
+#define DROP_QUIET 60
+static struct {
+    int slow, slow_frames, quiet, trips, scale, need_ratio;
+    double at_n, ratio;
+} drop;
+
+static void drop_watch(double ms, int scale)
+{
+    if (!khdays_switch_settings()->hd_2d_drop) {
+        drop.slow = 0;
+        return;
+    }
+    if (!drop.slow && scale > 1) {
+        drop.slow_frames = ms > DROP_MS ? drop.slow_frames + 1 : 0;
+        if (ms > DROP_ONCE_MS || drop.slow_frames >= 3) {
+            drop.slow = 1;
+            drop.slow_frames = 0;
+            drop.quiet = 0;
+            drop.scale = scale;
+            drop.at_n = ms;
+            drop.need_ratio = 1;
+            drop.trips += drop.trips < 4;
+            log_present("gpu2d: the 2D at %dx took %.1f ms on the GPU: the 2D at 1x until %d quiet frames", scale, ms,
+                        DROP_QUIET << (drop.trips - 1));
+        }
+    } else if (drop.slow && scale == 1) {
+        const double most = (double)(drop.scale * drop.scale);
+        if (drop.need_ratio) {
+            drop.need_ratio = 0;
+            drop.ratio = ms > 0.01 ? drop.at_n / ms : most;
+            drop.ratio = drop.ratio < 1.0 ? 1.0 : drop.ratio > most ? most : drop.ratio;
+        }
+        const double predicted = ms * drop.ratio;
+        drop.quiet = predicted < DROP_RECOVER_MS ? drop.quiet + 1 : 0;
+        if (drop.quiet >= (DROP_QUIET << (drop.trips - 1))) {
+            drop.slow = 0;
+            log_present("gpu2d: the 2D back at %dx (1x took %.2f ms, x%.1f: %.1f predicted, %d quiet frames)",
+                        drop.scale, ms, drop.ratio, predicted, drop.quiet);
+        }
+    }
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;
@@ -2197,6 +2246,10 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
     if (out_a != NULL && out_b != NULL) {
         memcpy(out_a, screens, SCREEN_BYTES);
         memcpy(out_b, screens + SCREEN_BYTES, SCREEN_BYTES);
+    }
+    if (nx.dispatched != 0) {
+        const uint64_t *own = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
+        drop_watch((double)(own[3] - own[1]) / 614400.0, nx.scale);
     }
     if (nx.dispatched != 0) {
         /* the GPU's own time for both engines (reports are {value, timestamp}, 614.4 MHz ticks) */
@@ -2279,6 +2332,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 
 /* The composition waited last's own stamps: its GPU start and end (614.4 MHz ticks; 0: not composed), for
  * onescreen_switch.c's timeline of the frame's three passes. */
+int khdays_compose2d_nx_slow(void)
+{
+    return drop.slow;
+}
+
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end)
 {
     const uint64_t *stamp =

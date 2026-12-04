@@ -41,6 +41,8 @@ const DkImage *khdays_compose2d_nx_image(int e);
 /* The composition waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not composed), for
  * onescreen_switch.c's timeline once khdays_compose2d_nx_wait has returned 1. */
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end);
+/* hd_2d_drop: the 2D at N too slow for the GPU lately, composed at 1x until the scene is light again */
+int khdays_compose2d_nx_slow(void);
 /* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */
 DkFence *khdays_compose2d_nx_fence(void);
 

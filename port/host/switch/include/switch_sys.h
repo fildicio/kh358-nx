@@ -59,6 +59,8 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
 /* Moves the calling thread to CPU core `core` (0-2 are the application's), says so in the log under
  * `who`; the core it then runs on, or -1. */
 int khdays_switch_sys_pin(int core, const char *who);
+/* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
+void khdays_switch_sys_cores_report(void);
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
@@ -138,6 +140,7 @@ typedef struct {
     int kh2_pause; /* the Menu Overhaul's KH2-look pause (modern_pause.c); off: the game's own DS pause */
     int seq_split; /* the KH2 HUD's CPU drawing (sequence_switch.c) shared with a helper on core 2 */
     int seq_gpu;   /* the KH2 HUD's pictures drawn by kh2_sequence.comp on the GPU, in the HD buffer */
+    int probe_log; /* session_log: also the text/HUD probes' lines (each one a stderr write on the game's thread) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -38,6 +38,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
  * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
 const DkImage *khdays_compose2d_nx_image(int e);
 
+/* hd_2d_text: the next submit draws the over-picture quads (the text) apart at N `n`, over a cleared image, when
+ * the 2D is coarser (0: into the 2D, as before). Consumed by that submit. */
+void khdays_compose2d_nx_text_next(int n);
+
+/* Engine `e`'s text drawn apart at N `n` (RGBA8: the quads' colour, premultiplied, and cover), NULL when its
+ * last composition did not draw it so (its text then in its 2D). */
+const DkImage *khdays_compose2d_nx_text(int e, int n);
+
 /* The composition waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not composed), for
  * onescreen_switch.c's timeline once khdays_compose2d_nx_wait has returned 1. */
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end);

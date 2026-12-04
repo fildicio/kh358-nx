@@ -4021,3 +4021,23 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - **NEXT:** run build 3ba88595 to confirm the UI is correct (panels no longer white) and the field
   does not crash. Then hunt the raster-elements white-panels bug (the fold-atlas draw's blend /
   palette / composite) before re-enabling the elements perf rule.
+
+## 4 Dec 13:01 — the white-panels bug is a SPRITE-PALETTE read, and the pause's black box is a logical-fill bug (both fixed offline, NRO 77705747)
+- **White panels = the sprite palette read as the BG palette.** `gl2d_elements.frag.glsl`'s indexed path always read
+  `pal16(texel & 0xff)` (the BG palette at 0) and pushed sprite-slot texels through `kd_ext_color` with a *layer's*
+  kind. But `kd_element_sprites` (compose.h:1205) reads `KD_PAL16(256u + (t & 0xff))` — the sprite/OBJ palette at
+  0x200 — and never walks the extended palette. Sprite-slot elements (portrait frame, map panel) got a wrong, often
+  white, colour. **Fix:** a sprite-slot early branch (`slot & 0x4u`) reads `pal16(256u + (texel & 0xff))`, skips ext.
+  The layer path was already a faithful port (checked every flag against compose.h). A correctness fix matching the
+  reference exactly.
+- **The pause's black box = `SDL_RenderFillRect(renderer, NULL)` under a 1920x1080 LETTERBOX logical presentation.**
+  `NULL` fills only the output's pixel size (1280x720) in *logical* units, so `draw_kh2`'s 50% KH2 shade stopped at
+  logical (0,0,1280,720) = window (853,480): the dark top-left went black under the dim while the bright wall stayed
+  lit (the 4 Dec pause shot). The panels' black tops were it overlapping them. **Fix:** `fill_logical()` fills the
+  logical bounds, dimming the whole scene. Confirmed by pixel scan: pure (0,0,0) box, sharp edge at x=852/y=479, the
+  scene behind undimmed — the exact 1280x720-in-1920x1080 signature.
+- Two INDEPENDENT bugs (different subsystems), committed separately for clean reverts. Offline gates PASS
+  (tls/dksh/bindings, NRO 77705747711ce9870a9c541666051b96). Both correctness, no perf claim yet.
+- **NEXT:** deploy and hardware-test both — the mission panel no longer white (needs elements on raster), the pause
+  scene uniformly dimmed. Then re-enable `elements > 128u` for the heavy-field <=10 ms win and run `hd_2d_gl = ab`.
+- Left alone (HANDOFF rule): ROADMAP's `did ` typo + the external/khdays-decomp submodule.

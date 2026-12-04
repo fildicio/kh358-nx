@@ -355,6 +355,26 @@ Vita-specific); what it contributed, in order of value to THIS migration:
   faults, `dumpNNN-cmd.bin` + `queue_died`'s summary name the draw. If it runs clean, the fix is
   proven and the overdue `hd_2d_gl = ab` A/B follows with the dump off.
 
+### 4 Dec (the panels' white + the pause's black box) — two separate bugs, both fixed offline
+- **The gl2d elements' white UI panels were a sprite-palette bug, not the layer path.** `gl2d_elements.frag.glsl`'s
+  indexed path always read `pal16(texel & 0xff)` — the **BG** palette — and routed sprite-slot texels through
+  `kd_ext_color` with a *layer's* `kind`. But `kd_element_sprites` (compose.h) reads `KD_PAL16(256u + (t & 0xff))` —
+  the **sprite/OBJ** palette at offset 0x200 — and never walks the extended palette. Sprite-slot elements (the
+  portrait frame, the map panel) took a wrong, often solid-white, colour. Fix: a sprite-slot early branch
+  (`slot & 0x4u`) reads `pal16(256u + (texel & 0xff))` and skips ext. The layer-indexed path was already a faithful
+  port (`pal16` ≡ `KD_PAL16`; `KET_OPAQUE/EXTENDED`, `KET_EXT_PAL_SHIFT`, `KES_DIRECT`, `KDL_EXT_SLOT_SHIFT` all match).
+- **The pause's black box was `SDL_RenderFillRect(renderer, NULL)` under a logical presentation.** `khdays_movie_pause_draw`
+  wraps the KH2 pause in `SDL_SetRenderLogicalPresentation(1920, 1080, LETTERBOX)`, and `draw_kh2`'s 50% shade did
+  `SDL_RenderFillRect(renderer, NULL)`. Under a logical presentation `NULL` fills only the output's own pixel size
+  (1280x720) read in *logical* units — so the shade stopped at logical (0,0,1280,720) (window 853x480), blacking the
+  dark top-left under the dim while the bright wall stayed lit. That hard 853x480 boundary is the 4 Dec pause shot's
+  "misplaced black box"; the panels' black tops were it overlapping them. Fix: `fill_logical()` queries the logical
+  bounds and fills them, dimming the whole scene as KH2's pause should. Pixel evidence: the box was pure (0,0,0) with
+  a sharp edge at exactly x=852/y=479 (the 1280x720-in-1920x1080 signature) and the scene behind was *undimmed*.
+- Both offline gates **PASS** (build 77705747711ce9870a9c541666051b96: tls-check, dksh-check, bindings-check). The
+  elements shader and the pause fill are independent (different subsystems), committed separately for clean reverts.
+  Hardware proof still owes: the mission panel no longer white (elements on raster), the pause scene uniformly dimmed.
+
 ### Gate 5's blockers (the current work, top first)
 1. **The address-0 read inside an element-bearing frame's raster draws — FIXED offline 4 Dec**
    (see the 4 Dec entry: the VAO/buffer off-by-one + the never-bind-zero guard, `elements > 128u`

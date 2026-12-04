@@ -122,7 +122,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* hd_2d_pre3d: dots proven 3D-only composed of the 3D alone; on, the ini lever turns it off */
     0,   /* hd_2d_split: the smaller specialised composes, off until the Switch tries them */
     0,   /* hd_2d_gl: the raster 2D backend, off until the first hardware gate passes */
-    0,   /* hd_3d_ds_wrap: off until tried on the Switch */
+    1,   /* hd_3d_ds_wrap: on, 4 Dec A/B: 3D draws 6.85 vs 8.0 ms in a field */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -192,7 +192,7 @@ static const char settings_default_file[] =
     "hd_3d_ds_probe = off   # test (with hd_3d_ds_decode on): ab, the slim DS pixels in turn real, one texel, no texel read, opaque, each timed in the log\n"
     "hd_3d_ds_decode = off  # on (with hd_3d_slim_ds): their DS textures decoded once a picture on the GPU, each pixel then reads one word; ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_3d_ds_lean = off    # on (with hd_3d_ds_decode): a lean shader for those DS pixels (no decode of its own, float maths) when all their textures are decoded\n"
-    "hd_3d_ds_wrap = off    # on (with hd_3d_ds_lean): its polygons that repeat or clamp both ways drawn without the per-pixel wrap choice (faster 3D?); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_ds_wrap = on     # on (with hd_3d_ds_lean): its polygons that repeat or clamp both ways drawn without the per-pixel wrap choice (faster 3D?); ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"

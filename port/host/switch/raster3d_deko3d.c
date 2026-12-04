@@ -391,8 +391,12 @@ static struct { /* hd_bench's scene markers: the frame in flight's own counts (s
     uint32_t entries;
 } inflight_scene;
 static uint64_t inflight_at;
-/* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 from then on */
-static int slow_at_n, slow_frames;
+/* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 until its 1x time,
+ * times N squared (the pixels; an overestimate, the polygon work does not grow), stays under RECOVER_MS for
+ * quiet_needed frames running. Each trip doubles quiet_needed (up to 16x), so a scene on the edge cannot flap. */
+static int slow_at_n, slow_frames, slow_scale, quiet_frames, trips;
+#define RECOVER_MS 40.0
+#define QUIET_FRAMES 60
 #define GRACE_NS 2000000000ll
 
 /* descriptor `slot`: `words` 32-bit words of `block` from `offset` as a buffer texture of `format` (R32_Uint, or
@@ -1000,9 +1004,21 @@ int khdays_raster3d_nx_collect(uint32_t *out)
             slow_frames = total_ms > 60.0 ? slow_frames + 1 : 0;
             if (total_ms > 100.0 || slow_frames >= 3) {
                 slow_at_n = 1;
+                slow_frames = 0;
+                slow_scale = inflight_scale;
+                quiet_frames = 0;
+                trips += trips < 4;
                 log_present("gpu3d: the 3D at %dx took %.1f ms on the GPU (native %.1f, compute %.1f, %d polys): "
-                            "the 3D at 1x from now on",
-                            inflight_scale, total_ms, native_ms, compute_ms, timing.polys);
+                            "the 3D at 1x until %d quiet frames",
+                            inflight_scale, total_ms, native_ms, compute_ms, timing.polys, QUIET_FRAMES << (trips - 1));
+            }
+        } else if (inflight_scale == 1 && slow_at_n) {
+            const double predicted_ms = total_ms * (double)(slow_scale * slow_scale);
+            quiet_frames = predicted_ms < RECOVER_MS ? quiet_frames + 1 : 0;
+            if (quiet_frames >= (QUIET_FRAMES << (trips - 1))) {
+                slow_at_n = 0;
+                log_present("gpu3d: the 3D back at %dx (1x took %.2f ms, %.1f predicted, %d quiet frames)", slow_scale,
+                            total_ms, predicted_ms, quiet_frames);
             }
         }
     }

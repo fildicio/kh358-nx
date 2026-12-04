@@ -16,6 +16,15 @@ int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 #include "../../gfx/sequence_image.h"
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
+#include "hd_deko3d.h"
+#include "kh2_sequence_comp_dksh.h"
+
+#include <switch.h>
+
+DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at); /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 
 typedef struct {
     float r, g, b, a;
@@ -519,34 +528,40 @@ static void draw_image(const KhdaysSequenceImage *image)
     }
 }
 
+/* gfx_render.c's order of the package's 2D sequence images */
+static void each_image(const KhdaysFramePackage *p, void (*fn)(const KhdaysSequenceImage *))
+{
+    fn(&p->sequence_image);
+    fn(&p->enemy_image);
+    for (int i = 0; i < 2; ++i) {
+        fn(&p->information_images[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        fn(&p->minimap_images[i]);
+    }
+    for (int i = 0; i < 3; ++i) {
+        fn(&p->notification_images[i]);
+    }
+    fn(&p->radar_image);
+    fn(&p->mission_panel_image);
+    fn(&p->obtained_image);
+    fn(&p->command_image_image);
+    fn(&p->reaction_command_image);
+    for (int i = 0; i < 3; ++i) {
+        fn(&p->party_images[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        fn(&p->portrait_images[i]);
+    }
+    for (int i = 0; i < 5; ++i) {
+        fn(&p->label_images[i]);
+    }
+}
+
 void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
 {
     const double at = seq_now();
-    draw_image(&p->sequence_image);
-    draw_image(&p->enemy_image);
-    for (int i = 0; i < 2; ++i) {
-        draw_image(&p->information_images[i]);
-    }
-    for (int i = 0; i < 4; ++i) {
-        draw_image(&p->minimap_images[i]);
-    }
-    for (int i = 0; i < 3; ++i) {
-        draw_image(&p->notification_images[i]);
-    }
-    draw_image(&p->radar_image);
-    draw_image(&p->mission_panel_image);
-    draw_image(&p->obtained_image);
-    draw_image(&p->command_image_image);
-    draw_image(&p->reaction_command_image);
-    for (int i = 0; i < 3; ++i) {
-        draw_image(&p->party_images[i]);
-    }
-    for (int i = 0; i < 4; ++i) {
-        draw_image(&p->portrait_images[i]);
-    }
-    for (int i = 0; i < 5; ++i) {
-        draw_image(&p->label_images[i]);
-    }
+    each_image(p, draw_image);
     {
         const double frame = seq_now() - at;
         seq_frame_ms += frame;
@@ -565,5 +580,186 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
         seq_drawn = seq_skipped = 0;
         seq_ms = seq_hash_ms = seq_frame_ms = seq_frame_worst = seq_worst_ms = 0.0;
         seq_worst_output = seq_worst_count = seq_worst_w = seq_worst_h = 0;
+    }
+}
+
+/* seq_gpu: kh2_sequence.hlsl itself on the GPU (host/render/kh2_sequence_gpu.c's pass), straight into the HD
+ * buffer's places of the output pictures. Their CPU texels are left as they were: the CPU cache above forgets
+ * an output the GPU drew, and a place refilled from the CPU texels (khdays_hd_nx_fills) is drawn again. */
+#define GPU_SLOTS 32u
+#define IMAGE_BYTES ((uint32_t)((sizeof(KhdaysSequenceImage) + 255u) & ~(size_t)255u))
+#define CMD_BYTES 0x8000u
+
+static struct {
+    int state; /* 0 not made, 1 ready, -1 given up */
+    DkDevice device;
+    DkQueue queue;
+    DkCmdBuf cmdbuf;
+    DkMemBlock code, words, cmd;
+    DkShader shader;
+    uint32_t n; /* this frame's dispatches */
+    uint32_t w[GPU_SLOTS], h[GPU_SLOTS];
+} gq;
+
+static struct {
+    uint32_t output, fills;
+    uint64_t hash;
+} gdrawn[DRAWN_SLOTS];
+static uint32_t gdrawn_count;
+static unsigned gpu_frames, gpu_drawn, gpu_cpu;
+static double gpu_ms, gpu_worst;
+
+static int gpu_open(void)
+{
+    DkQueueMaker queue;
+    DkCmdBufMaker cmdbuf;
+    uint32_t code_at = 0;
+    if (gq.state != 0) {
+        return gq.state > 0;
+    }
+    gq.state = -1;
+    gq.device = khdays_present_device();
+    if (gq.device == NULL) {
+        return 0;
+    }
+    const uint32_t *header = (const uint32_t *)kh2_sequence_comp_dksh;
+    const uint32_t scratch = ((const uint32_t *)(kh2_sequence_comp_dksh + header[4]))[5];
+    dkQueueMakerDefaults(&queue, gq.device);
+    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    queue.perWarpScratchMemorySize =
+        (scratch + DK_PER_WARP_SCRATCH_MEM_ALIGNMENT - 1u) & ~(uint32_t)(DK_PER_WARP_SCRATCH_MEM_ALIGNMENT - 1u);
+    gq.queue = dkQueueCreate(&queue);
+    dkCmdBufMakerDefaults(&cmdbuf, gq.device);
+    gq.cmdbuf = dkCmdBufCreate(&cmdbuf);
+    gq.code = khdays_nx_make_block(gq.device, kh2_sequence_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT,
+                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
+    gq.words = khdays_nx_make_block(gq.device, GPU_SLOTS * IMAGE_BYTES,
+                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    gq.cmd = khdays_nx_make_block(gq.device, CMD_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (gq.queue == NULL || gq.cmdbuf == NULL || gq.code == NULL || gq.words == NULL || gq.cmd == NULL ||
+        !khdays_nx_load_shader(gq.code, kh2_sequence_comp_dksh, kh2_sequence_comp_dksh_size, &gq.shader,
+                               &code_at)) {
+        log_present("seq: the GPU pass could not be made: the CPU draws the HUD");
+        return 0;
+    }
+    gq.state = 1;
+    log_present("seq: the HUD's pictures drawn by the GPU (seq_gpu, kh2_sequence.comp, %u bytes of code, "
+                "%u bytes of scratch a warp)", kh2_sequence_comp_dksh_size, scratch);
+    return 1;
+}
+
+static int held(uint32_t id)
+{
+    return id == 0xffffffffu || khdays_hd_nx_holds(id, 1, 1);
+}
+
+/* 1: drawn on the GPU (or nothing to draw); 0: the CPU's to draw */
+static int gpu_image(const KhdaysSequenceImage *image)
+{
+    const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+        return 1;
+    }
+    const int replacements = khdays_textures_replacements();
+    const KhdaysTextureReplacement *r = (int)output < replacements ? khdays_textures_replacement((int)output) : NULL;
+    if (r == NULL || r->rgba == NULL || khdays_textures_version((int)output) == 0) {
+        return 1;
+    }
+    const uint32_t face_id = image->words[KSI_FACE], hd_face_id = image->words[KSI_HD_FACE];
+    if (face_id == output || hd_face_id == output) {
+        return 1;
+    }
+    const uint32_t width = image->words[KSI_WIDTH], height = image->words[KSI_HEIGHT];
+    const uint32_t radar = image->words[KSI_RADAR_MASK];
+    /* the shader's rows are `width` texels apart, as the picture's; what it reads must be on the GPU too */
+    if (width != (uint32_t)r->width || height > (uint32_t)r->height || !khdays_hd_nx_holds(output, width, height) ||
+        !held(face_id) || !held(hd_face_id) || ((count != 0) && !held(image->words[KSI_ATLAS])) ||
+        (radar != 0 && (!held(radar - 1u) || !held(image->words[KSI_RADAR_ICONS])))) {
+        return 0;
+    }
+    const uint32_t bytes = (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u;
+    const uint32_t versions[2] = {version_of(face_id), version_of(hd_face_id)};
+    const uint64_t hash = hash_of(versions, sizeof(versions), hash_of(image, bytes, 1469598103934665603ull));
+    const uint32_t fills = khdays_hd_nx_fills(output);
+    uint32_t slot = 0;
+    while (slot < gdrawn_count && gdrawn[slot].output != output) {
+        ++slot;
+    }
+    if (slot < gdrawn_count && gdrawn[slot].hash == hash && gdrawn[slot].fills == fills) {
+        return 1; /* already there */
+    }
+    if (gq.n == GPU_SLOTS) {
+        return 0;
+    }
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(gq.words) + gq.n * IMAGE_BYTES, image, bytes);
+    gq.w[gq.n] = width;
+    gq.h[gq.n] = height;
+    ++gq.n;
+    if (slot == gdrawn_count && gdrawn_count < DRAWN_SLOTS) {
+        ++gdrawn_count;
+    }
+    if (slot < gdrawn_count) {
+        gdrawn[slot].output = output;
+        gdrawn[slot].hash = hash;
+        gdrawn[slot].fills = fills;
+    }
+    for (uint32_t k = 0; k < drawn_count; ++k) {
+        if (drawn[k].output == output) {
+            drawn[k].version = 0xffffffffu; /* the CPU texels are not what the GPU drew: drawn again there */
+        }
+    }
+    return 1;
+}
+
+static void gpu_or_cpu(const KhdaysSequenceImage *image)
+{
+    if (!gpu_image(image)) {
+        ++gpu_cpu;
+        draw_image(image);
+    }
+}
+
+int khdays_sequence_nx_gpu_on(void)
+{
+    return khdays_switch_settings()->seq_gpu && gq.state >= 0;
+}
+
+void khdays_sequence_nx_gpu(const KhdaysFramePackage *p)
+{
+    const double at = seq_now();
+    const DkBufExtents hd = khdays_hd_nx_buffer();
+    if (!gpu_open() || hd.size == 0) {
+        khdays_sequence_nx_draw(p);
+        return;
+    }
+    gq.n = 0;
+    each_image(p, gpu_or_cpu);
+    if (gq.n != 0) {
+        const DkGpuAddr words = dkMemBlockGetGpuAddr(gq.words);
+        dkCmdBufClear(gq.cmdbuf);
+        dkCmdBufAddMemory(gq.cmdbuf, gq.cmd, 0, CMD_BYTES);
+        dkCmdBufBarrier(gq.cmdbuf, DkBarrier_None, DkInvalidateFlags_L2Cache); /* the CPU's words and texels */
+        const DkShader *shaders[1] = {&gq.shader};
+        dkCmdBufBindShaders(gq.cmdbuf, DkStageFlag_Compute, shaders, 1);
+        for (uint32_t k = 0; k < gq.n; ++k) {
+            const DkBufExtents buffers[2] = {{words + k * IMAGE_BYTES, IMAGE_BYTES}, hd};
+            dkCmdBufBindStorageBuffers(gq.cmdbuf, DkStage_Compute, 0, buffers, 2);
+            dkCmdBufDispatchCompute(gq.cmdbuf, (gq.w[k] + 7u) >> 3, (gq.h[k] + 7u) >> 3, 1);
+        }
+        dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+        dkQueueSubmitCommands(gq.queue, dkCmdBufFinishList(gq.cmdbuf));
+        dkQueueWaitIdle(gq.queue); /* the 2D's and the 3D's queues read the pictures next */
+        gpu_drawn += gq.n;
+    }
+    {
+        const double took = seq_now() - at;
+        gpu_ms += took;
+        gpu_worst = took > gpu_worst ? took : gpu_worst;
+    }
+    if (++gpu_frames == 300) {
+        log_present("seq: the GPU drew %u pictures in 300 frames, %u left to the CPU; the pass %.2f ms each frame "
+                    "(its worst %.2f)", gpu_drawn, gpu_cpu, gpu_ms / 0.3, gpu_worst * 1000.0);
+        gpu_frames = gpu_drawn = gpu_cpu = 0;
+        gpu_ms = gpu_worst = 0.0;
     }
 }

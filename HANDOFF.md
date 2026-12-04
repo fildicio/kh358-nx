@@ -4154,3 +4154,5 @@ card-wide table below is from every `stderr-*.log` still on the card.
   SPIR-V ~18% smaller than the generic lean shader. Expected -1 to -1.5 ms.
 - Deployed NRO fc93120a (previous: `khdays.nro.bak-hdcheck-74b1b48e`); SD `hd_3d_ds_wrap = ab`, `hd_2d_dump = off`.
 - To read: `gpu3d: the GPU's own time ... (hd_3d_ds_wrap ab: on|off)` lines, standing still in a field.
+- 4 Dec result (present.log.prev86, field, steady turns): 3D draws on 6.82-6.88 ms vs off 7.92-8.06 ms, i.e. -1.1 ms
+  (-14%), no visual faults reported. `hd_3d_ds_wrap` now defaults on; SD set to `on`. Next: plan step 5 (`hd_3d_keep` latch).

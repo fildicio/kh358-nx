@@ -131,7 +131,8 @@ typedef struct {
                            without the per-pixel wrap choice; ab: on and off in turn, timed */
     int hd_2d_drop;       /* hd_2d: the 2D at N too slow for the GPU composed at 1x until the scene is light */
     int hd_3d_clip_tiles; /* native 3D: a list with a mod's clip volumes drawn natively, raster3d.comp redrawing only
-                             the tiles the volumes touch (else it draws the whole list); ab: on and off in turn */
+                             the tiles the volumes touch (else it draws the whole list); ab: on and off in turn;
+                             3 (skip): the volumes left out, no redraw */
     int hd_2d_text;       /* hd_2d_quads' over-picture quads (the text) drawn apart at hd_scale, over the 2D at
                              hd_2d_scale (compose2d_deko3d.c, onescreen.comp) */
     int kh2_pause; /* the Menu Overhaul's KH2-look pause (modern_pause.c); off: the game's own DS pause */

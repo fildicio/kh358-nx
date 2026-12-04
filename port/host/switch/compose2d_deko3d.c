@@ -156,6 +156,26 @@ static uint32_t band_rect_word[2][4][4]; /* B2: the head's rectangle words, the 
 static int band_was[2]; /* hd_2d_dump: the last waited compose's band_used, a 0->1 a scene's first banded frame */
 static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers, the composes since one, the cap */
 static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path compose an engine -- its targets go to the card at the wait */
+
+/* hd_2d census: why an engine's image could not be reused whole, the first failed test of engine_same
+ * (engine A's from the test that leaves the 3D out, two_d_same), counted per 300 composes */
+enum { WHY_SAME, WHY_SHAPE, WHY_3D, WHY_HD, WHY_BG_PAGES, WHY_OBJ_PAGES, WHY_OTHER_PAGES, WHY_HD_PAGES, WHY_BANDS,
+       WHY_DESC_HEAD, WHY_DESC_LAYERS, WHY_DESC_WINDOWS, WHY_DESC_SPRITES, WHY_DESC_REST, WHYS };
+static int same_why;
+static uint32_t why_sum[2][WHYS];
+
+/* hd_2d census: the dots pass's verdicts (`pre`) copied out on two composes running every CENSUS_EVERY,
+ * counted at the wait -- how much of the 2D the pixels pass composes at each place, and how much of
+ * that was the same as the compose before (its verdict and first-place colour): what a per-dot reuse
+ * could save at most */
+#define CENSUS_BYTES (2u * W * H * 4u)
+#define CENSUS_EVERY 300u
+enum { CEN_KEPT, CEN_SAME, CEN_NOTHING, CEN_EACH, CEN_EACH_UNCHANGED, CENS };
+static DkMemBlock census;
+static uint32_t census_tick, census_frames[2], census_pairs[2];
+static int census_slot = -1;
+static unsigned census_mask[2];
+static uint64_t census_sum[2][CENS];
 static unsigned last_gl;         /* the last submit's engines the raster path composed (bit 0 = e0, bit 1 = e1): a fault's summary */
 static uint32_t last_elements[2]; /* ... and that submit's element counts, the frames' shape (queue_died) */
 
@@ -722,6 +742,7 @@ static int open_nx(void)
          * split form's own 1 + F x 254 comes of the cover draw's constant 1/255 source factor (submit) */
         *(float *)(fixed + AT_COVER) = 1.0f;
     }
+    census = khdays_nx_make_block(nx.device, 4u * CENSUS_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (khdays_switch_settings()->hd_2d_dump) {
         /* debug: the dump's staging, one image's worth (the largest out); a copy a file, no reuse trouble.
          * The copies go through a queue of the dump's own: a compose can fault the GPU mid-way (the crash
@@ -1100,7 +1121,12 @@ static const int engine_areas[2][5] = {{ABG, AOBJ, ABGEXT, AOBJEXT, VRAM}, {BBG,
  * buffer already in `built`, `bytes` long). */
 static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same, int scale)
 {
-    if (!made[e].valid || made[e].scale != scale || made[e].bytes != bytes || (e == 0 && !layer3d_same)) {
+    if (!made[e].valid || made[e].scale != scale || made[e].bytes != bytes) {
+        same_why = WHY_SHAPE;
+        return 0;
+    }
+    if (e == 0 && !layer3d_same) {
+        same_why = WHY_3D;
         return 0;
     }
     int hd_used = p->desc2d[e][KD_ELEMENTS] != 0;
@@ -1112,15 +1138,18 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
     }
     /* the pictures moved: an element's image or an HD tile's may read others */
     if (hd_used && made[e].hd_changes != khdays_hd_nx_changes()) {
+        same_why = WHY_HD;
         return 0;
     }
     for (int k = 0; k < 5; ++k) {
         const int a = engine_areas[e][k];
         for (int n = 0; n < area[a].pages; ++n) {
             if (made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n]) {
+                same_why = k == 0 ? WHY_BG_PAGES : k == 1 ? WHY_OBJ_PAGES : WHY_OTHER_PAGES;
                 return 0;
             }
             if (a <= BOBJ && made[e].hd_pages[area[a].first + n] != p->hd2d_version[area[a].first + n]) {
+                same_why = WHY_HD_PAGES;
                 return 0;
             }
         }
@@ -1133,9 +1162,24 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
      * elements show from neither the walk (they left it) nor the atlas (the head names none). */
     if (made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
         memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0) {
+        same_why = WHY_BANDS;
         return 0;
     }
-    return memcmp(made[e].desc, built, bytes) == 0;
+    if (memcmp(made[e].desc, built, bytes) != 0) {
+        const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
+        uint32_t w = 0;
+        while (w < bytes / 4u && was[w] == now[w]) {
+            ++w;
+        }
+        same_why = w < KD_LAYERS ? WHY_DESC_HEAD
+                   : w < KD_WINY ? WHY_DESC_LAYERS
+                   : w < KD_SPRITES ? WHY_DESC_WINDOWS
+                   : w < KD_SPRITES + 128u * KD_SPRITE_WORDS ? WHY_DESC_SPRITES
+                                                             : WHY_DESC_REST;
+        return 0;
+    }
+    same_why = WHY_SAME;
+    return 1;
 }
 
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
@@ -1197,14 +1241,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         if (engine_same(p, e, desc_bytes[e], layer3d_same, scale)) {
             *current |= 1u << e; /* its image is this package's already */
+            ++why_sum[e][WHY_SAME];
         } else if (want & (1u << e)) {
+            int why = same_why;
             /* composed now: what it is made from kept, its description handed to the GPU */
             if (e == 0 && !whole_a) {
                 /* the 3D apart: its image would be reused whole but for layer3d (engine_same's
                  * test), and of that only each dot's alpha and moved bits can change what the
                  * split form composes -- the dots' pass then skips the rest (part bit 27) */
                 two_d_same = engine_same(p, e, desc_bytes[e], 1, scale);
+                why = two_d_same ? WHY_3D : same_why;
             }
+            ++why_sum[e][why];
             dispatch |= 1u << e;
             *current |= 1u << e;
             made[e].valid = 1;
@@ -1804,6 +1852,25 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             dkImageViewDefaults(&view, &nx.out[e]);
             dkCmdBufCopyImageToBuffer(nx.cmdbuf, &view, &rect, &dst, 0);
         }
+        if (census != NULL && once) {
+            const uint32_t at = census_tick++ % CENSUS_EVERY;
+            if (at < 2u) {
+                census_slot = (int)at;
+                census_mask[at] = 0;
+                for (int e = 0; e < 2; ++e) {
+                    DkImageView view;
+                    if (!(dispatch & (1u << e)) || gl_done[e]) {
+                        continue;
+                    }
+                    const DkImageRect rect = {0, 0, 0, 2 * W, H, 1};
+                    const DkCopyBuf dst = {dkMemBlockGetGpuAddr(census) + (DkGpuAddr)(at * 2u + (uint32_t)e) * CENSUS_BYTES,
+                                           0, 0};
+                    dkImageViewDefaults(&view, &nx.pre[e]);
+                    dkCmdBufCopyImageToBuffer(nx.cmdbuf, &view, &rect, &dst, 0);
+                    census_mask[at] |= 1u << e;
+                }
+            }
+        }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
                               dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES + 16u);
@@ -2257,6 +2324,36 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         queue_died(); /* a fault's queue: the fence deko3d released is not the GPU's work finished */
         return 0;
     }
+    if (census_slot >= 0) {
+        const int at = census_slot;
+        uint8_t *const base = (uint8_t *)dkMemBlockGetCpuAddr(census);
+        census_slot = -1;
+        armDCacheFlush(base, 4u * CENSUS_BYTES);
+        for (int e = 0; e < 2; ++e) {
+            if (!(census_mask[at] & (1u << e))) {
+                continue;
+            }
+            const uint32_t *now = (const uint32_t *)(base + (size_t)(at * 2 + e) * CENSUS_BYTES);
+            const uint32_t *was =
+                at == 1 && (census_mask[0] & (1u << e)) ? (const uint32_t *)(base + (size_t)e * CENSUS_BYTES) : NULL;
+            for (uint32_t i = 0; i < W * H; ++i) {
+                const uint32_t v = now[2u * i];
+                if (v & 4u) {
+                    ++census_sum[e][CEN_KEPT];
+                } else if ((v & 3u) == 1u) {
+                    ++census_sum[e][CEN_SAME];
+                } else if ((v & 3u) == 2u) {
+                    ++census_sum[e][CEN_NOTHING];
+                } else {
+                    ++census_sum[e][CEN_EACH];
+                    census_sum[e][CEN_EACH_UNCHANGED] +=
+                        was != NULL && (was[2u * i] & ~4u) == v && was[2u * i + 1u] == now[2u * i + 1u];
+                }
+            }
+            ++census_frames[e];
+            census_pairs[e] += was != NULL;
+        }
+    }
     if (nx.dump != NULL && nx.dispatched != 0 && dump_done == 0u) {
         /* hd_2d_dump: a scene's first banded frame and a compose far over budget leave their images on
          * the card, the bands' misbehaviour looked at instead of guessed at */
@@ -2389,6 +2486,41 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
+            for (int e = 0; e < 2; ++e) {
+                static const char *const whys[WHYS] = {"reused whole", "new shape", "only its 3D", "HD pictures",
+                                                       "BG pages", "OBJ pages", "ext/VRAM pages", "HD pages",
+                                                       "bands", "desc head", "desc layers", "desc windows",
+                                                       "desc sprites", "desc rest"};
+                char line[400];
+                int at = 0;
+                for (int k = 0; k < WHYS && at < (int)sizeof(line) - 40; ++k) {
+                    if (why_sum[e][k] != 0u) {
+                        at += snprintf(line + at, sizeof(line) - (size_t)at, "%s%s %u", at ? ", " : "", whys[k],
+                                       why_sum[e][k]);
+                    }
+                }
+                if (at != 0) {
+                    log_present("gpu2d census: engine %c's composes, why not reused (first failed test): %s", 'A' + e,
+                                line);
+                }
+                if (census_frames[e] != 0u) {
+                    const double all = (double)census_frames[e] * W * H;
+                    log_present("gpu2d census: engine %c's DS dots (%u frames): kept %.1f%%, once %.1f%%, nothing "
+                                "%.1f%%, at each place %.1f%% (of those, the same as the compose before %.1f%%, "
+                                "%u pairs)",
+                                'A' + e, census_frames[e], 100.0 * (double)census_sum[e][CEN_KEPT] / all,
+                                100.0 * (double)census_sum[e][CEN_SAME] / all,
+                                100.0 * (double)census_sum[e][CEN_NOTHING] / all,
+                                100.0 * (double)census_sum[e][CEN_EACH] / all,
+                                census_sum[e][CEN_EACH] != 0u
+                                    ? 100.0 * (double)census_sum[e][CEN_EACH_UNCHANGED] / (double)census_sum[e][CEN_EACH]
+                                    : 0.0,
+                                census_pairs[e]);
+                }
+            }
+            memset(why_sum, 0, sizeof(why_sum));
+            memset(census_sum, 0, sizeof(census_sum));
+            census_frames[0] = census_frames[1] = census_pairs[0] = census_pairs[1] = 0;
             dots = 0;
             dotted = 0;
             ticks[0] = ticks[1] = 0;

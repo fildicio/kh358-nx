@@ -4250,3 +4250,14 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - New `hd_3d_clip_tiles = skip`: volumes left out, the list all native (log `gpu3d: hd_3d_clip_tiles skip: N of 300`).
   Risk: the world shows through the coat's hem. To deploy: NRO (backup khdays.nro.bak-597fbeb7), settings
   `hd_3d_clip_tiles = skip`.
+
+### 4 Dec 20:50 — the field's real window-thread hog: the KH2 HUD's CPU drawing (3a73a913, deployed)
+- Deployed ede8024d earlier (day card SEEN_FRAMES 15, hd_3d_clip_tiles = skip, credits steady_content) — now 3a73a913 on the SD (backup khdays.nro.bak-ede8024d).
+- logs/sd-1204-2026: field 24-51 ms a picture, split "sequences" 8.4-18.2 ms. The `seq:` line said 0.01 ms, but
+  `seq_now()` is in SECONDS and the log printed it as ms: the HUD's CPU pass was ~10 ms a frame, 30-50 ms per redraw
+  (worst 210 ms, output 25 1119x129). Log fixed to real ms.
+- Fix: draw_rows() — rows alternate between the window thread and a helper pinned to core 2; each row samples only the
+  quads whose box holds it (same texels). Lever `seq_split = on|off` (added to the SD's settings.ini).
+- Check next boot: `seq: ... the whole pass X ms each frame` (now real ms) and the hd split "sequences" should halve or better.
+- The 0 MB in `stall:` lines is the Switch shim's GlobalMemoryStatusEx returning 0, not real memory pressure.
+- Black in-engine cutscene: this boot's logs show no cutscene scene; need his screenshot/time on a boot with it.

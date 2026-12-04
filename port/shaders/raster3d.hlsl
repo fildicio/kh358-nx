@@ -42,7 +42,8 @@ cbuffer Params : register(b0, space2) {
     uint npolys;      // what the host uploaded: no polygon, vertex or tile entry past them is read
     uint nverts;
     uint entries;
-    uint resume;      // 1: start from what the targets hold (resumed), not the rear plane
+    uint resume;      // 1: start from what the targets hold (resumed), not the rear plane; 2: so do all tiles but
+                      // those led by a clip volume (hd_3d_clip_tiles)
     uint unused0, unused1, unused2;
     uint4 toon[4];    // TOON_TABLE, two entries per uint
 };
@@ -503,7 +504,10 @@ void cs_main(uint3 id : SV_DispatchThreadID)
         return; // a resumed tile with nothing held: the native's packed targets already stand in place,
                 // and the per-upscaled-pixel loads this skips are the resume pass's whole cost
     }
-    if (resume != 0u) {
+    // resume 2 (the Switch's hd_3d_clip_tiles): a tile led by a clip volume holds the whole list, drawn afresh;
+    // the rest hold only what the native renderer left to this pass
+    const uint lead = first < last ? tiles.Load(first * 4u) : npolys;
+    if (resume != 0u && !(resume == 2u && lead < npolys && ((uint)polygon_at(lead).flags & G3D_CLIP) != 0u)) {
         px = resumed(id.xy);
     } else {
         px = rear_plane(x, y);

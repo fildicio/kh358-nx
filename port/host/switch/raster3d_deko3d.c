@@ -264,21 +264,28 @@ static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
            p->first < 0 || p->first > list->nverts - p->count;
 }
 
+/* hd_3d_clip_tiles: the tiles a clip volume touches, redrawn whole by raster3d.hlsl (resume 2) */
+static uint8_t fresh[MAX_TILES];
+
 /* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
- * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list. Returns
- * its words (the starts, the end, then the indices); 0: no memory. */
-static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, int32_t late)
+ * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list; with
+ * `clipped`, every polygon also over the tiles a clip volume touches (fresh). Returns its words (the starts,
+ * the end, then the indices); 0: no memory. */
+static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, int32_t late, int clipped)
 {
     const int tile_count = tiles_x * TILES_Y;
     uint32_t total = 0, need, at;
     memset(count, 0, sizeof(count));
+    if (clipped) {
+        memset(fresh, 0, sizeof(fresh));
+    }
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
         float xmin = 1e9f, xmax = -1e9f;
         int tx0, tx1, ty0, ty1;
         box[i][0] = 1;
         box[i][1] = 0; /* empty */
-        if ((i < first && !(p->flags & late)) || left_out(list, p)) {
+        if ((i < first && !(p->flags & late) && !clipped) || left_out(list, p)) {
             continue;
         }
         for (int k = 0; k < p->count; ++k) {
@@ -301,9 +308,16 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
         box[i][1] = (uint8_t)tx1;
         box[i][2] = (uint8_t)ty0;
         box[i][3] = (uint8_t)ty1;
+        /* the clip volumes come first (clip_tiles_fit): their tiles are known before any other polygon's */
+        if (clipped && (p->flags & KHDAYS_G3D_CLIP)) {
+            for (int ty = ty0; ty <= ty1; ++ty) {
+                memset(&fresh[ty * tiles_x + tx0], 1, (size_t)(tx1 - tx0 + 1));
+            }
+        }
+        const int everywhere = i >= first || (p->flags & late);
         for (int ty = ty0; ty <= ty1; ++ty) {
             for (int tx = tx0; tx <= tx1; ++tx) {
-                ++count[ty * tiles_x + tx];
+                count[ty * tiles_x + tx] += everywhere || fresh[ty * tiles_x + tx];
             }
         }
     }
@@ -330,13 +344,40 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
         if (box[i][0] > box[i][1]) {
             continue;
         }
+        const int everywhere = i >= first || (list->polys[i].flags & late);
         for (int ty = box[i][2]; ty <= box[i][3]; ++ty) {
             for (int tx = box[i][0]; tx <= box[i][1]; ++tx) {
-                tile_list[cursor[ty * tiles_x + tx]++] = (uint32_t)i;
+                if (everywhere || (clipped && fresh[ty * tiles_x + tx])) {
+                    tile_list[cursor[ty * tiles_x + tx]++] = (uint32_t)i;
+                }
             }
         }
     }
     return need;
+}
+
+/* hd_3d_clip_tiles can take this list: it has clip volumes, all before any other polygon (raster3d.hlsl knows a
+ * fresh tile by its first polygon), and nothing else only raster3d.hlsl draws (sequences not late, shadow
+ * receivers) */
+static int clip_tiles_fit(const KhdaysG3dList *list, int32_t hidden, int32_t late)
+{
+    const int32_t others = (KHDAYS_G3D_SEQUENCE | (KHDAYS_G3D_SHADOW_RECEIVER & ~hidden)) & ~late;
+    int clips = 0, past = 0;
+    for (int i = 0; i < list->npolys; ++i) {
+        const int32_t flags = list->polys[i].flags;
+        if (flags & others) {
+            return 0;
+        }
+        if (flags & KHDAYS_G3D_CLIP) {
+            if (past) {
+                return 0;
+            }
+            ++clips;
+        } else {
+            past = 1;
+        }
+    }
+    return clips > 0;
 }
 
 static uint32_t io32(const uint8_t *io3d, unsigned offset)
@@ -356,6 +397,7 @@ static void give_up(const char *why)
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
+    uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
     uint32_t draws;
     int polys;
 } timing;
@@ -569,6 +611,13 @@ static int ds_lean_on(void)
     return khdays_switch_settings()->hd_3d_ds_lean != 0;
 }
 
+/* hd_3d_clip_tiles this frame (ab: odd turns, cache_turn's) */
+static int clip_tiles_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_clip_tiles;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_ds_wrap this frame (ab: odd turns, cache_turn's) */
 static int ds_wrap_on(void)
 {
@@ -637,7 +686,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     /* what raster3d.hlsl leaves out (left_out): the native 3D leaves it out too */
     const int32_t hidden = KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER;
     uint32_t entries = 0, verts_at, tiles_at, sequences_at = 0, lists_bytes;
-    int sequences = 0, native = 0, drawn_natively = 0, rest, late_polys = 0;
+    int sequences = 0, native = 0, drawn_natively = 0, rest, late_polys = 0, clipped = 0;
     /* seq_late: the native 3D draws past the sequences (the HUD's), raster3d.hlsl only those after it */
     const int32_t late = khdays_switch_settings()->seq_late ? KHDAYS_G3D_SEQUENCE : 0;
 
@@ -725,29 +774,42 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     uint64_t at = armGetSystemTick();
     if (nx.native) {
         drawn_natively = khdays_native3d_nx_count(list, hidden, late);
+        if (drawn_natively < list->npolys && clip_tiles_on() && clip_tiles_fit(list, hidden, late)) {
+            clipped = 1; /* all drawn natively but the volumes, raster3d.hlsl redrawing the tiles they touch */
+            drawn_natively = list->npolys;
+        }
         for (int i = 0; late && i < drawn_natively; ++i) {
             late_polys += (list->polys[i].flags & late) != 0;
         }
-        native = khdays_native3d_nx_prepare(list, drawn_natively, hidden | (late_polys ? late : 0),
-                                            drawn_natively < list->npolys || late_polys > 0, &frame);
+        native = khdays_native3d_nx_prepare(list, drawn_natively,
+                                            hidden | (late_polys ? late : 0) | (clipped ? KHDAYS_G3D_CLIP : 0),
+                                            drawn_natively < list->npolys || late_polys > 0 || clipped, &frame);
         if (!native) {
             ++native_failed;
             drawn_natively = 0;
             late_polys = 0;
+            clipped = 0;
         }
     }
-    rest = !native || drawn_natively < list->npolys || late_polys > 0;
+    rest = !native || drawn_natively < list->npolys || late_polys > 0 || clipped;
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
     if (rest) {
-        entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0);
+        entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
             return 0;
         }
     }
     timing.tiles += ticks_since(&at);
     timing.entries += entries;
+    if (clipped) {
+        ++timing.clip_frames;
+        for (int t = 0; t < tiles_x * TILES_Y; ++t) {
+            timing.fresh_tiles += fresh[t];
+        }
+        timing.clip_all_tiles += (uint64_t)(tiles_x * TILES_Y);
+    }
     timing.native_polys += (uint64_t)(drawn_natively - late_polys);
     timing.late_polys += (uint64_t)late_polys;
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
@@ -825,7 +887,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         r.npolys = (uint32_t)list->npolys;
         r.nverts = (uint32_t)list->nverts;
         r.entries = entries;
-        r.resume = (uint32_t)native;
+        r.resume = clipped ? 2u : (uint32_t)native;
         for (int i = 0; i < 16; ++i) {
             r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
         }
@@ -1040,6 +1102,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
+                    : khdays_switch_settings()->hd_3d_clip_tiles == 2 ? (clip_tiles_on() ? " (hd_3d_clip_tiles ab: on)" : " (hd_3d_clip_tiles ab: off)")
                     : khdays_switch_settings()->hd_3d_ds_wrap == 2 ? (ds_wrap_on() ? " (hd_3d_ds_wrap ab: on)" : " (hd_3d_ds_wrap ab: off)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
                     : khdays_switch_settings()->hd_3d_ds_probe != 0 ? (ds_probe_kind() == 1u   ? " (hd_3d_ds_probe ab: one texel)"
@@ -1070,6 +1133,12 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         "DS texture in-between alpha %u (last tex 0x%08x), too big or no texture %u, cache full %u",
                         w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_REPLACEMENT] / 300u, w[NX_WHY_DS_ALPHA] / 300u,
                         (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
+        }
+        if (timing.clip_frames > 0) {
+            log_present("gpu3d: hd_3d_clip_tiles: %llu of 300 frames with clip volumes drawn natively, raster3d.comp "
+                        "redrawing %.1f%% of their tiles",
+                        (unsigned long long)timing.clip_frames,
+                        100.0 * (double)timing.fresh_tiles / (double)timing.clip_all_tiles);
         }
         if (native_failed > 0) {
             log_present("gpu3d: the native 3D failed %d of 300 frames (raster3d.comp drew them whole), the last at "

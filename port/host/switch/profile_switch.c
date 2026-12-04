@@ -123,6 +123,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_split: the smaller specialised composes, off until the Switch tries them */
     0,   /* hd_2d_gl: the raster 2D backend, off until the first hardware gate passes */
     1,   /* hd_3d_ds_wrap: on, 4 Dec A/B: 3D draws 6.85 vs 8.0 ms in a field */
+    0,   /* hd_3d_clip_tiles: off until tried on the Switch */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -193,6 +194,7 @@ static const char settings_default_file[] =
     "hd_3d_ds_decode = off  # on (with hd_3d_slim_ds): their DS textures decoded once a picture on the GPU, each pixel then reads one word; ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_3d_ds_lean = off    # on (with hd_3d_ds_decode): a lean shader for those DS pixels (no decode of its own, float maths) when all their textures are decoded\n"
     "hd_3d_ds_wrap = on     # on (with hd_3d_ds_lean): its polygons that repeat or clamp both ways drawn without the per-pixel wrap choice (faster 3D?); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
@@ -363,6 +365,12 @@ static void read_setting(const char *key, char *value)
             settings.hd_3d_ds_wrap = 2;
         } else {
             read_switch(key, value, &settings.hd_3d_ds_wrap);
+        }
+    } else if (strcasecmp(key, "hd_3d_clip_tiles") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_clip_tiles = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_clip_tiles);
         }
     } else if (strcasecmp(key, "hd_3d_ds_cache") == 0) {
         read_switch(key, value, &settings.hd_3d_ds_cache);
@@ -600,7 +608,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -628,7 +636,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_2d_fast == 2 ? "ab" : settings.hd_2d_fast ? "on" : "off",
                     settings.hd_2d_split == 2 ? "ab" : settings.hd_2d_split ? "on" : "off",
                     settings.hd_2d_gl == 2 ? "ab" : settings.hd_2d_gl ? "on" : "off",
-                    settings.hd_3d_ds_wrap == 2 ? "ab" : settings.hd_3d_ds_wrap ? "on" : "off");
+                    settings.hd_3d_ds_wrap == 2 ? "ab" : settings.hd_3d_ds_wrap ? "on" : "off",
+                    settings.hd_3d_clip_tiles == 2 ? "ab" : settings.hd_3d_clip_tiles ? "on" : "off");
     }
     free(text);
 }

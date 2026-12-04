@@ -129,6 +129,8 @@ typedef struct {
                              ab: the two ways in turn, timed; off: the per-pixel compute emulation */
     int hd_3d_ds_wrap;  /* native 3D: hd_3d_ds_lean's polygons that repeat (or clamp) both ways drawn by a variant
                            without the per-pixel wrap choice; ab: on and off in turn, timed */
+    int hd_3d_clip_tiles; /* native 3D: a list with a mod's clip volumes drawn natively, raster3d.comp redrawing only
+                             the tiles the volumes touch (else it draws the whole list); ab: on and off in turn */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

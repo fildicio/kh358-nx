@@ -3968,3 +3968,33 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Fix: whole_a clears KDF_FINE when KDF_BG0_IS_3D (compose2d_deko3d.c write_desc + onescreen_switch.c compose_engine), as gfx_render.c does. Also quads_any now uses this submit's whole_a.
 - Card restored: settings.ini from .bak-0412 (capture off). present.log -> prev77.
 - To test: Panels page; locked rows should be clearly grey, the icons' colours brighter. Rollback = .bak-7d61e786.
+
+## 4 Dec — the element path root-caused and fixed offline (build 45c1d59f, commit 9bc89cf0)
+- **The Saix box's missing draw was an off-by-one, NOT the address-0 fault.** `replay()` indexed
+  the shadow's object tables by raw GL2D name (`buffers[vao->vertex_buffer]`) while `gl2d_state.c`
+  keeps name N at slot N-1. A sprite/element draw whose VAO was the last used read the NEXT,
+  unused (zeroed) slot, resolved its vertex/index buffers to nothing, and drew nothing (the box).
+  Layers were immune (they bind the corner buffer directly, never `d->vao`) -- which is exactly why
+  element-free frames (title, menus) ran clean while element-bearing frames looked wrong.
+- **Defence in depth: no draw may bind a zero address.** New `vao_named`/`buffer_named` convert a
+  1-based name to its slot (NULL = none/unused/out of range, never a wild read). Each sprite/
+  element draw now skips-and-logs rather than bind zero -- including the window pass whose
+  `spr_index` is still 0 (no colour pass before it), which would have made `dkCmdBufBindIdxBuffer`
+  bind address 0 and the index fetch READ it. That matches the fault's shape (Read, addr 0).
+- **`khdays_gl2d_can` restored to the plan's test rule `elements > 128u`** (render2d.c's stream
+  cap): kept elements back on the raster path now the draws are guarded.
+- Offline gates PASS (tls-check, dksh-check, bindings-check). Commits 9bc89cf0 (code) + 66eaa6d9
+  (SWITCHGL_MIGRATION.md progress). **Offline gate green -> the hardware session is unblocked.**
+- **Honest caveat:** the field's address-0 READ was never in the binds, so a residual fault would be
+  a NEW signature. That is why the first run arms `hd_2d_dump = on`: clean = the fix holds; a fault
+  = `dumpNNN-cmd.bin` names the draw to chase.
+- **Deployed to the card:** backup `khdays.nro.bak-fa454dc4`, khdays.nro = 45c1d59f (cmp+md5 OK),
+  present.log -> prev78. settings.ini armed: `hd_2d_gl = on`, `hd_2d_dump = on` (diagnostic).
+- **NEXT (Filippo, field run >60 s, play to the mission panel / Saïx box):**
+  1. If clean -> the box draws and no fault: fix proven. Then arm `hd_2d_gl = ab`, `hd_2d_dump = off`
+     and run again for the overdue A/B (raster vs compute, the single measurement Gate 5 is judged on).
+  2. If it faults -> the log's `queue_died` summary + `dumpNNN-cmd.bin` name the draw; that is the
+     new signature to chase (not this one). Report the fault text + the dump.
+  - Safe state if anything is off: `hd_2d_gl = off` (the compute emulation). Rollback NRO = .bak-fa454dc4.
+- Left alone (HANDOFF rule): docs/ROADMAP-30FPS-720P.md's stray "did " typo and the
+  external/khdays-decomp submodule.

@@ -4242,3 +4242,11 @@ card-wide table below is from every `stderr-*.log` still on the card.
   without a log; fades flipped it. Fix: `steady_content` holds a new value for 30 packages; a scene change takes it at once.
   Not hd_3d_clip_tiles (no clip volumes in a movie). The debug boot's dumps did not catch the pause (taken every 900).
 - SD back to the play settings (settings.ini.bak-1950), present.log.prev93; NRO 597fbeb7 (previous khdays.nro.bak-80affca3).
+
+### 4 Dec 20:35: the slow stretches' bottleneck (0a7f8077, NOT yet deployed: SD unplugged)
+- logs/sd-1204-1936: slow stretches = window 35-56 ms a picture, its 3D settle wait 15-20 ms, the GPU idle the rest;
+  gpu3d `compute 10-17 ms` on top of native ~9 = hd_3d_clip_tiles' raster3d.comp redraw of 2.3-2.7% of the tiles
+  (784-2544 entries) at 4x, whenever Roxas's KH2 coat (clip volumes) is on screen. Fast stretches: compute 0.
+- New `hd_3d_clip_tiles = skip`: volumes left out, the list all native (log `gpu3d: hd_3d_clip_tiles skip: N of 300`).
+  Risk: the world shows through the coat's hem. To deploy: NRO (backup khdays.nro.bak-597fbeb7), settings
+  `hd_3d_clip_tiles = skip`.

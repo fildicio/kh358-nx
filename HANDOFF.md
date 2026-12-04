@@ -4224,3 +4224,9 @@ card-wide table below is from every `stderr-*.log` still on the card.
   35-66 ms each (90-120 a beat) while the GPU's own work is similar (2D 8.7, 3D 9-23 with clip-tile compute
   10-20 ms); the slow beats show `2D and 3D settle wait 17.3 (3D 15.7)`: the window waits for the GPU, as if
   the pipeline serialized. Pausing brings back the fast state. Not yet explained.
+- 19:45 Filippo: keep the old DS pause (kh2_pause = off, the KH2 one kept in code), fix its overlay; the day card's
+  HD art should REPLACE the DS card, not lie over it (a button press brings the DS card back; its line not straight).
+  Shot 193508 zoomed: the mod's thin continue.png pill sits INSIDE the game's bigger silver-rimmed strip -- the
+  game's cells under the picture still show, though pause.cpp emit_pictures leaves out every cell of p.x..p.w,
+  p.y..p.h on pv.layer and compose2d passes left_out_cells (compose2d_deko3d.c:1049). So the rim is drawn by
+  something else (another layer or sprites): needs an hd_2d_dump = capture frame of the pause to see which.

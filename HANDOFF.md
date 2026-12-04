@@ -4165,3 +4165,15 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - To read: `gpu3d: the 3D at 3x took ..: the 3D at 1x until N quiet frames` in a dialog close-up, then
   `gpu3d: the 3D back at 3x (..)` after returning to the field. Expected numbers: dialog 1x ~23 ms -> 207 predicted
   (stays 1x); field ~1-2 ms -> <20 predicted (climbs back).
+
+### 4 Dec: step 5 seen on hardware; hd_3d_clip_tiles (568a6b36)
+- Step 5 log (present.log.prev87): the cutscene tripped at 3x (224 ms, native 1.9, compute 222.1, 1847 polys, all compute
+  because of the KH2 clip volumes), went 1x, climbed back later (1x 1.70 ms, 15.3 predicted). User: still stutters at 1x.
+  Why: GPU ~47 ms a frame there: 2D compose 31.5 ms at 2x + 3D compute ~20 ms at 1x + picture 7 ms.
+- New idea for the clip volumes (item 14's stencil attempt stays closed): per tile, not per pixel. The native renderer
+  draws the whole list (volumes left out); raster3d.comp (resume 2) redraws from the rear plane only the tiles a clip
+  volume's box touches, with every polygon binned there; a tile is fresh when its first entry is a clip volume
+  (`clip_tiles_fit`: volumes first in the list, no non-late sequences or shadow receivers). Each tile is one renderer's
+  alone, so the draw order holds. Log: `gpu3d: hd_3d_clip_tiles: N of 300 frames ..., redrawing X% of their tiles`.
+- Deployed NRO 704678be (previous `khdays.nro.bak-keep-d5d8cac6`); SD `hd_3d_clip_tiles = ab`, `hd_3d_keep = on` for
+  the A/B only (put it back `off` after). Next: the 2D on heavy frames (plan step 6, dynamic scale).

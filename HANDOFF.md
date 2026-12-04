@@ -4146,3 +4146,11 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - 16:06 run (logs/sd-1204-1608): overlay not reproduced; every hdcheck line `differ 0` (GPU copy = CPU texels), so
   the upload path is not the suspect while working. Cutscene pause still: black background (DS pause shown alone,
   KH2 pause picture not ported, host_stubs.c:46), five orange blocks for the title, black box behind "Continue".
+
+### 4 Dec: plan step 4, the wrap cascade (hd_3d_ds_wrap)
+- Step 3 skipped: "no second draws" saves only 1.7-1.9 ms (< the DS slim ALU's 5.4 ms), so step 4 first.
+- Commit 5d689478: four variants of the lean DS shader (`native3d_ds_lean_{rr,cc}[_early]`) for polygons that
+  repeat both ways with no flip (`& (size-1)`) or clamp both ways; keys `KEY_WRAP_REPEAT` 1<<19, `KEY_WRAP_CLAMP` 1<<20.
+  SPIR-V ~18% smaller than the generic lean shader. Expected -1 to -1.5 ms.
+- Deployed NRO fc93120a (previous: `khdays.nro.bak-hdcheck-74b1b48e`); SD `hd_3d_ds_wrap = ab`, `hd_2d_dump = off`.
+- To read: `gpu3d: the GPU's own time ... (hd_3d_ds_wrap ab: on|off)` lines, standing still in a field.

@@ -201,6 +201,48 @@ static int make_block(uint32_t words)
     return 1;
 }
 
+/* KHDAYS_PROFILE diagnostic (4 Dec, the stale menu panels): every 150th sync, each large element image's GPU copy
+ * against its CPU texels. "differ" > 0 = the GPU copy is stale (an upload bug); differ 0 with much ink = the
+ * texels themselves hold what is drawn (the part that wrote them). */
+static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
+{
+    static int calls, reports;
+    if (reports >= 24 || ++calls % 150 != 0 || getenv("KHDAYS_PROFILE") == NULL) {
+        return;
+    }
+    ++reports;
+    for (int e = 0; e < 2; ++e) {
+        const uint32_t *records = p->elements[e].records;
+        for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
+            const uint32_t *rec = records + k * KE_WORDS;
+            const uint32_t id = rec[KE_IMAGE];
+            if (id >= entries || places[id] == NOWHERE) {
+                continue;
+            }
+            const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            if (r == NULL || r->rgba == NULL || r->width * r->height < 64 * 64) {
+                continue;
+            }
+            const uint32_t n = (uint32_t)(r->width * r->height);
+            const uint32_t *gpu = table() + TABLE * 4u + places[id];
+            uint32_t cpu_ink = 0, gpu_ink = 0, differ = 0;
+            khdays_textures_read_begin((int)id);
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t c = r->rgba[i], g = gpu[i];
+                cpu_ink += (c >> 24) != 0u;
+                gpu_ink += (g >> 24) != 0u;
+                differ += c != g;
+            }
+            const uint32_t version = khdays_textures_version((int)id);
+            khdays_textures_read_end((int)id);
+            log_present("hdcheck %d: e%d el%u slot %04x image %u %dx%d version %u/%u: cpu ink %u, gpu ink %u, "
+                        "differ %u",
+                        reports, e, k, rec[KE_SLOT], id, r->width, r->height, version, versions[id], cpu_ink,
+                        gpu_ink, differ);
+        }
+    }
+}
+
 int khdays_hd_nx_sync(const KhdaysFramePackage *p)
 {
     const int count = khdays_textures_replacements();
@@ -301,6 +343,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
             }
         }
     }
+    check_elements(p, entries);
     return 1;
 }
 

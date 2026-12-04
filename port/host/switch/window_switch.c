@@ -297,6 +297,7 @@ static void *log_committer(void *unused)
         struct timespec tenth = {0, 100 * 1000 * 1000};
         nanosleep(&tenth, NULL);
         khdays_present_log_commit(0);
+        khdays_switch_sys_cores_report();
     }
     return NULL;
 }
@@ -467,8 +468,10 @@ int khdays_host_start(void)
         /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
          * present.log: events.c, phases.c */
         setenv("KHDAYS_PROFILE", "1", 1);
-        setenv("KHDAYS_PROFILE_TEXT", "1", 1); /* text_probe: why the unchanged-frame replay is defeated */
-        setenv("KHDAYS_PROFILE_HUD", "1", 1);  /* hud_probe: the same question for the field's HUD */
+        if (khdays_switch_settings()->probe_log) {
+            setenv("KHDAYS_PROFILE_TEXT", "1", 1); /* text_probe: why the unchanged-frame replay is defeated */
+            setenv("KHDAYS_PROFILE_HUD", "1", 1);  /* hud_probe: the same question for the field's HUD */
+        }
         setenv("KHDAYS_SECONDARY_PROFILE", "1", 1); /* the cloth's cost by step, every ten seconds */
     }
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the

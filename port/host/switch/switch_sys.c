@@ -262,6 +262,85 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
     }
 }
 
+/* The pinned threads, for khdays_switch_sys_cores_report: a name pinned again (a model's import) takes its old row. */
+#define PINNED_MAX 24
+static struct {
+    const char *who;
+    Handle thread;
+    int core;
+    u64 ticks; /* at the last report */
+} pinned[PINNED_MAX];
+static int pinned_count;
+static Mutex pinned_lock;
+
+static u64 thread_ticks(Handle thread, int *ok)
+{
+    u64 ticks = 0;
+    Result rc = svcGetInfo(&ticks, InfoType_ThreadTickCount, thread, TickCountInfo_Total);
+    if (R_FAILED(rc)) {
+        rc = svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, thread, TickCountInfo_Total);
+    }
+    *ok = R_SUCCEEDED(rc);
+    return ticks;
+}
+
+static void remember_pinned(const char *who, int core)
+{
+    int i = 0, ok = 0;
+    const Handle thread = threadGetCurHandle();
+    mutexLock(&pinned_lock);
+    while (i < pinned_count && strcmp(pinned[i].who, who) != 0) {
+        ++i;
+    }
+    if (i == pinned_count && pinned_count < PINNED_MAX) {
+        ++pinned_count;
+    }
+    if (i < pinned_count) {
+        pinned[i].who = who;
+        pinned[i].thread = thread;
+        pinned[i].core = core;
+        pinned[i].ticks = thread_ticks(thread, &ok);
+    }
+    mutexUnlock(&pinned_lock);
+}
+
+void khdays_switch_sys_cores_report(void)
+{
+    static u64 last;
+    const u64 now = armGetSystemTick();
+    char line[1024];
+    double busy[4] = {0.0, 0.0, 0.0, 0.0};
+    int at = 0;
+    if (last == 0) {
+        last = now;
+        return;
+    }
+    if (now - last < 5u * 19200000u) {
+        return;
+    }
+    const double span = (double)(now - last);
+    last = now;
+    mutexLock(&pinned_lock);
+    for (int i = 0; i < pinned_count && at < (int)sizeof(line) - 80; ++i) {
+        int ok = 0;
+        const u64 ticks = thread_ticks(pinned[i].thread, &ok);
+        if (!ok || ticks < pinned[i].ticks) {
+            continue; /* gone (a model's import done) */
+        }
+        const double share = (double)(ticks - pinned[i].ticks) / span * 100.0;
+        pinned[i].ticks = ticks;
+        if (share < 0.5) {
+            continue;
+        }
+        busy[pinned[i].core & 3] += share;
+        at += snprintf(line + at, sizeof(line) - (size_t)at, "%s%s (core %d) %.0f%%", at ? ", " : "",
+                       pinned[i].who, pinned[i].core, share);
+    }
+    mutexUnlock(&pinned_lock);
+    log_present("cpu: busy over 5 s: core 0 %.0f%%, core 1 %.0f%%, core 2 %.0f%% (pinned threads only); %s", busy[0],
+                busy[1], busy[2], at ? line : "none above 0.5%");
+}
+
 int khdays_switch_sys_pin(int core, const char *who)
 {
     const int before = (int)svcGetCurrentProcessorNumber();
@@ -270,6 +349,9 @@ int khdays_switch_sys_pin(int core, const char *who)
     svcSleepThread(YieldType_WithCoreMigration);
     after = (int)svcGetCurrentProcessorNumber();
     log_present("cores: %s on core %d, asked %d: 0x%x, now on %d", who, before, core, rc, after);
+    if (R_SUCCEEDED(rc)) {
+        remember_pinned(who, core);
+    }
     return R_SUCCEEDED(rc) ? after : -1;
 }
 

@@ -3998,3 +3998,26 @@ card-wide table below is from every `stderr-*.log` still on the card.
   - Safe state if anything is off: `hd_2d_gl = off` (the compute emulation). Rollback NRO = .bak-fa454dc4.
 - Left alone (HANDOFF rule): docs/ROADMAP-30FPS-720P.md's stray "did " typo and the
   external/khdays-decomp submodule.
+
+## 4 Dec 12:20 — CORRECTION: the raster elements draw renders UI panels WHITE; elements back on compute
+- The 12:09 field run of build 45c1d59f (the element path restored) did NOT crash -- the address-0
+  guard + off-by-one fix held, the field mission panel rendered for the first time. BUT the UI
+  panels/fills were solid WHITE boxes (the mission panel, the portrait frame, the map panel, the
+  item fills) -- see the Switch album shots 20261204120937 / 121000. The title card (120928) is
+  CLEAN, and the 3D + all text render fine.
+- Diagnosis: the white boxes are the ELEMENTS on the RASTER path (element-bearing frame). It is a
+  SEPARATE raster-elements rendering defect (a compositing/palette/blend issue in the fold-atlas
+  draw), NOT the off-by-one. The off-by-one is now confirmed CORRECT (gl2d_state.c names are
+  1-based: buffer_of/vao_of do `buffers[name - 1]`; hook_draw stores the raw name) and it fixes
+  sprites -- which is why the title card is clean and the UI text/sprites all draw.
+- The COMPUTE emulation renders the panels correctly. So (commit c6828ebd) `khdays_gl2d_can` keeps
+  elements on compute (`elements != 0`) again: correct UI, field renders, no crash. The off-by-one
+  fix + the never-bind-zero guard are RETAINED (they fix sprites and killed the address-0 fault).
+- Build 3ba88595, deployed (backup .bak-45c1d59f). settings.ini: hd_2d_gl = on, hd_2d_dump = on
+  (safety net for the validation run). Left alone: ROADMAP typo + decomp submodule.
+- **The perf win is NOT yet claimed.** Re-enabling `elements > 128u` (kept elements on the fast
+  raster path) is blocked on fixing the raster-elements WHITE-PANEL bug. That is the next piece of
+  real work for Gate 5's second half (heavy-field 2D <=10 ms).
+- **NEXT:** run build 3ba88595 to confirm the UI is correct (panels no longer white) and the field
+  does not crash. Then hunt the raster-elements white-panels bug (the fold-atlas draw's blend /
+  palette / composite) before re-enabling the elements perf rule.

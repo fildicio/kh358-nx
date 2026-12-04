@@ -397,28 +397,51 @@ Vita-specific); what it contributed, in order of value to THIS migration:
 
 ### Step 6b (the picture pass) — parked as planned. Not started.
 
-### 4 Dec (the plan from here) — run the shelf, measure, then cut GPU work (never CPU cores)
+### 4 Dec (the plan from here) — one ordered list: run the shelf, measure, then cut work per frame (never CPU cores)
 The review's verdict on "have we maxed the cores?" (recorded so it is not re-litigated): the
 **scheduling headroom is spent and measured** — the thread map (game core 0, log/window/SDL core 1,
 sound + compose helper + split helper + tasks core 2, core 3 free for the system) is deliberate,
 the queues overlap and the frames pipeline (3 staging slots), occupancy is closed (59/56
 registers). The stall was never CPU ("four cuts, one win"). What is left is **work per frame on
-the GPU**, in this order:
-1. **Run test build 81fd76b9 on hardware FIRST — everything below waits on it.** It carries the
-   two 4 Dec correctness fixes (sprite-palette panels, `fill_logical` pause dim) and the re-enabled
-   `elements > 128u` gate (c99009b8, the Gate 5 perf claim). Verdicts, all visible: the mission
-   panel no longer white, the pause scene uniformly dimmed, the field clean >60 s with
-   `hd_2d_dump = on`. If the panel is still white, revert **c99009b8 alone** (elements back to
-   compute) — that is why the gate is its own commit.
+the GPU**. This is the ONE ordered plan: the 2D is this migration's Gate 5; the 3D/latch/pacing
+items come from `docs/ai-tasks/fix-fps-and-lag.md` "Perf leads" (that file owns each lead's own
+numbers; this list owns the order). **Drift rule: a lead that changes there changes steps 3-6
+here in the same commit.**
+
+Phase 1 — prove the shelf (Gate 5; blocks everything below)
+1. **Run test build 81fd76b9 on hardware FIRST.** It carries the two 4 Dec correctness fixes
+   (sprite-palette panels, `fill_logical` pause dim) and the re-enabled `elements > 128u` gate
+   (c99009b8, the Gate 5 perf claim). Verdicts, all visible: the mission panel no longer white,
+   the pause scene uniformly dimmed, the field clean >60 s with `hd_2d_dump = on`. If the panel is
+   still white, revert **c99009b8 alone** (elements back to compute) — that is why the gate is its
+   own commit.
 2. **Then the A/B: `hd_2d_gl = ab`, `hd_2d_dump = off`** — the single measurement Gate 5 is judged
    on (raster vs compute per 300-frame turn). It answers T03's question — is the 2D cost the walk
    or the shape — with numbers. Rule of 26–28 Nov: measure the container before its contents.
-3. **Then the GPU-work cuts, in measured order:** the wrap cascade (item 13, the DS slim shader's
-   last 5.4 ms of ALU) → lower 3D resolution + FSR upscale (the one open user knob; EASU already
-   runs when the base is grown, `present_deko3d.cpp:977`; accept the ring on pixel art) → loading
-   hitches (item 6, 200–900 ms) only if a session shows them hurting play.
-4. **In parallel, cheap: T04's true free-memory print** (`events.c:384`) — it stops the stall line
-   lying ("0 MB free"), so every future log is trustworthy.
-**Do not, measured dead ends or user calls:** CPU core/thread work (including `seq-core` and core 3:
-documentation items, not FPS), 60 fps / clocks (`gpu_mhz` withdrawn; stock clocks keep the
-console's own), per-layer caches (item 17) before step 2's verdict exists.
+
+Phase 2 — the GPU-work cuts (after Gate 5's verdict; never couple 2D and 3D work in one change)
+3. **The `hd_3d_once` double-draw** (Perf lead 1: ~2093 polys a frame drawn twice, "replacement
+   not opaque"). First verify from the log's own draws/pack split what the second draw costs — a
+   lead, not a claim — then the data-side fix (opaque replacement art where it allows; only if
+   that fails, one blended pass). **If its verified cost is below step 4's 5.4 ms, do 4 first.**
+4. **The wrap cascade** (HANDOFF item 13: the DS slim shader's last 5.4 ms of ALU; the 28 Nov
+   (t+1)(v+1)−1 folds took the first slice, this is the measured remainder).
+5. **The `hd_3d_keep` watchdog latch** (Perf lead 2: scale recovery never climbs back, so the
+   card runs `hd_3d_keep = on` and eats the ~176 ms HD dialog close-up — the worst remaining
+   hitch class). Fixing the latch makes the ROADMAP's 30 fps latch usable.
+6. **Dynamic `hd_scale` on heavy frames** (Perf lead 3: drop the scale on a frame that misses
+   33.4 ms — dynamic resolution scaling; companion: present every VBlank with interpolated 3D
+   vertices, the Vita port's recipe). The 3D-res + FSR knob is this step's user-facing face
+   (EASU already runs when the base is grown, `present_deko3d.cpp:977`; accept the ring on pixel
+   art). After Gate 5 by that file's own scope rule.
+7. **Loading hitches** (item 6, 200–900 ms when entering areas) — only if a session shows them
+   hurting play.
+
+Phase 3 — in parallel, cheap
+8. **T04's true free-memory print** (`events.c:384`) — it stops the stall line lying ("0 MB
+   free"), so every future log is trustworthy.
+
+**Do not, measured dead ends or user calls:** CPU core/thread work (including `seq-core` and core
+3: documentation items, not FPS), 60 fps / clocks (`gpu_mhz` withdrawn and `fast_clocks` closed by
+user rule; Perf lead 4 in the task file repeats it only because it looks like the cheapest lever
+on every log), per-layer caches (item 17) before step 2's verdict exists.

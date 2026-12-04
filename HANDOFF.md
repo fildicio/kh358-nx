@@ -4204,3 +4204,14 @@ card-wide table below is from every `stderr-*.log` still on the card.
   26-31 ms at 2x; whole frame 38-44 ms on the window thread. SD back to `hd_2d_scale = 2`.
 - Next candidate: the text overlay. Compose the 2D at 2x without the text elements, then draw the text elements
   (HD font canvases) as quads over the final picture at 3x (see the hd_2d_quads "elements as quads" work).
+
+### 4 Dec 19:24 -- hd_2d_text = on (743afbe8) on hardware: sharp text, cost unchanged
+- SD: hd_2d_scale = 2, hd_2d_text = on; log copied to logs/sd-1204-1924/. The log shows
+  `gpu2d: the text drawn apart ... 2 x 3072 KB`. Filippo: the 2D cutscene ran fine with sharp text.
+- The 2D's own GPU time is 31-32 ms, 19 in a light scene (2x level: 26-31; the 3x 2D was 45-67).
+  Pictures a second from the `window: N waits, M presents` lines: 8.7 on average, 13-16 stretches
+  (prev89, 2x without the text: 8.6). He felt it slower; the log says it is equal.
+- Fix before the deploy: the cover draw in text mode stores A (blend One), not A/255 (8 bits round it away).
+- Plan status: steps 4-6 done, 3 skipped (1.7-1.9 ms), and 7 (loading hitches) and 8 (log
+  print) are not FPS work. The biggest remaining cost is the 2D compose (~31 ms GPU); hd_2d_gl
+  (raster) measured slower (16:00 note).

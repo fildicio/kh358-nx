@@ -4261,3 +4261,12 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - Check next boot: `seq: ... the whole pass X ms each frame` (now real ms) and the hd split "sequences" should halve or better.
 - The 0 MB in `stall:` lines is the Switch shim's GlobalMemoryStatusEx returning 0, not real memory pressure.
 - Black in-engine cutscene: this boot's logs show no cutscene scene; need his screenshot/time on a boot with it.
+
+## 4 Dec: KH2 HUD on the GPU (7764e291, deployed)
+- Bottleneck found (logs/sd-1204-2039): the KH2 HUD's CPU drawing (sequence_switch.c), 85-168 redraws per 300
+  frames, window thread 46-62 ms a frame; after a pause the HUD stops redrawing, hence "FPS better after pause".
+- `seq_gpu = on` runs kh2_sequence.comp (generated, hd buffer remapped to binding 1) into the HD buffer's places
+  after `khdays_hd_nx_sync`; `khdays_hd_nx_fills(id)` tells when a CPU refill wiped a GPU-drawn picture.
+  Images whose pictures are not all in the HD buffer stay on the CPU. Log: `seq: the GPU drew ...` every 300 frames.
+- Check next boot: that log line, the "sequences" split, and the HUD (portrait, HP bar, command deck, radar) looks right.
+  If broken: `seq_gpu = off`.

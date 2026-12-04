@@ -4125,3 +4125,14 @@ card-wide table below is from every `stderr-*.log` still on the card.
   content behind it. The DS's opaque 3D hides that content. The PC passes 0 there (gfx_render.c:1744).
 - Fix: source3d 0 for split (compute, gl2d raster, CPU pass with layer3d NULL). Only engine A whole keeps 1.
 - To test: open and close the menu in the field, and also the pause menu (shade fix 825108b0 still unverified).
+
+### 4 Dec 16:00 -- d31f36c1 was WRONG (reverted 3ef4204f); gl2d A/B verdict: raster slower; hd_2d_gl = off
+- 15:50 run (NRO a69fbe70, logs/sd-1204-1550 local): the leftover panels came back as orange/black
+  checkerboards. With the 3D counted opaque the junk still drew, so those pixels are IN FRONT of the 3D:
+  the behind-the-3D theory is disproved. SD back on b16a0c58 (the diagnostic build).
+- A/B (Gate 5's measurement), GPU's own 2D time: compute 23.6 ms vs raster 36.3 ms (present.log 518/1098);
+  15:40 run: 16.2 vs 29.1 ms. The 2D cutscene ran on the raster turn at ~5-12 frames a second (window
+  lines: 59-210 ms per compose). SD settings now hd_2d_gl = off (settings.ini.bak-1600 kept).
+- Cutscene pause (shot 15:51:17): it is the movie pause (draw_plain), shade 150 over a fully black picture.
+  825108b0 changed only the shade's extent; the black behind is a separate, still unexplained issue.
+- Stale menu panels: still open. Cause not found.

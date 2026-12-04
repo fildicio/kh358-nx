@@ -460,6 +460,37 @@ static void clear_targets(void)
     dkCmdBufBindRenderTargets(g.cmdbuf, NULL, 0, NULL);
 }
 
+/* The shadow's object tables are 1-based (gl2d_state.c keeps name N at slot N-1). Resolve a buffer
+ * name to its slot safely -- 0 ("none"), out of range or unused means NULL, never a wild read. The
+ * replay once indexed them raw (`buffers[vao->vertex_buffer]`), which read the NEXT slot: a draw
+ * whose VAO was the last used landed on an unused (zeroed) slot, got vertex_buffer 0, and looked up
+ * a buffer that was not there -- the sprites/elements drew nothing (the Saix box). The layers were
+ * immune: they bind the corner buffer directly, never d->vao. */
+static void skip_draw(const char *what, const char *why)
+{
+    static int said;
+    if (!said) {
+        said = 1;
+        log_present("gpu2d: a %s draw was skipped: %s (defence in depth -- never bind a zero address)",
+                    what, why);
+    }
+}
+
+static const gl2d_buffer *buffer_named(uint32_t name)
+{
+    return name >= 1u && name <= GL2D_MAX_BUFFERS && g.ctx.state.buffers[name - 1u].used
+               ? &g.ctx.state.buffers[name - 1u]
+               : NULL;
+}
+
+/* The VAO a draw recorded, likewise 1-based (NULL when the name is none or resolves to nothing). */
+static const gl2d_vao *vao_named(uint32_t name)
+{
+    return name >= 1u && name <= GL2D_MAX_VAOS && g.ctx.state.vaos[name - 1u].used
+               ? &g.ctx.state.vaos[name - 1u]
+               : NULL;
+}
+
 static void replay(void)
 {
     DkViewport viewport;
@@ -627,15 +658,17 @@ static void replay(void)
             /* the sprites: the colour pass (two targets, D24 LESS) and the window pass after it,
              * told apart by the draw's own uniform page (GL2D_SU_PASS) */
             const DkShader *sh[2] = {&g.sprites_vert, &g.sprites_frag};
-            const gl2d_vao *vao = &g.ctx.state.vaos[d->vao];
-            const gl2d_buffer *verts = &g.ctx.state.buffers[vao->vertex_buffer];
-            const gl2d_buffer *indices = vao->index_buffer != 0u ? &g.ctx.state.buffers[vao->index_buffer] : NULL;
+            const gl2d_vao *vao = vao_named(d->vao);
+            const gl2d_buffer *verts = vao != NULL ? buffer_named(vao->vertex_buffer) : NULL;
+            const gl2d_buffer *indices = vao != NULL ? buffer_named(vao->index_buffer) : NULL;
             const int window = g.bind_pages[d->bind][GL2D_SU_PASS] != 0u;
             const DkImageView *targets[2] = {&g.view[5], &g.view[6]};
-            const DkBufExtents vb[1] = {{g.scratch_gpu + VERT_AT, verts->bytes}};
+            const DkBufExtents vb[1] = {{g.scratch_gpu + VERT_AT, verts != NULL ? verts->bytes : 0u}};
 
-            if (indices == NULL || verts->bytes > VERT_ROOM || indices->bytes > INDEX_ROOM ||
+            if (verts == NULL || indices == NULL || verts->data == NULL || indices->data == NULL ||
+                verts->bytes > VERT_ROOM || indices->bytes > INDEX_ROOM ||
                 sprites_at + verts->bytes + indices->bytes > VERT_ROOM + INDEX_ROOM) {
+                skip_draw("sprite", "its vertex/index buffer resolved to none or the frame's room cannot hold it");
                 continue; /* a frame the room cannot hold: the caller's coverage should have kept it out */
             }
             if (!window) {
@@ -644,6 +677,10 @@ static void replay(void)
                 spr_index = g.scratch_gpu + VERT_AT + sprites_at + verts->bytes;
                 memcpy(g.scratch_cpu + VERT_AT + sprites_at + verts->bytes, indices->data, indices->bytes);
                 sprites_at += verts->bytes + indices->bytes;
+            }
+            if (spr_index == 0u) {
+                skip_draw("sprite window", "no colour pass ran before it to lay its indices down");
+                continue; /* never dkCmdBufBindIdxBuffer(..., 0): the index fetch would read address 0 */
             }
             memcpy(g.scratch_cpu + i * UNIFORMS, g.bind_pages[d->bind], UNIFORMS);
             unit_extents(d->program, inputs);
@@ -671,17 +708,19 @@ static void replay(void)
              * the stream's own order (the topmost first -- the premultiplied over-fold's blend
              * accumulates the eval's algebra), then the sprites' priorities in REVERSE (the
              * replace-fold's: the topmost drawn last wins whole) */
-            const gl2d_vao *vao = &g.ctx.state.vaos[d->vao];
-            const gl2d_buffer *verts = &g.ctx.state.buffers[vao->vertex_buffer];
-            const gl2d_buffer *indices = vao->index_buffer != 0u ? &g.ctx.state.buffers[vao->index_buffer] : NULL;
+            const gl2d_vao *vao = vao_named(d->vao);
+            const gl2d_buffer *verts = vao != NULL ? buffer_named(vao->vertex_buffer) : NULL;
+            const gl2d_buffer *indices = vao != NULL ? buffer_named(vao->index_buffer) : NULL;
             const uint32_t records = d->count / 6u;
             const DkImageView *targets[1] = {&g.view[7]};
             DkBlendState over_premult, over_cover, replace;
             DkVtxAttribState el_attribs[3];
             uint32_t k, el_at;
 
-            if (indices == NULL || records == 0u || d->count % 6u != 0u ||
+            if (verts == NULL || indices == NULL || verts->data == NULL || indices->data == NULL ||
+                records == 0u || d->count % 6u != 0u ||
                 sprites_at + verts->bytes + indices->bytes > VERT_ROOM + INDEX_ROOM) {
+                skip_draw("elements", "its vertex/index buffer resolved to none or the frame's room cannot hold it");
                 continue;
             }
             memcpy(g.scratch_cpu + VERT_AT + sprites_at, verts->data, verts->bytes);
@@ -869,21 +908,17 @@ static void release_frame_objects(void)
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
 {
     int b;
-    /* Kept elements go to the COMPUTE path again (3 Dec 20:43, after the noscreens A/B). The rule
-       that drew them here ("kept elements draw on the raster path since 3 Dec", 14:28) is the one
-       GPU-side change between the last field-proven build (16e31e25, 10:25: 154 s in the field at
-       10:52 and 11:10) and c1e25abe, whose three field runs (15:31, 19:56, 20:43) all died the same
-       way: `GPU page fault (info 0x00001040), Address: 0x0000000000, Read` on this queue 4.3-5.3 s
-       after `scene 5 -> 2`, right after the field's first mission-panel frame -- and the OS kills a
-       process ~6 s after any GPU fault (deko3d's Primer, Queue > error state; the card's 11 faulted
-       sessions all end +360 frames after their fault). The 20:43 run had the overlay screens off
-       and died identically, so the elements' frames on this path are what is left. Element-free
-       frames (the title, the menus) stay here: two days of them without a fault. What in an
-       element-bearing frame reads address 0 is not in the binds (every declared slot is bound, every
-       area has its size): with `hd_2d_dump=on` the faulted list names the draw -- the way back is
-       that list, then the test rule `elements > 128u` (the stream's cap, render2d.c's static). */
-    if (elements != 0u) {
-        return 0; /* the compute path composes it */
+    /* Kept elements back on the RASTER path (4 Dec): the safety ban of 3 Dec 20:43 is lifted now the
+       replay is guarded. Two fixes landed for element-bearing frames: (1) the VAO/buffer lookups
+       were 1-based names indexed raw (off by one) -- a draw whose VAO was the last used read the
+       NEXT, unused slot and resolved its buffers to nothing (the Saix box never drew); (2) every
+       sprite/element draw now skips and logs rather than bind a zero address (the `spr_index == 0`
+       window pass and any name that resolves to none). The rule below is the plan's own test cap:
+       the stream's 128 (render2d.c's static). If a field run still faults, `hd_2d_dump = on` names
+       the draw -- the address-0 READ was never in the binds (every declared slot is bound, every
+       area has its size), so a residual fault is a NEW signature to chase, not this one. */
+    if (elements > 128u) {
+        return 0; /* more elements than the stream holds: the compute path composes it */
     }
     if (scale > 4u) {
         return 0; /* the targets' and the fold atlas's memory above 4x */

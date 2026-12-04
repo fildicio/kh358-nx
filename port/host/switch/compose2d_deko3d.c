@@ -1178,10 +1178,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         return 0;
     }
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
-    const int quads_any = quads_on() && scale > 1 && probe_kind() != PROBE_NO_ELEMENTS && !whole_a;
+    const int quads_ok = quads_on() && probe_kind() != PROBE_NO_ELEMENTS && !whole_a;
     const int text_n = nx.text_next;
-    /* hd_2d_text: the quads into their own images at text_n, finer than the 2D, not into the 2D's */
-    const int text = quads_any && text_n > scale && text_n <= nx.largest && text_images();
+    /* hd_2d_text: the quads into their own images at text_n, finer than the 2D, not into the 2D's. Only
+     * the HD picture asks for it, so at 1x too: the DS-sized copy for the CPU is never this frame's */
+    const int text = quads_ok && text_n > scale && text_n <= nx.largest && text_images();
+    const int quads_any = quads_ok && (scale > 1 || text);
     nx.text_next = 0;
     fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
     fixed_gpu = dkMemBlockGetGpuAddr(nx.fixed);

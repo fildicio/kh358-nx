@@ -4041,3 +4041,78 @@ card-wide table below is from every `stderr-*.log` still on the card.
 - **NEXT:** deploy and hardware-test both — the mission panel no longer white (needs elements on raster), the pause
   scene uniformly dimmed. Then re-enable `elements > 128u` for the heavy-field <=10 ms win and run `hd_2d_gl = ab`.
 - Left alone (HANDOFF rule): ROADMAP's `did ` typo + the external/khdays-decomp submodule.
+- **Test build = 81fd76b9** (commits 60fa254d shader + 825108b0 pause + c99009b8 gate `elements > 128u`);
+  offline gates PASS. This is the build to hardware-test: mission panel no longer white (elements on raster),
+  pause scene uniformly dimmed (logical fill). If the panel is still white, revert c99009b8 (back to compute).
+
+## 4 Dec 14:0x — CORRECTION: the white-panels root cause is a BLEND-vs-ORDER inversion, not the palette (NRO a7517b39, commit 4cf81ad8)
+- My earlier sprite-palette fix (60fa254d) did NOT change the bug -- the panels are **direct layer-slot
+  elements**, not sprite-slot, so they never took that branch. The real cause, proved algebraically:
+  the element records draw **topmost-first** (render2d.c:372) but the fold used `over_premult`
+  (One, InvSrcAlpha = src OVER fold) for direct records, so the BOTTOM record rose to the top -- a
+  panel's fill swallowed its art. That one inversion yields all three looks: opaque fill -> solid box;
+  white fill -> washed-to-white faint map; dark fill -> crystal sunk under black.
+- **Fix (gl2d_switch.c:788):** the layer-slot fold now binds `over_cover` (InvDstAlpha, One =
+  `fold + (1-a)*src`) for BOTH forms. That is exactly `kd_element_layer_walk`'s `r += through*a*C;
+  through *= 1-a`, term-for-term (e0 + (1-a0)e1 + (1-a0)(1-a1)e2 ...), topmost on top. The index
+  whole-cover case falls out too (dst.a->1 after an indexed record hides all below = walk's
+  `under = c; break`). Removed the now-dead `over_premult`. The frag output, the stack's
+  un-premultiply, and the atlas mapping were all checked and are CORRECT (not the bug).
+- Compute was already right because it REVERSES its quad order (compose2d_deko3d.c:943-946).
+- Offline gates PASS (build a7517b39). elements on raster (`elements > 128u`). DEPLOYED.
+- **NEXT:** hardware-validate the mission/map/item panels (real art, no white/black). Then the perf
+  win (heavy-field 2D <=10 ms) is claimable and `hd_2d_gl = ab` runs with `hd_2d_dump = off`.
+
+## 4 Dec 15:20 -- THE CAPTURE EXISTS AND IT MOVES THE BUG OUT OF gl2d (no source change, evidence only)
+- The capture landed: SD logs/dump000..002 (14:52:18 / 14:52:32 / 14:53:14, build a7517b39, hd_2d_gl = on),
+  copied to logs/sd-1204-1452/ with the shots in logs/sd-1204-1453/. dump002 is the broken field frame.
+- **The GPU's engine-A picture == the reference compose of the same captured desc+mem** (tools/tests/frame_diff
+  on dump002-e0, PASS_EACH forced because hd_2d_once was on; logs/sd-1204-1452/cmp-dump002-e0.png: GPU | host | diff).
+  The INFORMATION banner, AREA/WORLD, mission pic, map panel, "Magic / MISSION GAUGE / Items" are all in the
+  host's picture too. So the raster composite is NOT mis-blending anything: the panels are IN THE FRAME.
+- **Which records (ablation, rows optimisation off):** dropping the three `DIRECT|FINE` records el1/el3/el5
+  (slot BG1: a 264x200 "extra" image at 0,0 and two 64x192 command strips) removes every panel; dropping the
+  `PICTURE` records (el0, el7-10) changes 93 pixels (the split's picture skip works). These are port/ui/text.c's
+  HD-font images of the game's own BG1 text canvas: the game's top-screen BG1 (text, priority 0, map 0xe000)
+  still references the Holo-Missions page's cells in its visible window while in the field.
+- **Engine B's raster output carries engine A's element art as well** (the host compose of e1's desc has only the
+  page's native frames on the wallpaper; the GPU's e1-out adds INFORMATION, Magic/Items, 0/3, X). That is a
+  real raster-path defect (cross-engine leak in the fold/stack, to find) -- but it is not what puts the panels
+  in the field. Note the e1 GPU output also shows engine A's PICTURE banner, which the split's
+  picture skip should drop (the host drops it): the raster frag's KDF_SPLIT+KES_PICTURE early-out is suspect too.
+- **layer3d is all zero in every dump** by design (display.c draw_3d_for_next memsets it when the GPU draws the 3D).
+  With source3d = 1 the compose treats the 3D as covering nothing, so nothing behind it is hidden. Not the cause
+  here (BG1 is priority 0, in FRONT of the 3D) but it means: anything the game leaves on BG2/BG3 shows.
+- **History (logs/sheet-02-03.png):** 3 Dec 08:36 the field HUD was RIGHT on the compute path -- INFORMATION
+  banner top-left, command list, HP + portrait, minimap top-right. The INFORMATION banner is LEGITIMATE field HUD.
+  Every session since 4 Dec 10:41 ran hd_2d_gl = on, so there is NO compute-path field shot from today: the claim
+  "compute is correct" is unverified for this state. 13:46 (NRO 3ba88595, gl on) shows the pause menu's help text
+  ("Select from the menu.", "Customize panel arrangements...") in the field; 14:53 shows the Holo-Missions page.
+  Pattern: whatever menu page was last displayed stays in the field = stale BG1 canvas, after visiting a menu.
+- The desc is built by write_desc BEFORE either path (compose2d_deko3d.c:716-760) from p->elements/p->desc2d:
+  the same records reach the compute compose (with hd_2d_quads they become over-picture quads). So compute is
+  expected to show the same panels in this state. **One boot tells: hd_2d_gl = off, visit the pause menu, close
+  it, screenshot the field.** Panels still there -> the bug is in the capture (text.c canvases / describe),
+  not in gl2d, and the gl2d work should be judged on the cross-engine leak alone.
+- Scratch tools (untracked, logs/): sd-1204-1452/analyze.py (desc flags + element records), cmp.py (GPU vs host
+  side by side), raw.py (desc words), logs/sheet.py (album contact sheet). frame_diff refuses this capture for
+  two mechanical reasons (hd_2d_once on -> part word PASS_READ; the writer keeps ONE hd.bin a session, so
+  dump001/002 have none -- dump000's was lent to them, which is why the HD picture interiors read white).
+- NOT DONE: no source edit, no build, no deploy; the SD is untouched (settings still hd_2d_gl = on,
+  hd_2d_dump = capture). The pause fill_logical fix (825108b0) is still unverified on hardware: the 14:52:54
+  Continue/Skip shot is all black behind the overlay, so it says nothing about the shade.
+
+## 4 Dec 15:35 -- DIAGNOSTIC build b16a0c58 deployed (text_diag, port/ui/text.c); no fix yet
+- Native layers composed alone from dump002 (no port elements) show ONLY the real field HUD: the game's BG1 is
+  clean. The stale menu page exists only in text.c's HD canvases (engine A canvas `300c4ee4`, 64x192, 74 glyph
+  ops, still placed in the field). Ruled out: paged-VRAM NULL reads (pages are static mappings).
+- `text_diag()` (one present.log line per placed canvas each time its state moves, looked at once in 20 emits):
+  glyph ops live/dead/partial vs the canvas's own pixels, owned characters, visible cells referencing it, VRAM
+  bytes unlike its snapshot. Dead/partial ops on a placed canvas = invalidate_draws missed the game's overwrite.
+- Also checked: 7234e4bd's real khdays_game_pause_kh2_ready only gates the scene/mission pause (pause.cpp), not
+  the field's Holo-Mission menu -- not the regression.
+- SD: khdays.nro = b16a0c58 (backup khdays.nro.bak-a7517b39, settings.ini.bak-1531), present.log rotated to
+  present.log.prev81, `hd_2d_gl = ab` (raster/compute alternate every 300 frames), `hd_2d_dump = off`.
+- **NEXT (one boot):** field -> pause menu (Holo-Missions) -> close -> wait ~20 s in the field (both ab turns)
+  -> screenshot. Then read `ui text: text_diag:` lines in present.log: they name the stale canvas and why it is
+  placed; the fix goes in text.c's ownership/invalidate path, not gl2d.

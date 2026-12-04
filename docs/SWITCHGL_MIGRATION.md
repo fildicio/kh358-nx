@@ -396,3 +396,29 @@ Vita-specific); what it contributed, in order of value to THIS migration:
   quads — is still ahead, after Bug 1 / the FPS runs.
 
 ### Step 6b (the picture pass) — parked as planned. Not started.
+
+### 4 Dec (the plan from here) — run the shelf, measure, then cut GPU work (never CPU cores)
+The review's verdict on "have we maxed the cores?" (recorded so it is not re-litigated): the
+**scheduling headroom is spent and measured** — the thread map (game core 0, log/window/SDL core 1,
+sound + compose helper + split helper + tasks core 2, core 3 free for the system) is deliberate,
+the queues overlap and the frames pipeline (3 staging slots), occupancy is closed (59/56
+registers). The stall was never CPU ("four cuts, one win"). What is left is **work per frame on
+the GPU**, in this order:
+1. **Run test build 81fd76b9 on hardware FIRST — everything below waits on it.** It carries the
+   two 4 Dec correctness fixes (sprite-palette panels, `fill_logical` pause dim) and the re-enabled
+   `elements > 128u` gate (c99009b8, the Gate 5 perf claim). Verdicts, all visible: the mission
+   panel no longer white, the pause scene uniformly dimmed, the field clean >60 s with
+   `hd_2d_dump = on`. If the panel is still white, revert **c99009b8 alone** (elements back to
+   compute) — that is why the gate is its own commit.
+2. **Then the A/B: `hd_2d_gl = ab`, `hd_2d_dump = off`** — the single measurement Gate 5 is judged
+   on (raster vs compute per 300-frame turn). It answers T03's question — is the 2D cost the walk
+   or the shape — with numbers. Rule of 26–28 Nov: measure the container before its contents.
+3. **Then the GPU-work cuts, in measured order:** the wrap cascade (item 13, the DS slim shader's
+   last 5.4 ms of ALU) → lower 3D resolution + FSR upscale (the one open user knob; EASU already
+   runs when the base is grown, `present_deko3d.cpp:977`; accept the ring on pixel art) → loading
+   hitches (item 6, 200–900 ms) only if a session shows them hurting play.
+4. **In parallel, cheap: T04's true free-memory print** (`events.c:384`) — it stops the stall line
+   lying ("0 MB free"), so every future log is trustworthy.
+**Do not, measured dead ends or user calls:** CPU core/thread work (including `seq-core` and core 3:
+documentation items, not FPS), 60 fps / clocks (`gpu_mhz` withdrawn; stock clocks keep the
+console's own), per-layer caches (item 17) before step 2's verdict exists.

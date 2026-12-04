@@ -738,12 +738,19 @@ void khdays_sequence_nx_gpu(const KhdaysFramePackage *p)
         const DkGpuAddr words = dkMemBlockGetGpuAddr(gq.words);
         dkCmdBufClear(gq.cmdbuf);
         dkCmdBufAddMemory(gq.cmdbuf, gq.cmd, 0, CMD_BYTES);
-        dkCmdBufBarrier(gq.cmdbuf, DkBarrier_None, DkInvalidateFlags_L2Cache); /* the CPU's words and texels */
+        /* the CPU's words and texels: the readonly words come through the texture cache, which kept the last
+         * frame's (the HUD's speckles) when only L2 was invalidated -- as every pass here starts */
+        dkCmdBufBarrier(gq.cmdbuf, DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
+                            DkInvalidateFlags_L2Cache);
         const DkShader *shaders[1] = {&gq.shader};
         dkCmdBufBindShaders(gq.cmdbuf, DkStageFlag_Compute, shaders, 1);
         for (uint32_t k = 0; k < gq.n; ++k) {
             const DkBufExtents buffers[2] = {{words + k * IMAGE_BYTES, IMAGE_BYTES}, hd};
             dkCmdBufBindStorageBuffers(gq.cmdbuf, DkStage_Compute, 0, buffers, 2);
+            if (k != 0) {
+                dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* in order, as the CPU's */
+            }
             dkCmdBufDispatchCompute(gq.cmdbuf, (gq.w[k] + 7u) >> 3, (gq.h[k] + 7u) >> 3, 1);
         }
         dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);

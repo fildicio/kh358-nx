@@ -4189,3 +4189,11 @@ card-wide table below is from every `stderr-*.log` still on the card.
   drop). Logs `gpu2d: the 2D at 2x took ..` / `gpu2d: the 2D back at 2x (..)`; clip frames' own compute time now in the
   `hd_3d_clip_tiles:` line. Deployed NRO 08b496a8 (previous `khdays.nro.bak-cliptiles-704678be`); SD hd_3d_keep off,
   hd_3d_clip_tiles on, hd_2d_drop on.
+
+### 4 Dec 18:30: hd_2d_drop off again (user: unreadable text, flashes)
+- Log (logs/sd-1204-1830, present.log.prev89): dialogs' 2D is 26-27 ms at 2x, so hd_2d_drop held them at 1x: the text
+  and the box went DS-sized (screenshots there). 3 switches in the log (lines 377, 1143, 1147); the user saw flashes
+  (black 4:3 centre, blue side bands): suspected the 2D scale switching under `hd_2d = all`, unproven.
+- Clip tiles in play: 9.5-23 ms of compute per clip frame (1.9-3.7% of tiles).
+- SD `hd_2d_drop = off`. Text at 3x (`hd_2d_scale = 3`) would cost ~2.25x the 2D (~60 ms in dialogs): not affordable
+  with compose2d. The real fix for sharp text: draw the text separately at full resolution over the picture.

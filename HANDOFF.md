@@ -4143,3 +4143,6 @@ card-wide table below is from every `stderr-*.log` still on the card.
   logs `hdcheck` lines: CPU vs GPU texels of each element image >= 64x64.
 - Read: `differ` > 0 -> the GPU copy is stale (upload/version bug in hd_deko3d.c); `differ 0` with high cpu ink ->
   the CPU texels are wrong (text.c build_extra / elements.c image recycling).
+- 16:06 run (logs/sd-1204-1608): overlay not reproduced; every hdcheck line `differ 0` (GPU copy = CPU texels), so
+  the upload path is not the suspect while working. Cutscene pause still: black background (DS pause shown alone,
+  KH2 pause picture not ported, host_stubs.c:46), five orange blocks for the title, black box behind "Continue".

@@ -34,9 +34,10 @@ typedef struct KhdaysGl2dGpu {
     DkGpuAddr palette;   /* the desc's palette words, both engines' halves */
 } KhdaysGl2dGpu;
 
-/* Whether the gl2d shaders can take this engine's frame: no elements (their folds are not targets
- * yet, gl2d_stack's KD_NO_ELEMENTS), every layer's kind one the programs draw (NONE, TEXT, the
- * affine and bitmap ones, the 3D), and the 2D at 4x or less (the targets' memory). */
+/* Whether the gl2d shaders can take this engine's frame: no elements (they compose on the compute
+ * path since 3 Dec 20:43 -- gl2d_switch.c's can() has the evidence; their folds are the stack's
+ * reads), every layer's kind one the programs draw (NONE, TEXT, the affine and bitmap ones, the
+ * 3D), and the 2D at 4x or less (the targets' memory). */
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale);
 
 /* Compose one engine's 2D by the raster path into `out` (the compose's own out image), the commands
@@ -50,5 +51,9 @@ int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_in
  * 0-3 the BG layers', 4-5 the sprites' two, 6 the elements' fold atlas. NULL when the backend has
  * not made its targets (or the index is past the seven). */
 const DkImage *khdays_gl2d_target(uint32_t i);
+
+/* The last replayed frame's draws in one line ("the last raster frame: N layer draws, N sprite
+ * passes, N element records"), for a fault's summary (compose2d_deko3d.c's queue_died). */
+void khdays_gl2d_describe(char *out, unsigned n);
 
 #endif /* KHDAYS_GL2D_SWITCH_H */

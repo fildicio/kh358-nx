@@ -126,8 +126,18 @@ Targets ps_main(Corner i)
         if (i.entry.z != 0u) {
             const uint param = i.entry.y, log2s = 3u + ((param >> 20) & 7u);
             const int ss = 1 << log2s, ts = 8 << ((param >> 23) & 7u);
+#if defined(NATIVE3D_DS_WRAP_REPEAT)
+            // hd_3d_ds_wrap: a draw of polygons that repeat both ways and flip neither (the C side's key says so)
+            const int s = (int)floor(st.x) & (ss - 1);
+            const int t_ = (int)floor(st.y) & (ts - 1);
+#elif defined(NATIVE3D_DS_WRAP_CLAMP)
+            // hd_3d_ds_wrap: a draw of polygons that repeat neither way (clamped)
+            const int s = clamp((int)floor(st.x), 0, ss - 1);
+            const int t_ = clamp((int)floor(st.y), 0, ts - 1);
+#else
             const int s = wrap((int)floor(st.x), ss, (param >> 16) & 1u, (param >> 18) & 1u);
             const int t_ = wrap((int)floor(st.y), ts, (param >> 17) & 1u, (param >> 19) & 1u);
+#endif
             t = floor(ds_rgba[i.entry.x + ((uint)t_ << log2s) + (uint)s] * 255.0f + 0.5f);
         }
         const float vscale = fine != 0u ? 255.0f / 63.0f : 1.0f;

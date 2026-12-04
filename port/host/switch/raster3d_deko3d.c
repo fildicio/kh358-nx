@@ -565,6 +565,13 @@ static int ds_lean_on(void)
     return khdays_switch_settings()->hd_3d_ds_lean != 0;
 }
 
+/* hd_3d_ds_wrap this frame (ab: odd turns, cache_turn's) */
+static int ds_wrap_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_3d_ds_wrap;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_ds_cache this frame */
 static int ds_cache_on(void)
 {
@@ -693,6 +700,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     if (frame.ds_texels != 0u) {
         frame.ds_rgba = DS_RGBA + 1u;
         frame.ds_lean = ds_lean_on() ? 1u : 0u;
+        frame.ds_wrap = frame.ds_lean && ds_wrap_on() ? 1u : 0u;
         frame.ds_cache = ds_cache_on() ? 1u : 0u;
         /* the pages' change serials, before the copy below (hd_3d_ds_cache's decoded textures go stale by them) */
         ++nx.serial_now;
@@ -1016,6 +1024,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                                                   : probe_kind() == 2u ? " (hd_3d_probe ab: no textures)"
                                                                   : probe_kind() == 3u ? " (hd_3d_probe ab: DS textures)"
                                                                                        : " (hd_3d_probe ab: real)")
+                    : khdays_switch_settings()->hd_3d_ds_wrap == 2 ? (ds_wrap_on() ? " (hd_3d_ds_wrap ab: on)" : " (hd_3d_ds_wrap ab: off)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
                     : khdays_switch_settings()->hd_3d_ds_probe != 0 ? (ds_probe_kind() == 1u   ? " (hd_3d_ds_probe ab: one texel)"
                                                                      : ds_probe_kind() == 2u ? " (hd_3d_ds_probe ab: no texel read)"

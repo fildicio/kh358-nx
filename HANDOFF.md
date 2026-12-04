@@ -4177,3 +4177,15 @@ card-wide table below is from every `stderr-*.log` still on the card.
   alone, so the draw order holds. Log: `gpu3d: hd_3d_clip_tiles: N of 300 frames ..., redrawing X% of their tiles`.
 - Deployed NRO 704678be (previous `khdays.nro.bak-keep-d5d8cac6`); SD `hd_3d_clip_tiles = ab`, `hd_3d_keep = on` for
   the A/B only (put it back `off` after). Next: the 2D on heavy frames (plan step 6, dynamic scale).
+
+### 4 Dec: hd_3d_clip_tiles A/B result; hd_2d_drop (c7a049a9)
+- A/B (present.log.prev88): cutscene composes 196-276 ms each with clip tiles off (3x, keep on) vs 20-47 ms on;
+  1.9% of the tiles redrawn; the on turn's compute averaged 16.6 ms over 300 frames (122 clip frames). User: "slightly
+  better", no visual faults reported. SD now `hd_3d_clip_tiles = on` (code default still off until visuals confirmed).
+- User idea "reuse loaded textures": already done (VRAM pages uploaded only when their version changes, HD pictures
+  0.2 ms/0.36 MB a frame, hd_3d_ds_cache keeps decoded DS textures). Loading is ~1 ms of a frame; drawing is the cost.
+- hd_2d_drop (plan step 6, 2D side): compose over 20 ms at N 3 frames running (or 50 once) -> 1x; back when
+  1x time x the scene's own N/1x ratio (first 1x frame after the drop, capped at N^2) < 16 ms for 60 frames (x2 per
+  drop). Logs `gpu2d: the 2D at 2x took ..` / `gpu2d: the 2D back at 2x (..)`; clip frames' own compute time now in the
+  `hd_3d_clip_tiles:` line. Deployed NRO 08b496a8 (previous `khdays.nro.bak-cliptiles-704678be`); SD hd_3d_keep off,
+  hd_3d_clip_tiles on, hd_2d_drop on.

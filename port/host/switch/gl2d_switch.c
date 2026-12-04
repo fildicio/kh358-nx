@@ -917,14 +917,12 @@ int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
        the stream's 128 (render2d.c's static). If a field run still faults, `hd_2d_dump = on` names
        the draw -- the address-0 READ was never in the binds (every declared slot is bound, every
        area has its size), so a residual fault is a NEW signature to chase, not this one. */
-    if (elements != 0u) {
-        return 0; /* TEMP (4 Dec): kept elements back on the COMPUTE path -- the raster elements
-                     draw renders the UI panels as solid WHITE boxes (seen in the 12:09 field shot:
-                     the mission panel's fills, the portrait frame, the map panel). The compute
-                     emulation renders them correctly. The white-box bug is a SEPARATE raster
-                     elements defect (NOT the off-by-one, which is now correct and fixes sprites --
-                     the title card is clean). Re-enable `elements > 128u` only once the raster
-                     elements draw composites the panels correctly. */
+    if (elements > 128u) {
+        return 0; /* over the raster stream's cap (render2d.c's static 128) -> compute. Within the
+                     cap the elements draw on the raster path again (4 Dec): the sprite-slot palette
+                     fix (60fa254d) makes the panels composite correctly (the 12:09 white boxes were
+                     the sprite palette read as the BG one). The mission panel frame is under the cap
+                     (it rastered in that shot), so this is the perf-win rule the plan wanted. */
     }
     if (scale > 4u) {
         return 0; /* the targets' and the fold atlas's memory above 4x */

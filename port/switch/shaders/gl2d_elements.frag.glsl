@@ -4,8 +4,8 @@
 // the place inside it), the u/v mapping into the image's texels, the KES_PICTURE early-out,
 // the direct form's RGBA, the indexed form's palette (KET_OPAQUE, KET_EXTENDED through the
 // slot layer's extended palette). The fold that places the elements in the stack is the
-// EMITTER's business (the draw order + the over blend), exactly as kd_element_layer's
-// accumulation composes -- the fragment only makes the element's own picture.
+// EMITTER's business (the draw order + the UNDER fold -- each record blends under the one above,
+// as kd_element_layer's accumulation composes), the fragment only makes the element's own picture.
 //
 // The output is the stages' own contract: (C.rgb * a, a) premultiplied -- the direct form
 // its own alpha as the coverage, the indexed form whole.

@@ -127,6 +127,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_3d_clip_tiles: off until tried on the Switch */
     0,   /* hd_2d_text: off until tried on the Switch */
     1,   /* kh2_pause: on, as the PC */
+    1,   /* seq_split: the HUD's rows on two cores */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -199,6 +200,7 @@ static const char settings_default_file[] =
     "hd_3d_ds_wrap = on     # on (with hd_3d_ds_lean): its polygons that repeat or clamp both ways drawn without the per-pixel wrap choice (faster 3D?); ab: on and off in turn every 300 frames, each timed in the log\n"
     "hd_2d_drop = off       # on: a 2D too slow for the GPU at N (a heavy cutscene) composed at the DS's size until the scene is light again\n"
 "kh2_pause = on         # off: the game's own DS pause instead of the Menu Overhaul's KH2-look one\n"
+    "seq_split = on         # on: the KH2 HUD's pictures drawn by two cores (half the rows each); off: the window thread alone\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
@@ -374,6 +376,8 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "kh2_pause") == 0) {
         read_switch(key, value, &settings.kh2_pause);
+    } else if (strcasecmp(key, "seq_split") == 0) {
+        read_switch(key, value, &settings.seq_split);
     } else if (strcasecmp(key, "hd_2d_text") == 0) {
         read_switch(key, value, &settings.hd_2d_text);
     } else if (strcasecmp(key, "hd_2d_drop") == 0) {
@@ -622,7 +626,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -656,7 +660,7 @@ void khdays_switch_settings_load(void)
                     : settings.hd_3d_clip_tiles      ? "on"
                                                      : "off",
                     settings.hd_2d_drop ? "on" : "off", settings.hd_2d_text ? "on" : "off",
-                    settings.kh2_pause ? "on" : "off");
+                    settings.kh2_pause ? "on" : "off", settings.seq_split ? "on" : "off");
     }
     free(text);
 }

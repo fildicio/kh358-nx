@@ -695,7 +695,7 @@ static int memo_check(Memo *m, const Job *j, int width, int height)
  * blended into one picture first ("over" is associative: the picture over the scene is the quads over it, but
  * for 8-bit rounding and the rare additive quads). No text or radar: the GPU loop has none. */
 #define SEQ3D_TAG 0x80000000u
-#define SEQ3D_HALF_TEXELS 16384
+#define SEQ3D_HALF_TEXELS 65536 /* 188x168 (the examine mark) whole: halved it looked blocky */
 static void draw_3d_job(Job *j, double at)
 {
     uint32_t *words = j->image.words;

@@ -4370,3 +4370,9 @@ Next: read those lines from the next field boot, then decide.
 - Fix: `khdays_switch_sys_list` (switch_sys.c) lists a folder with `fsdevTranslatePath` + `fsFsOpenDirectory`/`fsDirRead`; rom.cpp no longer uses `<dirent.h>`. Folders are known from the entry type, no DT_UNKNOWN guessing.
 - Test: boots, mods show, session log has `mods: N folders, M names indexed`.
 - Still crashed: the real cause was `std::thread::detach()` throwing `std::system_error` on libnx -> terminate at the first mod lookup. The readdir fault was exit tearing down the SD under the walking thread. Fix 0da91036: `new std::thread(walk_mods)`, never detached or freed. Never call `std::thread::detach()` on the Switch.
+
+### b9ba80b6: hd2d maps changed 1 KB windows only
+- Log sd-1205-1226 (0da91036, no crash, index 523 folders/3958 names in 2.6 s): 84 of 120 s at 30 logic steps/s, 22 at 25-29.
+- Slow seconds: capture ~8.4 ms per VBlank on the game thread; `c2 hd2d` (khdays_tiles2d_map) 9.4 ms a frame, `cap collect` 4.2, `cap elements` 4.4; model pose 3.0 + skin 3.3 ms.
+- Fix: origin.c `khdays_origin_window_changes` (per 1 KB window of a bank); tiles2d.c keeps page bytes and remaps only changed windows (+1 unit back for 64-byte tiles). Profile line `hd2d: N pages mapped whole, M windows alone`.
+- Check: c2 hd2d per frame drops; HD 2D tiles still right (no wrong/missing HD sprites).

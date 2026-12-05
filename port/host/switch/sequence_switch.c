@@ -7,6 +7,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -719,6 +720,93 @@ static void gpu_or_cpu(const KhdaysSequenceImage *image)
     }
 }
 
+/* seqcheck: a GPU-drawn picture drawn again by the CPU into scratch and compared with the GPU's copy, a few
+ * times a boot. A texel whose GPU copy equals the picture's undrawn texel says the GPU's drawing was lost
+ * or overwritten; any other difference, that the shader drew something else. */
+static unsigned check_logs;
+
+static void check_image(const KhdaysSequenceImage *image)
+{
+    const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+        return;
+    }
+    const int replacements = khdays_textures_replacements();
+    const KhdaysTextureReplacement *r = (int)output < replacements ? khdays_textures_replacement((int)output) : NULL;
+    if (r == NULL || r->rgba == NULL || khdays_textures_version((int)output) == 0) {
+        return;
+    }
+    const uint32_t face_id = image->words[KSI_FACE], hd_face_id = image->words[KSI_HD_FACE];
+    const uint32_t width = image->words[KSI_WIDTH], height = image->words[KSI_HEIGHT];
+    uint32_t slot = 0;
+    while (slot < gdrawn_count && gdrawn[slot].output != output) {
+        ++slot;
+    }
+    const uint32_t first = khdays_hd_nx_first(output);
+    if (slot == gdrawn_count || first == 0 || face_id == output || hd_face_id == output || width != (uint32_t)r->width ||
+        height > (uint32_t)r->height || khdays_hd_nx_block() == NULL) {
+        return;
+    }
+    uint32_t *mine = (uint32_t *)malloc((size_t)width * height * 4u);
+    if (mine == NULL) {
+        return;
+    }
+    const uint32_t *gpu = (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block()) + first;
+    const uint32_t *raw = (const uint32_t *)r->rgba;
+    program = image->words;
+    prepare(count);
+    if (face_id != 0xffffffffu) {
+        khdays_textures_read_begin((int)face_id);
+    }
+    if (hd_face_id != 0xffffffffu) {
+        khdays_textures_read_begin((int)hd_face_id);
+    }
+    rows.face = pic(face_id);
+    rows.hd_face = pic(hd_face_id);
+    rows.mask = pic(image->words[KSI_RADAR_MASK] - 1u);
+    rows.scale = number(KSI_SCALE);
+    rows.out = mine;
+    rows.width = (int)width;
+    rows.height = (int)height;
+    rows.stride = (int)width;
+    rows.count = count;
+    rows.insert = image->words[KSI_TEXT_INSERT];
+    rows.radar = image->words[KSI_RADAR_MASK];
+    draw_rows(0, 1);
+    if (hd_face_id != 0xffffffffu) {
+        khdays_textures_read_end((int)hd_face_id);
+    }
+    if (face_id != 0xffffffffu) {
+        khdays_textures_read_end((int)face_id);
+    }
+    uint32_t differ = 0, lost = 0, fx = 0, fy = 0, fc = 0, fg = 0, fr = 0;
+    for (uint32_t y = 0; y < height; ++y) {
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint32_t c = mine[y * width + x], g = gpu[y * width + x];
+            int far = 0;
+            for (int k = 0; k < 32; k += 8) {
+                const int d = (int)((c >> k) & 255u) - (int)((g >> k) & 255u);
+                far |= d > 2 || d < -2;
+            }
+            if (far) {
+                if (differ == 0) {
+                    fx = x, fy = y, fc = c, fg = g, fr = raw[y * width + x];
+                }
+                ++differ;
+                lost += g == raw[y * width + x];
+            }
+        }
+    }
+    free(mine);
+    log_present("seqcheck: output %u (%ux%u, %u quads, face %d/%d, atlas %u, radar %u): %u of %u texels differ "
+                "(%u of them the undrawn texel)%s",
+                output, width, height, count, (int)face_id, (int)hd_face_id, image->words[KSI_ATLAS],
+                image->words[KSI_RADAR_MASK], differ, width * height, lost, differ ? ";" : "");
+    if (differ) {
+        log_present("seqcheck:   first at %u,%u: cpu %08x gpu %08x undrawn %08x", fx, fy, fc, fg, fr);
+    }
+}
+
 int khdays_sequence_nx_gpu_on(void)
 {
     return khdays_switch_settings()->seq_gpu && gq.state >= 0;
@@ -749,7 +837,9 @@ void khdays_sequence_nx_gpu(const KhdaysFramePackage *p)
             const DkBufExtents buffers[2] = {{words + k * IMAGE_BYTES, IMAGE_BYTES}, hd};
             dkCmdBufBindStorageBuffers(gq.cmdbuf, DkStage_Compute, 0, buffers, 2);
             if (k != 0) {
-                dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* in order, as the CPU's */
+                /* in order, as the CPU's: a later picture (a portrait's face) may read an earlier one's texels,
+                 * which the global-data cache (Shader) and the texture cache (Image) could hold stale */
+                dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
             }
             dkCmdBufDispatchCompute(gq.cmdbuf, (gq.w[k] + 7u) >> 3, (gq.h[k] + 7u) >> 3, 1);
         }
@@ -762,6 +852,10 @@ void khdays_sequence_nx_gpu(const KhdaysFramePackage *p)
         const double took = seq_now() - at;
         gpu_ms += took;
         gpu_worst = took > gpu_worst ? took : gpu_worst;
+    }
+    if (gpu_frames == 150 && check_logs < 8u) {
+        ++check_logs;
+        each_image(p, check_image);
     }
     if (++gpu_frames == 300) {
         log_present("seq: the GPU drew %u pictures in 300 frames, %u left to the CPU; the pass %.2f ms each frame "

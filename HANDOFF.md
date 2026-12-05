@@ -4474,3 +4474,12 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Next if still slow: preload/cache the UI json, sequence and image files opened during events;
   move model load() off the game thread.
 - SD: NRO 6c3e4b60, backup khdays.nro.bak-083a0ca8, present.log -> prev117 (= run 1340).
+
+## Run 1959 (logs/sd-1205-1959): examine slowdowns
+- Normal play ~30 fps. Drops at examine points have two causes:
+  1. One-time loads on the game thread: UI sequence PNGs (31-99 ms), HD fonts (33-53 ms), model_parts::load (33-63 ms),
+     HD buffer growth 64->128->256 MB (~230 ms refill each), first dialog text collect (330 ms).
+  2. GPU-bound busy/close-up scenes: 2D 11 + 3D 13-18 + picture 9 = 32-36 ms (~28 fps).
+  Also DISPCAPCNT captures force a ~50 ms CPU render (software_3d_off).
+- 64aedd7e (deployed): HD buffer starts at 256 MB (64 MB fallback), HD fonts preloaded on the ROM preload thread.
+- Still open: preload UI sequence assets, model loads off the game thread, GPU capture path, GPU 3D/picture cost.

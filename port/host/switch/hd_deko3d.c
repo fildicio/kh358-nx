@@ -25,7 +25,11 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 void log_present(const char *format, ...);
 
 #define TABLE 32768u            /* the table's entries: the replacements a run may have */
-#define FIRST_WORDS (16u << 20) /* the texels' first room: 64 MB */
+/* The texels' first room: 256 MB. Each growth placed every picture anew, a ~230 ms freeze on the frame an
+ * event's new graphics came in (5 Dec: 64 -> 128 -> 256 MB, twice a run); the application's ~1 GB free holds it.
+ * 64 MB when that much cannot be had. */
+#define FIRST_WORDS (64u << 20)
+#define FALLBACK_WORDS (16u << 20)
 #define MOST_WORDS (256u << 20) /* and the most: 1 GB */
 #define NOWHERE 0xffffffffu
 #define WHITE 0xffffffffu
@@ -257,7 +261,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         return 0;
     }
     if (hd.state == 0) {
-        if (khdays_present_device() == NULL || !make_block(FIRST_WORDS)) {
+        if (khdays_present_device() == NULL || (!make_block(FIRST_WORDS) && !make_block(FALLBACK_WORDS))) {
             hd.state = -1;
             log_present("hd: no GPU memory for the replacement graphics");
             return 0;

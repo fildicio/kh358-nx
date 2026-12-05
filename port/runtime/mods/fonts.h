@@ -63,6 +63,9 @@ std::shared_ptr<const Atlas> load(const std::string &original_resource);
 bool observe(bool enabled);
 int layout_override(int mode);
 std::shared_ptr<const Atlas> load_configured(const std::string &original_resource);
+// Reads the font's HD atlas into the cache ahead of its first use, outside the cache's lock (the Switch's
+// preload thread: the PNG decode cost the game's thread ~50 ms the first time a text box used a font).
+void preload(const std::string &original_resource);
 
 // Called by the offline graphics dump for an initial independent smoke test.
 // Return: 0=no override, 1=valid, -1=invalid override.

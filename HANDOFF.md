@@ -4309,3 +4309,6 @@ Next: read those lines from the next field boot, then decide.
   - other differences: shader/input mismatch (atlas, stale CPU copy of a GPU-drawn face).
 - Barrier between HUD dispatches now also invalidates Shader (global data cache).
 - Fallback: `seq_gpu = off` in settings.ini gives the CPU HUD (slower) to confirm the source.
+- 00:45 boot (logs/sd-1205-0045): every GPU HUD picture differs from the CPU drawing (bar 25: 3322 texels,
+  minimap 42: 1488 with cpu bf000000 vs gpu grey, portrait 43: 1294 faint-alpha texels). Drawing code matches,
+  so 661eb899 also logs each input (atlas/face/radar) CPU vs HD-buffer copy, flagging GPU-drawn inputs.

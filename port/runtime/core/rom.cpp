@@ -28,8 +28,10 @@ extern "C" {
 #include <array>
 #include <list>
 #include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -767,12 +769,38 @@ extern "C" int khdays_rom_area_at(u32 offset, char *name, int size, u32 *start, 
 
 extern "C" int khdays_mods_find(const char *relative, char *path, int size)
 {
+#ifdef KHDAYS_SWITCH
+    /* The Switch: each lookup stats the file in every mod on the SD (an IPC call, milliseconds each),
+     * and the models ask theirs inside the game's frame -- a frame that ran late, the game slowed.
+     * The mods are set once at the start, so each answer (an empty path: none) is kept. */
+    static std::mutex known_lock;
+    static std::unordered_map<std::string, std::string> known;
+    std::string text;
+    {
+        std::lock_guard<std::mutex> lock(known_lock);
+        const auto it = known.find(relative);
+        if (it != known.end()) {
+            text = it->second;
+        } else {
+            const auto found = khdays::vfs::find_in_mods(utf8_path(relative));
+            if (found) {
+                const auto utf8 = found->u8string();
+                text.assign(utf8.begin(), utf8.end());
+            }
+            known.emplace(relative, text);
+        }
+    }
+    if (text.empty()) {
+        return 0;
+    }
+#else
     const auto found = khdays::vfs::find_in_mods(utf8_path(relative));
     if (!found) {
         return 0;
     }
     const auto utf8 = found->u8string();
     const std::string text(utf8.begin(), utf8.end());
+#endif
     if (text.size() + 1 > static_cast<std::size_t>(size)) {
         return 0;
     }

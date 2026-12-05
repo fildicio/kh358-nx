@@ -1,5 +1,6 @@
 /* The implementation behind port/host/switch/include/SDL3/SDL.h. */
 #include <stdarg.h>
+#include <string.h>
 #include <switch.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -179,7 +180,9 @@ static void *thread_run(void *data)
 {
     int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
     SDL_Thread *thread = (SDL_Thread *)data;
-    khdays_switch_sys_pin(1, "an SDL thread"); /* off core 0: the game's thread has it alone */
+    /* off core 0: the game's thread has it alone. The shop screens' thread composes DS screens on the CPU
+     * (the shop, the story's Panels page: 30-60% of a core) and would hold up the window thread on core 1 */
+    khdays_switch_sys_pin(thread->core, thread->core == 2 ? "the shop screens' thread" : "an SDL thread");
     thread->status = thread->fn(thread->data);
     return NULL;
 }
@@ -187,10 +190,10 @@ static void *thread_run(void *data)
 SDL_Thread *SDL_CreateThread(SDL_ThreadFunction fn, const char *name, void *data)
 {
     SDL_Thread *thread = (SDL_Thread *)calloc(1, sizeof(*thread));
-    (void)name;
     if (thread == NULL) {
         return NULL;
     }
+    thread->core = name != NULL && strcmp(name, "shop screens") == 0 ? 2 : 1;
     thread->fn = fn;
     thread->data = data;
     if (pthread_create(&thread->thread, NULL, thread_run, thread) != 0) {

@@ -94,6 +94,7 @@ typedef struct SDL_Thread {
     SDL_ThreadFunction fn;
     void *data;
     int status;
+    int core; /* the core it is pinned to (sdl3_shim.c) */
 } SDL_Thread;
 SDL_Thread *SDL_CreateThread(SDL_ThreadFunction fn, const char *name, void *data);
 void SDL_WaitThread(SDL_Thread *thread, int *status);

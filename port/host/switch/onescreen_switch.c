@@ -808,6 +808,7 @@ static void *helper_main(void *unused)
     unsigned seen = 0;
     (void)unused;
     khdays_switch_sys_pin(2, "the compose helper");
+    khdays_switch_sys_raise(1, "the compose helper"); /* the window waits for it: before the HUD's worker */
     for (;;) {
         Job fn;
         pthread_mutex_lock(&job_lock);

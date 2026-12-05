@@ -134,6 +134,9 @@ static void *task_main(void *unused)
 {
     (void)unused;
     khdays_switch_sys_pin(2, "the game's tasks");
+    /* above core 2's equal threads (the HUD's worker draws 40-130 ms at a time, and the kernel never switches
+     * between equal priorities on its own): the game's thread waits for these (khdays_task_wait) */
+    khdays_switch_sys_raise(1, "the game's tasks");
     for (;;) {
         pthread_mutex_lock(&task_lock);
         while (done == queued) {

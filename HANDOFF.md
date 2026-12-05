@@ -4351,3 +4351,10 @@ Next: read those lines from the next field boot, then decide.
 - `cap soft3d` (~4.4 ms per game frame on the game thread) is not the software 3D: it is `show_list` ->
   `khdays_textures_shown`, which probed every polygon. Now each (texture, palette) is checked once per list and
   `hd_on()` is read once. Expect `cap soft3d` well under 1 ms in the next log.
+
+### 4e3f3dee: mod lookups from folder listings (log sd-1205-0202 checked)
+- 01869f94 worked: `cap soft3d` 4.4 -> 0.05 ms. Logic still 24-29 steps/s in ~40 of ~200 s; game thread ~50%
+  busy but single frames of 40-90 ms. Remaining stalls: the game's own 3D (`NNS_G3dDraw` -> `khdays_io_write` ->
+  `dma_run`/`g3d_words`), first-time mod lookups (20), ROM file open/read (~33), `ConfigWatch::changed` (4).
+- `khdays_mods_find` (Switch) now lists each mod folder once (names lowercased, FAT ignores case) and keeps answers;
+  `ConfigWatch::changed` returns false on the Switch. Check mods still load (`models: ... drawn from`).

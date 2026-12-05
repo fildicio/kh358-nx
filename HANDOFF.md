@@ -4550,3 +4550,6 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   texel and skips the quad loop: rerunning `gen-switch-compute.py raster3d` drops it, so re-add it.
 - `settings.ini` `seq_3d = on|off` (default on). Logs: `seq: 3D sequence program N (WxH, Q quads) ...` once,
   and `seq: the 3D sequences (seq_3d): ...` every 300 frames. Check gpu3d's sequence line drops under ~3 ms.
+- d05ce112 (deployed): first seq_3d run (logs/sd-1205-2345) was locked 30 fps but the mark (program 2,
+  188x168, 6 quads) looked blocky at 94x84 nearest. Now whole size (SEQ3D_HALF_TEXELS 65536) and the shader
+  filters bilinearly on premultiplied colours. CPU draw was ~1-2 ms on the worker at half size (expect ~4x).

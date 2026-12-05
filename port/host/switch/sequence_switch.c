@@ -725,6 +725,45 @@ static void gpu_or_cpu(const KhdaysSequenceImage *image)
  * or overwritten; any other difference, that the shader drew something else. */
 static unsigned check_logs;
 
+/* seqcheck: an input picture's CPU texels against the HD buffer's copy the shader reads */
+static void check_input(const char *what, uint32_t id)
+{
+    if (id == 0xffffffffu) {
+        return;
+    }
+    const int replacements = khdays_textures_replacements();
+    const KhdaysTextureReplacement *r = (int)id < replacements ? khdays_textures_replacement((int)id) : NULL;
+    const uint32_t *table = (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block());
+    const uint32_t first = khdays_hd_nx_first(id);
+    int drawn = 0;
+    for (uint32_t i = 0; i < gdrawn_count; ++i) {
+        drawn |= gdrawn[i].output == id;
+    }
+    if (r == NULL || r->rgba == NULL || first == 0) {
+        log_present("seqcheck:   %s %u: cpu %s, gpu %s%s", what, id, r && r->rgba ? "has it" : "none",
+                    first ? "has it" : "none", drawn ? " (a GPU-drawn picture)" : "");
+        return;
+    }
+    const uint32_t w = table[id * 4u + 1u], h = table[id * 4u + 2u];
+    if (w != (uint32_t)r->width || h != (uint32_t)r->height) {
+        log_present("seqcheck:   %s %u: cpu %dx%d, gpu %ux%u%s", what, id, r->width, r->height, w, h,
+                    drawn ? " (a GPU-drawn picture)" : "");
+        return;
+    }
+    const uint32_t *gpu = table + first, *cpu = (const uint32_t *)r->rgba;
+    uint32_t differ = 0, at = 0;
+    for (uint32_t i = 0; i < w * h; ++i) {
+        if (gpu[i] != cpu[i] && differ++ == 0) {
+            at = i;
+        }
+    }
+    log_present("seqcheck:   %s %u (%ux%u, version %u): %u texels differ%s", what, id, w, h,
+                khdays_textures_version((int)id), differ, drawn ? " (a GPU-drawn picture)" : "");
+    if (differ) {
+        log_present("seqcheck:     first at %u,%u: cpu %08x gpu %08x", at % w, at / w, cpu[at], gpu[at]);
+    }
+}
+
 static void check_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
@@ -804,6 +843,13 @@ static void check_image(const KhdaysSequenceImage *image)
                 image->words[KSI_RADAR_MASK], differ, width * height, lost, differ ? ";" : "");
     if (differ) {
         log_present("seqcheck:   first at %u,%u: cpu %08x gpu %08x undrawn %08x", fx, fy, fc, fg, fr);
+        check_input("atlas", image->words[KSI_ATLAS]);
+        check_input("face", face_id);
+        check_input("hd face", hd_face_id);
+        if (image->words[KSI_RADAR_MASK] != 0) {
+            check_input("radar mask", image->words[KSI_RADAR_MASK] - 1u);
+            check_input("radar icons", image->words[KSI_RADAR_ICONS]);
+        }
     }
 }
 

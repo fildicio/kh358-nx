@@ -4338,3 +4338,11 @@ Next: read those lines from the next field boot, then decide.
 - 01:34 boot (hd_2d_precise): engine A "HD pictures" fails 5-64 (was 61-260); engine B (HUD) still 43-150. Busy scene 22-27 fps: GPU-bound, 2D 20-27 + 3D 10-14 + picture 8-10 ms (~40-46 ms/frame).
 - Build (seq_every = 3): HUD pictures published at most every 3rd frame -> fewer engine B recomposes.
 - NEXT big win: dirty-rectangle compose2d (dispatch only the changed element's box; needs an offset in the generated compose2d GLSL and care with once/quads/fix/text passes). Then the 8-10 ms "picture" pass.
+
+### 6bada494: mod lookups cached (slow motion)
+- Game logic dips (25-29 steps/s = slow motion) traced with `scripts/decode-stall.py`: ~60 hitch samples were
+  `khdays_models_draw_begin` -> `khdays_mods_find` -> `find_in_mods` -> SD `stat` per mod (9 mods x 4 extensions)
+  inside the game's frame. `khdays_mods_find` now caches answers on the Switch (mods are set once at boot).
+- Real frame skipping is not possible: the DS game advances one logic step per game frame and the clock already
+  runs in real time; slow motion only comes from game-thread frames longer than 33 ms. Remaining hitches: ROM
+  reads on the game thread (`read_rom`, the card task), the game's own 3D (`khdays_io_write`, `dma_run`).

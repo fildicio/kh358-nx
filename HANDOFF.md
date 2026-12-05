@@ -4530,3 +4530,14 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   INFORMATION/examine bar. Whole-tile runs in one tile row now clear as one 8-high rectangle. Mac hd_text_test output unchanged.
 - SD: NRO = 7c055b51, backup `khdays.nro.bak-4dd420d2`; next present.log rotation = prev123.
 - Next run: check `seq: partial redraws`, frames composed per 5 s during the bar, and decode `stall:` lines.
+
+## Examine bar: half-res HUD + GPU findings (fbc9c3b4, deployed; run 21:13 in logs/sd-1205-2114)
+- Run 21:13 (7c055b51): during the bar the game thread waits 92% and the window waits on the GPU: per frame
+  2D 17-19 ms (9.6 without), 3D ~20 ms, picture ~11.6 ms; 2D start to picture end 42-45 ms (24 without) -> <30 fps.
+  2D elements per frame 33 vs 11 ("layer above" 21); 3D compute fallback 1.5 -> 10 ms in some windows.
+- The KH2 HUD's native 3D sequences (reaction mark/examine triangle, reticles) are drawn only by raster3d.comp
+  (seq_late), per pixel looping every quad of the program (plot_sequence in shaders/raster3d.hlsl).
+- `seq_half` (settings.ini, default on): HUD pictures over 100K texels (the 1119x129 bars) drawn one texel per 2x2.
+- New log line `gpu3d: raster3d.comp with the HUD's 3D sequences ... in N of 300 frames: X ms each` tells if the
+  sequences are the 3D spikes. If yes: pre-render 3D sequence programs on the CPU (sequence_switch.c) and draw them
+  natively as textured polygons, or evaluate plot_sequence once per DS dot.

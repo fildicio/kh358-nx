@@ -4,9 +4,75 @@
 #include "ui_text.h"
 #include "../../runtime/core/rom.h"
 
+#include "../render/png_io.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __SWITCH__
+#include <dirent.h>
+#include <strings.h>
+#endif
+
+#ifdef __SWITCH__
+static void preload_file(const char *relative)
+{
+    char path[1024];
+    if (khdays_mods_find(relative, path, (int)sizeof(path))) {
+        khdays_png_preload(path);
+    }
+}
+
+/* Every PNG in the folder of the mods' `relative` file, named as the screens name them (folder + file). */
+static void preload_folder_of(const char *relative)
+{
+    char path[1024], *slash;
+    DIR *dir;
+    struct dirent *e;
+    if (!khdays_mods_find(relative, path, (int)sizeof(path)) || (slash = strrchr(path, '/')) == NULL) {
+        return;
+    }
+    slash[1] = '\0';
+    if ((dir = opendir(path)) == NULL) {
+        return;
+    }
+    while ((e = readdir(dir)) != NULL) {
+        const size_t n = strlen(e->d_name);
+        char file[1300];
+        if (n > 4 && strcasecmp(e->d_name + n - 4, ".png") == 0) {
+            snprintf(file, sizeof(file), "%s%s", path, e->d_name);
+            khdays_png_preload(file);
+        }
+    }
+    closedir(dir);
+}
+#endif
+
+void khdays_camp_preload(int language)
+{
+#ifdef __SWITCH__
+    char relative[96];
+    if (language < 1 || language >= LANGUAGES) {
+        return;
+    }
+    snprintf(relative, sizeof(relative), "layouts/camp/%s/camp.txt", CODES[language]);
+    preload_folder_of(relative);
+    preload_folder_of("layouts/campstory/campstory.txt");
+    snprintf(relative, sizeof(relative), "layouts/campstory/%s/panels.png", CODES[language]);
+    preload_folder_of(relative);
+    /* the pictures read twice (the plan's raw backdrops then their textures; the KH2 sheet and its bright
+     * copy): a second kept copy each, else the second read decodes */
+    snprintf(relative, sizeof(relative), "layouts/camp/%s/camp_backdrop.png", CODES[language]);
+    preload_file(relative);
+    snprintf(relative, sizeof(relative), "layouts/camp/%s/camp_page_backdrop.png", CODES[language]);
+    preload_file(relative);
+    preload_file("layouts/campstory/kh2_camp.png");
+    preload_folder_of("layouts/campsave/campsave.txt");
+    preload_folder_of("layouts/files/files.txt");
+#else
+    (void)language;
+#endif
+}
 
 void khdays_camp_colour(const char *line, const char *key, Uint8 out[3])
 {

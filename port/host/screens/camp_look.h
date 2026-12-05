@@ -68,4 +68,9 @@ void khdays_camp_text_at(KhdaysCampLook *s, const KhdaysLayoutFrame *fr, const c
 float khdays_camp_width_in(KhdaysCampLook *s, const char *style, const unsigned short *t);
 void khdays_camp_screen_line(char *line, const char *folder, void *ctx);
 
+/* Any thread, once: decodes the Menu Overhaul's camp pictures (layouts/camp/<lang>, campstory, campsave, files)
+ * ahead of the first Start (khdays_png_preload), so the menu's first opening does not decode them on the
+ * window's thread. The Switch only (the PC decodes them fast enough); `language` 1..5. */
+void khdays_camp_preload(int language);
+
 #endif

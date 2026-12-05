@@ -10,6 +10,7 @@ extern "C" {
 #include "../../host/app/instance.h" // khdays_host_user_folder
 #include "../mods/days.h"
 #include "../mods/list.h"
+void khdays_camp_preload(int language); // host/screens/camp_look.c
 #include "origin.h"
 #include "session_log.h"
 }
@@ -444,6 +445,11 @@ void preload_files(std::vector<std::string> paths)
     khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept,
                total / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
                (unsigned long long)(memory.ullTotalPhys >> 20));
+    // the Menu Overhaul's camp pictures: its first opening decoded them on the window's thread (1.4 s)
+    const auto menu_began = std::chrono::steady_clock::now();
+    khdays_camp_preload(khdays_settings_game_language());
+    khdays_log("rom: the camp menu's pictures decoded ahead in %.2f s",
+               std::chrono::duration<double>(std::chrono::steady_clock::now() - menu_began).count());
 }
 
 void start_preload()

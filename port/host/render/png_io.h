@@ -15,6 +15,11 @@ extern "C" {
  * reason in *error. */
 uint8_t *khdays_png_read(const char *path, int *width, int *height, const char **error);
 
+/* Decodes a PNG now (any thread) and keeps it for the next khdays_png_read of the same path, which takes
+ * it instead of decoding: a screen's first opening then skips the decode (the Menu Overhaul's camp menu
+ * decoded ~100 MB of pictures on the window's thread, a 1.4 s freeze). Each kept picture serves one read. */
+void khdays_png_preload(const char *path);
+
 /* The same, from `size` bytes of PNG in memory. */
 uint8_t *khdays_png_read_memory(const uint8_t *png, int size, int *width, int *height, const char **error);
 

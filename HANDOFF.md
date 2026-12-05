@@ -4358,3 +4358,9 @@ Next: read those lines from the next field boot, then decide.
   `dma_run`/`g3d_words`), first-time mod lookups (20), ROM file open/read (~33), `ConfigWatch::changed` (4).
 - `khdays_mods_find` (Switch) now lists each mod folder once (names lowercased, FAT ignores case) and keeps answers;
   `ConfigWatch::changed` returns false on the Switch. Check mods still load (`models: ... drawn from`).
+
+### mods index thread (log sd-1205-0209 checked)
+- 4e3f3dee: logic dips fewer (seconds <=28 steps: 24% -> 18%), mods all load, but first-time `opendir` of up to 9
+  mod folders still landed in the game's frame (~30 stall samples).
+- Now a thread (core 2, "the mods' index") lists every mod folder at start (~520 folders, `mods: N folders, M names
+  indexed` in the session log); after it, an unlisted folder means "missing" with no SD call.

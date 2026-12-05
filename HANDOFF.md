@@ -4322,3 +4322,10 @@ Next: read those lines from the next field boot, then decide.
   patch (PATCHES.md item 4, code mark `khdays patch 5`) sets all six QMD invalidate bits, as
   nouveau does. Affects compose2d/raster3d too: watch gpu2d/gpu3d ms for a cost, and whether the
   INFORMATION banner's DS-dot speckles go as well. Next: seqcheck should say 0 differ everywhere.
+
+### 5 Dec 01:10 — GPU HUD speckles: cache theory disproven, GPU HUD turned off
+- Build 0d87ffb3 (deko3d QMD invalidate bits) did NOT fix it: portrait 1077, minimap 1664, bar 497 wrong texels.
+- Wrong texels form whole 8x4 warp tiles even where rows are not 32B-aligned -> not L1/L2 staleness; whole warps compute wrong (likely uam CRS-stack/divergence miscompile) or their stores drop.
+- All inputs match the CPU copy. CPU HUD is exact and cheap (~0.01 ms/frame).
+- SD settings.ini: `seq_gpu = off`, `seq_split = off` (seq_split gave 7-85 ms spikes in prev95). Keep the deko3d patch (harmless).
+- To revisit the GPU HUD: try a bigger CRS (dksh crs_sz / per-warp scratch) or flatten the shader's nested break/do-while.

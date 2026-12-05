@@ -4514,3 +4514,12 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Camp menu: prepare was only 0.4 ms; the cost was "an SDL thread" at 29-56% of core 1 = the "shop screens"
   thread (shop/story Panels card CPU compose), next to the window thread. The SDL shim now pins it to core 2.
 - Still open: menu overlay uploads past the 24 MB staging (82 MB kept), soft3d runs, scene-6 two-screen CPU compose.
+
+### 4dd420d2 — HUD partial redraws (the examine "?" stutter)
+- Run 20:43: output 26 (INFORMATION bar, 1119x129, 11 quads) redrew ~90 times / 300 frames at 40-130 ms each:
+  the blinking "?" changes a few quads, the CPU redrew all 144k texels.
+- `draw_job` keeps each output's last drawing (Memo); if header words (bar anchors/clear), count and input
+  versions match, it redraws only the old+new boxes of changed quads. Self-check: first 16 partial redraws per
+  output, then every 64th, are compared to a whole drawing; a difference logs and turns it off for good.
+- Watch `seq: partial redraws: X% of the redrawn pictures' texels drawn again` and the `drawing ... ms each` figure.
+  If X stays ~100%, header words change too (e.g. text alpha / view): extend the box logic for them.

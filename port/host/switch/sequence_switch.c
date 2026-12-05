@@ -66,6 +66,7 @@ static uint32_t drawn_count;
 static unsigned seq_frames, seq_drawn, seq_skipped;
 static double seq_ms, seq_hash_ms, seq_frame_ms, seq_frame_worst, seq_worst_ms;
 static uint32_t seq_worst_output, seq_worst_count, seq_worst_w, seq_worst_h;
+static uint64_t seq_texels, seq_all_texels; /* the worker's drawn texels, of its pictures' */
 
 /* The CPU's clock (seconds): only the differences are read. */
 static double seq_now(void)
@@ -362,6 +363,7 @@ static struct {
     int width, height, stride;
     uint32_t count, insert, radar;
     int yield; /* the async worker's: core 2's other threads go between its rows */
+    int part, x0, y0, x1, y1; /* part: only the texels x0 <= x < x1, y0 <= y < y1 (draw_job's changed box) */
 } rows;
 
 /* Rows `first`, first + step, ... of the picture: each texel the program's quads in order, only those
@@ -370,7 +372,11 @@ static void draw_rows(int first, int step)
 {
     uint32_t active[KSI_MAX_QUADS];
     const uint32_t count = rows.count, insert = rows.insert;
+    const int x_from = rows.part ? rows.x0 : 0, x_to = rows.part ? rows.x1 : rows.width;
     for (int y = first; y < rows.height; y += step) {
+        if (rows.part && (y < rows.y0 || y >= rows.y1)) {
+            continue;
+        }
         const float aty = (float)y + 0.5f;
         uint32_t n = 0;
         for (uint32_t q = 0; q < count; ++q) {
@@ -381,7 +387,7 @@ static void draw_rows(int first, int step)
         if (rows.yield) {
             svcSleepThread(YieldType_WithoutCoreMigration); /* a row (~0.5 ms) at most before a waiting equal */
         }
-        for (int x = 0; x < rows.width; ++x) {
+        for (int x = x_from; x < x_to; ++x) {
             const float atx = (float)x + 0.5f;
             uint32_t depth = 0;
             int inserted = 0;
@@ -479,6 +485,7 @@ typedef struct {
     size_t pixels_cap, face_cap, hd_face_cap;
     int width, height;
     double drew;
+    uint32_t texels, all_texels; /* the texels drawn (a partial redraw's box) of the picture's */
 } Job;
 static Job jobs[JOBS];
 static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -543,6 +550,123 @@ static Pic face_copy(uint32_t id, uint32_t **buffer, size_t *cap)
     return out;
 }
 
+/* Partial redraws (the worker's): each output's last drawing, its program and its inputs' versions. A texel
+ * depends only on the quads whose box holds it, the header's words and the inputs; when only some quads changed
+ * (the INFORMATION bar's blinking "?"), the texels outside the old and new boxes of the changed quads are the
+ * last drawing's, so only that box is drawn again. */
+enum { MEMOS = 8 };
+typedef struct {
+    uint32_t output; /* 0xffffffff: unused */
+    int width, height;
+    uint32_t versions[5];
+    uint32_t words[KSI_WORDS];
+    int boxes[KSI_MAX_QUADS][4];
+    uint32_t *pixels, *scratch;
+    size_t pixels_cap, scratch_cap;
+    unsigned checks;
+} Memo;
+static Memo memos[MEMOS];
+static unsigned memo_next;
+static int memo_off;
+
+static Memo *memo_for(uint32_t output)
+{
+    for (int i = 0; i < MEMOS; ++i) {
+        if (memos[i].pixels != NULL && memos[i].output == output) {
+            return &memos[i];
+        }
+    }
+    Memo *m = &memos[memo_next++ % MEMOS];
+    m->output = 0xffffffffu;
+    m->width = 0;
+    return m;
+}
+
+/* the box of the changed quads into rows.x0..y1: 1 if a partial redraw is right, 0 to draw it whole */
+static int memo_box(const Memo *m, const uint32_t *words, const uint32_t *versions, int width, int height)
+{
+    const uint32_t count = words[KSI_COUNT];
+    if (memo_off || m->output != words[KSI_OUTPUT] || m->width != width || m->height != height ||
+        memcmp(m->versions, versions, sizeof(m->versions)) != 0) {
+        return 0;
+    }
+    for (uint32_t i = 0; i < KSI_HEADER; ++i) {
+        if (i != KSI_CLEAR && i != KSI_ANCHOR_X && i != KSI_ANCHOR_Y && i != KSI_ANCHORED &&
+            i != KSI_PANEL_ANCHOR && words[i] != m->words[i]) {
+            return 0; /* where and how everything draws, the text, the faces: all of it */
+        }
+    }
+    int x0 = width, y0 = height, x1 = 0, y1 = 0;
+    for (uint32_t q = 0; q < count; ++q) {
+        const uint32_t base = KSI_HEADER + q * KSI_QUAD_WORDS;
+        if (memcmp(&words[base], &m->words[base], KSI_QUAD_WORDS * 4u) == 0) {
+            continue;
+        }
+        const int boxes[2][4] = {{m->boxes[q][0], m->boxes[q][1], m->boxes[q][2], m->boxes[q][3]},
+                                 {quads[q].x0, quads[q].y0, quads[q].x1, quads[q].y1}};
+        for (int b = 0; b < 2; ++b) {
+            if (boxes[b][0] > boxes[b][2]) {
+                continue; /* an empty quad (sample() never draws it) */
+            }
+            x0 = boxes[b][0] < x0 ? boxes[b][0] : x0;
+            y0 = boxes[b][1] < y0 ? boxes[b][1] : y0;
+            x1 = boxes[b][2] + 1 > x1 ? boxes[b][2] + 1 : x1;
+            y1 = boxes[b][3] + 1 > y1 ? boxes[b][3] + 1 : y1;
+        }
+    }
+    rows.x0 = x0 < 0 ? 0 : x0;
+    rows.y0 = y0 < 0 ? 0 : y0;
+    rows.x1 = x1 > width ? width : x1;
+    rows.y1 = y1 > height ? height : y1;
+    if (rows.x0 >= rows.x1 || rows.y0 >= rows.y1) {
+        rows.x0 = rows.y0 = rows.x1 = rows.y1 = 0; /* nothing changed that draws: the last drawing as it is */
+    }
+    return 1;
+}
+
+static void memo_keep(Memo *m, const uint32_t *words, const uint32_t *versions, const uint32_t *pixels, int width,
+                      int height)
+{
+    const uint32_t count = words[KSI_COUNT];
+    if (memo_off || !room_for(&m->pixels, &m->pixels_cap, (size_t)width * (size_t)height)) {
+        m->output = 0xffffffffu;
+        return;
+    }
+    memcpy(m->pixels, pixels, (size_t)width * (size_t)height * 4u);
+    memcpy(m->words, words, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u);
+    memcpy(m->versions, versions, sizeof(m->versions));
+    for (uint32_t q = 0; q < count; ++q) {
+        m->boxes[q][0] = quads[q].x0;
+        m->boxes[q][1] = quads[q].y0;
+        m->boxes[q][2] = quads[q].x1;
+        m->boxes[q][3] = quads[q].y1;
+    }
+    m->output = words[KSI_OUTPUT];
+    m->width = width;
+    m->height = height;
+}
+
+/* The proof, while playing: the first 16 partial redraws of each output, then every 64th, are drawn whole too
+ * and compared. 1 if they differ. */
+static int memo_check(Memo *m, const Job *j, int width, int height)
+{
+    const unsigned n = m->checks++;
+    if (n >= 16u && n % 64u != 0u) {
+        return 0;
+    }
+    if (!room_for(&m->scratch, &m->scratch_cap, (size_t)width * (size_t)height)) {
+        return 0;
+    }
+    const int x0 = rows.x0, y0 = rows.y0, x1 = rows.x1, y1 = rows.y1;
+    rows.out = m->scratch;
+    rows.part = 0;
+    draw_rows(0, 1);
+    rows.out = j->pixels;
+    rows.part = 1;
+    rows.x0 = x0, rows.y0 = y0, rows.x1 = x1, rows.y1 = y1;
+    return memcmp(m->scratch, j->pixels, (size_t)width * (size_t)height * 4u) != 0;
+}
+
 static void draw_job(Job *j)
 {
     const double at = seq_now();
@@ -574,7 +698,24 @@ static void draw_job(Job *j)
     rows.count = count;
     rows.insert = word(KSI_TEXT_INSERT);
     rows.yield = 1;
+    rows.part = 0;
+    Memo *m = memo_for(output);
+    const uint32_t versions[5] = {version_of(face_id), version_of(words[KSI_HD_FACE]), version_of(words[KSI_ATLAS]),
+                                  version_of(rows.radar - 1u), version_of(words[KSI_RADAR_ICONS])};
+    const int partial = memo_box(m, words, versions, width, height);
+    if (partial) {
+        memcpy(j->pixels, m->pixels, (size_t)width * (size_t)height * 4u);
+        rows.part = 1;
+    }
     draw_rows(0, 1);
+    j->texels = rows.part ? (uint32_t)((rows.x1 - rows.x0) * (rows.y1 - rows.y0)) : (uint32_t)(width * height);
+    j->all_texels = (uint32_t)(width * height);
+    if (partial && memo_check(m, j, width, height)) {
+        memo_off = 1; /* never again: every later drawing is whole, as before */
+        log_present("seq: a partial HUD redraw (output %u, box %d,%d-%d,%d) differed from the whole one: "
+                    "partial redraws turned off", output, rows.x0, rows.y0, rows.x1, rows.y1);
+    }
+    memo_keep(m, words, versions, j->pixels, width, height);
     j->width = width;
     j->height = height;
     j->drew = seq_now() - at;
@@ -642,6 +783,8 @@ static void publish_jobs(void)
             khdays_textures_change_end((int)j->output);
             record_drawn(j->output, j->hash);
             seq_ms += j->drew;
+            seq_texels += j->texels;
+            seq_all_texels += j->all_texels;
             ++seq_drawn;
             if (j->drew > seq_worst_ms) {
                 seq_worst_ms = j->drew;
@@ -754,6 +897,7 @@ static void draw_image(const KhdaysSequenceImage *image)
     rows.count = count;
     rows.insert = insert;
     rows.yield = 0;
+    rows.part = 0;
     rows.radar = radar;
     if (khdays_switch_settings()->seq_split && helper_start()) {
         helper_run(); /* the odd rows there, the even ones here */
@@ -846,6 +990,11 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
         }
     }
     if (++seq_frames == 300) {
+        if (seq_all_texels != 0) {
+            log_present("seq: partial redraws: %.1f%% of the redrawn pictures' texels drawn again%s",
+                        100.0 * (double)seq_texels / (double)seq_all_texels, memo_off ? " (turned off)" : "");
+        }
+        seq_texels = seq_all_texels = 0;
         log_present("seq: the HUD's own pictures: %u of the calls drew again (%u skipped), the whole pass "
                     "%.2f ms each frame (its worst %.2f), the drawing %.2f ms each one drew (its worst "
                     "%.2f: output %u, %ux%u, %u quads), the hashes %.3f ms each frame",
@@ -1089,6 +1238,7 @@ static void check_image(const KhdaysSequenceImage *image)
     rows.count = count;
     rows.insert = image->words[KSI_TEXT_INSERT];
     rows.yield = 0;
+    rows.part = 0;
     rows.radar = image->words[KSI_RADAR_MASK];
     draw_rows(0, 1);
     if (hd_face_id != 0xffffffffu) {

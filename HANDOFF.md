@@ -4381,3 +4381,16 @@ Next: read those lines from the next field boot, then decide.
 - Log sd-1205-1249 (b9ba80b6): 84 s at 30 steps, 16 at 25-29. hd2d now maps windows (`hd2d: 0 pages whole, 87 windows`) but a window still costs ~0.75 ms (~23 us a unit): map_units' per-unit lookups are slow; worth profiling.
 - Stall samples (381, decode-stall.py): game 3D (NNS_G3dDraw -> khdays_io_write -> dma_run/g3d_words) the most; KH2 model draw (model_parts::draw, play_kh2, Retarget::apply); ROM SD reads (CARDi_ReadRomSyncCore -> fsFileRead) 40; khdays_vram_control_written memmove 11 (copies all banks on any VRAMCNT change).
 - Fix: rom.cpp `start_preload` at the end of khdays_rom_init; thread "the ROM's preload" (core 2) mallocs+freads every game file (cap 768 MB), publishes an atomic pointer; read_region serves from it. Session log: `rom: N files, X MB kept in memory in Y s`.
+
+## f406b6fd: sound mods without SD I/O in the frame (log sd-1205-1257, c34ff647)
+- ROM preload worked: 1877 files, 249.3 MB in RAM in 14.1 s; SD-read stall samples 40 -> 2.
+  Steps/s histogram: 89 s at 30, 22 at 25-29, 4 at 20-24.
+- Stalls (352 samples): KH2 models 73, game GX emulation 66, DMA 43, capture 29, svcSendSyncRequest 20.
+  svc = SD I/O in the frame: sound mods any_mod_has stat (8), switch_of fopen switches.txt (5),
+  hd_fonts load_pair (3), kh2 load_sequence_asset (2).
+- Fix: any_mod_has asks the mods index on the Switch; switch_of caches each switches.txt (16 slots).
+- GPU: gpu2d 24.6-27.1 ms, native3d 10-11 ms, compute ~3 ms; busy scenes ~38 ms GPU = fluidity
+  loss only. BCn would need sampled textures (HD texels are SSBO reads): measure gpu2d with
+  hd_graphics off vs on first; only worth it if the gap is large.
+- Next: KH2 model cost (Retarget::pose mul, split lambda, clipping, imports in-frame),
+  tiles2d per-unit cost (names_of lookup), vram_control_written full copy.

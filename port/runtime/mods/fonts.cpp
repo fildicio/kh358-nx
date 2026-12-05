@@ -711,6 +711,18 @@ std::shared_ptr<const Atlas> load_configured(const std::string &original_resourc
         it->second = load_uncached(resource);
     return it->second.font;
 }
+void preload(const std::string &original_resource)
+{
+    const std::string resource = resource_path(original_resource);
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cache.count(resource) != 0)
+            return;
+    }
+    Entry entry = load_uncached(resource);
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    cache.try_emplace(resource, std::move(entry)); // a load the game made meanwhile stands
+}
 int probe(const std::string &original_resource)
 {
     if (!font_enabled())

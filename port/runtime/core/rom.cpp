@@ -14,6 +14,7 @@ extern "C" {
 #include "session_log.h"
 }
 #include "../menus/saveworld.h"
+#include "../mods/fonts.h"
 #include "../rooms/added.h"
 
 #include "khdays/assets/message.h" // lz_decompress
@@ -399,6 +400,10 @@ constexpr unsigned long long kPreloadLimit = 768ull << 20; // more than that and
 void preload_files(std::vector<std::string> paths)
 {
     khdays_switch_sys_pin(2, "the ROM's preload");
+    // the HD fonts first: a text box's first use of one decoded its PNG on the game's thread
+    for (const char *font : {"text/font_eu_08.nftr", "text/font_eu_08s.nftr", "text/font_eu_10.nftr",
+                             "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
+        khdays::hd_fonts::preload(font);
     const auto began = std::chrono::steady_clock::now();
     unsigned long long total = 0;
     u32 kept = 0;

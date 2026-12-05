@@ -151,6 +151,7 @@ typedef struct {
     int hd_2d_reuse; /* hd_2d_once: a dot composed at each place keeps last compose's pixels when its key matches */
     int seq_half; /* seq_async: the KH2 HUD's wide bars (INFORMATION, examine) drawn at half resolution */
     int seq_3d;   /* seq_async: the HUD's 3D sequence programs drawn on the CPU, raster3d reads one texel each */
+    int seq_tiles; /* seq_3d: their polygons on raster3d's tiles only where the pictures' visible texels reach */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

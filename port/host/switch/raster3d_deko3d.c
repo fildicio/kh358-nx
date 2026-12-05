@@ -129,7 +129,7 @@ void khdays_raster3d_nx_largest(int scale)
 #define NATIVE_TARGETS 2 /* the native 3D's first target descriptor */
 
 static uint32_t count[MAX_TILES], cursor[MAX_TILES];
-static uint8_t (*box)[4];
+static uint8_t (*box)[5]; /* tiles x0, x1, y0, y1; [4]: a sequence polygon kept only where its texels show */
 static int box_room;
 static uint32_t *tile_list, tile_list_room;
 
@@ -265,6 +265,68 @@ static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
            p->first < 0 || p->first > list->nverts - p->count;
 }
 
+/* seq_3d (seq_tiles): the uv box (0..1, the program's WIDTH x HEIGHT) of each program's picture's visible
+ * texels. A sequence polygon (the examine mark's: nearly the whole screen, the mark a small part) is kept only
+ * on the tiles whose texels can reach it, so raster3d.comp's per-pixel work is the mark's, not the screen's. */
+static float seq_uv[KSI_3D_PROGRAMS][4];
+static int seq_uv_on[KSI_3D_PROGRAMS];
+
+/* A flat polygon's s/w, t/w and 1/w are linear in the screen's x and y (a projective map): m[k] = a, b, c of
+ * value k = a x + b y + c. 0 when no three vertices make a triangle or a w is not positive. */
+static int seq_map(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, double m[3][3])
+{
+    const KhdaysG3dVertex *v = &list->verts[p->first];
+    for (int k = 0; k < p->count; ++k) {
+        if (!(v[k].w > 0.0f)) {
+            return 0;
+        }
+    }
+    for (int j = 1; j + 1 < p->count; ++j) {
+        const double dx1 = v[j].x - v[0].x, dy1 = v[j].y - v[0].y;
+        const double dx2 = v[j + 1].x - v[0].x, dy2 = v[j + 1].y - v[0].y;
+        const double det = dx1 * dy2 - dx2 * dy1;
+        if (fabs(det) < 1e-3) {
+            continue;
+        }
+        const KhdaysG3dVertex *c[3] = {&v[0], &v[j], &v[j + 1]};
+        for (int k = 0; k < 3; ++k) {
+            double f[3];
+            for (int n = 0; n < 3; ++n) {
+                const double iw = 1.0 / c[n]->w;
+                f[n] = k == 0 ? c[n]->s * iw : k == 1 ? c[n]->t * iw : iw;
+            }
+            m[k][0] = ((f[1] - f[0]) * dy2 - (f[2] - f[0]) * dy1) / det;
+            m[k][1] = ((f[2] - f[0]) * dx1 - (f[1] - f[0]) * dx2) / det;
+            m[k][2] = f[0] - m[k][0] * v[0].x - m[k][1] * v[0].y;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* whether tile (tx, ty) can show program `program`'s visible texels: its corners' uv box (a projective map
+ * takes the tile's square to the quad of its corners' images) meets the visible box */
+static int seq_tile(double m[3][3], uint32_t program, int tx, int ty)
+{
+    float lo_u = 1e9f, hi_u = -1e9f, lo_v = 1e9f, hi_v = -1e9f;
+    for (int c = 0; c < 4; ++c) {
+        const double x = (double)(tx + (c & 1)) * TILE + ((c & 1) ? 1.0 : -1.0);
+        const double y = (double)(ty + (c >> 1)) * TILE + ((c >> 1) ? 1.0 : -1.0);
+        const double iw = m[2][0] * x + m[2][1] * y + m[2][2];
+        if (!(iw > 0.0)) {
+            return 1; /* the plane's horizon crosses the tile: kept */
+        }
+        const float u = (float)((m[0][0] * x + m[0][1] * y + m[0][2]) / iw / 128.0);
+        const float v = (float)((m[1][0] * x + m[1][1] * y + m[1][2]) / iw / 128.0);
+        lo_u = u < lo_u ? u : lo_u;
+        hi_u = u > hi_u ? u : hi_u;
+        lo_v = v < lo_v ? v : lo_v;
+        hi_v = v > hi_v ? v : hi_v;
+    }
+    const float *b = seq_uv[program];
+    return hi_u >= b[0] && lo_u <= b[2] && hi_v >= b[1] && lo_v <= b[3];
+}
+
 /* hd_3d_clip_tiles: the tiles a clip volume touches, redrawn whole by raster3d.hlsl (resume 2) */
 static uint8_t fresh[MAX_TILES];
 
@@ -316,9 +378,14 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
             }
         }
         const int everywhere = i >= first || (p->flags & late);
+        const uint32_t program = p->pltt / 4u;
+        double m[3][3];
+        const int seq = (p->flags & KHDAYS_G3D_SEQUENCE) && program < KSI_3D_PROGRAMS && seq_uv_on[program] &&
+                        seq_map(list, p, m);
+        box[i][4] = (uint8_t)seq;
         for (int ty = ty0; ty <= ty1; ++ty) {
             for (int tx = tx0; tx <= tx1; ++tx) {
-                count[ty * tiles_x + tx] += everywhere || fresh[ty * tiles_x + tx];
+                count[ty * tiles_x + tx] += (everywhere || fresh[ty * tiles_x + tx]) && (!seq || seq_tile(m, program, tx, ty));
             }
         }
     }
@@ -346,9 +413,15 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
             continue;
         }
         const int everywhere = i >= first || (list->polys[i].flags & late);
+        const uint32_t program = list->polys[i].pltt / 4u;
+        double m[3][3];
+        if (box[i][4]) {
+            seq_map(list, &list->polys[i], m);
+        }
         for (int ty = box[i][2]; ty <= box[i][3]; ++ty) {
             for (int tx = box[i][0]; tx <= box[i][1]; ++tx) {
-                if (everywhere || (clipped && fresh[ty * tiles_x + tx])) {
+                if ((everywhere || (clipped && fresh[ty * tiles_x + tx])) &&
+                    (!box[i][4] || seq_tile(m, program, tx, ty))) {
                     tile_list[cursor[ty * tiles_x + tx]++] = (uint32_t)i;
                 }
             }
@@ -736,7 +809,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         return 0; /* larger than the targets made */
     }
     if (list->npolys > box_room) {
-        uint8_t(*grown)[4] = (uint8_t(*)[4])realloc(box, (size_t)list->npolys * 2u * sizeof(*box));
+        uint8_t(*grown)[5] = (uint8_t(*)[5])realloc(box, (size_t)list->npolys * 2u * sizeof(*box));
         if (grown == NULL) {
             return 0;
         }
@@ -809,6 +882,31 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
+    for (int i = 0; i < list->npolys && !sequences; ++i) {
+        sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
+    }
+    /* seq_3d: each program's picture drawn on the CPU (sequence_switch.c), after the programs; build_tiles
+     * keeps a sequence polygon only on the tiles its visible texels reach */
+    const uint32_t *seq_pixels[KSI_3D_PROGRAMS] = {0};
+    int seq_w[KSI_3D_PROGRAMS] = {0}, seq_h[KSI_3D_PROGRAMS] = {0};
+    uint32_t seq_bytes = sequence_bytes;
+    memset(seq_uv_on, 0, sizeof(seq_uv_on));
+    if (sequences) {
+        for (uint32_t i = 0; i < KSI_3D_PROGRAMS; ++i) {
+            const KhdaysSequenceImage *image = &p->sequence3d_images[i];
+            int box_px[4];
+            if (image->words[KSI_OUTPUT] / 4u == i &&
+                (seq_pixels[i] = khdays_sequence_nx_3d(image, i, &seq_w[i], &seq_h[i], box_px)) != NULL) {
+                seq_bytes += (uint32_t)(seq_w[i] * seq_h[i]) * 4u;
+                /* a texel's margin each side: the shader filters between neighbours */
+                seq_uv[i][0] = (float)(box_px[0] - 1) / (float)seq_w[i];
+                seq_uv[i][1] = (float)(box_px[1] - 1) / (float)seq_h[i];
+                seq_uv[i][2] = (float)(box_px[2] + 1) / (float)seq_w[i];
+                seq_uv[i][3] = (float)(box_px[3] + 1) / (float)seq_h[i];
+                seq_uv_on[i] = khdays_switch_settings()->seq_tiles ? 1 : 0;
+            }
+        }
+    }
     if (rest) {
         entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
@@ -830,24 +928,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
     timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
-    for (int i = 0; i < list->npolys && !sequences; ++i) {
-        sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
-    }
     verts_at = ALIGN(poly_bytes, 0x100u);
     tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
     lists_bytes = tiles_at + (entries > 0 ? entries * 4u : 4u);
-    /* seq_3d: each program's picture drawn on the CPU (sequence_switch.c), after the programs */
-    const uint32_t *seq_pixels[KSI_3D_PROGRAMS] = {0};
-    int seq_w[KSI_3D_PROGRAMS] = {0}, seq_h[KSI_3D_PROGRAMS] = {0};
-    uint32_t seq_bytes = sequence_bytes;
     if (sequences) {
-        for (uint32_t i = 0; i < KSI_3D_PROGRAMS; ++i) {
-            const KhdaysSequenceImage *image = &p->sequence3d_images[i];
-            if (image->words[KSI_OUTPUT] / 4u == i &&
-                (seq_pixels[i] = khdays_sequence_nx_3d(image, i, &seq_w[i], &seq_h[i])) != NULL) {
-                seq_bytes += (uint32_t)(seq_w[i] * seq_h[i]) * 4u;
-            }
-        }
         sequences_at = ALIGN(lists_bytes, 0x100u);
         lists_bytes = sequences_at + seq_bytes;
     }

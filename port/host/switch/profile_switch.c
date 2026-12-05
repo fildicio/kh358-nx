@@ -130,6 +130,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* seq_split: the HUD's rows on two cores */
     0,   /* seq_gpu: 5 Dec, off: whole warps drew wrong texels (speckles) */
     1,   /* seq_async: the HUD's pictures drawn in the background */
+    1,   /* hd_2d_precise: a picture refill redraws only the engines that show it */
     0,   /* probe_log: 4 Dec, 1286 lines in one 2-minute boot, written by the game's thread */
 };
 
@@ -206,6 +207,7 @@ static const char settings_default_file[] =
     "seq_split = on         # on: the KH2 HUD's pictures drawn by two cores (half the rows each); off: the window thread alone\n"
     "seq_gpu = off          # on: the KH2 HUD's pictures drawn by the GPU (kh2_sequence.comp; speckles); off: by the CPU\n"
     "seq_async = on         # on: the CPU draws the KH2 HUD's pictures in the background, shown a frame or two later; off: the frame waits for them\n"
+    "hd_2d_precise = on     # on: a refilled HUD/text picture redraws only the 2D that shows it; off: any refill redraws both screens' 2D\n"
     "probe_log = off        # on (with session_log): why the text/HUD replays were defeated, a line each time (slow)\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
@@ -388,6 +390,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.seq_gpu);
     } else if (strcasecmp(key, "seq_async") == 0) {
         read_switch(key, value, &settings.seq_async);
+    } else if (strcasecmp(key, "hd_2d_precise") == 0) {
+        read_switch(key, value, &settings.hd_2d_precise);
     } else if (strcasecmp(key, "probe_log") == 0) {
         read_switch(key, value, &settings.probe_log);
     } else if (strcasecmp(key, "hd_2d_text") == 0) {
@@ -638,7 +642,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s probe_log=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s hd_2d_precise=%s probe_log=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -674,6 +678,7 @@ void khdays_switch_settings_load(void)
                     settings.hd_2d_drop ? "on" : "off", settings.hd_2d_text ? "on" : "off",
                     settings.kh2_pause ? "on" : "off", settings.seq_split ? "on" : "off",
                     settings.seq_gpu ? "on" : "off", settings.seq_async ? "on" : "off",
+                    settings.hd_2d_precise ? "on" : "off",
                     settings.probe_log ? "on" : "off");
     }
     free(text);

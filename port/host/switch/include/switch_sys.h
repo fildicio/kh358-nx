@@ -141,6 +141,7 @@ typedef struct {
     int seq_split; /* the KH2 HUD's CPU drawing (sequence_switch.c) shared with a helper on core 2 */
     int seq_gpu;   /* the KH2 HUD's pictures drawn by kh2_sequence.comp on the GPU, in the HD buffer */
     int seq_async; /* the KH2 HUD's CPU drawing on a core 2 worker, shown when done (the frame never waits) */
+    int hd_2d_precise; /* compose2d reuses an engine's 2D unless its own elements' pictures were refilled */
     int probe_log; /* session_log: also the text/HUD probes' lines (each one a stderr write on the game's thread) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

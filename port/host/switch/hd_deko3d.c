@@ -39,6 +39,7 @@ static struct {
     uint32_t known; /* the replacements with an entry written */
     uint32_t now;   /* the frame, for the on-demand pictures drawn in it */
     uint32_t changes; /* anything placed, refilled or moved: a reused 2D's images may differ */
+    uint32_t layout;  /* only placed or moved (no refill): with each image's fills, a 2D's precise test */
     uint64_t filled;  /* bytes written into the block since the last khdays_hd_nx_filled_bytes */
     int full_said, table_said;
 } hd;
@@ -166,6 +167,7 @@ static uint64_t place_wanted(uint32_t entries)
             }
             places[id] = hd.end;
             hd.end += n;
+            ++hd.layout;
             fill(id, r);
             write_entry(id);
         }
@@ -177,6 +179,7 @@ static uint64_t place_wanted(uint32_t entries)
 static void forget_all(uint32_t entries)
 {
     ++hd.changes;
+    ++hd.layout;
     for (uint32_t id = 0; id < entries; ++id) {
         places[id] = NOWHERE;
         write_entry(id);
@@ -199,6 +202,7 @@ static int make_block(uint32_t words)
     hd.block = block;
     hd.words = words;
     ++hd.changes;
+    ++hd.layout;
     return 1;
 }
 
@@ -400,6 +404,11 @@ uint32_t khdays_hd_nx_first(uint32_t id)
         return 0u;
     }
     return table()[id * 4u];
+}
+
+uint32_t khdays_hd_nx_layout(void)
+{
+    return hd.layout;
 }
 
 uint32_t khdays_hd_nx_fills(uint32_t id)

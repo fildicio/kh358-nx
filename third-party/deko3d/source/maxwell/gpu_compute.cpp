@@ -32,6 +32,14 @@ void ComputeQueue::initQmd()
 {
 	job.qmd.api_visible_call_limit = 1; // no_limit
 	job.qmd.sm_global_caching_enable = 1;
+	// khdays patch 5: each launch drops the SMs' cached texels, global data and constants, as Mesa's
+	// nouveau does; else a warp could read last frame's copy of memory the CPU or a copy rewrote since
+	job.qmd.invalidate_texture_header_cache = 1;
+	job.qmd.invalidate_texture_sampler_cache = 1;
+	job.qmd.invalidate_texture_data_cache = 1;
+	job.qmd.invalidate_shader_data_cache = 1;
+	job.qmd.invalidate_instruction_cache = 1;
+	job.qmd.invalidate_shader_constant_cache = 1;
 	job.qmd.l1_configuration = 3; // directly_adressable_memory_size_48kb
 	job.qmd.qmd_version = 7;
 	job.qmd.qmd_major_version = 1;

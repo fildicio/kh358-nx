@@ -7,6 +7,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -453,7 +454,12 @@ static void draw_image(const KhdaysSequenceImage *image)
         ++seq_skipped;
         return;
     }
-    const uint32_t versions[2] = {version_of(face_id), version_of(hd_face_id)};
+    /* every picture the quads read: a refilled atlas or radar (the minimap's map) must draw it again */
+    const uint32_t radar = image->words[KSI_RADAR_MASK];
+    const uint32_t versions[5] = {version_of(face_id), version_of(hd_face_id),
+                                  count != 0 ? version_of(image->words[KSI_ATLAS]) : 0u,
+                                  radar != 0 ? version_of(radar - 1u) : 0u,
+                                  radar != 0 ? version_of(image->words[KSI_RADAR_ICONS]) : 0u};
     const double hash_at = seq_now();
     const uint64_t hash = hash_of(versions, sizeof(versions),
                                   hash_of(image, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u, 1469598103934665603ull));
@@ -472,7 +478,7 @@ static void draw_image(const KhdaysSequenceImage *image)
     prepare(count);
     const int width = (int)image->words[KSI_WIDTH] < r->width ? (int)image->words[KSI_WIDTH] : r->width;
     const int height = (int)image->words[KSI_HEIGHT] < r->height ? (int)image->words[KSI_HEIGHT] : r->height;
-    const uint32_t insert = word(KSI_TEXT_INSERT), radar = word(KSI_RADAR_MASK);
+    const uint32_t insert = word(KSI_TEXT_INSERT);
     const int faces = face_id != 0xffffffffu;
     if (faces) {
         khdays_textures_read_begin((int)face_id);
@@ -679,7 +685,10 @@ static int gpu_image(const KhdaysSequenceImage *image)
         return 0;
     }
     const uint32_t bytes = (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u;
-    const uint32_t versions[2] = {version_of(face_id), version_of(hd_face_id)};
+    const uint32_t versions[5] = {version_of(face_id), version_of(hd_face_id),
+                                  count != 0 ? version_of(image->words[KSI_ATLAS]) : 0u,
+                                  radar != 0 ? version_of(radar - 1u) : 0u,
+                                  radar != 0 ? version_of(image->words[KSI_RADAR_ICONS]) : 0u};
     const uint64_t hash = hash_of(versions, sizeof(versions), hash_of(image, bytes, 1469598103934665603ull));
     const uint32_t fills = khdays_hd_nx_fills(output);
     uint32_t slot = 0;
@@ -833,6 +842,23 @@ static void check_image(const KhdaysSequenceImage *image)
                 }
                 ++differ;
                 lost += g == raw[y * width + x];
+            }
+        }
+    }
+    if (differ != 0 && check_logs < 8u) {
+        /* both drawings and the program, for a look on a computer */
+        static const char *const names[3] = {"cpu", "gpu", "words"};
+        const void *const data[3] = {mine, gpu, image->words};
+        const size_t sizes[3] = {(size_t)width * height * 4u, (size_t)width * height * 4u,
+                                 (size_t)(KSI_HEADER + count * KSI_QUAD_WORDS) * 4u};
+        for (int k = 0; k < 3; ++k) {
+            char path[96];
+            snprintf(path, sizeof(path), "sdmc:/switch/khdays/logs/seqcheck-%u-%ux%u-%s.bin", output, width, height,
+                     names[k]);
+            FILE *f = fopen(path, "wb");
+            if (f != NULL) {
+                fwrite(data[k], 1, sizes[k], f);
+                fclose(f);
             }
         }
     }

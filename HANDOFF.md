@@ -4346,3 +4346,8 @@ Next: read those lines from the next field boot, then decide.
 - Real frame skipping is not possible: the DS game advances one logic step per game frame and the clock already
   runs in real time; slow motion only comes from game-thread frames longer than 33 ms. Remaining hitches: ROM
   reads on the game thread (`read_rom`, the card task), the game's own 3D (`khdays_io_write`, `dma_run`).
+
+### 01869f94: textures_shown memo
+- `cap soft3d` (~4.4 ms per game frame on the game thread) is not the software 3D: it is `show_list` ->
+  `khdays_textures_shown`, which probed every polygon. Now each (texture, palette) is checked once per list and
+  `hd_on()` is read once. Expect `cap soft3d` well under 1 ms in the next log.

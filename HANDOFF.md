@@ -4489,3 +4489,18 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   take-once cache in png_io.c; backdrops and kh2_camp.png kept twice since they are read twice). Log line:
   "rom: the camp menu's pictures decoded ahead in N s". The menu's HD Roxas runs cloth physics (~5.9 ms/update,
   p99 51 ms) on the game thread: the menu's remaining steady cost.
+
+### 5 Dec (21:00): the examine prompt's HUD worker below core 2 (389afd96)
+- Run 20:25 (`logs/sd-1205-2026/`): the examine prompt is the KH2 INFORMATION/reaction bar, a CPU
+  sequence picture (output 25/26/236, 1119x129, 11-18 quads) drawn again 19-88 times per 5 s at
+  40-130 ms each on "the HUD's worker" (core 2, 34-54% of it). The game's rate stayed 1.0000 and
+  ~28 frames/s were composed, but frame times rose (worst 60-109 ms against 15) and the GPU's 3D
+  rose to 11-17 ms there (397 DS polys + shadows through the compute path, `compute 5.8-6.5`).
+- The worker shared priority 0x3b with the game's tasks (the cloth ticks `finish_ticks` waits for)
+  and the compose helper; Horizon does not time-slice equal priorities. Now it drops to 0x3f and
+  yields between rows. `khdays_switch_sys_raise` clamps to 0x3f: the model import's -8 (0x43) had
+  always failed with 0xe001, so imports were never lowered.
+- Check next run: `priority: the HUD's worker from 0x3b to 0x3f: 0x0`, and `priority: a model's
+  import ... 0x0`. If the prompt still drops frames, the next costs are the 3D compute fallback
+  (shadows/DS polys) and the 98 ms HUD-panel setup hitches (`Ov002_OpenPanelScreen`, which also
+  `stat`s the SD in `kh2_enemies::shell::mod()` on the game thread).

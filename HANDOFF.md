@@ -4394,3 +4394,25 @@ Next: read those lines from the next field boot, then decide.
   hd_graphics off vs on first; only worth it if the gap is large.
 - Next: KH2 model cost (Retarget::pose mul, split lambda, clipping, imports in-frame),
   tiles2d per-unit cost (names_of lookup), vram_control_written full copy.
+
+## d265f843 / df6df9b5: real free memory, clip fast path (log sd-1205-1305)
+- Memory (fixed metric): 3189 MB total, 2092 free at boot, 1412 after the ROM preload, lowest 1079.
+  ~700 MB spare usable, but RAM is not the lever: models already stay loaded (first load ~150 ms,
+  once per model per session), hd2d tile work is ~3 ms/s.
+- Game-thread phases per second: skin 75 ms, model pose 61, capture 20, cloth 10, model load 3.
+- df6df9b5: finish_mod_polygon skips the 5 clip passes for triangles inside every plane (identical
+  output, checked on 98k random triangles).
+
+## Plan: GPU skinning (long-term, multi-session)
+Today each skinned vertex is placed on the CPU (khdays_split), then every triangle goes through
+khdays_g3d_mod_polygon -> record_pre (pre list: shadows, occurrence/ordinal frame matching) +
+finish_mod_polygon (clip, viewport) into the list native3d/raster3d draw.
+Steps:
+1. Upload each mod model's static mesh (positions, normals, weights, joints, uv, colour) once to a
+   GPU buffer at load (fits in the ~700 MB spare).
+2. Per draw, send only the bone matrices + proj + material light, and a "skinned draw" record into
+   the list in place of its triangles (keeps its place in the DS order: draw/occurrence/ordinal).
+3. native3d: a vertex shader does skin + proj + light; hardware clipping replaces finish_mod_polygon.
+4. Keep the CPU path for gpu3d off, shadows (character_shadow needs positions: keep a coarse CPU
+   pass or move shadows too) and the coat clip volumes (clip_owner).
+Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/sky flags.

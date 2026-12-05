@@ -4299,3 +4299,13 @@ lines per engine every 300 composes, no shader change, no lever (cost: one image
   of the at-each-place dots, the share whose verdict and first-place colour equal the compose before.
   High (>70%) = per-dot reuse pays; low = the per-pixel cost itself must shrink.
 Next: read those lines from the next field boot, then decide.
+
+### 5 Dec (00:50): seqcheck (b0de47f6)
+- HUD speckles (Roxas portrait, HUD bar, INFORMATION banner) survived 24d07c53.
+- At GPU frame 150 (up to 8 logs) each GPU-drawn HUD picture is redrawn on the CPU and compared:
+  `seqcheck: output ... differ N, lost M` + first differing texel (cpu / gpu / undrawn).
+  - differ 0: the GPU HUD is right; junk comes from compose2d (once/kept verdicts or HD reads).
+  - lost high: GPU writes lost/overwritten (refill or race).
+  - other differences: shader/input mismatch (atlas, stale CPU copy of a GPU-drawn face).
+- Barrier between HUD dispatches now also invalidates Shader (global data cache).
+- Fallback: `seq_gpu = off` in settings.ini gives the CPU HUD (slower) to confirm the source.

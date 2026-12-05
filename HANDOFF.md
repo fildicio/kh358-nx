@@ -4331,3 +4331,5 @@ Next: read those lines from the next field boot, then decide.
 - To revisit the GPU HUD: try a bigger CRS (dksh crs_sz / per-warp scratch) or flatten the shader's nested break/do-while.
 - 01:15 boot (seq_gpu off): speckles gone. Cost = CPU HUD redraws: INFORMATION bar (out 25, 1119x129) 35-80 ms, minimap (out 42, 288x288) 43 ms, each time they redraw -> 40-200 ms hitches.
 - Build 0647c2cc: prepare() hoists each quad's words + atlas pic() (2 atomics per quad per texel) out of the texel loop; same maths. seq_split back on (25 vs 43 ms a picture in prev95: it halves, not hurts).
+- 01:17 boot (0647c2cc + seq_split): drawing 43 -> 19-30 ms a picture, but the pass still 5-11 ms/frame average, worst 50-125 ms: the minimap redraws ~every 3 frames.
+- Build 14b5c95f `seq_async = on`: a core 2 worker draws changed HUD pictures into its own pixels (faces copied under their locks); the window thread copies finished ones in at the next frame's start. The frame never waits; HUD changes show 1-2 frames late. Expect `seq:` "whole pass" ~0.1-1 ms.

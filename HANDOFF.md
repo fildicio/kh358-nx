@@ -4461,3 +4461,16 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Run sd-1205-1332 (083a0ca8, hd_2d_reuse still off): same as before. GPU timeline 2D 24.8, 3D 13.6,
   picture 9.9, overlap 3.7, total 44.8 ms (~22 fps); logic 30 steps/s in 71 of 101 s (no slow motion).
   hd_2d_reuse now set on on the SD (backup settings.ini.bak-1205-reuseoff); present.log -> prev116.
+
+## Run 1340 (hd_2d_reuse on) and the "examine" slowdowns (commit 6c3e4b60)
+- hd_2d_reuse works: GPU 2D 24.8 -> ~11 ms, total ~32-34 ms; normal play 145-150 frames per 5 s (29-30 fps).
+- Slow windows (~13-15 fps) are scene/event loads (examine -> dialog, overlays swap, music change,
+  `save world reads`). Game-thread hitch stacks there: VRAMCNT remaps (`khdays_vram_control_written`
+  copying every bank), `khdays_log` -> fflush -> fsFileWrite (35-61 ms), first font PNG decode,
+  UI json / sequence / image file opens (56-86 ms), model load.
+- Fixed in 6c3e4b60: remaps move only changed banks (+ banks their windows touch; equal to the old
+  way over 4000 random remaps, Mac differential test); on the Switch the session log queues lines in
+  RAM and a writer thread writes every 200 ms.
+- Next if still slow: preload/cache the UI json, sequence and image files opened during events;
+  move model load() off the game thread.
+- SD: NRO 6c3e4b60, backup khdays.nro.bak-083a0ca8, present.log -> prev117 (= run 1340).

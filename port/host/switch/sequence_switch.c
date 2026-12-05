@@ -480,6 +480,32 @@ static Job jobs[JOBS];
 static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t job_go = PTHREAD_COND_INITIALIZER;
 static int worker_state; /* 0 not started, 1 running, -1 would not start */
+static uint32_t seq_frame_count; /* the window thread's frames, for seq_every */
+static struct {
+    uint32_t output, frame;
+} shown_at[JOBS * 4];
+static uint32_t shown_count;
+
+/* seq_every: whether output may be shown again this frame (and if so, it is now) */
+static int show_due(uint32_t output)
+{
+    const uint32_t every = (uint32_t)khdays_switch_settings()->seq_every;
+    uint32_t i = 0;
+    while (i < shown_count && shown_at[i].output != output) {
+        ++i;
+    }
+    if (i < shown_count && seq_frame_count - shown_at[i].frame < every) {
+        return 0;
+    }
+    if (i == shown_count && shown_count < JOBS * 4u) {
+        ++shown_count;
+    }
+    if (i < shown_count) {
+        shown_at[i].output = output;
+        shown_at[i].frame = seq_frame_count;
+    }
+    return 1;
+}
 
 static int room_for(uint32_t **buffer, size_t *cap, size_t texels)
 {
@@ -596,8 +622,8 @@ static void publish_jobs(void)
     pthread_mutex_lock(&job_lock);
     for (int i = 0; i < JOBS; ++i) {
         Job *j = &jobs[i];
-        if (j->state != JOB_DONE) {
-            continue;
+        if (j->state != JOB_DONE || (j->width > 0 && !show_due(j->output))) {
+            continue; /* not drawn yet, or seq_every: kept for a later frame */
         }
         const KhdaysTextureReplacement *r = khdays_textures_replacement((int)j->output);
         if (j->width > 0 && r != NULL && r->rgba != NULL && j->width <= r->width && j->height <= r->height) {
@@ -801,6 +827,7 @@ static void each_image(const KhdaysFramePackage *p, void (*fn)(const KhdaysSeque
 void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
 {
     const double at = seq_now();
+    ++seq_frame_count;
     publish_jobs();
     each_image(p, draw_image);
     {

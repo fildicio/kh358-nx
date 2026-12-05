@@ -4504,3 +4504,6 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   import ... 0x0`. If the prompt still drops frames, the next costs are the 3D compute fallback
   (shadows/DS polys) and the 98 ms HUD-panel setup hitches (`Ov002_OpenPanelScreen`, which also
   `stat`s the SD in `kh2_enemies::shell::mod()` on the game thread).
+- 1e9f1cbd (deployed with it): the camp menu's window `prepare` (38.6 ms a frame, ~20 fps in the menu;
+  the overlay itself is drawn on the GPU by screens_deko3d.cpp, not here) is split into `p decide`,
+  `p compose`, `p model`, `p images` in the `phases:` lines. Read them after the next menu visit.

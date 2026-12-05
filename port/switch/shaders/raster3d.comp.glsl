@@ -1961,12 +1961,26 @@ void main()
                                 {
                                     uint _seq_w = sequences_1._m0[_1850 + 38u];
                                     uint _seq_h = sequences_1._m0[_1850 + 39u];
-                                    ivec2 _seq_t = clamp(ivec2(floor(_99 * vec2(float(_seq_w), float(_seq_h)))), ivec2(0), ivec2(int(_seq_w) - 1, int(_seq_h) - 1));
-                                    uint _seq_texel = sequences_1._m0[_seq_img + uint(_seq_t.y) * _seq_w + uint(_seq_t.x)];
-                                    float _seq_a = float(_seq_texel >> 24u) * _1848;
+                                    // bilinear, on premultiplied colours (straight ones darken the edges)
+                                    vec2 _seq_f = _99 * vec2(float(_seq_w), float(_seq_h)) - vec2(0.5);
+                                    vec2 _seq_fl = floor(_seq_f);
+                                    vec2 _seq_fr = _seq_f - _seq_fl;
+                                    ivec2 _seq_hi = ivec2(int(_seq_w) - 1, int(_seq_h) - 1);
+                                    ivec2 _seq_p0 = clamp(ivec2(_seq_fl), ivec2(0), _seq_hi);
+                                    ivec2 _seq_p1 = clamp(ivec2(_seq_fl) + ivec2(1), ivec2(0), _seq_hi);
+                                    uint _seq_t00 = sequences_1._m0[_seq_img + uint(_seq_p0.y) * _seq_w + uint(_seq_p0.x)];
+                                    uint _seq_t10 = sequences_1._m0[_seq_img + uint(_seq_p0.y) * _seq_w + uint(_seq_p1.x)];
+                                    uint _seq_t01 = sequences_1._m0[_seq_img + uint(_seq_p1.y) * _seq_w + uint(_seq_p0.x)];
+                                    uint _seq_t11 = sequences_1._m0[_seq_img + uint(_seq_p1.y) * _seq_w + uint(_seq_p1.x)];
+                                    vec4 _seq_c00 = vec4(vec3(float(_seq_t00 & 255u), float((_seq_t00 >> 8u) & 255u), float((_seq_t00 >> 16u) & 255u)) * float(_seq_t00 >> 24u), float(_seq_t00 >> 24u));
+                                    vec4 _seq_c10 = vec4(vec3(float(_seq_t10 & 255u), float((_seq_t10 >> 8u) & 255u), float((_seq_t10 >> 16u) & 255u)) * float(_seq_t10 >> 24u), float(_seq_t10 >> 24u));
+                                    vec4 _seq_c01 = vec4(vec3(float(_seq_t01 & 255u), float((_seq_t01 >> 8u) & 255u), float((_seq_t01 >> 16u) & 255u)) * float(_seq_t01 >> 24u), float(_seq_t01 >> 24u));
+                                    vec4 _seq_c11 = vec4(vec3(float(_seq_t11 & 255u), float((_seq_t11 >> 8u) & 255u), float((_seq_t11 >> 16u) & 255u)) * float(_seq_t11 >> 24u), float(_seq_t11 >> 24u));
+                                    vec4 _seq_pm = mix(mix(_seq_c00, _seq_c10, _seq_fr.x), mix(_seq_c01, _seq_c11, _seq_fr.x), _seq_fr.y);
+                                    float _seq_a = _seq_pm.w * _1848;
                                     if (_seq_a > 0.0)
                                     {
-                                        vec3 _seq_rgb = vec3(float(_seq_texel & 255u), float((_seq_texel >> 8u) & 255u), float((_seq_texel >> 16u) & 255u));
+                                        vec3 _seq_rgb = _seq_pm.xyz / vec3(max(_seq_pm.w, 0.0001));
                                         float _seq_as = _seq_a * 0.0039215688593685626983642578125;
                                         float _seq_ad = (_1880.w * 0.0039215688593685626983642578125) * (1.0 - _seq_as);
                                         float _seq_ao = _seq_as + _seq_ad;

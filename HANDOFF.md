@@ -4523,3 +4523,10 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   output, then every 64th, are compared to a whole drawing; a difference logs and turns it off for good.
 - Watch `seq: partial redraws: X% of the redrawn pictures' texels drawn again` and the `drawing ... ms each` figure.
   If X stays ~100%, header words change too (e.g. text alpha / view): extend the box logic for them.
+
+## Text clears merged per tile row (7c055b51, deployed)
+- `khdays_ui_text_memory_clear` and the VRAM write path in `port/ui/text.c` cleared HD text one 8x1 slice at a time;
+  each `clear_hd_rect` rescans and splits every glyph op (O(n^2)), costing tens of ms on the game thread during the
+  INFORMATION/examine bar. Whole-tile runs in one tile row now clear as one 8-high rectangle. Mac hd_text_test output unchanged.
+- SD: NRO = 7c055b51, backup `khdays.nro.bak-4dd420d2`; next present.log rotation = prev123.
+- Next run: check `seq: partial redraws`, frames composed per 5 s during the bar, and decode `stall:` lines.

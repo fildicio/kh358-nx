@@ -844,6 +844,7 @@ static struct {
     uint32_t *pixels;
     size_t cap;
     int width, height, logged;
+    int box[4]; /* its visible texels' box: x0, y0, x1, y1 (x1, y1 past it; empty when x1 <= x0) */
     uint64_t hash; /* the shown picture's program hash */
 } seq3d[KSI_3D_PROGRAMS];
 static unsigned seq3d_drawn;
@@ -860,6 +861,24 @@ static void publish_3d(Job *j)
     seq3d[program].width = j->width;
     seq3d[program].height = j->height;
     seq3d[program].hash = j->hash;
+    {
+        int x0 = j->width, y0 = j->height, x1 = 0, y1 = 0;
+        for (int y = 0; y < j->height; ++y) {
+            const uint32_t *row = j->pixels + (size_t)y * (size_t)j->width;
+            for (int x = 0; x < j->width; ++x) {
+                if (row[x] >> 24) {
+                    x0 = x < x0 ? x : x0;
+                    x1 = x + 1 > x1 ? x + 1 : x1;
+                    y0 = y < y0 ? y : y0;
+                    y1 = y + 1;
+                }
+            }
+        }
+        seq3d[program].box[0] = x0;
+        seq3d[program].box[1] = y0;
+        seq3d[program].box[2] = x1;
+        seq3d[program].box[3] = y1;
+    }
     ++seq3d_drawn;
     seq3d_ms += j->drew;
     if (j->drew > seq3d_worst) {
@@ -1421,7 +1440,8 @@ static void check_image(const KhdaysSequenceImage *image)
     }
 }
 
-const uint32_t *khdays_sequence_nx_3d(const KhdaysSequenceImage *image, uint32_t program, int *width, int *height)
+const uint32_t *khdays_sequence_nx_3d(const KhdaysSequenceImage *image, uint32_t program, int *width, int *height,
+                                      int box[4])
 {
     const uint32_t count = image->words[KSI_COUNT];
     if (program >= KSI_3D_PROGRAMS || count == 0 || count > KSI_MAX_QUADS || !khdays_switch_settings()->seq_3d ||
@@ -1439,6 +1459,7 @@ const uint32_t *khdays_sequence_nx_3d(const KhdaysSequenceImage *image, uint32_t
     }
     *width = seq3d[program].width;
     *height = seq3d[program].height;
+    memcpy(box, seq3d[program].box, sizeof(seq3d[program].box));
     return seq3d[program].pixels;
 }
 

@@ -460,6 +460,200 @@ static void helper_wait(void)
     pthread_mutex_unlock(&helper_lock);
 }
 
+/* seq_async: a worker on core 2 draws each changed picture into its own pixels; the window thread copies the
+ * finished ones into their outputs at the next frame's start, so no frame waits for a drawing (the HUD shows a
+ * change a frame or two late). It copies the faces it reads under their locks first, so the game's thread,
+ * which writes them (ui/elements.c), never waits for a whole drawing either. */
+enum { JOBS = 8 };
+enum { JOB_FREE, JOB_QUEUED, JOB_DRAWING, JOB_DONE };
+typedef struct {
+    int state;
+    uint32_t output;
+    uint64_t hash;
+    KhdaysSequenceImage image;
+    uint32_t *pixels, *face, *hd_face;
+    size_t pixels_cap, face_cap, hd_face_cap;
+    int width, height;
+    double drew;
+} Job;
+static Job jobs[JOBS];
+static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t job_go = PTHREAD_COND_INITIALIZER;
+static int worker_state; /* 0 not started, 1 running, -1 would not start */
+
+static int room_for(uint32_t **buffer, size_t *cap, size_t texels)
+{
+    if (texels > *cap) {
+        uint32_t *grown = (uint32_t *)realloc(*buffer, texels * 4u);
+        if (grown == NULL) {
+            return 0;
+        }
+        *buffer = grown;
+        *cap = texels;
+    }
+    return 1;
+}
+
+/* face `id`'s texels copied into the job's own buffer (white if absent or no room) */
+static Pic face_copy(uint32_t id, uint32_t **buffer, size_t *cap)
+{
+    Pic out = pic(0xffffffffu);
+    if (id == 0xffffffffu) {
+        return out;
+    }
+    khdays_textures_read_begin((int)id);
+    const Pic face = pic(id);
+    if (face.rgba != &white && room_for(buffer, cap, (size_t)face.w * (size_t)face.h)) {
+        memcpy(*buffer, face.rgba, (size_t)face.w * (size_t)face.h * 4u);
+        out.rgba = *buffer;
+        out.w = face.w;
+        out.h = face.h;
+    }
+    khdays_textures_read_end((int)id);
+    return out;
+}
+
+static void draw_job(Job *j)
+{
+    const double at = seq_now();
+    const uint32_t *words = j->image.words;
+    const uint32_t count = words[KSI_COUNT], output = words[KSI_OUTPUT];
+    const KhdaysTextureReplacement *r = khdays_textures_replacement((int)output);
+    j->width = j->height = 0;
+    if (r == NULL || r->rgba == NULL) {
+        return;
+    }
+    const int width = (int)words[KSI_WIDTH] < r->width ? (int)words[KSI_WIDTH] : r->width;
+    const int height = (int)words[KSI_HEIGHT] < r->height ? (int)words[KSI_HEIGHT] : r->height;
+    if (width <= 0 || height <= 0 || !room_for(&j->pixels, &j->pixels_cap, (size_t)width * (size_t)height)) {
+        return;
+    }
+    const uint32_t face_id = words[KSI_FACE];
+    program = words;
+    prepare(count);
+    rows.face = face_copy(face_id, &j->face, &j->face_cap);
+    rows.hd_face = face_id != 0xffffffffu ? face_copy(words[KSI_HD_FACE], &j->hd_face, &j->hd_face_cap)
+                                          : pic(words[KSI_HD_FACE]);
+    rows.radar = words[KSI_RADAR_MASK];
+    rows.mask = pic(rows.radar - 1u);
+    rows.scale = number(KSI_SCALE);
+    rows.out = j->pixels;
+    rows.width = width;
+    rows.height = height;
+    rows.stride = width;
+    rows.count = count;
+    rows.insert = word(KSI_TEXT_INSERT);
+    draw_rows(0, 1);
+    j->width = width;
+    j->height = height;
+    j->drew = seq_now() - at;
+}
+
+static void *worker_main(void *unused)
+{
+    (void)unused;
+    khdays_switch_sys_pin(2, "the HUD's worker");
+    for (;;) {
+        Job *j = NULL;
+        pthread_mutex_lock(&job_lock);
+        for (;;) {
+            for (int i = 0; i < JOBS && j == NULL; ++i) {
+                if (jobs[i].state == JOB_QUEUED) {
+                    j = &jobs[i];
+                }
+            }
+            if (j != NULL) {
+                break;
+            }
+            pthread_cond_wait(&job_go, &job_lock);
+        }
+        j->state = JOB_DRAWING;
+        pthread_mutex_unlock(&job_lock);
+        draw_job(j);
+        pthread_mutex_lock(&job_lock);
+        j->state = JOB_DONE;
+        pthread_mutex_unlock(&job_lock);
+    }
+    return NULL;
+}
+
+static int worker_start(void)
+{
+    if (worker_state == 0) {
+        pthread_t thread;
+        worker_state = pthread_create(&thread, NULL, worker_main, NULL) == 0 ? 1 : -1;
+        log_present(worker_state > 0 ? "seq: the HUD's pictures drawn in the background (seq_async)"
+                                     : "seq: the HUD's worker would not start: the frame draws them");
+    }
+    return worker_state > 0;
+}
+
+static void record_drawn(uint32_t output, uint64_t hash);
+
+/* the finished drawings into their outputs (the window thread, each frame's start) */
+static void publish_jobs(void)
+{
+    pthread_mutex_lock(&job_lock);
+    for (int i = 0; i < JOBS; ++i) {
+        Job *j = &jobs[i];
+        if (j->state != JOB_DONE) {
+            continue;
+        }
+        const KhdaysTextureReplacement *r = khdays_textures_replacement((int)j->output);
+        if (j->width > 0 && r != NULL && r->rgba != NULL && j->width <= r->width && j->height <= r->height) {
+            uint32_t *out = khdays_textures_change_begin((int)j->output);
+            for (int y = 0; y < j->height; ++y) {
+                memcpy(out + (size_t)y * (size_t)r->width, j->pixels + (size_t)y * (size_t)j->width,
+                       (size_t)j->width * 4u);
+            }
+            khdays_textures_change_end((int)j->output);
+            record_drawn(j->output, j->hash);
+            seq_ms += j->drew;
+            ++seq_drawn;
+            if (j->drew > seq_worst_ms) {
+                seq_worst_ms = j->drew;
+                seq_worst_output = j->output;
+                seq_worst_count = j->image.words[KSI_COUNT];
+                seq_worst_w = (uint32_t)j->width;
+                seq_worst_h = (uint32_t)j->height;
+            }
+        }
+        j->state = JOB_FREE;
+    }
+    pthread_mutex_unlock(&job_lock);
+}
+
+/* image (hash `hash`) handed to the worker: 1 if it took it, or already has it */
+static int queue_job(const KhdaysSequenceImage *image, uint32_t output, uint64_t hash)
+{
+    int taken = 0;
+    pthread_mutex_lock(&job_lock);
+    Job *j = NULL, *free_one = NULL;
+    for (int i = 0; i < JOBS; ++i) {
+        if (jobs[i].state != JOB_FREE && jobs[i].output == output) {
+            j = &jobs[i];
+        } else if (jobs[i].state == JOB_FREE && free_one == NULL) {
+            free_one = &jobs[i];
+        }
+    }
+    if (j != NULL && j->state != JOB_QUEUED) {
+        taken = 1; /* drawing or done: the next frames see whether it is still the latest */
+    } else if (j != NULL || free_one != NULL) {
+        if (j == NULL) {
+            j = free_one;
+        }
+        const uint32_t count = image->words[KSI_COUNT];
+        memcpy(j->image.words, image->words, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u);
+        j->output = output;
+        j->hash = hash;
+        j->state = JOB_QUEUED;
+        pthread_cond_signal(&job_go);
+        taken = 1;
+    }
+    pthread_mutex_unlock(&job_lock);
+    return taken;
+}
+
 static void draw_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
@@ -495,6 +689,12 @@ static void draw_image(const KhdaysSequenceImage *image)
     if (slot < drawn_count && drawn[slot].hash == hash && drawn[slot].version == khdays_textures_version((int)output)) {
         ++seq_skipped;
         return; /* already there */
+    }
+    if (khdays_switch_settings()->seq_async && worker_start()) {
+        if (!queue_job(image, output, hash)) {
+            ++seq_skipped; /* every job busy: a later frame hands it over (the worker owns the drawing's state) */
+        }
+        return; /* publish_jobs shows it when drawn */
     }
 
     const double draw_at = seq_now();
@@ -549,6 +749,15 @@ static void draw_image(const KhdaysSequenceImage *image)
         }
     }
 
+    record_drawn(output, hash);
+}
+
+static void record_drawn(uint32_t output, uint64_t hash)
+{
+    uint32_t slot = 0;
+    while (slot < drawn_count && drawn[slot].output != output) {
+        ++slot;
+    }
     if (slot == drawn_count && drawn_count < DRAWN_SLOTS) {
         ++drawn_count;
     }
@@ -592,6 +801,7 @@ static void each_image(const KhdaysFramePackage *p, void (*fn)(const KhdaysSeque
 void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
 {
     const double at = seq_now();
+    publish_jobs();
     each_image(p, draw_image);
     {
         const double frame = seq_now() - at;

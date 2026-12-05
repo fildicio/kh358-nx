@@ -16,9 +16,60 @@
 #pragma warning(pop)
 #endif
 
+#include <SDL3/SDL.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct KeptPng {
+    struct KeptPng *next;
+    uint8_t *pixels;
+    int width, height;
+    char path[]; /* as the reader will name it */
+} KeptPng;
+static KeptPng *kept;
+static SDL_SpinLock kept_lock;
+
+void khdays_png_preload(const char *path)
+{
+    int channels = 0, width = 0, height = 0;
+    const size_t length = strlen(path) + 1;
+    KeptPng *k;
+    uint8_t *pixels = stbi_load(path, &width, &height, &channels, 4);
+    if (pixels == NULL) {
+        return;
+    }
+    k = (KeptPng *)malloc(sizeof(KeptPng) + length);
+    if (k == NULL) {
+        stbi_image_free(pixels);
+        return;
+    }
+    k->pixels = pixels, k->width = width, k->height = height;
+    memcpy(k->path, path, length);
+    SDL_LockSpinlock(&kept_lock);
+    k->next = kept;
+    kept = k;
+    SDL_UnlockSpinlock(&kept_lock);
+}
+
 uint8_t *khdays_png_read(const char *path, int *width, int *height, const char **error)
 {
     int channels = 0;
+    KeptPng *found = NULL;
+    SDL_LockSpinlock(&kept_lock);
+    for (KeptPng **at = &kept; *at != NULL; at = &(*at)->next) {
+        if (strcmp((*at)->path, path) == 0) {
+            found = *at;
+            *at = found->next;
+            break;
+        }
+    }
+    SDL_UnlockSpinlock(&kept_lock);
+    if (found != NULL) {
+        uint8_t *pixels = found->pixels;
+        *width = found->width, *height = found->height;
+        free(found);
+        return pixels;
+    }
     uint8_t *pixels = stbi_load(path, width, height, &channels, 4);
     if (pixels == NULL && error != NULL) {
         *error = stbi_failure_reason();

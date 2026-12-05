@@ -4441,3 +4441,20 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
      the HD texel instead of rerunning compose.h (changes compose.h, shared with the CPU path).
   3. Split the pixels pass: a tiny shader handles SAME/NOTHING, the big one is dispatched
      indirectly over 8x8 tiles that hold PRE_EACH (its register pressure stops slowing cheap pixels).
+
+## 083a0ca8: hd_2d_reuse (option 1), off by default, on the SD, not run yet
+- settings.ini `hd_2d_reuse = on` to test. The dots pass sets bit 2 on a PRE_EACH dot whose verdict,
+  3D bits and first colour equal the compose before's; the pixels pass then skips it. Only while the
+  engine's out holds the compose alone (hd_2d_text on or no quads, no gl2d, no dump); every 8th compose
+  recomposes all dots (REUSE_FULL_EVERY), so a wrongly kept dot is stale 8 frames at most.
+- Shader change: `scripts/gen-switch-compute.py --reuse-patch <glsl>` patches the committed GLSL in place
+  (regenerating compose2d.comp.glsl from its header gives different code: not done). Params gains
+  `nx_flags` after `part` (C struct too).
+- What to read in the log: census "kept %" (dots kept), the `hd_2d_reuse:` line, `gpu2d: the GPU's own
+  time ... at Nx` (was 25-29 ms in play), the timeline total (was 43.9 ms). Look for: HUD or background
+  details lagging/flickering for a moment (then the key is too weak: compare more places).
+- Option 3 (split pixels pass) not written: 70-100% of dots are PRE_EACH, so nearly every 8x8 tile still
+  goes to the big shader, and warps whose pixels all keep already exit early. Revisit only if reuse makes
+  "kept" large and clustered.
+- Option 2 (PRE_HD) not written: it changes compose.h (shared with the CPU) and needs dxc (not on the Mac)
+  plus hardware runs to prove the winning layer is the same at every place.

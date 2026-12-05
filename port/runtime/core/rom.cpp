@@ -32,6 +32,10 @@ extern "C" {
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
+#ifdef KHDAYS_SWITCH
+#include <dirent.h>
+#endif
 #include <vector>
 
 namespace {
@@ -772,9 +776,11 @@ extern "C" int khdays_mods_find(const char *relative, char *path, int size)
 #ifdef KHDAYS_SWITCH
     /* The Switch: each lookup stats the file in every mod on the SD (an IPC call, milliseconds each),
      * and the models ask theirs inside the game's frame -- a frame that ran late, the game slowed.
-     * The mods are set once at the start, so each answer (an empty path: none) is kept. */
+     * The mods are set once at the start, so each folder is listed once (one read for many names) and
+     * each answer (an empty path: none) is kept. */
     static std::mutex known_lock;
     static std::unordered_map<std::string, std::string> known;
+    static std::unordered_map<std::string, std::unordered_set<std::string>> folders;
     std::string text;
     {
         std::lock_guard<std::mutex> lock(known_lock);
@@ -782,10 +788,32 @@ extern "C" int khdays_mods_find(const char *relative, char *path, int size)
         if (it != known.end()) {
             text = it->second;
         } else {
-            const auto found = khdays::vfs::find_in_mods(utf8_path(relative));
-            if (found) {
-                const auto utf8 = found->u8string();
-                text.assign(utf8.begin(), utf8.end());
+            const fs::path rel = utf8_path(relative);
+            const auto leaf_u8 = rel.filename().u8string();
+            const std::string leaf = lower(std::string(leaf_u8.begin(), leaf_u8.end())); /* FAT ignores case */
+            for (int i = 0; i < khdays_mods_started_count() && text.empty(); ++i) {
+                const char *mod = khdays_mods_started_path(i);
+                if (mod == nullptr) {
+                    continue;
+                }
+                const fs::path candidate = utf8_path(mod) / rel;
+                const auto folder_u8 = candidate.parent_path().u8string();
+                const std::string folder(folder_u8.begin(), folder_u8.end());
+                auto listed = folders.find(folder);
+                if (listed == folders.end()) {
+                    std::unordered_set<std::string> names;
+                    if (DIR *d = opendir(folder.c_str())) {
+                        while (const dirent *e = readdir(d)) {
+                            names.emplace(lower(e->d_name));
+                        }
+                        closedir(d);
+                    }
+                    listed = folders.emplace(folder, std::move(names)).first;
+                }
+                if (listed->second.count(leaf) != 0) {
+                    const auto utf8 = candidate.u8string();
+                    text.assign(utf8.begin(), utf8.end());
+                }
             }
             known.emplace(relative, text);
         }

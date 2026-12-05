@@ -4427,3 +4427,17 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   pass (8-10 ms) runs after the 3D with no overlap.
 - Game-thread capture work (capture 157 ms/s: cap elements 68, cap collect 63, cap 2d 45) is now
   bigger than skin.
+
+## GPU 2D analysis without a run (logs sd-1205-1257/1305/1315)
+- compose2d is 579 KB of code (compose.h inlined); pixels pass ~20 ms, dots pass ~5 ms, at 2x.
+- Census in play: engine B's dots ~70% PRE_EACH (full composition per output pixel: HD texels
+  need the finer place), engine A often 100%. "kept" (bit 27, the unchanged-2D skip) is always 0%.
+  Of the PRE_EACH dots ~50% match the compose before (verdict + first-place colour).
+- Options, each needs a hardware run to validate (not done: no test runs requested):
+  1. Per-dot reuse: skip PRE_EACH dots whose inputs match the last compose (up to ~50% of the
+     pixels pass). Needs a proof that verdict + first colour equal => every place equal (scroll
+     fractions, HD tile changes) or a stronger key.
+  2. A PRE_HD verdict: the dots pass keeps the winning layer + HD tile; the pixels pass only fetches
+     the HD texel instead of rerunning compose.h (changes compose.h, shared with the CPU path).
+  3. Split the pixels pass: a tiny shader handles SAME/NOTHING, the big one is dispatched
+     indirectly over 8x8 tiles that hold PRE_EACH (its register pressure stops slowing cheap pixels).

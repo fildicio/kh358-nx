@@ -66,6 +66,7 @@ layout(binding = 0, std140) uniform type_Params
     uint hud_width;
     uint hud_height;
     uint part;
+    uint nx_flags;
 } Params;
 
 layout(binding = 7) uniform usamplerBuffer hd_texels;
@@ -56483,7 +56484,15 @@ void main()
             }
             uint _53431 = _315.x * 2u;
             uint _53432 = _315.y;
-            imageStore(pre, ivec2(uvec2(_53431, _53432)), uvec4(_53427 | (_53359 << 8u)));
+            uint nx_v = _53427 | (_53359 << 8u);
+            if ((Params.nx_flags & 1u) != 0u && _53427 == 0u)
+            {
+                if ((imageLoad(pre, ivec2(uvec2(_53431, _53432))).x & 16131u) == nx_v && imageLoad(pre, ivec2(uvec2(_53431 + 1u, _53432))).x == _53363)
+                {
+                    nx_v |= 4u;
+                }
+            }
+            imageStore(pre, ivec2(uvec2(_53431, _53432)), uvec4(nx_v));
             imageStore(pre, ivec2(uvec2(_53431 + 1u, _53432)), uvec4(_53363));
             break;
         }

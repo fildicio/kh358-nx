@@ -400,6 +400,7 @@ static struct {
     uint64_t skip_frames; /* hd_3d_clip_tiles = skip: frames whose clip volumes were left out */
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
     uint64_t clip_timed, clip_ticks;                   /* those collected, their raster3d.comp ticks */
+    uint64_t seq_frames, seq_ticks, seq_worst, plain_worst; /* raster3d.comp in frames with HUD sequences / not */
     uint32_t draws;
     int polys;
 } timing;
@@ -429,7 +430,7 @@ const DkImage *khdays_raster3d_nx_image(int attr)
 }
 
 /* The submitted list's columns (0: none in flight), and when its submit ended. */
-static int inflight_columns, inflight_scale, inflight_native, inflight_rest, inflight_clipped;
+static int inflight_columns, inflight_scale, inflight_native, inflight_rest, inflight_clipped, inflight_sequences;
 static struct { /* hd_bench's scene markers: the frame in flight's own counts (submit's, told once collected) */
     int polys, native, late;
     uint32_t entries;
@@ -996,6 +997,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     inflight_native = native;
     inflight_clipped = clipped;
     inflight_rest = rest;
+    inflight_sequences = sequences;
     if (after != NULL) {
         if (serial_on()) {
             dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
@@ -1075,6 +1077,13 @@ int khdays_raster3d_nx_collect(uint32_t *out)
             khdays_bench_add(BENCH_DECODE, (double)(stamp[11] - stamp[1]) / GPU_TICKS_PER_MS);
         }
         timing.raster_ticks += stamp[5] - stamp[3];
+        if (inflight_sequences) {
+            ++timing.seq_frames;
+            timing.seq_ticks += stamp[5] - stamp[3];
+            timing.seq_worst = stamp[5] - stamp[3] > timing.seq_worst ? stamp[5] - stamp[3] : timing.seq_worst;
+        } else {
+            timing.plain_worst = stamp[5] - stamp[3] > timing.plain_worst ? stamp[5] - stamp[3] : timing.plain_worst;
+        }
         if (inflight_clipped) {
             ++timing.clip_timed;
             timing.clip_ticks += stamp[5] - stamp[3];
@@ -1145,6 +1154,15 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     (unsigned long long)(timing.run_polys / 300u),
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));
+        log_present("gpu3d: raster3d.comp with the HUD's 3D sequences (reaction mark, reticles) in %llu of 300 frames: "
+                    "%.2f ms each (worst %.2f); without them %.2f ms each (worst %.2f)",
+                    (unsigned long long)timing.seq_frames,
+                    timing.seq_frames ? timing.seq_ticks / GPU_TICKS_PER_MS / (double)timing.seq_frames : 0.0,
+                    timing.seq_worst / GPU_TICKS_PER_MS,
+                    timing.seq_frames < 300u ? (timing.raster_ticks - timing.seq_ticks) / GPU_TICKS_PER_MS /
+                                                   (double)(300u - timing.seq_frames)
+                                             : 0.0,
+                    timing.plain_worst / GPU_TICKS_PER_MS);
         if (timing.run_polys > timing.once_polys) {
             const unsigned *w = khdays_native3d_nx_why;
             log_present("gpu3d: hd_3d_once drew twice (per frame): mod vertex alpha %u, replacement not opaque %u, "

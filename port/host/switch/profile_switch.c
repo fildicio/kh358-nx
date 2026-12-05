@@ -134,6 +134,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* hd_2d_precise: a picture refill redraws only the engines that show it */
     0,   /* probe_log: 4 Dec, 1286 lines in one 2-minute boot, written by the game's thread */
     0,   /* hd_2d_reuse: 5 Dec, untested on the console */
+    1,   /* seq_half: the HUD's wide bars at half resolution (a quarter of their CPU drawing) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -213,6 +214,7 @@ static const char settings_default_file[] =
     "hd_2d_precise = on     # on: a refilled HUD/text picture redraws only the 2D that shows it; off: any refill redraws both screens' 2D\n"
     "probe_log = off        # on (with session_log): why the text/HUD replays were defeated, a line each time (slow)\n"
     "hd_2d_reuse = off      # test: on: a 2D dot whose verdict, 3D bits and first colour match the last compose keeps its pixels (faster 2D; may leave a sub-dot detail stale up to 8 frames)\n"
+    "seq_half = on          # on: the KH2 HUD's wide bars (INFORMATION, the examine bar) drawn at half resolution, a quarter of the CPU work; off: full\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
@@ -402,6 +404,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.probe_log);
     } else if (strcasecmp(key, "hd_2d_reuse") == 0) {
         read_switch(key, value, &settings.hd_2d_reuse);
+    } else if (strcasecmp(key, "seq_half") == 0) {
+        read_switch(key, value, &settings.seq_half);
     } else if (strcasecmp(key, "hd_2d_text") == 0) {
         read_switch(key, value, &settings.hd_2d_text);
     } else if (strcasecmp(key, "hd_2d_drop") == 0) {

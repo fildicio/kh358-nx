@@ -55,6 +55,7 @@ static Quad quads[KSI_MAX_QUADS];
 /* The last image drawn into each output (kh2_sequence_gpu.c's): its words' hash with its faces' versions,
  * and the output's version after it. */
 enum { DRAWN_SLOTS = 32 };
+enum { SEQ_HALF_TEXELS = 100000 }; /* seq_half: the 1119x129 bars, not the 288x288 minimap */
 static struct {
     uint32_t output, version;
     uint64_t hash;
@@ -364,6 +365,7 @@ static struct {
     uint32_t count, insert, radar;
     int yield; /* the async worker's: core 2's other threads go between its rows */
     int part, x0, y0, x1, y1; /* part: only the texels x0 <= x < x1, y0 <= y < y1 (draw_job's changed box) */
+    int half; /* seq_half: one texel worked out per 2x2 block, copied to the other three */
 } rows;
 
 /* Rows `first`, first + step, ... of the picture: each texel the program's quads in order, only those
@@ -372,9 +374,10 @@ static void draw_rows(int first, int step)
 {
     uint32_t active[KSI_MAX_QUADS];
     const uint32_t count = rows.count, insert = rows.insert;
-    const int x_from = rows.part ? rows.x0 : 0, x_to = rows.part ? rows.x1 : rows.width;
-    for (int y = first; y < rows.height; y += step) {
-        if (rows.part && (y < rows.y0 || y >= rows.y1)) {
+    const int h = rows.half ? 2 : 1;
+    const int x_from = rows.part ? rows.x0 & ~(h - 1) : 0, x_to = rows.part ? rows.x1 : rows.width;
+    for (int y = first * h; y < rows.height; y += step * h) {
+        if (rows.part && (y + h <= rows.y0 || y >= rows.y1)) {
             continue;
         }
         const float aty = (float)y + 0.5f;
@@ -387,7 +390,7 @@ static void draw_rows(int first, int step)
         if (rows.yield) {
             svcSleepThread(YieldType_WithoutCoreMigration); /* a row (~0.5 ms) at most before a waiting equal */
         }
-        for (int x = x_from; x < x_to; ++x) {
+        for (int x = x_from; x < x_to; x += h) {
             const float atx = (float)x + 0.5f;
             uint32_t depth = 0;
             int inserted = 0;
@@ -410,7 +413,21 @@ static void draw_rows(int first, int step)
             if (rows.radar != 0) {
                 colour.a *= radar_alpha(atx / rows.scale, aty / rows.scale, rows.mask);
             }
-            rows.out[(size_t)y * (size_t)rows.stride + (size_t)x] = pack(colour);
+            const uint32_t texel = pack(colour);
+            uint32_t *const at = rows.out + (size_t)y * (size_t)rows.stride + (size_t)x;
+            at[0] = texel;
+            if (h == 2) {
+                const int right = x + 1 < rows.width, below = y + 1 < rows.height;
+                if (right) {
+                    at[1] = texel;
+                }
+                if (below) {
+                    at[rows.stride] = texel;
+                    if (right) {
+                        at[rows.stride + 1] = texel;
+                    }
+                }
+            }
         }
     }
 }
@@ -699,6 +716,9 @@ static void draw_job(Job *j)
     rows.insert = word(KSI_TEXT_INSERT);
     rows.yield = 1;
     rows.part = 0;
+    /* seq_half: the wide bars (INFORMATION, the reaction/examine bar: 1119x129) at half resolution, a quarter
+     * of the work; the minimap (288x288) stays whole */
+    rows.half = khdays_switch_settings()->seq_half && width * height > SEQ_HALF_TEXELS;
     Memo *m = memo_for(output);
     const uint32_t versions[5] = {version_of(face_id), version_of(words[KSI_HD_FACE]), version_of(words[KSI_ATLAS]),
                                   version_of(rows.radar - 1u), version_of(words[KSI_RADAR_ICONS])};
@@ -898,6 +918,7 @@ static void draw_image(const KhdaysSequenceImage *image)
     rows.insert = insert;
     rows.yield = 0;
     rows.part = 0;
+    rows.half = 0;
     rows.radar = radar;
     if (khdays_switch_settings()->seq_split && helper_start()) {
         helper_run(); /* the odd rows there, the even ones here */
@@ -1239,6 +1260,7 @@ static void check_image(const KhdaysSequenceImage *image)
     rows.insert = image->words[KSI_TEXT_INSERT];
     rows.yield = 0;
     rows.part = 0;
+    rows.half = 0;
     rows.radar = image->words[KSI_RADAR_MASK];
     draw_rows(0, 1);
     if (hd_face_id != 0xffffffffu) {

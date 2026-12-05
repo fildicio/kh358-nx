@@ -44,6 +44,15 @@ port's own:
    `fprintf(stderr, "[deko3d] …")` and flushed; the port keeps stderr in `logs/stderr-*.log`
    and stdout in `logs/stdout.log` (the retry lines).
 
+4. **`source/maxwell/gpu_compute.cpp`, `ComputeQueue::initQmd` (marked `khdays patch 5`, as
+   jak's `dk_queue.cpp` already uses 4): every compute launch invalidates the SMs' caches.**
+   Upstream turns on `sm_global_caching_enable` but sets none of the QMD's six
+   `invalidate_*` bits, and `dkCmdBufBarrier`'s invalidates are 3D-engine methods. So a
+   dispatch could read a stale L1 copy of memory the CPU had rewritten since the previous
+   frame. On hardware, whole 8x4 warps of the GPU-drawn HUD came out with another frame's
+   or another picture's program (seqcheck, 5 Dec). Mesa's nouveau sets all six bits on
+   every launch; so does this copy now.
+
 This port's side of it, in `port/host/switch/`: `compose2d_deko3d.c` and
 `raster3d_deko3d.c` ask `dkQueueIsInErrorState` (in the stock 0.5.0 header) before every
 submit and after every fence wait, so a faulted queue is refused and the CPU takes the 2D

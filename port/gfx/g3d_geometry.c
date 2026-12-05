@@ -1021,7 +1021,15 @@ static void finish_mod_polygon(List *out, const KhdaysG3dClipVertex *v, int n, c
     }
     /* clipped on every side but the far one: a big floor triangle reaching past it must not vanish */
     memcpy(a, v, sizeof(*v) * n);
-    for (int axis = 0; axis < 3 && count > 0; ++axis) {
+    /* most of a model's triangles lie inside every plane: each clip_plane_f would hand them back as they are
+     * (its own test, da >= 0, here), so they skip the passes */
+    int inside = 1;
+    for (int i = 0; i < n && inside; ++i) {
+        const float wx = v[i].w * widen;
+        inside = wx - v[i].x >= 0 && wx + v[i].x >= 0 && v[i].w - v[i].y >= 0 && v[i].w + v[i].y >= 0 &&
+                 v[i].w + v[i].z >= 0;
+    }
+    for (int axis = 0; axis < 3 && count > 0 && !inside; ++axis) {
         /* Sequence HUD bounds can extend beyond the DS view before one-screen placement. */
         if (axis < 2 &&
             (in->flags & (KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_HUD)) == (KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_HUD)) {

@@ -4541,3 +4541,12 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - New log line `gpu3d: raster3d.comp with the HUD's 3D sequences ... in N of 300 frames: X ms each` tells if the
   sequences are the 3D spikes. If yes: pre-render 3D sequence programs on the CPU (sequence_switch.c) and draw them
   natively as textured polygons, or evaluate plot_sequence once per DS dot.
+
+## 5 Dec late: seq_3d, the examine mark drawn once on the CPU (890e6420, deployed)
+- raster3d.comp ran only for the HUD's 3D sequences, 18-26 ms GPU a frame while the reaction mark showed.
+- Now the worker (sequence_switch.c `draw_3d_job`) draws each changed 3D program at half size (when > 16384
+  texels); raster3d_deko3d.c appends the pictures after the programs and sets header words 37-39
+  (word offset, width, height). `raster3d.comp.glsl` has a **hand edit** (search `seq_3d`) that samples one
+  texel and skips the quad loop: rerunning `gen-switch-compute.py raster3d` drops it, so re-add it.
+- `settings.ini` `seq_3d = on|off` (default on). Logs: `seq: 3D sequence program N (WxH, Q quads) ...` once,
+  and `seq: the 3D sequences (seq_3d): ...` every 300 frames. Check gpu3d's sequence line drops under ~3 ms.

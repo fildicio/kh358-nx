@@ -4364,3 +4364,8 @@ Next: read those lines from the next field boot, then decide.
   mod folders still landed in the game's frame (~30 stall samples).
 - Now a thread (core 2, "the mods' index") lists every mod folder at start (~520 folders, `mods: N folders, M names
   indexed` in the session log); after it, an unlisted folder means "missing" with no SD call.
+
+### d36a7c44: mods index thread boot crash fixed
+- ab762d16 closed at boot: Atmosphère crash report, Data Abort at 0x88 in newlib `__dirnext` <- `readdir` <- `list_folder` <- `walk_mods` (the index thread).
+- Fix: `khdays_switch_sys_list` (switch_sys.c) lists a folder with `fsdevTranslatePath` + `fsFsOpenDirectory`/`fsDirRead`; rom.cpp no longer uses `<dirent.h>`. Folders are known from the entry type, no DT_UNKNOWN guessing.
+- Test: boots, mods show, session log has `mods: N folders, M names indexed`.

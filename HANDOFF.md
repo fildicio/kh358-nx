@@ -4483,3 +4483,9 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   Also DISPCAPCNT captures force a ~50 ms CPU render (software_3d_off).
 - 64aedd7e (deployed): HD buffer starts at 256 MB (64 MB fallback), HD fonts preloaded on the ROM preload thread.
 - Still open: preload UI sequence assets, model loads off the game thread, GPU capture path, GPU 3D/picture cost.
+- Camp menu (Menu Overhaul), run 1249: Start -> menu took ~1 s; the window thread froze 1.4 s decoding ~100 MB of
+  layouts/camp|campstory|campsave|files PNGs, then 82 MB of uploads drained over passes (24 MB staging each).
+  60b5d3e2 (deployed): the ROM preload thread pre-decodes them (khdays_camp_preload -> khdays_png_preload, a
+  take-once cache in png_io.c; backdrops and kh2_camp.png kept twice since they are read twice). Log line:
+  "rom: the camp menu's pictures decoded ahead in N s". The menu's HD Roxas runs cloth physics (~5.9 ms/update,
+  p99 51 ms) on the game thread: the menu's remaining steady cost.

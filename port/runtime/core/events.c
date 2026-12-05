@@ -12,6 +12,7 @@
 #include "phases.h"
 #include "../../ui/elements.h"
 #include "../movies/video.h"
+#include "../mods/tiles2d.h"
 #include "../net/net_session.h"
 #include "../sound/sound_bridge.h"
 #include "../sound/room_place.h"
@@ -296,6 +297,12 @@ static void profile_wait(u64 enter)
             if (parts[0] != '\0') {
                 log_present("collect: %s", parts); /* cap collect's time by part */
             }
+        }
+        {
+            unsigned pages, windows;
+            khdays_tiles2d_second(&pages, &windows);
+            if (pages + windows != 0)
+                log_present("hd2d: %u pages mapped whole, %u windows alone", pages, windows);
         }
 #endif
         report_at = enter + KHDAYS_CLOCK_HZ;

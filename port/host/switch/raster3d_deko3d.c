@@ -32,6 +32,7 @@
 #include "native3d_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
+#include "sequence_switch.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -835,9 +836,20 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     verts_at = ALIGN(poly_bytes, 0x100u);
     tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
     lists_bytes = tiles_at + (entries > 0 ? entries * 4u : 4u);
+    /* seq_3d: each program's picture drawn on the CPU (sequence_switch.c), after the programs */
+    const uint32_t *seq_pixels[KSI_3D_PROGRAMS] = {0};
+    int seq_w[KSI_3D_PROGRAMS] = {0}, seq_h[KSI_3D_PROGRAMS] = {0};
+    uint32_t seq_bytes = sequence_bytes;
     if (sequences) {
+        for (uint32_t i = 0; i < KSI_3D_PROGRAMS; ++i) {
+            const KhdaysSequenceImage *image = &p->sequence3d_images[i];
+            if (image->words[KSI_OUTPUT] / 4u == i &&
+                (seq_pixels[i] = khdays_sequence_nx_3d(image, i, &seq_w[i], &seq_h[i])) != NULL) {
+                seq_bytes += (uint32_t)(seq_w[i] * seq_h[i]) * 4u;
+            }
+        }
         sequences_at = ALIGN(lists_bytes, 0x100u);
-        lists_bytes = sequences_at + sequence_bytes;
+        lists_bytes = sequences_at + seq_bytes;
     }
     if (!lists_room(lists_bytes)) {
         return 0;
@@ -863,6 +875,18 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     memcpy(lists + tiles_at, tile_list, entries * 4u);
     if (sequences) {
         memcpy(lists + sequences_at, p->sequence3d_images, sequence_bytes);
+        uint32_t *words = (uint32_t *)(lists + sequences_at), at = sequence_bytes / 4u;
+        for (uint32_t i = 0; i < KSI_3D_PROGRAMS; ++i) {
+            uint32_t *header = words + i * KSI_WORDS;
+            header[37] = header[38] = header[39] = 0; /* raster3d.comp's seq_3d words: 0 = the quads */
+            if (seq_pixels[i] != NULL) {
+                memcpy(words + at, seq_pixels[i], (size_t)(seq_w[i] * seq_h[i]) * 4u);
+                header[37] = at;
+                header[38] = (uint32_t)seq_w[i];
+                header[39] = (uint32_t)seq_h[i];
+                at += (uint32_t)(seq_w[i] * seq_h[i]);
+            }
+        }
     }
 
     /* the texture and palette pages that changed */
@@ -938,7 +962,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             {lists_gpu + tiles_at, entries > 0 ? entries * 4u : 4u},
             {fixed_gpu + AT_VRAM, VRAM_BYTES},
             hd.size != 0 ? hd : dummy, /* the replacements (hd_deko3d.c) */
-            sequences ? (DkBufExtents){lists_gpu + sequences_at, sequence_bytes} : dummy,
+            sequences ? (DkBufExtents){lists_gpu + sequences_at, seq_bytes} : dummy,
             dummy, /* shadow_mask */
         };
         const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};

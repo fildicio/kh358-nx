@@ -366,6 +366,7 @@ static struct {
     int yield; /* the async worker's: core 2's other threads go between its rows */
     int part, x0, y0, x1, y1; /* part: only the texels x0 <= x < x1, y0 <= y < y1 (draw_job's changed box) */
     int half; /* seq_half: one texel worked out per 2x2 block, copied to the other three */
+    int shrink; /* with half: that texel written once into a half-size picture (seq_3d) */
 } rows;
 
 /* Rows `first`, first + step, ... of the picture: each texel the program's quads in order, only those
@@ -414,6 +415,10 @@ static void draw_rows(int first, int step)
                 colour.a *= radar_alpha(atx / rows.scale, aty / rows.scale, rows.mask);
             }
             const uint32_t texel = pack(colour);
+            if (rows.shrink) {
+                rows.out[(size_t)(y >> 1) * (size_t)rows.stride + (size_t)(x >> 1)] = texel;
+                continue;
+            }
             uint32_t *const at = rows.out + (size_t)y * (size_t)rows.stride + (size_t)x;
             at[0] = texel;
             if (h == 2) {
@@ -684,9 +689,59 @@ static int memo_check(Memo *m, const Job *j, int width, int height)
     return memcmp(m->scratch, j->pixels, (size_t)width * (size_t)height * 4u) != 0;
 }
 
+/* seq_3d: a 3D sequence program (the reaction/examine mark) is drawn by raster3d.comp, every quad at every
+ * pixel it covers (~20 ms of GPU each frame). The worker draws it here instead, once per change, into a picture
+ * of the program's own WIDTHxHEIGHT space (half size when big) that raster3d reads one texel of. Its quads are
+ * blended into one picture first ("over" is associative: the picture over the scene is the quads over it, but
+ * for 8-bit rounding and the rare additive quads). No text or radar: the GPU loop has none. */
+#define SEQ3D_TAG 0x80000000u
+#define SEQ3D_HALF_TEXELS 16384
+static void draw_3d_job(Job *j, double at)
+{
+    uint32_t *words = j->image.words;
+    const int full_w = (int)words[KSI_WIDTH], full_h = (int)words[KSI_HEIGHT];
+    j->width = j->height = 0;
+    if (full_w <= 0 || full_h <= 0 || full_w > 4096 || full_h > 4096) {
+        return;
+    }
+    const int half = full_w * full_h > SEQ3D_HALF_TEXELS;
+    const int width = half ? (full_w + 1) / 2 : full_w, height = half ? (full_h + 1) / 2 : full_h;
+    if (!room_for(&j->pixels, &j->pixels_cap, (size_t)width * (size_t)height)) {
+        return;
+    }
+    words[KSI_FACE] = 0xffffffffu;
+    words[KSI_TEXT_INSERT] = 0;
+    words[KSI_RADAR_MASK] = 0;
+    program = words;
+    prepare(words[KSI_COUNT]);
+    rows.face = rows.hd_face = rows.mask = pic(0xffffffffu);
+    rows.radar = 0;
+    rows.scale = number(KSI_SCALE);
+    rows.out = j->pixels;
+    rows.width = full_w;
+    rows.height = full_h;
+    rows.stride = width;
+    rows.count = words[KSI_COUNT];
+    rows.insert = 0;
+    rows.yield = 1;
+    rows.part = 0;
+    rows.half = half;
+    rows.shrink = half;
+    draw_rows(0, 1);
+    rows.shrink = 0;
+    j->width = width;
+    j->height = height;
+    j->texels = j->all_texels = (uint32_t)(width * height);
+    j->drew = seq_now() - at;
+}
+
 static void draw_job(Job *j)
 {
     const double at = seq_now();
+    if (j->output & SEQ3D_TAG) {
+        draw_3d_job(j, at);
+        return;
+    }
     const uint32_t *words = j->image.words;
     const uint32_t count = words[KSI_COUNT], output = words[KSI_OUTPUT];
     const KhdaysTextureReplacement *r = khdays_textures_replacement((int)output);
@@ -784,12 +839,51 @@ static int worker_start(void)
 
 static void record_drawn(uint32_t output, uint64_t hash);
 
+/* seq_3d's pictures as raster3d reads them (the window thread's: publish_jobs fills them, raster3d reads them) */
+static struct {
+    uint32_t *pixels;
+    size_t cap;
+    int width, height, logged;
+    uint64_t hash; /* the shown picture's program hash */
+} seq3d[KSI_3D_PROGRAMS];
+static unsigned seq3d_drawn;
+static double seq3d_ms, seq3d_worst;
+
+static void publish_3d(Job *j)
+{
+    const uint32_t program = j->output & ~SEQ3D_TAG;
+    if (program >= KSI_3D_PROGRAMS || j->width <= 0 ||
+        !room_for(&seq3d[program].pixels, &seq3d[program].cap, (size_t)j->width * (size_t)j->height)) {
+        return;
+    }
+    memcpy(seq3d[program].pixels, j->pixels, (size_t)j->width * (size_t)j->height * 4u);
+    seq3d[program].width = j->width;
+    seq3d[program].height = j->height;
+    seq3d[program].hash = j->hash;
+    ++seq3d_drawn;
+    seq3d_ms += j->drew;
+    if (j->drew > seq3d_worst) {
+        seq3d_worst = j->drew;
+    }
+    if (!seq3d[program].logged) {
+        seq3d[program].logged = 1;
+        log_present("seq: 3D sequence program %u (%ux%u, %u quads) drawn on the CPU as %dx%d in %.2f ms (seq_3d)",
+                    program, j->image.words[KSI_WIDTH], j->image.words[KSI_HEIGHT], j->image.words[KSI_COUNT],
+                    j->width, j->height, j->drew * 1000.0);
+    }
+}
+
 /* the finished drawings into their outputs (the window thread, each frame's start) */
 static void publish_jobs(void)
 {
     pthread_mutex_lock(&job_lock);
     for (int i = 0; i < JOBS; ++i) {
         Job *j = &jobs[i];
+        if (j->state == JOB_DONE && (j->output & SEQ3D_TAG)) {
+            publish_3d(j);
+            j->state = JOB_FREE;
+            continue;
+        }
         if (j->state != JOB_DONE || (j->width > 0 && !show_due(j->output))) {
             continue; /* not drawn yet, or seq_every: kept for a later frame */
         }
@@ -1022,6 +1116,12 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
                     seq_drawn, seq_skipped, seq_frame_ms / 0.3, seq_frame_worst * 1000.0,
                     seq_drawn != 0 ? seq_ms * 1000.0 / (double)seq_drawn : 0.0, seq_worst_ms * 1000.0,
                     seq_worst_output, seq_worst_w, seq_worst_h, seq_worst_count, seq_hash_ms / 0.3);
+        if (seq3d_drawn != 0) {
+            log_present("seq: the 3D sequences (seq_3d): %u drawn on the CPU, %.2f ms each (its worst %.2f)",
+                        seq3d_drawn, seq3d_ms * 1000.0 / (double)seq3d_drawn, seq3d_worst * 1000.0);
+            seq3d_drawn = 0;
+            seq3d_ms = seq3d_worst = 0.0;
+        }
         seq_frames = 0;
         seq_drawn = seq_skipped = 0;
         seq_ms = seq_hash_ms = seq_frame_ms = seq_frame_worst = seq_worst_ms = 0.0;
@@ -1319,6 +1419,27 @@ static void check_image(const KhdaysSequenceImage *image)
             check_input("radar icons", image->words[KSI_RADAR_ICONS]);
         }
     }
+}
+
+const uint32_t *khdays_sequence_nx_3d(const KhdaysSequenceImage *image, uint32_t program, int *width, int *height)
+{
+    const uint32_t count = image->words[KSI_COUNT];
+    if (program >= KSI_3D_PROGRAMS || count == 0 || count > KSI_MAX_QUADS || !khdays_switch_settings()->seq_3d ||
+        !khdays_switch_settings()->seq_async || !worker_start()) {
+        return NULL;
+    }
+    const uint32_t atlas = version_of(image->words[KSI_ATLAS]);
+    const uint64_t hash = hash_of(&atlas, sizeof(atlas),
+                                  hash_of(image, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u, 1469598103934665603ull));
+    if (seq3d[program].pixels == NULL || seq3d[program].hash != hash) {
+        queue_job(image, SEQ3D_TAG | program, hash); /* busy: tried again next frame */
+    }
+    if (seq3d[program].pixels == NULL || seq3d[program].width <= 0) {
+        return NULL; /* not drawn yet: raster3d draws its quads */
+    }
+    *width = seq3d[program].width;
+    *height = seq3d[program].height;
+    return seq3d[program].pixels;
 }
 
 int khdays_sequence_nx_gpu_on(void)

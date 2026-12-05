@@ -849,7 +849,7 @@ std::string switch_mods_find(const char *relative)
     std::lock_guard<std::mutex> lock(mods_lock);
     if (!mods_walking && khdays_mods_started_count() > 0) {
         mods_walking = true;
-        std::thread(walk_mods).detach();
+        new std::thread(walk_mods); /* never detached (libnx's detach throws) nor freed: it ends alone */
     }
     const auto it = mods_known.find(relative);
     if (it != mods_known.end())

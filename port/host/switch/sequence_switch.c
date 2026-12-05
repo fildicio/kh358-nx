@@ -361,6 +361,7 @@ static struct {
     uint32_t *out;
     int width, height, stride;
     uint32_t count, insert, radar;
+    int yield; /* the async worker's: core 2's other threads go between its rows */
 } rows;
 
 /* Rows `first`, first + step, ... of the picture: each texel the program's quads in order, only those
@@ -376,6 +377,9 @@ static void draw_rows(int first, int step)
             if (y >= quads[q].y0 && y <= quads[q].y1) {
                 active[n++] = q;
             }
+        }
+        if (rows.yield) {
+            svcSleepThread(YieldType_WithoutCoreMigration); /* a row (~0.5 ms) at most before a waiting equal */
         }
         for (int x = 0; x < rows.width; ++x) {
             const float atx = (float)x + 0.5f;
@@ -569,6 +573,7 @@ static void draw_job(Job *j)
     rows.stride = width;
     rows.count = count;
     rows.insert = word(KSI_TEXT_INSERT);
+    rows.yield = 1;
     draw_rows(0, 1);
     j->width = width;
     j->height = height;
@@ -579,6 +584,10 @@ static void *worker_main(void *unused)
 {
     (void)unused;
     khdays_switch_sys_pin(2, "the HUD's worker");
+    /* below every other core 2 thread: a drawing takes 40-130 ms, and the kernel never switches between
+     * threads of one priority on its own, so the game's tasks (its thread waits for them) and the sound
+     * would wait out the whole drawing. The drawing gets only the core's spare time. */
+    khdays_switch_sys_raise(-4, "the HUD's worker");
     for (;;) {
         Job *j = NULL;
         pthread_mutex_lock(&job_lock);
@@ -746,6 +755,7 @@ static void draw_image(const KhdaysSequenceImage *image)
     rows.stride = r->width;
     rows.count = count;
     rows.insert = insert;
+    rows.yield = 0;
     rows.radar = radar;
     if (khdays_switch_settings()->seq_split && helper_start()) {
         helper_run(); /* the odd rows there, the even ones here */
@@ -1080,6 +1090,7 @@ static void check_image(const KhdaysSequenceImage *image)
     rows.stride = (int)width;
     rows.count = count;
     rows.insert = image->words[KSI_TEXT_INSERT];
+    rows.yield = 0;
     rows.radar = image->words[KSI_RADAR_MASK];
     draw_rows(0, 1);
     if (hd_face_id != 0xffffffffu) {

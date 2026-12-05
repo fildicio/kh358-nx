@@ -376,12 +376,15 @@ int khdays_switch_sys_diagnostics(void)
 
 void khdays_switch_sys_raise(int steps, const char *who)
 {
-    s32 priority = 0;
+    s32 priority = 0, wanted = 0;
     Result rc = svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
     if (R_SUCCEEDED(rc)) {
-        rc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(priority - steps));
+        /* 0x3f is the lowest an application may ask for: past it the kernel refuses (0xe001) and the
+         * thread keeps its priority */
+        wanted = priority - steps > 0x3f ? 0x3f : priority - steps;
+        rc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)wanted);
     }
-    log_present("priority: %s from 0x%x to 0x%x: 0x%x", who, priority, priority - steps, rc);
+    log_present("priority: %s from 0x%x to 0x%x: 0x%x", who, priority, wanted, rc);
 }
 
 void *khdays_switch_sys_event_create(void)

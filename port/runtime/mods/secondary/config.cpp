@@ -1029,11 +1029,15 @@ void ConfigWatch::record(const std::vector<std::filesystem::path> &read)
 
 bool ConfigWatch::changed() const
 {
+#ifdef KHDAYS_SWITCH
+    return false; /* no one edits a mod's files while the Switch plays, and each stat is an SD call in the game's frame */
+#else
     std::error_code ec;
     for (std::size_t i = 0; i < files.size(); ++i)
         if (std::filesystem::last_write_time(files[i], ec) != stamps[i])
             return true;
     return false;
+#endif
 }
 
 } // namespace khdays::secondary

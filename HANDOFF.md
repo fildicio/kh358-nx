@@ -4458,3 +4458,6 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   "kept" large and clustered.
 - Option 2 (PRE_HD) not written: it changes compose.h (shared with the CPU) and needs dxc (not on the Mac)
   plus hardware runs to prove the winning layer is the same at every place.
+- Run sd-1205-1332 (083a0ca8, hd_2d_reuse still off): same as before. GPU timeline 2D 24.8, 3D 13.6,
+  picture 9.9, overlap 3.7, total 44.8 ms (~22 fps); logic 30 steps/s in 71 of 101 s (no slow motion).
+  hd_2d_reuse now set on on the SD (backup settings.ini.bak-1205-reuseoff); present.log -> prev116.

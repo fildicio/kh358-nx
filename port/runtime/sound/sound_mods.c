@@ -142,6 +142,13 @@ void khdays_sound_mods_trace(int on)
  * has the folder `sub` (e.g. "sounds/wave"), looked at in load order. */
 static int any_mod_has(const char *sub)
 {
+#ifdef KHDAYS_SWITCH
+    {
+        /* the mods' index (rom.cpp) knows every folder: a stat off the SD inside the game's frame made it late */
+        char found[600];
+        return khdays_mods_find(sub, found, (int)sizeof(found));
+    }
+#endif
     for (int i = 0; i < khdays_mods_started_count(); ++i) {
         const char *path = khdays_mods_started_path(i);
         char folder[600];
@@ -299,14 +306,31 @@ static int switch_of(const char *path, const char *relative, const char *identif
     }
     memcpy(file, path, n - tail);
     memcpy(file + (n - tail), switches, sizeof(switches));
-    if (fopen_s(&f, file, "rb") == 0 && f != NULL) {
-        if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0 &&
-            (text = (char *)malloc((size_t)size + 1)) != NULL) {
-            text[fread(text, 1, (size_t)size, f)] = '\0';
-            setting = khdays_sound_mods_switch(text, identifier);
-            free(text);
+    {
+        /* each mod's switches.txt read once (or found missing once), not again for every sound it replaces */
+        static struct {
+            char *file, *text; /* text NULL: none */
+        } read[16];
+        int k = 0;
+        while (k < 16 && read[k].file != NULL && strcmp(read[k].file, file) != 0)
+            ++k;
+        if (k < 16 && read[k].file != NULL) {
+            text = read[k].text;
+        } else if (fopen_s(&f, file, "rb") == 0 && f != NULL) {
+            if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) >= 0 && fseek(f, 0, SEEK_SET) == 0 &&
+                (text = (char *)malloc((size_t)size + 1)) != NULL) {
+                text[fread(text, 1, (size_t)size, f)] = '\0';
+            }
+            fclose(f);
         }
-        fclose(f);
+        if (text != NULL)
+            setting = khdays_sound_mods_switch(text, identifier);
+        if (k < 16 && read[k].file == NULL && (read[k].file = (char *)malloc(strlen(file) + 1)) != NULL) {
+            strcpy(read[k].file, file);
+            read[k].text = text; /* kept, NULL when the mod has none */
+        } else if (k >= 16 || read[k].text != text) {
+            free(text); /* not kept */
+        }
     }
     if (setting >= 0) {
         khdays_log("sound: %s heard while %s is on (%s)", identifier, khdays_hud_setting_keys[setting], file);

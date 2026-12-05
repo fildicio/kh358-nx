@@ -4376,3 +4376,8 @@ Next: read those lines from the next field boot, then decide.
 - Slow seconds: capture ~8.4 ms per VBlank on the game thread; `c2 hd2d` (khdays_tiles2d_map) 9.4 ms a frame, `cap collect` 4.2, `cap elements` 4.4; model pose 3.0 + skin 3.3 ms.
 - Fix: origin.c `khdays_origin_window_changes` (per 1 KB window of a bank); tiles2d.c keeps page bytes and remaps only changed windows (+1 unit back for 64-byte tiles). Profile line `hd2d: N pages mapped whole, M windows alone`.
 - Check: c2 hd2d per frame drops; HD 2D tiles still right (no wrong/missing HD sprites).
+
+### c34ff647: game files preloaded into RAM
+- Log sd-1205-1249 (b9ba80b6): 84 s at 30 steps, 16 at 25-29. hd2d now maps windows (`hd2d: 0 pages whole, 87 windows`) but a window still costs ~0.75 ms (~23 us a unit): map_units' per-unit lookups are slow; worth profiling.
+- Stall samples (381, decode-stall.py): game 3D (NNS_G3dDraw -> khdays_io_write -> dma_run/g3d_words) the most; KH2 model draw (model_parts::draw, play_kh2, Retarget::apply); ROM SD reads (CARDi_ReadRomSyncCore -> fsFileRead) 40; khdays_vram_control_written memmove 11 (copies all banks on any VRAMCNT change).
+- Fix: rom.cpp `start_preload` at the end of khdays_rom_init; thread "the ROM's preload" (core 2) mallocs+freads every game file (cap 768 MB), publishes an atomic pointer; read_region serves from it. Session log: `rom: N files, X MB kept in memory in Y s`.

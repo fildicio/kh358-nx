@@ -19,6 +19,10 @@ extern "C" {
 #include "khdays/assets/message.h" // lz_decompress
 #include "khdays/vfs/filesystem.h"
 
+extern "C" {
+#include <windows.h> // GlobalMemoryStatusEx (the Switch shim is C)
+}
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -427,7 +431,14 @@ void preload_files(std::vector<std::string> paths)
         ++kept;
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
-    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s", kept, total / 1048576.0, seconds);
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+    if (!GlobalMemoryStatusEx(&memory)) {
+        memory.ullAvailPhys = memory.ullTotalPhys = 0;
+    }
+    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept,
+               total / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
+               (unsigned long long)(memory.ullTotalPhys >> 20));
 }
 
 void start_preload()

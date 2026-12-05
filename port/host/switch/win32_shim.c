@@ -1,6 +1,7 @@
 /* The implementation behind port/host/switch/include/windows.h. */
 #include <errno.h>
 #include <limits.h>
+#include <malloc.h>
 #include <stdatomic.h>
 #include <pthread.h>
 #include <sys/stat.h>
@@ -420,17 +421,24 @@ BOOL khdays_switch_init_once(PINIT_ONCE once, PINIT_ONCE_FN once_fn, PVOID param
 }
 
 /* --- The machine's memory (the stall report): the console's, as the service tells it --- */
+extern char *fake_heap_start, *fake_heap_end; /* libnx's heap, claimed whole at boot */
+
+/* The process's memory: libnx claims the whole heap at boot, so the kernel's "used" counts it all;
+ * the free memory is the heap's bytes malloc has not handed out, plus what is still unclaimed. */
 BOOL khdays_switch_global_memory_status(MEMORYSTATUSEX *out)
 {
-    u64 total = 0, available = 0;
+    u64 total = 0, used = 0;
     memset(out, 0, sizeof(*out));
     out->dwLength = sizeof(*out);
-    if (R_FAILED(svcGetSystemInfo(&total, 1, 2, 0)) || R_FAILED(svcGetSystemInfo(&available, 1, 3, 0))) {
+    if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) ||
+        R_FAILED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) || used > total) {
         return FALSE;
     }
+    const u64 heap = (u64)(fake_heap_end - fake_heap_start), taken = (u64)mallinfo().uordblks;
+    const u64 available = (total - used) + (heap > taken ? heap - taken : 0);
     out->ullTotalPhys = total;
-    out->ullAvailPhys = available;
-    out->dwMemoryLoad = total != 0 ? (DWORD)((total - available) * 100 / total) : 0;
+    out->ullAvailPhys = available < total ? available : total;
+    out->dwMemoryLoad = (DWORD)((total - out->ullAvailPhys) * 100 / total);
     return TRUE;
 }
 

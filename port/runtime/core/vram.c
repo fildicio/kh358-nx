@@ -138,34 +138,71 @@ void khdays_vram_reset(void)
     rebuild_pages();
 }
 
+/* Whether bank a's ARM9 window at `pa` and bank b's at `pb` share a byte (0 addresses: no window). */
+static int windows_overlap(int a, u32 pa, int b, u32 pb)
+{
+    return pa != 0 && pb != 0 && pa < pb + khdays_vram_bank_size[b] && pb < pa + khdays_vram_bank_size[a];
+}
+
 void khdays_vram_control_written(void)
 {
     u8 next[KHDAYS_VRAM_BANKS];
-    int changed = 0;
+    KhdaysBankPlace to[KHDAYS_VRAM_BANKS];
+    int valid[KHDAYS_VRAM_BANKS];
+    unsigned moved = 0;
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
         next[bank] = IO8(khdays_vram_cnt_reg[bank]);
-        changed |= next[bank] != current[bank];
+        if (next[bank] != current[bank]) {
+            moved |= 1u << bank;
+        }
     }
-    if (!changed) {
+    if (moved == 0) {
         return;
     }
     /* VRAM remapping invalidates all dirty tracking. */
     khdays_vram_clear_all_dirty();
     khdays_display_vram_remapped(); /* Force full tracking on next frame. */
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        if (place[bank].cpu != 0) {
+        valid[bank] = khdays_vram_place(bank, next[bank], &to[bank]);
+    }
+    /* Only the banks whose control changed move -- and, so the result is what saving, clearing and loading
+     * every bank gives, each bank whose window shares bytes with a moving bank's old or new window (cleared
+     * or loaded over), until no more join. A texture upload's LCDC swaps then copy one bank, not all. */
+    for (unsigned grown = moved;; moved = grown) {
+        for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+            if (grown & (1u << bank)) {
+                continue;
+            }
+            for (int m = 0; m < KHDAYS_VRAM_BANKS; ++m) {
+                if ((moved & (1u << m)) && (windows_overlap(bank, place[bank].cpu, m, place[m].cpu) ||
+                                            windows_overlap(bank, place[bank].cpu, m, to[m].cpu))) {
+                    grown |= 1u << bank;
+                    break;
+                }
+            }
+        }
+        if (grown == moved) {
+            break;
+        }
+    }
+    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        if ((moved & (1u << bank)) && place[bank].cpu != 0) {
             memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(place[bank].cpu),
                    khdays_vram_bank_size[bank]);
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        if (place[bank].cpu != 0) {
+        if ((moved & (1u << bank)) && place[bank].cpu != 0) {
             memset((void *)KHDAYS_W(place[bank].cpu), 0, khdays_vram_bank_size[bank]);
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        if (!(moved & (1u << bank))) {
+            continue;
+        }
         current[bank] = next[bank];
-        if (!khdays_vram_place(bank, next[bank], &place[bank])) {
+        place[bank] = to[bank];
+        if (!valid[bank]) {
             fprintf(stderr,
                     "vram: bank %c control 0x%02x is not a mapping GBATEK lists; "
                     "the bank is left unmapped\n",
@@ -173,7 +210,7 @@ void khdays_vram_control_written(void)
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        if (place[bank].cpu != 0) {
+        if ((moved & (1u << bank)) && place[bank].cpu != 0) {
             memcpy((void *)KHDAYS_W(place[bank].cpu), store + khdays_vram_bank_offset[bank],
                    khdays_vram_bank_size[bank]);
         }

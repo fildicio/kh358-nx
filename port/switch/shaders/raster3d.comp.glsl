@@ -1953,10 +1953,32 @@ void main()
                                 bool _1885;
                                 _1880 = vec4(vec3(float(_819), float(_818), float(_817)) * _1867, float(_816) * 8.22580623626708984375);
                                 _1885 = false;
+                                // Switch only (hand-added; keep when regenerating): the program drawn beforehand on the CPU
+                                // (sequence_switch.c, seq_3d), its picture after the programs (header words 37-39: where,
+                                // width, height): one texel blended once, not every quad at every pixel
+                                uint _seq_img = sequences_1._m0[_1850 + 37u];
+                                if (_seq_img != 0u)
+                                {
+                                    uint _seq_w = sequences_1._m0[_1850 + 38u];
+                                    uint _seq_h = sequences_1._m0[_1850 + 39u];
+                                    ivec2 _seq_t = clamp(ivec2(floor(_99 * vec2(float(_seq_w), float(_seq_h)))), ivec2(0), ivec2(int(_seq_w) - 1, int(_seq_h) - 1));
+                                    uint _seq_texel = sequences_1._m0[_seq_img + uint(_seq_t.y) * _seq_w + uint(_seq_t.x)];
+                                    float _seq_a = float(_seq_texel >> 24u) * _1848;
+                                    if (_seq_a > 0.0)
+                                    {
+                                        vec3 _seq_rgb = vec3(float(_seq_texel & 255u), float((_seq_texel >> 8u) & 255u), float((_seq_texel >> 16u) & 255u));
+                                        float _seq_as = _seq_a * 0.0039215688593685626983642578125;
+                                        float _seq_ad = (_1880.w * 0.0039215688593685626983642578125) * (1.0 - _seq_as);
+                                        float _seq_ao = _seq_as + _seq_ad;
+                                        vec4 _seq_c = (_seq_ao == 0.0) ? vec4(0.0) : vec4(((_seq_rgb * _seq_as) + (_1880.xyz * _seq_ad)) / vec3(_seq_ao), _seq_ao * 255.0);
+                                        _1880 = floor(clamp(_seq_c, vec4(0.0), vec4(255.0)) + vec4(0.5));
+                                        _1885 = true;
+                                    }
+                                }
                                 vec4 _1881;
                                 uint _1884;
                                 bool _1886;
-                                for (uint _1883 = 0u, _1887 = 0u; _1887 < sequences_1._m0[((_1850 + 9u) * 4u) >> 2u]; _1880 = _1881, _1883 = _1884, _1885 = _1886, _1887++)
+                                for (uint _1883 = 0u, _1887 = 0u; _seq_img == 0u && _1887 < sequences_1._m0[((_1850 + 9u) * 4u) >> 2u]; _1880 = _1881, _1883 = _1884, _1885 = _1886, _1887++)
                                 {
                                     vec4 _2442;
                                     uint _2443;

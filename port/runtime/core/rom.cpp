@@ -34,7 +34,6 @@ extern "C" {
 #include <unordered_map>
 #include <unordered_set>
 #ifdef KHDAYS_SWITCH
-#include <dirent.h>
 #include <thread>
 #endif
 #include <vector>
@@ -774,6 +773,8 @@ extern "C" int khdays_rom_area_at(u32 offset, char *name, int size, u32 *start, 
 
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+extern "C" int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder),
+                                      void *ctx);
 
 /* The Switch's mod lookups. find_in_mods stats the name in every mod on the SD (an IPC call, milliseconds
  * each), and the models ask theirs inside the game's frame: a frame that ran late, the game slowed. The mods
@@ -796,21 +797,25 @@ std::string folder_key(const fs::path &folder)
     return key;
 }
 
+struct Listing {
+    const fs::path *folder;
+    std::unordered_set<std::string> *names;
+    std::vector<fs::path> *subfolders;
+};
+
 std::unordered_set<std::string> list_folder(const fs::path &folder, std::vector<fs::path> *subfolders)
 {
     std::unordered_set<std::string> names;
     const auto u8 = folder.u8string();
-    if (DIR *d = opendir(std::string(u8.begin(), u8.end()).c_str())) {
-        while (const dirent *e = readdir(d)) {
-            const std::string name = e->d_name;
-            if (name == "." || name == "..")
-                continue;
-            names.emplace(lower(name));
-            if (subfolders != nullptr && (e->d_type == DT_DIR || e->d_type == DT_UNKNOWN)) /* a file tried fails */
-                subfolders->push_back(folder / utf8_path(name.c_str()));
-        }
-        closedir(d);
-    }
+    Listing listing{&folder, &names, subfolders};
+    khdays_switch_sys_list(std::string(u8.begin(), u8.end()).c_str(),
+                           [](void *ctx, const char *name, int is_folder) {
+                               auto *l = static_cast<Listing *>(ctx);
+                               l->names->emplace(lower(name));
+                               if (l->subfolders != nullptr && is_folder)
+                                   l->subfolders->push_back(*l->folder / utf8_path(name));
+                           },
+                           &listing);
     return names;
 }
 

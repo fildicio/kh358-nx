@@ -457,3 +457,30 @@ int khdays_switch_sys_event_wait(void *event, unsigned timeout_ms)
 {
     return khdays_switch_wait_one(event, timeout_ms) == WAIT_OBJECT_0;
 }
+
+int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder), void *ctx)
+{
+    char fs_path[FS_MAX_PATH];
+    FsFileSystem *device = NULL;
+    if (path == NULL || fsdevTranslatePath(path, &device, fs_path) == -1 || device == NULL)
+        return 0;
+    FsDir dir;
+    if (R_FAILED(fsFsOpenDirectory(device, fs_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
+        return 0;
+    enum { batch = 32 };
+    FsDirectoryEntry *entries = (FsDirectoryEntry *)malloc(batch * sizeof *entries);
+    if (entries != NULL) {
+        for (;;) {
+            s64 got = 0;
+            if (R_FAILED(fsDirRead(&dir, &got, batch, entries)) || got <= 0)
+                break;
+            for (s64 i = 0; i < got; ++i) {
+                entries[i].name[FS_MAX_PATH - 1] = '\0';
+                each(ctx, entries[i].name, entries[i].type == FsDirEntryType_Dir);
+            }
+        }
+        free(entries);
+    }
+    fsDirClose(&dir);
+    return 1;
+}

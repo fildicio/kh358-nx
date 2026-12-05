@@ -32,6 +32,14 @@ static struct {
 static uint32_t words[KHDAYS_TILES2D_PAGES][KHDAYS_TILES2D_PAGE_WORDS];
 static uint32_t words_version[KHDAYS_TILES2D_PAGES];
 
+/* A page is mapped again by windows (KHDAYS_ORIGIN_WINDOW bytes): only those whose bytes or whose load
+ * changed. The game rewrites a few sprites' tiles each frame; mapping the whole page for them cost ms. */
+#define WINDOW_UNITS (KHDAYS_ORIGIN_WINDOW / 32u)
+#define PAGE_WINDOWS (KHDAYS_TILES2D_PAGE_WORDS / WINDOW_UNITS)
+static u8 page_bytes[KHDAYS_TILES2D_PAGES][KHDAYS_TILES2D_PAGE_WORDS * 32u];
+static u32 page_windows[KHDAYS_TILES2D_PAGES][PAGE_WINDOWS];
+static unsigned mapped_pages, mapped_windows; /* in this second, for the profile */
+
 static int trace = -1;
 
 /* --- The sheets mods replace ------------------------------------------------------- */
@@ -157,12 +165,14 @@ static int bank_at(const u8 *at, u32 *offset)
     return -1;
 }
 
-static void map_page(const u8 *at, int bank, u32 bank_offset, int hd, int by_sheet, uint32_t *out)
+/* Units [from, to) of the page; each unit's word depends only on its bytes, its tile's next unit's (a
+ * tile is 32 or 64 bytes) and where they were loaded from. */
+static void map_units(const u8 *at, int bank, u32 bank_offset, int hd, int by_sheet, uint32_t *out, u32 from, u32 to)
 {
-    memset(out, 0, KHDAYS_TILES2D_PAGE_WORDS * 4u);
+    memset(out + from, 0, (to - from) * 4u);
     if (bank < 0)
         return;
-    for (u32 u = 0; u < KHDAYS_TILES2D_PAGE_WORDS;) {
+    for (u32 u = from; u < to;) {
         const char *file;
         u32 offset, run, units, entry;
         char name[160];
@@ -180,7 +190,7 @@ static void map_page(const u8 *at, int bank, u32 bank_offset, int hd, int by_she
         id = sheet_met(name, file, offset, &sheet, hd);
         /* the units the same span holds, while they are the sheet's */
         units = run / 32u > 0 ? run / 32u : 1u;
-        for (u32 k = 0; k < units && u < KHDAYS_TILES2D_PAGE_WORDS; ++k, ++u) {
+        for (u32 k = 0; k < units && u < to; ++k, ++u) {
             const u32 at_sheet = offset + k * 32u - sheet.tiles_at;
             const u32 tile = at_sheet / sheet.tile_bytes;
             u32 length = sheet.tile_bytes;
@@ -196,6 +206,48 @@ static void map_page(const u8 *at, int bank, u32 bank_offset, int hd, int by_she
             out[u] = (uint32_t)(id + 1) << 20 | tile;
         }
     }
+}
+
+static void map_page(const u8 *at, int bank, u32 bank_offset, int hd, int by_sheet, uint32_t *out)
+{
+    map_units(at, bank, bank_offset, hd, by_sheet, out, 0, KHDAYS_TILES2D_PAGE_WORDS);
+}
+
+static void remember_page(int n, const u8 *at, int bank, u32 bank_offset)
+{
+    for (u32 w = 0; w < PAGE_WINDOWS; ++w)
+        page_windows[n][w] = bank >= 0 ? khdays_origin_window_changes(bank, bank_offset + w * KHDAYS_ORIGIN_WINDOW) : 0;
+    if (at != NULL)
+        memcpy(page_bytes[n], at, sizeof(page_bytes[n]));
+}
+
+/* The page's windows changed since remember_page, mapped again into `out` (the page's words as they
+ * were); 0 if none did. */
+static int map_changed(int n, const u8 *at, int bank, u32 bank_offset, int hd, int by_sheet, int bytes_moved,
+                       uint32_t *out)
+{
+    int any = 0;
+    for (u32 w = 0; w < PAGE_WINDOWS; ++w) {
+        const u32 changes = khdays_origin_window_changes(bank, bank_offset + w * KHDAYS_ORIGIN_WINDOW);
+        u8 *kept = page_bytes[n] + w * KHDAYS_ORIGIN_WINDOW;
+        const u8 *now = at + w * KHDAYS_ORIGIN_WINDOW;
+        if (changes == page_windows[n][w] && (!bytes_moved || memcmp(kept, now, KHDAYS_ORIGIN_WINDOW) == 0))
+            continue;
+        page_windows[n][w] = changes;
+        memcpy(kept, now, KHDAYS_ORIGIN_WINDOW);
+        /* the unit before starts a tile that may end in this window */
+        map_units(at, bank, bank_offset, hd, by_sheet, out, w > 0 ? w * WINDOW_UNITS - 1u : 0u, (w + 1) * WINDOW_UNITS);
+        ++mapped_windows;
+        any = 1;
+    }
+    return any;
+}
+
+void khdays_tiles2d_second(unsigned *pages, unsigned *windows)
+{
+    *pages = mapped_pages;
+    *windows = mapped_windows;
+    mapped_pages = mapped_windows = 0;
 }
 
 void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_version, uint32_t *out,
@@ -217,8 +269,21 @@ void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_ver
             uint32_t fresh[KHDAYS_TILES2D_PAGE_WORDS];
             if (bank >= 0)
                 changes = khdays_origin_bank_changes(bank);
-            if (!(seen[n].valid && seen[n].at == at && seen[n].changes == changes &&
-                  seen[n].version == memory_version[n] && seen[n].hd == (hd | dump << 1 | movies << 2))) {
+            const int flags = hd | dump << 1 | movies << 2;
+            if (seen[n].valid && seen[n].at == at && seen[n].hd == flags && at != NULL && bank >= 0 && !movies &&
+                (hd || dump) && (seen[n].changes != changes || seen[n].version != memory_version[n])) {
+                /* the same memory, mapped the same way: only its windows that changed */
+                const int bytes_moved = seen[n].version != memory_version[n];
+                seen[n].changes = changes;
+                seen[n].version = memory_version[n];
+                memcpy(fresh, words[n], sizeof(fresh));
+                if (map_changed(n, at, bank, bank_offset, hd, hd || dump, bytes_moved, fresh) &&
+                    memcmp(fresh, words[n], sizeof(fresh)) != 0) {
+                    memcpy(words[n], fresh, sizeof(fresh));
+                    ++words_version[n];
+                }
+            } else if (!(seen[n].valid && seen[n].at == at && seen[n].changes == changes &&
+                         seen[n].version == memory_version[n] && seen[n].hd == flags)) {
                 seen[n].valid = 1;
                 seen[n].at = at;
                 seen[n].changes = changes;
@@ -226,6 +291,8 @@ void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_ver
                 seen[n].hd = hd | dump << 1 | movies << 2;
                 if ((hd || dump || movies) && at != NULL) {
                     map_page(at, bank, bank_offset, hd, hd || dump, fresh);
+                    remember_page(n, at, bank, bank_offset);
+                    ++mapped_pages;
                 } else {
                     memset(fresh, 0, sizeof(fresh));
                 }

@@ -44,6 +44,8 @@ static u32 nnames, cap_names;
 static int trace = -1;
 static int wanted; /* khdays_origin_want */
 static u32 bank_changes[KHDAYS_VRAM_BANKS];
+#define BANK_WINDOWS (0x20000u / KHDAYS_ORIGIN_WINDOW) /* the biggest bank's, 128 KB */
+static u32 window_changes[KHDAYS_VRAM_BANKS][BANK_WINDOWS];
 
 /* Asked at every copy: whether the names are wanted can change with the
  * settings (data already in memory then has none until it is loaded again). */
@@ -64,6 +66,12 @@ void khdays_origin_want(void)
 u32 khdays_origin_bank_changes(int bank)
 {
     return bank_changes[bank];
+}
+
+u32 khdays_origin_window_changes(int bank, u32 offset)
+{
+    const u32 w = offset / KHDAYS_ORIGIN_WINDOW;
+    return w < BANK_WINDOWS ? window_changes[bank][w] : bank_changes[bank];
 }
 
 /* --- Keys --------------------------------------------------------------------- */
@@ -134,7 +142,14 @@ static void clear(u32 start, u32 end)
 {
     int i = first_after(start);
     if (vram_key(start)) {
-        ++bank_changes[(start - VRAM_KEY) / BANK_STRIDE % KHDAYS_VRAM_BANKS];
+        const u32 bank = (start - VRAM_KEY) / BANK_STRIDE % KHDAYS_VRAM_BANKS;
+        const u32 base = VRAM_KEY + bank * BANK_STRIDE;
+        u32 last = end > start ? (end - 1 - base) / KHDAYS_ORIGIN_WINDOW : (start - base) / KHDAYS_ORIGIN_WINDOW;
+        ++bank_changes[bank];
+        if (last >= BANK_WINDOWS)
+            last = BANK_WINDOWS - 1;
+        for (u32 w = (start - base) / KHDAYS_ORIGIN_WINDOW; w <= last; ++w)
+            ++window_changes[bank][w];
     }
     while (i < nspans && spans[i].start < end) {
         Span *s = &spans[i];

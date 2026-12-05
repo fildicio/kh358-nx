@@ -29,6 +29,11 @@ void khdays_origin_clear(u32 destination, u32 size);
  * with an earlier one. */
 u32 khdays_origin_bank_changes(int bank);
 
+/* The same for the KHDAYS_ORIGIN_WINDOW bytes of bank `bank` that hold `offset`: a load elsewhere in the
+ * bank leaves it as it was. */
+#define KHDAYS_ORIGIN_WINDOW 1024u
+u32 khdays_origin_window_changes(int bank, u32 offset);
+
 /* Where bank `bank` (0 = A)'s byte at `offset` came from: the file's name
  * (as the FNT names it, with "@<hex>" for a part of a file and ".z" kept
  * for a decompressed one) and the offset into that file's data. 0 if no

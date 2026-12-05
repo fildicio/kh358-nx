@@ -4507,3 +4507,10 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - 1e9f1cbd (deployed with it): the camp menu's window `prepare` (38.6 ms a frame, ~20 fps in the menu;
   the overlay itself is drawn on the GPU by screens_deko3d.cpp, not here) is split into `p decide`,
   `p compose`, `p model`, `p images` in the `phases:` lines. Read them after the next menu visit.
+
+### 6c145285 — core 2 priorities, shop thread off core 1 (deployed)
+- Run 20:43: lowering the HUD worker to 0x3f failed (0xe001): 0x3b is the lowest an app may use. Instead
+  "the game's tasks" (split.c) and "the compose helper" are raised by 1 above it; the worker keeps its per-row yield.
+- Camp menu: prepare was only 0.4 ms; the cost was "an SDL thread" at 29-56% of core 1 = the "shop screens"
+  thread (shop/story Panels card CPU compose), next to the window thread. The SDL shim now pins it to core 2.
+- Still open: menu overlay uploads past the 24 MB staging (82 MB kept), soft3d runs, scene-6 two-screen CPU compose.

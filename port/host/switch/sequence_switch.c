@@ -41,6 +41,11 @@ typedef struct {
 typedef struct {
     float p0x, p0y, ax, ay, bx, by, det;
     int x0, y0, x1, y1;
+    /* the words sample() reads, looked up once per picture instead of once per texel */
+    uint32_t flags, z, blend;
+    C4 c0, c1, c2, c3;
+    Pic atlas;
+    float u0, v0, u1, v1, u2, v2, uscale, vscale;
 } Quad;
 
 static const uint32_t white = 0xffffffffu; /* hd_deko3d.c's WHITE: an absent picture's one texel */
@@ -200,6 +205,33 @@ static void prepare(uint32_t count)
         d->y0 = (int)floorf(ly) - 1;
         d->x1 = (int)ceilf(hx) + 1;
         d->y1 = (int)ceilf(hy) + 1;
+        if (fabsf(d->det) < 1e-8f) {
+            d->x0 = 1; /* an empty box: sample() never draws it */
+            d->x1 = 0;
+        }
+        d->flags = word(base + KSI_FLAGS);
+        d->z = word(base + KSI_DEPTH);
+        d->blend = word(base + KSI_BLEND);
+        d->c0 = unpack(word(base + 4u));
+        d->c1 = unpack(word(base + 9u));
+        d->c2 = unpack(word(base + 14u));
+        d->c3 = unpack(word(base + 19u));
+        d->atlas = pic(0xffffffffu);
+        d->uscale = d->vscale = 1.0f;
+        if (d->flags & 8u) {
+            const int radar_icon = word(KSI_RADAR_MASK) != 0 && q > 0;
+            d->atlas = pic(radar_icon ? word(KSI_RADAR_ICONS) : word(KSI_ATLAS));
+            const float lw = (float)(radar_icon ? word(KSI_RADAR_ICON_W) : word(KSI_LOGICAL_W));
+            const float lh = (float)(radar_icon ? word(KSI_RADAR_ICON_H) : word(KSI_LOGICAL_H));
+            d->uscale = (float)d->atlas.w / lw;
+            d->vscale = (float)d->atlas.h / lh;
+        }
+        d->u0 = number(base + 2u);
+        d->v0 = number(base + 3u);
+        d->u1 = number(base + 7u);
+        d->v1 = number(base + 8u);
+        d->u2 = number(base + 12u);
+        d->v2 = number(base + 13u);
     }
 }
 
@@ -207,10 +239,9 @@ static void prepare(uint32_t count)
 static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *depth, C4 *src, uint32_t *blend)
 {
     const Quad *d = &quads[q];
-    if (x < d->x0 || x > d->x1 || y < d->y0 || y > d->y1 || fabsf(d->det) < 1e-8f) {
+    if (x < d->x0 || x > d->x1 || y < d->y0 || y > d->y1) {
         return 0;
     }
-    const uint32_t base = KSI_HEADER + q * KSI_QUAD_WORDS;
     const float dx = atx - d->p0x, dy = aty - d->p0y, det = d->det;
     const float sn = dx * d->by - dy * d->bx, tn = d->ax * dy - d->ay * dx;
     if (det > 0.0f ? (sn < 0.0f || sn >= det || tn < 0.0f || tn >= det)
@@ -218,7 +249,7 @@ static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *dept
         return 0;
     }
     const float s = sn / det, t = tn / det;
-    const uint32_t flags = word(base + KSI_FLAGS), z = word(base + KSI_DEPTH);
+    const uint32_t flags = d->flags, z = d->z;
     if ((flags & 1u) && z < *depth) {
         return 0;
     }
@@ -228,8 +259,7 @@ static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *dept
     if ((flags & 4u) == 0) {
         return 0;
     }
-    const C4 c0 = unpack(word(base + 4u)), c1 = unpack(word(base + 9u)), c2 = unpack(word(base + 14u)),
-             c3 = unpack(word(base + 19u));
+    const C4 c0 = d->c0, c1 = d->c1, c2 = d->c2, c3 = d->c3;
     C4 tint;
     if (s + t <= 1.0f) {
         tint.r = c0.r + (c1.r - c0.r) * s + (c2.r - c0.r) * t;
@@ -244,14 +274,8 @@ static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *dept
     }
     C4 c = {255.0f, 255.0f, 255.0f, 255.0f};
     if (flags & 8u) {
-        const int radar_icon = word(KSI_RADAR_MASK) != 0 && q > 0;
-        const Pic atlas = pic(radar_icon ? word(KSI_RADAR_ICONS) : word(KSI_ATLAS));
-        const float lw = (float)(radar_icon ? word(KSI_RADAR_ICON_W) : word(KSI_LOGICAL_W));
-        const float lh = (float)(radar_icon ? word(KSI_RADAR_ICON_H) : word(KSI_LOGICAL_H));
-        const float u0 = number(base + 2u), v0 = number(base + 3u), u1 = number(base + 7u), v1 = number(base + 8u);
-        const float u2 = number(base + 12u), v2 = number(base + 13u);
-        c = texture(atlas, (u0 + (u1 - u0) * s + (u2 - u0) * t) * ((float)atlas.w / lw),
-                    (v0 + (v1 - v0) * s + (v2 - v0) * t) * ((float)atlas.h / lh), (flags & 16u) != 0);
+        c = texture(d->atlas, (d->u0 + (d->u1 - d->u0) * s + (d->u2 - d->u0) * t) * d->uscale,
+                    (d->v0 + (d->v1 - d->v0) * s + (d->v2 - d->v0) * t) * d->vscale, (flags & 16u) != 0);
     }
     c.r = c.r * tint.r / 128.0f;
     c.g = c.g * tint.g / 128.0f;
@@ -262,7 +286,7 @@ static int sample(uint32_t q, int x, int y, float atx, float aty, uint32_t *dept
     c.b = c.b < 0.0f ? 0.0f : c.b > 255.0f ? 255.0f : c.b;
     c.a = c.a < 0.0f ? 0.0f : c.a > 255.0f ? 255.0f : c.a;
     *src = c;
-    *blend = word(base + KSI_BLEND);
+    *blend = d->blend;
     return 1;
 }
 

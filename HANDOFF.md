@@ -4312,3 +4312,6 @@ Next: read those lines from the next field boot, then decide.
 - 00:45 boot (logs/sd-1205-0045): every GPU HUD picture differs from the CPU drawing (bar 25: 3322 texels,
   minimap 42: 1488 with cpu bf000000 vs gpu grey, portrait 43: 1294 faint-alpha texels). Drawing code matches,
   so 661eb899 also logs each input (atlas/face/radar) CPU vs HD-buffer copy, flagging GPU-drawn inputs.
+- 00:51 boot: all HUD inputs identical CPU vs GPU, yet outputs still differ (portrait 43: same 1275 texels
+  both checks, deterministic). d9b2c94a: cache key now includes atlas/radar mask/icons versions (minimap
+  atlas 41 refilled 2->3 without a redraw); seqcheck dumps cpu/gpu/words to logs/seqcheck-*.bin.

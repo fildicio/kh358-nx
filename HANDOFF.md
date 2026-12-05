@@ -4553,3 +4553,9 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - d05ce112 (deployed): first seq_3d run (logs/sd-1205-2345) was locked 30 fps but the mark (program 2,
   188x168, 6 quads) looked blocky at 94x84 nearest. Now whole size (SEQ3D_HALF_TEXELS 65536) and the shader
   filters bilinearly on premultiplied colours. CPU draw was ~1-2 ms on the worker at half size (expect ~4x).
+- 7a33c67b (deployed): the d05ce112 run (logs/sd-1205-2350) dipped to 122-134 frames/5 s. GPU timeline
+  2D 11 + 3D 15-20 + picture 10 = 35-39 ms. The compute ran for ONE polygon (the mark's), which covers nearly
+  the whole screen (~1200 tile entries, 3.5-9 ms). `seq_tiles` (default on): build_tiles keeps a sequence
+  polygon only on tiles whose corners' projective uv box (s/w, t/w, 1/w linear in x, y) meets the CPU
+  picture's visible box (+1 texel). Mac test: a full-screen quad with a 20% box kept 30 of 768 tiles.
+  Next check: tile entries and `gpu3d: raster3d.comp with the HUD's 3D sequences` (expect < 1 ms).

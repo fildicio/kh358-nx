@@ -140,6 +140,16 @@ static uint32_t quads_made[2], quads_kept[2]; /* this frame's, per engine (write
  * frames between reused its image. */
 static uint64_t band_sum;
 static uint32_t bands_made[2];
+/* hd_2d_reuse: whether engine e's `pre` and `out` hold one compose's verdicts and pixels at `scale`, its out
+ * written by nothing else (no quads drawn into it, not the raster path's, no dump echo), and how many
+ * composes in a row kept pixels -- each REUSE_FULL_EVERY'th composes every dot, so a pixel wrongly kept
+ * (only the first place's colour is compared) stays stale a few frames at most */
+#define REUSE_FULL_EVERY 8u
+static struct {
+    int ok, scale;
+    uint32_t age;
+} reuse_at[2];
+static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t band_start[2][4], band_count[2][4];
 static int band_used[2]; /* this frame's, per engine: any of its slots drawn into a band */
 
@@ -380,6 +390,7 @@ typedef struct Compose2dParams {
     uint32_t scale3d, width3d, height3d, smooth3d;
     uint32_t hud3d, hud_width, hud_height;
     uint32_t part;
+    uint32_t nx_flags; /* the Switch's own, past the PC's (gen-switch-compute.py's reuse_patch): bit 0 hd_2d_reuse */
 } Compose2dParams;
 
 /* The areas of the package's 2D memory, each in a buffer of its own (gfx_render.c's). */
@@ -1673,6 +1684,24 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 }
             }
         }
+        /* hd_2d_reuse: a PRE_EACH dot whose verdict, 3D bits and first colour match the compose before keeps
+         * that compose's pixels (compose2d*.comp.glsl's dots pass sets bit 2, the pixels pass skips it) */
+        for (int e = 0; e < 2; ++e) {
+            if (!(dispatch & (1u << e))) {
+                continue; /* not composed: its pre and out stay as they were */
+            }
+            const int clean = once && !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
+            const uint32_t flags = clean && khdays_switch_settings()->hd_2d_reuse && reuse_at[e].ok &&
+                                           reuse_at[e].scale == scale && reuse_at[e].age + 1u < REUSE_FULL_EVERY
+                                       ? 1u
+                                       : 0u;
+            ((Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u))->nx_flags = flags;
+            reuse_at[e].ok = clean;
+            reuse_at[e].scale = scale;
+            reuse_at[e].age = flags ? reuse_at[e].age + 1u : 0u;
+            reuse_sum[e] += flags;
+            ++reuse_frames[e];
+        }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
         for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
@@ -2536,6 +2565,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                     : 0.0,
                                 census_pairs[e]);
                 }
+                if (khdays_switch_settings()->hd_2d_reuse && reuse_frames[e] != 0u) {
+                    log_present("gpu2d: hd_2d_reuse: engine %c's dots pass compared with the compose before in %u of "
+                                "%u composes (each %uth composes every dot; census 'kept' = dots kept)",
+                                'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
+                }
+                reuse_sum[e] = reuse_frames[e] = 0;
             }
             memset(why_sum, 0, sizeof(why_sum));
             memset(census_sum, 0, sizeof(census_sum));

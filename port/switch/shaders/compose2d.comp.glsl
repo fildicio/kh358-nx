@@ -71,6 +71,7 @@ layout(binding = 0, std140) uniform type_Params
     uint hud_width;
     uint hud_height;
     uint part;
+    uint nx_flags;
 } Params;
 
 layout(binding = 0, r32ui) uniform readonly uimage2D color3d;
@@ -56189,7 +56190,15 @@ void main()
             }
             uint _53687 = _313.x * 2u;
             uint _53688 = _313.y;
-            imageStore(pre, ivec2(uvec2(_53687, _53688)), uvec4(_53683 | (_53615 << 8u)));
+            uint nx_v = _53683 | (_53615 << 8u);
+            if ((Params.nx_flags & 1u) != 0u && _53683 == 0u)
+            {
+                if ((imageLoad(pre, ivec2(uvec2(_53687, _53688))).x & 16131u) == nx_v && imageLoad(pre, ivec2(uvec2(_53687 + 1u, _53688))).x == _53619)
+                {
+                    nx_v |= 4u;
+                }
+            }
+            imageStore(pre, ivec2(uvec2(_53687, _53688)), uvec4(nx_v));
             imageStore(pre, ivec2(uvec2(_53687 + 1u, _53688)), uvec4(_53619));
             break;
         }

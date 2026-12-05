@@ -4315,3 +4315,10 @@ Next: read those lines from the next field boot, then decide.
 - 00:51 boot: all HUD inputs identical CPU vs GPU, yet outputs still differ (portrait 43: same 1275 texels
   both checks, deterministic). d9b2c94a: cache key now includes atlas/radar mask/icons versions (minimap
   atlas 41 refilled 2->3 without a redraw); seqcheck dumps cpu/gpu/words to logs/seqcheck-*.bin.
+- 00:57 boot dumps (logs/sd-1205-0057, cmp-*.png): the wrong texels are whole 8x4 warps (the
+  8x8 group's two warps) showing another frame's / another picture's drawing. Cause: deko3d sets
+  sm_global_caching_enable but no QMD invalidate bits, and dkCmdBufBarrier only sends 3D-engine
+  invalidates, so warps read stale L1 copies of the CPU-rewritten program words. 0d87ffb3: deko3d
+  patch (PATCHES.md item 4, code mark `khdays patch 5`) sets all six QMD invalidate bits, as
+  nouveau does. Affects compose2d/raster3d too: watch gpu2d/gpu3d ms for a cost, and whether the
+  INFORMATION banner's DS-dot speckles go as well. Next: seqcheck should say 0 differ everywhere.

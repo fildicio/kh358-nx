@@ -4416,3 +4416,14 @@ Steps:
 4. Keep the CPU path for gpu3d off, shadows (character_shadow needs positions: keep a coarse CPU
    pass or move shadows too) and the coat clip volumes (clip_owner).
 Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/sky flags.
+
+## df6df9b5 result (log sd-1205-1315)
+- Busy seconds (skin > 60 ms): skin 104 -> 95 ms/s; the game logic averages 30 steps/s there (30.0
+  3D captures/s); seconds at 30: 74 of 98 (was 70 of 104). Slow motion mostly gone.
+- Below 30 fps is now GPU-bound: "the 2D's start to the picture's end" avg 43.9 ms (28.6..51.6):
+  2D 16-30 ms, 3D 6-16, picture 8-10, overlap 2-4. ~23 fps shown.
+- Next: why compose2d (port/shaders/compose2d.hlsl, shares gfx/compose.h with the CPU) costs
+  16-30 ms: per-pixel element loops, HD texels from an SSBO with 4x4 filter taps. Then the picture
+  pass (8-10 ms) runs after the 3D with no overlap.
+- Game-thread capture work (capture 157 ms/s: cap elements 68, cap collect 63, cap 2d 45) is now
+  bigger than skin.

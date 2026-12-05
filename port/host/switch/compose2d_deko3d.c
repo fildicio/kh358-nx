@@ -456,7 +456,8 @@ const DkShader *khdays_compose2d_quad_shader(int frag)
  * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
 static struct {
     int valid, scale;
-    uint32_t bytes, hd_changes;
+    uint32_t bytes, hd_changes, hd_layout;
+    uint64_t hd_fills; /* its elements' images' fills (elements_fills) */
     uint32_t pages[KHDAYS_FRAME_2D_PAGES];
     uint32_t hd_pages[KHDAYS_FRAME_HD2D_PAGES];
     uint8_t desc[DESC_ROOM];
@@ -1117,6 +1118,20 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
 /* The engines' areas, each engine's own and the VRAM display both bind. */
 static const int engine_areas[2][5] = {{ABG, AOBJ, ABGEXT, AOBJEXT, VRAM}, {BBG, BOBJ, BBGEXT, BOBJEXT, VRAM}};
 
+/* Engine `e`'s elements' images and how often each was refilled: equal, with the same layout, their texels
+ * are the same (a refill of a picture only another engine shows leaves this one's image alone). */
+static uint64_t elements_fills(const KhdaysFramePackage *p, int e)
+{
+    uint64_t h = 1469598103934665603ull;
+    const uint32_t *records = p->elements[e].records;
+    for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
+        const uint32_t image = records[k * KE_WORDS + KE_IMAGE];
+        h = (h ^ image) * 1099511628211ull;
+        h = (h ^ khdays_hd_nx_fills(image)) * 1099511628211ull;
+    }
+    return h;
+}
+
 /* Whether engine `e`'s image, composed from made[e], is what package `p` composes (its description
  * buffer already in `built`, `bytes` long). */
 static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same, int scale)
@@ -1137,7 +1152,9 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
         }
     }
     /* the pictures moved: an element's image or an HD tile's may read others */
-    if (hd_used && made[e].hd_changes != khdays_hd_nx_changes()) {
+    if (hd_used && (khdays_switch_settings()->hd_2d_precise
+                        ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
+                        : made[e].hd_changes != khdays_hd_nx_changes())) {
         same_why = WHY_HD;
         return 0;
     }
@@ -1259,6 +1276,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             made[e].scale = scale;
             made[e].bytes = desc_bytes[e];
             made[e].hd_changes = khdays_hd_nx_changes();
+            made[e].hd_layout = khdays_hd_nx_layout();
+            made[e].hd_fills = elements_fills(p, e);
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));

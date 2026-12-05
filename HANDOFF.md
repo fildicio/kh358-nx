@@ -4329,3 +4329,5 @@ Next: read those lines from the next field boot, then decide.
 - All inputs match the CPU copy. CPU HUD is exact and cheap (~0.01 ms/frame).
 - SD settings.ini: `seq_gpu = off`, `seq_split = off` (seq_split gave 7-85 ms spikes in prev95). Keep the deko3d patch (harmless).
 - To revisit the GPU HUD: try a bigger CRS (dksh crs_sz / per-warp scratch) or flatten the shader's nested break/do-while.
+- 01:15 boot (seq_gpu off): speckles gone. Cost = CPU HUD redraws: INFORMATION bar (out 25, 1119x129) 35-80 ms, minimap (out 42, 288x288) 43 ms, each time they redraw -> 40-200 ms hitches.
+- Build 0647c2cc: prepare() hoists each quad's words + atlas pic() (2 atomics per quad per texel) out of the texel loop; same maths. seq_split back on (25 vs 43 ms a picture in prev95: it halves, not hurts).

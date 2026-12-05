@@ -584,10 +584,8 @@ static void *worker_main(void *unused)
 {
     (void)unused;
     khdays_switch_sys_pin(2, "the HUD's worker");
-    /* below every other core 2 thread: a drawing takes 40-130 ms, and the kernel never switches between
-     * threads of one priority on its own, so the game's tasks (its thread waits for them) and the sound
-     * would wait out the whole drawing. The drawing gets only the core's spare time. */
-    khdays_switch_sys_raise(-4, "the HUD's worker");
+    /* 0x3b, the lowest an application may take (lower is refused): the game's tasks, the compose helper and
+     * the sound sit above it, and its drawing yields between rows to its equals (draw_rows) */
     for (;;) {
         Job *j = NULL;
         pthread_mutex_lock(&job_lock);

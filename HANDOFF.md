@@ -4369,3 +4369,4 @@ Next: read those lines from the next field boot, then decide.
 - ab762d16 closed at boot: Atmosphère crash report, Data Abort at 0x88 in newlib `__dirnext` <- `readdir` <- `list_folder` <- `walk_mods` (the index thread).
 - Fix: `khdays_switch_sys_list` (switch_sys.c) lists a folder with `fsdevTranslatePath` + `fsFsOpenDirectory`/`fsDirRead`; rom.cpp no longer uses `<dirent.h>`. Folders are known from the entry type, no DT_UNKNOWN guessing.
 - Test: boots, mods show, session log has `mods: N folders, M names indexed`.
+- Still crashed: the real cause was `std::thread::detach()` throwing `std::system_error` on libnx -> terminate at the first mod lookup. The readdir fault was exit tearing down the SD under the walking thread. Fix 0da91036: `new std::thread(walk_mods)`, never detached or freed. Never call `std::thread::detach()` on the Switch.

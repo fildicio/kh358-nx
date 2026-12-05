@@ -19,7 +19,7 @@ static const char *const names[KHDAYS_PHASE_COUNT] = {
     "shadow build", "3D finish",  "interp", "render prep", "render submit", "capture",
     "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d", "cap collect", "cap commands",
     "c2 describe",  "c2 track",   "c2 wide", "c2 hd2d",     "c3 copy",       "c3 marks",
-    "c3 track",     "cap same",
+    "c3 track",     "cap same",   "p decide", "p compose", "p model", "p images",
 };
 
 int khdays_phases_on(void)

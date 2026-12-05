@@ -11,6 +11,7 @@
 #include "../../runtime/menus/newgame.h"
 #include "../../runtime/menus/retry.h"
 #include "../../runtime/core/events.h"
+#include "../../runtime/core/phases.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/mods/textures.h"
@@ -1280,6 +1281,7 @@ static void shop_window(const KhdaysFramePackage *p, int columns, KhdaysComposit
 void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysComposition *composition,
                               KhdaysOneScreenDraw *draw)
 {
+    unsigned long long phase_at = khdays_phase_start();
     if ((p->wants & KHDAYS_WANT_SITUATION) && p->situation.taken && (p->wants & KHDAYS_WANT_2D)) {
         KhdaysSituationFrame f;
         KhdaysSituation now;
@@ -1338,11 +1340,18 @@ void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysCo
     khdays_composition_set_mission_panel(khdays_hud_setting(KHDAYS_OPT_MISSION_ANCHOR),
                                          khdays_hud_setting(KHDAYS_OPT_MISSION_PAUSE_ANCHOR),
                                          khdays_hud_setting(KHDAYS_OPT_MISSION_VISIBILITY) == 1);
+    khdays_phase_end(KHDAYS_PHASE_P_DECIDE, phase_at);
+    phase_at = khdays_phase_start();
     khdays_composition_for(&situation, columns, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_COMPOSE, phase_at);
+    phase_at = khdays_phase_start();
     model_window(p, columns, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_MODEL, phase_at);
+    phase_at = khdays_phase_start();
     shop_window(p, columns, composition);
     game_over_orb(composition);
     khdays_onescreen_images(p, &situation, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_IMAGES, phase_at);
     if (traced_frame(p->frame) && pixels.p == p &&
         (composition->screens == KHDAYS_SCREENS_UPPER || composition->screens == KHDAYS_SCREENS_LOWER)) {
         tell_left_out(p, composition);

@@ -37,6 +37,10 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_C3_MARKS,      /* of cap 3d: the HD textures marked, the parts' 3D images */
     KHDAYS_PHASE_C3_TRACK,      /* of cap 3d: the texture pages compared and copied */
     KHDAYS_PHASE_CAP_SAME,      /* a VBlank's check against the picture taken last (display.c unchanged) */
+    KHDAYS_PHASE_P_DECIDE,      /* the window's prepare (onescreen.c): the situation decided */
+    KHDAYS_PHASE_P_COMPOSE,     /* of prepare: khdays_composition_for */
+    KHDAYS_PHASE_P_MODEL,       /* of prepare: the camp menu's model window */
+    KHDAYS_PHASE_P_IMAGES,      /* of prepare: the shop window, the orb and khdays_onescreen_images */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

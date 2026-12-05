@@ -34,6 +34,9 @@ extern "C" {
 #include <unordered_map>
 #include <unordered_set>
 #ifdef KHDAYS_SWITCH
+#include <atomic>
+#include <chrono>
+#include <memory>
 #include <thread>
 #endif
 #include <vector>
@@ -228,6 +231,16 @@ struct CachedBlock {
     std::vector<u8> bytes;
 };
 #endif
+#ifdef KHDAYS_SWITCH
+// The game's files read into memory by a thread after the start (preload_files): a read off the SD inside the
+// game's frame made it late, and a late frame is slow motion. A file is served from memory once its pointer is
+// set; until then from the SD as before. The pointers and sizes are fixed for ids below preload_count.
+namespace {
+std::unique_ptr<std::atomic<const u8 *>[]> preloaded;
+std::vector<u32> preload_sizes;
+u32 preload_count;
+} // namespace
+#endif
 struct KhdaysRomReader {
     std::list<OpenFile> open_files;
 #ifdef KHDAYS_SWITCH
@@ -276,6 +289,16 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
             std::memcpy(out, files[r.index].bytes.data() + at, size);
             return;
         }
+#ifdef KHDAYS_SWITCH
+        if (static_cast<u32>(r.index) < preload_count) {
+            if (const u8 *kept = preloaded[r.index].load(std::memory_order_acquire)) {
+                const u32 have = preload_sizes[r.index];
+                if (at < have)
+                    std::memcpy(out, kept + at, std::min(size, have - at)); // past the end: as the stream read it
+                return;
+            }
+        }
+#endif
         OpenFile &f = handle(reader, r.index);
 #ifdef KHDAYS_SWITCH
         if (size < 2 * kBlock) {
@@ -361,6 +384,80 @@ static void give_vfs_the_mods()
     }
     khdays::vfs::set_mods(std::move(active));
 }
+
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+
+namespace {
+
+constexpr unsigned long long kPreloadLimit = 768ull << 20; // more than that and the SD serves them as before
+
+void preload_files(std::vector<std::string> paths)
+{
+    khdays_switch_sys_pin(2, "the ROM's preload");
+    const auto began = std::chrono::steady_clock::now();
+    unsigned long long total = 0;
+    u32 kept = 0;
+    for (u32 id = 0; id < preload_count; ++id) {
+        const u32 size = preload_sizes[id];
+        if (size == 0 || paths[id].empty())
+            continue;
+        u8 *bytes = static_cast<u8 *>(std::malloc(size));
+        if (bytes == nullptr) {
+            khdays_log("rom: no memory for file %u (%u bytes): the rest stay on the SD", id, size);
+            break;
+        }
+        std::FILE *in = std::fopen(paths[id].c_str(), "rb");
+        std::size_t got = 0;
+        if (in != nullptr) {
+            while (got < size) {
+                const std::size_t n = std::fread(bytes + got, 1, std::min<std::size_t>(size - got, 1u << 20), in);
+                if (n == 0)
+                    break;
+                got += n;
+            }
+            std::fclose(in);
+        }
+        if (got != size) {
+            std::free(bytes);
+            continue;
+        }
+        preloaded[id].store(bytes, std::memory_order_release); // never freed: the game reads it until the end
+        total += size;
+        ++kept;
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s", kept, total / 1048576.0, seconds);
+}
+
+void start_preload()
+{
+    const u32 count = static_cast<u32>(files.size());
+    std::vector<std::string> paths(count);
+    std::vector<u32> sizes(count, 0);
+    unsigned long long total = 0;
+    for (u32 id = 0; id < count; ++id) {
+        if (!files[id].bytes.empty() || files[id].size == 0)
+            continue; // served from memory already
+        const auto u8 = files[id].path.u8string();
+        paths[id].assign(u8.begin(), u8.end());
+        sizes[id] = files[id].size;
+        total += sizes[id];
+    }
+    if (total > kPreloadLimit) {
+        khdays_log("rom: the files are %.1f MB, more than kept in memory: read off the SD", total / 1048576.0);
+        return;
+    }
+    preloaded.reset(new std::atomic<const u8 *>[count]);
+    for (u32 id = 0; id < count; ++id)
+        preloaded[id].store(nullptr, std::memory_order_relaxed);
+    preload_sizes = std::move(sizes);
+    preload_count = count;
+    new std::thread(preload_files, std::move(paths)); /* never detached (libnx's detach throws) nor freed */
+}
+
+} // namespace
+#endif
 
 extern "C" int khdays_rom_init(void)
 {
@@ -479,6 +576,9 @@ extern "C" int khdays_rom_init(void)
     }
     std::sort(regions.begin(), regions.end(), [](const Region &a, const Region &b) { return a.start < b.start; });
     image_end = rom_end;
+#ifdef KHDAYS_SWITCH
+    start_preload();
+#endif
     return 1;
 }
 
@@ -772,7 +872,6 @@ extern "C" int khdays_rom_area_at(u32 offset, char *name, int size, u32 *start, 
 }
 
 #ifdef KHDAYS_SWITCH
-extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 extern "C" int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder),
                                       void *ctx);
 

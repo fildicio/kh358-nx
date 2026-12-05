@@ -2071,6 +2071,28 @@ static void external_range(Canvas *c, uint32_t to, uint32_t size, int relinquish
         const int px = x + (int)(local % c->bpp) * (8 / c->bpp);
         const int py = y + (int)(local / c->bpp);
         const int w = (int)n * (8 / c->bpp);
+        if (local == 0 && end - at >= tile_bytes) {
+            /* whole tiles along one tile row: one rectangle (as khdays_ui_text_memory_clear) */
+            uint32_t tiles = 1;
+            while (at + (tiles + 1u) * tile_bytes <= end && (tile + tiles) % c->param != 0)
+                ++tiles;
+            if (x < c->area_w * 8) {
+                const int right = x + (int)tiles * 8 < c->area_w * 8 ? x + (int)tiles * 8 : c->area_w * 8;
+                clear_hd_rect(&display, x, y, right - x, 8);
+                dirty_rect(c, x, y, right, y + 8);
+                if (relinquish) {
+                    for (int tx = x; tx < right; tx += 8)
+                        c->owned[(y / 8) * c->area_w + tx / 8] = 0;
+                }
+            }
+            for (uint32_t i = 0; i < tiles * tile_bytes; ++i) {
+                const uint8_t *now = khdays_bg_memory(c->engine, c->vram + at + i);
+                if (now)
+                    c->display_base[at + i] = c->seen[at + i] = *now;
+            }
+            at += tiles * tile_bytes;
+            continue;
+        }
         if (x < c->area_w * 8) {
             clear_hd_rect(&display, px, py, w, 1);
             dirty_rect(c, px, py, px + w, py + 1);
@@ -2120,8 +2142,20 @@ void khdays_ui_text_memory_clear(const void *destination, unsigned int size)
                     c->op_count = 0;
                     c->ops_disabled = 0;
                 } else {
+                    const uint32_t tile_bytes = 8u * (uint32_t)c->bpp;
                     for (uint32_t off = at; off < last;) {
-                        const uint32_t tile = off / (8u * c->bpp);
+                        const uint32_t tile = off / tile_bytes;
+                        /* whole tiles along one tile row: one rectangle, not a 1-texel-high clear per row
+                         * (each of which rescans and splits every glyph: the INFORMATION bar's hitches) */
+                        if (off % tile_bytes == 0 && last - off >= tile_bytes) {
+                            uint32_t tiles = 1;
+                            while (off + (tiles + 1u) * tile_bytes <= last && (tile + tiles) % c->param != 0)
+                                ++tiles;
+                            clear_hd_rect(c, (int)(tile % c->param) * 8, (int)(tile / c->param) * 8, (int)tiles * 8,
+                                          8);
+                            off += tiles * tile_bytes;
+                            continue;
+                        }
                         const uint32_t local = off % (8u * c->bpp);
                         uint32_t n = c->bpp - local % c->bpp;
                         if (n > last - off)

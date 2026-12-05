@@ -136,14 +136,14 @@ typedef struct Seen {
     int replacement; /* the texture drawn instead, or -1 */
 } Seen;
 
-/* Whether what `s` was looked up in has changed since. */
-static int stale(const Seen *s)
+/* Whether what `s` was looked up in has changed since (`hd`: hd_on() now). */
+static int stale(const Seen *s, int hd)
 {
     for (int k = 0; k < 2; ++k) {
         if (s->banks[k] >= 0 && khdays_origin_bank_changes(s->banks[k]) != s->changes[k])
             return 1;
     }
-    return s->hd != hd_on();
+    return s->hd != hd;
 }
 
 static Seen *seen;
@@ -614,8 +614,20 @@ static void dump(const char *name, u32 param, u32 pltt)
 
 void khdays_textures_shown(const KhdaysG3dList *list)
 {
+    /* each (texture, palette) once a list: a list's polygons come mostly of a few materials, and nothing
+     * this looks at changes while the game's thread walks it (thousands of polygons, ~4 ms a frame) */
+    enum { MEMO = 64, MEMO_MASK = MEMO - 1 };
+    static struct {
+        u32 param, pltt, walk;
+    } memo[MEMO];
+    static u32 walk;
     if (!khdays_textures_wanted()) {
         return;
+    }
+    const int hd = hd_on();
+    if (++walk == 0) {
+        memset(memo, 0, sizeof(memo));
+        walk = 1;
     }
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
@@ -628,15 +640,22 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         if (format == 0 || (p->flags & KHDAYS_G3D_MOD) || p->replacement <= -2) {
             continue; /* untextured, a mod model's own texture, or a texture bank's (texture_banks.h) */
         }
+        const u32 slot = (param * 2654435761u ^ pltt * 40503u) & (u32)MEMO_MASK;
+        if (memo[slot].walk == walk && memo[slot].param == param && memo[slot].pltt == pltt) {
+            continue;
+        }
+        memo[slot].param = param;
+        memo[slot].pltt = pltt;
+        memo[slot].walk = walk;
         s = seen_find(param, pltt);
-        if (s != NULL && !stale(s)) {
+        if (s != NULL && !stale(s, hd)) {
             continue;
         }
         if (s == NULL && (s = seen_add(param, pltt)) == NULL) {
             return;
         }
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
-        s->hd = hd_on();
+        s->hd = hd;
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
         if (trace) {
             if (s->named) {

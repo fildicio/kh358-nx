@@ -1,30 +1,67 @@
 // The GPU skinning kernel (docs/RENDERING.md "GPU skinning", roadmap job 2). One thread skins one neutral
 // vertex: up to four palette matrices blended by weight, projected to clip space, lit as the DS lights it --
 // exactly `skin_vertices` (port/runtime/mods/models.cpp), which stays on the CPU as the reference this kernel is
-// checked against (`hd_skin = validate`) and as the fallback (shadows, clip volumes, [graphics] gpu3d off).
+// checked against (`gpu_skinning = validate`) and as the fallback (shadows, clip volumes, [graphics] gpu3d off).
 //
 // This is the kernel-first increment: the math, faithful line-for-line to `skin_vertices`, before the fragile
 // sort/interp/shadow pipeline is rewired (job 3). Matrices are read as 16 floats and indexed exactly as the C's
 // `point`/`vec` (column-major, translation in [12..14]) so there is no row/column-major drift -- the classic
-// GPU-skinning bug. `hd_skin` gates the whole thing off until it is proven on hardware.
+// GPU-skinning bug. `gpu_skinning` (settings.ini, default off) gates the whole thing until it is proven on
+// hardware.
 //
-// Data contract (mirrors skin_vertices' inputs):
-//   neutral   NeutralVertex[]  position, texcoord, colour, normal, joints[4], weights[4]
-//   palette   float[]          the pose's skin matrices, 16 floats each, joint j at palette[j*16 .. j*16+15]
-//   params    one Params       unskinned, proj, the material, the lights, side, offset, tex_w/h, flags
-//   out_clip  ClipVertex[]     x,y,z,w (clip), r,g,b (6-bit light), s,t (16ths of a texel), a
-//   out_past  uint[]           past_sides() bits, one per vertex (0 when `cull` is off)
+// Data contract (mirrors skin_vertices' inputs), all raw `ByteAddressBuffer` bytes at fixed offsets -- the
+// one layout the HLSL -> SPIR-V -> spirv-cross GLSL -> uam chain carries unchanged (an HLSL
+// StructuredBuffer/cbuffer with nested fixed arrays cannot be expressed in GLSL std430/std140). The C side
+// packs the same bytes (`KhdaysSkinParams` in port/host/switch/skin_deko3d.c, static_assert'ed):
 //
-// Verified offline: glslang compiles it clean and spirv-val passes it as valid SPIR-V for the Switch's Vulkan 1.1
-// target -- the math is well-formed. The repo's GLSL step (gen-switch-compute.py / spirv-cross) needs the constant
-// data moved to raw `ByteAddressBuffer` reads like native3d's `verts`/`vram`: an HLSL StructuredBuffer/cbuffer
-// block with nested fixed arrays cannot be expressed in GLSL std430/std140. That data-layer change -- plus the C++
-// dispatch, buffer upload and the `hd_skin=validate` readback/diff against `skin_vertices` -- is the next increment.
-// The math below is the reviewed, faithful translation of `skin_vertices` (the part to check line by line).
+//   neutral    NeutralVertex[?]  68 B each (assets/include/khdays/assets/mesh.h, as laid out in C):
+//                                position 0 (3f), texcoord 12 (2f), color 20 (4 u8), normal 24 (3f),
+//                                joints 36 (4 u32), weights 52 (4f)
+//   palette    float[?]          the pose's skin matrices, 16 floats each, joint j at byte j*64
+//   params     one Params        byte 0: unskinned 0 (16f), proj 64 (16f), attr 128 (u32),
+//                                color 132 (3i), diffuse 144 (3i), ambient 156 (3i), specular 168 (3i),
+//                                emission 180 (3i), light_vec 192 (12i), half_vec 240 (12i),
+//                                light_color 288 (12i), shininess 336 (128 u8), shininess_on 464 (u32),
+//                                side 468 (2f), offset 476 (2f), tex_w 484 (f), tex_h 488 (f),
+//                                lit 492 (u32), cull 496 (u32), sky 500 (u32), vertex_alpha_blended 504 (u32),
+//                                unlit_rgb 508 (3f), vertex_count 520 (u32), joint_count 524 (u32)
+//   out_clip   ClipVertex[?]     40 B each: x 0, y 4, z 8, w 12 (clip), r 16, g 20, b 24 (6-bit light),
+//                                s 28, t 32 (16ths of a texel), a 36 (alpha 0..1)
+//   out_past   uint[?]           past_sides() bits, one per vertex (0 when `cull` is off)
+//
+// Verified offline: glslang compiles it clean and spirv-val passes it as valid SPIR-V for the Switch's
+// Vulkan 1.1 target -- the math is well-formed. Build: port/tools/build_shaders.py (dxc) or, where dxc is
+// absent, glslangValidator -DSTAGE_CS -S comp -e cs_main --target-env vulkan1.1; then
+// scripts/gen-switch-compute.py skin makes port/switch/shaders/skin.comp.glsl for uam. The C++ dispatch,
+// buffer upload and the `gpu_skinning=validate` readback/diff against `skin_vertices` are the next increment.
 
 #if defined(STAGE_CS)
 
-// ---- input layouts, mirroring the CPU structs ----
+// ---- raw buffers ----
+
+// Bindings pinned with [[vk::binding]] (not register numbers): glslang numbers UAVs itself while dxc uses
+// the register, and the C side binds these five storage buffers at slots 0..4 (skin_deko3d.c).
+ByteAddressBuffer neutral : register(t0, space0);      // NeutralVertex[], 68 B each
+ByteAddressBuffer palette : register(t1, space0);      // Mat[joint], 16 floats each at joint*64
+ByteAddressBuffer params : register(t2, space0);       // one Params at byte 0
+[[vk::binding(3, 1)]] RWByteAddressBuffer out_clip : register(u3, space1);   // ClipVertex[], 40 B each
+[[vk::binding(4, 1)]] RWByteAddressBuffer out_past : register(u4, space1);   // uint[], one per vertex
+
+// ---- byte offsets: the layout's single source of truth (the C side static_asserts these) ----
+
+static const uint NEUTRAL_SIZE = 68;
+static const uint OFF_N_POSITION = 0, OFF_N_TEXCOORD = 12, OFF_N_COLOR = 20, OFF_N_NORMAL = 24,
+                  OFF_N_JOINTS = 36, OFF_N_WEIGHTS = 52;
+static const uint CLIP_SIZE = 40;
+static const uint OFF_P_UNSKINNED = 0, OFF_P_PROJ = 64, OFF_P_ATTR = 128, OFF_P_COLOR = 132,
+                  OFF_P_DIFFUSE = 144, OFF_P_AMBIENT = 156, OFF_P_SPECULAR = 168, OFF_P_EMISSION = 180,
+                  OFF_P_LIGHT_VEC = 192, OFF_P_HALF_VEC = 240, OFF_P_LIGHT_COLOR = 288,
+                  OFF_P_SHININESS = 336, OFF_P_SHININESS_ON = 464, OFF_P_SIDE = 468, OFF_P_OFFSET = 476,
+                  OFF_P_TEX_W = 484, OFF_P_TEX_H = 488, OFF_P_LIT = 492, OFF_P_CULL = 496, OFF_P_SKY = 500,
+                  OFF_P_VERTEX_ALPHA_BLENDED = 504, OFF_P_UNLIT_RGB = 508, OFF_P_VERTEX_COUNT = 520,
+                  OFF_P_JOINT_COUNT = 524;
+
+// ---- input layouts, mirroring the CPU structs (value copies made from the raw bytes) ----
 
 // NeutralVertex (assets/include/khdays/assets/mesh.h).
 struct NeutralVertex {
@@ -44,8 +81,8 @@ struct ClipVertex {
     float a;         // alpha 0..1
 };
 
-// KhdaysG3dMaterial (port/gfx/g3d.h): 5 bits a channel. Scalar arrays (not int3) so the cbuffer's std140
-// layout has no vec3-alignment surprises and spirv-cross can express the block.
+// KhdaysG3dMaterial (port/gfx/g3d.h): 5 bits a channel. Scalar arrays (not int3) so nothing packs
+// differently on the way through the bytes.
 struct Material {
     uint attr;       // POLYGON_ATTR: bits 0-3 the lights it turns on
     int color[3];    // 5-bit vertex colour (used when it turns no light on)
@@ -62,7 +99,7 @@ struct Lights {
 };
 
 // The per-mesh constants skin_vertices takes. Matrices are raw float[16] (column-major), not float4x4, to match
-// the CPU's Mat byte for byte (no HLSL cbuffer packing reinterpretation).
+// the CPU's Mat byte for byte (no HLSL packing reinterpretation).
 struct Params {
     float unskinned[16];
     float proj[16];
@@ -80,11 +117,76 @@ struct Params {
     uint joint_count;          // palette length; jt >= this falls back to `unskinned`
 };
 
-StructuredBuffer<NeutralVertex> neutral : register(t0);
-StructuredBuffer<float> palette : register(t1);   // Mat[joint], 16 floats each
-StructuredBuffer<Params> params : register(t2);
-RWStructuredBuffer<ClipVertex> out_clip : register(u0);
-RWStructuredBuffer<uint> out_past : register(u1);
+// ---- readers: the raw bytes -> the value structs above ----
+
+float3 read_f3(uint base, uint off)
+{
+    return float3(asfloat(params.Load(base + off)), asfloat(params.Load(base + off + 4)),
+                  asfloat(params.Load(base + off + 8)));
+}
+
+Material read_material(uint base)
+{
+    Material m;
+    m.attr = params.Load(base + OFF_P_ATTR);
+    [unroll]
+    for (int c = 0; c < 3; ++c) {
+        m.color[c] = asint(params.Load(base + OFF_P_COLOR + c * 4));
+        m.diffuse[c] = asint(params.Load(base + OFF_P_DIFFUSE + c * 4));
+        m.ambient[c] = asint(params.Load(base + OFF_P_AMBIENT + c * 4));
+        m.specular[c] = asint(params.Load(base + OFF_P_SPECULAR + c * 4));
+        m.emission[c] = asint(params.Load(base + OFF_P_EMISSION + c * 4));
+    }
+    return m;
+}
+
+Lights read_lights(uint base)
+{
+    Lights g;
+    [unroll]
+    for (int i = 0; i < 12; ++i) {
+        g.light_vec[i] = asint(params.Load(base + OFF_P_LIGHT_VEC + i * 4));
+        g.half_vec[i] = asint(params.Load(base + OFF_P_HALF_VEC + i * 4));
+        g.light_color[i] = asint(params.Load(base + OFF_P_LIGHT_COLOR + i * 4));
+    }
+    for (int i = 0; i < 128; ++i) // not [unroll]: 128 loads per thread stay a loop
+        g.shininess[i] = (int)(params.Load(base + OFF_P_SHININESS + i) & 0xffu); // the CPU's uint8_t
+    g.shininess_on = asint(params.Load(base + OFF_P_SHININESS_ON));
+    return g;
+}
+
+NeutralVertex read_neutral(uint i)
+{
+    const uint base = i * NEUTRAL_SIZE;
+    NeutralVertex v;
+    v.position = float3(asfloat(neutral.Load(base + OFF_N_POSITION)), asfloat(neutral.Load(base + OFF_N_POSITION + 4)),
+                        asfloat(neutral.Load(base + OFF_N_POSITION + 8)));
+    v.texcoord = float2(asfloat(neutral.Load(base + OFF_N_TEXCOORD)), asfloat(neutral.Load(base + OFF_N_TEXCOORD + 4)));
+    v.color = float4((float)(neutral.Load(base + OFF_N_COLOR) & 0xffu), (float)((neutral.Load(base + OFF_N_COLOR) >> 8) & 0xffu),
+                     (float)((neutral.Load(base + OFF_N_COLOR) >> 16) & 0xffu), (float)((neutral.Load(base + OFF_N_COLOR) >> 24) & 0xffu));
+    v.normal = float3(asfloat(neutral.Load(base + OFF_N_NORMAL)), asfloat(neutral.Load(base + OFF_N_NORMAL + 4)),
+                      asfloat(neutral.Load(base + OFF_N_NORMAL + 8)));
+    v.joints = uint4(neutral.Load(base + OFF_N_JOINTS), neutral.Load(base + OFF_N_JOINTS + 4),
+                     neutral.Load(base + OFF_N_JOINTS + 8), neutral.Load(base + OFF_N_JOINTS + 12));
+    v.weights = float4(asfloat(neutral.Load(base + OFF_N_WEIGHTS)), asfloat(neutral.Load(base + OFF_N_WEIGHTS + 4)),
+                       asfloat(neutral.Load(base + OFF_N_WEIGHTS + 8)), asfloat(neutral.Load(base + OFF_N_WEIGHTS + 12)));
+    return v;
+}
+
+void write_clip(uint i, ClipVertex o)
+{
+    const uint base = i * CLIP_SIZE;
+    out_clip.Store(base + 0, asuint(o.x));
+    out_clip.Store(base + 4, asuint(o.y));
+    out_clip.Store(base + 8, asuint(o.z));
+    out_clip.Store(base + 12, asuint(o.w));
+    out_clip.Store(base + 16, asuint(o.r));
+    out_clip.Store(base + 20, asuint(o.g));
+    out_clip.Store(base + 24, asuint(o.b));
+    out_clip.Store(base + 28, asuint(o.s));
+    out_clip.Store(base + 32, asuint(o.t));
+    out_clip.Store(base + 36, asuint(o.a));
+}
 
 // ---- faithful ports of the CPU helpers (model_parts.h, models.cpp, g3d_geometry.c) ----
 
@@ -92,7 +194,7 @@ RWStructuredBuffer<uint> out_past : register(u1);
 // (skin_vertices: `jt < skin.size() ? skin[jt] : unskinned`, models.cpp:470).
 float mat_at(uint jt, int k, Params pr)
 {
-    return jt < pr.joint_count ? palette[jt * 16u + k] : pr.unskinned[k];
+    return jt < (uint)pr.joint_count ? asfloat(palette.Load(jt * 64u + k * 4u)) : pr.unskinned[k];
 }
 
 // point(m, p): the matrix transforms the point, translation included (model_parts.h:1136).
@@ -214,18 +316,38 @@ void skin_vertex(NeutralVertex v, Params pr, out ClipVertex o, out uint clip_pas
 }
 
 [numthreads(64, 1, 1)]
-void main(uint3 tid : SV_DispatchThreadID)
+void cs_main(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
-    const Params pr = params[0];
+
+    // the one Params at byte 0, read from the raw bytes
+    Params pr;
+    [unroll]
+    for (int k = 0; k < 16; ++k) {
+        pr.unskinned[k] = asfloat(params.Load(OFF_P_UNSKINNED + k * 4));
+        pr.proj[k] = asfloat(params.Load(OFF_P_PROJ + k * 4));
+    }
+    pr.material = read_material(0);
+    pr.lights = read_lights(0);
+    pr.side = float2(asfloat(params.Load(OFF_P_SIDE)), asfloat(params.Load(OFF_P_SIDE + 4)));
+    pr.offset = float2(asfloat(params.Load(OFF_P_OFFSET)), asfloat(params.Load(OFF_P_OFFSET + 4)));
+    pr.tex_w = asfloat(params.Load(OFF_P_TEX_W));
+    pr.tex_h = asfloat(params.Load(OFF_P_TEX_H));
+    pr.lit = params.Load(OFF_P_LIT);
+    pr.cull = params.Load(OFF_P_CULL);
+    pr.sky = params.Load(OFF_P_SKY);
+    pr.vertex_alpha_blended = params.Load(OFF_P_VERTEX_ALPHA_BLENDED);
+    pr.unlit_rgb = read_f3(0, OFF_P_UNLIT_RGB);
+    pr.vertex_count = params.Load(OFF_P_VERTEX_COUNT);
+    pr.joint_count = params.Load(OFF_P_JOINT_COUNT);
     if (i >= pr.vertex_count)
         return;
 
     ClipVertex o;
     uint cp;
-    skin_vertex(neutral[i], pr, o, cp);
-    out_clip[i] = o;
-    out_past[i] = cp;
+    skin_vertex(read_neutral(i), pr, o, cp);
+    write_clip(i, o);
+    out_past.Store(i * 4, cp);
 }
 
 #endif // STAGE_CS

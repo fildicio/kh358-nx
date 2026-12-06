@@ -254,6 +254,7 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
 
 int khdays_hd_nx_sync(const KhdaysFramePackage *p)
 {
+    static uint32_t said;
     const int count = khdays_textures_replacements();
     const uint32_t entries = count < 0 ? 0u : (uint32_t)count < TABLE ? (uint32_t)count : TABLE;
     uint64_t left;
@@ -355,6 +356,14 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         }
     }
     check_elements(p, entries);
+    if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
+        uint32_t on_card = 0;
+        for (uint32_t id = 0; id < entries; ++id) {
+            on_card += places[id] != NOWHERE;
+        }
+        log_present("hd: the GPU's replacement graphics %.1f MB used of %.1f MB, %u pictures on the card",
+                    (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card);
+    }
     return 1;
 }
 

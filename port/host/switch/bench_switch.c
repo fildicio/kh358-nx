@@ -25,6 +25,7 @@ static const KhdaysBenchStep steps[] = {
     {"cache",                 0, 1, 0, 0, 0, 0, 1, 0, 0},
     {"cutout",                0, 1, 0, 0, 0, 0, 0, 1, 0},
     {"lean+cache+cutout",     0, 1, 0, 0, 0, 1, 1, 1, 0},
+    {"no HD texel reads",     4, 1, 2, 0, 2, 1, 1, 1, 0},
     {"decode off",            4, 0, 0, 0, 0, 0, 0, 1, 0},
     {"DS slim plain",         4, 1, 0, 2, 0, 1, 1, 1, 0},
     {"no second draws",       4, 1, 0, 4, 0, 1, 1, 1, 0},

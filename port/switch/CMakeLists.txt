@@ -232,6 +232,15 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
     COMMENT "dksh: present_easu.frag")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/present_movie.frag.dksh" "${DKSH_DIR}/present_movie_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/present_movie.frag.dksh"
+            --header "${DKSH_DIR}/present_movie_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: present_movie.frag")
 # The overlay screens' pair (screens_deko3d.cpp): a quad in clip space, its texture place and its
 # modulated colour, the blend state bound per draw by the facade.
 add_custom_command(
@@ -277,6 +286,7 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
 endforeach()
 add_custom_target(khdays-dksh DEPENDS
     "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_easu.frag.dksh"
+    "${DKSH_DIR}/present_movie.frag.dksh"
     "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay.frag.dksh" ${KHDAYS_GPU_DKSH})
 
 # --- The libraries, as the PC build shapes them (port/CMakeLists.txt), portable as they are ---
@@ -541,6 +551,8 @@ add_executable(khdays_nro
     ../host/screens/shop_screen.c
     ../host/screens/modern_pause.c
     ../host/screens/kh2_seq.cpp
+    # the HD videos' subtitles (movies/movie_subtitles.c), drawn over the video by screens_deko3d.cpp
+    ../host/movies/movie_subtitles.c
     ../host/net/net_stub.c
     # ui: the port's own presentation, described here and composed by the CPU compose
     ../ui/elements.c
@@ -629,7 +641,7 @@ add_executable(khdays_nro
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c
     ../host/switch/devices_switch.c
-    ../host/switch/movie_hd_stub.c
+    ../host/switch/movie_hd_switch.c
     ../host/switch/host_stubs.c
     ../host/switch/diag_stub.c
     ../host/switch/io_guard_stub.c
@@ -677,9 +689,14 @@ list(FILTER KHDAYS_DEKO3D_OPTIONS EXCLUDE REGEX "khdays_gcc")
 set_property(TARGET deko3d_patched PROPERTY COMPILE_OPTIONS "${KHDAYS_DEKO3D_OPTIONS}")
 
 add_dependencies(khdays_nro khdays-dksh)
+# the HD videos' decoder (movie_hd_switch.c): FFmpeg's own static libraries, the portlibs' switch-ffmpeg
+# (built --enable-gpl; THIRD_PARTY_NOTICES.md). Its whole static closure, in one linker group: the
+# pieces it was built with depend on each other both ways (freetype and harfbuzz)
 target_link_libraries(khdays_nro PRIVATE
     khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
+    -Wl,--start-group avformat avcodec swresample avutil dav1d ass fribidi harfbuzz freetype png16 z bz2 -Wl,--end-group
+    m
     deko3d_patched nx)
 # Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an
 # undefined-symbol root is what keeps it for scripts/check-switch-tls.py.

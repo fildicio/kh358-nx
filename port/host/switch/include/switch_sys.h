@@ -153,6 +153,10 @@ typedef struct {
     int seq_3d;   /* seq_async: the HUD's 3D sequence programs drawn on the CPU, raster3d reads one texel each */
     int seq_tiles; /* seq_3d: their polygons on raster3d's tiles only where the pictures' visible texels reach */
     int hd_pic_split; /* the HD picture's plain tiles by onescreen_lean.comp, the rest by onescreen.comp; 2: ab */
+    int movies;           /* 1: the HD videos play in the movies' places (KHDAYS_HOST_MOVIES_HD); 0: the DS's own */
+    int hd_movie_hw;      /* 1: the HD video's picture decodes on NVDEC when the console has it (plan B; software only now) */
+    int hd_movie_threads; /* the software decoder's frame threads, 1..4 */
+    int hd_movie_sound;   /* 1: the videos' own sound is played; 0: the picture alone */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

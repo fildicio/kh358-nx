@@ -27,6 +27,7 @@
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
 #include "present_easu_frag_dksh.h"
+#include "present_movie_frag_dksh.h"
 
 /* runtime/mods/textures.c: its replacement blocks must still be the zeroes BSS left them when
  * the display comes up -- one console run met junk in the first at its first texture, so the
@@ -39,8 +40,12 @@ constexpr unsigned NumFramebuffers = 2;
 constexpr unsigned NumStaging = 3; /* the GPU may still be reading one while another is filled */
 constexpr unsigned ScreenW = 256, ScreenH = 192;
 constexpr unsigned PictureMaxW = 768; /* the one-screen picture's widest (KHDAYS_GPU2D_MAX_COLUMNS) */
+constexpr unsigned MovieMaxW = 1280, MovieMaxH = 720; /* the HD videos are all 720p (movie_hd_switch.c) */
 constexpr unsigned ScreenBytes = ScreenW * ScreenH * 4;
-constexpr unsigned StagingBytes = PictureMaxW * ScreenH * 4; /* one one-picture, wider than two screens */
+/* a staging slot holds either the two screens (or the one picture) or a movie's NV12 frame: its
+ * luma rows `pitch` bytes apart (up to a little past the width) and chroma half height, so 2 bytes
+ * a pixel leaves room for any pitch the decoder keeps */
+constexpr unsigned StagingBytes = MovieMaxW * MovieMaxH * 2;
 constexpr unsigned PerFrameCmdSize = 0x20000; /* a frame's own list: the picture's draws and the overlay screens' too */
 
 struct Vertex {
@@ -77,13 +82,21 @@ struct Present {
     dk::Image screens[2]; /* the DS's two screens, 256x192 BGRA8 */
     dk::Image picture;   /* the one-screen picture, up to PictureMaxW x 192 BGRA8 */
     dk::Image backdrop;   /* 1x1 black, behind them */
+    dk::Image movie_luma, movie_chroma; /* the HD video's NV12 planes (khdays_present_movie), kept */
     dk::Fence fences[NumStaging] = {};
     dk::Shader vertex, fragment;
     dk::Shader easu; /* settings.ini upscale = fsr: FSR 1's EASU grows the GPU's picture */
+    dk::Shader movie_frag; /* the HD video's: its NV12 planes to RGB, its fade (present_movie.frag) */
     bool easu_said = false;
     uint32_t width = 1280, height = 720;
     bool big = false; /* hd_picture: 1080p framebuffers, cropped to 720p handheld (follow_mode) */
     const DkImage *gpu_pictures[2] = {}; /* what descriptors 4 and 5 view (khdays_present_one_gpu) */
+    /* the HD video on screen now (khdays_present_movie): its kept picture's shape and the overlays'
+     * clock (screens_deko3d.cpp draws its subtitles and pause over it) */
+    bool movie_on = false;
+    int movie_w = 0, movie_h = 0;
+    float movie_level = 1.0f;
+    double movie_time = 0.0, movie_fps = 0.0;
     unsigned staging_next = 0;
     unsigned frames = 0; /* presented; every so often one line of it reaches the SD */
     uint64_t stage_total[4], stage_max[4]; /* each stage's cost, since the SD's last report of it */
@@ -239,18 +252,23 @@ extern "C" int khdays_present_log_commit(int force)
 constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
 constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
-/* the screens, the backdrop, the picture, then the GPU's two pictures; the samplers: nearest, linear */
-constexpr uint32_t kDescriptors = 6;
+/* the screens, the backdrop, the picture, then the GPU's two pictures, the movie's luma and chroma;
+ * the samplers: nearest, linear */
+constexpr uint32_t kDescriptors = 8;
 constexpr uint32_t kSamplerOffset = kDescriptorsOffset + kDescriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
 /* EASU's uniforms (present_easu.frag.glsl): the picture's used texels, pushed in each frame's list */
 constexpr uint32_t kUniformOffset =
     (kSamplerOffset + 2 * DK_SAMPLER_DESCRIPTOR_ALIGNMENT + DK_UNIFORM_BUF_ALIGNMENT - 1) & ~(DK_UNIFORM_BUF_ALIGNMENT - 1);
 constexpr uint32_t kUniformSize = DK_UNIFORM_BUF_ALIGNMENT;
+/* the HD video's fade (present_movie.frag.glsl), one per staging slot: the GPU may still be reading
+ * one frame's while the next is recorded */
+constexpr uint32_t kMovieUniformOffset = kUniformOffset + kUniformSize;
+constexpr uint32_t kMovieUniformSize = DK_UNIFORM_BUF_ALIGNMENT;
 /* the GPU's own time for present_one_gpu's draws (khdays_present_one_gpu): {value, timestamp} reports, a start and an
  * end for each staging slot's command memory, in the stamps block below (GPU-uncached, as the others' stamps: the CPU
  * reads them once that slot's fence is signalled) */
 constexpr uint32_t kStampBytes = 32;
-constexpr uint32_t kCmdmemStaticOffset = (kUniformOffset + kUniformSize + 0xfff) & ~0xfffu;
+constexpr uint32_t kCmdmemStaticOffset = (kMovieUniformOffset + NumStaging * kMovieUniformSize + 0xfff) & ~0xfffu;
 constexpr uint32_t kCmdmemFrameOffset = kCmdmemStaticOffset + PerFrameCmdSize;
 constexpr uint32_t kDataPoolSize = kCmdmemFrameOffset + NumStaging * PerFrameCmdSize;
 
@@ -463,7 +481,8 @@ int khdays_present_init(void)
     present.static_cmdbuf.addMemory(present.pool_data, kCmdmemStaticOffset, PerFrameCmdSize);
     if (!load_shader(present_vert_dksh, present_vert_dksh_size, present.vertex, code_offset) ||
         !load_shader(present_frag_dksh, present_frag_dksh_size, present.fragment, code_offset) ||
-        !load_shader(present_easu_frag_dksh, present_easu_frag_dksh_size, present.easu, code_offset)) {
+        !load_shader(present_easu_frag_dksh, present_easu_frag_dksh_size, present.easu, code_offset) ||
+        !load_shader(present_movie_frag_dksh, present_movie_frag_dksh_size, present.movie_frag, code_offset)) {
         fprintf(stderr, "present: a shader module would not load\n");
         return 0;
     }
@@ -474,6 +493,7 @@ int khdays_present_init(void)
      * 16.6 MB docked), and a pool too small aborts in dkImageInitialize when the images run off its
      * end. */
     dk::ImageLayout layout_screen, layout_picture, layout_backdrop, layout_framebuffer;
+    dk::ImageLayout layout_movie_luma, layout_movie_chroma;
     {
         dk::ImageLayoutMaker{present.device}
             .setFormat(DkImageFormat_BGRA8_Unorm)
@@ -487,6 +507,16 @@ int khdays_present_init(void)
             .setFormat(DkImageFormat_BGRA8_Unorm)
             .setDimensions(1, 1)
             .initialize(layout_backdrop);
+        /* the HD video's NV12 planes (khdays_present_movie): the luma at the videos' own 1280x720
+         * (all are 720p), the chroma half each way (RG8: two bytes a texel) */
+        dk::ImageLayoutMaker{present.device}
+            .setFormat(DkImageFormat_R8_Unorm)
+            .setDimensions(MovieMaxW, MovieMaxH)
+            .initialize(layout_movie_luma);
+        dk::ImageLayoutMaker{present.device}
+            .setFormat(DkImageFormat_RG8_Unorm)
+            .setDimensions(MovieMaxW / 2, MovieMaxH / 2)
+            .initialize(layout_movie_chroma);
         dk::ImageLayoutMaker{present.device}
             .setFlags(DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_HwCompression)
             .setFormat(DkImageFormat_RGBA8_Unorm)
@@ -503,6 +533,8 @@ int khdays_present_init(void)
     const uint32_t screens_at[2] = {place(layout_screen), place(layout_screen)};
     const uint32_t picture_at = place(layout_picture);
     const uint32_t backdrop_at = place(layout_backdrop);
+    const uint32_t movie_luma_at = place(layout_movie_luma);
+    const uint32_t movie_chroma_at = place(layout_movie_chroma);
     uint32_t framebuffers_at[NumFramebuffers];
     for (unsigned i = 0; i < NumFramebuffers; ++i) {
         framebuffers_at[i] = place(layout_framebuffer);
@@ -518,6 +550,8 @@ int khdays_present_init(void)
     }
     present.picture.initialize(layout_picture, present.pool_images, picture_at);
     present.backdrop.initialize(layout_backdrop, present.pool_images, backdrop_at);
+    present.movie_luma.initialize(layout_movie_luma, present.pool_images, movie_luma_at);
+    present.movie_chroma.initialize(layout_movie_chroma, present.pool_images, movie_chroma_at);
 
     /* the swapchain's images, each with a list that binds it */
     {
@@ -548,6 +582,19 @@ int khdays_present_init(void)
         }
         {
             dk::ImageView view{present.picture};
+            ((dk::ImageDescriptor *)at)->initialize(view, false, false);
+            at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+        }
+        /* the HD video's NV12 planes (khdays_present_movie): descriptors 6 and 7 (4 and 5 are the
+         * GPU pictures', written the same lazy way in khdays_present_one_gpu) */
+        at = (uint8_t *)present.pool_data.getCpuAddr() + kDescriptorsOffset + 6 * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+        {
+            dk::ImageView view{present.movie_luma};
+            ((dk::ImageDescriptor *)at)->initialize(view, false, false);
+            at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+        }
+        {
+            dk::ImageView view{present.movie_chroma};
             ((dk::ImageDescriptor *)at)->initialize(view, false, false);
             at += DK_IMAGE_DESCRIPTOR_ALIGNMENT;
         }
@@ -625,6 +672,7 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     side_by_side = side != 0;
     follow_mode();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
+    present.movie_on = false; /* no video on screen: the overlays' hook draws nothing over this */
     /* the quads at the display's size now (khdays_present_one rewrites the first two) */
     build_vertices((Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset));
     /* a fault's own report is the next present's abort, which would take this line with it --
@@ -754,6 +802,7 @@ void khdays_present_one(const void *picture, int columns)
     }
     follow_mode();
     one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
+    present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
@@ -877,6 +926,7 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     }
     follow_mode();
     one_columns = columns;
+    present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
@@ -1029,6 +1079,196 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
         for (int i = 0; i < 4; ++i) {
             present.stage_total[i] = present.stage_max[i] = 0;
         }
+    }
+    return 1;
+}
+
+/* The HD video in a movie's place (movie_hd_switch.c): its NV12 picture at `w` x `h`, the luma rows
+ * `pitch` bytes apart (chroma half height, the same pitch), uploaded to the pool's kept images and
+ * drawn as one quad letterboxed over the backdrop, its fade `level` (1 full, 0 black) in the
+ * fragment stage (present_movie.frag.glsl: the PC's BT709 texture and darken() do the same).
+ * Called with `luma` NULL it draws the kept picture again -- the last one stays on screen while the
+ * game's movie finishes, as the PC's window keeps its texture. The overlay pass runs over it
+ * (screens_deko3d.cpp): the video's subtitles and its pause panel, the PC window's draw_hd_movie
+ * and draw_movie_pause. Everything else is khdays_present_one's: the staging cycle, the same lists
+ * and states, the same fence-then-flush. */
+int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int pitch,
+                         float level, double time, double fps)
+{
+    const unsigned staging = present.staging_next;
+    int target;
+    uint64_t stage_tick = armGetSystemTick();
+    uint64_t stage_ns[4];
+    if (!present.ready) {
+        return 0;
+    }
+    if (luma != nullptr) {
+        /* the newest picture: kept in the pool's images, drawn again by the calls with none */
+        if (chroma == nullptr || w <= 0 || h <= 0 || (unsigned)w > MovieMaxW || (unsigned)h > MovieMaxH ||
+            pitch < w || (uint64_t)pitch * (uint64_t)h * 3 / 2 > StagingBytes) {
+            static bool said;
+            if (!said) {
+                said = true;
+                log_present("present: the HD video's picture %dx%d pitch %d does not fit the pool", w, h, pitch);
+            }
+            return 0;
+        }
+        present.movie_w = w;
+        present.movie_h = h;
+        present.movie_level = level;
+        present.movie_time = time;
+        present.movie_fps = fps;
+    } else if (present.movie_w == 0) {
+        return 0; /* none shown yet: nothing kept to draw */
+    }
+    present.movie_on = true;
+    one_columns = 0; /* no touch map: the video fills the window while its pause takes the pad */
+    follow_mode();
+    if (present.queue.isInErrorState()) {
+        log_present("present: the queue is in its error state at frame %u", present.frames);
+    }
+    present.staging_next = (staging + 1) % NumStaging;
+    present.queue.waitFence(present.fences[staging]);
+    stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    if (luma != nullptr) {
+        uint8_t *slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
+        const size_t luma_bytes = (size_t)pitch * (size_t)h;
+        memcpy(slot, luma, luma_bytes);
+        memcpy(slot + luma_bytes, chroma, luma_bytes / 2); /* chroma: half the rows, the same pitch */
+    }
+
+    target = present.queue.acquireImage(present.swapchain);
+    stage_ns[1] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.submitCommands(present.framebuffer_lists[target]);
+
+    present.cmdbuf.clear();
+    present.cmdbuf.addMemory(present.pool_data, kCmdmemFrameOffset + staging * PerFrameCmdSize, PerFrameCmdSize);
+    {
+        dk::RasterizerState rasterizer{};
+        rasterizer.setCullMode(DkFace_None);
+        dk::ColorState color{};
+        dk::ColorWriteState color_write{};
+        const DkShader *backdrop_shaders[2] = {&present.vertex, &present.fragment};
+        const DkShader *movie_shaders[2] = {&present.vertex, &present.movie_frag};
+        const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
+        const DkResHandle movie_handles[2] = {dkMakeTextureHandle(6, 1), dkMakeTextureHandle(7, 1)};
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        const float iw = (float)present.movie_w, ih = (float)present.movie_h;
+        /* the video kept whole and centred over the backdrop, as the one picture is */
+        const float scale = present.width / iw < present.height / ih ? present.width / iw : present.height / ih;
+        const float px0 = ((float)present.width - iw * scale) / 2.0f;
+        const float py0 = ((float)present.height - ih * scale) / 2.0f;
+        const float x0 = px0 / present.width * 2.0f - 1.0f;
+        const float y0 = 1.0f - py0 / present.height * 2.0f;
+        const float x1 = (px0 + iw * scale) / present.width * 2.0f - 1.0f;
+        const float y1 = 1.0f - (py0 + ih * scale) / present.height * 2.0f;
+        const float level[4] = {present.movie_level, 0.0f, 0.0f, 0.0f};
+        const DkGpuAddr uniforms = present.pool_data.getGpuAddr() + kMovieUniformOffset +
+                                   staging * kMovieUniformSize;
+        present.cmdbuf.setViewports(0, {{0.0f, 0.0f, (float)present.width, (float)present.height, 0.0f, 1.0f}});
+        present.cmdbuf.setScissors(0, {{0, 0, present.width, present.height}});
+        present.cmdbuf.bindRasterizerState(rasterizer);
+        present.cmdbuf.bindColorState(color);
+        present.cmdbuf.bindColorWriteState(color_write);
+        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset, sizeof(Vertex) * 18);
+        present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
+        present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
+        present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, kDescriptors);
+        present.cmdbuf.bindSamplerDescriptorSet(present.pool_data.getGpuAddr() + kSamplerOffset, 2);
+
+        /* the backdrop over what the last frame left, then the video over it (the bars stay black:
+         * nothing here clears -- dkCmdBufClear leaks control memory in stock deko3d 0.5.0) */
+        present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, backdrop_shaders});
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &backdrop_handle});
+        vertices[0] = Vertex{-1.0f, -1.0f, 0.0f, 0.0f};
+        vertices[1] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[2] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        vertices[3] = Vertex{1.0f, -1.0f, 1.0f, 0.0f};
+        vertices[4] = Vertex{1.0f, 1.0f, 1.0f, 1.0f};
+        vertices[5] = Vertex{-1.0f, 1.0f, 0.0f, 1.0f};
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 0, 0);
+
+        vertices[6] = Vertex{x0, y0, 0.0f, 0.0f};
+        vertices[7] = Vertex{x1, y0, 1.0f, 0.0f};
+        vertices[8] = Vertex{x0, y1, 0.0f, 1.0f};
+        vertices[9] = Vertex{x1, y0, 1.0f, 0.0f};
+        vertices[10] = Vertex{x1, y1, 1.0f, 1.0f};
+        vertices[11] = Vertex{x0, y1, 0.0f, 1.0f};
+        if (luma != nullptr) {
+            /* the picture's planes, uploaded and made visible before the draw reads them (the pitch
+             * is the row stride DkCopyBuf wants in bytes) */
+            const uint64_t luma_bytes = (uint64_t)pitch * (uint64_t)h;
+            const DkGpuAddr staging_gpu = present.pool_data.getGpuAddr() + kStagingOffset + staging * StagingBytes;
+            dk::ImageView luma_view{present.movie_luma};
+            dk::ImageView chroma_view{present.movie_chroma};
+            present.cmdbuf.copyBufferToImage({staging_gpu, (uint32_t)pitch, (uint32_t)h}, luma_view,
+                                             {0, 0, 0, (uint32_t)w, (uint32_t)h, 1}, 0);
+            present.cmdbuf.copyBufferToImage({staging_gpu + luma_bytes, (uint32_t)pitch, (uint32_t)(h / 2)},
+                                             chroma_view, {0, 0, 0, (uint32_t)(w / 2), (uint32_t)(h / 2), 1}, 0);
+            present.cmdbuf.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
+        }
+        present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, movie_shaders});
+        present.cmdbuf.bindUniformBuffer(DkStage_Fragment, 0, uniforms, kMovieUniformSize);
+        present.cmdbuf.pushConstants(uniforms, kMovieUniformSize, 0, sizeof(level), level);
+        present.cmdbuf.bindTextures(DkStage_Fragment, 0, {2, movie_handles});
+        present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
+
+        /* the port's overlay screens over the video (screens_deko3d.cpp): its subtitles and pause,
+         * and the camp and the rest as ever. One list and one fence cover both */
+        khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
+                               present.framebuffers[target], staging);
+        present.queue.submitCommands(present.cmdbuf.finishList());
+    }
+    stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);
+    stage_tick = armGetSystemTick();
+    present.queue.signalFence(present.fences[staging], true); /* a signal alone does not submit */
+    present.queue.flush();
+    present.queue.presentImage(present.swapchain, target);
+    stage_ns[3] = armTicksToNs(armGetSystemTick() - stage_tick);
+    for (int i = 0; i < 4; ++i) {
+        present.stage_total[i] += stage_ns[i];
+        if (stage_ns[i] > present.stage_max[i]) {
+            present.stage_max[i] = stage_ns[i];
+        }
+    }
+    if (++present.frames % 120 == 0) {
+        log_present("present: %u frames, fence %.1f(%.0f) acquire %.1f(%.0f) build %.1f(%.0f) "
+                    "put %.1f(%.0f) ms, the HD video at %dx%d",
+                    present.frames,
+                    present.stage_total[0] / 3.0e8, present.stage_max[0] / 1.0e6,
+                    present.stage_total[1] / 3.0e8, present.stage_max[1] / 1.0e6,
+                    present.stage_total[2] / 3.0e8, present.stage_max[2] / 1.0e6,
+                    present.stage_total[3] / 3.0e8, present.stage_max[3] / 1.0e6,
+                    present.movie_w, present.movie_h);
+        for (int i = 0; i < 4; ++i) {
+            present.stage_total[i] = present.stage_max[i] = 0;
+        }
+    }
+    return 1;
+}
+
+/* What khdays_present_movie shows now (screens_deko3d.cpp's overlays draw over it). */
+int khdays_present_movie_state(double *time, double *fps, int *w, int *h, float *level)
+{
+    if (!present.movie_on) {
+        return 0;
+    }
+    if (time != nullptr) {
+        *time = present.movie_time;
+    }
+    if (fps != nullptr) {
+        *fps = present.movie_fps;
+    }
+    if (w != nullptr) {
+        *w = present.movie_w;
+    }
+    if (h != nullptr) {
+        *h = present.movie_h;
+    }
+    if (level != nullptr) {
+        *level = present.movie_level;
     }
     return 1;
 }

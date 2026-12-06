@@ -138,6 +138,10 @@ static KhdaysSwitchSettings settings = {
     1,   /* seq_3d: the HUD's 3D sequences (the examine mark) drawn on the CPU, one texel read on the GPU */
     1,   /* seq_tiles: seq_3d's polygons computed only on the tiles their visible texels reach */
     1,   /* hd_pic_split: the picture's plain tiles by a small shader of their own */
+    1,   /* movies: the HD videos in the movies' places (hd_cutscenes' whole point); the ini turns it off */
+    0,   /* hd_movie_hw: NVDEC not wired yet, the picture decodes in software */
+    2,   /* hd_movie_threads: the software decoder's frame threads */
+    1,   /* hd_movie_sound: the videos' own sound is played */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -221,6 +225,10 @@ static const char settings_default_file[] =
     "seq_3d = on            # on: the HUD's 3D sequences (the examine triangle/\"?\") drawn once on the CPU at half resolution, the GPU reads one texel; off: every quad on the GPU (slow)\n"
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
+    "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
+    "hd_movie_hw = off      # on: the HD video decodes on NVDEC when the console has it (not wired yet: software decode either way)\n"
+    "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
+    "hd_movie_sound = on    # on: the videos' own sound is played; off: the picture alone\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
@@ -422,6 +430,20 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.hd_pic_split);
         }
+    } else if (strcasecmp(key, "movies") == 0) {
+        if (strcasecmp(value, "hd") == 0) {
+            settings.movies = 1;
+        } else if (strcasecmp(value, "ds") == 0) {
+            settings.movies = 0;
+        } else {
+            log_present("settings: movies: \"%s\" should be hd or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "hd_movie_hw") == 0) {
+        read_switch(key, value, &settings.hd_movie_hw);
+    } else if (strcasecmp(key, "hd_movie_threads") == 0) {
+        read_number(key, value, 1, 4, &settings.hd_movie_threads);
+    } else if (strcasecmp(key, "hd_movie_sound") == 0) {
+        read_switch(key, value, &settings.hd_movie_sound);
     } else if (strcasecmp(key, "hd_2d_text") == 0) {
         read_switch(key, value, &settings.hd_2d_text);
     } else if (strcasecmp(key, "hd_2d_drop") == 0) {

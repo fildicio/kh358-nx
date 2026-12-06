@@ -6,6 +6,7 @@
 #include "../app/host.h"
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
+#include "../movies/movie_hd.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
 #include "switch_sys.h"
@@ -13,6 +14,8 @@
 #include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/movies/movie_hd.h"
+#include "../../runtime/movies/scene_trace.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -45,6 +48,7 @@ void khdays_devices_switch_init(void);
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static KhdaysInputSnapshot input;
 static KhdaysPressEdges edges, edges_field;
+static uint16_t movie_taps; /* pressed since the movie's last look, let go or not (media_host_presses) */
 
 /* The plain two-screen frames of khdays_host_present (the packages' fallback, and all there is
  * before khdays_host_start has run): three deep, the game fills the next one and never waits (a
@@ -255,6 +259,9 @@ static void poll_input(void)
             log_present("pad: %04x pressed, %04x held", pressed_now, snapshot.ds_buttons);
         }
         was_held = snapshot.ds_buttons;
+        pthread_mutex_lock(&input_lock);
+        movie_taps |= pressed_now; /* a press let go between two of the movie's looks must not be lost */
+        pthread_mutex_unlock(&input_lock);
     }
     pthread_mutex_lock(&input_lock);
     khdays_press_edges_note(&edges, input.ds_buttons, snapshot.ds_buttons);
@@ -264,6 +271,19 @@ static void poll_input(void)
     khdays_press_edges_note(&edges_field, input.ds_buttons_field, snapshot.ds_buttons_field);
     input = snapshot;
     pthread_mutex_unlock(&input_lock);
+}
+
+/* The movie's presses (khdays_media_host_presses' `taps`): the buttons pressed since the last take,
+ * even those let go again between two of its looks -- the pad is polled far less often than the
+ * video's pause samples. */
+static uint16_t take_movie_taps(void)
+{
+    uint16_t taps;
+    pthread_mutex_lock(&input_lock);
+    taps = movie_taps;
+    movie_taps = 0;
+    pthread_mutex_unlock(&input_lock);
+    return taps;
 }
 
 /* The window's thread: presents each newest frame at the display's refresh, and keeps the pad
@@ -389,6 +409,37 @@ static void *window_thread(void *unused)
             extern void khdays_cine_screen_buttons(uint16_t buttons);
             extern int khdays_cinelist_seen(void);
             khdays_cine_screen_buttons((uint16_t)khdays_cinelist_seen());
+        }
+        { /* the HD video in a movie's place (runtime/movies/movie_hd.h), as the PC's event loop:
+           * its end watched for and START passed on (the game is held and reads no pad), its
+           * picture shown at the display's refresh whether or not the game sends frames */
+            const int movie = khdays_movie_hd_running();
+            const int monologue = !movie && khdays_monologue_running();
+            if (movie) {
+                khdays_movie_hd_poll();
+            }
+            if (movie || monologue) {
+                khdays_media_host_presses(khdays_host_buttons(), take_movie_taps(), monologue);
+            }
+            if (khdays_movie_hd_showing()) {
+                KhdaysHdPicture picture;
+                /* the newest picture due, or the kept one drawn again (its overlays on time) */
+                if (khdays_hd_picture_begin(&picture)) {
+                    khdays_present_movie(picture.luma, picture.chroma, picture.width, picture.height,
+                                         picture.pitch, picture.level, picture.time, picture.fps);
+                    khdays_hd_picture_done();
+                } else {
+                    khdays_present_movie(NULL, NULL, 0, 0, 0, 0.0f, 0.0, 0.0);
+                }
+                /* the game is held behind the video: its frames pass by uncomposed, and its wake
+                 * is answered at once (the next pass is the next video picture's draw) */
+                if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
+                    package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+                }
+                atomic_exchange(&frame_new, 0);
+                ++presents;
+                continue;
+            }
         }
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
             /* the newest finished package: the swap hands the one the window held back to the
@@ -622,10 +673,14 @@ int khdays_host_frame_scale(void)
 
 int khdays_host_graphics_flags(void)
 {
-    /* the DS's own movies; the HD videos' decoder is not the PC's. One screen: the composer is in,
+    /* movies = hd (settings.ini): the HD videos play in the movies' places (movie_hd.c's state machine
+     * over movie_hd_switch.c's decoder); ds keeps the game's own pictures. One screen: the composer is in,
      * and the game's one-screen fallback pages (newgame.c's language, charselect.c's DS pages) are
      * left to the window -- the composition's rules place them (onescreen.c's shapes). */
-    int flags = one_screen_on() ? (KHDAYS_HOST_MOVIES_DS | KHDAYS_HOST_ONE_SCREEN) : KHDAYS_HOST_MOVIES_DS;
+    int flags = khdays_switch_settings()->movies ? KHDAYS_HOST_MOVIES_HD : KHDAYS_HOST_MOVIES_DS;
+    if (one_screen_on()) {
+        flags |= KHDAYS_HOST_ONE_SCREEN;
+    }
     /* the mods' models and textures: only raster3d_deko3d.c draws them (gpu3d.c leaves a mod's model
      * out), so only while the one-screen picture's 3D is the GPU's */
     const KhdaysSwitchSettings *settings = khdays_switch_settings();

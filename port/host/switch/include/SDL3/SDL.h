@@ -349,6 +349,8 @@ size_t SDL_strlen(const char *text);
 int SDL_strncmp(const char *a, const char *b, size_t length);
 char *SDL_strtok_r(char *text, const char *delim, char **rest);
 float SDL_fabsf(float x);
+double SDL_fabs(double x);
+double SDL_floor(double x);
 float SDL_cosf(float x);
 float SDL_sinf(float x);
 float SDL_roundf(float x);

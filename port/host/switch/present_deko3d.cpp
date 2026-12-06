@@ -109,10 +109,45 @@ struct Present {
 
 Present present;
 
-/* present60 (job 8): the last finished picture kept, re-shown between game frames (khdays_present_again) to
- * present a picture every VBlank -- frame doubling, so the swapchain and pacing run at 60 with no visual change */
+/* present60 (job 8): the last finished one-screen picture kept, re-shown on each display VBlank no new picture
+ * reached (khdays_present_again) -- frame doubling, so the swapchain and pacing run at 60 with no visual change.
+ * The GPU path keeps only where its picture is (the image, its slot and its `done` fence: the one-screen pass
+ * waits on that fence before drawing into the slot again, so a re-present re-signals it); the CPU path, its
+ * pixels. The two-screen and video paths drop the kept picture: they are never re-shown. */
+enum { KeptNone, KeptCpu, KeptGpu };
 static uint8_t present_kept[PictureMaxW * ScreenH * 4];
-static int present_kept_columns;
+static struct {
+    int kind;
+    int columns;
+    const DkImage *image;
+    int image_w, image_h, slot, scale;
+    DkFence *done;
+    bool clip_on;
+    float clip[4];
+    bool again; /* a re-present in progress: what it shows is not a new picture to keep */
+    uint64_t last_tick; /* the last present's, of any kind */
+    bool vsync_tried, vsync_ok;
+    ViDisplay display;
+    Event vsync;
+    unsigned vblanks, real, repeats, skipped;
+    double longest_ms;
+} p60;
+
+/* Any present: the gap since the one before (the pacing log's longest), and a real picture counted. */
+static void p60_note_present(void)
+{
+    const uint64_t now = armGetSystemTick();
+    if (p60.last_tick != 0) {
+        const double gap = (double)armTicksToNs(now - p60.last_tick) / 1.0e6;
+        if (gap > p60.longest_ms) {
+            p60.longest_ms = gap;
+        }
+    }
+    p60.last_tick = now;
+    if (!p60.again) {
+        ++p60.real;
+    }
+}
 
 /* Whether a line reached the card's file that the card has not been told of. */
 static std::atomic<bool> log_dirty{false};
@@ -659,6 +694,11 @@ void khdays_present_stop(void)
         return;
     }
     present.queue.waitIdle();
+    if (p60.vsync_ok) {
+        eventClose(&p60.vsync);
+        viCloseDisplay(&p60.display);
+        p60.vsync_ok = false;
+    }
 }
 
 void khdays_present_frame(const void *upper, const void *lower)
@@ -676,6 +716,8 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     }
     side_by_side = side != 0;
     follow_mode();
+    p60.kind = KeptNone; /* the two screens: nothing for present60 to re-show */
+    p60_note_present();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
     present.movie_on = false; /* no video on screen: the overlays' hook draws nothing over this */
     /* the quads at the display's size now (khdays_present_one rewrites the first two) */
@@ -807,10 +849,16 @@ void khdays_present_one(const void *picture, int columns)
     }
     follow_mode();
     one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
-    if (picture != present_kept) { /* not a re-present of the kept one (khdays_present_again) */
-        memcpy(present_kept, picture, (size_t)columns * ScreenH * 4);
-        present_kept_columns = columns;
+    if (!p60.again) {
+        /* a new CPU picture: kept only while present60 can re-show it (the copy costs the window thread) */
+        p60.kind = KeptNone;
+        if (khdays_switch_settings()->present60) {
+            memcpy(present_kept, picture, (size_t)columns * ScreenH * 4);
+            p60.columns = columns;
+            p60.kind = KeptCpu;
+        }
     }
+    p60_note_present();
     present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
@@ -922,15 +970,64 @@ void khdays_present_one(const void *picture, int columns)
     }
 }
 
-/* present60 (job 8): re-present the last finished picture -- frame doubling, so a picture reaches the
- * display every VBlank (60) whether or not the game sent one. No visual change: the kept picture is shown
- * again through khdays_present_one (a ~0.25 ms GPU present). The window thread calls this on each VBlank
- * that no new game frame came for (window_switch.c); the `present:` log's frame count shows the pacing. */
-void khdays_present_again(void)
+/* present60 (job 8): called by the window thread whenever it wakes without a new package. On each display
+ * VBlank (the console's own vsync event, not the game's emulated count) that no picture was presented for,
+ * the kept one-screen picture is presented again: no compose, ~0.25 ms of GPU. 1 when it re-presented. */
+int khdays_present_again(void)
 {
-    if (present_kept_columns > 0) {
-        khdays_present_one(present_kept, present_kept_columns);
+    const uint64_t now = armGetSystemTick();
+    int shown = 0;
+    if (!present.ready) {
+        return 0;
     }
+    if (!p60.vsync_tried) {
+        p60.vsync_tried = true;
+        if (R_SUCCEEDED(viOpenDefaultDisplay(&p60.display))) {
+            if (R_SUCCEEDED(viGetDisplayVsyncEvent(&p60.display, &p60.vsync))) {
+                p60.vsync_ok = true;
+            } else {
+                viCloseDisplay(&p60.display);
+            }
+        }
+        log_present(p60.vsync_ok ? "present60: paced by the display's vsync event"
+                                 : "present60: no display vsync event: paced by the clock (16.7 ms)");
+    }
+    if (p60.vsync_ok) {
+        if (R_FAILED(eventWait(&p60.vsync, 0))) {
+            return 0; /* no VBlank since the last look */
+        }
+        eventClear(&p60.vsync);
+    } else if (p60.last_tick != 0 && armTicksToNs(now - p60.last_tick) < 16666667ull) {
+        return 0;
+    }
+    ++p60.vblanks;
+    /* a picture presented less than 3/4 of a refresh ago is this VBlank's own: a second one would queue behind
+     * it and push the next real picture a VBlank later */
+    if (p60.last_tick != 0 && armTicksToNs(now - p60.last_tick) < 12500000ull) {
+        ++p60.skipped;
+    } else if (p60.kind == KeptGpu) {
+        p60.again = true;
+        shown = khdays_present_one_gpu(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale,
+                                       nullptr, p60.done, p60.clip_on ? p60.clip : nullptr);
+        p60.again = false;
+    } else if (p60.kind == KeptCpu) {
+        p60.again = true;
+        khdays_present_one(present_kept, p60.columns);
+        p60.again = false;
+        shown = 1;
+    } else {
+        ++p60.skipped; /* nothing kept: the two screens, a video, or no picture yet */
+    }
+    if (shown) {
+        ++p60.repeats;
+    }
+    if (p60.vblanks >= 300u) {
+        log_present("present60: %u VBlanks: %u real, %u repeats, %u skipped, longest gap %.1f ms (%s)", p60.vblanks,
+                    p60.real, p60.repeats, p60.skipped, p60.longest_ms, p60.vsync_ok ? "vsync" : "clock");
+        p60.vblanks = p60.real = p60.repeats = p60.skipped = 0;
+        p60.longest_ms = 0.0;
+    }
+    return shown;
 }
 
 /* The GPU's one-screen picture (onescreen_deko3d.c): `columns` * `scale` x 192 * `scale` texels of `image`,
@@ -950,6 +1047,23 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     }
     follow_mode();
     one_columns = columns;
+    if (!p60.again) {
+        /* a new GPU picture: where it is kept for present60 (its pixels stay in the slot until the one-screen
+         * pass waits on `done` to draw there again) */
+        p60.kind = KeptGpu;
+        p60.image = image;
+        p60.image_w = image_w;
+        p60.image_h = image_h;
+        p60.slot = slot;
+        p60.columns = columns;
+        p60.scale = scale;
+        p60.done = done;
+        p60.clip_on = clip != nullptr;
+        if (clip != nullptr) {
+            memcpy(p60.clip, clip, sizeof(p60.clip));
+        }
+    }
+    p60_note_present();
     present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
@@ -1146,6 +1260,8 @@ int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int
         return 0; /* none shown yet: nothing kept to draw */
     }
     present.movie_on = true;
+    p60.kind = KeptNone; /* the video paces itself: present60 re-shows no game picture over it */
+    p60_note_present();
     one_columns = 0; /* no touch map: the video fills the window while its pause takes the pad */
     follow_mode();
     if (present.queue.isInErrorState()) {

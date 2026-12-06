@@ -23,8 +23,9 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side);
  * khdays_present_frame. */
 void khdays_present_one(const void *picture, int columns);
 
-/* present60 (job 8): re-present the last finished picture every VBlank (frame doubling), no visual change. */
-void khdays_present_again(void);
+/* present60 (job 8): on a display VBlank no picture was presented for, present the last one-screen picture
+ * again (frame doubling, no visual change). 1 when it re-presented. */
+int khdays_present_again(void);
 
 /* Shows the GPU's one-screen picture instead (onescreen_deko3d.c): `columns` * `scale` x 192 * `scale` texels
  * of `image` (an RGBA8 image of the same device, viewed through descriptor `slot`, 0 or 1), drawn once

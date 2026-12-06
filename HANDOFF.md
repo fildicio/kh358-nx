@@ -4616,3 +4616,4 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Sound: `follow_sound_end` treated paused time as a stall and moved to the counter clock for good. Now ignored while paused.
 - Subtitles drew as a black bar: `screens_deko3d.cpp` cached `blend_known` across passes, but the video draw binds no-blend first. Reset per pass.
 - Old log: `present.log.prev130`; NRO backup `khdays.nro.bak-0f7b1c6e`.
+- 547d7587: sound stopped after ~0.7 s: `track_room` compared the running `put` total with the wrapped `read` index. Now uses masked write-read. Run log prev131.

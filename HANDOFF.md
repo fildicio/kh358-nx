@@ -4607,3 +4607,5 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - 6 Dec hardware (present.log.prev128): hd_pic_split works, no faults. Picture off/on: 8.79/7.67 (91% plain),
   9.66/7.44 (63%), ~10.0/9.2-9.7 (52%): 0.3-2 ms saved. The SD now `hd_pic_split = on`, and runs the video build
   (68f858bd); `movies` left at its default (hd).
+- 6 Dec: the videos did not play (session log: 'cannot be opened (Protocol not found)'): FFmpeg read 'sdmc:' as a
+  protocol. Fixed in 0f7b1c6e (keep_path gives /switch/khdays/...); on the SD, log of the failed run prev129.

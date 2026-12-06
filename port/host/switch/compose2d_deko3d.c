@@ -336,6 +336,41 @@ static int text_clear_under(const uint32_t *desc, const uint32_t *r, uint32_t ob
     return 1;
 }
 
+/* Diagnostic: an element kept in the 2D because a layer above is on -- its place, its image's size (finer
+ * than its place: a mod font's text) and the layer that blocks it, once for each place and blocker, 40 at
+ * most a session. */
+static void quad_blocked_note(const uint32_t *desc, const uint32_t *r, uint32_t b, uint32_t prio, uint32_t o,
+                              uint32_t op)
+{
+    static uint32_t said[40];
+    static unsigned said_n;
+    float ex, ey, ew, eh;
+    uint32_t key;
+    if (said_n >= 40u) {
+        return;
+    }
+    memcpy(&ex, &r[KE_X], 4);
+    memcpy(&ey, &r[KE_Y], 4);
+    memcpy(&ew, &r[KE_W], 4);
+    memcpy(&eh, &r[KE_H], 4);
+    key = ((uint32_t)(int)ex * 73856093u) ^ ((uint32_t)(int)ey * 19349663u) ^ ((uint32_t)(int)ew * 83492791u) ^
+          (b << 28) ^ (o << 30) ^ ((desc[KD_FLAGS] & KDF_ENGINE_B) ? 0x8000000u : 0u);
+    for (unsigned i = 0; i < said_n; ++i) {
+        if (said[i] == key) {
+            return;
+        }
+    }
+    said[said_n++] = key;
+    log_present("gpu2d: text kept in the 2D: engine %c BG%u (prio %u) at %.0f,%.0f %.0fx%.0f (image %ux%u%s), under BG%u (kind %u, "
+                "prio %u, map +%u chars +%u%s%s)",
+                (desc[KD_FLAGS] & KDF_ENGINE_B) ? 'B' : 'A', b, prio, ex, ey, ew, eh, r[KE_IW], r[KE_IH],
+                (r[KE_SLOT] & KES_FINE) ? ", fine" : "", o,
+                desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_KIND] & 0xffu, op,
+                desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_MAP], desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_CHARS],
+                (desc[KD_LAYERS + o * KD_LAYER_WORDS + KDL_KIND] & KDL_MOSAIC) ? ", mosaic" : "",
+                desc[KD_LEFT_OUT] ? ", parts left out" : "");
+}
+
 static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *left, const QuadBg *bg)
 {
     const uint32_t slot = r[KE_SLOT], b = slot & KES_NUMBER_MASK, flags = desc[KD_FLAGS];
@@ -348,6 +383,7 @@ static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *le
         const uint32_t ob = KD_LAYERS + o * KD_LAYER_WORDS, op = (desc[ob + KDL_KIND] >> 8) & 3u;
         if (o != b && (flags >> (KDF_BG_ON_SHIFT + o)) & 1u && (op < prio || (op == prio && o < b)) &&
             !text_clear_under(desc, r, ob, left, bg)) {
+            quad_blocked_note(desc, r, b, prio, o, op);
             return QUAD_LAYER_ABOVE; /* a text layer whose cells under it are all left out or empty shows nothing over it */
         }
     }

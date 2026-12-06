@@ -476,8 +476,23 @@ static void *window_thread(void *unused)
         } else {
             /* a tenth of a second; 5 ms while the hitch sampler watches, a frame stuck past 30 ms
              * is one no package wakes this thread for */
-            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->session_log &&
-                                                         !khdays_switch_sys_diagnostics() ? 5 : 100);
+            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->present60
+                                                         ? 8
+                                                         : (khdays_switch_settings()->session_log &&
+                                                                    !khdays_switch_sys_diagnostics()
+                                                                ? 5
+                                                                : 100));
+            if (khdays_switch_settings()->present60) {
+                /* present60 (job 8): frame doubling -- on each VBlank no new game frame came for, the
+                 * last finished picture is presented again so a picture reaches the display at 60 */
+                static uint32_t shown_vblank;
+                const uint32_t vb = khdays_events_vblank_count();
+                if (vb != shown_vblank) {
+                    shown_vblank = vb;
+                    khdays_present_again();
+                    ++presents;
+                }
+            }
             if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH) && seconds_now() - package_at >= 0.1) {
                 package_at = seconds_now();
                 /* no package for that long (a load, a pause): the picture the pipeline holds

@@ -109,6 +109,11 @@ struct Present {
 
 Present present;
 
+/* present60 (job 8): the last finished picture kept, re-shown between game frames (khdays_present_again) to
+ * present a picture every VBlank -- frame doubling, so the swapchain and pacing run at 60 with no visual change */
+static uint8_t present_kept[PictureMaxW * ScreenH * 4];
+static int present_kept_columns;
+
 /* Whether a line reached the card's file that the card has not been told of. */
 static std::atomic<bool> log_dirty{false};
 
@@ -802,6 +807,10 @@ void khdays_present_one(const void *picture, int columns)
     }
     follow_mode();
     one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
+    if (picture != present_kept) { /* not a re-present of the kept one (khdays_present_again) */
+        memcpy(present_kept, picture, (size_t)columns * ScreenH * 4);
+        present_kept_columns = columns;
+    }
     present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
@@ -910,6 +919,17 @@ void khdays_present_one(const void *picture, int columns)
         for (int i = 0; i < 4; ++i) {
             present.stage_total[i] = present.stage_max[i] = 0;
         }
+    }
+}
+
+/* present60 (job 8): re-present the last finished picture -- frame doubling, so a picture reaches the
+ * display every VBlank (60) whether or not the game sent one. No visual change: the kept picture is shown
+ * again through khdays_present_one (a ~0.25 ms GPU present). The window thread calls this on each VBlank
+ * that no new game frame came for (window_switch.c); the `present:` log's frame count shows the pacing. */
+void khdays_present_again(void)
+{
+    if (present_kept_columns > 0) {
+        khdays_present_one(present_kept, present_kept_columns);
     }
 }
 

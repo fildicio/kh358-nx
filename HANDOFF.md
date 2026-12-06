@@ -4609,3 +4609,10 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   (68f858bd); `movies` left at its default (hd).
 - 6 Dec: the videos did not play (session log: 'cannot be opened (Protocol not found)'): FFmpeg read 'sdmc:' as a
   protocol. Fixed in 0f7b1c6e (keep_path gives /switch/khdays/...); on the SD, log of the failed run prev129.
+
+## 6 Dec: HD video fixes (6884ce43)
+- Stale START: `movie_taps` kept presses from gameplay, so a video opened its pause at once (invisible). Now drained outside videos.
+- Pause menu drawn over a video even with `kh2_pause = off`.
+- Sound: `follow_sound_end` treated paused time as a stall and moved to the counter clock for good. Now ignored while paused.
+- Subtitles drew as a black bar: `screens_deko3d.cpp` cached `blend_known` across passes, but the video draw binds no-blend first. Reset per pass.
+- Old log: `present.log.prev130`; NRO backup `khdays.nro.bak-0f7b1c6e`.

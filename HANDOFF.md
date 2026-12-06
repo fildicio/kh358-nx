@@ -4569,3 +4569,13 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   **hand edit**: `_gid = gl_GlobalInvocationID + (Params.unused0, unused1)`. Log: "% of its groups dispatched".
 - Next costs: native draws ~8.5, compose2d 7-10 (dots 3.7-5.8), onescreen.comp picture 6-10 (already culled
   with a lean path; no quick win seen). Expect span ~26-27 ms now.
+
+## 7063363a: loading hitches (deployed; previous NRO khdays.nro.bak-22d55676, present.log -> prev128)
+- sd-1206-1003 stalls decoded against a rebuilt 7a33c67b ELF (decode-stall.py needs the run's exact ELF).
+  Dips: KH2 model loads on the game thread (roxas_b_h, e_rox_hb ~135-190 ms each: meshes 49, pose 20,
+  motions 45), hd_fonts::load per glyph metric (string/lock/map; save slots, Ov002 panel menu), one-off SD
+  reads of the KH2 HUD assets (portraits, reticles: once a session, left as is), save init at the title.
+- Fix: model_parts::load_ahead (models.cpp graphics branch): read_game_model on the game thread, the rest
+  (import, cook, finish_load) on the "a model's import" worker; the game's model is drawn meanwhile.
+  textures.c add() now takes a writer lock. hd_fonts::load(const char*) memoizes 4 names per thread.
+- Check next run: "models: ... built on a worker in N ms (no hitch)" and no "loaded in" lines for them.

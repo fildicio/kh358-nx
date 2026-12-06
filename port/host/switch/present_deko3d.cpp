@@ -876,6 +876,10 @@ void khdays_present_one(const void *picture, int columns)
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 6, 0);
 
+        /* the overlay screens here too, as the GPU picture's path draws them: a paused game's still
+         * pictures come this way, and without it the KH2 pause never showed (the DS one hidden for it) */
+        khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
+                               present.framebuffers[image], staging);
         present.queue.submitCommands(present.cmdbuf.finishList());
     }
     stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);

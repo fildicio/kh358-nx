@@ -4626,3 +4626,9 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - User: in 2D "brown box" cutscenes the screen sometimes goes all black with blue side bands, also before the
   pause work. No screenshot in the Album yet; present backdrop is black, so the blue comes from the game picture
   (the DS backdrop colour?). Needs a screenshot + its time to match the session log.
+- 15:35 likely cause found (5f785a1e, deployed; backup khdays.nro.bak-26c069dc, log present.log.prev134): the
+  bands beside the 4:3 picture are the frame screen's backdrop colour (palette 0, pure blue in those scenes,
+  hidden by the layers on the DS). A fade to black with the brightness effect (BLDY) darkened the picture but not
+  that colour. `frame_colour()` in onescreen_switch.c now applies BLDY to it (GPU op.backdrop and CPU frame_colour).
+  Unverified on hardware: re-check at Twilight Town's Vexen scene. The credits (Album 2026120420050100) keep blue
+  bands while not fading: if those should go too, the next step is black bands when the backdrop is hidden.

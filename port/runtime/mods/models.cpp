@@ -448,6 +448,71 @@ static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const
     hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
 }
 
+/* The per-vertex skin, place and light of one mesh's vertices `from`..`to`: the contract the GPU skinning kernel
+ * matches (docs/RENDERING.md, "GPU skinning") -- a neutral vertex and its skin matrices in, a clip-space vertex and
+ * the view sides it lies past out. Split across the game's thread and its helper by khdays_split. Kept on the CPU as
+ * the reference the kernel is checked against and the fallback for shadows, clip volumes and [graphics] gpu3d off. */
+static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
+                          std::vector<KhdaysG3dClipVertex> &clip, std::vector<unsigned char> &clip_past, bool cull,
+                          float side_x, float side_y, const KhdaysG3dMaterial &material, bool lit,
+                          const float unlit_rgb[3], const std::array<float, 2> &offset, float tex_w, float tex_h,
+                          std::size_t from, std::size_t to)
+{
+    for (std::size_t i = from; i < to; ++i) {
+        const auto &v = mesh.vertices[i];
+        std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
+        float total = 0.0F;
+        for (int w = 0; w < 4; ++w) {
+            const float weight = v.weights[static_cast<std::size_t>(w)];
+            if (weight <= 0.0F)
+                continue;
+            const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
+            const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
+            // a sky stays around the camera: turned with the room, not moved
+            const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
+            for (int c = 0; c < 3; ++c)
+                p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
+            if (lit) {
+                const auto n = vec(s, v.normal);
+                for (int c = 0; c < 3; ++c)
+                    nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
+            }
+            total += weight;
+        }
+        if (total <= 0.0F) {
+            p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
+            if (lit)
+                nrm = vec(unskinned, v.normal);
+        } else if (std::fabs(total - 1.0F) > 1e-4F) {
+            for (int c = 0; c < 3; ++c)
+                p[static_cast<std::size_t>(c)] /= total;
+        }
+        KhdaysG3dClipVertex &o = clip[i];
+        o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+        o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+        o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+        o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+        clip_past[i] = cull ? static_cast<unsigned char>(past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
+        float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
+        if (lit) {
+            const float ln = length(nrm);
+            if (ln > 1e-6F) {
+                const float unit[3] = {nrm[0] / ln, nrm[1] / ln, nrm[2] / ln};
+                khdays_g3d_light(&material, unit, rgb);
+            } else {
+                const float up[3] = {0.0F, 0.0F, 0.0F};
+                khdays_g3d_light(&material, up, rgb);
+            }
+        }
+        o.r = rgb[0] * static_cast<float>(v.color[0]) / 255.0F;
+        o.g = rgb[1] * static_cast<float>(v.color[1]) / 255.0F;
+        o.b = rgb[2] * static_cast<float>(v.color[2]) / 255.0F;
+        o.s = (v.texcoord[0] + offset[0]) / tex_w * 1024.0F * 16.0F;
+        o.t = (v.texcoord[1] + offset[1]) / tex_h * 1024.0F * 16.0F;
+        o.a = mesh.vertex_alpha == VertexAlpha::blended ? static_cast<float>(v.color[3]) / 255.0F : 1.0F;
+    }
+}
+
 void draw(Model &m)
 {
     const unsigned long long pose_at = khdays_phase_start(); // KHDAYS_PROFILE (phases.h)
@@ -1135,59 +1200,8 @@ void draw(Model &m)
         }
         // each vertex alone (its skin, place and light): the pieces split with the game's helper thread
         const auto place = [&](std::size_t from, std::size_t to) {
-            for (std::size_t i = from; i < to; ++i) {
-                const auto &v = mesh.vertices[i];
-                std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
-                float total = 0.0F;
-                for (int w = 0; w < 4; ++w) {
-                    const float weight = v.weights[static_cast<std::size_t>(w)];
-                    if (weight <= 0.0F)
-                        continue;
-                    const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
-                    const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
-                    // a sky stays around the camera: turned with the room, not moved
-                    const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
-                    for (int c = 0; c < 3; ++c)
-                        p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
-                    if (lit) {
-                        const auto n = vec(s, v.normal);
-                        for (int c = 0; c < 3; ++c)
-                            nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
-                    }
-                    total += weight;
-                }
-                if (total <= 0.0F) {
-                    p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
-                    if (lit)
-                        nrm = vec(unskinned, v.normal);
-                } else if (std::fabs(total - 1.0F) > 1e-4F) {
-                    for (int c = 0; c < 3; ++c)
-                        p[static_cast<std::size_t>(c)] /= total;
-                }
-                KhdaysG3dClipVertex &o = clip[i];
-                o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
-                o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
-                o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
-                o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
-                clip_past[i] = cull ? static_cast<unsigned char>(past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
-                float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
-                if (lit) {
-                    const float ln = length(nrm);
-                    if (ln > 1e-6F) {
-                        const float unit[3] = {nrm[0] / ln, nrm[1] / ln, nrm[2] / ln};
-                        khdays_g3d_light(&material, unit, rgb);
-                    } else {
-                        const float up[3] = {0.0F, 0.0F, 0.0F};
-                        khdays_g3d_light(&material, up, rgb);
-                    }
-                }
-                o.r = rgb[0] * static_cast<float>(v.color[0]) / 255.0F;
-                o.g = rgb[1] * static_cast<float>(v.color[1]) / 255.0F;
-                o.b = rgb[2] * static_cast<float>(v.color[2]) / 255.0F;
-                o.s = (v.texcoord[0] + offset[0]) / tex_w * 1024.0F * 16.0F;
-                o.t = (v.texcoord[1] + offset[1]) / tex_h * 1024.0F * 16.0F;
-                o.a = mesh.vertex_alpha == VertexAlpha::blended ? static_cast<float>(v.color[3]) / 255.0F : 1.0F;
-            }
+            skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, material, lit, unlit_rgb,
+                          offset, tex_w, tex_h, from, to);
         };
         khdays_split(
             [](void *ctx, int from, int to) {

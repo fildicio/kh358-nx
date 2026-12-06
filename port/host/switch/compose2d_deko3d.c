@@ -150,6 +150,7 @@ static struct {
     uint32_t age;
 } reuse_at[2];
 static uint32_t reuse_sum[2], reuse_frames[2];
+static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */
 static uint32_t band_start[2][4], band_count[2][4];
 static int band_used[2]; /* this frame's, per engine: any of its slots drawn into a band */
 
@@ -1218,6 +1219,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     unsigned dispatch = 0;
     int layer3d_same;
     int two_d_same = 0; /* engine A's: its 2D alone still as its image was composed from */
+    int frame_reused = 0; /* reuse2d: a wanted engine's compose skipped this frame (its image reused) */
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
     if (nx.state < 0 || hd.size == 0 || scale < 1) {
@@ -1267,9 +1269,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
             return 0; /* more elements than the room: the CPU composes this frame */
         }
-        if (engine_same(p, e, desc_bytes[e], layer3d_same, scale)) {
+        /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
+         * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
+        const int skip = engine_same(p, e, desc_bytes[e], layer3d_same, scale) && khdays_switch_settings()->reuse2d;
+        if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
+            if ((want & (1u << e)) != 0) {
+                frame_reused = 1; /* its compose skipped, its image reused */
+            }
         } else if (want & (1u << e)) {
             int why = same_why;
             /* composed now: what it is made from kept, its description handed to the GPU */
@@ -1310,6 +1318,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 }
             }
         }
+    }
+    ++reuse2d_frames;
+    if (frame_reused) {
+        ++reuse2d_reused;
+    }
+    if (reuse2d_frames == 300u) {
+        log_present("reuse2d: %u of %u frames reused (%s)", reuse2d_reused, reuse2d_frames,
+                    khdays_switch_settings()->reuse2d ? "on" : "off, forced compose");
+        reuse2d_frames = reuse2d_reused = 0;
     }
     nx.dispatched = dispatch;
     if (quads_any) {

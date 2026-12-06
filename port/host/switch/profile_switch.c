@@ -142,6 +142,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_movie_hw: 0 software (tested); 1 NVDEC on the console's own block (untested on hardware) */
     2,   /* hd_movie_threads: the software decoder's frame threads */
     1,   /* hd_movie_sound: the videos' own sound is played */
+    1,   /* reuse2d: compose2d reuses an unchanged 2D picture (off: always compose; a stale HUD is worse than a slow frame) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -229,6 +230,7 @@ static const char settings_default_file[] =
     "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
     "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
     "hd_movie_sound = on    # on: the videos' own sound is played; off: the picture alone\n"
+    "reuse2d = on          # on: compose2d reuses an engine's unchanged 2D picture (skip the compose, faster); off: always compose (a stale HUD is worse than a slow frame)\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
@@ -418,6 +420,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.probe_log);
     } else if (strcasecmp(key, "hd_2d_reuse") == 0) {
         read_switch(key, value, &settings.hd_2d_reuse);
+    } else if (strcasecmp(key, "reuse2d") == 0) {
+        read_switch(key, value, &settings.reuse2d);
     } else if (strcasecmp(key, "seq_half") == 0) {
         read_switch(key, value, &settings.seq_half);
     } else if (strcasecmp(key, "seq_3d") == 0) {
@@ -730,8 +734,9 @@ void khdays_switch_settings_load(void)
                     settings.seq_gpu ? "on" : "off", settings.seq_async ? "on" : "off", settings.seq_every,
                     settings.hd_2d_precise ? "on" : "off",
                     settings.probe_log ? "on" : "off", settings.hd_2d_reuse ? "on" : "off");
-        log_present("settings: hd_pic_split=%s",
-                    settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off");
+        log_present("settings: hd_pic_split=%s reuse2d=%s",
+                    settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
+                    settings.reuse2d ? "on" : "off");
     }
     free(text);
 }

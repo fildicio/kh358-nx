@@ -157,6 +157,7 @@ typedef struct {
     int hd_movie_hw;      /* 1: the HD video's picture decodes on NVDEC when the console has it (plan B; software only now) */
     int hd_movie_threads; /* the software decoder's frame threads, 1..4 */
     int hd_movie_sound;   /* 1: the videos' own sound is played; 0: the picture alone */
+    int reuse2d;          /* 1: compose2d reuses an engine's 2D picture when its inputs are unchanged; 0: always compose */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

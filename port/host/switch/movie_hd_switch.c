@@ -1098,12 +1098,18 @@ static void close_video(int next_follows)
 }
 
 /* The container's name for one of the port's paths. On the Switch a relative one is the port's home on
- * the card (start.c's working folder), said here whole so the reader needs no working folder. */
+ * the card (start.c's working folder), said here whole so the reader needs no working folder. Never with
+ * "sdmc:": FFmpeg takes "name:" for a protocol ("Protocol not found"); a bare "/..." is its file protocol,
+ * and newlib opens it on the card (libnx's default device). */
 static void keep_path(char *out, size_t size, const char *path)
 {
 #ifdef __SWITCH__
+    if (strncmp(path, "sdmc:/", 6) == 0) {
+        snprintf(out, size, "%s", path + 5);
+        return;
+    }
     if (path[0] != '/' && strchr(path, ':') == NULL) {
-        snprintf(out, size, "sdmc:/switch/khdays/%s", path);
+        snprintf(out, size, "/switch/khdays/%s", path);
         return;
     }
 #endif

@@ -4636,3 +4636,14 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   (deployed, backup khdays.nro.bak-icon-5f785a1e): frame_colour() takes the 3D's clear colour (io3d 0x50,
   alpha bits 16-20) when the frame screen's BG0 is the 3D, shown, cleared opaque; the backdrop only otherwise.
   Unverified: check a camera cut; watch for menus whose sides changed colour (hide3d_all screens with BG0 3D on).
+
+## skin_vertices extracted (1276d78e) -- offline, gates PASS, behavior unchanged
+- draw()'s per-vertex skin/place/light loop moved into `skin_vertices(mesh, skin, unskinned, proj, clip, clip_past,
+  cull, side_x, side_y, material, lit, unlit_rgb, offset, tex_w, tex_h, from, to)` (models.cpp): the contract the
+  GPU skinning kernel matches (neutral vertex + skin matrices in, clip-space `KhdaysG3dClipVertex` + the view sides
+  it is past out). The lambda delegates. Extract-function, so a clean revert point.
+- GPU skinning (roadmap job 2) is coupled to the DS 3D CPU pipeline: the skinned clip verts feed sort, `g3d_interp`,
+  shadows and clip volumes on the CPU, so skinning alone can't pay off until those move (job 3). This function is
+  the differential-test reference + the CPU fallback. Measure `skin` (`KHDAYS_PROFILE`, `present.log`) before/after.
+- Reviewer's corrections verified in code: the loop blends up to 4 glTF weights and already skips zeros (no CPU
+  micro-opt left); "3.5 ms" was an estimate. Branch `wip-gpu-3d`; no SD deploy while videos are tested.

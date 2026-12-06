@@ -445,3 +445,20 @@ Phase 3 — in parallel, cheap
 3: documentation items, not FPS), 60 fps / clocks (`gpu_mhz` withdrawn and `fast_clocks` closed by
 user rule; Perf lead 4 in the task file repeats it only because it looks like the cheapest lever
 on every log), per-layer caches (item 17) before step 2's verdict exists.
+
+### 6 Dec — GPU skinning (roadmap job 2): the contract extracted; the coupling that caps it, named
+- `skin_vertices` extracted (1276d78e, offline, gates PASS): draw()'s per-vertex skin/place/light loop is now one
+  named function — the contract the GPU skinning kernel matches (neutral vertex + skin matrices in, clip-space
+  `KhdaysG3dClipVertex` + the view sides it is past out) and the CPU fallback for shadows, clip volumes and
+  `[graphics] gpu3d off`. Behavior unchanged (extract-function refactor).
+- **The finding that reshapes the order:** GPU skinning is coupled to the DS 3D CPU pipeline. The skinned clip
+  verts feed four CPU consumers (sort `into_drawing_order_with`, interp `g3d_interp`, character shadows, clip
+  volumes). Skinning to the GPU alone either reads back (the pipeline stall eats the gain) or forces those four to
+  move too — which is job 3 (drop the DS 3D emulation). So the skinning CPU win is capped until job 3 lands; the
+  two are one combined GPU-3D path, built skinning-kernel-first.
+- **Reviewer corrections (each verified against the code):** the loop blends up to 4 glTF weights (not DS 1-joint)
+  and already skips zero weights (`models.cpp:1142-1144`), so no CPU micro-opt is left; and "3.5 ms" is an
+  estimate, not a measurement — the `skin` phase (`KHDAYS_PROFILE`, `present.log`) is ~1.28–3.3 ms/frame, scene-
+  dependent, and is the before/after line. Work is on its own branch `wip-gpu-3d` (was `wip-b2-alignment`).
+- Next: the GPU skinning kernel (native3d vertex shader skin→project→light) behind `hd_skin`, CPU path kept. Every
+  GPU stage is hardware-verified (no offline shader run); batched tests, no SD deploy while videos are tested.

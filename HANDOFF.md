@@ -4656,3 +4656,38 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   GPU whole-frame only 6-15 ms: the bottleneck is CPU skinning, which is what job 2 moves to the GPU.
 - model pose 1.41 ms each, cloth 0.41 ms each (for comparison). This `skin` number is the A/B baseline: the GPU
   kernel is only worth it if it cuts it. Per-call = per skinned model (2-3 models on screen => 2-3x per frame).
+
+### 6 Dec — Job 6 (read-only): the Vita's in-between-frame vertex pairing, vs our list3d
+Extra job 6 of the GPU-3D roadmap: how does the KH-DAYS-VITA port pair 3D vertices between two game
+frames, and what does it do when they don't pair? Read only, no code changed. Sources: the 2 Dec
+reference (KH-DAYS-VITA docs/resumo_e_proximos_passos.md 0.4.6-0.4.10, already read into HANDOFF
+~3254), and our own g3d_interp.c / g3d_interp.h / gpu_present.c.
+
+**The Vita pairs model-by-model** -- each model's drawing matched to the older drawing of the SAME TYPE
+with the SAME TEXTURE COORDINATES, the NEAREST candidate. So NOT by draw order and NOT by a model ID.
+Particles are skipped (not interpolated); scrolling textures (water/sky) interpolate in position; the
+blend fraction comes from the hardware VBlank counter. Their result: "~300 of 300 frames interpolated
+each 10 s, 98% of vertices paired." Our references do NOT record their camera-cut/mismatch rule.
+
+**Our list3d pairs in g3d_interp.c:** each newer MODEL DRAWING (a draw + its occurrence) is matched to
+the older drawing of the SAME MODEL nearest to it on the view (within a FAR distance) -- "not its place
+in the list" (g3d_interp.h). Within a pair, polygons match by `same_key` (texture + palette +
+attributes); matched vertices blend at t, and texcoords (7, 8) take the NEWER's.
+
+| How they pair | KH-DAYS-VITA | Ours (list3d / g3d_interp) |
+|---|---|---|
+| Pairing unit | model drawing, by type | model drawing (draw + occurrence) |
+| Match key | same type + same texture coordinates | same model + polygon `same_key` (tex + palette + attr) |
+| Tie-break | nearest candidate | nearest drawing on the view (within FAR), nearest pairs first |
+| Particles / effects | skipped | skipped (`work->effects` counted out, not interpolated) |
+| Scrolling textures | interpolated in position (water/sky) | texcoords snapped to the newer's (not position-interpolated) |
+| Blend fraction | hardware VBlank counter | picture clock (`*alpha`, picture_delay from khdays_clock_cycles) |
+| Pairs that don't match (camera cut, a model appearing) | not recorded in our references; the requirement is SNAP, not blend | snap: `camera_cut` (rot > 14 deg, or move > 1 not a follow) or `logic_cut` (game cut, screen switch, time backwards) lets the older lists go |
+| Pairable-ness metric | 98% of vertices paired | `interp.matched` / `interp.polygons` (polygons placed between, of all), `interp.jumped`, `interp.effects` |
+
+**What this means for jobs 7-8 (the interpolation spike):** our pairing + snap-on-cut machinery ALREADY
+exists (g3d_interp + gpu_present's logic_list/logic_cut/camera_cut); job 7 is to expose it on the
+Switch window thread behind `frame_interp` and report `interp: X% pairable` from `interp.matched /
+interp.polygons`. Two rows to settle before building: (a) confirm the Vita's snap-on-mismatch from their
+source (our refs omit it) -- ours already snaps; (b) decide whether scrolling textures should interpolate
+in position like the Vita (ours currently snaps texcoords to the newer).

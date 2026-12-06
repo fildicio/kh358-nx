@@ -4619,3 +4619,10 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - 547d7587: sound stopped after ~0.7 s: `track_room` compared the running `put` total with the wrapped `read` index. Now uses masked write-read. Run log prev131.
 - 6 Dec 14:55: video sound and pause confirmed working by Filippo. SD `kh2_pause = on` again (he wants the KH2-look pause in game); backup settings.ini.bak-kh2pause. The video pause has no cursor sounds on the PC either (the game is held, its sound muted).
 - 0d281e66: KH2 pause in game showed only the Esc/gear hint: khdays_present_one (CPU present) drew no overlays; now it does. Day card line step: shim flip ignored H|V together (right end unflipped). Run log prev132.
+
+### 6 Dec 15:20: new NRO icon (local only) and the black screen with blue bands (open)
+- port/switch/resources/icon.jpg (gitignored, official art): the 358/2 Days logo centred on white; old one kept as
+  icon.prev-*.jpg. Deployed (backup khdays.nro.bak-0d281e66, log present.log.prev133).
+- User: in 2D "brown box" cutscenes the screen sometimes goes all black with blue side bands, also before the
+  pause work. No screenshot in the Album yet; present backdrop is black, so the blue comes from the game picture
+  (the DS backdrop colour?). Needs a screenshot + its time to match the session log.

@@ -130,8 +130,22 @@ static struct {
     bool vsync_tried, vsync_ok;
     Event vsync;
     unsigned vblanks, real, repeats, skipped;
+    unsigned busy; /* VBlanks put off: the GPU still held every staging area */
+    bool busy_noted;
+    unsigned waited; /* presents whose CPU waited for the GPU to free a staging area */
     double longest_ms;
 } p60;
+
+/* The staging area's last list is over before the CPU writes its commands, stamps and overlay again. The queue's
+ * own waitFence only makes the GPU wait: the CPU then rewrote a list still queued behind a slow picture (present60's
+ * flicker in heavy scenes, the stamps' "(N read)" under 120). */
+static void staging_wait(unsigned staging)
+{
+    if (present.fences[staging].wait(0) != DkResult_Success) {
+        ++p60.waited;
+        present.fences[staging].wait();
+    }
+}
 
 /* Any present: the gap since the one before (the pacing log's longest), and a real picture counted. */
 static void p60_note_present(void)
@@ -731,7 +745,7 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     uint64_t stage_tick = armGetSystemTick();
     uint64_t stage_ns[4]; /* fence, acquire, build, put: the window thread's cost of a frame */
     /* the GPU is past this slot's last use, or has never touched it (the fences start signalled) */
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
@@ -865,7 +879,7 @@ void khdays_present_one(const void *picture, int columns)
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
@@ -1053,9 +1067,21 @@ int khdays_present_again(void)
         if (R_FAILED(eventWait(&p60.vsync, 0))) {
             return 0; /* no VBlank since the last look */
         }
-        eventClear(&p60.vsync);
     } else if (p60.last_tick != 0 && armTicksToNs(now - p60.last_tick) < 16666667ull) {
         return 0;
+    }
+    if (present.fences[present.staging_next].wait(0) != DkResult_Success) {
+        /* the GPU is behind (a slow picture): this VBlank kept for the next look rather than the window thread
+         * blocked; a repeat queued now would only wait too */
+        if (!p60.busy_noted) {
+            p60.busy_noted = true;
+            ++p60.busy;
+        }
+        return 0;
+    }
+    p60.busy_noted = false;
+    if (p60.vsync_ok) {
+        eventClear(&p60.vsync);
     }
     ++p60.vblanks;
     if (p60.pending) {
@@ -1080,9 +1106,11 @@ int khdays_present_again(void)
         ++p60.skipped; /* nothing kept: the two screens, a video, or no picture yet */
     }
     if (p60.vblanks >= 300u) {
-        log_present("present60: %u VBlanks: %u real, %u repeats, %u skipped, longest gap %.1f ms (%s)", p60.vblanks,
-                    p60.real, p60.repeats, p60.skipped, p60.longest_ms, p60.vsync_ok ? "vsync" : "clock");
-        p60.vblanks = p60.real = p60.repeats = p60.skipped = 0;
+        log_present("present60: %u VBlanks: %u real, %u repeats, %u skipped, %u put off (GPU busy), %u CPU waits, "
+                    "longest gap %.1f ms (%s)",
+                    p60.vblanks, p60.real, p60.repeats, p60.skipped, p60.busy, p60.waited, p60.longest_ms,
+                    p60.vsync_ok ? "vsync" : "clock");
+        p60.vblanks = p60.real = p60.repeats = p60.skipped = p60.busy = p60.waited = 0;
         p60.longest_ms = 0.0;
     }
     return shown;
@@ -1111,7 +1139,7 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     {
         /* the slot's last list is over: its stamps can be read (the CPU's own paths use the slots without writing
          * them: a start read already is the last GPU draw's here) */
@@ -1344,7 +1372,7 @@ int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     if (luma != nullptr) {

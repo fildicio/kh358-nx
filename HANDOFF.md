@@ -4702,3 +4702,38 @@ in position like the Vita (ours currently snaps texcoords to the newer).
 - **Job 8 `present60` (`8299f07f`):** frame doubling — `khdays_present_again()` re-shows the last finished picture on
   each VBlank no new frame came for. Look for the `present:` pacing log reaching 60 with unchanged visuals.
 - Session report with the full baseline, the bottleneck pivot and the 16.7 ms budget table: `docs/GPU_ROADMAP_SESSION_REPORT.md` (`e8b2d903`).
+
+### 6 Dec — GPU skinning for mod models: kernel + data layer (increments 1-2 of 3), not run yet
+Job card: move the mod models' per-frame CPU skin+clip (`skin_vertices`, `khdays_g3d_clip_polygon`) to a
+GPU compute kernel so world swaps become possible. Before number (KHDAYS_PROFILE, :4654): **2.19 ms avg
+per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active CPU.
+- **Increment 1 (`15943fa6`):** `port/shaders/skin.comp.hlsl` rewritten on ByteAddressBuffer raw reads
+  (math untouched, line-by-line vs `skin_vertices`), `cs_main` entry, `[[vk::binding(N,set)]]` pins;
+  `skin_cs.h` via glslang (no dxc here; DXIL omitted, documented in the header); uam GLSL via
+  `gen-switch-compute.py skin`; `skin.comp` in KHDAYS_GPU_SHADERS. Nothing dispatched it yet.
+- **Increment 2 (`f6bc7a46`):** `skin_deko3d.c/.h` — meshes registered at model load (neutral verts +
+  indices uploaded once, keyed by the `Mesh*` models keep for the session), each draw's palette + the
+  kernel's 528-byte Params blob (offsets = skin.comp.hlsl's header, single source of truth) dispatched in
+  the frame's own command buffer. Requests travel game→window thread by list3d serial (sealed at
+  `show_list` via `khdays_host_models_shown`; `KhdaysG3dList`/frame package wire formats untouched).
+  `[graphics] gpu_skinning` (settings.ini): 0 off (default, byte-for-byte old behaviour), 1 on, 2
+  validate. The kernel's own GPU span = the stamps block's 7th/8th timestamps. Every 300 collected
+  frames logs `gpu_skinning: N meshes, V vertices, GPU X ms, CPU saved Y ms` (saved is honestly 0.00
+  until the skinned draws land). validate diffs the kernel's clip rows (10 floats, 1e-3 + 1e-4 x
+  tolerance) and past_sides bytes against the CPU's, logging counts + worst delta.
+- Kernel fix in 2: the shininess table reads 32 aligned dwords (Load() reads whole dwords; 128 byte
+  loads would have been unaligned). Regenerated skin_cs.h + GLSL after.
+- Build: tls-check PASS (301 sites), dksh-check PASS (64 modules), bindings-check PASS, NRO built.
+- **Increment 3 (skinned draws) parked until the kernel is hardware-validated** (agreed): the CPU's
+  skin+clip output doubles as `pre_verts`, which `g3d_interp` (window thread, fi path) lerps between
+  captures and re-clips via `khdays_g3d_finish` per shown frame — so "the CPU skip/clip loop unneeded"
+  needs a skinned-draw record (KHDAYS_G3D_SKINNED, keeps draw/occurrence/ordinal for frame matching)
+  feeding BOTH native3d (kernel's clip-space rows straight to SV_Position, hardware clipping; a slot
+  pair + frame alpha lerped in the vs = the CPU's position lerp exactly) and interpolation. Conservative
+  scope agreed: opaque non-shadow non-sky non-clip-owner meshes first; translucent (per-polygon Y-sort),
+  shadows (need CPU positions), coat clip volumes and sky depth tricks keep the CPU path.
+- **What needs hardware test:** (1) `gpu_skinning = validate` in play: the `gpu_skinning: validate:` line
+  must show 0 differing vertices (worst delta under 1.0 x tolerance) — the kernel's skin+light+proj math
+  vs the CPU's; (2) `gpu_skinning = on`: no visual change (the CPU still draws), the GPU ms number in
+  the `gpu_skinning:` line, no dispatch drops; (3) mod-model-heavy scenes (HD Keyblades installed) for
+  the arena sizes (96 MB neutral / 24 MB out) and the `no room` logs.

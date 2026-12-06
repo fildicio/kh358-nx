@@ -12,6 +12,7 @@ extern "C" int khdays_mods_find(const char *relative, char *path, int size);
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -701,6 +702,27 @@ std::shared_ptr<const Atlas> load(const std::string &original_resource)
     if (!font_enabled())
         return nullptr;
     return load_configured(original_resource);
+}
+std::shared_ptr<const Atlas> load(const char *original_resource)
+{
+    if (!font_enabled())
+        return nullptr;
+    struct Recent {
+        char name[96];
+        std::shared_ptr<const Atlas> atlas;
+    };
+    static thread_local Recent recent[4];
+    static thread_local unsigned next;
+    for (const Recent &r : recent)
+        if (r.name[0] && std::strcmp(r.name, original_resource) == 0)
+            return r.atlas;
+    auto atlas = load_configured(original_resource);
+    if (std::strlen(original_resource) < sizeof(recent[0].name)) {
+        Recent &r = recent[next++ % 4u];
+        std::strcpy(r.name, original_resource);
+        r.atlas = atlas;
+    }
+    return atlas;
 }
 std::shared_ptr<const Atlas> load_configured(const std::string &original_resource)
 {

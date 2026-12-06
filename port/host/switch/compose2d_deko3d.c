@@ -122,7 +122,7 @@ static uint64_t element_sum[2]; /* the engines' elements over the timed frames *
 
 /* Fix 4's question (HANDOFF.md "2D as GPU quads"): could an element be drawn as a quad over the composed
  * picture and look the same? QUAD_SAFE: direct colour, in a BG layer's slot that nothing shows over -- no
- * layer above but a text layer whose cells under the element are all left out, no sprite at or above its
+ * layer above but a text layer whose cells under the element are all left out or empty, no sprite at or above its
  * priority, no blend effect on it, no window, no master brightness. QUAD_INDEXED: the same, its texels
  * palette indices -- a quad too, the fragment reads the palette itself (quads2d.frag.glsl). The
  * sprite-slot ones are never quads: the compose shows them as it shows the sprites, from half their alpha.
@@ -243,17 +243,55 @@ static int quad_rect_over(const QuadRect *u, float x0, float y0, float x1, float
     return u->x1 >= u->x0 && u->x0 < x1 && u->x1 > x0 && u->y0 < y1 && u->y1 > y0;
 }
 
-/* Whether every cell of text layer `ob`'s map under element `r`'s place is left out (an element stands for
- * it), so none of the layer can show over the element even with the layer on. `left`: the engine's
- * left-out bits as words, NULL when there are none; the cells as kd_text has them, one look a cell. */
-static int text_left_out(const uint32_t *desc, const uint32_t *r, uint32_t ob, const uint32_t *left)
+/* The engine's layer memory as the package holds it (the compose's ABG/BBG area), for quad_kind's look
+ * at the cells of a layer above: its bytes, the address mask kd_bg8 uses, its HD tiles' map. */
+typedef struct QuadBg {
+    const uint8_t *bytes;
+    const uint32_t *hd;
+    uint32_t mask;
+} QuadBg;
+
+/* Whether text layer `ob`'s cell at map dot (sx, sy) draws nothing: its tile all index 0 (kd_text's
+ * transparent) and no HD tile in its place (that picture could draw where the DS's does not). */
+static int text_cell_empty(const uint32_t *desc, uint32_t ob, uint32_t sx, uint32_t sy, const QuadBg *bg)
+{
+    const uint32_t kind = desc[ob + KDL_KIND], w = desc[ob + KDL_WIDTH];
+    const uint32_t screen = desc[ob + KDL_MAP] + (sy >> 8) * (w > 256u ? 2u : 1u) * 0x800u + ((sy >> 3) & 31u) * 64u +
+                            (sx >> 8) * 0x800u + ((sx >> 3) & 31u) * 2u;
+    const uint32_t a = screen & bg->mask & ~1u;
+    const uint32_t entry = (uint32_t)bg->bytes[a] | (uint32_t)bg->bytes[a + 1u] << 8;
+    const uint32_t size = (kind & KDL_256COLOURS) ? 64u : 32u;
+    const uint32_t at = desc[ob + KDL_CHARS] + (entry & 0x3ffu) * size;
+    for (uint32_t i = 0; i < size; i += 32u) {
+        if (bg->hd[((at + i) & bg->mask) >> 5] != 0u) {
+            return 0;
+        }
+    }
+    for (uint32_t i = 0; i < size; ++i) {
+        if (bg->bytes[(at + i) & bg->mask] != 0u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether no cell of text layer `ob`'s map under element `r`'s place can show: each one left out (an
+ * element stands for it) or empty (text_cell_empty), so the layer, though above and on, draws nothing
+ * over the element. `left`: the engine's left-out bits as words, NULL when there are none; the cells as
+ * kd_text has them, one look a cell. */
+static int text_clear_under(const uint32_t *desc, const uint32_t *r, uint32_t ob, const uint32_t *left,
+                            const QuadBg *bg)
 {
     const uint32_t kind = desc[ob + KDL_KIND], w = desc[ob + KDL_WIDTH], h = desc[ob + KDL_HEIGHT];
     const uint32_t vofs = desc[ob + KDL_VOFS], hofs = desc[ob + KDL_HOFS];
     const uint32_t l = (ob - KD_LAYERS) / KD_LAYER_WORDS;
+    const int any_left = left != NULL && desc[KD_LEFT_OUT] != 0u;
     float ex, ey, ew, eh;
     int x0, x1, y0, y1, x, y;
-    if ((kind & 0xffu) != KDK_TEXT || left == NULL || desc[KD_LEFT_OUT] == 0u) {
+    if ((kind & KDL_MOSAIC) != 0u) {
+        bg = NULL; /* a mosaic's dot can come from a cell past the place: only the left-out test holds */
+    }
+    if ((kind & 0xffu) != KDK_TEXT || (!any_left && bg == NULL)) {
         return 0;
     }
     memcpy(&ex, &r[KE_X], 4);
@@ -287,7 +325,8 @@ static int text_left_out(const uint32_t *desc, const uint32_t *r, uint32_t ob, c
         for (x = x0; x <= x1;) {
             const uint32_t sx = ((uint32_t)x + hofs) & (w - 1u);
             const uint32_t bit = l * KE_CELLS + cy * 64u + (sx >> 3);
-            if ((left[bit >> 5] >> (bit & 31u) & 1u) == 0u) {
+            const int left_out = any_left && (left[bit >> 5] >> (bit & 31u) & 1u) != 0u;
+            if (!left_out && (bg == NULL || !text_cell_empty(desc, ob, sx, sy, bg))) {
                 return 0;
             }
             x += (int)(8u - (sx & 7u)); /* the next dot lies in the next cell */
@@ -297,7 +336,7 @@ static int text_left_out(const uint32_t *desc, const uint32_t *r, uint32_t ob, c
     return 1;
 }
 
-static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *left)
+static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *left, const QuadBg *bg)
 {
     const uint32_t slot = r[KE_SLOT], b = slot & KES_NUMBER_MASK, flags = desc[KD_FLAGS];
     const uint32_t prio = (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
@@ -308,8 +347,8 @@ static int quad_kind(const uint32_t *desc, const uint32_t *r, const uint32_t *le
     for (uint32_t o = 0; o < 4u; ++o) {
         const uint32_t ob = KD_LAYERS + o * KD_LAYER_WORDS, op = (desc[ob + KDL_KIND] >> 8) & 3u;
         if (o != b && (flags >> (KDF_BG_ON_SHIFT + o)) & 1u && (op < prio || (op == prio && o < b)) &&
-            !text_left_out(desc, r, ob, left)) {
-            return QUAD_LAYER_ABOVE; /* a text layer's cells all left out under it shows nothing over it */
+            !text_clear_under(desc, r, ob, left, bg)) {
+            return QUAD_LAYER_ABOVE; /* a text layer whose cells under it are all left out or empty shows nothing over it */
         }
     }
     memcpy(&ex, &r[KE_X], 4);
@@ -851,6 +890,10 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
         uint32_t kept = 0, quad_n = 0, band_total = 0;
         const uint32_t live = desc[KD_ELEMENTS];
         const uint32_t *kept_left = NULL;
+        const int bg_area = (desc[KD_FLAGS] & KDF_ENGINE_B) ? BBG : ABG;
+        const QuadBg bg = {p->mem2d + (size_t)area[bg_area].first * KHDAYS_FRAME_VRAM_PAGE,
+                           p->hd2d + (size_t)area[bg_area].first * KHDAYS_FRAME_HD2D_PAGE_WORDS,
+                           (desc[KD_FLAGS] & KDF_ENGINE_B) ? 0x1ffffu : 0x7ffffu}; /* kd_bg_mask's */
         QuadRect above[4], sprite_above[4];
         if (count > 1024u) {
             return 0; /* more elements than the port's own tables have room for: the CPU composes this one */
@@ -926,12 +969,12 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
             memcpy(&ey, &r[KE_Y], 4);
             memcpy(&ew, &r[KE_W], 4);
             memcpy(&eh, &r[KE_H], 4);
+            const int kind = live != 0u ? quad_kind(desc, r, kept_left, &bg) : QUAD_LAYER_ABOVE;
             if (live != 0u) {
-                ++quad_sum[quad_kind(desc, r, kept_left)];
+                ++quad_sum[kind];
             }
             if (quads && k < live && !(r[KE_SLOT] & (KES_SPRITES | KES_PICTURE)) && r[KE_IW] != 0u &&
                 r[KE_IH] != 0u && ew > 0.0f && eh > 0.0f) {
-                const int kind = quad_kind(desc, r, kept_left);
                 int blocked = kind != QUAD_SAFE && kind != QUAD_INDEXED;
                 uint32_t b = 0, pb = 0;
                 if (!blocked) {

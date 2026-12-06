@@ -1187,7 +1187,6 @@ static int stage_package(const KhdaysFramePackage *p, unsigned want)
     const double at = seconds_now();
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
     int submitted = 0;
-    frame_interp_note(p); /* job 7, data only: pair this game frame's list3d with the previous one */
     khdays_sequence_nx_draw(p); /* the KH2 HUD's pictures, before either pass (or the HD sync) reads them */
     if (settings->gpu3d || settings->gpu2d) {
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
@@ -1689,6 +1688,9 @@ static void switch_frame(const KhdaysFramePackage *p)
     int columns, staged = 0, submitted = 0;
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
+    frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
+                           * (the HD picture path never stages a package, so this is the one place that sees
+                           * every game frame) */
     if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_3d) {
         khdays_raster3d_nx_largest(hd_largest()); /* before raster3d makes its targets */
     }

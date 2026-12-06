@@ -64,6 +64,12 @@
 #ifndef KO_IMAGE
 #define KO_IMAGE(image, x, y) 0u
 #endif
+#ifndef KO_X3D
+#define KO_X3D(at_x, at_y) 0u
+#endif
+#ifndef KO_BACKDROP
+#define KO_BACKDROP(at_x, at_y) 0u
+#endif
 
 KO_FN uint ko_channel(uint c, uint n)
 {
@@ -151,6 +157,27 @@ KO_FN uint ko_taps(float scale)
     return scale > 0.0f && scale < 1.0f ? (uint)(1.0f / scale + 0.999f) : 1u;
 }
 
+/* The rule's brightness on `result`, the screen `from` took its shapes from (-1: the 3D's own, or the
+ * backdrop's) -- ko_pixel's last step, shared by the lean pass below. */
+KO_FN uint ko_rule(uint result, int from, uint rule, uint masters, float px, float half)
+{
+    const uint upper_master = masters & 0xffffu, lower_master = masters >> 16;
+    if (rule == KOB_UPPER) {
+        return ko_bright(result, upper_master);
+    }
+    if (rule == KOB_LOWER) {
+        return ko_bright(result, lower_master);
+    }
+    if (rule == KOB_HALVES) {
+        return ko_bright(result, px < half ? upper_master : lower_master);
+    }
+    if (rule == KOB_OWN) {
+        return from < 0 ? result : ko_bright(result, from == 1 ? lower_master : upper_master);
+    }
+    /* the default: the upper screen's, the lower's while it is dark ("down") */
+    return ko_bright(result, ((lower_master >> 14) & 3u) == 2u ? lower_master : upper_master);
+}
+
 /* The output texel at (px, py), DS dots of the picture (`texel` DS dots a side): the first shape that
  * gives it over the 3D's colour x3d, else the 3D or the backdrop, then the rule's brightness. A
  * shrinking shape averages its source's texels (a box filter); a 3D shown over all the 2D (bit 25,
@@ -159,7 +186,6 @@ KO_FN uint ko_taps(float scale)
 KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count, uint rule, uint masters, uint backdrop,
                     float half, uint a_upper)
 {
-    const uint upper_master = masters & 0xffffu, lower_master = masters >> 16;
     uint i;
     uint under = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : backdrop;
     uint result = under;
@@ -312,20 +338,45 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
         if (from < 0)
             from = image_from;
     }
-    if (rule == KOB_UPPER) {
-        return ko_bright(result, upper_master);
+    return ko_rule(result, from, rule, masters, px, half);
+}
+
+/* What is behind every shape at the texel: the 3D where it shows (KO_X3D, read only here), else the
+ * frame's own backdrop (KO_BACKDROP) -- ko_pixel's `under` with none of its shapes at the texel. */
+KO_FN uint ko_ground(uint rule, uint masters, float px, float half, uint at_x, uint at_y)
+{
+    const uint x3d = KO_X3D(at_x, at_y);
+    return ko_rule(((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : KO_BACKDROP(at_x, at_y), -1, rule, masters, px, half);
+}
+
+/* The pass's steps for a texel whose tile one shape of the plain class alone reaches (the caller
+ * checked: no effect flags but KOF_LOWER, no keys, no shrinking -- ko_pixel's walk through just
+ * that class): the source's one texel, and the 3D and the backdrop read only where they can show.
+ * `i` is the shape's place in the tile's list. */
+KO_FN uint ko_pixel_lean(float px, float py, uint i, uint rule, uint masters, float half, uint a_upper,
+                         uint at_x, uint at_y)
+{
+    const uint flags = KO_SHAPE(i, KO_FLAGS);
+    const float x1 = ko_float(i, KO_DST_X1), y1 = ko_float(i, KO_DST_Y1);
+    const float x2 = ko_float(i, KO_DST_X2), y2 = ko_float(i, KO_DST_Y2);
+    const uint lower = (flags & KOF_LOWER) != 0u ? 1u : 0u;
+    uint got, result;
+    if (!(px >= x1 && px <= x2 && py >= y1 && py <= y2)) {
+        return ko_ground(rule, masters, px, half, at_x, at_y);
     }
-    if (rule == KOB_LOWER) {
-        return ko_bright(result, lower_master);
+    got = KO_SOURCE(lower, ko_float(i, KO_SRC_X) + (px - x1) / ko_float(i, KO_SCALE_X),
+                    ko_float(i, KO_SRC_Y) + (py - y1) / ko_float(i, KO_SCALE_Y));
+    if ((got >> 24) == 0u) {
+        return ko_ground(rule, masters, px, half, at_x, at_y); /* not shown over the 3D: what is under it */
     }
-    if (rule == KOB_HALVES) {
-        return ko_bright(result, px < half ? upper_master : lower_master);
+    if ((lower != 0u) == (a_upper == 0u) && (got >> 24) > 1u) {
+        /* the 3D's own screen, its 2D letting the 3D through: K + F x X (an opaque 2D leaves F 0,
+         * the 3D unread); a 3D drawn over all the 2D keeps this frame off this pass (the caller) */
+        result = ko_over3d(got, KO_X3D(at_x, at_y));
+    } else {
+        result = got & 0xffffffu; /* the other screen's, or the 3D's own screen's 2D opaque over it */
     }
-    if (rule == KOB_OWN) {
-        return from < 0 ? result : ko_bright(result, from == 1 ? lower_master : upper_master);
-    }
-    /* the default: the upper screen's, the lower's while it is dark ("down") */
-    return ko_bright(result, ((lower_master >> 14) & 3u) == 2u ? lower_master : upper_master);
+    return ko_rule(result, lower != 0u ? 1 : 0, rule, masters, px, half);
 }
 
 #endif /* KO_STEPS */

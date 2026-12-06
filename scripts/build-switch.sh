@@ -46,6 +46,17 @@ inner() {
   # the one access the build keeps for the check to look at).
   python3 "${ROOT}/scripts/check-switch-tls.py" "${BUILD_DIR}/khdays.elf"
 
+  # The shader modules' own headers, decoded (scripts/check-dksh.py: the 2 Dec gl2d campaign's
+  # lesson -- a driver constbuf-1 on a queue that never proved one is a silent no-fragments
+  # death, five builds deep. Fail the build on it, before any hardware run.)
+  python3 "${ROOT}/scripts/check-dksh.py" "${BUILD_DIR}/dksh"
+
+  # The gl2d bindings contract (scripts/check-gl2d-bindings.py): every shader's declared
+  # layout(binding = N) against the emitter's actual bind calls, including the call sites'
+  # firstId offsets -- the check that would have forced reading the call site before 3 Dec's
+  # false "elements binding bug" claim. Two files, one contract, no assuming.
+  python3 "${ROOT}/scripts/check-gl2d-bindings.py"
+
   # The NRO itself: the ELF, its icon and its title (the NACP, what an NSP forwarder keeps of the
   # homebrew). The icon is port/switch/resources/icon.jpg when it is there (a 256x256 JPEG; not
   # committed, see the plan's repo hygiene). elf2nro takes its options after the two paths.

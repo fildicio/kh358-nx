@@ -4,12 +4,18 @@
 
 #define TEX_PAL 0x80000u
 
+// the word at a byte address (a multiple of 4): the includer may read it some other way (native3d.hlsl's
+// NATIVE3D_VRAM_TEXELS: through the texture cache)
+#ifndef VRAM_WORD
+#define VRAM_WORD(address) vram.Load(address)
+#endif
+
 // ---- VRAM (texdecode.h) ----
 
 uint tex8(uint address)
 {
     address &= 0x7ffffu;
-    return (vram.Load(address & ~3u) >> ((address & 3u) * 8u)) & 0xffu;
+    return (VRAM_WORD(address & ~3u) >> ((address & 3u) * 8u)) & 0xffu;
 }
 
 uint tex16(uint address)
@@ -21,7 +27,7 @@ uint tex16(uint address)
 uint pal16(uint address)
 {
     address = TEX_PAL + address % 0x18000u;
-    return (vram.Load(address & ~3u) >> ((address & 2u) * 8u)) & 0xffffu;
+    return (VRAM_WORD(address & ~3u) >> ((address & 2u) * 8u)) & 0xffffu;
 }
 
 int wrap(int c, int size, uint repeat, uint flip)

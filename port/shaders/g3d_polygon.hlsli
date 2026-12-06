@@ -6,7 +6,21 @@
 
 #include "g3d_list.hlsli"
 
+// the replacements' words by their byte offsets: `hd` unless the includer reads them another way (native3d.hlsl's
+// NATIVE3D_HD_TEXELS defines HD_WORD)
+#if defined(HD_WORD)
+#define HD_WORD4(byte) uint4(HD_WORD(byte), HD_WORD((byte) + 4u), HD_WORD((byte) + 8u), HD_WORD((byte) + 12u))
+#else
+#define HD_WORD(byte) hd.Load(byte)
+#define HD_WORD4(byte) hd.Load4(byte)
+#endif
+
 static const uint G3D_MOD = 4u; // gfx/g3d.h KHDAYS_G3D_MOD: a mod's model's polygon
+// gfx/g3d.h KHDAYS_G3D_EFFECT*: a KINGDOM HEARTS II effect's triangle, blended as the GS's ALPHA byte in its pltt
+static const uint G3D_EFFECT = 0x1000000u;
+static const uint G3D_EFFECT_DEPTH_WRITE = 0x2000000u;
+static const uint G3D_EFFECT_DEPTH_ONLY = 0x4000000u;
+static const uint G3D_EFFECT_NO_DEPTH_TEST = 0x8000000u;
 
 // The texels polygon `p` maps: its vertices' coordinates bound what any of
 // its pixels reads (an interpolation stays between them). x, y the first
@@ -66,7 +80,7 @@ float wrapf(float c, float size, uint repeat, uint flip)
 // One of the replacement's texels: 6-bit RGB in xyz, alpha 0-31 in w.
 int4 hd_at(uint4 e, int x, int y)
 {
-    const uint c = hd.Load((e.x + (uint)y * e.y + (uint)x) * 4u);
+    const uint c = HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
     const uint cut = fine != 0u ? 0u : 2u;
     return int4((int)((c & 255u) >> cut), (int)(((c >> 8) & 255u) >> cut), (int)(((c >> 16) & 255u) >> cut),
                 (int)((c >> 24) >> 3));
@@ -127,11 +141,12 @@ float4 hd_blend(Polygon p, uint4 l, float u, float v, float ss, float ts, int4 b
 
 // Polygon `p`'s replacement at (s, t), the original's texels: the same place of the original's
 // mapping at the replacement's resolution, nearest or smoothed; a smaller copy where a pixel spans more
-// than one texel (`footprint`). Colours in 8 bits when `fine`, else cut to the DS's 6.
+// than one texel (`footprint`). Colours in 8 bits when `fine`, else cut to the DS's 6. A KH2 effect's picture is
+// read smoothed whatever the setting: KH2 draws its effects so.
 int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
 {
     const uint r4 = (uint)p.replacement * 4u;
-    const uint4 e = hd.Load4(r4 * 4u);
+    const uint4 e = HD_WORD4(r4 * 4u);
     const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
     const uint rs = (p.tex >> 16) & 1u, rt = (p.tex >> 17) & 1u, fs = (p.tex >> 18) & 1u, ft = (p.tex >> 19) & 1u;
     const float ws = wrapf(s, ss, rs, fs), wt = wrapf(t, ts, rt, ft);
@@ -139,7 +154,7 @@ int4 hd_texel(Polygon p, float s, float t, float footprint, int4 bounds)
     const int last = hd_levels(e);
     const float texels = footprint * max((float)e.y / ss, (float)e.z / ts);
     const float lod = last > 0 && texels > 1.0f ? min(log2(texels), (float)last) : 0.0f;
-    if ((smooth & 1u) == 0u) {
+    if ((smooth & 1u) == 0u && ((uint)p.flags & G3D_EFFECT) == 0u) {
         const uint4 l = hd_level(e, (int)round(lod));
         const float u = ws * (float)l.y / ss, v = wt * (float)l.z / ts;
         return hd_at(l, clamp((int)floor(u), 0, (int)l.y - 1), clamp((int)floor(v), 0, (int)l.z - 1));
@@ -197,9 +212,17 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
         int rt = cmax, gt = cmax, bt = cmax, at6 = 63, at5 = 31;
         const int unit = fine != 0u ? 256 : 64; // the modulation's divisor
         const int av6 = expand_alpha(alpha);
+#if defined(NATIVE3D_PROBE_NOTEX)
+        const bool textured = false; // hd_3d_probe's: the cost of the textures
+#else
         const bool textured = format != 0u && (disp3dcnt & 1u) != 0u;
+#endif
         if (textured) {
+#if defined(NATIVE3D_PROBE_DS)
+            if (false) { // hd_3d_probe's: the replacements' cost against the DS's textures
+#else
             if (p.replacement >= 0) {
+#endif
                 const int4 c = hd_texel(p, s, t, footprint, texels);
                 rt = c.x;
                 gt = c.y;
@@ -250,4 +273,66 @@ int4 polygon_color(Polygon p, int alpha, float3 shade, float s, float t, float f
         a >>= 1;  // back to 5 bits
     }
     return int4(r, gg, b, a);
+}
+
+// A KH2 effect's picture at (s, t) as the GS reads it (TEX1's LINEAR, as KINGDOM HEARTS II's PC build does its
+// effects' HD pictures, which hold no smaller copies): the picture at its full size, the four texels around the place
+// mixed by their distances alone -- colour and alpha as they are, a clear texel's colour counted as any other's --
+// within the polygon's own texels (`b`: polygon_texels) when they lie within one period; 8-bit colour and alpha,
+// 0..1. hd_texel weights the colours by their alpha and reads smaller copies far away, which a Days picture wants:
+// on an added effect that gave a halo its core's colour (Final Xemnas's lasers' red rims came out as their beige
+// cores)
+float4 effect_texel(Polygon p, float s, float t, int4 b)
+{
+    const uint4 e = HD_WORD4((uint)p.replacement * 16u);
+    const float ss = (float)(8 << ((p.tex >> 20) & 7u)), ts = (float)(8 << ((p.tex >> 23) & 7u));
+    const uint rs = (p.tex >> 16) & 1u, rt = (p.tex >> 17) & 1u, fs = (p.tex >> 18) & 1u, ft = (p.tex >> 19) & 1u;
+    const float fu = wrapf(s, ss, rs, fs) * (float)e.y / ss - 0.5f, fv = wrapf(t, ts, rt, ft) * (float)e.z / ts - 0.5f;
+    const int x0 = (int)floor(fu), y0 = (int)floor(fv);
+    const float du = fu - (float)x0, dv = fv - (float)y0;
+    const bool inside = b.x >= 0 && b.y >= 0 && b.z < (int)ss && b.w < (int)ts;
+    const int ulo = inside ? (int)floor((float)b.x * (float)e.y / ss) : -100000;
+    const int uhi = inside ? (int)ceil((float)(b.z + 1) * (float)e.y / ss) - 1 : 100000;
+    const int vlo = inside ? (int)floor((float)b.y * (float)e.z / ts) : -100000;
+    const int vhi = inside ? (int)ceil((float)(b.w + 1) * (float)e.z / ts) - 1 : 100000;
+    float4 c = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int k = 0; k < 4; ++k) {
+        const int kx = k & 1, ky = k >> 1;
+        const int x = wrap(clamp(x0 + kx, ulo, max(ulo, uhi)), (int)e.y, rs, fs);
+        const int y = wrap(clamp(y0 + ky, vlo, max(vlo, vhi)), (int)e.z, rt, ft);
+        const uint w = HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
+        const float4 texel = float4((float)(w & 255u), (float)((w >> 8) & 255u), (float)((w >> 16) & 255u),
+                                    (float)(w >> 24)) / 255.0f;
+        c += texel * ((kx != 0 ? du : 1.0f - du) * (ky != 0 ? dv : 1.0f - dv));
+    }
+    return c;
+}
+
+// A KH2 effect's pixel before its blend (the GS's MODULATE): its picture's texel (a replacement: effect_texel) times
+// the vertex colour as a factor (`shade`: 63 the GS's 0x80, 1, up to twice that), its alpha the texel's times the
+// vertex's. Without a picture (TME off) the vertex colour is the colour itself, 0x80 of 0xff: half the factor's.
+// Colour and alpha 0..1.
+float4 effect_color(Polygon p, float3 shade, float valpha, float s, float t, int4 texels)
+{
+    float3 rgb = float3(128.0f, 128.0f, 128.0f) / 255.0f;
+    float a = 1.0f;
+    if (((p.tex >> 26) & 7u) != 0u && p.replacement >= 0) {
+        const float4 c = effect_texel(p, s, t, texels);
+        rgb = c.rgb;
+        a = c.a;
+    }
+    return float4(saturate(rgb * shade / 63.0f), saturate(a * valpha));
+}
+
+// The GS's blend of an effect's pixel (`alpha` its ALPHA byte): (A - B) * C + D, A, B and D the source colour,
+// the colour there or 0, C the source alpha, the colour there's alpha or FIX (0 here: no effect sets it).
+float3 gs_blend(uint alpha, float3 cs, float as_, float3 cd, float ad)
+{
+    const uint A = alpha & 3u, B = (alpha >> 2) & 3u, C = (alpha >> 4) & 3u, D = (alpha >> 6) & 3u;
+    const float3 none = float3(0.0f, 0.0f, 0.0f);
+    const float3 a = A == 0u ? cs : (A == 1u ? cd : none);
+    const float3 b = B == 0u ? cs : (B == 1u ? cd : none);
+    const float3 d = D == 0u ? cs : (D == 1u ? cd : none);
+    const float c = C == 0u ? as_ : (C == 1u ? ad : 0.0f);
+    return saturate((a - b) * c + d);
 }

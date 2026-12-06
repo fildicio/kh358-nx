@@ -1,0 +1,61 @@
+/* The two engines' 2D on the Switch's GPU (compose2d_deko3d.c): compose2d.hlsl through deko3d, in
+ * place of compose_cpu.c's khdays_gfx_compose_cpu_split for the one-screen pass's sources. */
+#ifndef KHDAYS_COMPOSE2D_DEKO3D_H
+#define KHDAYS_COMPOSE2D_DEKO3D_H
+
+#include <deko3d.h>
+#include <stdint.h>
+
+#include "../../runtime/display/frame_package.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Hands the GPU the split composition of `p`'s engines (KDF_SPLIT | KDF_FINE, as onescreen_switch.c's
+ * compose_engine asks the CPU) that `want` names (bit 0 engine A, bit 1 B) and that changed since their
+ * image was last composed, and returns at once; `current` gets the engines whose image is then this
+ * package's (composed now or reused). 0: not handed (the CPU should compose); after a failure that
+ * cannot pass it always returns 0. */
+int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale);
+
+/* The largest N the 2D is composed at (`scale` of submit: each DS pixel N x N, then no copy for the CPU, only
+ * the images): its images are made for it at the first submit, so it is said before. */
+void khdays_compose2d_nx_largest(int scale);
+
+/* The composition shows the lower screen whole with its 3D in it (onescreen.c's camp_cards: lower_whole, the
+ * story's Panels page's card): from now on engine A -- when it is the lower screen -- is composed whole, its 3D
+ * in it read from the package's layer3d (gfx_render.c's whole_a), not in the split form. Set before each submit
+ * from the frame's own composition (onescreen_switch.c, after khdays_onescreen_prepare). */
+void khdays_compose2d_nx_whole_a(int on);
+
+/* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
+ * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
+ * should compose, and does from now on). */
+int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
+
+/* Engine `e`'s image (RGBA8, 256 x 192 at the submit's N, the split form's words), for onescreen_deko3d.c to read once
+ * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
+const DkImage *khdays_compose2d_nx_image(int e);
+
+/* hd_2d_text: the next submit draws the over-picture quads (the text) apart at N `n`, over a cleared image, when
+ * the 2D is coarser (0: into the 2D, as before). Consumed by that submit. */
+void khdays_compose2d_nx_text_next(int n);
+
+/* Engine `e`'s text drawn apart at N `n` (RGBA8: the quads' colour, premultiplied, and cover), NULL when its
+ * last composition did not draw it so (its text then in its 2D). */
+const DkImage *khdays_compose2d_nx_text(int e, int n);
+
+/* The composition waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not composed), for
+ * onescreen_switch.c's timeline once khdays_compose2d_nx_wait has returned 1. */
+void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end);
+/* hd_2d_drop: the 2D at N too slow for the GPU lately, composed at 1x until the scene is light again */
+int khdays_compose2d_nx_slow(void);
+/* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */
+DkFence *khdays_compose2d_nx_fence(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

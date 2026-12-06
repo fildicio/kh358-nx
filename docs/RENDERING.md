@@ -153,6 +153,9 @@ with the same texture, palette and attributes but alpha -- get their vertices
 placed between the two lists' at `alpha`, linearly in clip space, nothing
 extrapolated; then the list is clipped and put through the viewport like the
 game's (`khdays_g3d_finish`), so at `alpha` = 1 it is exactly the newer list.
+The match does not depend on `alpha`: the picture names the two lists by their game frames' times
+(`khdays_g3d_interp_pair`), and the refreshes between the same two take the match the first made and only
+place and finish (each newer polygon's older one kept, `older_of`).
 Their places, colours and alpha go between; their texture coordinates are the
 newer's (a texture scrolled round, a door's barrier or a Dark Corridor, ran back
 between the two). A model drawn more than once in a list (the field's prizes,
@@ -169,6 +172,27 @@ for one that jumped in a third of the game's frames and was drawn at the game's 
 a second under Roxas moving smoothly (seen 2026-11-04 at 165 Hz, the play walk:
 322 polygons a picture left out where any were, 0.08% of all after).
 `tests/g3d_interp_test.c` checks each.
+
+A mod's model leaves out what lies wholly past a side of the view, twice as far
+out as the sides it is clipped at (`KHDAYS_G3D_CULL_MARGIN`), so that a picture
+between two lists still finds what the camera turns to: first each mesh whose
+vertices all follow one joint (a room's pieces), by the box round its vertices
+kept at loading (`model_load.cpp` `box_meshes`), before any of its vertices is
+placed; then each triangle whose three corners lie past the same side. A polygon
+left out still takes its place in the draw (`khdays_g3d_mod_skip`), so the later
+ones keep their keys, and a drawing's place counts a mod's polygons only within
+those sides, the same with or without what was left out. It happens only in a
+model draw (outside one a polygon's place is its material's count). Nothing the
+game reads comes of it: the box test and the counts of polygons and vertices are
+its own polygons' alone, so in multiplayer each machine leaves out what its own
+camera does not see and the game runs the same. `[video] culling = off` (the
+settings' Graphics, "Skip what's out of view"; `KHDAYS_HOST_NO_CULLING`) draws
+every piece, at once, for comparing. Seen 2026-11-12 with a map of
+260,000 triangles in 393 meshes (a glTF in place of Twilight Town's room 0, the
+play walk, in a window): the game's thread ran 720 ms a second at 28 frames a
+second, 510 with the meshes left out (200-238 of them), 340 at 56-60 with the
+triangles too; the step pictures' map was the same as without (only Roxas, his
+arrival at another pace in the slow run, differed).
 
 The graphics card draws the lists (`host/render/gpu_raster3d.c`); the software
 rasterizer (`port/gpu/gpu3d.c`, GBATEK's "DS 3D Video") draws them as the
@@ -264,7 +288,8 @@ sharp scaling; with smooth scaling the four nearest, weighed by place and by
 their alpha, so a texel without 3D gives no colour. The HUD's own 3D (the
 polygons the field's panel and the game over screen send, `KHDAYS_G3D_HUD`) is
 then drawn apart at the 2D's scale (`khdays_raster3d_rasterize_hud`: those
-polygons alone, over no clear colour's alpha or fog and no rear plane; each size
+polygons alone, the world's not uploaded or walked and no character shadow prepared for that pass,
+over no clear colour's alpha or fog and no rear plane; each size
 keeps its targets, gpu_native3d.c and gpu_raster3d.c holding the other aside),
 the rest at the internal resolution without them, and the composition puts the
 HUD's over the rest as the DS draws a polygon over what is there (`over3d`). The
@@ -324,7 +349,8 @@ the noise over Sora's memories) is left sharp, as the 2D layers are; a model
 under an orthographic camera with its texture magnified (the title's logo) is
 still smoothed. A replacement texture is read at the place of the original's
 mapping at its own resolution, a smaller copy where a pixel spans more than one
-of its texels.
+of its texels. A KH2 effect's polygon (`KHDAYS_G3D_EFFECT`) is smoothed with the
+option off too: KH2 does not draw its effects with nearest texels.
 
 The replacement graphics (`runtime/mods/textures.h`: mods' 3D textures, 2D tile
 sheets, models' textures) share one buffer the 3D pass and the 2D composition
@@ -374,12 +400,75 @@ width (`capture.hlsl`: the blend, `gfx_render.c` `take_capture`), and shows its
 copy of the bank instead of the DS's 256x192 one (RUNTIME_MAP, "The screen
 blends at the port's resolution").
 
+**The 2D once a DS dot.** `compose2d.hlsl` composed every output pixel from
+scratch, so a screen at N x cost N x N times the DS's. Most DS dots are the
+same at every place inside them: only a replacement's or an element's texel
+(finer than a dot) and the card's 3D (read at the output pixel's own place) can
+differ within one. So from 3x up a screen is composed in two passes of the same
+shader (`part`'s pass bits):
+
+- `PASS_DOTS`, a thread a DS dot: the dot composed at its first place, and a
+  verdict left in a 512 x 192 texture with its colour. `PRE_SAME`: nothing asked
+  for a place inside the dot (`compose.h` says `KD_PLACE_USED` where a
+  replacement's texel is read or an element reaches the dot) nor for the 3D.
+  `PRE_NOTHING`: the one-screen picture's source (`kd_split`) with only the 3D
+  at the dot (`KD_STACK_SEEN`: no other layer, no sprite, no window sprite) and
+  a backdrop that is not a blend's second target -- the 3D or the backdrop is
+  then on top at every place, and the source shows neither. `PRE_EACH`: any
+  other.
+- `PASS_READ`, a thread an output pixel: a `PRE_SAME` dot's pixels take its
+  colour, a `PRE_NOTHING` dot's are 0, and only a `PRE_EACH` dot's are composed,
+  as before.
+
+The pixels are the same as composing each one. It is used where most dots can
+be told so: a screen that reads no 3D (engine B's; engine A's with no 3D drawn)
+and the one-screen picture's sources. A screen with the card's 3D in it (engine
+A on two screens) reads the 3D at every dot and is composed as before, as is
+one wider than the DS's 256 columns, and any screen on a card that cannot read
+and write the verdicts' texture through one binding. `KHDAYS_2D_ONCE=0`
+composes every pixel.
+
+**One screen: the parts read.** The one-screen picture reads the two screens
+only through its shapes, often a few corners of them (the HUD's pieces, the
+lower screen's map), so only those parts are composed (`gfx_render.c`
+`one_reads`): each shape that takes from a screen marks the 8 x 8-dot tiles its
+source rectangle can fall on -- wider by what a repeated or mirrored shape
+reads past it, and a dot each side for the sampling -- and each row's runs of
+marked tiles, joined downward, are dispatched one after another in the
+screen's passes from an origin in the composition's parameters. The parts are
+whole dispatch groups and never overlap; the rest of the screen's texture
+holds nothing and is not read. A screen no shape reads is not composed at all.
+Composed whole as before: engine A while it is shown whole or kept as the
+capture, a shape whose reads cannot be bounded (numbers that say no place, a
+destination shorter than 1/64 dot, a scale under 1/64 or over 4096, a source
+or destination past 4096 dots), more than 64 parts, the 2D check
+(`KHDAYS_GFX=check` reads the screens back whole), and `KHDAYS_PARTS_2D=0`.
+
+**A screen kept.** A screen whose composition reads no 3D (engine B's always;
+engine A's while no 3D is drawn) comes out the same when everything it reads is
+the same, so its pass is left out and its texture stays as the picture before
+left it (`gfx_render.c` `kept_screen`): the lower screen under a field while it
+stands still, a menu at rest, and every picture drawn between two game frames.
+What is compared, whole and not by a hash: the bytes the card is sent for the
+engine (its description, palettes, elements and left-out cells), whether a page
+of its memory or of its tile maps changed (the bank a VRAM display shows counts
+for both engines), the replacements' buffer (its generation, the images drawn
+into it), the composition's parameters, the parts composed and the texture
+itself.
+`KHDAYS_KEEP_2D=0` composes every screen every time; `KHDAYS_PROFILE` says how
+often each screen was kept.
+
 Testing knobs: `KHDAYS_SHOTS_HD=DIR` (the `KHDAYS_SHOTS` frames as presented,
 at the resolution drawn; each at the first frame presented from it on, named
-by that frame); `KHDAYS_GFX=reference` (the 2D engines' pictures);
+by that frame; the game's time held while they are read back and written,
+`KHDAYS_HOLD_SHOT`, so frames asked in a row are not skipped by the game
+catching up: every other frame makes a 30-a-second sequence); `KHDAYS_GFX=reference` (the 2D engines' pictures);
 `KHDAYS_GFX=check` (the port's way compared with the 2D engines at 1x, or the
 old way at N x, every 300 frames); `KHDAYS_PROFILE` (frames never drawn, and
-the time preparing the 3D took); `KHDAYS_PROFILE_GPU` (every 300 pictures, the
+the time preparing the 3D took; and once a second a `phases:` line, `runtime/core/phases.h`: the milliseconds
+and runs of a replacement model's load, posing, cloth and skinning, the HD pictures' decoding, the character
+shadows' capture and build, the 3D lists' finish, the interpolation (with its finish), and the renderer's
+preparation and its upload and submission); `KHDAYS_PROFILE_GPU` (every 300 pictures, the
 3D's and the composition's time on the card, each picture waited for);
 `KHDAYS_3D=compute` (the 3D by `raster3d.hlsl` alone).
 
@@ -419,13 +508,53 @@ A picture writes only the targets what finishes it reads: the colour, alpha
 and flags always; the first translucent colour when the rear plane can be empty;
 the fog bit with fog on, the polygon IDs and edges with edge marking on, the
 depth for either (`finish3d.hlsli`). Without the clear image the rear plane is
-the targets' clear values. `native3d_pack.hlsl` then writes `raster3d.hlsl`'s
+the targets' clear values. The depth target is a float one holding the DS's
+24-bit depth as a whole number (exact in a float): a render pass clears with
+float values, which Direct3D 12 converts for an integer format and Vulkan hands
+over as their bits, so an `R32_UINT` cleared to the rear plane's depth held about
+half of it on Vulkan, and `raster3d.hlsl`, resuming from it in a scene with KH2
+Roxas's coat (its clip volume comes first in the list), left out the whole room
+(a black screen under the dialog boxes, fixed 2026-11-06).
+`native3d_pack.hlsl` then writes `raster3d.hlsl`'s
 two targets, which `compose.hlsl`, the one-screen picture and the capture read
 as before. The native sequences (a mod's KH2-style HUD) blend with the scene in
 ways the card's blending cannot, so the list from the first of them on is drawn
 by `raster3d.hlsl`, starting from what the targets hold. The pictures are
 `gpu3d.c`'s but where the card's interpolation moves a texel or an edge by a
 pixel (the render test's limits, docs/BUILD.md).
+
+### KH2's effects
+
+A KH2 effect's triangles (`runtime/mods/kh2_corridors.cpp`, the Dark Corridor) are polygons of their own
+(`KHDAYS_G3D_EFFECT`, `khdays_g3d_effect_polygon`): drawn after the translucent polygons and before the selection
+markers, in the order sent (KH2's: its layers', a model's primitives far to near), each with the PS2's blend its GS
+ALPHA byte names (`pltt`) and its depth rules: tested nearer unless `_NO_DEPTH_TEST`, written with `_DEPTH_WRITE`,
+the depth alone with `_DEPTH_ONLY` (the corridor's mask, which hides its bowl outside its opening). The colour is the
+picture's times the vertex colour (x 2 at most, as the GS's 0x80 is 1); without a picture it is the vertex colour
+itself (0x80 half of full, as the GS draws with textures off). Its alpha is the source alpha of the blend.
+`gpu_native3d.c` draws them into the colour target alone, the blend by the card's (0x44 mixed, 0x48 added, 0x42
+`Cd - Cs x As` reversed subtraction, 0x46 `Cd x (1 - As)`, 0x88 `Cs x As`; another byte as 0x44, said once), the
+stencil untouched; `raster3d.hlsl` the same formula per pixel (`g3d_polygon.hlsli` `gs_blend`). `gpu3d.c`, as for
+mods' models, leaves them out. They are never part of a model's draw (a KH2 enemy's effects come in its model's): the
+model's polygons keep their places in the draw whatever the effects' count -- a model's triangle taken for another as
+an effect grew broke Cerberus into pieces as it landed. Between two of the game's lists (`g3d_interp.c`) each is found
+by its own identity (`khdays_g3d_set_effect_key`, kept in its pre-info: `KHDAYS_G3D_KEYED_EFFECT` in the ordinal, the
+key folded into the occurrence): the effect player's draw key (`kh2::EffectDraw::key`: its object's serial, its
+command, the particle's pool slot, its place among that particle's draws) and the triangle's place in the draw (a
+model's primitive: a depth sort reorders them). One found in the older list is placed between as a model's polygon is
+(unless it moved more than an eighth of the view); one born since, or one sent without an identity, is where the newer
+list has it. Until 2026-11-11 none was found: every KH2 effect moved at the game's 30 frames a second while the rest
+of the field moved at the screen's rate -- in a fight with the Sorcerer's cubes (effects all) about 690 of its 5,430
+polygons a picture (the presenter's frame log, `KHDAYS_FRAME_LOG`, gives each picture's count: `effects`), then
+about 1.
+
+A KH2 enemy's screen trail (an event sequence's command 0x17, docs/KH2_ENEMIES.md "Event sequences") comes in the
+frame package's `trail` (its alpha, its quad's width and height over the view's, its turn). `gpu_raster3d.c` lays it
+after the field's 3D is drawn and antialiased (`shaders/trail3d.hlsl`): the trail so far, read between its texels on
+the quad about the view's middle, mixed over the new 3D at its alpha (each texel by its alpha, the new texel's flags
+kept) into a second texture, which is the next trail and is copied back over the colour. KH2 lays it once a frame at
+60 a second: a picture `dt` such frames after the last takes the alpha and the quad's size to the power of `dt` and
+the turn `dt` times. The HUD drawn apart is left out; a frame without a trail starts the next one afresh.
 
 ## Mods' graphics
 
@@ -469,7 +598,10 @@ composed with the tile and without it, as the elements are. A sheet smaller than
 shown (an output pixel inside one texel: a 6x sheet at a 4K window's 12x) is read
 through Catmull-Rom over the 4 x 4 texels round the pixel, those past the tile's
 edge taken at its edge (the tile beside it in the sheet is not the one beside it
-on the screen), so its edges stay smooth instead of showing the texels' steps. A
+on the screen), so its edges stay smooth instead of showing the texels' steps --
+but a sheet at the DS's own size (1x, a texel to a DS pixel) is read at the texel
+under the pixel, sharp, as the game's own pixels are (smoothed, a mod's 1x
+sprite in colour came out blurred in the camp's menus, a tester, 2026-11-07). A
 frame of 2D is composed at the 2D's scale (above) even without 3D: at the DS's own
 size, which a frame of 2D alone kept before (now only the 2D check,
 `KHDAYS_GFX=check`, compares there), the sheet was averaged down to the DS's pixels
@@ -546,7 +678,12 @@ turn, where +180 and -180 degrees are one pose: passing it flipped the cuff a wh
 the secondary motion (`models.cpp` draw, `kh2::twist_about` / `twist_turn`): N_EX830's
 cuffs ride the wrist (113: the sleeve's last ring on 115 and the cuff on 116), and
 P_EX110's motions and Days' animations turn the hand alone, so `twist kh2_114 kh2_133
-kh2_112 kh2_113` (and 231 250 229 230) turns them with it. `mesh_scale <joint>
+kh2_112 kh2_113` (and 231 250 229 230) turns them with it. A KH2 motion that turns the
+joint itself has authored that twist already, so its share of the pose is left out: the model's own mset's
+motions turn every bone, a retargeted one (`skeleton`) only the bones a `bone` line or `carry` gives it, and an
+idle fade's held pose counts as it was shown (`kh2_own_share`, `kh2_retargeted_share`). Twisted again on top,
+saix_h's cuffs in his KH2 idle stood up to 14.6 cm off KH2's (replay `--days`); riku_h's and roxas_b_h's cuffs,
+which P_EH000 and P_EX110 do not key, keep the whole twist in KH2 motions too. `swing` takes the same share. `mesh_scale <joint>
 <x> <y> <z>` scales that joint's own vertices in its own rest axes, applied last
 (skin x B x S x inverse(B), B its rest frame): its bone, its children, the
 weapons and the secondary motion's colliders keep their sizes (the secondary motion
@@ -564,7 +701,9 @@ drawn translucent, its parts covering each other wrongly). e_rox_hb: `hide kh2_2
 kh2_5 kh2_6 kh2_14 kh2_15 from 99 to 35 fade 8`, its legs from below the coat's
 waist ring down to halfway down the calves, fading into the coat's dark inside
 (206 triangles dropped, 28 fading).
-`place <joint> [<x> <y> <z>]` puts a paired joint on its game node's own place
+`place <joint> [<x> <y> <z>] [ride [<bone>]]` (`ride`, for a weapon bone: the paired bone
+named, or the nearest above, is left as it is, and the joint moves by how far that bone
+is from its own node, so it stands from the KH2 hand as the node from the game's) puts a paired joint on its game node's own place
 (plus the offset, the game's centimetres in the node's rest axes) instead of where
 its parent carries it, and the bone above it, when that is its only paired child,
 swings and stretches along itself to reach it, with the unpaired joints riding it
@@ -573,7 +712,7 @@ its elbows and hands, so a hand the cutscene brings to the chest lands where the
 game's does; its legs keep `ik exact`. Placing its shoulders tore them from the
 chest (the clavicle swung out to the game's shoulder, the chest and hood stayed on
 KH2's torso). A bone with several paired children (the pelvis) is not stretched.
-`spine <base> <end> [hips <joint>]` makes the torso follow the game's: the base
+`spine <base> <end> [hips <joint>] [onto]` makes the torso follow the game's: the base
 goes where the game node of the chain's first paired joint carries it (the whole
 body with it), and the chain, as the game's turns pose it, is turned about the base
 onto the end's place and every bone lengthened or shortened alike to reach it: the
@@ -584,7 +723,44 @@ pelvis (that joint's nearest paired joint above) turned as the base's node, then
 swung and stretched so the joint is where the pelvis's own node carries it. The
 joints off the chain are posed again from their parents, so the shoulders and
 head keep the game's turn from wherever the bent spine puts them
-(`model_parts.h` `bend_spine`). e_rox_hb: `spine kh2_96 kh2_166 hips kh2_3`. Over the
+(`model_parts.h` `bend_spine`). e_rox_hb: `spine kh2_96 kh2_166 hips kh2_3`. With `onto` the end goes on the
+game node's own place (as `place`), so the chain takes the game's torso length, not the
+model's: for a model built otherwise than the game's (xaldin_h: hips to neck 76.1 cm to
+the game's 66.9), with its limbs `place`d. `hips` still swings the pelvis where its node
+carries the model's own hip joint: swung toward the node's own place of a larger game
+skeleton (`game_scale`) it squashed the pelvis under the coat's waist.
+
+`game_scale <k>` takes the game's skeleton k times larger about the actor's origin before
+the model is posed on it: each node's D(p) becomes O + k (D(p / k) - O), its turn kept, and
+the nodes' rest places are scaled at load, so `place`, `spine ... onto` and the `ik` limbs
+reach a skeleton of the model's size while the game's turns stay as they are. xaldin_h:
+1.041, the game's neck where his own stands; his legs' knees and ankles then land about
+on his own. `align <joint> rest` gives a joint no rest correction at all, so the turns its
+parents take at rest (a shin turned onto the game's) do not tilt it: a foot's sole stays as
+built (xaldin_h's toes stood 5.5-6.2 cm up in the game's idle). `lower_hips <share>`
+lowers the whole body in the game's own animations (along the root's up, after the
+spine and before the limbs reach) by the most any `exact` leg needs for its hip to stand
+from its foot, over the leg's length, as far as the game's thigh node from its foot over
+the game's leg: the height of moving the hip toward the foot by what it lacks (never
+raising it; `model_stance.cpp` `lower_hips`), so a hanging leg is matched and one trailing
+behind asks little. The feet stay on the game's, so the knees bend as the game's do.
+Solving for the drop that reaches the wanted distance instead dropped the body to the
+foot's height wherever no drop could reach it, and back: with the pelvis turned under
+(KH2_MODELS.md, `ds_pose`), its hips forward, marluxia_h's run bobbed 39 cm, 20 in a
+frame; now 12, at most 2.5 a frame. KH2 legs that are shorter for
+their hips locked straight where the game's bent: marluxia_h's right knee 175 degrees in
+`b_ma_Ca005`, the game's 166, larxene_h's 175 to 141 (`Ca006`), riku_h's 175 to 159
+(`Ca006`); with it 166, 133 and 158, his body 3.5 cm lower there, 5 (up to 9) in the run. A
+`place`d leg already follows the game's knee and gains nothing; where the legs reach out
+level with the hips (xemnas_h's `Ca006`) moving down cannot bend them. KH2 motions keep
+their own hips. An `exact` leg bends the way the game's knee stands off the game's own
+hip-to-foot line (seen from KH2's hip, which stands a few centimetres apart, a straight
+game leg seemed bent aside), and toward the model's front (KH2's +z, as the hips turn)
+where the game's knee is within a tenth of its thigh of that line: in the game's glide
+hover (`b_ma_Ca000`) marluxia_h's right leg is straight (179 degrees, a degree backward),
+and lowered by the other leg's need, his knee bent 6 cm aside and back; now 6.5 cm
+forward (165 degrees). `ik_side kh2_hip` keeps the bend as it was before (toward the game's knee as seen
+from the model's own hip): demyx_h, set up as before all of this (user). Over the
 161 cutscene animations its neck was 3.7 cm from the game's (p90 13.5, max 36) and
 its shoulders 4.9 (max 36); bent, the neck 0.0 (max 0.4), the shoulders 2.5 (max
 6), the chest 0.3; the spine 0.94-1.28 its length (1st-99th percentile, max 1.36). On the

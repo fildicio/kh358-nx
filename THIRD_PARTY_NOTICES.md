@@ -126,6 +126,18 @@ port does.
 
 ## Vulkan SDK (build tools)
 
+## jak-project-nx `dkgl` (design reference, re-implemented)
+
+- project: the OpenGOAL Team's `jak-project-nx`, its `game/graphics/deko3d_renderer/dkgl/`
+  GL-subset-on-deko3d layer;
+- upstream: https://github.com/OpenGOAL-Project/jak-project-nx (a local copy at
+  `~/Desktop/jak-project-nx`, the working tree of Nov 2026);
+- licence: ISC (Copyright (c) 2020-2026 OpenGOAL Team);
+- use: **design reference only** — `port/host/switch/gl2d/` re-implements the
+  shadow-state + Emitter model in plain C at this port's own size; no jak source is
+  compiled or vendored here. Kept as the record of where the design comes from
+  (docs/SWITCHGL_MIGRATION.md, "The wrapper we reuse").
+
 Project: LunarG Vulkan SDK — `dxc` (the DirectX Shader Compiler) and
 `spirv-cross`
 
@@ -188,8 +200,11 @@ License: **MIT**, copyright (c) 2014-2026 Omar Cornut.
 Font: Roboto Medium, by Christian Robertson (Google), `misc/fonts/Roboto-Medium.ttf` (162,588 bytes)
 of the same Dear ImGui archive as above.
 
-Usage: embedded unmodified, as bytes generated at configure time (`port/CMakeLists.txt`), in
-`khdays-native.exe`, for the port's settings menu.
+Usage: embedded unmodified, as bytes generated at configure time, in two programs:
+
+- `khdays-native.exe` (`port/CMakeLists.txt`), for the port's settings menu;
+- `khdays-studio.exe` (`studio/CMakeLists.txt`), merged into ImGui's default font for the letters that
+  font lacks (French's œ and Œ, the curly quotes, the dashes, …).
 
 License: **Apache License 2.0** (<https://www.apache.org/licenses/LICENSE-2.0>), as Dear ImGui's
 `docs/FONTS.md` records it.
@@ -240,6 +255,29 @@ Nothing of it is distributed with this repository; it is the operating system's.
 
 License: part of Windows, under the operating system's license.
 
+## FFmpeg (switch-ffmpeg, the Switch build only)
+
+Project: FFmpeg
+
+Upstream repository: <https://ffmpeg.org/> (source), <https://github.com/devkitPro/pacman-packages/tree/master/switch/ffmpeg> (the Switch port)
+
+Pinned release: **7.1** (`switch-ffmpeg 7.1-5`, devkitPro's portlibs, the devkitA64 Docker image's own).
+
+Usage: **statically linked** into the Switch NRO only, to decode the player's own HD videos
+(H.264 and AAC; `port/host/switch/movie_hd_switch.c`). It comes from the devkitPro image's portlibs
+and is not distributed in this repository. Its own closure comes with it (dav1d, libass, freetype,
+harfbuzz, fribidi, libpng, zlib, bzip2), each under its own licence.
+
+License: the devkitPro package is built with `--enable-gpl` and declares **GPL** (see its PKGBUILD,
+linked above). FFmpeg itself is LGPL 2.1+ with GPL-only parts enabled by that flag.
+
+**Pending decision (GPL):** statically linking this build makes the shipped NRO a GPL-covered
+combined work, which sits against this repository's MIT licence. Before any public distribution of
+the NRO either the licence of the whole Switch binary must be settled (GPL-compatible release), or
+the decoder replaced (a locally built LGPL-only FFmpeg, or the console's own NVDEC hardware decode,
+which links no FFmpeg at all -- the `hd_movie_hw` setting already reserves that path).
+
+
 ## The installer's parts
 
 The Windows installer (`installer/`, built by `installer/build_installer.py`) carries, besides the
@@ -272,6 +310,26 @@ Usage: **not in this repository**. The installer carries KHMenu.otf and KHGummi.
 package at build time (`installer/pinned.json` pins its SHA-256), into `installer/fonts/`; the Menu Overhaul's tools
 (`tools/mods/menu_overhaul.py`) draw the mod's words with them on the player's computer. `tools/hd/hd_pause.py` takes
 the same fonts from a folder the player gives.
+
+## deko3d
+
+Project: deko3d — Nintendo Switch GPU API, by fincs (devkitPro)
+
+Upstream: <https://github.com/devkitPro/deko3d>
+
+Pinned version: tag `v0.5.0` (`include/`, `source/`, `LICENSE`); `generated/` is what
+upstream's Makefile makes with dekotools, taken from
+[SwitchWakerHD](https://github.com/centollOS/SwitchWakerHD) at `44dc0e2` (built from the
+same sources).
+
+License: **zlib** (`third-party/deko3d/LICENSE`).
+
+Usage: linked into the Switch build (`deko3d_patched`, `port/switch/CMakeLists.txt`) in
+place of the devkitA64 image's `libdeko3d.a` — the same version, built from source for the
+fixes `third-party/deko3d/PATCHES.md` lists (the control memory `dkCmdBufClear` lost, a
+channel kickoff or gpfifo append retried instead of aborting the process, the separate
+alpha blend factor, and a queue's fault reported on stderr). The copy and its patches
+were first made for the author's Jak port.
 
 ## KH Melon Mix (acknowledgement)
 

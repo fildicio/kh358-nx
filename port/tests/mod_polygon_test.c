@@ -1,6 +1,7 @@
 /* A mod's polygons into a list (khdays_g3d_mod_polygon): clipped at the near plane with their true
  * depth, sky layers behind everything in painting order, nothing lost at the far plane, vertex alpha
- * kept. The clip space is Days's field's: z = w - 0.2 (near plane at w 0.1, no far plane).
+ * kept; a KH2 effect's triangles drawn within a model's draw leave its polygons' keys as they were. The
+ * clip space is Days's field's: z = w - 0.2 (near plane at w 0.1, no far plane).
  *   ctest --test-dir build/port/obj-x64 -R khdays-mod-polygon --output-on-failure */
 #include "../gfx/g3d.h"
 
@@ -125,6 +126,41 @@ static void banked_pltt(void)
 }
 
 /* The polygon `n` of the list shown: its nearest and farthest depth (z / w). */
+/* A KH2 enemy's effects are drawn with its model (in its model's draw), as many triangles as their tick has:
+ * the model's polygons keep their places in the draw whatever the effects' count, the effects' are keyed as
+ * loose ones -- the picture between two lists (g3d_interp.c) took a model's triangle for another as an
+ * effect grew, and Cerberus came apart in pieces as it landed. */
+static void effect_keys(void)
+{
+    static const int resource = 0;
+    const KhdaysG3dClipVertex model[3] = {at(-1, -1, 10), at(1, -1, 10), at(0, 1, 10)};
+    const KhdaysG3dClipVertex spark[3] = {at(-0.1f, 0, 5), at(0.1f, 0, 5), at(0, 0.2f, 5)};
+    for (int sparks = 1; sparks <= 3; sparks += 2) {
+        khdays_g3d_reset();
+        khdays_g3d_draw_begin(&resource);
+        khdays_g3d_mod_polygon(model, 3, BOTH_SIDES, 0, -1, 0, 0);
+        for (int k = 0; k < sparks; ++k)
+            khdays_g3d_effect_polygon(spark, 3, -1, 0x48, 0);
+        khdays_g3d_mod_polygon(model, 3, BOTH_SIDES, 0, -1, 0, 0);
+        khdays_g3d_draw_end();
+        const uint32_t swap = 0;
+        khdays_g3d_command(0x50, &swap);
+        khdays_g3d_vblank();
+        const KhdaysG3dList *l = khdays_g3d_shown();
+        CHECK(l != NULL && l->npre == 2 + sparks);
+        if (l == NULL || l->npre != 2 + sparks)
+            continue;
+        uint32_t ordinal = 0;
+        for (int32_t i = 0; i < l->npre; ++i) {
+            if (l->pre[i].flags & KHDAYS_G3D_EFFECT) {
+                CHECK(l->pre_info[i].draw == 0); /* none of the model's */
+            } else {
+                CHECK(l->pre_info[i].draw != 0 && l->pre_info[i].ordinal == ordinal++);
+            }
+        }
+    }
+}
+
 static int depths(const KhdaysG3dList *l, int n, float *nearest, float *farthest)
 {
     if (n >= l->npolys) {
@@ -138,6 +174,52 @@ static int depths(const KhdaysG3dList *l, int n, float *nearest, float *farthest
         *farthest = z > *farthest ? z : *farthest;
     }
     return 1;
+}
+
+/* A tint (khdays_g3d_set_tint: KH2's lights) multiplies the colours of the game's polygons and the mods' drawn while
+ * it is on, held to 63, never the HUD's nor KH2's effects'; reset leaves none. */
+static void tinted(void)
+{
+    const KhdaysG3dClipVertex v[3] = {at(-5, -5, 10), at(5, -5, 10), at(0, 5, 10)}; /* 31 each */
+    const uint32_t swap = 0, colour = 31u | 31u << 5 | 31u << 10;
+    khdays_g3d_reset();
+    khdays_g3d_set_tint(0.5f, 1.0f, 3.0f);
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 0, 0);
+    khdays_g3d_command(0x20, &colour); /* a game polygon's colour: 31 (63 in 6 bits) */
+    native_triangle(31, 1);
+    khdays_g3d_set_hud(1);
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 0, 0);
+    khdays_g3d_set_hud(0);
+    khdays_g3d_effect_polygon(v, 3, -1, 0x44, 0);
+    khdays_g3d_set_tint(1.0f, 1.0f, 1.0f);
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 0, 0);
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *l = khdays_g3d_shown();
+    CHECK(l->npolys == 5);
+    int tinted_mods = 0, plain = 0, games = 0;
+    for (int i = 0; i < l->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &l->polys[i];
+        const KhdaysG3dVertex *o = &l->verts[p->first];
+        if (!(p->flags & KHDAYS_G3D_MOD)) {
+            ++games; /* 63 x 0.5 rounded; 63 x 3 held to 63 */
+            CHECK(o->r == 32.0f && o->g == 63.0f && o->b == 63.0f);
+        } else if (o->r > 15.4f && o->r < 15.6f) {
+            ++tinted_mods;
+            CHECK(!(p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_EFFECT)) && o->g == 31.0f && o->b == 63.0f);
+        } else {
+            ++plain; /* the HUD's, the effect's and the one drawn after the tint ended */
+            CHECK(o->r == 31.0f && o->g == 31.0f && o->b == 31.0f);
+        }
+    }
+    CHECK(games == 1 && tinted_mods == 1 && plain == 3);
+    khdays_g3d_set_tint(0.0f, 0.0f, 0.0f);
+    khdays_g3d_reset();
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 0, 0);
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    l = khdays_g3d_shown();
+    CHECK(l->npolys == 1 && l->verts[l->polys[0].first].r == 31.0f);
 }
 
 int main(void)
@@ -203,7 +285,9 @@ int main(void)
     khdays_g3d_list_free(&replay);
     marker_order();
     sequence_hud_bounds();
+    effect_keys();
     banked_pltt();
+    tinted();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

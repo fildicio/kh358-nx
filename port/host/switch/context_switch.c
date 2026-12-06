@@ -9,6 +9,7 @@
 /* memalign's declaration (newlib keeps it in malloc.h, not stdlib.h): without it the call is
  * implicit, int-typed, and the returned pointer is truncated to its sign-extended low half. */
 #include <malloc.h>
+#include <stdio.h>
 #include <string.h>
 
 struct KhdaysContext {
@@ -63,7 +64,16 @@ static size_t stack_size(void)
 void khdays_context_started(KhdaysContext *context)
 {
     context->entry(context->argument);
-    /* an entry must never return (context.h): stop the process at once */
+    /* an entry must never return (context.h): stop the process at once. This was the port's one
+     * fully silent stop -- no line, no report, nothing but the app gone (3 Dec 15:33: the field at
+     * frame ~2018, healthy to its last logged second, closed with no Atmosphere report, no erpt,
+     * and every other stop path leaves its own flushed stderr line). The entry's address below,
+     * named against the ELF, is what says which context came back: the game's main, a DS thread's
+     * entry, or the boot after a reset -- and if a future death still leaves nothing at all, the
+     * stop was not ours but the host's, which is the diagnosis the class-B hunt needs. */
+    fprintf(stderr, "khdays-native: a context entry returned (entry %p, context %p): stopping\n",
+            (void *)context->entry, (void *)context);
+    fflush(stderr);
     exit(3);
 }
 

@@ -56,6 +56,10 @@ int khdays_events_in_vblank_period(void);
  * until an interrupt is due and takes it, as the CPU would between two of the loop's instructions. */
 void khdays_wait_point(void);
 
+/* A halt until an interrupt is taken or `stop` says to end it, asked each time the wait is woken
+ * (khdays_clock_wake) or an event passes: the press pace's (runtime/input/input.c). */
+void khdays_runtime_wait_or(int (*stop)(void));
+
 /* The alarm timer (hal/sdk_time.c): timer 1 overflowing `ticks` ticks (64 cycles each) from now,
  * raising IE bit 4 once; or stopped. */
 void khdays_alarm_set_after(u64 ticks);
@@ -63,5 +67,15 @@ void khdays_alarm_clear(void);
 
 /* The host side of a frame: present it, read input (runtime.c). */
 void khdays_host_frame(void);
+
+#ifdef KHDAYS_SWITCH
+/* The stall sampler, the window's thread's each loop (window_switch.c): when the game's thread
+ * has stopped sampling its pad while its VBlanks go on -- a loop of the game's that never comes
+ * back to its frame -- it asks for the chain of calls the thread is in (io.h) and prints each
+ * sample taken to present.log, raw beside an anchor's. Returns 1 when a sample was printed. */
+int khdays_events_stall(double now);
+/* The hitch sampler (events.c): a game frame over 30 ms sampled where it stands, printed as a stall's sample. */
+int khdays_events_hitch(void);
+#endif
 
 #endif

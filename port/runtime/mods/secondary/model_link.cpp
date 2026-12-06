@@ -7,7 +7,6 @@
 #include "actor.h"
 #include "days_environment.h"
 
-#include "khdays/assets/kh2_mdlx.h"
 #include "khdays/assets/model_import.h"
 
 extern "C" {
@@ -15,8 +14,8 @@ extern "C" {
 #include "../../core/events.h" // khdays_events_vblank_count
 #include "../../core/window.h" // KHDAYS_W, khdays_game_ram
 #include "../../core/session_log.h"
+#include "../../core/split.h" // a tick on the helper core
 #include "../../scripts/game_link.h" // the game's frame count and rate
-#include "../list.h"                 // the mods on as the game started
 }
 
 #include <algorithm>
@@ -26,12 +25,9 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <condition_variable>
 #include <map>
 #include <mutex>
-#include <set>
 #include <system_error>
-#include <thread>
 
 namespace khdays::secondary {
 
@@ -149,6 +145,19 @@ bool actor_world(const void *render_object, Mat4 &out)
     return std::isfinite(out[12]) && std::isfinite(out[13]) && std::isfinite(out[14]);
 }
 DaysEnvironment room_;
+// the room read (refresh) on the game's thread and gathered from by ticks on the helper core's worker too
+std::mutex room_lock_;
+// one actor's view of the room at its own scale, for its ticks wherever they run
+class RoomView final : public Environment {
+public:
+    float units = 1.0F;
+    void gather(const Aabb &box, std::vector<Triangle> &out) override
+    {
+        const std::lock_guard<std::mutex> hold(room_lock_);
+        room_.set_scale(units);
+        room_.gather(box, out);
+    }
+};
 // a camera cut: the camera jumping further than this in one draw (m, model units; degrees)
 constexpr float kCutDistance = 0.75F;
 constexpr float kCutDegrees = 25.0F;
@@ -160,6 +169,7 @@ bool room_read_ = false;
 void gather_room(const Aabb &box, std::vector<Triangle> &out)
 {
     const u32 now = khdays_events_vblank_count();
+    const std::lock_guard<std::mutex> hold(room_lock_);
     if (!room_read_ || now != room_vblank_) {
         room_read_ = true;
         room_vblank_ = now;
@@ -179,7 +189,7 @@ struct ModelSecondary {
     ConfigWatch watch; // its configuration's files, read again when one changes
     u32 checked = 0, swept = 0, reported = 0;
     bool debug = false, profile = false, trace = false;
-    bool said_placement = false, said_base = false, said_camera = false, said_shared = false;
+    bool said_placement = false, said_base = false, said_camera = false, said_shared = false, said_object = false;
     struct ActorState {
         std::unique_ptr<Actor> actor;
         u32 seen = 0;
@@ -201,6 +211,19 @@ struct ModelSecondary {
         bool has_camera = false;
         float camera_step = 0.0F, camera_turn = 0.0F, camera_swing = 0.0F, camera_reach = 0.0F;
         u32 marked = 0; // the F12 mark last logged (khdays_log_marks)
+        RoomView room;  // the room at this actor's scale
+        // On the Switch a draw's tick runs on the helper core while the game goes on, on its own copies (`input`
+        // reads `pose` and `game_targets`, `game_weight`): a draw draws the tick before it on its own pose (the
+        // cloth a tick behind the body, carried with it). A draw while it still runs (a restart's settle, a
+        // second draw in a frame) waits for nothing: the cloth as last drawn (`held`, each bone from its
+        // group's reference bone) on its pose, its cuts kept for the next tick
+        ActorInput input;
+        std::vector<Frame> pose;
+        unsigned long long ticket = 0;
+        bool cut_waiting = false, pose_cut_waiting = false;
+        std::vector<Frame> held;
+        std::vector<std::uint8_t> held_written;
+        const Rig *held_rig = nullptr;
     };
     std::map<const void *, ActorState> actors; // by render object; dropped when unseen (sweep)
     // set_game_mesh: the coat locked on the game model's (`game_shape`): its locked strips each laid down paths of
@@ -230,143 +253,100 @@ struct ModelSecondary {
     std::vector<std::uint8_t> game_shell_open;  // per shell face: across the slit (not pushed out of the legs)
     GameMesh game;
     bool has_game = false;
-    std::vector<Frame> pose, out;
+    std::vector<Frame> pose, out; // this draw's (the game's thread's own)
     std::vector<std::uint8_t> written;
+    std::vector<Vec3> targets_now; // `game_shape` this draw, before an actor's tick takes a copy
+    std::vector<float> weight_now;
+    std::vector<int> reference_of; // per bone: its group's reference bone (the bones a simulation writes; -1 none)
+    const Rig *reference_rig = nullptr;
     std::vector<ClipVolume> clip; // `clip_world`'s volumes, made for `clip_rig`
     const Rig *clip_rig = nullptr;
 };
 
+namespace {
+
+// every tick of the model's actors still running on the helper core, waited for
+void finish_ticks(ModelSecondary &m)
+{
+    for (auto &[object, state] : m.actors) {
+        khdays_task_wait(state.ticket);
+        state.ticket = 0;
+    }
+}
+
+void run_tick(void *state)
+{
+    auto *s = static_cast<ModelSecondary::ActorState *>(state);
+    s->actor->update(s->input);
+}
+
+bool running(const ModelSecondary::ActorState &s)
+{
+    return s.ticket != 0 && !khdays_task_done(s.ticket);
+}
+
+bool any_running(const ModelSecondary &m)
+{
+    for (const auto &[object, state] : m.actors)
+        if (running(state))
+            return true;
+    return false;
+}
+
+// the cloth as this draw drew it (m.out, m.written on m.pose), each bone from its group's reference bone
+void keep_held(ModelSecondary &m, ModelSecondary::ActorState &s)
+{
+    const Rig &rig = *m.rig;
+    if (m.reference_rig != &rig) {
+        m.reference_rig = &rig;
+        m.reference_of.assign(m.written.size(), -1);
+        for (const SimBone &sb : rig.bones_out)
+            if (static_cast<std::size_t>(sb.bone) < m.reference_of.size())
+                m.reference_of[static_cast<std::size_t>(sb.bone)] =
+                    rig.groups[static_cast<std::size_t>(sb.group)].reference_bone;
+        for (const Carried &c : rig.carried) {
+            const auto by = static_cast<std::size_t>(rig.bones_out[static_cast<std::size_t>(c.by)].bone);
+            if (static_cast<std::size_t>(c.bone) < m.reference_of.size() && by < m.reference_of.size())
+                m.reference_of[static_cast<std::size_t>(c.bone)] = m.reference_of[by];
+        }
+    }
+    s.held_rig = &rig;
+    s.held.resize(m.out.size());
+    s.held_written.assign(m.written.size(), 0);
+    for (std::size_t b = 0; b < m.written.size(); ++b) {
+        const int r = m.reference_of[b];
+        if (m.written[b] && r >= 0) {
+            s.held[b] = relative(m.pose[static_cast<std::size_t>(r)], m.out[b]);
+            s.held_written[b] = 1;
+        }
+    }
+}
+
+// ... drawn again on this draw's pose
+void draw_held(ModelSecondary &m, const ModelSecondary::ActorState &s)
+{
+    std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
+    if (s.held_rig != m.rig.get() || s.held_written.size() != m.written.size())
+        return;
+    for (std::size_t b = 0; b < m.written.size(); ++b)
+        if (s.held_written[b]) {
+            m.out[b] = compose(m.pose[static_cast<std::size_t>(m.reference_of[b])], s.held[b]);
+            m.written[b] = 1;
+        }
+}
+
+} // namespace
+
 void ModelSecondaryDeleter::operator()(ModelSecondary *m) const
 {
+    finish_ticks(*m);
     delete m;
 }
 
 namespace {
 
-// Rigs cooked and prepared ahead on a thread of their own (prewarm), by their .secondary.txt: a model loaded
-// later (a cutscene's, mid-scene) takes its rig from here instead of stalling the game ~0.1-0.25 s to cook it
-struct Prepared {
-    std::shared_ptr<const Rig> rig;
-    Diagnostics diagnostics;
-    ConfigWatch watch;
-    std::size_t bones = 0, vertices = 0; // the model it was cooked against
-};
-std::mutex prepared_lock;
-std::condition_variable prepared_done;
-std::map<std::string, Prepared> prepared;
-std::set<std::string> preparing;
-
-// a file's key there: its full path, normalised (the game names its files with mixed slashes)
-std::string prepared_key(const std::filesystem::path &file)
-{
-    std::error_code ec;
-    std::filesystem::path full = std::filesystem::weakly_canonical(file, ec);
-    if (ec)
-        full = file.lexically_normal();
-    full.make_preferred();
-    const auto f8 = full.u8string();
-    return {f8.begin(), f8.end()};
-}
-
-struct Prewarm {
-    std::thread worker;
-    ~Prewarm()
-    {
-        if (worker.joinable())
-            worker.join();
-    }
-} prewarm;
-
-// Every model with secondary motion of the mods on (mods/<Mod>/graphics/.../<name>.secondary.txt beside <name>.mdlx),
-// but `skip` (cooked already), cooked and prepared on a thread of its own
-void prewarm_model_secondary(const std::string &skip)
-{
-    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> work; // .secondary.txt, .mdlx
-    std::error_code ec;
-    for (int m = 0; m < khdays_mods_started_count(); ++m) {
-        const char *mod = khdays_mods_started_path(m);
-        if (mod == nullptr)
-            continue;
-        const auto graphics = u8(mod) / "graphics";
-        if (!std::filesystem::is_directory(graphics, ec))
-            continue;
-        for (std::filesystem::recursive_directory_iterator it(graphics, ec), end; !ec && it != end; it.increment(ec)) {
-            const auto &e = *it;
-            const std::u8string fname = e.path().filename().u8string(); // any name a mod's file may have
-            const std::u8string tail = u8".secondary.txt";
-            if (fname.size() <= tail.size() || fname.compare(fname.size() - tail.size(), tail.size(), tail) != 0)
-                continue;
-            const auto model = e.path().parent_path() / (fname.substr(0, fname.size() - tail.size()) + u8".mdlx");
-            const std::string key = prepared_key(e.path());
-            if (key == prepared_key(u8(skip)) || !std::filesystem::exists(model, ec))
-                continue;
-            work.emplace_back(e.path(), model);
-            std::lock_guard<std::mutex> lock(prepared_lock);
-            preparing.insert(key);
-        }
-    }
-    if (work.empty())
-        return;
-    prewarm.worker = std::thread([work] {
-        for (const auto &[file, model] : work) {
-            const std::string key = prepared_key(file);
-            Prepared p;
-            try {
-                const auto imported = assets::kh2::import_mdlx(model);
-                SkeletonDesc skeleton;
-                MeshDesc mesh;
-                describe(imported, skeleton, mesh);
-                p.bones = skeleton.names.size();
-                p.vertices = mesh.vertices.size();
-                const Config config = read_config(file, p.diagnostics);
-                if (!has_errors(p.diagnostics)) {
-                    auto cooked = std::make_shared<Rig>(cook(config, skeleton, mesh, p.diagnostics));
-                    if (!has_errors(p.diagnostics)) {
-                        prepare_references(*cooked, &p.diagnostics);
-                        p.rig = std::move(cooked);
-                    }
-                }
-                p.watch.record(config.files);
-            } catch (...) {
-                p.rig.reset(); // cooked again when loaded, which reports why
-            }
-            std::lock_guard<std::mutex> lock(prepared_lock);
-            if (p.rig)
-                prepared[key] = std::move(p);
-            preparing.erase(key);
-            prepared_done.notify_all();
-        }
-    });
-}
-
-// The rig prepared ahead for this model's file, when its files are as they were then (waits while it is being
-// prepared); null to cook it here
-std::shared_ptr<const Rig> take_prepared(ModelSecondary &m)
-{
-    const std::string key = prepared_key(u8(m.file));
-    std::unique_lock<std::mutex> lock(prepared_lock);
-    prepared_done.wait(lock, [&] { return preparing.count(key) == 0; });
-    const auto it = prepared.find(key);
-    if (it == prepared.end())
-        return nullptr;
-    const Prepared &p = it->second;
-    if (p.bones != m.skeleton.names.size() || p.vertices != m.mesh.vertices.size() || p.watch.changed())
-        return nullptr;
-    for (const auto &x : p.diagnostics)
-        say(m.name + ": " + format(x));
-    m.watch = p.watch;
-    return p.rig;
-}
-
 std::shared_ptr<const Rig> cook_file(ModelSecondary &m)
 {
-    if (auto ready = take_prepared(m)) {
-        say(m.name + ": " + ready->summary + " (prepared ahead)");
-        m.debug = ready->config.debug || flag("KHDAYS_SECONDARY_DEBUG");
-        m.profile = ready->config.profile || flag("KHDAYS_SECONDARY_PROFILE");
-        m.trace = flag("KHDAYS_SECONDARY_TRACE");
-        return ready;
-    }
     Diagnostics d;
     const Config config = read_config(u8(m.file), d);
     std::shared_ptr<Rig> rig;
@@ -598,6 +578,7 @@ std::vector<Vec3> lay_along(const std::vector<Vec3> &path, Vec3 from, const std:
 
 void set_game_mesh(ModelSecondary &m, const GameMesh &game)
 {
+    finish_ticks(m); // a tick reads the game shell
     constexpr float kSeam = 0.02F; // m: game coat vertices this close are one place (its pieces' seams)
     constexpr float kBand = 0.05F; // m: a top or knee vertex within this of the coat's top or the game's knee
     constexpr float kHem = 0.06F;  // m: a bottom vertex within this of the coat's bottom
@@ -1129,9 +1110,8 @@ void build_clip(ModelSecondary &m)
     }
 }
 
-ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std::string &name,
-                                       const assets::ImportedModel &model, const std::vector<int> &joint_of_bone,
-                                       const std::vector<Mat4> &inverse_bind)
+ModelSecondaryPtr cook_model_secondary(const std::string &model_file, const std::string &name,
+                                       const assets::ImportedModel &model)
 {
     if (flag("KHDAYS_SECONDARY_OFF"))
         return nullptr;
@@ -1145,6 +1125,21 @@ ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std:
     const auto f8 = file.u8string();
     m->file.assign(f8.begin(), f8.end());
     describe(model, m->skeleton, m->mesh);
+    const auto t0 = std::chrono::steady_clock::now();
+    m->rig = cook_file(*m);
+    if (m->rig)
+        khdays_log("secondary: %s: cooked and prepared in %.1f ms", name.c_str(),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return m;
+}
+
+ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std::string &name,
+                                       const assets::ImportedModel &model, const std::vector<int> &joint_of_bone,
+                                       const std::vector<Mat4> &inverse_bind, ModelSecondaryPtr cooked)
+{
+    ModelSecondaryPtr m = cooked ? std::move(cooked) : cook_model_secondary(model_file, name, model);
+    if (!m)
+        return nullptr;
     m->joint_of_bone = joint_of_bone;
     for (std::size_t b = 0; b < m->skeleton.names.size(); ++b) {
         const int j = b < joint_of_bone.size() ? joint_of_bone[b] : -1;
@@ -1153,18 +1148,6 @@ ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std:
                             : kIdentity4;
         m->inverse_bind.push_back(ib);
         m->bind_inverse.push_back(inverse_affine(ib));
-    }
-    const auto t0 = std::chrono::steady_clock::now();
-    m->rig = cook_file(*m);
-    if (m->rig)
-        khdays_log("secondary: %s: cooked and prepared in %.1f ms", name.c_str(),
-                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    // the first model with secondary motion: every other one prepared ahead, so a model loaded mid-scene does
-    // not stall the game to cook it
-    static bool prewarmed = false;
-    if (!prewarmed && !flag("KHDAYS_SECONDARY_NO_PREWARM")) {
-        prewarmed = true;
-        prewarm_model_secondary(m->file);
     }
     const std::size_t n = m->skeleton.names.size();
     m->pose.assign(n, {});
@@ -1249,6 +1232,25 @@ bool fx_close(const Mat4 &a, const Mat4 &b)
     return true;
 }
 
+// Gfx_ApplyBaseTransform (0x0201574c), as Obj_RenderModel draws a model object (the ov107 enemies, the boss Riku):
+// the camera multiplied onto the projection, the position matrix NNS_G3dGlb's base alone, unflushed (NNS_G3dGlb at
+// 0x02047394: rotation at +0x94, translation +0xb8, scale +0xc4). Such a draw starts in the world: the live base is
+// its place, taken only when it is exactly the matrix the draw started from.
+bool live_base_world(const Mat4 &start, Mat4 &out)
+{
+    constexpr KhdaysRef kBase = 0x02047394U + 0x94U;
+    if (!khdays_game_ram(kBase) || !khdays_game_ram(kBase + 15U * 4U - 1U))
+        return false;
+    std::int32_t w[15];
+    std::memcpy(w, KHDAYS_W(kBase), sizeof(w));
+    Mat4 m;
+    khdays_g3d_base_matrix(w, m.data()); // as khdays_g3d_base reads a flushed one
+    if (!fx_close(m, start))
+        return false;
+    out = m;
+    return true;
+}
+
 // The root node in its placement's space, inverse(start) x root, is the game's own (camera-free) node
 // matrix, but rebuilt from the GE's fixed-point products of the camera with it: every turn of the camera
 // changes its rounding, and the body seen in the world shook by a fraction of a millimetre, which hair and
@@ -1282,8 +1284,10 @@ SharedView shared_view;
 
 void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<Mat4> &skin)
 {
+    if (m.trace || m.debug)
+        finish_ticks(m); // traced and drawn over: each draw's own tick, here
     const u32 now = khdays_events_vblank_count();
-    if (now - m.checked >= 60U) { // the configuration's files, once a second
+    if (now - m.checked >= 60U && !any_running(m)) { // the configuration's files, once a second
         m.checked = now;
         reload(m);
     }
@@ -1296,6 +1300,7 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     // flushed camera (that cancels it only up to the GE's rounding, and the cloth feels the camera turn)
     Mat4 world_of_view, placed;
     bool camera_free = true, verified = false; // verified: its start is exactly its place under the camera
+    bool start_world = false;                  // the camera in the projection, the draw starting in the world
     const char *placed_by = "the camera";
     const bool own = actor_world(in.actor, placed);
     const bool shared =
@@ -1306,6 +1311,14 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         if (!m.said_placement)
             say(m.name + ": placed in the world by its actor's matrix (camera-independent)");
         m.said_placement = true;
+    } else if (live_base_world(in.start, placed)) { // its start is its own place, the camera in the projection
+        verified = true;
+        start_world = true;
+        placed_by = "its model object";
+        if (!m.said_object)
+            say(m.name + ": placed in the world by its model object's base transform, the camera in the projection "
+                         "(camera-independent)");
+        m.said_object = true;
     } else if (!(in.base_kind == 1 && in.has_camera && fx_close(mul(in.camera, in.base), in.start)) &&
                !(in.base_kind == 2 && fx_close(kIdentity4, in.start)) && shared) {
         // drawn from a matrix not its own place (a weapon at the hand): this frame's view as another model found it
@@ -1346,12 +1359,13 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
         return;
     clock_.update();
     if (rig.config.environment && (!room_read_ || now != room_vblank_)) {
+        const std::lock_guard<std::mutex> hold(room_lock_);
         room_read_ = true;
         room_vblank_ = now;
         room_.refresh();
     }
     // the actor's state: made on its first draw, dropped once unseen for a while
-    if (now - m.swept >= 60U) {
+    if (now - m.swept >= 60U && !any_running(m)) {
         m.swept = now;
         const auto idle = static_cast<u32>(rig.config.idle_reset * 60.0F) + 60U;
         for (auto it = m.actors.begin(); it != m.actors.end();)
@@ -1359,8 +1373,14 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     }
     auto &state = m.actors[in.actor];
     state.placement = placed_by;
-    if (state.actor && std::fabs(state.units / measured - 1.0F) > 0.02F)
+    if (state.actor && std::fabs(state.units / measured - 1.0F) > 0.02F) {
+        khdays_task_wait(state.ticket);
+        state.ticket = 0;
         state.actor.reset(); // drawn at another scale: another actor in the same place
+    }
+    const bool busy = running(state);
+    if (!busy)
+        state.ticket = 0;
     if (!state.actor) {
         state.actor =
             std::make_unique<Actor>(m.rig, static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(in.actor) >> 4));
@@ -1374,13 +1394,12 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     // world units a model unit as the actor started (another scale past 2 % starts a new one), not this draw's: it
     // divides the whole world position, and the root's fixed-point rounding would shake the cloth far from the origin
     const float units = state.units;
-    room_.set_scale(units);
     if (camera_free) // the root node held through the GE's rounding (hold_root)
         world_of_view =
             mul(placed, mul(hold_root(state, mul(inverse_affine(in.start), in.root)), inverse_affine(in.root)));
     // the view's way to the world for this frame's other draws under this camera, as held: the same as this
     // model's own, so a weapon drawn from its hand's matrix lies in the world where the hand does
-    if (verified && in.has_camera)
+    if (verified && in.has_camera && !start_world) // a world start is no way from the view for the others
         shared_view = {world_of_view, in.camera, now, true};
     const Mat4 view = inverse_affine(world_of_view);
     // the needed bones in the solver's space
@@ -1399,8 +1418,9 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     a.epoch = clock_.epoch;
     a.pose = &m.pose;
     a.placement = frame_of(mul(to_sim, root));
-    a.camera_distance = length(Vec3{in.root[12], in.root[13], in.root[14]}) / units;
-    a.environment = rig.config.environment ? &room_ : nullptr;
+    const Mat4 seen = start_world && in.has_camera ? mul(in.camera, root) : in.root; // the root in view space
+    a.camera_distance = length(Vec3{seen[12], seen[13], seen[14]}) / units;
+    a.environment = rig.config.environment ? &state.room : nullptr;
     // a camera cut: the camera's view of the actor jumped further in one draw than a camera moves (a new shot;
     // cutscenes re-stage their actors across one, and the cloth would take that as a fling). Judged about the
     // actor, not in the world: a field camera swinging round a running actor moves far in the world each frame
@@ -1435,8 +1455,8 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
     const bool coat_locked = in.game_nodes != nullptr && !m.game_chains.empty();
     if (coat_locked) {
         const std::size_t n = rig.particles.size();
-        state.game_targets.assign(n, {});
-        state.game_weight.assign(n, 0.0F);
+        m.targets_now.assign(n, {});
+        m.weight_now.assign(n, 0.0F);
         const Mat4 view_to_sim = mul(to_sim, world_of_view);
         const auto game_vertex = [&](int v) {
             Vec3 at{};
@@ -1542,28 +1562,59 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             }
         for (std::size_t i = 0; i < n; ++i)
             if (done[i]) {
-                state.game_targets[i] = locked[i];
-                state.game_weight[i] = 1.0F;
+                m.targets_now[i] = locked[i];
+                m.weight_now[i] = 1.0F;
             }
-        a.game_targets = &state.game_targets;
-        a.game_weight = &state.game_weight;
+        a.game_targets = &m.targets_now;
+        a.game_weight = &m.weight_now;
         if (!m.game_shell.empty()) {
             a.game_shell = &m.game_shell;
             a.game_shell_open = &m.game_shell_open;
         }
     }
-    state.actor->update(a);
-    if (const u32 mark = khdays_log_marks(); mark != state.marked) {
-        state.marked = mark;
-        log_room_contacts(m.name, mark, in.actor, root, units, state.actor->simulation(), room_.describe());
+    // on the Switch every tick on the helper core, after this draw has drawn the last one (the first's start too:
+    // until it is done the cloth is drawn as animated)
+    const bool later = khdays_tasks_later() != 0 && !m.trace && !m.debug;
+    if (busy) { // its tick still runs: the cloth as last drawn, this draw's cuts kept for the next
+        state.cut_waiting = state.cut_waiting || a.cut;
+        state.pose_cut_waiting = state.pose_cut_waiting || a.pose_cut;
+        draw_held(m, state);
+    } else {
+        a.cut = a.cut || state.cut_waiting;
+        a.pose_cut = a.pose_cut || state.pose_cut_waiting;
+        state.cut_waiting = state.pose_cut_waiting = false;
+        if (a.game_targets != nullptr) { // the tick's own copies, the next draw's to change
+            state.game_targets = m.targets_now;
+            state.game_weight = m.weight_now;
+            a.game_targets = &state.game_targets;
+            a.game_weight = &state.game_weight;
+        }
+        if (later) {
+            state.pose = m.pose;
+            a.pose = &state.pose;
+        }
+        state.room.units = units;
     }
-    std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
-    for (const int b : rig.needed)
-        m.out[static_cast<std::size_t>(b)] = m.pose[static_cast<std::size_t>(b)];
-    state.actor->output(m.pose, m.out, m.written);
+    if (!busy && !later)
+        state.actor->update(a);
+    if (const u32 mark = khdays_log_marks(); !busy && mark != state.marked) {
+        state.marked = mark;
+        std::string room_now;
+        {
+            const std::lock_guard<std::mutex> hold(room_lock_);
+            room_now = room_.describe();
+        }
+        log_room_contacts(m.name, mark, in.actor, root, units, state.actor->simulation(), room_now);
+    }
+    if (!busy) {
+        std::fill(m.written.begin(), m.written.end(), std::uint8_t{0});
+        for (const int b : rig.needed)
+            m.out[static_cast<std::size_t>(b)] = m.pose[static_cast<std::size_t>(b)];
+        state.actor->output(m.pose, m.out, m.written);
+    }
     // the front's middle turned halfway between the bones beside it too (the slit's top between its neighbours),
     // its tail kept on its point
-    if (coat_locked)
+    if (coat_locked && !busy)
         for (const auto &chain : m.game_chains) {
             if (chain.between_a < 0)
                 continue;
@@ -1582,8 +1633,10 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
                 m.out[b].t = tail - apply(m.out[b], p.offset);
             }
         }
-    if (m.trace)
+    if (m.trace && !busy)
         trace_draw(m, state, a, now);
+    if (!busy && later)
+        keep_held(m, state);
     Mat4 from_sim = kIdentity4;
     from_sim[0] = from_sim[5] = from_sim[10] = units;
     for (std::size_t b = 0; b < m.written.size(); ++b) {
@@ -1594,9 +1647,16 @@ void apply_model_secondary(ModelSecondary &m, const DrawInput &in, std::vector<M
             continue;
         skin[static_cast<std::size_t>(j)] = mul(view, mul(from_sim, mul(matrix_of(m.out[b]), m.inverse_bind[b])));
     }
+    if (busy)
+        return;
     if (m.debug && in.projection != nullptr && !state.actor->frozen())
         draw_overlay(*state.actor, view, in.projection, units);
-    report(m, now);
+    if (!any_running(m))
+        report(m, now);
+    if (later) {
+        state.input = std::move(a);
+        state.ticket = khdays_task_post(run_tick, &state);
+    }
 }
 
 void clip_volumes(ModelSecondary &m, const std::vector<Mat4> &skin, std::vector<std::array<Vec3, 3>> &out)

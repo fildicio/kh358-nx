@@ -25,9 +25,14 @@ using ModelSecondaryPtr = std::unique_ptr<ModelSecondary, ModelSecondaryDeleter>
 // A model's secondary motion, when its file has one beside it (`<model>.secondary.txt`); null when it
 // has none or it cannot be used (the diagnostics are logged). `joint_of_bone[b]`: the model's joint
 // for imported joint b; `inverse_bind[j]`: joint j's inverse bind (model units to its bone).
+// `cooked`: cook_model_secondary's for the same file, made ahead (else it is cooked here).
 ModelSecondaryPtr load_model_secondary(const std::string &model_file, const std::string &name,
                                        const assets::ImportedModel &model, const std::vector<int> &joint_of_bone,
-                                       const std::vector<Mat4> &inverse_bind);
+                                       const std::vector<Mat4> &inverse_bind, ModelSecondaryPtr cooked = nullptr);
+// The part of load_model_secondary that needs only the model's file (its `.secondary.txt` cooked), the
+// slow one: any thread can make it ahead (it touches nothing shared but the log). Null as there.
+ModelSecondaryPtr cook_model_secondary(const std::string &model_file, const std::string &name,
+                                       const assets::ImportedModel &model);
 
 // The room's collision near a box in Days' world units (what the cloth reads), added to `out`.
 void gather_room(const Aabb &box, std::vector<Triangle> &out);

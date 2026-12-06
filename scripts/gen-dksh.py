@@ -8,10 +8,38 @@ import sys
 import tempfile
 
 
+def resolve_includes(source: str, base_dir: str, seen: set) -> str:
+    """Textually resolve '#include "name"' lines (one level of nesting is all the shaders
+    use; a cycle or a missing file is an error, not a silence). The shared kd_* helpers
+    (gl2d_kd.glsl) are included by the five gl2d fragment stages -- compose.h's own model:
+    the includer defines the KD_* macros, the included file the functions."""
+    out = []
+    for line in source.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped.startswith('#include'):
+            import re
+            m = re.match(r'#include\s+"([^"]+)"', stripped)
+            if m is None:
+                raise RuntimeError(f"gen-dksh: malformed include: {stripped}")
+            name = m.group(1)
+            path = os.path.join(base_dir, name)
+            if not os.path.exists(path):
+                raise RuntimeError(f"gen-dksh: include not found: {path}")
+            real = os.path.realpath(path)
+            if real in seen:
+                raise RuntimeError(f"gen-dksh: include cycle: {name}")
+            seen.add(real)
+            with open(path, "r", encoding="utf-8") as f:
+                out.append(resolve_includes(f.read(), os.path.dirname(path), seen))
+        else:
+            out.append(line)
+    return "".join(out)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--input", required=True)
-    parser.add_argument("--stage", required=True, choices=["vert", "frag"])
+    parser.add_argument("--stage", required=True, choices=["vert", "frag", "comp"])
     parser.add_argument("--output", required=True)
     parser.add_argument("--header", required=True)
     parser.add_argument("--uam", default="/opt/devkitpro/tools/bin/uam")
@@ -23,6 +51,8 @@ def main() -> int:
 
     with open(args.input, "r", encoding="utf-8") as f:
         source = f.read()
+    source = resolve_includes(source, os.path.dirname(os.path.abspath(args.input)),
+                              {os.path.realpath(args.input)})
     # uam builds GLSL ES 3.1 as the deko3d shader language, with its own extensions beside it
     with tempfile.NamedTemporaryFile("w", suffix=".glsl", delete=False) as temp:
         temp.write(source)

@@ -24,10 +24,17 @@ enum {
     KHDAYS_SWITCH_BTN_MINUS = 1 << 5,
     KHDAYS_SWITCH_BTN_L = 1 << 6,
     KHDAYS_SWITCH_BTN_R = 1 << 7,
-    KHDAYS_SWITCH_BTN_UP = 1 << 8,
+    KHDAYS_SWITCH_BTN_UP = 1 << 8, /* the D-pad's */
     KHDAYS_SWITCH_BTN_DOWN = 1 << 9,
     KHDAYS_SWITCH_BTN_LEFT = 1 << 10,
     KHDAYS_SWITCH_BTN_RIGHT = 1 << 11,
+    KHDAYS_SWITCH_BTN_ZL = 1 << 12,
+    KHDAYS_SWITCH_BTN_ZR = 1 << 13,
+    KHDAYS_SWITCH_BTN_STICK_R = 1 << 14, /* the right stick's click */
+    KHDAYS_SWITCH_BTN_LSTICK_UP = 1 << 15, /* the left stick pushed that way */
+    KHDAYS_SWITCH_BTN_LSTICK_DOWN = 1 << 16,
+    KHDAYS_SWITCH_BTN_LSTICK_LEFT = 1 << 17,
+    KHDAYS_SWITCH_BTN_LSTICK_RIGHT = 1 << 18,
 };
 int khdays_switch_sys_pad_init(void);
 void khdays_switch_sys_pad_update(void);
@@ -49,9 +56,134 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
                                      unsigned *fails);
 
 /* One MS-style auto-reset event (win32_shim.c's, for the window's own waits). */
+/* Moves the calling thread to CPU core `core` (0-2 are the application's), says so in the log under
+ * `who`; the core it then runs on, or -1. */
+int khdays_switch_sys_pin(int core, const char *who);
+/* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
+void khdays_switch_sys_cores_report(void);
+/* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
+ * Horizon), said in the log under `who`. */
+void khdays_switch_sys_raise(int steps, const char *who);
+/* Lists the folder `path` (as stdio names it) with the FS service's own calls, not newlib's readdir
+ * (which faulted in a thread of ours): `each` gets every name and whether it is a folder. 0 when the
+ * folder can't be opened. */
+int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder), void *ctx);
+/* The port's own settings on the card (profile_switch.c): sdmc:/switch/khdays/settings.ini, the
+ * Switch's stand-in for the PC's settings menu, which the Switch has none of -- the file is the
+ * menu. Read once by khdays_switch_settings_load, before any thread asks; a card with none gets a
+ * fresh file with the defaults. The old flag files (twoscreens, dslayout, diagnostics) still work,
+ * one setting each, and win over the file. */
+typedef struct {
+    int two_screens;      /* 1: the reference's own two-screen present, not the one-screen compose */
+    int ds_layout;        /* 1: the DS's own pad layout by position, not the PC's KH2 preset */
+    int diagnostics;      /* 1: the hang trap, the stall sampler and the script traces */
+    int camera_speed;     /* the camera's rate, percent of the game's own, 25..200 */
+    int camera_invert_x;  /* 1: the camera stick's x is negated (it looks the other way) */
+    int camera_invert_y;  /* 1: the camera stick's y is negated (up looks down) */
+    int camera_dead_zone; /* percent of the stick's range the camera ignores, 5..90 */
+    int gpu3d;            /* 1: the GPU draws the one-screen 3D (raster3d_deko3d.c), not gpu3d.c on the CPU */
+    int gpu2d;            /* 1: the GPU composes both engines' 2D (compose2d_deko3d.c), not compose_cpu.c */
+    int session_log;      /* 1: the game's own log (khdays_log) to logs/session-*.log */
+    int fast_clocks;      /* 1: khdays_switch_sys_fast_clocks at start */
+    int hd_graphics;      /* 1: the mods' models and textures drawn (KHDAYS_HOST_HD_GRAPHICS); the GPU's 3D only */
+    int native3d;         /* 1: the GPU's own triangles draw the 3D (native3d_deko3d.c), raster3d.comp the rest */
+    int hd_picture;       /* 1: the GPU makes the one-screen picture at the display's size (onescreen_deko3d.c) */
+    int hd_scale;         /* the HD picture's N (DS pixels to its texels): 0 the display's (4 handheld, 5 docked) */
+    int hd_scale_docked;  /* docked's own hd_scale (0: hd_scale's) */
+    int hd_3d;            /* the HD picture's 3D drawn at its N (0: at the DS's, grown) */
+    int hd_cull;          /* the HD pass's tiles list the shapes and pieces reaching them first (1 the GPU, 2 the CPU) */
+    int hd_2d;            /* the HD picture's 2D composed at its N (the mods' HD 2D sharp): 1 menus, 2 the field too */
+    int hd_3d_keep;       /* the HD 3D kept at N when the GPU is slow (else it falls to the DS's) */
+    int seq_late;         /* the native 3D draws past the sequences, the compute only those after it */
+    int hd_texcache;      /* the native 3D reads the replacements' texels through the texture cache */
+    int hd_2d_once;       /* hd_2d: each DS dot composed once, at N only the dots that can differ (HD tiles) */
+    int upscale;          /* the GPU's picture grown to the display: 0 linear, 1 FSR 1's EASU (edge-aware) */
+    int hd_2d_scale;      /* hd_2d's own N (the 2D and the game's text and HUD pictures): 0 hd_scale's, less is cheaper */
+    int hd_depth24;       /* the native 3D's depth and stencil in 32 bits (Z24S8), not 64 (ZF32_X24S8) */
+    int hd_serial;        /* the GPU's 3D after its 2D, not beside it; 2: the two ways in turn (the log says which) */
+    int hd_2d_rows;       /* hd_2d: a pixel visits only the sprites reaching its row (else all 128) */
+    int hd_2d_ab;         /* test: hd_2d_once and hd_2d_rows in turn, each way timed (the log's gpu2d lines) */
+    int hd_3d_once;       /* native 3D: a polygon with a fully opaque HD texture drawn once, not twice (opaque, then translucent pixels) */
+    int hd_zcull;         /* native 3D (with hd_depth24): the GPU's Z-cull and depth compression on, no shader-written depth */
+    int hd_3d_cache;      /* native 3D: the DS's texture memory read through the GPU's texture cache, not plain buffer loads (2: on and off in turn, a test) */
+    int hd_3d_slim;       /* native 3D: the commonest polygons (HD, modulated) by a small shader of their own (2: on and off in turn, a test) */
+    int hd_3d_early;      /* native 3D: a two-pass polygon's translucent draw depth- and stencil-tested before its shading (2: on and off in turn, a test) */
+    int hd_3d_probe;      /* test: the 3D's pixels only their vertex colour (1), or real, that, untextured and DS-textured in turn (2) */
+    int hd_3d_cutout;     /* native 3D: an HD texture all clear or solid texels has its smaller copies' alpha rounded, drawn once (2: once and twice in turn, a test) */
+    int hd_2d_probe;      /* test (2): the 2D real, without elements, without HD tiles and without sprites in turn, each timed */
+    int hd_3d_split;      /* test (2): the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn */
+    int hd_3d_slim_ds;    /* native 3D: hd_3d_slim's kind of polygon without a replacement by a slim shader too (2: on and off in turn, a test) */
+    int hd_bench;         /* test: every test in one run, a step each in turn, a table in the log (bench_switch.c) */
+    int hd_3d_ds_probe;   /* test: hd_3d_ds_decode's pixels in turn real, one texel, no texel read, opaque (a test) */
+    int hd_3d_ds_decode;  /* native 3D: hd_3d_slim_ds's textures decoded once a picture, not by each pixel (2: on and off in turn, a test) */
+    int hd_3d_ds_lean;    /* native 3D: those DS pixels by native3d_ds_lean.hlsl when all their textures are decoded */
+    int hd_3d_ds_cache;   /* native 3D: decoded DS textures kept until their VRAM pages change */
+    int hd_pipeline;      /* the CPU's composition of a frame while the GPU still draws the last (its wait deferred) */
+    int hd_2d_quads;      /* hd_2d: the elements that nothing of the compose shows over drawn as the GPU's quads (fix 4) */
+    int hd_2d_bilinear;   /* hd_2d: HD tiles sampled bilinear (4 taps) not Catmull-Rom (16): ~4x less sampling, a little softer */
+    int hd_2d_fast;       /* hd_2d: the HD area average's taps unrolled (compose.h, the same bits) */
+    int hd_2d_texcache;   /* hd_2d: the compose reads the HD texels through the texture cache (compose2d_tex), not plain loads */
+    int hd_2d_bands;      /* hd_2d: the compose's under-text elements as per-slot band images (B2); off: the quads alone */
+    int hd_2d_dump;       /* hd_2d: debug, the composed screens and the used band blocks to the card as BMP files;
+                             2 (capture): the SwitchGL migration's frames, every ~900 composes, with the memory
+                             areas and the layer3d for the offline frame-diff harness */
+    int hd_2d_pre3d;      /* hd_2d: where the dots pass proves no 2D shows over the wide 3D, its pixels composed of the 3D alone */
+    int hd_2d_split;     /* hd_2d: an engine's frame with no elements (and plain: no HD tiles either) composed by a
+                             smaller specialised shader (compose2d_noel / compose2d_plain), off: the one big compose */
+    int hd_2d_gl;       /* hd_2d: the raster 2D backend (the SwitchGL migration's gl2d) takes the frames its
+                             coverage rule allows -- quads and the elements' fold atlas, one lean stack pass;
+                             ab: the two ways in turn, timed; off: the per-pixel compute emulation */
+    int hd_3d_ds_wrap;  /* native 3D: hd_3d_ds_lean's polygons that repeat (or clamp) both ways drawn by a variant
+                           without the per-pixel wrap choice; ab: on and off in turn, timed */
+    int hd_2d_drop;       /* hd_2d: the 2D at N too slow for the GPU composed at 1x until the scene is light */
+    int hd_3d_clip_tiles; /* native 3D: a list with a mod's clip volumes drawn natively, raster3d.comp redrawing only
+                             the tiles the volumes touch (else it draws the whole list); ab: on and off in turn;
+                             3 (skip): the volumes left out, no redraw */
+    int hd_2d_text;       /* hd_2d_quads' over-picture quads (the text) drawn apart at hd_scale, over the 2D at
+                             hd_2d_scale (compose2d_deko3d.c, onescreen.comp) */
+    int kh2_pause; /* the Menu Overhaul's KH2-look pause (modern_pause.c); off: the game's own DS pause */
+    int seq_split; /* the KH2 HUD's CPU drawing (sequence_switch.c) shared with a helper on core 2 */
+    int seq_gpu;   /* the KH2 HUD's pictures drawn by kh2_sequence.comp on the GPU, in the HD buffer */
+    int seq_async; /* the KH2 HUD's CPU drawing on a core 2 worker, shown when done (the frame never waits) */
+    int seq_every; /* seq_async: a HUD picture shown again at most every this many frames (1: as drawn) */
+    int hd_2d_precise; /* compose2d reuses an engine's 2D unless its own elements' pictures were refilled */
+    int probe_log; /* session_log: also the text/HUD probes' lines (each one a stderr write on the game's thread) */
+    int hd_2d_reuse; /* hd_2d_once: a dot composed at each place keeps last compose's pixels when its key matches */
+    int seq_half; /* seq_async: the KH2 HUD's wide bars (INFORMATION, examine) drawn at half resolution */
+    int seq_3d;   /* seq_async: the HUD's 3D sequence programs drawn on the CPU, raster3d reads one texel each */
+    int seq_tiles; /* seq_3d: their polygons on raster3d's tiles only where the pictures' visible texels reach */
+    int hd_pic_split; /* the HD picture's plain tiles by onescreen_lean.comp, the rest by onescreen.comp; 2: ab */
+    int movies;           /* 1: the HD videos play in the movies' places (KHDAYS_HOST_MOVIES_HD); 0: the DS's own */
+    int hd_movie_hw;      /* 1: the HD video's picture decodes on NVDEC when the console has it (plan B; software only now) */
+    int hd_movie_threads; /* the software decoder's frame threads, 1..4 */
+    int hd_movie_sound;   /* 1: the videos' own sound is played; 0: the picture alone */
+} KhdaysSwitchSettings;
+/* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
+ * (settings.ini fast_clocks), put back at exit */
+int khdays_switch_sys_fast_clocks(void);
+void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
+const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
+/* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only
+ * then. On when the old flag sdmc:/switch/khdays/diagnostics exists (it wins) or settings.ini
+ * says so. Looked for once (the first call, from khdays_host_start, before any thread). */
+int khdays_switch_sys_diagnostics(void);
+
 void *khdays_switch_sys_event_create(void);
 void khdays_switch_sys_event_set(void *event);
 int khdays_switch_sys_event_wait(void *event, unsigned timeout_ms);
+
+/* Whether the console lets the game go on: 0 once it asked the application to leave (the home
+ * menu's close, the power menu's turn-off), from then on. */
+int khdays_switch_sys_running(void);
+
+/* The thread the game runs on (all its contexts switch on it): called on that thread. */
+void khdays_switch_sys_mark_game_thread(void);
+
+/* Pauses the game's thread, hands `look` its registers while it stands -- regs[0] the pc, [1] the
+ * link register, [2] the frame pointer, [3] the stack pointer, [4..8] x19..x23 -- and lets it run
+ * again. A thread that stalls anywhere (a lock, a loop that never touches the registers) is read
+ * this way. 0 when the console would not pause or read it. */
+int khdays_switch_sys_inspect_game(void (*look)(const unsigned long long *regs, void *user), void *user);
 
 #ifdef __cplusplus
 }

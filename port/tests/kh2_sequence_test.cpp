@@ -3,6 +3,7 @@
 #include "../ui/kh2_hp_gauge.h"
 #include "../ui/kh2_hp_config.h"
 #include "khdays/assets/kh2_bar.h"
+#include "../../assets/src/ps2_gs.h"
 
 #include <algorithm>
 #include <bit>
@@ -10,6 +11,8 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace {
 namespace kh2 = khdays::assets::kh2;
@@ -151,7 +154,17 @@ void parser_and_player()
     data.parts[0].uv = {2, 0, 2, 4};
     expect(evaluate_sequence(data, 0, 0).quads.size() == 1, "mirrored geometry/constant UV rejected");
     data.parts[0].scroll[0] = 1;
-    rejects([&] { evaluate_sequence(data, 0, 0); }, "unsupported scroll silently rendered");
+    rejects([&] { evaluate_sequence(data, 0, 0); }, "a scroll without the sprite's time rendered");
+    // given the sprite's time and its image's size (YI::SPRITE::_Draw): its UVs moved by scroll x time x size in 16ths
+    // of a pixel, truncated, its picture repeating within its own rectangle
+    kh2::SequencePose timed;
+    timed.scroll_time = 10;
+    timed.image_size = {64, 32};
+    data.parts[0].scroll = {0.01f, -0.5f};
+    const auto moved = evaluate_sequence(data, 0, 0, timed).quads.at(0);
+    expect(moved.wrap && moved.wrap_rect == (std::array<float, 4>{2, 0, 3, 5}) &&
+               near(moved.vertices[0].u, 2.5f + 102.0f / 16) && near(moved.vertices[0].v, 0.5f - 160.0f),
+           "a scrolling part's picture moved by its time and repeated within its rectangle");
     data = Fixture{}.read();
     data.animations[0].x = {std::numeric_limits<int>::max() - 127, std::numeric_limits<int>::max() - 127};
     data.animations[0].flags &= ~(1u << 14);
@@ -204,6 +217,16 @@ void rendering()
     std::vector<std::uint32_t> surface(4);
     render::draw_sequence(std::span(&q, 1), atlas, 2, 2, surface, 2, 2);
     expect((surface[0] & 255) == 200 && (surface[2] & 255) == 20, "replacement resolution mapping");
+    // a scrolling part's quad: its UVs past its rectangle sample within it (rows 2-3 brought back to rows 0-1)
+    q = quad();
+    for (auto &v : q.vertices)
+        v.v += 4;
+    q.wrap = true;
+    q.wrap_rect = {0, 0, 4, 2};
+    surface.assign(4, 0);
+    render::draw_sequence(std::span(&q, 1), atlas, 4, 4, surface, 2, 2);
+    expect((surface[0] & 255) == 200 && (surface[2] & 255) == 200, "a scrolling part's picture repeats within its rectangle");
+    q = quad();
     atlas.width = 1;
     atlas.height = 1;
     atlas.rgba = {100, 0, 0, 128};
@@ -227,6 +250,64 @@ void rendering()
     surface.assign(4, 0);
     render::draw_sequence(commands, atlas, 1, 1, surface, 2, 2);
     expect(surface[0] == 0 && (surface[1] & 255) == 100, "depth-only mask and depth comparison");
+}
+
+// An IMGD made up as KH2's mission files hold one: 8-bit, its colours in CSM1 order, its pixels as rows or as the
+// GS's memory has them (sent as a 32-bit picture of half its size)
+std::vector<std::uint8_t> imgd(int w, int h, bool swizzled)
+{
+    std::vector<std::uint8_t> out(0x40 + std::size_t(w * h) + 1024);
+    const auto put16 = [&](std::size_t at, unsigned v) { out[at] = std::uint8_t(v), out[at + 1] = std::uint8_t(v >> 8); };
+    const auto put32 = [&](std::size_t at, unsigned v) { put16(at, v & 0xffff), put16(at + 2, v >> 16); };
+    put32(0, 0x44474d49), put32(4, 0x100), put32(8, 0x40), put32(12, unsigned(w * h));
+    put32(16, 0x40 + unsigned(w * h)), put32(20, 1024), put16(0x1c, unsigned(w)), put16(0x1e, unsigned(h));
+    put16(0x24, unsigned(w / 64)), put16(0x26, 0x13), put32(0x3c, swizzled ? 7 : 3);
+    for (unsigned k = 0; k < 256; ++k) { // colour k: red k, alpha 0x80; kept at its CSM1 place
+        const unsigned at = (k & ~0x18u) | ((k & 8u) << 1) | ((k & 16u) >> 1);
+        out[0x40 + std::size_t(w * h) + at * 4] = std::uint8_t(k);
+        out[0x40 + std::size_t(w * h) + at * 4 + 3] = 0x80;
+    }
+    const auto index = [&](unsigned x, unsigned y) { return std::uint8_t((x * 7 + y * 3) & 255); };
+    if (!swizzled) {
+        for (unsigned y = 0; y < unsigned(h); ++y)
+            for (unsigned x = 0; x < unsigned(w); ++x)
+                out[0x40 + y * unsigned(w) + x] = index(x, y);
+        return out;
+    }
+    std::vector<std::uint8_t> memory(std::size_t(w * h) * 4);
+    for (unsigned y = 0; y < unsigned(h); ++y)
+        for (unsigned x = 0; x < unsigned(w); ++x)
+            memory.at(khdays::assets::ps2::t8_byte(x, y, 0, unsigned(w / 64))) = index(x, y);
+    for (unsigned y = 0; y < unsigned(h / 2); ++y)
+        for (unsigned x = 0; x < unsigned(w / 2); ++x)
+            for (unsigned b = 0; b < 4; ++b)
+                out[0x40 + (y * unsigned(w / 2) + x) * 4 + b] =
+                    memory.at(khdays::assets::ps2::ct32_word(x, y, 0, unsigned(w / 128)) * 4 + b);
+    return out;
+}
+
+void imgd_pictures()
+{
+    for (const bool swizzled : {false, true})
+        for (const auto &[w, h] : {std::pair{128, 64}, std::pair{256, 256}, std::pair{128, 128}}) {
+            const auto bytes = imgd(w, h, swizzled);
+            const auto picture = kh2::read_sequence_image(bytes.data(), bytes.size());
+            expect(picture.width == w && picture.height == h && picture.rgba.size() == std::size_t(w * h) * 4,
+                   "IMGD picture size");
+            bool same = true;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const std::size_t at = (std::size_t(y) * std::size_t(w) + std::size_t(x)) * 4;
+                    same = same && picture.rgba[at] == ((x * 7 + y * 3) & 255) && picture.rgba[at + 3] == 255;
+                }
+            expect(same, swizzled ? "swizzled IMGD pixels or colours" : "IMGD pixels or colours");
+        }
+    auto bytes = imgd(128, 64, false);
+    bytes[0x26] = 0x14;
+    rejects([&] { kh2::read_sequence_image(bytes.data(), bytes.size()); }, "4-bit IMGD read as 8-bit");
+    bytes = imgd(128, 64, false);
+    bytes.resize(0x80);
+    rejects([&] { kh2::read_sequence_image(bytes.data(), bytes.size()); }, "truncated IMGD read");
 }
 
 void hp_mapping()
@@ -484,6 +565,7 @@ int main(int argc, char **argv)
     try {
         parser_and_player();
         rendering();
+        imgd_pictures();
         hp_mapping();
         party_mask_edges();
         if (argc >= 3) {

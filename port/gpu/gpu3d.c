@@ -47,7 +47,14 @@ typedef KhdaysG3dPolygon Polygon;
 
 /* The target being drawn, set at each khdays_gpu3d_draw from its KhdaysGpu3d:
  * 256 the DS's, wider in widescreen. */
-static int W;
+/* Each thread's own (the game's thread draws its captures while the window's draws the picture):
+ * the target being drawn and what it is drawn from. */
+#if defined(_MSC_VER)
+#define G3_THREAD __declspec(thread)
+#else
+#define G3_THREAD _Thread_local
+#endif
+static G3_THREAD int W;
 
 typedef struct Pixel {
     uint8_t r, g, b, a; /* 6/6/6 bits, alpha 5 */
@@ -56,10 +63,10 @@ typedef struct Pixel {
     uint8_t mask_run; /* the last polygon drawn here was a shadow mask */
 } Pixel;
 
-static Pixel *fb;
-static uint8_t *marked; /* edge_marking's, as fb's */
-static const uint8_t *rio;
-static const KhdaysVramPages *rvram;
+static G3_THREAD Pixel *fb;
+static G3_THREAD uint8_t *marked; /* edge_marking's, as fb's */
+static G3_THREAD const uint8_t *rio;
+static G3_THREAD const KhdaysVramPages *rvram;
 
 /* A drawing's own target (gpu3d.h): its pixels, and its width as W at each
  * draw. One at a time per thread. */

@@ -1,6 +1,8 @@
 # Build output
 /build/
 /build-switch/
+# The HD videos' pre-720p originals (scripts/hd720_reencode.sh's backup), hundreds of MB
+/encodes-orig/
 /out/
 /cmake-build-*/
 CMakeCache.txt
@@ -33,7 +35,15 @@ compile_commands.json
 /saves/
 # The NRO's icon: the game's official cover, dropped in locally as a 256x256 JPEG. Like the ROM it
 # is never bundled or committed (PORTING_PLAN.md, repo hygiene)
-/port/switch/resources/icon.jpg
+/port/switch/resources/*.jpg
+/port/switch/resources/*.png
+# The Switch build's outputs and the game's own formats, wherever they land
+*.nro
+*.nso
+*.nacp
+*.sdat
+*.narc
+*.mods
 
 # Emulator savestates, RAM dumps and traces (derived from the user's own ROM)
 *.dst
@@ -71,3 +81,21 @@ port/yacctab.py
 /shots/
 *.bmp
 
+
+# The offline-gate frame dumps and the on-screen evidence pictures (never for the repo)
+/dumps-*/
+/b2-current-dumps-review.png
+/dump-contact.png
+/sd-*.png
+
+# The PC-side shader intermediates too big for the push guard (regenerable: build_shaders.py)
+/port/host/render/generated/compose2d_noel_cs.h
+/port/host/render/generated/compose2d_noel_tex_cs.h
+/port/host/render/generated/compose2d_plain_cs.h
+/port/host/render/generated/compose2d_tex_cs.h
+/port/host/render/generated/gl2d_stack_cs.h
+
+/crash-*.jpg
+/crash-reports-*/
+/dump000-*.png
+/dump000-*.bin

@@ -223,8 +223,71 @@ add_custom_command(
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
     COMMENT "dksh: present.frag")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/present_easu.frag.dksh" "${DKSH_DIR}/present_easu_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/present_easu.frag.dksh"
+            --header "${DKSH_DIR}/present_easu_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: present_easu.frag")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/present_movie.frag.dksh" "${DKSH_DIR}/present_movie_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/present_movie.frag.dksh"
+            --header "${DKSH_DIR}/present_movie_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: present_movie.frag")
+# The overlay screens' pair (screens_deko3d.cpp): a quad in clip space, its texture place and its
+# modulated colour, the blend state bound per draw by the facade.
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay_vert_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
+            --stage vert --output "${DKSH_DIR}/overlay.vert.dksh"
+            --header "${DKSH_DIR}/overlay_vert_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: overlay.vert")
+add_custom_command(
+    OUTPUT "${DKSH_DIR}/overlay.frag.dksh" "${DKSH_DIR}/overlay_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/overlay.frag.dksh"
+            --header "${DKSH_DIR}/overlay_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    COMMENT "dksh: overlay.frag")
+# The 3D and the 2D on the GPU (raster3d_deko3d.c, native3d_deko3d.c, compose2d_deko3d.c): the PC's HLSL made
+# GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
+set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp onescreen.comp onescreen_lean.comp kh2_sequence.comp native3d_pack.comp native3d.vert
+    native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_lean_rr.frag native3d_ds_lean_rr_early.frag native3d_ds_lean_cc.frag native3d_ds_lean_cc_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag
+    quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
+    gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
+    gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag)
+set(KHDAYS_GPU_DKSH)
+foreach(shader ${KHDAYS_GPU_SHADERS})
+    string(REPLACE "." ";" parts "${shader}")
+    list(GET parts 0 name)
+    list(GET parts 1 stage)
+    add_custom_command(
+        OUTPUT "${DKSH_DIR}/${shader}.dksh" "${DKSH_DIR}/${name}_${stage}_dksh.h"
+        COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+                --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl"
+                --stage ${stage} --output "${DKSH_DIR}/${shader}.dksh"
+                --header "${DKSH_DIR}/${name}_${stage}_dksh.h"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+        COMMENT "dksh: ${shader}")
+    list(APPEND KHDAYS_GPU_DKSH "${DKSH_DIR}/${shader}.dksh")
+endforeach()
 add_custom_target(khdays-dksh DEPENDS
-    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh")
+    "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_easu.frag.dksh"
+    "${DKSH_DIR}/present_movie.frag.dksh"
+    "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay.frag.dksh" ${KHDAYS_GPU_DKSH})
 
 # --- The libraries, as the PC build shapes them (port/CMakeLists.txt), portable as they are ---
 add_library(khdays-gpu STATIC ../gpu/gpu2d.c ../gpu/gpu3d.c ../gpu/texdecode.c ../gpu/vram_map.c)
@@ -240,17 +303,25 @@ target_include_directories(khdays-hud-settings SYSTEM PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include")
 add_library(khdays-gfx STATIC
     ../gfx/compose_cpu.c ../gfx/describe.c ../gfx/character_shadow.c
-    ../gfx/g3d_geometry.c ../gfx/g3d_interp.c)
+    ../gfx/g3d_geometry.c ../gfx/g3d_interp.c ../gfx/mips.c
+    ../runtime/core/phases.c)
 target_link_libraries(khdays-gfx PUBLIC khdays-hud-settings)
 add_library(khdays-kh2-sequence STATIC
     ../../assets/src/kh2_bar.cpp ../assets/src/kh2_sequence.cpp ../assets/src/dds.cpp
-    ../../assets/src/image.cpp ../gfx/kh2_sequence.cpp ../host/render/kh2_sequence_asset.cpp)
+    ../../assets/src/image.cpp ../gfx/kh2_sequence.cpp ../host/render/kh2_sequence_asset.cpp
+    ../../assets/src/kh2_effect.cpp)
 target_include_directories(khdays-kh2-sequence PUBLIC ../../assets/include)
 target_include_directories(khdays-kh2-sequence PRIVATE "${stb_SOURCE_DIR}")
+add_library(khdays-kh2-ai STATIC
+    ../../assets/src/kh2_ai.cpp
+    ../runtime/kh2_enemies/actor.cpp ../runtime/kh2_enemies/calls.cpp ../runtime/kh2_enemies/kinds.cpp
+    ../runtime/kh2_enemies/lights.cpp ../runtime/kh2_enemies/patterns.cpp ../runtime/kh2_enemies/tools.cpp)
+target_include_directories(khdays-kh2-ai PUBLIC ../../assets/include)
+add_library(khdays-flat-json STATIC ../ui/flat_json.cpp)
 add_library(khdays-kh2-gauge STATIC ../ui/kh2_hp_gauge.cpp ../ui/kh2_hp_config.cpp ../ui/kh2_enemy_gauge.cpp)
-target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings)
+target_link_libraries(khdays-kh2-gauge PUBLIC khdays-kh2-sequence khdays-hud-settings khdays-flat-json)
 add_library(khdays-kh2-portrait STATIC ../ui/kh2_portrait.cpp)
-target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence)
+target_link_libraries(khdays-kh2-portrait PUBLIC khdays-kh2-sequence khdays-flat-json)
 
 # The game itself: every source the DS build links and the HAL, rewritten with every pointer a
 # reference, at the DS's own struct layout (mwcc's /Zp4: -fpack-struct=4) and warnings off.
@@ -298,6 +369,7 @@ add_executable(khdays_nro
     ../runtime/display/gfx_check.c
     ../runtime/display/texture_banks.c
     ../runtime/core/events.c
+    ../runtime/core/split.c
     ../runtime/core/language.c
     ../runtime/menus/newgame.c
     ../runtime/menus/saveslots.c
@@ -353,6 +425,8 @@ add_executable(khdays_nro
     ../runtime/missions/save_part.c
     ../runtime/missions/tables.c
     ../runtime/missions/worlds.c
+    ../runtime/missions/room.c
+    ../runtime/battle/enemy_updates.c
     ../runtime/rooms/slots.c
     ../runtime/rooms/added.cpp
     ../runtime/missions/missions.c
@@ -397,6 +471,8 @@ add_executable(khdays_nro
     ../runtime/sound/sound_bridge.c
     ../runtime/sound/sound_dump.c
     ../runtime/sound/sound_mods.c
+    ../runtime/sound/sound_shots.c
+    ../runtime/sound/room_place.c
     ../runtime/movies/video.c
     ../runtime/movies/video_mod.c
     ../runtime/movies/movie_hd.c
@@ -417,6 +493,25 @@ add_executable(khdays_nro
     ../runtime/mods/model_hands.cpp
     ../runtime/mods/room_animation.cpp
     ../runtime/mods/face.cpp
+    ../runtime/mods/model_stance.cpp
+    ../runtime/mods/kh2_corridors.cpp
+    ../runtime/mods/kh2_fx_draw.cpp
+    ../runtime/kh2_enemies/shell/tick.cpp
+    ../runtime/kh2_enemies/shell/files.cpp
+    ../runtime/kh2_enemies/shell/field.cpp
+    ../runtime/kh2_enemies/shell/enemies.cpp
+    ../runtime/kh2_enemies/shell/attacks.cpp
+    ../runtime/kh2_enemies/shell/health.cpp
+    ../runtime/kh2_enemies/shell/held.cpp
+    ../runtime/kh2_enemies/shell/commands.cpp
+    ../runtime/kh2_enemies/shell/events.cpp
+    ../runtime/kh2_enemies/shell/party.cpp
+    ../runtime/kh2_enemies/shell/laser_dome.cpp
+    ../runtime/kh2_enemies/shell/capture.cpp
+    ../runtime/kh2_enemies/shell/draw.cpp
+    ../runtime/kh2_enemies/shell/texts.cpp
+    ../runtime/kh2_enemies/shell/mission.cpp
+    ../runtime/kh2_enemies/shell_days.c
     ../runtime/mods/secondary/config.cpp
     ../runtime/mods/secondary/rig.cpp
     ../runtime/mods/secondary/collision.cpp
@@ -435,6 +530,29 @@ add_executable(khdays_nro
     ../host/render/png_io.c
     ../host/screens/ui_font.cpp
     ../host/screens/ui_text.c
+    # host/screens' port's own screens, drawn natively on deko3d (screens_deko3d.cpp's SDL
+    # facade records into the present's list): the PC's window.c "redraw" overlay block, the
+    # same sources the PC builds (port/CMakeLists.txt). khdays_gfx_render_shop stays a stub
+    # (host_stubs.c): the PC composes the shop's DS screens with HD tiles on its SDL GPU.
+    ../host/switch/screens_deko3d.cpp
+    ../host/screens/layout_screen.c
+    ../host/screens/save_screen.c
+    ../host/screens/cine_screen.c
+    ../host/screens/day_screen.c
+    ../host/screens/room_screen.c
+    ../host/screens/mod_screen.c
+    ../host/screens/select_screen.c
+    ../host/screens/ds_select_pages.c
+    ../host/screens/camp_screen.c
+    ../host/screens/overhaul_camp_screen.c
+    ../host/screens/camp_look.c
+    ../host/screens/mod_faces.c
+    ../host/screens/movie_pause.cpp
+    ../host/screens/shop_screen.c
+    ../host/screens/modern_pause.c
+    ../host/screens/kh2_seq.cpp
+    # the HD videos' subtitles (movies/movie_subtitles.c), drawn over the video by screens_deko3d.cpp
+    ../host/movies/movie_subtitles.c
     ../host/net/net_stub.c
     # ui: the port's own presentation, described here and composed by the CPU compose
     ../ui/elements.c
@@ -462,6 +580,11 @@ add_executable(khdays_nro
     ../ui/kh2_party_hud.cpp
     ../ui/kh2_hud_labels.cpp
     ../ui/kh2_portrait_hud.cpp
+    ../ui/reaction_command.cpp
+    ../ui/kh2_font.cpp
+    ../ui/kh2_pictures.cpp
+    ../ui/kh2_mission_2d.cpp
+    ../../assets/src/kh2_event.cpp
     ../ui/character_portraits.cpp
     ../ui/badges.c
     ../ui/crowns.c
@@ -503,12 +626,22 @@ add_executable(khdays_nro
     ../host/switch/files_switch.c
     ../host/switch/window_switch.c
     ../host/switch/present_deko3d.cpp
+    ../host/switch/raster3d_deko3d.c
+    ../host/switch/onescreen_deko3d.c
+    ../host/switch/native3d_deko3d.c
+    ../host/switch/compose2d_deko3d.c
+    ../host/switch/gl2d_switch.c
+    ../host/switch/gl2d/gl2d_state.c
+    ../host/switch/gl2d/render2d.c
+    ../host/switch/hd_deko3d.c
     ../host/switch/onescreen_switch.c
+    ../host/switch/bench_switch.c
+    ../host/switch/sequence_switch.c
     ../host/switch/sound_output_switch.c
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c
     ../host/switch/devices_switch.c
-    ../host/switch/movie_hd_stub.c
+    ../host/switch/movie_hd_switch.c
     ../host/switch/host_stubs.c
     ../host/switch/diag_stub.c
     ../host/switch/io_guard_stub.c
@@ -522,6 +655,8 @@ add_executable(khdays_nro
 target_include_directories(khdays_nro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch"
+    # the gl2d backend's own includes: "gfx/frame.h" as on the host
+    "${CMAKE_CURRENT_SOURCE_DIR}/.."
     "${KHDAYS_GEN}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/include"
@@ -540,11 +675,29 @@ set_source_files_properties(
 set_source_files_properties(../runtime/movies/video.c PROPERTIES
     INCLUDE_DIRECTORIES "${MOBICLIP_PORTABLE}")
 
+# deko3d 0.5.0 built from source (third-party/deko3d: the devkitPro library's own sources with the fixes its
+# PATCHES.md lists), linked in place of the image's libdeko3d.a: dkCmdBufClear no longer loses control memory
+# (compose2d clears its command buffer every frame), a channel kickoff or gpfifo append that fails is drained
+# and retried instead of aborting the process, and a queue's fault says on stderr what it was. The headers
+# are the image's own files, so nothing else in the port changes.
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../third-party/deko3d ${CMAKE_BINARY_DIR}/third-party/deko3d
+    EXCLUDE_FROM_ALL)
+# Third-party, not written against MSVC: this directory's forced include (khdays_gcc.h, the port's own
+# sources' spelling of things) is taken off it.
+get_property(KHDAYS_DEKO3D_OPTIONS TARGET deko3d_patched PROPERTY COMPILE_OPTIONS)
+list(FILTER KHDAYS_DEKO3D_OPTIONS EXCLUDE REGEX "khdays_gcc")
+set_property(TARGET deko3d_patched PROPERTY COMPILE_OPTIONS "${KHDAYS_DEKO3D_OPTIONS}")
+
 add_dependencies(khdays_nro khdays-dksh)
+# the HD videos' decoder (movie_hd_switch.c): FFmpeg's own static libraries, the portlibs' switch-ffmpeg
+# (built --enable-gpl; THIRD_PARTY_NOTICES.md). Its whole static closure, in one linker group: the
+# pieces it was built with depend on each other both ways (freetype and harfbuzz)
 target_link_libraries(khdays_nro PRIVATE
-    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait
+    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
-    deko3d nx)
+    -Wl,--start-group avformat avcodec swresample avutil dav1d ass fribidi harfbuzz freetype png16 z bz2 -Wl,--end-group
+    m
+    deko3d_patched nx)
 # Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an
 # undefined-symbol root is what keeps it for scripts/check-switch-tls.py.
 target_link_options(khdays_nro PRIVATE "LINKER:--undefined=khdays_tls_probe")

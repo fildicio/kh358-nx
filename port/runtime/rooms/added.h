@@ -31,6 +31,12 @@ bool khdays_rooms_serves(const std::string &game_path);
 bool khdays_rooms_merge(const std::string &game_path, const std::vector<unsigned char> &source,
                         std::vector<unsigned char> &out, const KhdaysGameFiles &game = {});
 
+/* A world's archive a mod replaces (`archive`, the studio's --replace-room's) beside the game's own (`game`): each room
+ * whose collision is not the game's and whose floors its record's heights do not hold (a floor above the player's or
+ * the camera's top, or under the fall's: docs/RUNTIME_MAP.md, "A room's heights") is given its own floors'. Whether
+ * `archive` was changed. */
+bool khdays_rooms_own_heights(const std::vector<unsigned char> &game, std::vector<unsigned char> &archive);
+
 extern "C" {
 #endif
 
@@ -52,6 +58,10 @@ int khdays_mission_slot_shown(int slot);
 /* The room `key` the mod in `mod_path` adds to `world` (its code): its index in the world's room table, the number
  * a mission names its room by; -1 when none. Known once its world's archive was read. */
 int khdays_rooms_index(const char *mod_path, const char *key, const char *world);
+
+/* The folder (rooms/<world>/<key>/ of its mod) of the room the mods add at `index` of `world`'s room table (its
+ * code), into `folder`; 0 when that room is none of theirs. Known once its world's archive was read. */
+int khdays_rooms_folder(const char *world, int index, char *folder, int size);
 
 /* Whether `name` (a model's, "mi/wd/wd_<code>#<member>/mdl/<model>") is an added room's: its mod's model into
  * `path`. */

@@ -5,6 +5,7 @@
 #include "hud.h"
 #include "kh2_hp_hud.h"
 #include "kh2_enemy_hud.h"
+#include "kh2_mission_2d.h"
 #include "kh2_portrait_hud.h"
 #include "kh2_party_hud.h"
 #include "kh2_hud_labels.h"
@@ -17,6 +18,7 @@
 #include "save_numbers.h"
 #include "room_icons.h"
 #include "player_names.h"
+#include "reaction_command.h"
 #include "bg.h"
 #include "elements.h"
 #include "parts.h"
@@ -30,6 +32,7 @@
 #include "../runtime/mods/textures.h"
 #include "../runtime/mods/tiles2d.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -347,6 +350,9 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
         native_hp = 1;
     if (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns())
         native_hp = 1;
+    /* a KH2 enemy's own command menu (Zexion's book) in the deck's place */
+    if (bg == 3 && strcmp(piece->id, "hud.deck") == 0 && khdays_ui_command_image_compose(&e))
+        native_hp = 1;
     if (!native_hp)
         khdays_ui_emit(KHDAYS_UI_HUD, &e);
     if (sh->hd_image1 != 0 && !native_hp) {
@@ -412,6 +418,13 @@ static int gauge_obj_origin(int engine, uint32_t address)
  * in the sprites' slot of their priority (as compose.h kd_sprites draws
  * them), and leaves their entries out. Affine sprites, the sprite window's,
  * bitmaps and 8-bit ones in the extended palettes stay the game's. */
+/* KHDAYS_UI_ALIKE: which of the 128 OBJs per engine the HUD's pieces actually used last time.
+ * The probe used to memcmp all 0x400 bytes of OAM per engine, which the game's own sprites
+ * (Sora, the enemies, the NPCs) rewrite every frame -- so the HUD replay could never hold in
+ * gameplay, however static the HUD itself was. Only the OBJs a piece emitted or left out can
+ * change what the HUD draws; the rest are the 3D scene's business, not the HUD's. */
+static uint8_t hud_used_obj[2][128];
+
 static void emit_sprites(int index, int there)
 {
     static const uint8_t obj_w[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}};
@@ -444,8 +457,11 @@ static void emit_sprites(int index, int there)
         Sprite *sp = &sprites[engine][i];
         int w, h, x, y, changed = 0;
         KhdaysUiElement e;
-        if (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns() && shape < 3u && mode < 2u &&
-            ((a0 & 0x100u) || !(a0 & 0x200u))) {
+        /* the sprites of a piece drawn in the port's own pictures (the mission panel's, the deck's under a KH2 enemy's
+           command menu: its cursor) left out where they lie in it */
+        const int owned = (strcmp(piece->id, "hud.mission") == 0 && khdays_ui_mission_panel_owns()) ||
+                          (strcmp(piece->id, "hud.deck") == 0 && khdays_ui_command_image_owns());
+        if (owned && shape < 3u && mode < 2u && ((a0 & 0x100u) || !(a0 & 0x200u))) {
             int sx = (int)(a1 & 511u), sy = (int)(a0 & 255u);
             sx = sx >= 256 ? sx - 512 : sx;
             sy = sy >= 192 ? sy - 256 : sy;
@@ -457,6 +473,7 @@ static void emit_sprites(int index, int there)
             if (sx + sw / 2 >= piece->x0 && sx + sw / 2 < piece->x1 && sy + sh / 2 >= piece->y0 &&
                 sy + sh / 2 < piece->y1) {
                 khdays_ui_left_out_obj(KHDAYS_UI_HUD, engine, i);
+                hud_used_obj[engine][i] = 1;
                 continue;
             }
         }
@@ -585,13 +602,207 @@ static void emit_sprites(int index, int there)
         e.image = sp->image;
         khdays_ui_emit(KHDAYS_UI_HUD, &e);
         khdays_ui_left_out_obj(KHDAYS_UI_HUD, engine, i);
+        hud_used_obj[engine][i] = 1; /* the probe compares only the OBJs the HUD used */
+    }
+}
+
+/* --- the unchanged-frame probe (KHDAYS_UI_ALIKE) -------------------------------------
+ * Everything emit() asks of the DS, compared with what it was when it last emitted:
+ * the palettes, each engine's display control, the sprites' OAM, and every BG layer
+ * with the whole map its pieces read -- beside the marks its own overlays make of
+ * themselves (minimap.cpp, kh2_hp_hud.cpp, the banners and gauges). 0: nothing moved,
+ * its elements and left-out bits stand as they were (elements.c). */
+/* KHDAYS_PROFILE: hud.c has no tracing helpers of its own; these mirror text.c's, gated on
+ * KHDAYS_PROFILE_HUD so the diagnostics cost nothing in a normal build's run. */
+static int hud_profiling(void)
+{
+    static int on = -1;
+    if (on < 0)
+        on = getenv("KHDAYS_PROFILE_HUD") != NULL;
+    return on;
+}
+
+static void hud_say(const char *format, ...)
+{
+    char line[512];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    fprintf(stderr, "ui hud: %s\n", line);
+    khdays_log("ui hud: %s", line);
+#ifdef KHDAYS_SWITCH
+    {
+        extern void log_present(const char *fmt, ...);
+        log_present("ui hud: %s", line);
+    }
+#endif
+}
+
+static unsigned hud_probe_version;
+static int hud_probe_scale;
+static uint32_t hud_probe_palette[2], hud_probe_dispcnt[2];
+static int hud_probe_there[2][4];
+static KhdaysBgLayer hud_probe_layer[2][4];
+static uint8_t *hud_probe_map[2][4];
+static uint8_t hud_probe_oam[2][0x400];
+
+/* An OBJ the HUD did not use last time may since have moved into one of its pieces, and then it
+ * must be drawn. Same visibility and centre-point tests as emit_sprites, for the unused OBJs
+ * only; anything it finds defeats the replay so emit() picks it up. */
+static int hud_obj_entered(int engine)
+{
+    static const uint8_t obj_w[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}};
+    static const uint8_t obj_h[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    const uint8_t *oam = (const uint8_t *)KHDAYS_W(0x07000000u + (uint32_t)engine * 0x400u);
+    const uint32_t dispcnt = IO32(engine ? 0x1000u : 0u);
+    if (!(dispcnt & 0x1000u))
+        return 0; /* no sprites shown on this screen at all */
+    for (int i = 0; i < 128; ++i) {
+        if (hud_used_obj[engine][i])
+            continue; /* already compared byte for byte in hud_probe */
+        const uint32_t a0 = (uint32_t)(oam[8 * i] | oam[8 * i + 1] << 8);
+        const uint32_t a1 = (uint32_t)(oam[8 * i + 2] | oam[8 * i + 3] << 8);
+        const uint32_t shape = a0 >> 14, size = a1 >> 14, mode = (a0 >> 10) & 3u;
+        const int colors256 = (a0 >> 13) & 1;
+        if ((a0 & 0x100u) || (a0 & 0x200u) || shape == 3u || mode >= 2u ||
+            (colors256 && (dispcnt & 0x80000000u)))
+            continue; /* hidden, or a kind emit_sprites never draws */
+        int x = (int)(a1 & 0x1ffu), y = (int)(a0 & 0xffu);
+        x = x >= 256 ? x - 512 : x;
+        y = y >= 192 ? y - 256 : y;
+        const int w = obj_w[shape][size], h = obj_h[shape][size];
+        for (int n = 0; n < PIECE_COUNT; ++n) {
+            const Piece *piece = &pieces_table[n];
+            if (piece->screen != engine || piece->label || piece->party_slot)
+                continue; /* labels draw no OBJs; the party pieces use their own box */
+            if (x + w / 2 >= piece->x0 && x + w / 2 < piece->x1 && y + h / 2 >= piece->y0 &&
+                y + h / 2 < piece->y1)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int hud_probe(void)
+{
+    /* KHDAYS_PROFILE: the probe compares a lot at once (palettes, display control, all of OAM,
+     * every BG layer and its whole map). Without naming the check that moved there is no way to
+     * tell a HUD that genuinely changed from one defeated by the game's own sprites animating. */
+    if (khdays_ui_part_version(KHDAYS_UI_HUD) != hud_probe_version || khdays_ui_scale() != hud_probe_scale) {
+        if (hud_profiling())
+            hud_say("hud_probe: defeated by version/scale");
+        return 1;
+    }
+    for (int e = 0; e < 2; ++e) {
+        if (khdays_ui_palette_hash(e) != hud_probe_palette[e] || IO32(e ? 0x1000u : 0u) != hud_probe_dispcnt[e]) {
+            if (hud_profiling())
+                hud_say("hud_probe: defeated by palette/dispcnt (engine %d)", e);
+            return 1;
+        }
+        /* Only the OBJs the HUD used can change what it draws. The game's own sprites animate
+         * every frame, so comparing all of OAM (as this did) meant the replay never held.
+         * hud_used_obj is from the last emit; an OBJ it does not mark was outside every piece
+         * then. One that has since moved *into* a piece is caught by hud_obj_entered() below. */
+        const uint8_t *oam = (const uint8_t *)KHDAYS_W(0x07000000u + (uint32_t)e * 0x400u);
+        for (int i = 0; i < 128; ++i) {
+            if (!hud_used_obj[e][i])
+                continue;
+            if (memcmp(oam + 8 * i, hud_probe_oam[e] + 8 * i, 8) != 0) {
+                if (hud_profiling()) {
+                    static int said_oam;
+                    if (!said_oam) {
+                        said_oam = 1;
+                        hud_say("hud_probe: defeated by a used OBJ (engine %d obj %d)", e, i);
+                    }
+                }
+                return 1;
+            }
+        }
+        if (hud_obj_entered(e)) {
+            if (hud_profiling()) {
+                static int said_enter;
+                if (!said_enter) {
+                    said_enter = 1;
+                    hud_say("hud_probe: defeated by an OBJ newly inside a piece (engine %d)", e);
+                }
+            }
+            return 1;
+        }
+        for (int bg = 0; bg < 4; ++bg) {
+            KhdaysBgLayer l;
+            const int there = khdays_bg_text_layer(e, bg, &l);
+            if (there != hud_probe_there[e][bg] ||
+                (there && memcmp(&l, &hud_probe_layer[e][bg], sizeof(l)) != 0)) {
+                if (hud_profiling()) {
+                    static const char *said_layer;
+                    const char *which = there != hud_probe_there[e][bg] ? "presence" :
+                        l.map != hud_probe_layer[e][bg].map ? "map-base" :
+                        l.chars != hud_probe_layer[e][bg].chars ? "chars-base" :
+                        l.wt != hud_probe_layer[e][bg].wt ? "wt" :
+                        l.ht != hud_probe_layer[e][bg].ht ? "ht" :
+                        l.hofs != hud_probe_layer[e][bg].hofs ? "hofs" :
+                        l.vofs != hud_probe_layer[e][bg].vofs ? "vofs" :
+                        l.colors256 != hud_probe_layer[e][bg].colors256 ? "colors256" : "priority";
+                    if (which != said_layer) {
+                        said_layer = which;
+                        hud_say("hud_probe: defeated by layer %s (engine %d bg %d)", which, e, bg);
+                    }
+                }
+                return 1;
+            }
+            if (there) {
+                const uint8_t *map = khdays_bg_memory(e, l.map);
+                if (map == NULL ||
+                    memcmp(map, hud_probe_map[e][bg], (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+                    if (hud_profiling()) {
+                        static int said_map;
+                        if (!said_map) {
+                            said_map = 1;
+                            hud_say("hud_probe: defeated by map contents (engine %d bg %d)", e, bg);
+                        }
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static void hud_probe_take(void)
+{
+    hud_probe_version = khdays_ui_part_version(KHDAYS_UI_HUD);
+    hud_probe_scale = khdays_ui_scale();
+    for (int e = 0; e < 2; ++e) {
+        hud_probe_palette[e] = khdays_ui_palette_hash(e);
+        hud_probe_dispcnt[e] = IO32(e ? 0x1000u : 0u);
+        memcpy(hud_probe_oam[e], KHDAYS_W(0x07000000u + (uint32_t)e * 0x400u), 0x400);
+        for (int bg = 0; bg < 4; ++bg) {
+            const int there = khdays_bg_text_layer(e, bg, &hud_probe_layer[e][bg]);
+            hud_probe_there[e][bg] = there;
+            if (!there) {
+                continue;
+            }
+            const size_t bytes = (size_t)hud_probe_layer[e][bg].wt * (size_t)hud_probe_layer[e][bg].ht * 2u;
+            const uint8_t *map = khdays_bg_memory(e, hud_probe_layer[e][bg].map);
+            uint8_t *grown = map != NULL ? (uint8_t *)realloc(hud_probe_map[e][bg], bytes) : NULL;
+            if (grown == NULL) {
+                hud_probe_there[e][bg] = 0; /* no room to hold it: the part is asked again */
+                continue;
+            }
+            hud_probe_map[e][bg] = grown;
+            memcpy(hud_probe_map[e][bg], map, bytes);
+        }
     }
 }
 
 static void emit(void)
 {
+    memset(hud_used_obj, 0, sizeof(hud_used_obj)); /* rebuilt below; the probe reads it */
     khdays_minimap_emit();
     khdays_ui_kh2_enemy_emit();
+    khdays_ui_kh2_mission_2d_emit(); /* the port's: a KH2 boss's mission's timer and counters */
     khdays_ui_kh2_hp_prepare();
     khdays_ui_kh2_party_prepare();
     khdays_ui_kh2_labels_prepare();
@@ -618,10 +829,12 @@ static void emit(void)
     khdays_ui_kh2_portrait_emit();
     khdays_ui_kh2_labels_emit();
     khdays_ui_player_names_emit(party_there); /* the port's: the players' names in multiplayer */
+    khdays_ui_reaction_command_emit();        /* the port's: a KH2 enemy's reaction command offered */
     khdays_ui_crowns_emit();                  /* the port's: the crowns on the story's day list */
     khdays_ui_save_numbers_emit();            /* the port's: the files' numbers on the game's save lists */
     khdays_ui_autosave_notice_emit();         /* the port's: an autosave written or failed */
     khdays_ui_room_icons_emit();              /* the port's: the rooms' signal and lock on the game's list */
+    hud_probe_take(); /* what its inputs are now, for the frames that hold */
 }
 
 void khdays_ui_hud_init(void)
@@ -639,6 +852,7 @@ void khdays_ui_hud_init(void)
         }
     }
     khdays_ui_register(KHDAYS_UI_HUD, emit);
+    khdays_ui_register_probe(KHDAYS_UI_HUD, hud_probe);
     if (khdays_ui_mode(KHDAYS_UI_HUD) != KHDAYS_UI_OFF) {
         khdays_origin_want(); /* whether a piece is there depends on its characters' files */
     }

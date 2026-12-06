@@ -191,6 +191,20 @@ static void draw_word(const Stage *st, SDL_Texture *t, float x, float y, Uint8 a
     SDL_RenderTexture(st->renderer, t, NULL, &at);
 }
 
+/* Fill the whole logical picture with the current draw colour. SDL_RenderFillRect(NULL) is not that
+ * under a logical presentation: it covers only the output's own pixel size (1280 x 720) read in
+ * logical units, so a fill stopped two-thirds across -- the 4 Dec pause shot's black box (the dark
+ * top-left went to black under the shade) with the scene behind the menu left bright bottom-right.
+ * Asking for the logical bounds and filling them dims the whole scene, as KH2's pause should. */
+static void fill_logical(SDL_Renderer *renderer)
+{
+    int w, h;
+    SDL_RendererLogicalPresentation mode;
+    SDL_GetRenderLogicalPresentation(renderer, &w, &h, &mode);
+    const SDL_FRect all = {0.0f, 0.0f, (float)(w > 0 ? w : 1920), (float)(h > 0 ? h : 1080)};
+    SDL_RenderFillRect(renderer, &all);
+}
+
 /* The pause's opening (for its animation's frames), seen as it opens. */
 static Uint64 opened_at;
 static int was_open;
@@ -231,7 +245,7 @@ static int draw_kh2(SDL_Renderer *renderer, int lang, int rows, const int *keys,
     /* what is behind darkened by half, as KH2's (group 0: black at 0x40 of 0x80) */
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, shade);
-    SDL_RenderFillRect(renderer, NULL);
+    fill_logical(renderer);
 
     if (title) {
         draw_group(&st, AG_TITLE, frame, PAUSE_X, TITLE_Y);
@@ -307,7 +321,7 @@ static void draw_plain(SDL_Renderer *renderer, int language, int row, int can_sk
 {
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 150);
-    SDL_RenderFillRect(renderer, NULL);
+    fill_logical(renderer);
     draw(renderer, language, 0, 768, 290, 384, 96);
     const float top = PLAIN_TOP;
     for (int n = 0; n < 2; ++n) {

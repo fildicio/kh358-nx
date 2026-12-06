@@ -12,6 +12,7 @@ extern "C" int khdays_mods_find(const char *relative, char *path, int size);
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -702,6 +703,27 @@ std::shared_ptr<const Atlas> load(const std::string &original_resource)
         return nullptr;
     return load_configured(original_resource);
 }
+std::shared_ptr<const Atlas> load(const char *original_resource)
+{
+    if (!font_enabled())
+        return nullptr;
+    struct Recent {
+        char name[96];
+        std::shared_ptr<const Atlas> atlas;
+    };
+    static thread_local Recent recent[4];
+    static thread_local unsigned next;
+    for (const Recent &r : recent)
+        if (r.name[0] && std::strcmp(r.name, original_resource) == 0)
+            return r.atlas;
+    auto atlas = load_configured(original_resource);
+    if (std::strlen(original_resource) < sizeof(recent[0].name)) {
+        Recent &r = recent[next++ % 4u];
+        std::strcpy(r.name, original_resource);
+        r.atlas = atlas;
+    }
+    return atlas;
+}
 std::shared_ptr<const Atlas> load_configured(const std::string &original_resource)
 {
     const std::string resource = resource_path(original_resource);
@@ -710,6 +732,18 @@ std::shared_ptr<const Atlas> load_configured(const std::string &original_resourc
     if (inserted)
         it->second = load_uncached(resource);
     return it->second.font;
+}
+void preload(const std::string &original_resource)
+{
+    const std::string resource = resource_path(original_resource);
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        if (cache.count(resource) != 0)
+            return;
+    }
+    Entry entry = load_uncached(resource);
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    cache.try_emplace(resource, std::move(entry)); // a load the game made meanwhile stands
 }
 int probe(const std::string &original_resource)
 {

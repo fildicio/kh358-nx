@@ -248,8 +248,10 @@ extern "C" void khdays_ui_kh2_labels_frame(unsigned frame)
     limit_available = available;
     elapsed = frame >= previous_frame && !khdays_link_paused() ? float(frame - previous_frame) : 0;
     previous_frame = frame;
-    if (elapsed > 0 && std::any_of(labels.begin(), labels.end(), [](const auto &s) { return bool(s.resource); }))
+    if (elapsed > 0 && std::any_of(labels.begin(), labels.end(), [](const auto &s) { return bool(s.resource); })) {
         khdays_ui_changed();
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    }
 }
 extern "C" void khdays_ui_kh2_labels_reference(int cpu)
 {

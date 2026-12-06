@@ -1,6 +1,22 @@
 // A mod's model loaded: its file's meshes, joints and textures, fitted to the game's skeleton.
 
 #include "model_parts.h"
+#include "../core/phases.h"
+#include "../../gfx/mips.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <thread>
+
+#ifdef KHDAYS_SWITCH
+#include <pthread.h>
+extern "C" int khdays_switch_sys_pin(int core, const char *who);
+extern "C" void khdays_switch_sys_raise(int steps, const char *who);
+#endif
 
 namespace khdays::model_parts {
 
@@ -126,6 +142,8 @@ struct Loading {
     float k = 1.0F;                                // the model's scale
     std::vector<int> placed;                       // each file joint's index in Model::joints
     std::map<std::uint32_t, int> joint_of_palette; // a vertex's joint (its palette index) to Model::joints
+    std::vector<std::uint8_t> mdlx;                // a KH2 model's file, read once (its motions read it too)
+    khdays::secondary::ModelSecondaryPtr cooked;   // its secondary motion cooked ahead with the file, if it was
 };
 
 // Whether joint `j` is `from` or under it.
@@ -184,20 +202,82 @@ bool read_game_model(Model *model, Loading &loading, const char *file, u32 offse
     return true;
 }
 
-// Reads the mod's model: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form. False when it cannot be read.
-bool read_mod_model(Loading &loading)
+// The mod's model file read: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form; a KH2 model's file
+// itself into `mdlx`. Touches nothing else, so a worker can run it. Throws when it cannot be read.
+void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx)
 {
     namespace assets = khdays::assets;
-    const std::string &path = loading.path;
-    assets::ImportedModel &mod = loading.mod;
+    const auto extension = u8(path).extension();
+    if (extension == ".fbx" || extension == ".FBX")
+        mod = assets::import_fbx(u8(path));
+    else if (extension == ".mdlx" || extension == ".MDLX") {
+        const auto file = u8(path);
+        std::ifstream in(file, std::ios::binary);
+        if (!in)
+            throw std::runtime_error("cannot open the file");
+        in.seekg(0, std::ios::end); // in one go: an istreambuf_iterator reads a byte at a time
+        mdlx.resize(static_cast<std::size_t>(std::max<std::streamoff>(0, in.tellg())));
+        in.seekg(0, std::ios::beg);
+        in.read(reinterpret_cast<char *>(mdlx.data()), static_cast<std::streamsize>(mdlx.size()));
+        mdlx.resize(static_cast<std::size_t>(in.gcount()));
+        mod = assets::kh2::import_mdlx(mdlx.data(), mdlx.size(), file.stem().string(),
+                                       file.parent_path() / file.stem());
+    } else
+        mod = assets::import_gltf(u8(path));
+}
+
+// A file read on a worker (imported()): the game's thread takes it once `done`.
+struct Import {
+    std::string path, name;
+    khdays::secondary::ModelSecondaryPtr cooked; // its secondary motion's slow part, done on the worker too
+    khdays::assets::ImportedModel mod;
+    std::vector<std::uint8_t> mdlx;
+    std::string error; // empty: read
+    std::atomic<bool> done{false};
+};
+std::map<std::string, std::shared_ptr<Import>> imports; // the game's thread's alone
+
+void run_import(Import &job)
+{
     try {
-        const auto extension = u8(path).extension();
-        if (extension == ".fbx" || extension == ".FBX")
-            mod = assets::import_fbx(u8(path));
-        else if (extension == ".mdlx" || extension == ".MDLX")
-            mod = assets::kh2::import_mdlx(u8(path));
-        else
-            mod = assets::import_gltf(u8(path));
+        import_file(job.path, job.mod, job.mdlx);
+        job.cooked = khdays::secondary::cook_model_secondary(job.path, job.name, job.mod);
+    } catch (const std::exception &e) {
+        job.error = e.what();
+    }
+    job.done.store(true, std::memory_order_release);
+}
+
+#ifdef KHDAYS_SWITCH
+void *import_main(void *arg)
+{
+    std::unique_ptr<std::shared_ptr<Import>> job(static_cast<std::shared_ptr<Import> *>(arg));
+    // the third core's spare time: its compose helper and sound come first
+    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_raise(-8, "a model's import");
+    run_import(**job);
+    return nullptr;
+}
+#endif
+
+// Reads the mod's model: its file (read ahead by imported() when it was asked), the same neutral form. False when it
+// cannot be read.
+bool read_mod_model(Loading &loading)
+{
+    const std::string &path = loading.path;
+    khdays::assets::ImportedModel &mod = loading.mod;
+    const auto ahead = imports.find(path);
+    try {
+        if (ahead != imports.end() && ahead->second->done.load(std::memory_order_acquire)) {
+            const std::shared_ptr<Import> job = ahead->second;
+            imports.erase(ahead);
+            if (!job->error.empty())
+                throw std::runtime_error(job->error);
+            mod = std::move(job->mod);
+            loading.mdlx = std::move(job->mdlx);
+            loading.cooked = std::move(job->cooked);
+        } else
+            import_file(path, mod, loading.mdlx);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "models: %s cannot be read (%s): export it again; the game's is drawn\n", path.c_str(),
                      e.what());
@@ -230,15 +310,24 @@ void read_settings(Model *model, Loading &loading)
     loading.bones = read_bones(path);
     const BonesFile &bones = loading.bones;
     model->scale = bones.scale;
+    model->game_scale = bones.game_scale;
+    model->lower_hips = bones.lower_hips;
+    model->upright = bones.upright;
+    model->ik_side_from_hip = bones.ik_side_from_hip;
     model->cull = bones.cull;
     model->pose_degrees = bones.pose_degrees;
     model->held_name = bones.held;
     model->held_rest = bones.held_rest;
     model->held_own_turn = bones.held_own_turn;
+    model->held_body = bones.held_body;
     if (bones.held_own_turn)
         model->held_from_game = inverse(turn_of(bones.held_turn));
+    if (bones.held_onto)
+        model->held_onto = turn_of(bones.held_turn);
     model->cuff_settings = bones.cuff_settings;
+    model->cuff_motion_flaps = bones.cuff_motion_flaps;
     model->setting = setting_named(name, bones.setting);
+    model->limit_lists = named_lists(name, loading.game, bones.limit_shapes);
     model->kept_lists = kept_lists(name, loading.game, bones.keep);
     // a mod's character's [model] scale over its bones file's, whatever its skeleton (as the studio shows it)
     if (loading.character != nullptr && loading.character->model_scale > 0.0F) {
@@ -293,6 +382,13 @@ void add_joints(Model *model, Loading &loading)
         out.inverse_bind = ibm;
         const auto h = translation(world);
         out.head = {h[0] * k, h[1] * k, h[2] * k};
+        out.length = in.length * k;
+        out.mix_parent = out.parent;
+        for (int up = in.no_envelope ? -1 : in.parent;
+             up >= 0 && mod.joints[static_cast<std::size_t>(up)].no_envelope;) {
+            up = mod.joints[static_cast<std::size_t>(up)].parent;
+            out.mix_parent = up >= 0 ? placed[static_cast<std::size_t>(up)] : -1;
+        }
         joint_of_palette[in.palette_index] = static_cast<int>(model->joints.size());
         model->joints.push_back(std::move(out));
     }
@@ -351,7 +447,13 @@ void correct_rest_pose(Model *model, const Loading &loading)
         }
         // `align`: an end (a hand, a foot) turned whole onto the game's at rest by its shape (the way above only
         // turns a bone toward its one paired child, never about itself; ends have none)
-        if (const auto al = bones.aligns.find(joint.name); al != bones.aligns.end()) {
+        // `align ... rest`: no correction at all, the joint at its own rest turn when the game's node is at its own, so
+        // its parents' turns at rest (a shin turned onto the game's) do not tilt it (a foot's sole stays as built)
+        if (const auto al = bones.aligns.find(joint.name); al != bones.aligns.end() && al->second == "rest") {
+            joint.correction = kIdentity;
+            khdays_log("models: %s: %s keeps its own rest turn on %s (align rest)", name.c_str(), joint.name.c_str(),
+                       game.object_names[static_cast<std::size_t>(joint.node)].c_str());
+        } else if (al != bones.aligns.end()) {
             std::vector<std::array<float, 3>> own, its;
             const Mat &wg = rest[static_cast<std::size_t>(joint.node)];
             for (const auto &mesh : mod.model.meshes)
@@ -398,6 +500,69 @@ void correct_rest_pose(Model *model, const Loading &loading)
         joint.exact = identity && std::fabs(joint.head[0] - hg[0]) < 1e-4F &&
                       std::fabs(joint.head[1] - hg[1]) < 1e-4F && std::fabs(joint.head[2] - hg[2]) < 1e-4F;
     }
+}
+
+// A mod's character's: its hands' weapons (their size, the base's hand nodes) and, with a paired skeleton, each paired
+// joint's travel and size (Joint::travels): a model bigger or smaller than its base, or shaped otherwise, rises and
+// falls with the game's hips at its own size, its feet kept on the ground, and holds its weapons in its own hands.
+void set_character_joints(Model *model, const Loading &loading)
+{
+    const KhdaysCharacter *character = loading.character;
+    if (character == nullptr)
+        return;
+    model->weapon_scale = character->weapon_scale > 0.0F ? character->weapon_scale : 1.0F;
+    model->weapon_node.assign(model->node_names.size(), 0);
+    for (int hand = 0; hand < 2; ++hand) {
+        const char *name = hand == 0 && character->base_weapon_node != nullptr
+                               ? character->base_weapon_node
+                               : khdays_character_base_hand(character->base, hand);
+        for (std::size_t g = 0; name != nullptr && g < model->node_names.size(); ++g)
+            if (model->node_names[g] == name)
+                model->weapon_node[g] = 1;
+    }
+    if (loading.own_skeleton)
+        return;
+    model->attached_on_joints = true;
+    const std::vector<Mat> &rest = loading.rest;
+    for (Joint &joint : model->joints) {
+        if (joint.node < 0)
+            continue;
+        int above = joint.parent;
+        while (above >= 0 && model->joints[static_cast<std::size_t>(above)].node < 0)
+            above = model->joints[static_cast<std::size_t>(above)].parent;
+        // from that joint (else the model's origin) and its node (else the game model's top node, its origin)
+        std::array<float, 3> own_from{0.0F, 0.0F, 0.0F}, game_from;
+        int top = joint.node;
+        while (model->node_parent[static_cast<std::size_t>(top)] >= 0 &&
+               model->node_parent[static_cast<std::size_t>(top)] != top)
+            top = model->node_parent[static_cast<std::size_t>(top)];
+        if (above >= 0) {
+            const Joint &from = model->joints[static_cast<std::size_t>(above)];
+            own_from = from.head;
+            game_from = translation(rest[static_cast<std::size_t>(from.node)]);
+        } else {
+            game_from = translation(rest[static_cast<std::size_t>(top)]);
+        }
+        const auto game_at = translation(rest[static_cast<std::size_t>(joint.node)]);
+        const float game_length =
+            length({game_at[0] - game_from[0], game_at[1] - game_from[1], game_at[2] - game_from[2]});
+        const float own_length =
+            length({joint.head[0] - own_from[0], joint.head[1] - own_from[1], joint.head[2] - own_from[2]});
+        joint.size = game_length > 1e-3F && own_length > 1e-3F ? own_length / game_length : 0.0F;
+        joint.travels = !joint.exact;
+        joint.travel_from = above >= 0 ? model->joints[static_cast<std::size_t>(above)].node : -1;
+    }
+    // a joint with no length to measure (a node at its parent's place, as a weapon's target at the model's origin):
+    // the model's size, the middle of its joints'
+    std::vector<float> sizes;
+    for (const Joint &joint : model->joints)
+        if (joint.node >= 0 && joint.size > 0.0F)
+            sizes.push_back(joint.size);
+    std::sort(sizes.begin(), sizes.end());
+    const float middle = sizes.empty() ? 1.0F : sizes[sizes.size() / 2];
+    for (Joint &joint : model->joints)
+        if (joint.size <= 0.0F)
+            joint.size = middle;
 }
 
 // Adds the two-bone limbs (`ik`): three paired joints, each below the one before.
@@ -453,8 +618,12 @@ void carry_attachments(Model *model, const Loading &loading)
                     model->node_local[g] = mul(inverse(rest[static_cast<std::size_t>(a)]), rest[g]);
                     break;
                 }
-    for (const Mat &w : rest)
-        model->node_rest_place.push_back(translation(w));
+    for (const Mat &w : rest) { // `game_scale`: the game's skeleton at rest that much larger about the origin
+        auto at = translation(w);
+        for (float &c : at)
+            c *= model->game_scale;
+        model->node_rest_place.push_back(at);
+    }
 }
 
 // `place`: joints on their game nodes' own places; the bone above each (when that joint's only paired
@@ -472,15 +641,25 @@ void place_joints(Model *model, const Loading &loading)
         }
         const auto j = static_cast<std::size_t>(found);
         model->joints[j].placed = true;
+        if (const auto ride = bones.places_riding.find(joint_name); ride != bones.places_riding.end()) {
+            const int on = ride->second.empty() ? paired_above(*model, found) : joint_named(*model, ride->second);
+            if (on < 0 || model->joints[static_cast<std::size_t>(on)].node < 0)
+                khdays_log("models: %s: place %s ride %s: no paired joint to ride; pair it in bones.txt or name "
+                           "another; the joint stays on its node",
+                           name.c_str(), joint_name.c_str(), ride->second.c_str());
+            else
+                model->joints[j].rides = on;
+        }
         model->joints[j].place_offset = {by[0] * 0.01F, by[1] * 0.01F, by[2] * 0.01F};
     }
     for (std::size_t c = 0; c < model->joints.size(); ++c) {
-        if (!model->joints[c].placed)
+        if (!model->joints[c].placed || model->joints[c].rides >= 0)
             continue;
         const int p = paired_above(*model, static_cast<int>(c));
         int children = 0;
         for (std::size_t o = 0; o < model->joints.size(); ++o)
-            if (model->joints[o].node >= 0 && paired_above(*model, static_cast<int>(o)) == p)
+            if (model->joints[o].node >= 0 && paired_above(*model, static_cast<int>(o)) == p &&
+                model->joints[o].rides < 0)
                 ++children;
         if (p < 0 || children != 1)
             continue; // a bone with several paired children (the pelvis) is left; its mesh takes up the difference
@@ -494,8 +673,40 @@ void place_joints(Model *model, const Loading &loading)
                 st.riders.push_back(static_cast<int>(o));
         model->stretches.push_back(std::move(st));
     }
+    for (Joint &joint : model->joints) // parents first
+        joint.after_rides = joint.rides >= 0 ||
+                            (joint.parent >= 0 && model->joints[static_cast<std::size_t>(joint.parent)].after_rides);
     std::sort(model->stretches.begin(), model->stretches.end(),
               [](const Stretch &x, const Stretch &y) { return x.joint < y.joint; });
+    // a weapon that rides a hand mixes from that hand: B_EX390's keyblades (95, 106) hang from the root, so a cross-fade
+    // between KH2's pose and the game's moved them in a line while the arm swung, off his hands mid-fade
+    for (std::size_t j = 0; j < model->joints.size(); ++j) {
+        Joint &joint = model->joints[j];
+        for (int up = static_cast<int>(j); up >= 0 && up != joint.mix_parent;
+             up = model->joints[static_cast<std::size_t>(up)].parent)
+            if (const int hand = model->joints[static_cast<std::size_t>(up)].rides;
+                hand >= 0 && !descends(*model, joint.mix_parent, hand)) {
+                joint.mix_parent = hand;
+                break;
+            }
+    }
+    {
+        std::vector<char> ordered(model->joints.size(), 0);
+        for (bool more = true; more;) {
+            more = false;
+            for (std::size_t j = 0; j < model->joints.size(); ++j) {
+                const int up = model->joints[j].mix_parent;
+                if (ordered[j] == 0 && (up < 0 || ordered[static_cast<std::size_t>(up)] != 0)) {
+                    ordered[j] = 1;
+                    model->mix_order.push_back(static_cast<int>(j));
+                    more = true;
+                }
+            }
+        }
+        for (std::size_t j = 0; j < model->joints.size(); ++j)
+            if (ordered[j] == 0)
+                model->mix_order.push_back(static_cast<int>(j)); // (a loop: mixed on its own)
+    }
 }
 
 // `spine`: its chain, the node carrying its base, the pelvis it swings.
@@ -529,6 +740,7 @@ void add_spine(Model *model, const Loading &loading)
             ok = sp.pelvis >= 0 && sp.pelvis != sp.root &&
                  std::find(sp.chain.begin(), sp.chain.end(), sp.pelvis) == sp.chain.end();
         }
+        sp.onto = spine_line[3] == "onto";
         if (ok) {
             model->spine = std::move(sp);
         } else {
@@ -684,6 +896,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
 {
     namespace assets = khdays::assets;
     const std::string &name = loading.name;
+    const BonesFile &bones = loading.bones;
     auto &mod = loading.mod;
     const std::map<std::uint32_t, int> &joint_of_palette = loading.joint_of_palette;
     using AlphaMode = assets::NeutralMesh::AlphaMode;
@@ -710,6 +923,12 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             block->animation, static_cast<std::uint32_t>(0x9E3779B9U * (model->face_blocks.size() + 1)));
         model->face_blocks.push_back(std::move(block));
     }
+    // still textures whose smaller copies are made below, on several threads, before anything draws them
+    struct MipsJob {
+        std::uint8_t *pixels;
+        int w, h;
+    };
+    std::vector<MipsJob> mips_jobs;
     auto texture_for = [&](const std::string &key, AlphaMode mode, float cutoff) -> const Made * {
         const auto t = texture_of.find(key);
         if (t == texture_of.end())
@@ -722,7 +941,13 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         const auto &texture = *t->second;
         // kept for as long as the port runs: the renderer reads it from any thread
         const std::size_t bytes = texture.rgba.size();
-        auto *pixels = static_cast<std::uint8_t *>(std::malloc(bytes));
+        // room for the smaller copies after the texels (KHDAYS_REPLACEMENT_SMALLER): not made by the renderer
+        const std::size_t smaller = face_keys.count(key)
+                                        ? 0
+                                        : std::size_t{khdays_mips_words(static_cast<std::uint32_t>(texture.width),
+                                                                        static_cast<std::uint32_t>(texture.height))} *
+                                              4U;
+        auto *pixels = static_cast<std::uint8_t *>(std::malloc(bytes + smaller));
         if (pixels == nullptr)
             return nullptr;
         std::memcpy(pixels, texture.rgba.data(), bytes);
@@ -754,8 +979,10 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             m.replacement = f.replacement;
             model->face_textures.push_back(std::move(f));
         } else {
-            m.replacement =
-                khdays_textures_add((name + "/" + key + tag).c_str(), texture.width, texture.height, pixels);
+            m.replacement = khdays_textures_add_info((name + "/" + key + tag).c_str(), texture.width, texture.height,
+                                                     reinterpret_cast<const std::uint32_t *>(pixels),
+                                                     KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_SMALLER);
+            mips_jobs.push_back({pixels, texture.width, texture.height});
         }
         m.w = texture.width;
         m.h = texture.height;
@@ -775,6 +1002,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             }
         }
         out.double_sided = model->cull == 1 ? false : model->cull == 2 ? true : in.double_sided;
+        out.kh2_part = in.kh2_part;
         if (const Made *t = texture_for(in.texture_name, in.alpha_mode, in.alpha_cutoff)) {
             out.replacement = t->replacement;
             out.tex_w = static_cast<float>(t->w);
@@ -808,6 +1036,61 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         vertices += out.vertices.size();
         triangles += out.indices.size() / 3;
         model->meshes.push_back(std::move(out));
+    }
+    // `hide_mesh`: the file's meshes by number (still its own order here), their triangles dropped and their vertices
+    // kept, as `hide` leaves them
+    for (const int at : bones.hide_meshes) {
+        if (at < 0 || static_cast<std::size_t>(at) >= model->meshes.size()) {
+            khdays_log("models: %s: hide_mesh %d: the file has %zu meshes (0 to %zu); it is left out", name.c_str(), at,
+                       model->meshes.size(), model->meshes.empty() ? 0U : model->meshes.size() - 1U);
+            continue;
+        }
+        khdays_log("models: %s: hide_mesh %d: %zu triangles not drawn", name.c_str(), at,
+                   model->meshes[static_cast<std::size_t>(at)].indices.size() / 3U);
+        model->meshes[static_cast<std::size_t>(at)].indices.clear();
+    }
+    for (const auto &[list, mode, what] : {std::tuple{&bones.limit_show_meshes, 1, "limit_show_mesh"},
+                                           std::tuple{&bones.limit_hide_meshes, -1, "limit_hide_mesh"}}) {
+        for (const int at : *list) {
+            if (at < 0 || static_cast<std::size_t>(at) >= model->meshes.size()) {
+                khdays_log("models: %s: %s %d: the file has %zu meshes (0 to %zu); it is left out", name.c_str(), what,
+                           at, model->meshes.size(), model->meshes.empty() ? 0U : model->meshes.size() - 1U);
+                continue;
+            }
+            model->meshes[static_cast<std::size_t>(at)].limit = static_cast<signed char>(mode);
+            model->limit_meshes = true;
+            khdays_log("models: %s: %s %d: %zu triangles %s", name.c_str(), what, at,
+                       model->meshes[static_cast<std::size_t>(at)].indices.size() / 3U,
+                       mode > 0 ? "drawn only in its limit animations" : "not drawn in its limit animations");
+        }
+    }
+    model->limit_animations = bones.limit_animations;
+    if (model->limit_meshes && model->limit_animations.empty() && bones.limit_shapes.empty())
+        khdays_log(
+            "models: %s: limit_show_mesh / limit_hide_mesh without `limit_animations <name|prefix*>...` or "
+            "`limit_shapes <name|prefix*>...`: write which of the game's animations or shapes are its limit; the "
+            "meshes stay as out of it",
+            name.c_str());
+    // the still textures' smaller copies, several at once (the renderer made them as it uploaded each, on the
+    // picture's thread, as the model first showed)
+    if (!mips_jobs.empty()) {
+        std::atomic<std::size_t> next{0};
+        const auto work = [&] {
+            for (std::size_t j = next++; j < mips_jobs.size(); j = next++) {
+                const MipsJob &job = mips_jobs[j];
+                const std::size_t bytes = static_cast<std::size_t>(job.w) * static_cast<std::size_t>(job.h) * 4U;
+                khdays_mips_make(job.pixels, static_cast<std::uint32_t>(job.w), static_cast<std::uint32_t>(job.h),
+                                 job.pixels + bytes);
+            }
+        };
+        const unsigned threads =
+            std::max(1U, std::min({std::thread::hardware_concurrency(), 8U, static_cast<unsigned>(mips_jobs.size())}));
+        std::vector<std::thread> pool;
+        for (unsigned i = 1; i < threads; ++i)
+            pool.emplace_back(work);
+        work();
+        for (std::thread &t : pool)
+            t.join();
     }
     return {vertices, triangles};
 }
@@ -883,6 +1166,45 @@ void hide_vertices(Model *model, const Loading &loading)
     }
 }
 
+// Each mesh's box, for leaving it out of a draw where the view does not reach it: a mesh whose vertices all
+// follow one joint (or none: the model's first node), as a room's pieces do, gets the box round its vertices
+// there and the count of its triangles drawn; one that bends between joints, or a sky, is always drawn.
+void box_meshes(Model &model)
+{
+    for (Mesh &mesh : model.meshes) {
+        mesh.boxed = mesh.sky == 0 && !mesh.vertices.empty();
+        bool first = true;
+        for (const auto &v : mesh.vertices) {
+            // the joint draw() places it with: the one its weights name, else none
+            std::uint32_t joint = Mesh::kNoJoint;
+            bool one = true, weighed = false;
+            for (std::size_t w = 0; w < 4; ++w) {
+                if (v.weights[w] <= 0.0F)
+                    continue;
+                const std::uint32_t j = v.joints[w] < model.joints.size() ? v.joints[w] : Mesh::kNoJoint;
+                one = one && (!weighed || j == joint);
+                joint = j;
+                weighed = true;
+            }
+            if (!one || (!first && joint != mesh.box_joint)) {
+                mesh.boxed = false;
+                break;
+            }
+            for (std::size_t c = 0; c < 3; ++c) {
+                mesh.box_low[c] = first ? v.position[c] : std::fmin(mesh.box_low[c], v.position[c]);
+                mesh.box_high[c] = first ? v.position[c] : std::fmax(mesh.box_high[c], v.position[c]);
+            }
+            mesh.box_joint = joint;
+            first = false;
+        }
+        mesh.drawn_triangles = 0;
+        for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+            uint32_t attr = 0;
+            mesh.drawn_triangles += triangle_attr(mesh, t, 0, attr) ? 1U : 0U;
+        }
+    }
+}
+
 // Numbers the sky layers in KH2's painting order: opaque and cut-out meshes first, then blended ones.
 void order_sky_layers(Model &model)
 {
@@ -940,61 +1262,65 @@ void take_own_animation(Model *model, Loading &loading)
             }
         }
         model->nodes = std::move(mod.nodes);
-        // its weapon: the game's on its base's hand node, moved onto its own bone (the two at rest the same). The
-        // players' overlays name it: ro_w_tg_R, mi_w_tg_R, so_w_tg00, ve_w_tg (the left hand's ro_w_tg_L is not it)
-        auto ends = [](const std::string &s, const char *end) {
-            const std::size_t n = std::strlen(end);
-            return s.size() > n && s.compare(s.size() - n, n, end) == 0;
-        };
-        for (std::size_t g = 0; g < model->node_names.size() && o.game_weapon_node < 0; ++g) {
-            const std::string &node_name = model->node_names[g];
-            if (character->base_weapon_node != nullptr
-                    ? node_name == character->base_weapon_node
-                    : ends(node_name, "_w_tg_R") || ends(node_name, "_w_tg00") || ends(node_name, "_w_tg"))
-                o.game_weapon_node = static_cast<int>(g);
-        }
-        // its bone named by weapon_bone; without one, its node named as the base's (a skeleton made like the game's)
-        const std::string bone = character->weapon_bone != nullptr ? character->weapon_bone
-                                 : o.game_weapon_node >= 0
-                                     ? model->node_names[static_cast<std::size_t>(o.game_weapon_node)]
-                                     : std::string();
-        for (std::size_t i = 0; !bone.empty() && i < model->nodes.size(); ++i) {
-            if (model->nodes[i].name == bone)
-                o.weapon_bone = static_cast<int>(i);
-        }
-        if (o.weapon_bone >= 0 && o.game_weapon_node >= 0) {
-            std::vector<Mat> at_rest(model->nodes.size(), kIdentity);
-            for (std::size_t i = 0; i < model->nodes.size(); ++i) {
-                const int parent = model->nodes[i].parent;
-                const Mat local = compose(o.rest[i]);
-                at_rest[i] = parent >= 0 && static_cast<std::size_t>(parent) < i
-                                 ? mul(at_rest[static_cast<std::size_t>(parent)], local)
-                                 : local;
+        // its weapons: the game's on its base's hand nodes (the camp's names: sa_h_R, ax_h_L ...; the right's named
+        // by base_weapon_node when given), each moved onto its own bone of the same name (a skeleton made like the
+        // game's; the right's named by weapon_bone when given). A hand the base model lacks has no weapon there.
+        std::vector<Mat> at_rest;
+        Mat s = kIdentity;
+        s[0] = s[5] = s[10] = k;
+        for (int hand = 0; hand < 2; ++hand) {
+            const bool right = hand == 0;
+            const char *game_name = right && character->base_weapon_node != nullptr
+                                        ? character->base_weapon_node
+                                        : khdays_character_base_hand(character->base, hand);
+            if (game_name == nullptr)
+                continue;
+            OwnSkeleton::Held held;
+            for (std::size_t g = 0; g < model->node_names.size() && held.game_node < 0; ++g) {
+                if (model->node_names[g] == game_name)
+                    held.game_node = static_cast<int>(g);
             }
-            Mat s = kIdentity;
-            s[0] = s[5] = s[10] = k;
-            if (character->has_weapon_turn) {
+            if (held.game_node < 0) {
+                if (right && character->base_weapon_node != nullptr)
+                    khdays_log("characters: %s: the base's node %s not found; check base_weapon_node in its "
+                               "description: the weapon stays where the base's hand is",
+                               character->identity, game_name);
+                continue;
+            }
+            const char *bone = right && character->weapon_bone != nullptr ? character->weapon_bone : game_name;
+            for (std::size_t i = 0; i < model->nodes.size() && held.bone < 0; ++i) {
+                if (model->nodes[i].name == bone)
+                    held.bone = static_cast<int>(i);
+            }
+            if (held.bone < 0) {
+                khdays_log("characters: %s: its skeleton has no bone %s: the weapon at the base's %s stays where the "
+                           "base's hand is%s",
+                           character->identity, bone, game_name,
+                           right ? " (weapon_bone in its description names the bone)" : "");
+                continue;
+            }
+            if (at_rest.empty())
+                at_rest = own_places(model->nodes, o.rest);
+            if (right && character->has_weapon_turn) {
                 // the bone's own axes, unscaled, turned (x, then y, then z)
                 const auto *by = character->weapon_turn;
-                o.weapon_fix = mul(inverse(s), turn_of({by[0], by[1], by[2]}));
+                held.fix = mul(inverse(s), turn_of({by[0], by[1], by[2]}));
             } else {
                 // held as the base holds it: turned from the bone's axes at rest to the base node's at rest (the
                 // weapon at the bone itself: the two rests' arms are not where each other's are)
-                const Mat turn = axes_of(mul(inverse(at_rest[static_cast<std::size_t>(o.weapon_bone)]),
-                                             rest[static_cast<std::size_t>(o.game_weapon_node)]));
-                o.weapon_fix = mul(inverse(s), turn);
+                const Mat turn = axes_of(mul(inverse(at_rest[static_cast<std::size_t>(held.bone)]),
+                                             rest[static_cast<std::size_t>(held.game_node)]));
+                held.fix = mul(inverse(s), turn);
             }
-        } else if (character->weapon_bone != nullptr) {
-            khdays_log(
-                "characters: %s: %s not found; check the name in its description: the weapon stays where the base's hand is",
-                character->identity,
-                o.weapon_bone < 0 ? (std::string("its bone ") + character->weapon_bone).c_str()
-                : character->base_weapon_node != nullptr
-                    ? (std::string("the base's node ") + character->base_weapon_node).c_str()
-                    : "the base's weapon node (base_weapon_node names it)");
+            o.held.push_back(held);
         }
-        khdays_log("models: %s: %s's own skeleton (%zu nodes), its %d clips by the base's animations", name.c_str(),
-                   character->identity, model->nodes.size(), character->action_count);
+        std::string weapons;
+        for (const OwnSkeleton::Held &h : o.held)
+            weapons += (weapons.empty() ? ", its weapons on its bones " : ", ") +
+                       model->nodes[static_cast<std::size_t>(h.bone)].name + " (the base's " +
+                       model->node_names[static_cast<std::size_t>(h.game_node)] + ")";
+        khdays_log("models: %s: %s's own skeleton (%zu nodes), its %d clips by the base's animations%s", name.c_str(),
+                   character->identity, model->nodes.size(), character->action_count, weapons.c_str());
     }
 }
 
@@ -1049,14 +1375,57 @@ void log_loaded(const Model *model, const Loading &loading, std::size_t vertices
 }
 } // namespace
 
-std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
+bool imported(const std::string &path, const std::string &name)
 {
-    auto model = std::make_unique<Model>();
-    model->name = name;
-    model->path = path;
-    Loading loading{name, path};
-    if (!read_game_model(model.get(), loading, file, offset) || !read_mod_model(loading))
-        return nullptr;
+    auto it = imports.find(path);
+    if (it == imports.end()) {
+        auto job = std::make_shared<Import>();
+        job->path = path;
+        job->name = name;
+        it = imports.emplace(path, job).first;
+#ifdef KHDAYS_SWITCH
+        pthread_attr_t attr;
+        pthread_t thread;
+        auto *arg = new std::shared_ptr<Import>(job);
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 1024 * 1024); // the importers' parsers recurse
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        const bool started = pthread_create(&thread, &attr, import_main, arg) == 0;
+        pthread_attr_destroy(&attr);
+        if (!started) {
+            delete arg;
+            imports.erase(it);
+            return true; /* no worker: load reads it at once */
+        }
+#else
+        std::thread([job] { run_import(*job); }).detach();
+#endif
+    }
+    return it->second->done.load(std::memory_order_acquire);
+}
+
+namespace {
+using Clock = std::chrono::steady_clock;
+
+// load's steps timed, told with its name when slow: what to make faster
+struct Laps {
+    Clock::time_point began = Clock::now(), step = began;
+    std::string steps;
+    void lap(const char *what)
+    {
+        const Clock::time_point now = Clock::now();
+        char text[64];
+        std::snprintf(text, sizeof(text), " %s %.1f", what, std::chrono::duration<double, std::milli>(now - step).count());
+        steps += text;
+        step = now;
+    }
+};
+
+// Everything after the game's model and the mod's file are read: touches only the model, the log and the texture
+// registry (which takes one adder at a time), so a worker can run it.
+std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loading, Laps &laps)
+{
+    const std::string &name = loading.name, &path = loading.path;
     read_settings(model.get(), loading);
     add_joints(model.get(), loading);
     // its secondary motion, cooked against the file's skeleton and skinned mesh before the meshes are taken
@@ -1065,9 +1434,12 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         for (const Joint &joint : model->joints)
             inverse_binds.push_back(joint.inverse_bind);
         model->secondary =
-            khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds);
+            khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds,
+                                                    std::move(loading.cooked));
     }
+    laps.lap("secondary");
     correct_rest_pose(model.get(), loading);
+    set_character_joints(model.get(), loading);
     add_limbs(model.get(), loading);
     carry_attachments(model.get(), loading);
     place_joints(model.get(), loading);
@@ -1075,14 +1447,132 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
     set_cloth_game_shape(model.get(), loading);
     add_mesh_scales(model.get(), loading);
     add_twists(model.get(), loading);
+    laps.lap("joints");
     const auto [vertices, triangles] = add_meshes(model.get(), loading);
+    laps.lap("meshes");
     hide_vertices(model.get(), loading);
     order_sky_layers(*model);
     take_own_animation(model.get(), loading);
     log_loaded(model.get(), loading, vertices, triangles);
     set_rest_size(*model);
     resolve_cuffs(*model, loading.bones.cuffs, loading.bones.cuff_pose, name);
-    load_kh2_motions(*model, path);
+    laps.lap("pose");
+    load_kh2_motions(*model, path, loading.mdlx.empty() ? nullptr : &loading.mdlx);
+    laps.lap("motions");
+    if (!model->held_name.empty() && std::none_of(model->joints.begin(), model->joints.end(),
+                                                  [&](const Joint &j) { return j.name == model->held_name; }))
+        khdays_log("models: %s: bones.txt's `held %s` names no joint of the model, so the weapon stays where the game "
+                   "draws it; name the joint the weapon's mesh follows",
+                   name.c_str(), model->held_name.c_str());
+    box_meshes(*model); // last: the meshes as they are drawn
+    laps.lap("boxes");
+    return model;
+}
+
+// A model built on a worker (load_ahead): the game's thread reads the game's model, the worker the rest.
+struct Build {
+    std::string name, path;
+    std::unique_ptr<Model> model;
+    std::unique_ptr<Loading> loading;
+    std::atomic<bool> done{false};
+};
+std::map<std::string, std::shared_ptr<Build>> builds; // the game's thread's alone
+
+void run_build(Build &b)
+{
+    Laps laps;
+    try {
+        import_file(b.path, b.loading->mod, b.loading->mdlx);
+        b.loading->cooked = khdays::secondary::cook_model_secondary(b.path, b.name, b.loading->mod);
+        laps.lap("file");
+        b.model = finish_load(std::move(b.model), *b.loading, laps);
+    } catch (const std::exception &e) {
+        khdays_log("models: %s cannot be read (%s): export it again; the game's is drawn", b.path.c_str(), e.what());
+        b.model.reset();
+    }
+    b.loading.reset();
+    if (b.model)
+        khdays_log("models: %s built on a worker in %.0f ms (no hitch):%s", b.name.c_str(),
+                   std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count(), laps.steps.c_str());
+    b.done.store(true, std::memory_order_release);
+}
+
+#ifdef KHDAYS_SWITCH
+void *build_main(void *arg)
+{
+    std::unique_ptr<std::shared_ptr<Build>> job(static_cast<std::shared_ptr<Build> *>(arg));
+    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_raise(-8, "a model's import");
+    run_build(**job);
+    return nullptr;
+}
+#endif
+} // namespace
+
+bool load_ahead(const std::string &key, const std::string &name, const std::string &path, const char *file, u32 offset,
+                std::unique_ptr<Model> &out)
+{
+    auto it = builds.find(key);
+    if (it == builds.end()) {
+        auto job = std::make_shared<Build>();
+        job->name = name;
+        job->path = path;
+        job->model = std::make_unique<Model>();
+        job->model->name = name;
+        job->model->path = path;
+        job->loading.reset(new Loading{job->name, job->path});
+        {
+            const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD);
+            if (!read_game_model(job->model.get(), *job->loading, file, offset)) {
+                out.reset();
+                return true;
+            }
+        }
+#ifdef KHDAYS_SWITCH
+        pthread_attr_t attr;
+        pthread_t thread;
+        auto *arg = new std::shared_ptr<Build>(job);
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 2 * 1024 * 1024); // the importers' parsers recurse
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        const bool started = pthread_create(&thread, &attr, build_main, arg) == 0;
+        pthread_attr_destroy(&attr);
+        if (!started) {
+            delete arg;
+            out = load(name, path, file, offset); /* no worker: built at once */
+            return true;
+        }
+#else
+        std::thread([job] { run_build(*job); }).detach();
+#endif
+        builds.emplace(key, job);
+        return false;
+    }
+    if (!it->second->done.load(std::memory_order_acquire))
+        return false;
+    out = std::move(it->second->model);
+    builds.erase(it);
+    return true;
+}
+
+std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
+{
+    const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD); // KHDAYS_PROFILE (phases.h)
+    Laps laps;
+    auto model = std::make_unique<Model>();
+    model->name = name;
+    model->path = path;
+    Loading loading{name, path};
+    if (!read_game_model(model.get(), loading, file, offset))
+        return nullptr;
+    laps.lap("game");
+    if (!read_mod_model(loading))
+        return nullptr;
+    laps.lap("file");
+    model = finish_load(std::move(model), loading, laps);
+    const double total = std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count();
+    if (total >= 100.0)
+        khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, laps.steps.c_str());
     return model;
 }
 

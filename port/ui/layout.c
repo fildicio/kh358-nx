@@ -44,6 +44,14 @@ static int entry_count, entry_room;
 static int loaded;
 static char *section; /* the file's section being read: `[when <id>]` */
 
+/* Cache for entry_for() lookups: the same ids are asked every frame. */
+#define LAYOUT_CACHE_SIZE 64
+static struct {
+    const char *id;
+    const Entry *result;
+} layout_cache[LAYOUT_CACHE_SIZE];
+static int layout_cache_pos;
+
 /* the ids of this frame's elements (khdays_ui_layout_frame) */
 static const char *const *present;
 static int present_count;
@@ -290,11 +298,22 @@ static int holds(const Entry *e)
 
 static const Entry *entry_for(const char *id)
 {
+    /* Check cache first: the same ids are asked every frame. */
+    for (int i = 0; i < LAYOUT_CACHE_SIZE; ++i) {
+        if (layout_cache[i].id != NULL && strcmp(layout_cache[i].id, id) == 0) {
+            return layout_cache[i].result;
+        }
+    }
+
     const Entry *best = NULL;
     size_t best_len = 0;
     for (int i = entry_count - 1; i >= 0; --i) {
         const Entry *e = &entries[i];
         if (!e->family && strcmp(e->id, id) == 0 && holds(e)) {
+            /* Cache the result. */
+            layout_cache[layout_cache_pos].id = id;
+            layout_cache[layout_cache_pos].result = e;
+            layout_cache_pos = (layout_cache_pos + 1) % LAYOUT_CACHE_SIZE;
             return e; /* the last line that names it wins */
         }
     }
@@ -306,6 +325,10 @@ static const Entry *entry_for(const char *id)
             best_len = len;
         }
     }
+    /* Cache the result (may be NULL). */
+    layout_cache[layout_cache_pos].id = id;
+    layout_cache[layout_cache_pos].result = best;
+    layout_cache_pos = (layout_cache_pos + 1) % LAYOUT_CACHE_SIZE;
     return best;
 }
 

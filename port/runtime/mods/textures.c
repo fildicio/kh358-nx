@@ -2,6 +2,7 @@
  * palette slots, their bank, the bank's origin (origin.c) and the names there (names.cpp); looked up
  * once per slot place, format and palette, and again only after its bank changed. */
 #include "textures.h"
+#include "../core/phases.h"
 #include "../../gfx/character_shadow.h"
 #include "names.h"
 #include "../core/origin.h"
@@ -135,14 +136,14 @@ typedef struct Seen {
     int replacement; /* the texture drawn instead, or -1 */
 } Seen;
 
-/* Whether what `s` was looked up in has changed since. */
-static int stale(const Seen *s)
+/* Whether what `s` was looked up in has changed since (`hd`: hd_on() now). */
+static int stale(const Seen *s, int hd)
 {
     for (int k = 0; k < 2; ++k) {
         if (s->banks[k] >= 0 && khdays_origin_bank_changes(s->banks[k]) != s->changes[k])
             return 1;
     }
-    return s->hd != hd_on();
+    return s->hd != hd;
 }
 
 static Seen *seen;
@@ -341,7 +342,11 @@ static int replacement_for(const char *name, u32 param)
             return -1;
         }
     }
-    pixels = khdays_png_read(path, &width, &height, &error);
+    {
+        const unsigned long long decode_at = khdays_phase_start(); /* KHDAYS_PROFILE (phases.h) */
+        pixels = khdays_png_read(path, &width, &height, &error);
+        khdays_phase_end(KHDAYS_PHASE_HD_DECODE, decode_at);
+    }
     if (pixels == NULL) {
         fprintf(stderr, "textures: %s cannot be read (%s): the game's own is drawn\n", path, error);
         return -1;
@@ -359,7 +364,7 @@ static int replacement_for(const char *name, u32 param)
     }
     e->texture.width = width;
     e->texture.height = height;
-    e->texture.rgba = (const uint32_t *)pixels; /* 8-bit RGBA, red first: little-endian words */
+    e->texture.rgba = (const uint32_t *)pixels;     /* 8-bit RGBA, red first: little-endian words */
     e->texture.info = KHDAYS_REPLACEMENT_ON_DEMAND; /* drawn by the 3D's polygons only */
     InterlockedExchange(&nreplacements, n + 1);
     if (trace) {
@@ -381,7 +386,19 @@ int khdays_textures_add(const char *name, int width, int height, const uint8_t *
 /* A new entry, counted once whole: one that changes has its version and lock
  * before any other thread sees it (the card keeps no smaller sizes of those,
  * host/render/gpu_hd.c). */
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing);
+/* One adder at a time (a model built on a worker adds its textures while the game's thread may too); the readers
+ * need no lock: an entry is whole before the count takes it in. */
 static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
+{
+    static SRWLOCK adding = SRWLOCK_INIT;
+    int id;
+    AcquireSRWLockExclusive(&adding);
+    id = add_alone(name, width, height, texels, info, changing);
+    ReleaseSRWLockExclusive(&adding);
+    return id;
+}
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
 {
     const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     const int known = find_entry(name, n);
@@ -609,8 +626,20 @@ static void dump(const char *name, u32 param, u32 pltt)
 
 void khdays_textures_shown(const KhdaysG3dList *list)
 {
+    /* each (texture, palette) once a list: a list's polygons come mostly of a few materials, and nothing
+     * this looks at changes while the game's thread walks it (thousands of polygons, ~4 ms a frame) */
+    enum { MEMO = 64, MEMO_MASK = MEMO - 1 };
+    static struct {
+        u32 param, pltt, walk;
+    } memo[MEMO];
+    static u32 walk;
     if (!khdays_textures_wanted()) {
         return;
+    }
+    const int hd = hd_on();
+    if (++walk == 0) {
+        memset(memo, 0, sizeof(memo));
+        walk = 1;
     }
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
@@ -623,15 +652,22 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         if (format == 0 || (p->flags & KHDAYS_G3D_MOD) || p->replacement <= -2) {
             continue; /* untextured, a mod model's own texture, or a texture bank's (texture_banks.h) */
         }
+        const u32 slot = (param * 2654435761u ^ pltt * 40503u) & (u32)MEMO_MASK;
+        if (memo[slot].walk == walk && memo[slot].param == param && memo[slot].pltt == pltt) {
+            continue;
+        }
+        memo[slot].param = param;
+        memo[slot].pltt = pltt;
+        memo[slot].walk = walk;
         s = seen_find(param, pltt);
-        if (s != NULL && !stale(s)) {
+        if (s != NULL && !stale(s, hd)) {
             continue;
         }
         if (s == NULL && (s = seen_add(param, pltt)) == NULL) {
             return;
         }
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
-        s->hd = hd_on();
+        s->hd = hd;
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
         if (trace) {
             if (s->named) {
@@ -657,6 +693,19 @@ void khdays_textures_shown(const KhdaysG3dList *list)
 
 static void mark(KhdaysG3dPolygon *polys, int32_t n)
 {
+    /* the same (texture, palette) as one a moment ago answers again: a list's polygons
+     * come mostly of a few materials, and each answer is kept until the seen table
+     * grows, when it could change (seen_find's own hash probe is what this saves) */
+    enum { MEMO = 64, MEMO_MASK = MEMO - 1 };
+    static struct {
+        u32 param, pltt;
+        int replacement;
+    } memo[MEMO];
+    static int memo_seen = -1;
+    if (memo_seen != nseen) {
+        memset(memo, 0xff, sizeof(memo));
+        memo_seen = nseen;
+    }
     for (int i = 0; i < n; ++i) {
         KhdaysG3dPolygon *p = &polys[i];
         const u32 param = p->tex & 0x3ff0ffffu;
@@ -671,8 +720,21 @@ static void mark(KhdaysG3dPolygon *polys, int32_t n)
             p->replacement = khdays_texture_banks_replacement(KHDAYS_G3D_BANK_OF(p->replacement), p->tex, p->pltt);
             continue;
         }
-        s = format == 0 || nseen == 0 ? NULL : seen_find(param, format == 7 ? 0 : p->pltt);
+        if (format == 0) {
+            p->replacement = -1; /* no texture to name */
+            continue;
+        }
+        const u32 pltt = format == 7 ? 0u : p->pltt;
+        const u32 slot = (param * 2654435761u ^ pltt * 40503u) & (u32)MEMO_MASK;
+        if (memo[slot].param == param && memo[slot].pltt == pltt) {
+            p->replacement = memo[slot].replacement;
+            continue;
+        }
+        s = nseen == 0 ? NULL : seen_find(param, pltt);
         p->replacement = s != NULL ? s->replacement : -1;
+        memo[slot].param = param;
+        memo[slot].pltt = pltt;
+        memo[slot].replacement = p->replacement;
     }
 }
 

@@ -7,9 +7,11 @@
 #include "../screens/camp_screen.h"
 #include "../screens/shop_screen.h"
 #include "../app/devices.h"
+#include "../app/hud_settings.h"
 #include "../../runtime/menus/newgame.h"
 #include "../../runtime/menus/retry.h"
 #include "../../runtime/core/events.h"
+#include "../../runtime/core/phases.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/mods/textures.h"
@@ -197,6 +199,30 @@ static void screens_content(KhdaysSituation *s)
             }
         }
     }
+}
+
+/* `content` held until a new value lasts CONTENT_HOLD packages (~half a second): a fade (the opening
+ * credits) makes a screen read blank or not for a frame or two, and the common rule's layout then jumped
+ * between the upper screen, the lower one and both side by side for those frames. A new scene takes it at once. */
+#define CONTENT_HOLD 30
+static uint32_t steady_content(uint32_t measured, int at_once)
+{
+    static uint32_t shown, seen;
+    static int runs;
+    if (at_once || measured == shown) {
+        shown = seen = measured;
+        runs = 0;
+        return shown;
+    }
+    if (measured != seen) {
+        seen = measured;
+        runs = 0;
+    }
+    if (++runs >= CONTENT_HOLD) {
+        shown = measured;
+        runs = 0;
+    }
+    return shown;
 }
 
 /* The port's own state "info-lower": the lower screen shows the field's INFORMATION banner, its white
@@ -1255,6 +1281,7 @@ static void shop_window(const KhdaysFramePackage *p, int columns, KhdaysComposit
 void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysComposition *composition,
                               KhdaysOneScreenDraw *draw)
 {
+    unsigned long long phase_at = khdays_phase_start();
     if ((p->wants & KHDAYS_WANT_SITUATION) && p->situation.taken && (p->wants & KHDAYS_WANT_2D)) {
         KhdaysSituationFrame f;
         KhdaysSituation now;
@@ -1292,6 +1319,7 @@ void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysCo
         lower_shown(&p->situation, &now);
         screens_content(&now);
         if (!told || now.scene != situation.scene || now.states != situation.states) {
+            now.content = steady_content(now.content, !told || now.scene != situation.scene);
             situation = now;
             told = 1;
             SDL_SetAtomicInt(&scene_shown, situation.scene);
@@ -1302,18 +1330,28 @@ void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysCo
             situation.title_count = now.title_count;
             situation.title_row = now.title_row;
             situation.title_lang = now.title_lang;
-            situation.content = now.content;
+            situation.content = steady_content(now.content, 0);
         }
     }
     situation.frame =
         khdays_events_vblank_count(); /* an animated backdrop's clock: it moves when the frames are alike */
     settings_prompt();
     khdays_composition_set_hud_options(p->hud_options | ((p->mission_panel_state & 4u) ? KHDAYS_HUD_PANEL_HIDDEN : 0u));
+    khdays_composition_set_mission_panel(khdays_hud_setting(KHDAYS_OPT_MISSION_ANCHOR),
+                                         khdays_hud_setting(KHDAYS_OPT_MISSION_PAUSE_ANCHOR),
+                                         khdays_hud_setting(KHDAYS_OPT_MISSION_VISIBILITY) == 1);
+    khdays_phase_end(KHDAYS_PHASE_P_DECIDE, phase_at);
+    phase_at = khdays_phase_start();
     khdays_composition_for(&situation, columns, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_COMPOSE, phase_at);
+    phase_at = khdays_phase_start();
     model_window(p, columns, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_MODEL, phase_at);
+    phase_at = khdays_phase_start();
     shop_window(p, columns, composition);
     game_over_orb(composition);
     khdays_onescreen_images(p, &situation, composition);
+    khdays_phase_end(KHDAYS_PHASE_P_IMAGES, phase_at);
     if (traced_frame(p->frame) && pixels.p == p &&
         (composition->screens == KHDAYS_SCREENS_UPPER || composition->screens == KHDAYS_SCREENS_LOWER)) {
         tell_left_out(p, composition);

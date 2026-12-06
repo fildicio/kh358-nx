@@ -10,7 +10,7 @@
 #include "../core/io.h"
 #include "../core/rom.h"
 #include "../core/session_log.h"
-#include "../core/window.h"
+#include "../core/game_memory.h"
 #include "../mods/installed.h"
 #include "../missions/missions.h"
 
@@ -207,21 +207,6 @@ static u32 repeat_from, repeat_count;
 static KhdaysSaveRow rows[KHDAYS_SLOT_COUNT];
 static u32 rows_changed, rows_generation;
 
-static u32 rd32(u32 address)
-{
-    return *(const volatile u32 *)KHDAYS_W(address);
-}
-
-static void wr32(u32 address, u32 value)
-{
-    *(volatile u32 *)KHDAYS_W(address) = value;
-}
-
-static void wr16(u32 address, u16 value)
-{
-    *(volatile u16 *)KHDAYS_W(address) = value;
-}
-
 static int in_ram(u32 address)
 {
     return khdays_game_ram(address); /* main RAM or the game's heaps */
@@ -239,6 +224,11 @@ int khdays_savelist_available(int lang)
     if (lang < 1 || lang > 5) {
         return 0;
     }
+#ifdef KHDAYS_SWITCH
+    /* the Switch does not draw the list's pieces (host/screens/save_screen.c is SDL's): with them the
+     * port's hidden cursor took the D-pad; the game's own list pages through the files instead */
+    return 0;
+#endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));
 }

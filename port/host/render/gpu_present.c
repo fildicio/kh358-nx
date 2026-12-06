@@ -49,6 +49,7 @@ static char card_line[320]; /* the graphics API, the card and its driver, for th
 static int card_logged;     /* card_line written to it */
 
 /* The older HD path: engine A's screen at N x, and which screen it goes on. */
+static int vsync_now = 1;     /* the renderer's VSync (khdays_present_wait_for_refresh) */
 static int raster_ready;      /* gpu_raster3d.c opened on this device */
 static SDL_Texture *hd;       /* this frame's, or NULL to show the 1x picture as it is */
 static SDL_Texture *hd_movie; /* an HD video's picture, NV12 */
@@ -139,10 +140,17 @@ static struct {
 typedef struct {
     uint32_t frame;
     int taken;
+    int after; /* KHDAYS_SHOTS_BETWEEN: the pictures after it still to be taken */
 } Shot;
 static const char *shot_dir;
 static Shot *shots;
 static int shot_count;
+static SDL_AtomicInt shots_asked; /* pictures the game thread asked for since the last package (khdays_present_shot_soon) */
+/* KHDAYS_SHOTS_BETWEEN=1: of a frame asked, also the next five pictures, drawn from the same two game frames (no
+ * newer one taken meanwhile) at 0, a quarter, a half, three quarters and all but all of the way (picture_pace
+ * smooth), named frame_<n>_one_<k>_a<alpha x 1000>.png: the pictures the smoothing makes, whatever the timing */
+static int shots_between;
+static double picture_alpha; /* the picture being drawn's place between the two latest game frames (1: the newest) */
 
 /* Wine or Proton (a Steam Deck, Linux): its ntdll names its version. */
 static int under_wine(void)
@@ -157,6 +165,29 @@ static int under_wine(void)
     return wine;
 }
 
+/* A GPU device by `name` (NULL: the system's choice). KHDAYS_GPU_LOW_POWER=1 asks for the low-power card (a
+ * PC's integrated graphics beside its own card), to measure or look at the picture there. */
+static SDL_GPUDevice *make_device(int debug, const char *name)
+{
+    SDL_PropertiesID props;
+    SDL_GPUDevice *made;
+    if (SDL_getenv("KHDAYS_GPU_LOW_POWER") == NULL) {
+        return SDL_CreateGPUDevice(SHADER_FORMATS, debug, name);
+    }
+    props = SDL_CreateProperties();
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug != 0);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_PREFERLOWPOWER_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true); /* SHADER_FORMATS */
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+    SDL_SetBooleanProperty(props, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+    if (name != NULL) {
+        SDL_SetStringProperty(props, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, name);
+    }
+    made = SDL_CreateGPUDeviceWithProperties(props);
+    SDL_DestroyProperties(props);
+    return made;
+}
+
 /* Makes a renderer on a new GPU device. Returns NULL with the reason in `why`. */
 static SDL_Renderer *gpu_renderer(char *why, size_t size)
 {
@@ -167,9 +198,9 @@ static SDL_Renderer *gpu_renderer(char *why, size_t size)
     SDL_Renderer *r;
     if (name == NULL && SDL_GetHint(SDL_HINT_GPU_DRIVER) == NULL && under_wine()) {
         /* Automatic under Wine: its Direct3D 12 is made of Vulkan (vkd3d), so Vulkan straight away */
-        made = SDL_CreateGPUDevice(SHADER_FORMATS, debug, "vulkan");
+        made = make_device(debug, "vulkan");
     }
-    device = made != NULL ? made : SDL_CreateGPUDevice(SHADER_FORMATS, debug, name);
+    device = made != NULL ? made : make_device(debug, name);
     if (device == NULL && name != NULL) {
         /* the graphics API asked for is not available: use the system's (the settings menu says so) */
         char text[480];
@@ -178,7 +209,7 @@ static SDL_Renderer *gpu_renderer(char *why, size_t size)
         if (notice != NULL) {
             notice(text);
         }
-        device = SDL_CreateGPUDevice(SHADER_FORMATS, debug, NULL);
+        device = make_device(debug, NULL);
     }
     if (device == NULL) {
         SDL_snprintf(why, size, "no GPU device: %s", SDL_GetError());
@@ -254,6 +285,7 @@ static int make_renderer(void)
         exit(1);
     }
     SDL_SetRenderVSync(renderer, 1);
+    vsync_now = 1; /* (khdays_present_wait_for_refresh) */
     layout();
     return make_texture();
 }
@@ -295,7 +327,13 @@ SDL_Renderer *khdays_present_open(SDL_Window *w, KhdaysNotice tell)
     window = w;
     notice = tell;
     profile = SDL_getenv("KHDAYS_PROFILE") != NULL;
+    khdays_gfx_render_set_keep(SDL_getenv("KHDAYS_KEEP_2D") == NULL || SDL_atoi(SDL_getenv("KHDAYS_KEEP_2D")) != 0);
+    khdays_gfx_render_set_once(SDL_getenv("KHDAYS_2D_ONCE") == NULL || SDL_atoi(SDL_getenv("KHDAYS_2D_ONCE")) != 0);
+    /* the screens whole on one screen too: asked for, or read back whole by the check (port2d_compare) */
+    khdays_gfx_render_set_parts(port2d_wanted() != 2 && (SDL_getenv("KHDAYS_PARTS_2D") == NULL ||
+                                                         SDL_atoi(SDL_getenv("KHDAYS_PARTS_2D")) != 0));
     shot_dir = SDL_getenv("KHDAYS_SHOTS_HD");
+    shots_between = SDL_getenv("KHDAYS_SHOTS_BETWEEN") != NULL;
     SDL_free(shots);
     shots = NULL;
     shot_count = 0;
@@ -313,9 +351,12 @@ SDL_Renderer *khdays_present_open(SDL_Window *w, KhdaysNotice tell)
                 break;
             shots = grown;
             shots[shot_count].frame = (uint32_t)frame;
+            shots[shot_count].after = 0;
             shots[shot_count++].taken = 0;
             text = end;
         }
+    }
+    if (shot_dir != NULL) {
         SDL_CreateDirectory(shot_dir);
     }
     if (!make_renderer()) {
@@ -516,13 +557,55 @@ static SDL_FRect ds_columns(SDL_Texture *texture, int width)
     return part;
 }
 
-/* KHDAYS_SHOTS_HD: the screens of this frame, as presented, for each shot asked at it or before it not yet taken. */
-static void save_shots(const KhdaysFramePackage *p)
+/* KHDAYS_SHOTS_HD: the screens of this frame, as presented, for each shot asked at it or before it not yet taken
+ * (`first`: the frame's first picture); with KHDAYS_SHOTS_BETWEEN, the one-screen picture drawn again between it and
+ * the next game frame too. */
+static void save_shots_now(const KhdaysFramePackage *p, int first);
+
+/* The game's time held while the pictures are read back and written (KHDAYS_HOLD_SHOT): a frame asked is never
+ * skipped by the game catching up after a slow write, so frames asked in a row make a smooth picture sequence. */
+static void save_shots(const KhdaysFramePackage *p, int first)
 {
+    /* the game thread's asks: this package's frame, as KHDAYS_SHOTS names one (more asks for it, the same picture) */
+    if (first && shot_dir != NULL && SDL_SetAtomicInt(&shots_asked, 0) > 0) {
+        Shot *grown = (Shot *)SDL_realloc(shots, (size_t)(shot_count + 1) * sizeof(Shot));
+        if (grown != NULL) {
+            shots = grown;
+            shots[shot_count].frame = p->frame;
+            shots[shot_count].after = 0;
+            shots[shot_count++].taken = 0;
+        }
+    }
+    if (shot_count == 0) {
+        return;
+    }
+    khdays_clock_hold(KHDAYS_HOLD_SHOT, 1);
+    save_shots_now(p, first);
+    khdays_clock_hold(KHDAYS_HOLD_SHOT, 0);
+}
+
+static void save_shots_now(const KhdaysFramePackage *p, int first)
+{
+    for (int n = 0; one_drawn && n < shot_count; ++n) {
+        int w = 0, h = 0;
+        uint32_t *pixels = shots[n].after > 0 ? khdays_gfx_render_read(2, &w, &h) : NULL;
+        if (pixels != NULL) {
+            char which[48];
+            SDL_snprintf(which, sizeof(which), "one_%02d_a%03d", 6 - shots[n].after,
+                         (int)SDL_lround(picture_alpha * 1000.0));
+            save_png(shots[n].frame, which, pixels, w, h);
+            SDL_free(pixels);
+            --shots[n].after;
+        }
+    }
+    if (!first) {
+        return;
+    }
     for (int n = 0; n < shot_count; ++n) {
         if (shots[n].taken || shots[n].frame > p->frame)
             continue;
         shots[n].taken = 1;
+        shots[n].after = shots_between ? 5 : 0;
         if (one_drawn) {
             /* the one-screen picture */
             int w = 0, h = 0;
@@ -574,6 +657,15 @@ static void count_frame(const KhdaysFramePackage *p, double hd_ms)
                 "prepared in %.2f ms on average, %.2f at most\n",
                 stats.not_drawn, stats.hd_frames, scale_now(), stats.hd_frames ? stats.hd_ms / stats.hd_frames : 0.0,
                 stats.hd_max_ms);
+        {
+            /* the screens kept from the picture before (gfx_render.c kept_screen), of the pictures drawn meanwhile */
+            static unsigned kept_before[2];
+            const unsigned kept_a = khdays_gfx_render_kept(0), kept_b = khdays_gfx_render_kept(1);
+            fprintf(stderr, "host: meanwhile engine A's screen was kept %u times and engine B's %u\n",
+                    kept_a - kept_before[0], kept_b - kept_before[1]);
+            kept_before[0] = kept_a;
+            kept_before[1] = kept_b;
+        }
         SDL_zero(stats);
     }
 }
@@ -650,15 +742,32 @@ static void port2d_compare(const KhdaysFramePackage *p)
 
 /* --- The 3D at the monitor's refresh rate ---------------- */
 
-/* The 3D lists of the two latest game frames (the older first), the VBlanks they were first shown at,
- * when the newer arrived, and whether a cut separates them. The picture moves from the older to the
- * newer over one game frame from the newer's arrival: at most one game frame behind the DS. */
-static KhdaysG3dList logic_list[2];
-static uint64_t logic_time[2];
-static uint64_t logic_arrival; /* the VBlank of the package that brought the newer list */
+/* The 3D lists of the latest game frames since a cut, up to three (the oldest first), when the game made each (its
+ * clock) and the screen each is on. A picture shows the game's time a steady while ago (`picture_delay`): a game
+ * frame and the longest the latest lists took to reach the window, so the next list is there before the picture
+ * reaches the newest -- placed between the two lists about that time. Placed from each list's arrival instead, it
+ * stood still for a refresh whenever a list reached the window later than the one before: a display not a multiple
+ * of the game's 30 pictures a second (144, 165 Hz) takes them 5 and 6 refreshes apart, so the camera stuttered some
+ * three times a second (seen 2026-11-06 at 165 Hz: 427 times in 157 s of play, none since; the picture 6.5 ms
+ * later). */
+#define KEPT_LISTS 3
+static KhdaysG3dList logic_list[KEPT_LISTS];
+static uint64_t logic_time[KEPT_LISTS];
+static uint8_t logic_upper[KEPT_LISTS];
+/* each kept list's native sequences (the lock-on marks, the heart counter, the prizes): a polygon of them names
+ * the program made with its own list, so a picture between two older lists is drawn with the newer one's, not
+ * with the latest package's -- its pieces were left out of such pictures. logic_programs[i] is the row of list i */
+static KhdaysSequenceImage program_rows[KEPT_LISTS][KSI_3D_PROGRAMS];
+static uint8_t logic_programs[KEPT_LISTS] = {0, 1, 2};
+_Static_assert(KEPT_LISTS == 3, "logic_programs names a row for each kept list");
 static uint32_t logic_serial = ~0u;
 static int logic_count, logic_cut;
-static uint8_t logic_upper;   /* the screen the newer list's 3D is on (the package's `upper`) */
+static int logic_pair = -1; /* the older of the two lists the last picture was placed between (-1 none) */
+static uint64_t logic_arrival; /* the VBlank of the package that brought the newest list (smooth_unblocked) */
+/* how long the latest lists took from being made to being taken by the window, for picture_delay */
+#define LATE_KEPT 32
+static uint64_t logic_late[LATE_KEPT];
+static int late_count, late_next;
 static KhdaysG3dList between; /* the list being drawn, interpolated */
 static KhdaysG3dInterp interp;
 static const KhdaysFramePackage *latest; /* the package shown now */
@@ -777,6 +886,7 @@ typedef struct CameraStep {
 } CameraStep;
 
 static int camera_step(const KhdaysG3dList *a, const KhdaysG3dList *b, CameraStep *step);
+static int camera_cut(const KhdaysG3dList *a, const KhdaysG3dList *b);
 
 /* KHDAYS_FRAME_LOG=1 writes a line per picture to saves/logs/frames-<time>.log. */
 static FILE *frame_log;
@@ -798,7 +908,9 @@ static void log_picture(const char *what, double alpha)
             frame_log = fopen(path, "w");
             if (frame_log != NULL) {
                 fprintf(frame_log, "# ms (the game's time), logic frame, alpha, polygons placed between / all, what, "
-                                   "the two lists' times, the camera's step, the newer list's flushes, a cut\n");
+                                   "the two lists' times, the camera's step, the newer list's flushes, a cut, the "
+                                   "polygons drawn where the newer list has them: the KH2 effects' and markers', "
+                                   "those moved too far\n");
             }
         }
     }
@@ -806,45 +918,96 @@ static void log_picture(const char *what, double alpha)
         /* the camera's step between the two lists (camera_step): the degrees it turned, its move, and
          * the point it turned about */
         CameraStep step = {1.0, 0.0, 0.0, 0.0, 0.0};
-        if (logic_count == 2) {
-            camera_step(&logic_list[0], &logic_list[1], &step);
+        const int a = logic_pair >= 0 ? logic_pair : logic_count >= 2 ? logic_count - 2 : 0, b = a + 1;
+        if (logic_count >= 2) {
+            camera_step(&logic_list[a], &logic_list[b], &step);
         }
         fprintf(frame_log,
-                "%.3f %u %.3f %d/%d %s %.3f %.3f moved %.4f turned %.3f pivot %.3f drift %.4f depth %.3f %d %d\n",
+                "%.3f %u %.3f %d/%d %s %.3f %.3f moved %.4f turned %.3f pivot %.3f drift %.4f depth %.3f %d %d "
+                "effects %d jumped %d\n",
                 (double)khdays_clock_cycles() * 1000.0 / KHDAYS_CLOCK_HZ, logic_serial, alpha, interp.matched,
-                interp.polygons, what, (double)logic_time[0] * 1000.0 / KHDAYS_CLOCK_HZ,
-                (double)logic_time[1] * 1000.0 / KHDAYS_CLOCK_HZ, step.moved,
+                interp.polygons, what, (double)logic_time[a] * 1000.0 / KHDAYS_CLOCK_HZ,
+                (double)logic_time[b] * 1000.0 / KHDAYS_CLOCK_HZ, step.moved,
                 acos(step.cosine > 1.0    ? 1.0
                      : step.cosine < -1.0 ? -1.0
                                           : step.cosine) *
                     180.0 / 3.14159265358979,
-                step.pivot, step.drift, step.depth, logic_list[1].flushes, logic_cut);
+                step.pivot, step.drift, step.depth, logic_list[b].flushes, logic_cut, interp.effects, interp.jumped);
     }
 }
 
 /* Takes a package's 3D list as the newest game frame's, when its serial changed. */
 static void note_logic_frame(const KhdaysFramePackage *p)
 {
-    KhdaysG3dList older;
+    int at = logic_count;
     if (!(p->wants & KHDAYS_WANT_3D) || p->list3d_serial == logic_serial) {
         return;
     }
-    older = logic_list[0];
-    logic_list[0] = logic_list[1];
-    logic_list[1] = older; /* reuse its memory for the copy */
-    logic_time[0] = logic_time[1];
-    if (!khdays_g3d_list_copy(&logic_list[1], &p->list3d)) {
-        logic_count = 0; /* out of memory: no interpolation until there are two lists again */
-    } else if (logic_count < 2) {
-        ++logic_count;
+    for (int n = 0; n < shot_count; ++n) {
+        if (shots[n].after > 0) {
+            return; /* KHDAYS_SHOTS_BETWEEN: the same game frames until its pictures are taken */
+        }
     }
-    logic_time[1] = p->list3d_time;
-    logic_arrival = p->time; /* the VBlank of the package that brought it */
+    if (at == KEPT_LISTS) {
+        const KhdaysG3dList oldest = logic_list[0]; /* its memory reused for the copy */
+        const uint8_t oldest_programs = logic_programs[0];
+        for (int i = 0; i + 1 < KEPT_LISTS; ++i) {
+            logic_list[i] = logic_list[i + 1];
+            logic_time[i] = logic_time[i + 1];
+            logic_upper[i] = logic_upper[i + 1];
+            logic_programs[i] = logic_programs[i + 1];
+        }
+        logic_list[--at] = oldest;
+        logic_programs[at] = oldest_programs;
+    }
     logic_serial = p->list3d_serial;
-    /* nothing between two lists drawn on different screens either (the 3D on
-     * both screens: one VBlank the upper's, the next the lower's) */
-    logic_cut = p->list3d_cut || p->upper != logic_upper;
-    logic_upper = p->upper;
+    logic_arrival = p->time;
+    if (!khdays_g3d_list_copy(&logic_list[at], &p->list3d)) {
+        logic_count = 0; /* out of memory: no interpolation until there are two lists again */
+        return;
+    }
+    logic_time[at] = p->list3d_time;
+    logic_upper[at] = p->upper;
+    memcpy(program_rows[logic_programs[at]], p->sequence3d_images, sizeof(program_rows[0]));
+    /* a cut (the game's, the camera's, or the 3D on the other screen: the 3D on both screens, one VBlank the
+     * upper's, the next the lower's): nothing between it and the lists before, which are let go -- drawn after it,
+     * they would show what the screens had before it, their textures perhaps gone */
+    /* (two lists of one time: the clock held while a shot was written, KHDAYS_SHOTS_HD -- not a cut then) */
+    logic_cut = at > 0 && (p->list3d_cut || p->upper != logic_upper[at - 1] || logic_time[at] < logic_time[at - 1] ||
+                           (logic_time[at] == logic_time[at - 1] && shot_count == 0) ||
+                           camera_cut(&logic_list[at - 1], &logic_list[at]));
+    if (logic_cut) {
+        const KhdaysG3dList kept = logic_list[0];
+        const uint8_t kept_programs = logic_programs[0];
+        logic_list[0] = logic_list[at];
+        logic_list[at] = kept;
+        logic_programs[0] = logic_programs[at];
+        logic_programs[at] = kept_programs;
+        logic_time[0] = logic_time[at];
+        logic_upper[0] = logic_upper[at];
+        at = 0;
+    }
+    logic_count = at + 1;
+    if (khdays_clock_cycles() > p->list3d_time) {
+        /* (the game's time as the window takes it: the package waits for the window's next refresh) */
+        logic_late[late_next] = khdays_clock_cycles() - p->list3d_time;
+        late_next = (late_next + 1) % LATE_KEPT;
+        late_count += late_count < LATE_KEPT;
+    }
+}
+
+/* How long ago (the game's clock) a picture shows: the latest game frame's length and the longest the latest lists
+ * took to be taken (one more than two game frames late, a hitch, not counted). */
+static uint64_t picture_delay(void)
+{
+    const uint64_t period = logic_time[logic_count - 1] - logic_time[logic_count - 2];
+    uint64_t late = 0;
+    for (int i = 0; i < late_count; ++i) {
+        if (logic_late[i] <= 2 * period && logic_late[i] > late) {
+            late = logic_late[i];
+        }
+    }
+    return period + late;
 }
 
 static int camera_step(const KhdaysG3dList *a, const KhdaysG3dList *b, CameraStep *step)
@@ -899,29 +1062,80 @@ static int camera_cut(const KhdaysG3dList *a, const KhdaysG3dList *b)
     return step.moved > 1.0 && !(step.pivot > 0.0 && step.drift <= 1.0 && fabs(step.depth - step.pivot) <= 1.0);
 }
 
-/* The list to draw for a picture now: one interpolated between the two
- * latest game frames, or NULL to draw the package's own (at the DS's pace,
- * after a cut, without two lists yet, or once the newest is reached). */
+/* The smooth pace without VSync: while the screen's lock holds (clock.h: the game's VBlanks a few ms
+ * before the screen's refreshes, at 60, 120 or 240 Hz), each package is drawn as it comes, as at the DS's
+ * pace -- presented without waiting (MAILBOX), shown at the coming refresh -- and with more than one
+ * refresh a VBlank a picture is drawn at each refresh between packages (khdays_present_between_due_ms).
+ * With VSync the window's thread waited in each present for most of a refresh, the presses with it, and
+ * each picture was shown a refresh after it was drawn. The refreshes a VBlank, or 0 (the lock off: the
+ * screen at 75 or 144 Hz, a session, the time held; KHDAYS_SMOOTH_VSYNC=1) -- VSync then, as before. */
+static int smooth_unblocked(void)
+{
+    static int vsync = -1;
+    if (vsync < 0) {
+        const char *v = SDL_getenv("KHDAYS_SMOOTH_VSYNC");
+        vsync = v != NULL && v[0] != '\0' && v[0] != '0';
+    }
+    return vsync ? 0 : khdays_clock_screen_refreshes();
+}
+
+/* The list to draw for a picture now: one placed between the two kept game frames about the time it shows
+ * (picture_delay), or NULL to draw the package's own (at the DS's pace, without two lists since a cut, or once the
+ * newest is reached). */
 static const KhdaysG3dList *picture_list(const KhdaysFramePackage *p, double *alpha)
 {
-    uint64_t now, period;
+    uint64_t now, delay, at_time;
+    int forced = 0, a;
     *alpha = 1.0;
-    if (video.picture_ds || !(p->wants & KHDAYS_WANT_3D) || logic_count < 2 || logic_cut ||
-        p->list3d_serial != logic_serial || logic_time[1] <= logic_time[0]) {
-        return NULL;
+    logic_pair = -1;
+    for (int n = 0; n < shot_count; ++n) {
+        forced |= shots[n].after > 0; /* KHDAYS_SHOTS_BETWEEN: the game frames kept */
     }
-    if (camera_cut(&logic_list[0], &logic_list[1])) {
-        logic_cut = 1; /* until the next game frame */
+    if (video.picture_ds || !(p->wants & KHDAYS_WANT_3D) || logic_count < 2 ||
+        (p->list3d_serial != logic_serial && !forced)) {
         return NULL;
     }
     now = khdays_clock_cycles();
-    period = logic_time[1] - logic_time[0];
-    *alpha = now <= logic_arrival ? 0.0 : (double)(now - logic_arrival) / (double)period;
-    if (*alpha >= 1.0) {
-        *alpha = 1.0;
-        return NULL;
+    if (smooth_unblocked() > 0 && !forced) {
+        /* at the screen's refreshes (smooth_unblocked): between the two latest lists, the newer's share by
+         * the refreshes since its package came (each picture shown at the refresh after it, the same time
+         * on), a refresh's share already at the first -- at 60 Hz half, then the newer whole at the next
+         * package, evenly; with a new list each VBlank (a press's early frame), the newest at once */
+        const double refresh = (double)KHDAYS_CYCLES_PER_FRAME / smooth_unblocked();
+        const double since = (double)(now > logic_arrival ? now - logic_arrival : 0u);
+        const double period = (double)(logic_time[logic_count - 1] - logic_time[logic_count - 2]);
+        const double x = (floor(since / refresh + 0.5) + 1.0) * refresh / period;
+        if (x >= 0.999) {
+            return NULL; /* the newest reached */
+        }
+        a = logic_count - 2;
+        logic_pair = a;
+        *alpha = x;
+        khdays_g3d_interp_pair(&interp, logic_time[a], logic_time[a + 1]); /* else a pair named before is kept */
+        if (!khdays_g3d_interpolate(&interp, &logic_list[a], &logic_list[a + 1], (float)*alpha, &between)) {
+            return NULL;
+        }
+        return &between;
     }
-    if (!khdays_g3d_interpolate(&interp, &logic_list[0], &logic_list[1], (float)*alpha, &between)) {
+    delay = picture_delay();
+    at_time = forced ? logic_time[logic_count - 2] : now > delay ? now - delay : 0;
+    /* (KHDAYS_SHOTS_BETWEEN: the two latest, whatever their times -- the clock held while a shot is written can
+       give both the same time, and the pictures between were all the newest's) */
+    if (!forced && at_time >= logic_time[logic_count - 1]) {
+        return NULL; /* the newest reached */
+    }
+    for (a = logic_count - 2; !forced && a > 0 && at_time < logic_time[a]; --a) {
+    }
+    logic_pair = a;
+    *alpha = at_time <= logic_time[a] ? 0.0
+                                      : (double)(at_time - logic_time[a]) / (double)(logic_time[a + 1] - logic_time[a]);
+    for (int n = 0; n < shot_count; ++n) {
+        if (shots[n].after > 0) {
+            *alpha = shots[n].after > 1 ? (double)(5 - shots[n].after) * 0.25 : 0.999; /* KHDAYS_SHOTS_BETWEEN */
+        }
+    }
+    khdays_g3d_interp_pair(&interp, logic_time[a], logic_time[a + 1]); /* the same two again: their match kept */
+    if (!khdays_g3d_interpolate(&interp, &logic_list[a], &logic_list[a + 1], (float)*alpha, &between)) {
         return NULL;
     }
     return &between;
@@ -996,6 +1210,7 @@ static struct {
     Uint64 present_ns, present_most, drawing_ns, drawing_most, presenting_ns, presenting_most;
 } perf;
 static Uint64 package_ns; /* when the latest package came */
+static int between_drawn;  /* the pictures drawn since, at the refreshes between packages (smooth_unblocked) */
 
 static void perf_tick(void)
 {
@@ -1048,6 +1263,13 @@ void khdays_present_redraw_took(uint64_t drawing_ns, uint64_t presenting_ns)
     perf_tick();
 }
 
+void khdays_present_shot_soon(void)
+{
+    if (shot_dir != NULL) {
+        SDL_AddAtomicInt(&shots_asked, 1);
+    }
+}
+
 void khdays_present_package(const KhdaysFramePackage *p)
 {
     if (!khdays_movie_hd_scene_paused()) {
@@ -1056,6 +1278,7 @@ void khdays_present_package(const KhdaysFramePackage *p)
     note_logic_frame(p);
     latest = p;
     package_ns = SDL_GetTicksNS();
+    between_drawn = 0;
     if (perf.since != 0) {
         if (perf.packages++ == 0) {
             perf.first_frame = p->frame;
@@ -1067,7 +1290,7 @@ void khdays_present_package(const KhdaysFramePackage *p)
 
 int khdays_present_smooth(void)
 {
-    return !video.picture_ds && latest != NULL && latest_drawn_by_card && logic_count == 2;
+    return !video.picture_ds && latest != NULL && latest_drawn_by_card && logic_count >= 2;
 }
 
 int khdays_present_settings_button(void)
@@ -1131,11 +1354,50 @@ int khdays_present_refresh_settling(void)
     return 1;
 }
 
+/* Without VSync at the smooth pace, when the next picture between packages is due (SDL's ns), at each
+ * of the screen's refreshes a VBlank but the package's own (120 Hz: one, 240: three); 0 for none. */
+static Uint64 between_due_ns(void)
+{
+    const int refreshes = smooth_unblocked();
+    if (refreshes < 2 || between_drawn + 1 >= refreshes || !khdays_present_smooth()) {
+        return 0;
+    }
+    return package_ns + (Uint64)((double)(between_drawn + 1) * (double)KHDAYS_CYCLES_PER_FRAME / KHDAYS_CLOCK_HZ *
+                                 1e9 / refreshes);
+}
+
+int khdays_present_smooth_unblocked(void)
+{
+    return khdays_present_smooth() && smooth_unblocked() > 0;
+}
+
+int khdays_present_between_due_ms(int most)
+{
+    const Uint64 due = between_due_ns(), now = SDL_GetTicksNS();
+    if (due == 0) {
+        return most;
+    }
+    if (due <= now) {
+        return 0;
+    }
+    {
+        const Uint64 ms = (due - now + 999999u) / 1000000u;
+        return ms < (Uint64)most ? (int)ms : most;
+    }
+}
+
 int khdays_present_refresh(void)
 {
     const uint64_t now = khdays_clock_cycles();
     if (!khdays_present_smooth() || now == last_refresh) {
         return 0; /* the game's time stands still (paused): keep the same picture */
+    }
+    if (smooth_unblocked() > 0) {
+        const Uint64 due = between_due_ns();
+        if (due == 0 || SDL_GetTicksNS() < due) {
+            return 0; /* the packages draw the rest */
+        }
+        ++between_drawn;
     }
     present(latest, 0);
     return 1;
@@ -1183,6 +1445,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
     Uint64 start;
     double alpha;
     const KhdaysG3dList *list = picture_list(p, &alpha);
+    picture_alpha = alpha;
     {
         /* KHDAYS_TEST_GPU_LOST=FRAME: at that frame, pretend the card was lost, to check the port remakes its
          * renderer and carries on */
@@ -1200,7 +1463,8 @@ static void present_now(const KhdaysFramePackage *p, int first)
     }
     last_refresh = khdays_clock_cycles();
     log_picture(list != NULL ? "between" : logic_cut ? "cut" : "newest", alpha);
-    khdays_raster3d_use_list(list);
+    khdays_raster3d_use_list(list,
+                             list != NULL && logic_pair >= 0 ? program_rows[logic_programs[logic_pair + 1]] : NULL);
     latest_drawn_by_card = 0;
     port2d_drawn = 0;
     if (port2d_ready && (p->wants & KHDAYS_WANT_2D)) {
@@ -1255,7 +1519,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
                 /* this VBlank's 3D is the other screen's: keep the previous picture */
                 one_drawn = 1;
                 port2d_drawn = 1;
-                khdays_raster3d_use_list(NULL);
+                khdays_raster3d_use_list(NULL, NULL);
                 return;
             }
         }
@@ -1336,7 +1600,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
             port2d_drawn = 1;
             port2d_upper = p->upper;
             latest_drawn_by_card = raster;
-            khdays_raster3d_use_list(NULL);
+            khdays_raster3d_use_list(NULL, NULL);
             if (port2d_mode == 2 && !blend_frame) { /* a screen blend's frame is not the DS's picture */
                 if (raster) {
                     port2d_compare_hd(p, n);
@@ -1345,11 +1609,9 @@ static void present_now(const KhdaysFramePackage *p, int first)
                 }
             }
             hd = NULL;
-            if (first) {
-                save_shots(p);
-                if (profile) {
-                    count_frame(p, -1.0);
-                }
+            save_shots(p, first);
+            if (first && profile) {
+                count_frame(p, -1.0);
             }
             return;
         }
@@ -1367,9 +1629,9 @@ static void present_now(const KhdaysFramePackage *p, int first)
     hd = NULL;
     scale = scale_now();
     if (!drawing_3d() || (p->wants & full) != full || !p->info[0].is3d || scale == refused_scale) {
-        khdays_raster3d_use_list(NULL);
+        khdays_raster3d_use_list(NULL, NULL);
         if (first) {
-            save_shots(p); /* the 1x picture: no 3D this frame, or none was asked for */
+            save_shots(p, 1); /* the 1x picture: no 3D this frame, or none was asked for */
             if (profile) {
                 count_frame(p, -1.0);
             }
@@ -1385,7 +1647,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
             return;
         }
     }
-    khdays_raster3d_use_list(NULL);
+    khdays_raster3d_use_list(NULL, NULL);
     latest_drawn_by_card = hd != NULL;
     if (profile && first) {
         count_frame(p, (double)(SDL_GetPerformanceCounter() - start) * 1000.0 / (double)SDL_GetPerformanceFrequency());
@@ -1403,7 +1665,7 @@ static void present_now(const KhdaysFramePackage *p, int first)
         SDL_SetTextureScaleMode(hd, video.smooth_scaling ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     }
     if (first) {
-        save_shots(p);
+        save_shots(p, 1);
     }
 }
 
@@ -1428,7 +1690,8 @@ void khdays_present_set_video(const KhdaysVideo *v)
     graphics_flags =
         (v->hd_graphics ? KHDAYS_HOST_HD_GRAPHICS : 0) | (v->dump_graphics ? KHDAYS_HOST_DUMP_GRAPHICS : 0) |
         (v->movies == KHDAYS_MOVIES_DS ? KHDAYS_HOST_MOVIES_DS : 0) |
-        (v->movies == KHDAYS_MOVIES_HD ? KHDAYS_HOST_MOVIES_HD : 0) | (v->one_screen ? KHDAYS_HOST_ONE_SCREEN : 0);
+        (v->movies == KHDAYS_MOVIES_HD ? KHDAYS_HOST_MOVIES_HD : 0) | (v->one_screen ? KHDAYS_HOST_ONE_SCREEN : 0) |
+        (v->culling ? 0 : KHDAYS_HOST_NO_CULLING);
     khdays_subtitles_set(v->subtitles);
     if (v->internal_resolution != video.internal_resolution) {
         refused_scale = 0; /* try the new choice */
@@ -1442,6 +1705,37 @@ void khdays_present_set_video(const KhdaysVideo *v)
         SDL_SetTextureScaleMode(screens, video.smooth_scaling ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
     }
     layout();
+}
+
+/* Whether a present waits for a free swapchain image (VSync) or hands its picture over at once, the newest
+ * shown at the next refresh in place of one not shown yet (SDL's renderer: MAILBOX where the card has it,
+ * no tearing). Waiting, the window's thread -- which also takes the keyboard's and the gamepads' events --
+ * sat in SDL_RenderPresent for most of a refresh at the DS's pace: a press waited 12 ms on average to reach
+ * the window, and a picture a refresh more to be presented (KHDAYS_TRACE_LATENCY, a 60 Hz screen). The
+ * window keeps VSync for what it draws on its own time (the smooth pace, a movie, a moving backdrop):
+ * without it those would be drawn as fast as the card goes. KHDAYS_VSYNC=always keeps it on throughout. */
+
+void khdays_present_wait_for_refresh(int wait)
+{
+    static int always = -1;
+    if (always < 0) {
+        const char *v = SDL_getenv("KHDAYS_VSYNC");
+        always = v != NULL && SDL_strcmp(v, "always") == 0;
+    }
+    wait = wait || always;
+    if (renderer != NULL && wait != vsync_now) {
+        /* without VSync three frames in flight, three swapchain images (SDL makes as many, two at the least):
+         * with two, where the picture goes to the screen without the compositor (a borderless window over
+         * it: Windows' independent flip), each present waited for the other image to come off the screen --
+         * 15 ms of each refresh on the window's thread, as with VSync (KHDAYS_TRACE_LATENCY: a press 87 ms
+         * to the picture, 52 with three, as in a window). SDL builds the swapchain anew at each change. */
+        if (device != NULL && !SDL_SetGPUAllowedFramesInFlight(device, wait ? 1 : 3)) {
+            fprintf(stderr, "host: frames in flight: %s\n", SDL_GetError());
+        }
+        if (SDL_SetRenderVSync(renderer, wait ? 1 : 0)) {
+            vsync_now = wait;
+        }
+    }
 }
 
 /* The logical presentation `w` x `h`, set when it changes. */

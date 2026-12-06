@@ -10,14 +10,20 @@ extern "C" {
 #include "../../host/app/instance.h" // khdays_host_user_folder
 #include "../mods/days.h"
 #include "../mods/list.h"
+void khdays_camp_preload(int language); // host/screens/camp_look.c
 #include "origin.h"
 #include "session_log.h"
 }
 #include "../menus/saveworld.h"
+#include "../mods/fonts.h"
 #include "../rooms/added.h"
 
 #include "khdays/assets/message.h" // lz_decompress
 #include "khdays/vfs/filesystem.h"
+
+extern "C" {
+#include <windows.h> // GlobalMemoryStatusEx (the Switch shim is C)
+}
 
 #include <algorithm>
 #include <cstdio>
@@ -25,10 +31,20 @@ extern "C" {
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <array>
 #include <list>
 #include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#ifdef KHDAYS_SWITCH
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+#endif
 #include <vector>
 
 namespace {
@@ -209,8 +225,34 @@ struct OpenFile {
     std::ifstream in;
     u32 at = ~0u; // where the next read would start without a seek
 };
+#ifdef KHDAYS_SWITCH
+// The card's files in blocks kept for small reads that jump about (the sound archive's: hundreds of 1 KB reads a
+// load, each a read off the SD), the last used kept
+constexpr u32 kBlock = 32 * 1024;
+constexpr std::size_t kBlocks = 32;
+struct CachedBlock {
+    int id = -1;
+    u32 index = 0, size = 0;
+    unsigned long long used = 0;
+    std::vector<u8> bytes;
+};
+#endif
+#ifdef KHDAYS_SWITCH
+// The game's files read into memory by a thread after the start (preload_files): a read off the SD inside the
+// game's frame made it late, and a late frame is slow motion. A file is served from memory once its pointer is
+// set; until then from the SD as before. The pointers and sizes are fixed for ids below preload_count.
+namespace {
+std::unique_ptr<std::atomic<const u8 *>[]> preloaded;
+std::vector<u32> preload_sizes;
+u32 preload_count;
+} // namespace
+#endif
 struct KhdaysRomReader {
     std::list<OpenFile> open_files;
+#ifdef KHDAYS_SWITCH
+    std::array<CachedBlock, kBlocks> blocks;
+    unsigned long long uses = 0;
+#endif
 };
 
 namespace {
@@ -253,7 +295,52 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
             std::memcpy(out, files[r.index].bytes.data() + at, size);
             return;
         }
+#ifdef KHDAYS_SWITCH
+        if (static_cast<u32>(r.index) < preload_count) {
+            if (const u8 *kept = preloaded[r.index].load(std::memory_order_acquire)) {
+                const u32 have = preload_sizes[r.index];
+                if (at < have)
+                    std::memcpy(out, kept + at, std::min(size, have - at)); // past the end: as the stream read it
+                return;
+            }
+        }
+#endif
         OpenFile &f = handle(reader, r.index);
+#ifdef KHDAYS_SWITCH
+        if (size < 2 * kBlock) {
+            u32 done = 0;
+            while (done < size) {
+                const u32 index = (at + done) / kBlock, inside = (at + done) % kBlock;
+                CachedBlock *b = nullptr, *oldest = &reader.blocks[0];
+                for (CachedBlock &c : reader.blocks) {
+                    if (c.id == r.index && c.index == index) {
+                        b = &c;
+                        break;
+                    }
+                    if (c.used < oldest->used)
+                        oldest = &c;
+                }
+                if (b == nullptr) {
+                    b = oldest;
+                    b->bytes.resize(kBlock);
+                    f.in.clear();
+                    f.in.seekg(static_cast<std::streamoff>(index) * kBlock);
+                    f.in.read(reinterpret_cast<char *>(b->bytes.data()), kBlock);
+                    b->size = static_cast<u32>(f.in.gcount());
+                    b->id = r.index;
+                    b->index = index;
+                    f.at = ~0u;
+                }
+                b->used = ++reader.uses;
+                if (inside >= b->size)
+                    break; // past the file's end: as the stream read it
+                const u32 n = std::min(size - done, b->size - inside);
+                std::memcpy(out + done, b->bytes.data() + inside, n);
+                done += n;
+            }
+            return;
+        }
+#endif
         if (f.at != at || !f.in) {
             f.in.clear();
             f.in.seekg(at);
@@ -273,13 +360,20 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
 
 } // namespace
 
-// A world's archive, the map pictures or a language's map chains with what the rooms the mods add put in them
-// (runtime/rooms/added.h) into `out`; false when they add nothing.
+// A world's archive, the map pictures or a language's map chains with what the rooms the mods add put in them and a
+// replaced world's rooms' own heights (runtime/rooms/added.h) into `out`; false when they change nothing.
 static bool added_rooms(const std::string &game_path, const fs::path &source, std::vector<u8> &out)
 {
     khdays_rooms_load();
     std::ifstream in(source, std::ios::binary);
-    const std::vector<u8> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::vector<u8> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    // a world's archive a mod replaces: its rooms' heights their own floors', where the game's do not hold them
+    bool raised = false;
+    if (game_path.rfind("mi/wd/wd_", 0) == 0 && khdays::vfs::find_in_mods(fs::path("files") / utf8_path(game_path))) {
+        std::ifstream own(khdays::vfs::data_root() / "nitrofs" / utf8_path(game_path), std::ios::binary);
+        const std::vector<u8> game_bytes((std::istreambuf_iterator<char>(own)), std::istreambuf_iterator<char>());
+        raised = khdays_rooms_own_heights(game_bytes, bytes);
+    }
     KhdaysGameFiles game;
     game.read = [](const std::string &other) {
         std::vector<u8> b;
@@ -289,7 +383,11 @@ static bool added_rooms(const std::string &game_path, const fs::path &source, st
         }
         return b;
     };
-    return khdays_rooms_merge(game_path, bytes, out, game);
+    if (khdays_rooms_merge(game_path, bytes, out, game))
+        return true;
+    if (raised)
+        out = std::move(bytes);
+    return raised;
 }
 
 // The VFS reads the mods on as the game started, in the list's order (runtime/mods/list.h).
@@ -303,6 +401,96 @@ static void give_vfs_the_mods()
     }
     khdays::vfs::set_mods(std::move(active));
 }
+
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+
+namespace {
+
+constexpr unsigned long long kPreloadLimit = 768ull << 20; // more than that and the SD serves them as before
+
+void preload_files(std::vector<std::string> paths)
+{
+    khdays_switch_sys_pin(2, "the ROM's preload");
+    // the HD fonts first: a text box's first use of one decoded its PNG on the game's thread
+    for (const char *font : {"text/font_eu_08.nftr", "text/font_eu_08s.nftr", "text/font_eu_10.nftr",
+                             "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
+        khdays::hd_fonts::preload(font);
+    const auto began = std::chrono::steady_clock::now();
+    unsigned long long total = 0;
+    u32 kept = 0;
+    for (u32 id = 0; id < preload_count; ++id) {
+        const u32 size = preload_sizes[id];
+        if (size == 0 || paths[id].empty())
+            continue;
+        u8 *bytes = static_cast<u8 *>(std::malloc(size));
+        if (bytes == nullptr) {
+            khdays_log("rom: no memory for file %u (%u bytes): the rest stay on the SD", id, size);
+            break;
+        }
+        std::FILE *in = std::fopen(paths[id].c_str(), "rb");
+        std::size_t got = 0;
+        if (in != nullptr) {
+            while (got < size) {
+                const std::size_t n = std::fread(bytes + got, 1, std::min<std::size_t>(size - got, 1u << 20), in);
+                if (n == 0)
+                    break;
+                got += n;
+            }
+            std::fclose(in);
+        }
+        if (got != size) {
+            std::free(bytes);
+            continue;
+        }
+        preloaded[id].store(bytes, std::memory_order_release); // never freed: the game reads it until the end
+        total += size;
+        ++kept;
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+    if (!GlobalMemoryStatusEx(&memory)) {
+        memory.ullAvailPhys = memory.ullTotalPhys = 0;
+    }
+    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept,
+               total / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
+               (unsigned long long)(memory.ullTotalPhys >> 20));
+    // the Menu Overhaul's camp pictures: its first opening decoded them on the window's thread (1.4 s)
+    const auto menu_began = std::chrono::steady_clock::now();
+    khdays_camp_preload(khdays_settings_game_language());
+    khdays_log("rom: the camp menu's pictures decoded ahead in %.2f s",
+               std::chrono::duration<double>(std::chrono::steady_clock::now() - menu_began).count());
+}
+
+void start_preload()
+{
+    const u32 count = static_cast<u32>(files.size());
+    std::vector<std::string> paths(count);
+    std::vector<u32> sizes(count, 0);
+    unsigned long long total = 0;
+    for (u32 id = 0; id < count; ++id) {
+        if (!files[id].bytes.empty() || files[id].size == 0)
+            continue; // served from memory already
+        const auto u8 = files[id].path.u8string();
+        paths[id].assign(u8.begin(), u8.end());
+        sizes[id] = files[id].size;
+        total += sizes[id];
+    }
+    if (total > kPreloadLimit) {
+        khdays_log("rom: the files are %.1f MB, more than kept in memory: read off the SD", total / 1048576.0);
+        return;
+    }
+    preloaded.reset(new std::atomic<const u8 *>[count]);
+    for (u32 id = 0; id < count; ++id)
+        preloaded[id].store(nullptr, std::memory_order_relaxed);
+    preload_sizes = std::move(sizes);
+    preload_count = count;
+    new std::thread(preload_files, std::move(paths)); /* never detached (libnx's detach throws) nor freed */
+}
+
+} // namespace
+#endif
 
 extern "C" int khdays_rom_init(void)
 {
@@ -421,6 +609,9 @@ extern "C" int khdays_rom_init(void)
     }
     std::sort(regions.begin(), regions.end(), [](const Region &a, const Region &b) { return a.start < b.start; });
     image_end = rom_end;
+#ifdef KHDAYS_SWITCH
+    start_preload();
+#endif
     return 1;
 }
 
@@ -713,14 +904,132 @@ extern "C" int khdays_rom_area_at(u32 offset, char *name, int size, u32 *start, 
     return 1;
 }
 
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder),
+                                      void *ctx);
+
+/* The Switch's mod lookups. find_in_mods stats the name in every mod on the SD (an IPC call, milliseconds
+ * each), and the models ask theirs inside the game's frame: a frame that ran late, the game slowed. The mods
+ * are set once at the start, so a thread lists all their folders once (names in lower case: the SD's FAT
+ * ignores case, as the stat did); until it is done a folder is listed when first asked. Answers are kept. */
+namespace {
+
+std::mutex mods_lock;
+std::unordered_map<std::string, std::string> mods_known;                       /* relative -> path or "" */
+std::unordered_map<std::string, std::unordered_set<std::string>> mods_folders; /* folder (lower) -> names */
+bool mods_indexed;                                                             /* every folder is listed */
+bool mods_walking;
+
+std::string folder_key(const fs::path &folder)
+{
+    const auto u8 = folder.lexically_normal().u8string();
+    std::string key = lower(std::string(u8.begin(), u8.end()));
+    while (key.size() > 1 && key.back() == '/')
+        key.pop_back();
+    return key;
+}
+
+struct Listing {
+    const fs::path *folder;
+    std::unordered_set<std::string> *names;
+    std::vector<fs::path> *subfolders;
+};
+
+std::unordered_set<std::string> list_folder(const fs::path &folder, std::vector<fs::path> *subfolders)
+{
+    std::unordered_set<std::string> names;
+    const auto u8 = folder.u8string();
+    Listing listing{&folder, &names, subfolders};
+    khdays_switch_sys_list(std::string(u8.begin(), u8.end()).c_str(),
+                           [](void *ctx, const char *name, int is_folder) {
+                               auto *l = static_cast<Listing *>(ctx);
+                               l->names->emplace(lower(name));
+                               if (l->subfolders != nullptr && is_folder)
+                                   l->subfolders->push_back(*l->folder / utf8_path(name));
+                           },
+                           &listing);
+    return names;
+}
+
+void walk_mods()
+{
+    khdays_switch_sys_pin(2, "the mods' index");
+    std::unordered_map<std::string, std::unordered_set<std::string>> all;
+    std::vector<fs::path> todo;
+    for (int i = 0; i < khdays_mods_started_count(); ++i)
+        if (const char *mod = khdays_mods_started_path(i))
+            todo.push_back(utf8_path(mod));
+    std::size_t names = 0;
+    while (!todo.empty()) {
+        const fs::path folder = todo.back();
+        todo.pop_back();
+        auto listed = list_folder(folder, &todo);
+        names += listed.size();
+        all[folder_key(folder)] = std::move(listed);
+    }
+    const std::size_t folders = all.size();
+    {
+        std::lock_guard<std::mutex> lock(mods_lock);
+        mods_folders = std::move(all);
+        mods_indexed = true;
+    }
+    khdays_log("mods: %zu folders, %zu names indexed", folders, names);
+}
+
+std::string switch_mods_find(const char *relative)
+{
+    std::lock_guard<std::mutex> lock(mods_lock);
+    if (!mods_walking && khdays_mods_started_count() > 0) {
+        mods_walking = true;
+        new std::thread(walk_mods); /* never detached (libnx's detach throws) nor freed: it ends alone */
+    }
+    const auto it = mods_known.find(relative);
+    if (it != mods_known.end())
+        return it->second;
+    const fs::path rel = utf8_path(relative);
+    const auto leaf_u8 = rel.filename().u8string();
+    const std::string leaf = lower(std::string(leaf_u8.begin(), leaf_u8.end()));
+    std::string text;
+    for (int i = 0; i < khdays_mods_started_count() && text.empty(); ++i) {
+        const char *mod = khdays_mods_started_path(i);
+        if (mod == nullptr)
+            continue;
+        const fs::path candidate = utf8_path(mod) / rel;
+        const std::string key = folder_key(candidate.parent_path());
+        auto listed = mods_folders.find(key);
+        if (listed == mods_folders.end()) {
+            if (mods_indexed)
+                continue; /* no such folder */
+            listed = mods_folders.emplace(key, list_folder(candidate.parent_path(), nullptr)).first;
+        }
+        if (listed->second.count(leaf) != 0) {
+            const auto utf8 = candidate.u8string();
+            text.assign(utf8.begin(), utf8.end());
+        }
+    }
+    /* kept once the index is whole: before, a folder listed alone is as good, so this is too */
+    mods_known.emplace(relative, text);
+    return text;
+}
+
+} // namespace
+#endif
+
 extern "C" int khdays_mods_find(const char *relative, char *path, int size)
 {
+#ifdef KHDAYS_SWITCH
+    const std::string text = switch_mods_find(relative);
+    if (text.empty()) {
+        return 0;
+    }
+#else
     const auto found = khdays::vfs::find_in_mods(utf8_path(relative));
     if (!found) {
         return 0;
     }
     const auto utf8 = found->u8string();
     const std::string text(utf8.begin(), utf8.end());
+#endif
     if (text.size() + 1 > static_cast<std::size_t>(size)) {
         return 0;
     }

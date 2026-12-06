@@ -5,8 +5,57 @@
 // animation (room_animation.cpp) by the game's frames, stopped while the game is paused.
 
 #include "model_parts.h"
+#include "../core/phases.h"
+#include "../core/split.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+#include "kh2_corridors.h"
+
+#include "../kh2_enemies/shell.h"
+extern "C" {
+#include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
+}
 
 namespace khdays::model_parts {
+
+// The draw is one of Days's ovals drawn as KH2's corridor (kh2_corridors.h): its shapes left out.
+bool corridor_drawn = false;
+// The draw is a Days enemy standing in for a KH2 enemy, whose model was drawn in its place (runtime/kh2_enemies): its
+// shapes left out.
+bool kh2_enemy_drawn = false;
+// The draw is the room's (a mission world's model, the game's or a mod's in its place) while a KH2 enemy's script hides
+// the map (Final Xemnas's laser dome, 8:6 to 8:7): its shapes left out, the room black.
+bool room_hidden = false;
+
+// A KH2 model drawn in a pose of the port's (khdays_models_draw_posed): its bones' model-space matrices, KH2's
+// centimetres; null for every other draw.
+const std::vector<khdays::assets::kh2::Mat4> *posed_now = nullptr;
+const float *posed_projection = nullptr; // its projection, when given (else the draw's now)
+std::uint32_t posed_hidden = 0;         // its parts hidden (bit n part n; KH2's hidePart)
+
+// Each joint of a KH2 model (the importer names them kh2_<bone>) on its bone's matrix in `posed_now`, in metres, on
+// the draw's base
+void pose_given(Model &m, const Mat &base)
+{
+    if (m.kh2_bone.size() != m.joints.size()) {
+        m.kh2_bone.assign(m.joints.size(), -1);
+        for (std::size_t j = 0; j < m.joints.size(); ++j)
+            if (m.joints[j].name.rfind("kh2_", 0) == 0)
+                m.kh2_bone[j] = std::atoi(m.joints[j].name.c_str() + 4);
+    }
+    for (std::size_t j = 0; j < m.joints.size(); ++j) {
+        const int b = m.kh2_bone[j];
+        if (b < 0 || static_cast<std::size_t>(b) >= posed_now->size())
+            continue;
+        Mat g;
+        std::copy((*posed_now)[static_cast<std::size_t>(b)].begin(), (*posed_now)[static_cast<std::size_t>(b)].end(),
+                  g.begin());
+        skin[j] = mul(mul(base, in_metres(g)), m.joints[j].inverse_bind);
+    }
+}
 
 void trace_floor(const Model &m, const std::string &state)
 {
@@ -158,6 +207,13 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
     return alpha > 0.0F;
 }
 
+// The view's sides a point in clip space lies past, a bit each: x past kx * w or -kx * w, y past ky * w or -ky * w
+// (khdays_g3d_mod_cull_sides). A piece or triangle whose corners all lie past one side is not seen.
+unsigned past_sides(float x, float y, float w, float kx, float ky)
+{
+    return (x > kx * w ? 1u : 0u) | (x < -kx * w ? 2u : 0u) | (y > ky * w ? 4u : 0u) | (y < -ky * w ? 8u : 0u);
+}
+
 // The face's frame (face.h), once a game frame: each block's slot held by what comes first -- its character's text typing
 // (`face talk`), the game's pattern animation (`face ds`) unless what it would cover is `face closed`, its speaker's last
 // portrait (`face portrait`), the KH2 motion's ranges (id 23) --, the motion's triggers passed (4 a default, 5 the file's
@@ -263,7 +319,7 @@ void play_face(Model &m)
 // `held <joint> rest`: a weapon made at rest where the bone holding it is at rest (B_EX390's baked keyblade bones and
 // W_EX010's bone 2), so it moves as that bone has moved from rest. `root` is the game's weapon frame, the `weapon`
 // line's turn on the bone; the joint, those above it and those under it not on a node of the game's are carried.
-void hold_on_bone(Model &m, const Mat &root)
+void hold_on_bone(Model &m, const Mat &root, const HoldingBone &holding_bone)
 {
     const auto held =
         std::find_if(m.joints.begin(), m.joints.end(), [&](const Joint &j) { return j.name == m.held_name; });
@@ -296,10 +352,148 @@ void hold_on_bone(Model &m, const Mat &root)
     }
 }
 
+// --- KHDAYS_MODEL_ALIKE: a draw whose inputs hold ----------------------------------------
+// The game's thread draws its models again every frame, and while a draw's inputs are what they
+// were last time -- the matrices it was sent, the camera and lights it is drawn with, the
+// animations playing on it -- the polygons it sent and its result matrices are what they were too.
+// They are kept per drawn object and sent again (g3d.h khdays_g3d_replay_*), instead of re-posing
+// and re-skinning every mesh. A model with its own cloth or its own clock is never held: its pose
+// moves with time (the cloth's simulation would freeze mid-swing). KHDAYS_MODEL_ALIKE=0 leaves
+// every draw recomputed.
+static int model_alike_on = -1;
+
+static bool model_alike(void)
+{
+    if (model_alike_on < 0) {
+        const char *v = std::getenv("KHDAYS_MODEL_ALIKE");
+        model_alike_on = v != nullptr && std::strcmp(v, "0") == 0 ? 0 : 1;
+    }
+    return model_alike_on != 0;
+}
+
+struct DrawHeld {
+    int valid = 0;
+    const Model *model = nullptr;
+    const void *object = nullptr;
+    std::vector<std::uint8_t> key;
+    KhdaysG3dReplay replay{};
+    std::vector<std::pair<bool, Mat>> results;
+    int has_results = 0;
+    std::uint32_t used = 0;
+};
+static DrawHeld held_draws[8];
+static std::uint32_t held_clock;
+
+static void hold_bytes(std::vector<std::uint8_t> &key, const void *data, std::size_t n)
+{
+    const auto *bytes = static_cast<const std::uint8_t *>(data);
+    key.insert(key.end(), bytes, bytes + n);
+}
+
+/* Everything one draw asks of the game and the 3D state, as one flat key. */
+static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const float pos[16], const float vecm[16],
+                           const float proj[16])
+{
+    const std::size_t nodes = m.node_rest_inverse.size();
+    key.clear();
+    hold_bytes(key, &nodes, sizeof(nodes));
+    if (nodes > 0) {
+        hold_bytes(key, node_sent.data(), nodes);
+        hold_bytes(key, node_matrix.data(), nodes * sizeof(Mat));
+    }
+    hold_bytes(key, pos, 16 * sizeof(float));
+    hold_bytes(key, vecm, 16 * sizeof(float));
+    hold_bytes(key, proj, 16 * sizeof(float));
+    const int given = posed_projection != nullptr;
+    hold_bytes(key, &given, sizeof(given));
+    if (given) {
+        hold_bytes(key, posed_projection, 16 * sizeof(float));
+    }
+    hold_bytes(key, &posed_hidden, sizeof(posed_hidden));
+    hold_bytes(key, &m.frames, sizeof(m.frames));
+    hold_bytes(key, &m.face_portrait, sizeof(m.face_portrait));
+    hold_bytes(key, &dialogue_speaker, sizeof(dialogue_speaker));
+    hold_bytes(key, &dialogue_typing, sizeof(dialogue_typing));
+    hold_bytes(key, &dialogue_typed, sizeof(dialogue_typed));
+    /* the face it plays resolves with time (talking expires six VBlanks after the typing
+     * stopped): hold what it resolves to now, not the clock that resolves it */
+    const bool talking =
+        dialogue_typing && khdays_events_vblank_count() - dialogue_typed <= 6U &&
+        std::find(m.face.speakers.begin(), m.face.speakers.end(), dialogue_speaker) != m.face.speakers.end();
+    hold_bytes(key, &talking, sizeof(talking));
+    for (const Playing &p : playing) {
+        hold_bytes(key, p.name.data(), p.name.size());
+        hold_bytes(key, &p.frame, sizeof(p.frame));
+        hold_bytes(key, &p.ratio, sizeof(p.ratio));
+        hold_bytes(key, &p.frames, sizeof(p.frames));
+    }
+    const std::size_t plays = playing.size();
+    hold_bytes(key, &plays, sizeof(plays));
+    for (const std::string &s : materials_playing) {
+        hold_bytes(key, s.data(), s.size());
+    }
+    const std::size_t textures = materials_playing.size();
+    hold_bytes(key, &textures, sizeof(textures));
+    hold_bytes(key, &material, sizeof(material));
+    const std::uint64_t print = khdays_g3d_draw_fingerprint();
+    hold_bytes(key, &print, sizeof(print));
+    float side_x = 0.0F, side_y = 0.0F;
+    const int cull = khdays_g3d_mod_cull_sides(&side_x, &side_y);
+    hold_bytes(key, &cull, sizeof(cull));
+    hold_bytes(key, &side_x, sizeof(side_x));
+    hold_bytes(key, &side_y, sizeof(side_y));
+    const unsigned no_culling = khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING;
+    hold_bytes(key, &no_culling, sizeof(no_culling));
+    const int shadow_sprite = khdays_shadow_has_sprite();
+    hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
+}
+
 void draw(Model &m)
 {
+    const unsigned long long pose_at = khdays_phase_start(); // KHDAYS_PROFILE (phases.h)
     float pos[16], vecm[16], proj_f[16];
     khdays_g3d_matrices(pos, vecm, proj_f);
+    DrawHeld *held_draw = nullptr;
+    if (model_alike() && m.secondary == nullptr && !m.own_motion && offline_joints == nullptr &&
+        posed_now == nullptr) {
+        static std::vector<std::uint8_t> key;
+        draw_alike_key(key, m, pos, vecm, proj_f);
+        DrawHeld *slot = nullptr;
+        for (DrawHeld &h : held_draws) {
+            if (h.valid && h.object == drawn_object && h.model == &m) {
+                slot = &h;
+                break;
+            }
+        }
+        if (slot == nullptr) {
+            slot = &held_draws[0];
+            for (DrawHeld &h : held_draws) {
+                if (h.used < slot->used) {
+                    slot = &h;
+                }
+            }
+            khdays_g3d_replay_free(&slot->replay);
+            slot->valid = 0;
+            slot->object = nullptr;
+            slot->model = nullptr;
+        }
+        slot->used = ++held_clock;
+        if (slot->valid && slot->key == key) {
+            // what it sent stands again, its result matrices with it
+            ++m.draws;
+            khdays_g3d_replay_put(&slot->replay);
+            if (slot->has_results && drawn_object != nullptr) {
+                node_results[drawn_object] = slot->results;
+            }
+            khdays_phase_end(KHDAYS_PHASE_MODEL_POSE, pose_at);
+            return;
+        }
+        khdays_g3d_replay_mark(&slot->replay);
+        slot->key = key;
+        held_draw = slot;
+    }
+    if (posed_projection != nullptr)
+        std::copy(posed_projection, posed_projection + 16, proj_f);
     Mat proj;
     std::copy(proj_f, proj_f + 16, proj.begin());
     const std::size_t nodes = m.node_rest_inverse.size();
@@ -311,8 +505,24 @@ void draw(Model &m)
         if (node_sent[g] && first < 0)
             first = static_cast<int>(g);
     }
-    if (first < 0)
+    // a draw that poses nothing leaves no joints of its own for what the game attaches (result_matrix): the game's own
+    // result matrices answer, so a weapon reading the hand goes where the game puts it, not where it was last drawn
+    const auto skipped = [&] {
+        if (drawn_object != nullptr)
+            node_results.erase(drawn_object);
+    };
+    if (first < 0) {
+        skipped();
         return;
+    }
+    // a model the game hides by scaling it to nothing (the boss Saix's claymore not shown, Ov259_SwapShells): nothing
+    {
+        const Mat &at = node_matrix[static_cast<std::size_t>(first)];
+        if (length({at[0], at[1], at[2]}) + length({at[4], at[5], at[6]}) + length({at[8], at[9], at[10]}) < 1e-6F) {
+            skipped();
+            return;
+        }
+    }
     std::vector<char> done(nodes, 0);
     for (std::size_t pass = 0; pass <= nodes; ++pass) {
         for (std::size_t g = 0; g < nodes; ++g) {
@@ -332,6 +542,23 @@ void draw(Model &m)
             done[g] = 1;
         }
     }
+    // `game_scale` k: the game's skeleton k times larger about the actor's origin O (its first node's): each node's
+    // D(p) = O + k (D(p / k) - O), its turn kept, its translation k t + (1 - k) O (node_rest_place scaled at load)
+    if (m.game_scale != 1.0F) {
+        const float s = m.game_scale;
+        const Mat o = node_move[static_cast<std::size_t>(first)];
+        for (Mat &dg : node_move)
+            for (std::size_t c = 12; c < 15; ++c)
+                dg[c] = s * dg[c] + (1.0F - s) * o[c];
+    }
+    if (m.upright)
+        stand_upright(m, static_cast<std::size_t>(first));
+    if (!m.plant_feet.empty())
+        plant_feet(m, static_cast<std::size_t>(first));
+    if (!m.hip_gain.empty())
+        hip_motion(m, static_cast<std::size_t>(first));
+    if (m.upright)
+        feet_on_floor(m, static_cast<std::size_t>(first));
     const Mat &root = node_move[static_cast<std::size_t>(first)];
     // the session log's diagnosis: how many of its nodes a draw sends (the first draws, by
     // frame: several in one frame are draws of parts), and at two moments each node's
@@ -393,9 +620,10 @@ void draw(Model &m)
     const Mat scaled_root = mul(root, scale);
 
     // each joint, parents first; `ds_pose` turns by the game's animation with the most weight that plays no
-    // KH2 motion (its own lines, else the default's)
+    // KH2 motion (its own lines, else the default's); in the limit look, its own set (`ds_pose ... limit`)
     std::vector<const Mat *> ds_turn(m.joints.size(), nullptr);
-    if (!m.ds_turns.empty()) {
+    const auto &ds_turns = !m.ds_turns_limit.empty() && limit_plays(m) ? m.ds_turns_limit : m.ds_turns;
+    if (!ds_turns.empty()) {
         const Playing *game_anim = nullptr;
         for (const Playing &p : playing) {
             const auto s = m.kh2_sections.find(p.name);
@@ -404,10 +632,10 @@ void draw(Model &m)
             if (!kh2 && (game_anim == nullptr || p.ratio > game_anim->ratio))
                 game_anim = &p;
         }
-        auto turns = game_anim != nullptr ? m.ds_turns.find(game_anim->name) : m.ds_turns.end();
-        if (turns == m.ds_turns.end())
-            turns = m.ds_turns.find("");
-        if (turns != m.ds_turns.end())
+        auto turns = game_anim != nullptr ? ds_turns.find(game_anim->name) : ds_turns.end();
+        if (turns == ds_turns.end())
+            turns = ds_turns.find("");
+        if (turns != ds_turns.end())
             for (const auto &[j, turn] : turns->second)
                 ds_turn[j] = &turn;
     }
@@ -422,11 +650,31 @@ void draw(Model &m)
             const Mat &dg = node_move[static_cast<std::size_t>(joint.node)];
             if (joint.placed) { // on the game's node itself (its offset turned as the node is)
                 const auto &at = m.node_rest_place[static_cast<std::size_t>(joint.node)];
-                return place(point(dg, {at[0] + joint.place_offset[0], at[1] + joint.place_offset[1],
-                                        at[2] + joint.place_offset[2]}),
-                             dg, joint.correction, joint.head);
+                auto where = point(
+                    dg, {at[0] + joint.place_offset[0], at[1] + joint.place_offset[1], at[2] + joint.place_offset[2]});
+                if (joint.rides >= 0) {
+                    const auto r = static_cast<std::size_t>(joint.rides);
+                    const auto by = static_cast<std::size_t>(m.joints[r].node);
+                    const auto bone = point(joint_place[r], m.joints[r].head),
+                               node = point(node_move[by], m.node_rest_place[by]);
+                    for (std::size_t c = 0; c < 3; ++c)
+                        where[c] += bone[c] - node[c];
+                }
+                return place(where, dg, joint.correction, joint.head);
             }
-            return place(point(parent != nullptr ? *parent : dg, joint.head), dg, joint.correction, joint.head);
+            if (joint.travels) { // a mod's character's: carried, then moved as its node travels, at its size
+                const auto &at_rest = m.node_rest_place[static_cast<std::size_t>(joint.node)];
+                const Mat &from =
+                    joint.travel_from >= 0 ? node_move[static_cast<std::size_t>(joint.travel_from)] : root;
+                const auto now = point(dg, at_rest), carried = point(from, at_rest);
+                auto at = point(parent != nullptr ? *parent : root, joint.head);
+                for (std::size_t c = 0; c < 3; ++c)
+                    at[c] += joint.size * (now[c] - carried[c]);
+                return place(at, dg, joint.correction, joint.head);
+            }
+            const Mat on_node =
+                place(point(parent != nullptr ? *parent : dg, joint.head), dg, joint.correction, joint.head);
+            return ds_turn[j] != nullptr ? mul(on_node, *ds_turn[j]) : on_node; // `ds_pose rotate` on top
         }
         const Mat &carried = parent != nullptr ? *parent : root;
         return ds_turn[j] != nullptr ? mul(carried, *ds_turn[j]) : carried;
@@ -435,6 +683,8 @@ void draw(Model &m)
         joint_place[j] = pose(j);
     if (m.spine.end >= 0)
         bend_spine(m, pose);
+    if (m.lower_hips > 0.0F)
+        lower_hips(m, root);
     for (const auto &limb : m.limbs) {
         bool placed = false;
         for (const int j : limb.joints)
@@ -454,6 +704,9 @@ void draw(Model &m)
     }
     if (!m.hands.empty())
         pose_hands(m);
+    for (std::size_t j = 0; j < m.joints.size(); ++j)
+        if (m.joints[j].after_rides)
+            joint_place[j] = pose(j);
     for (std::size_t j = 0; j < m.joints.size(); ++j) {
         const Joint &joint = m.joints[j];
         const Mat *w = moved_world(joint, moved);
@@ -462,13 +715,13 @@ void draw(Model &m)
     // bones.txt's `held`: a weapon's bones from its root to the weapon itself where the body holding it puts them
     // (its `weapon_motions` pose, from the frame the game draws the weapon at), the bones under them carried
     // (a chain, for the cloth); a body unseen for a second leaves the model as the game's nodes place it
-    const u32 held_now = khdays_events_vblank_count();
-    const bool on_bone =
-        !m.held_name.empty() && m.held_rest && (m.held_own_turn || held_now - holding_bone.vblank < 60U);
+    const Holder *held_by = m.held_name.empty() ? nullptr : holder_for(m); // its body's hold
+    const bool on_bone = !m.held_name.empty() && m.held_rest && (m.held_own_turn || held_by != nullptr);
     if (on_bone) {
-        hold_on_bone(m, root);
-    } else if (!m.held_name.empty() && !m.held_rest && !held_weapon.pose.empty() &&
-               held_now - held_weapon.vblank < 60U) {
+        static const HoldingBone none;
+        hold_on_bone(m, root, held_by != nullptr ? held_by->bone : none);
+    } else if (held_by != nullptr && !m.held_rest && !held_by->weapon.pose.empty()) {
+        const HeldWeapon &held_weapon = held_by->weapon;
         if (m.held_bone.size() != m.joints.size()) { // the held joint and those above it, by their KH2 bones
             m.held_bone.assign(m.joints.size(), -1);
             for (std::size_t j = 0; j < m.joints.size(); ++j)
@@ -481,12 +734,13 @@ void draw(Model &m)
         }
         Mat by = kIdentity;
         by[0] = by[5] = by[10] = m.scale;
+        const Mat &on = m.held_body ? held_weapon.frame : root;
         std::vector<char> moved_joint(m.joints.size(), 0);
         for (std::size_t j = 0; j < m.joints.size(); ++j) {
             const int b = m.held_bone[j], parent = m.joints[j].parent;
             if (b >= 0 && static_cast<std::size_t>(b) < held_weapon.pose.size()) {
-                skin[j] = mul(mul(root, mul(held_weapon.from_game, held_weapon.pose[static_cast<std::size_t>(b)])),
-                              mul(by, m.joints[j].inverse_bind));
+                skin[j] = mul(mul(on, mul(held_weapon.from_game, held_weapon.pose[static_cast<std::size_t>(b)])),
+                              mul(m.held_onto, mul(by, m.joints[j].inverse_bind)));
                 moved_joint[j] = 1;
             } else if (m.joints[j].node < 0 && parent >= 0 && moved_joint[static_cast<std::size_t>(parent)]) {
                 skin[j] = skin[static_cast<std::size_t>(parent)];
@@ -497,17 +751,30 @@ void draw(Model &m)
     // KH2 motions on the game's root node (its first: roxas_R, never animated), whatever bone 0 follows
     face_motion = {};
     kh2_game_share = 1.0F;
+    kh2_own_share = kh2_retargeted_share = 0.0F;
     kh2_pose_cut = false;
     kh2_played.clear();
     kh2_weapon_pose.clear();
     kh2_weapon_share = 1.0F;
     if (m.kh2_motions && !m.kh2_sections.empty())
         play_kh2(m, scaled_root);
+    if (posed_now != nullptr)
+        pose_given(m, scaled_root);
     play_face(m);
     // bones.txt's `twist`: those joints (and the ones under them) turned with the other joint's twist, before the
     // cloth reads the pose
     for (const Twist &t : m.twists) {
         namespace kh2 = khdays::assets::kh2;
+        // the KH2 motions' share that already turns the joint (KH2 authors its cuff's twist), left out
+        const std::size_t kb = t.joint < m.kh2_bone.size() && m.kh2_bone[t.joint] >= 0
+                                   ? static_cast<std::size_t>(m.kh2_bone[t.joint])
+                                   : m.kh2_retarget_keyed.size();
+        const float keyed =
+            kh2_own_share +
+            (kb < m.kh2_retarget_keyed.size() && m.kh2_retarget_keyed[kb] != 0 ? kh2_retargeted_share : 0.0F);
+        const float share = t.share * std::clamp(1.0F - keyed, 0.0F, 1.0F);
+        if (!(share > 0.0F))
+            continue;
         const auto rest = [&](std::size_t j) { return inverse(m.joints[j].inverse_bind); };
         const auto now = [&](std::size_t j) { return mul(skin[j], rest(j)); };
         if (t.swing) {
@@ -522,7 +789,7 @@ void draw(Model &m)
                                                           way, kept, -khdays::models::hand_dot(way, kept))));
             }
             const auto toward = khdays::models::hand_unit(khdays::models::hand_add(
-                khdays::models::hand_add({0.0F, 0.0F, 0.0F}, kept, 1.0F - t.share), gone, t.share));
+                khdays::models::hand_add({0.0F, 0.0F, 0.0F}, kept, 1.0F - share), gone, share));
             const Mat at = now(t.joint);
             const Mat turn = turned_onto({at[12], at[13], at[14]}, kept, toward);
             for (const std::size_t j : t.turned)
@@ -530,12 +797,25 @@ void draw(Model &m)
             continue;
         }
         const Mat parent_rest = rest(t.parent), parent_now = now(t.parent), to = now(t.to);
-        const float angle = t.share * kh2::twist_about(parent_rest, rest(t.by), parent_now, now(t.by), t.axis);
+        const float angle = share * kh2::twist_about(parent_rest, rest(t.by), parent_now, now(t.by), t.axis);
         const Mat turn = kh2::twist_turn(parent_rest, parent_now, t.axis, angle, {to[12], to[13], to[14]});
         for (const std::size_t j : t.turned)
             skin[j] = mul(turn, skin[j]);
     }
     pose_cuffs(m);
+    if (offline_joints != nullptr) { // khdays_models_offline_pose: the pose up to the cloth, and no more
+        Mat unscale = kIdentity;
+        unscale[0] = unscale[5] = unscale[10] = m.scale > 0.0F ? 1.0F / m.scale : 1.0F;
+        offline_joints->clear();
+        offline_bones->clear();
+        for (std::size_t j = 0; j < m.joints.size(); ++j) {
+            offline_joints->push_back(mul(mul(skin[j], inverse(m.joints[j].inverse_bind)), unscale));
+            offline_bones->push_back(j < m.kh2_bone.size() ? m.kh2_bone[j] : -1);
+        }
+        return;
+    }
+    khdays_phase_end(KHDAYS_PHASE_MODEL_POSE, pose_at);
+    const unsigned long long cloth_at = m.secondary ? khdays_phase_start() : 0;
     // secondary motion over the finished pose (the game's or the KH2 motions', blended), before skinning
     if (m.secondary) {
         khdays::secondary::DrawInput in;
@@ -559,6 +839,8 @@ void draw(Model &m)
         }
         khdays::secondary::apply_model_secondary(*m.secondary, in, skin);
     }
+    khdays_phase_end(KHDAYS_PHASE_MODEL_CLOTH, cloth_at);
+    const unsigned long long pose_more = khdays_phase_start();
     // a joint's frame as drawn, without bones.txt's `scale`: what the game attaches to it keeps the game's size
     Mat unscale = kIdentity;
     unscale[0] = unscale[5] = unscale[10] = m.scale > 0.0F ? 1.0F / m.scale : 1.0F;
@@ -572,29 +854,148 @@ void draw(Model &m)
     const float weapon_share = m.weapon_motions && !kh2_weapon_pose.empty() ? kh2_weapon_share : kh2_game_share;
     const auto hold = [&](std::size_t j, std::size_t g) {
         const Mat turn = g < m.kh2_weapon_turn.size() ? m.kh2_weapon_turn[g] : kIdentity;
-        holding_bone = {inverse(turn), inverse(m.joints[j].inverse_bind), khdays_events_vblank_count()};
+        Holder &holder = holder_of(m);
+        HeldWeapon &held_weapon = holder.weapon;
+        holder.bone = {inverse(turn), inverse(m.joints[j].inverse_bind), khdays_events_vblank_count()};
         if (!m.weapon_motions || static_cast<std::size_t>(m.weapon_blade) >= weapon_pose.size())
             return mul(joint_frame(j), turn);
         const auto b = static_cast<std::size_t>(m.weapon_blade);
-        const Mat weapon = mul(weapon_pose[b], mul(inverse(m.weapon_rest[b]), turn));
+        const Mat weapon = m.weapon_days ? mul(weapon_pose[b], m.weapon_days_turn)
+                                         : mul(weapon_pose[b], mul(inverse(m.weapon_rest[b]), turn));
         held_weapon.pose = weapon_pose;
         held_weapon.from_game = inverse(weapon);
+        held_weapon.frame = mul(joint_frame(j), weapon);
+        held_weapon.blade = mul(joint_frame(j), weapon_pose[b]); // frame x from_game x pose, the turns cancelled
         held_weapon.vblank = khdays_events_vblank_count();
-        return mul(joint_frame(j), weapon);
+        return held_weapon.frame;
     };
-    // what the game attaches to a node (its weapons) on the joint a `weapon` line names, as it is drawn:
-    // its saved matrix (MtxFx43, the same space as the nodes') written over
-    for (const auto &[saved, node] : saved_joints) {
-        if (node >= m.kh2_weapon.size() || m.kh2_weapon[node] < 0)
+    // a joint placed on its weapon's own node is already the weapon's frame in every mix, as KH2 hangs a weapon on the
+    // holder's mixed bone: turning it toward the game's again by its share would mix the game's pose in twice
+    const auto own_place = [&](std::size_t j, std::size_t g) {
+        return !m.weapon_motions && m.joints[j].placed && m.joints[j].node == static_cast<int>(g);
+    };
+    // `weapon_model`: where the bone is now for the game's weapon object, which may be drawn before or after the body
+    // this body's holds, one a line in its order, updated in place (their names copied into the same strings); any of
+    // a body unseen for a second dropped, another's kept
+    const auto mine = [&](const WeaponModelHold &h) { return h.owner == &m; };
+    if (!m.weapon_models.empty()) {
+        const u32 now = khdays_events_vblank_count();
+        std::erase_if(weapon_model_holds,
+                      [&](const WeaponModelHold &h) { return h.owner != &m && now - h.vblank >= 60U; });
+        if (static_cast<std::size_t>(std::count_if(weapon_model_holds.begin(), weapon_model_holds.end(), mine)) !=
+            m.weapon_models.size()) {
+            std::erase_if(weapon_model_holds, mine);
+            weapon_model_holds.resize(weapon_model_holds.size() + m.weapon_models.size());
+            for (auto h = weapon_model_holds.end() - static_cast<std::ptrdiff_t>(m.weapon_models.size());
+                 h != weapon_model_holds.end(); ++h)
+                h->owner = &m;
+        }
+    }
+    auto next_hold = weapon_model_holds.begin();
+    for (const WeaponModelLine &w : m.weapon_models) {
+        next_hold = std::find_if(next_hold, weapon_model_holds.end(), mine);
+        WeaponModelHold &held = *next_hold++;
+        held.file = w.file;
+        held.node = w.node;
+        held.vblank = khdays_events_vblank_count();
+        held.on_weapon = w.on_weapon;
+        held.carry = false;
+        held.grip_valid = false;
+        if (w.on_weapon) {
+            held.grip = w.turn;
             continue;
-        const auto j = static_cast<std::size_t>(m.kh2_weapon[node]);
+        }
+        held.hand = joint_frame(static_cast<std::size_t>(w.hand));
+        held.grip = mul(w.rel, w.turn);
+        held.grip_valid = w.joint >= 0 && w.rel_valid;
+        held.kh2_share = std::clamp(1.0F - kh2_game_share, 0.0F, 1.0F);
+        const auto j = static_cast<std::size_t>(w.hand);
+        const int node = m.joints[j].node;
+        held.carry = w.hand_up >= 0 && node >= 0 && static_cast<std::size_t>(node) < node_matrix.size() &&
+                     static_cast<std::size_t>(node) < node_sent.size() &&
+                     node_sent[static_cast<std::size_t>(node)] != 0;
+        if (held.carry) {
+            held.game_hand = node_matrix[static_cast<std::size_t>(node)];
+            held.hand_node = mul(joint_frame(j), m.joints[j].to_node);
+            held.reach = distance(held.hand, joint_frame(static_cast<std::size_t>(w.hand_up)));
+        }
+    }
+    // `weapon <node> hand <bone>`: the game's frame for what it attaches there, carried by the KH2 hand as the game's
+    // hand node carries it, so it stays in the fist in KH2 motions; one the game sends away from its hand (a throw)
+    // is only moved by how far the KH2 hand stands from the game's, from 0.6 to 1.5 forearms away, so a knife metres
+    // off does not swing round as the hand turns
+    const auto carried = [&](std::size_t g, const Mat &game) {
+        const auto j = static_cast<std::size_t>(m.kh2_weapon_hand[g]);
+        const auto up = static_cast<std::size_t>(m.kh2_weapon_hand_up[g]);
+        const Mat &game_hand = node_matrix[static_cast<std::size_t>(m.joints[j].node)];
+        const Mat hand = mul(joint_frame(j), m.joints[j].to_node); // the game's hand node where the KH2 hand is
+        const Mat forearm = joint_frame(up), kh2_hand = joint_frame(j);
+        return khdays::models::let_go(mul(hand, mul(inverse(game_hand), game)), game, game_hand, apart(hand, game_hand),
+                                      distance(kh2_hand, forearm));
+    };
+    // `weapon ... thrown`: held at the line's frame while the game keeps the weapon in its grip; the further the game
+    // sends it from there (from 0.6 to 1.5 forearms, as `hand`), the more it goes where the game puts it, moved by how
+    // far the KH2 hand stands from the game's (`place ... ride`'s), turned as the game turns it
+    const auto thrown = [&](std::size_t g, const Mat &at, const Mat &game) {
+        if (g >= m.kh2_weapon_thrown_hand.size() || m.kh2_weapon_thrown_hand[g] < 0)
+            return at;
+        const auto j = static_cast<std::size_t>(m.kh2_weapon_thrown_hand[g]);
+        const auto up = static_cast<std::size_t>(m.kh2_weapon_thrown_up[g]);
+        const auto hand_node = static_cast<std::size_t>(m.joints[j].node);
+        if (hand_node >= node_matrix.size())
+            return at;
+        const Mat &game_hand = node_matrix[hand_node];
+        const Mat hand = mul(joint_frame(j), m.joints[j].to_node), forearm = joint_frame(up);
+        return khdays::models::let_go(at, game, mul(game_hand, m.kh2_weapon_thrown_grip[g]), apart(hand, game_hand),
+                                      distance(hand, forearm));
+    };
+    const auto is_carried = [&](std::size_t g) {
+        return g < m.kh2_weapon_hand.size() && m.kh2_weapon_hand[g] >= 0 &&
+               static_cast<std::size_t>(m.joints[static_cast<std::size_t>(m.kh2_weapon_hand[g])].node) <
+                   node_matrix.size();
+    };
+    // node g's frame where the model's joint carries it: its frame under that joint's node at rest; a mod's character's
+    // as the game moves it under that node now (a weapon node turning in the hand), its place at the joint's size
+    const auto on_joint = [&](std::size_t g) {
+        const auto j = static_cast<std::size_t>(m.node_joint[g]);
+        Mat local = m.node_local[g];
+        if (m.attached_on_joints) {
+            const auto a = static_cast<std::size_t>(m.joints[j].node);
+            local = mul(inverse(mul(node_move[a], inverse(m.node_rest_inverse[a]))),
+                        mul(node_move[g], inverse(m.node_rest_inverse[g])));
+            for (std::size_t c = 12; c < 15; ++c)
+                local[c] *= m.joints[j].size;
+        }
+        return mul(mul(joint_frame(j), m.joints[j].to_node), local);
+    };
+    // a mod's character's hands' weapons at its weapon_scale
+    const auto weapon_sized = [&](std::size_t g, Mat at) {
+        if (g < m.weapon_node.size() && m.weapon_node[g] && m.weapon_scale != 1.0F)
+            for (std::size_t c = 0; c < 11; ++c)
+                at[c] *= m.weapon_scale;
+        return at;
+    };
+    // what the game attaches to a node (its weapons) on the joint a `weapon` line names, as it is drawn, or (a mod's
+    // character's paired skeleton) where the model's joint carries the node: its saved matrix (MtxFx43, the same space
+    // as the nodes') written over
+    for (const auto &[saved, node] : saved_joints) {
+        const bool hand_held = is_carried(node);
+        const bool line = !hand_held && node < m.kh2_weapon.size() && m.kh2_weapon[node] >= 0;
+        if (!hand_held && !line && !(m.attached_on_joints && node < m.node_joint.size() && m.node_joint[node] >= 0))
+            continue;
         s32 fx[12];
         std::memcpy(fx, saved, sizeof(fx)); // the game's own frame for it, as it saved it
         Mat game = kIdentity;
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 3; ++r)
                 game[static_cast<std::size_t>(c * 4 + r)] = static_cast<float>(fx[c * 3 + r]) / 4096.0F;
-        const Mat at = khdays::models::attached_frame(hold(j, node), game, weapon_share);
+        const auto j = line ? static_cast<std::size_t>(m.kh2_weapon[node]) : 0U;
+        const Mat at = weapon_sized(
+            node, hand_held ? carried(node, game)
+                  : !line   ? on_joint(node)
+                  : own_place(j, node)
+                      ? hold(j, node)
+                      : thrown(node, khdays::models::attached_frame(hold(j, node), game, weapon_share), game));
         for (int c = 0; c < 4; ++c)
             for (int r = 0; r < 3; ++r)
                 fx[c * 3 + r] = static_cast<s32>(std::lround(at[static_cast<std::size_t>(c * 4 + r)] * 4096.0F));
@@ -633,12 +1034,17 @@ void draw(Model &m)
         auto &results = node_results[drawn_object]; // (forgotten with its object: forget_gone)
         results.assign(nodes, {false, kIdentity});
         for (std::size_t g = 0; g < nodes && g < m.node_joint.size(); ++g) {
-            if (g < m.kh2_weapon.size() && m.kh2_weapon[g] >= 0) {
+            if (is_carried(g) && g < node_matrix.size()) {
+                results[g] = {true, carried(g, node_matrix[g])};
+            } else if (g < m.kh2_weapon.size() && m.kh2_weapon[g] >= 0) {
                 const auto j = static_cast<std::size_t>(m.kh2_weapon[g]);
-                results[g] = {true, khdays::models::attached_frame(hold(j, g), node_matrix[g], weapon_share)};
+                results[g] = {true,
+                              own_place(j, g)
+                                  ? hold(j, g)
+                                  : thrown(g, khdays::models::attached_frame(hold(j, g), node_matrix[g], weapon_share),
+                                           node_matrix[g])};
             } else if (m.node_joint[g] >= 0) {
-                const auto j = static_cast<std::size_t>(m.node_joint[g]);
-                results[g] = {true, mul(mul(joint_frame(j), m.joints[j].to_node), m.node_local[g])};
+                results[g] = {true, on_joint(g)};
             }
         }
     }
@@ -673,10 +1079,23 @@ void draw(Model &m)
     // 31, and a translucent pixel takes no other translucent polygon of the same ID (the DS's rule), so a
     // mod's room, one ID, would show only what it drew first. A material fading
     // further keeps its alpha.
+    khdays_phase_more(KHDAYS_PHASE_MODEL_POSE, pose_more);
+    const unsigned long long skin_at = khdays_phase_start();
     const uint32_t tex = (7u << 26) | (7u << 23) | (7u << 20) | (1u << 17) | (1u << 16); // 1024x1024, repeated
     const uint32_t game_alpha = (material.attr >> 16) & 31u;
+    // what lies wholly past a side of the view is left out (unless [video] culling is off): whole meshes by their
+    // boxes, then triangles
+    float side_x = 0.0F, side_y = 0.0F;
+    const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 &&
+                      khdays_g3d_mod_cull_sides(&side_x, &side_y) != 0;
+    std::size_t left_out = 0;
+    const bool limit = m.limit_meshes && limit_plays(m);
     for (const Mesh &mesh : m.meshes) {
         if (mesh.shadow_sprite && khdays_shadow_has_sprite())
+            continue;
+        if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0)
+            continue; // a part its script hides (1:109)
+        if ((mesh.limit > 0 && !limit) || (mesh.limit < 0 && limit))
             continue;
         // its picture now, and how far its texture has scrolled
         const Mesh::Picture picture = picture_now(mesh, m.frames);
@@ -685,54 +1104,96 @@ void draw(Model &m)
         uint32_t attr = (material.attr & ~0xc0u) | (mesh.double_sided ? 0xc0u : 0x80u);
         if (!picture.translucent && game_alpha >= 30u)
             attr = (attr & ~(31u << 16)) | (31u << 16);
-        clip.resize(mesh.vertices.size());
-        for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-            const auto &v = mesh.vertices[i];
-            std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
-            float total = 0.0F;
-            for (int w = 0; w < 4; ++w) {
-                const float weight = v.weights[static_cast<std::size_t>(w)];
-                if (weight <= 0.0F)
-                    continue;
-                const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
-                const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
-                // a sky stays around the camera: turned with the room, not moved
-                const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
-                const auto n = vec(s, v.normal);
-                for (int c = 0; c < 3; ++c) {
-                    p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
-                    nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
-                }
-                total += weight;
+        // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's
+        // pieces behind and beside the camera)
+        if (cull && mesh.boxed) {
+            const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+            unsigned past = 0xfu;
+            for (std::size_t c = 0; c < 8 && past != 0; ++c) {
+                const auto p = point(s, {(c & 1) != 0 ? mesh.box_high[0] : mesh.box_low[0],
+                                         (c & 2) != 0 ? mesh.box_high[1] : mesh.box_low[1],
+                                         (c & 4) != 0 ? mesh.box_high[2] : mesh.box_low[2]});
+                past &= past_sides(proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
+                                   proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
+                                   proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15], side_x, side_y);
             }
-            if (total <= 0.0F) {
-                p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
-                nrm = vec(unskinned, v.normal);
-            } else if (std::fabs(total - 1.0F) > 1e-4F) {
-                for (int c = 0; c < 3; ++c)
-                    p[static_cast<std::size_t>(c)] /= total;
+            if (past != 0) {
+                khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
+                ++left_out;
+                continue;
             }
-            KhdaysG3dClipVertex &o = clip[i];
-            o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
-            o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
-            o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
-            o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
-            const float ln = length(nrm);
-            float rgb[3];
-            if (ln > 1e-6F) {
-                const float unit[3] = {nrm[0] / ln, nrm[1] / ln, nrm[2] / ln};
-                khdays_g3d_light(&material, unit, rgb);
-            } else {
-                const float up[3] = {0.0F, 0.0F, 0.0F};
-                khdays_g3d_light(&material, up, rgb);
-            }
-            o.r = rgb[0] * static_cast<float>(v.color[0]) / 255.0F;
-            o.g = rgb[1] * static_cast<float>(v.color[1]) / 255.0F;
-            o.b = rgb[2] * static_cast<float>(v.color[2]) / 255.0F;
-            o.s = (v.texcoord[0] + offset[0]) / tex_w * 1024.0F * 16.0F;
-            o.t = (v.texcoord[1] + offset[1]) / tex_h * 1024.0F * 16.0F;
-            o.a = mesh.vertex_alpha == VertexAlpha::blended ? static_cast<float>(v.color[3]) / 255.0F : 1.0F;
         }
+        clip.resize(mesh.vertices.size());
+        clip_past.resize(mesh.vertices.size());
+        // no light on (the material's light bits clear: Days' own): every vertex the material's colour, so
+        // its normal is not skinned (khdays_g3d_light reads it only for a light)
+        const bool lit = (material.attr & 0xfu) != 0;
+        float unlit_rgb[3] = {0.0F, 0.0F, 0.0F};
+        if (!lit) {
+            const float up[3] = {0.0F, 0.0F, 0.0F};
+            khdays_g3d_light(&material, up, unlit_rgb);
+        }
+        // each vertex alone (its skin, place and light): the pieces split with the game's helper thread
+        const auto place = [&](std::size_t from, std::size_t to) {
+            for (std::size_t i = from; i < to; ++i) {
+                const auto &v = mesh.vertices[i];
+                std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
+                float total = 0.0F;
+                for (int w = 0; w < 4; ++w) {
+                    const float weight = v.weights[static_cast<std::size_t>(w)];
+                    if (weight <= 0.0F)
+                        continue;
+                    const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
+                    const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
+                    // a sky stays around the camera: turned with the room, not moved
+                    const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
+                    for (int c = 0; c < 3; ++c)
+                        p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
+                    if (lit) {
+                        const auto n = vec(s, v.normal);
+                        for (int c = 0; c < 3; ++c)
+                            nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
+                    }
+                    total += weight;
+                }
+                if (total <= 0.0F) {
+                    p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
+                    if (lit)
+                        nrm = vec(unskinned, v.normal);
+                } else if (std::fabs(total - 1.0F) > 1e-4F) {
+                    for (int c = 0; c < 3; ++c)
+                        p[static_cast<std::size_t>(c)] /= total;
+                }
+                KhdaysG3dClipVertex &o = clip[i];
+                o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+                o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+                o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+                o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+                clip_past[i] = cull ? static_cast<unsigned char>(past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
+                float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
+                if (lit) {
+                    const float ln = length(nrm);
+                    if (ln > 1e-6F) {
+                        const float unit[3] = {nrm[0] / ln, nrm[1] / ln, nrm[2] / ln};
+                        khdays_g3d_light(&material, unit, rgb);
+                    } else {
+                        const float up[3] = {0.0F, 0.0F, 0.0F};
+                        khdays_g3d_light(&material, up, rgb);
+                    }
+                }
+                o.r = rgb[0] * static_cast<float>(v.color[0]) / 255.0F;
+                o.g = rgb[1] * static_cast<float>(v.color[1]) / 255.0F;
+                o.b = rgb[2] * static_cast<float>(v.color[2]) / 255.0F;
+                o.s = (v.texcoord[0] + offset[0]) / tex_w * 1024.0F * 16.0F;
+                o.t = (v.texcoord[1] + offset[1]) / tex_h * 1024.0F * 16.0F;
+                o.a = mesh.vertex_alpha == VertexAlpha::blended ? static_cast<float>(v.color[3]) / 255.0F : 1.0F;
+            }
+        };
+        khdays_split(
+            [](void *ctx, int from, int to) {
+                (*static_cast<decltype(place) *>(ctx))(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
+            },
+            const_cast<void *>(static_cast<const void *>(&place)), static_cast<int>(mesh.vertices.size()), 256);
         // the session log's diagnosis: where the mesh falls on the screen (x/w and y/w: -1..1
         // the view), and how near (w)
         if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600) && !clip.empty()) {
@@ -763,16 +1224,48 @@ void draw(Model &m)
                 }()
                     .c_str());
         }
+        // each triangle, but one wholly past a side of the view (its corners all past the same one): counted, not made
+        std::uint32_t past_view = 0;
         for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+            uint32_t tri_attr;
+            if (!triangle_attr(mesh, t, attr, tri_attr))
+                continue;
+            if ((clip_past[mesh.indices[t]] & clip_past[mesh.indices[t + 1]] & clip_past[mesh.indices[t + 2]]) != 0) {
+                ++past_view;
+                continue;
+            }
+            if (past_view != 0) {
+                khdays_g3d_mod_skip(tri_attr, past_view);
+                past_view = 0;
+            }
             const KhdaysG3dClipVertex tri[3] = {clip[mesh.indices[t]], clip[mesh.indices[t + 1]],
                                                 clip[mesh.indices[t + 2]]};
-            uint32_t tri_attr;
-            if (triangle_attr(mesh, t, attr, tri_attr))
-                khdays_g3d_mod_polygon(tri, 3, tri_attr, tex, picture.replacement,
-                                       picture.translucent || mesh.vertex_alpha == VertexAlpha::blended, mesh.sky);
+            khdays_g3d_mod_polygon(tri, 3, tri_attr, tex, picture.replacement,
+                                   picture.translucent || mesh.vertex_alpha == VertexAlpha::blended, mesh.sky);
         }
+        if (past_view != 0)
+            khdays_g3d_mod_skip(attr, past_view);
     }
+    if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
+        khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,
+                   left_out, m.meshes.size());
     khdays_g3d_set_clip_owner(0);
+    khdays_phase_end(KHDAYS_PHASE_MODEL_SKIN, skin_at);
+    if (held_draw != nullptr) {
+        // what this draw asked and what it sent, kept for the frames its inputs hold
+        held_draw->model = &m;
+        held_draw->object = drawn_object;
+        if (drawn_object != nullptr) {
+            const auto found = node_results.find(drawn_object);
+            held_draw->has_results = found != node_results.end();
+            if (held_draw->has_results) {
+                held_draw->results = found->second;
+            }
+        } else {
+            held_draw->has_results = 0;
+        }
+        held_draw->valid = khdays_g3d_replay_take(&held_draw->replay);
+    }
 }
 
 // Whether `path` (a mod's model replacing `name`, `mi/wd/wd_<code>#<member>/mdl/<model>`)
@@ -853,6 +1346,19 @@ using namespace khdays::model_parts;
 extern "C" void khdays_walk_model_draw(unsigned model_resource); /* runtime/input/walk.h */
 extern "C" void khdays_walk_model_draw_end(void);
 
+// KH2's lights a boss's script has on (runtime/kh2_enemies/shell.h khdays_kh2_enemies_light), for the draw begun: a
+// mission world's room takes the room's colour, the other models the objects', KH2's corridors none (their colours an
+// effect's)
+namespace {
+bool lit = false;
+float light_room[3], light_objects[3];
+
+void light_tint(const float rgb[3])
+{
+    khdays_g3d_set_tint(rgb[0], rgb[1], rgb[2]);
+}
+} // namespace
+
 extern "C" void khdays_models_draw_begin(const void *resource, const void *render_obj)
 {
     if (render_obj != nullptr)
@@ -861,6 +1367,9 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         forget_gone(khdays_events_vblank_count());
         begun_object = render_obj;
         khdays_g3d_draw_begin(resource); /* the polygons' key */
+        lit = khdays_kh2_enemies_light(light_room, light_objects) != 0;
+        if (lit)
+            light_tint(light_objects);
         if (resource != nullptr) {
             khdays_walk_model_draw(KHDAYS_REF(resource)); /* the Walk mod: the player's weapon to the hand */
         }
@@ -880,11 +1389,63 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     if (resource == nullptr) {
         return;
     }
+    corridor_drawn = khdays_kh2_corridors_begin(resource, render_obj) != 0;
+    if (corridor_drawn) {
+        if (lit)
+            khdays_g3d_set_tint(1.0F, 1.0F, 1.0F);
+        return; /* KH2's corridor drawn in its place, with or without HD graphics */
+    }
+    kh2_enemy_drawn = khdays_kh2_enemies_draw_begin(resource, render_obj) != 0;
+    if (kh2_enemy_drawn) {
+        return; /* a KH2 enemy drawn in its place */
+    }
     const char *file = nullptr;
     u32 offset = 0, run = 0;
     if (!khdays_origin_of_ram(KHDAYS_REF(resource), &file, &offset, &run)) { // its DS address
         return;
     }
+    // a `weapon_model` line's weapon, its body drawn lately: its node of the line's name, placed in khdays_models_node_placed
+    weapon_model_nodes.clear();
+    for (std::size_t h = 0; h < weapon_model_holds.size(); ++h) {
+        const WeaponModelHold &hold = weapon_model_holds[h];
+        if (khdays_events_vblank_count() - hold.vblank >= 60U || std::strstr(file, hold.file.c_str()) == nullptr)
+            continue;
+        // its node of the line's name, from the model's node dictionary: NNSG3dResMdl's nodeInfo at +0x40, an
+        // NNSG3dResDict (numEntry at +1, ofsEntry at +6), its entries' header's ofsName at +2, names 16 bytes each
+        // (the SDK's layout, include/nnsys/g3d.h; checked on Zexion's books). The file's other models (pages,
+        // effects, swing traces) have no such node and are left alone
+        int index = -1;
+        const u32 mdl = KHDAYS_REF(resource), dict = mdl + 0x40U;
+        if (khdays_game_ram(mdl) && khdays_game_ram(dict + 8U)) {
+            const u32 count = *static_cast<const std::uint8_t *>(KHDAYS_W(dict + 1U));
+            const u32 header = dict + *static_cast<const std::uint16_t *>(KHDAYS_W(dict + 6U));
+            const u32 names =
+                khdays_game_ram(header + 4U) ? header + *static_cast<const std::uint16_t *>(KHDAYS_W(header + 2U)) : 0U;
+            // the line's node, or any of its names separated by commas (Demyx's sitars name theirs two ways)
+            const std::string wanted = "," + hold.node + ",";
+            for (u32 i = 0; names != 0U && i < count && khdays_game_ram(names + 16U * i + 15U); ++i) {
+                const char *text = static_cast<const char *>(KHDAYS_W(names + 16U * i));
+                if (wanted.find("," + std::string(text, strnlen(text, 16)) + ",") != std::string::npos) {
+                    index = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (index >= 0)
+            weapon_model_nodes.emplace_back(index, h);
+        static std::set<std::string> told; // once a model and line: whether the model carries the line's node
+        if (told.size() < 512 && told.insert(std::string(file) + "@" + std::to_string(offset) + " " + hold.node).second)
+            khdays_log("models: weapon_model %s@%x: %s", file, offset,
+                       index >= 0
+                           ? ("node " + hold.node + " is " + std::to_string(index) + ": placed by the body").c_str()
+                           : ("no node " + hold.node + ": left as the game draws it").c_str());
+    }
+    if (std::strstr(file, "mi/wd/wd_") != nullptr && khdays_kh2_enemies_map_hidden() != 0) {
+        room_hidden = true;
+        return; /* the map hidden by a KH2 enemy's script: its matrices sent, nothing drawn */
+    }
+    if (lit && std::strstr(file, "mi/wd/wd_") != nullptr)
+        light_tint(light_room);
     // HD off: only a mission world's rooms and the mods' characters (their own folders, ba/ch/c<number>/)
     if (!hd && std::strstr(file, "mi/wd/wd_") == nullptr && std::strncmp(file, "ba/ch/c", 7) != 0) {
         return;
@@ -895,6 +1456,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     if (it == models.end()) {
         char name[160], relative[200], path[260];
         std::unique_ptr<Model> loaded;
+        bool importing = false; // its file still read on a worker: the game's drawn till it is (no hitch)
         const bool named = khdays_names_model(file, offset, name, sizeof(name)) != 0;
         if (named && khdays_characters_model(name, path, sizeof(path))) {
             loaded = load(name, path, file, offset);
@@ -913,7 +1475,10 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
-                    loaded = load(name, path, file, offset);
+                    if (!load_ahead(key, name, path, file, offset, loaded)) {
+                        importing = true;
+                        break;
+                    }
                     if (loaded && room_of_replaced_world(name, path)) {
                         loaded->room = true;
                         khdays_log(
@@ -923,13 +1488,16 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                     break;
                 }
             }
-            if (tracing()) {
+            if (tracing() && !importing) {
                 std::fprintf(stderr, "models: %s drawn%s\n", name, loaded ? ", replaced" : "");
             }
         }
-        it = models.emplace(key, std::move(loaded)).first;
+        if (!importing)
+            it = models.emplace(key, std::move(loaded)).first;
     }
-    active = it->second.get();
+    active = it != models.end() ? it->second.get() : nullptr;
+    if (lit && active != nullptr && active->room)
+        light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {
         active = nullptr;
     }
@@ -942,6 +1510,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     }
     if (active != nullptr) {
         shapes = 0;
+        limit_shape_drawn = false;
         node_matrix.assign(active->node_rest_inverse.size(), kIdentity);
         node_sent.assign(active->node_rest_inverse.size(), 0);
         saved_joints.clear();
@@ -977,6 +1546,8 @@ extern "C" void khdays_models_draw_animation(unsigned animation)
 
 extern "C" void khdays_models_node(unsigned node, int sent)
 {
+    if (corridor_drawn && depth == 1 && sent)
+        khdays_kh2_corridors_node(node);
     if (active == nullptr || !sent || node >= node_matrix.size()) {
         return;
     }
@@ -986,12 +1557,113 @@ extern "C" void khdays_models_node(unsigned node, int sent)
     node_sent[node] = 1;
 }
 
+// MTX_MODE 2 (the position and vector matrices), MTX_LOAD_4x4: the DS's rows are these columns
+void load_position(const Mat &m)
+{
+    const uint32_t mode = 2;
+    khdays_g3d_command(0x10, &mode);
+    uint32_t words[16];
+    for (std::size_t i = 0; i < 16; ++i)
+        words[i] = static_cast<uint32_t>(static_cast<int32_t>(std::lround(m[i] * 4096.0F)));
+    khdays_g3d_command(0x16, words);
+}
+
+// A `weapon_model` weapon's node as the game has just placed it (NNSi_G3dFuncSbc_NODEDESC, before its matrix is stored
+// for what hangs from it): the game's grip (that matrix) and KH2's (the bone on the hand in the KH2 motions), both on the
+// body's hand as drawn, mixed by KH2's share so a fade turns it once from one to the other; its own scale kept. A paired
+// hand first carries the game's place as the game's hand node carries it, as `weapon ... hand`.
+void place_weapon_model(const WeaponModelHold &hold)
+{
+    if (hold.on_weapon) { // the KH2 weapon's bone as the body last drew it, the line's turn on it
+        const Holder *body = holder_of_body(hold.owner);
+        if (body == nullptr)
+            return;
+        float pos[16], vecm[16], proj[16];
+        khdays_g3d_matrices(pos, vecm, proj);
+        Mat out = mul(body->weapon.blade, hold.grip);
+        for (std::size_t c = 0; c < 3; ++c) { // the node's own scale kept, the frame's taken out
+            const float own = length({pos[c * 4], pos[c * 4 + 1], pos[c * 4 + 2]});
+            const float has = length({out[c * 4], out[c * 4 + 1], out[c * 4 + 2]});
+            for (std::size_t e = 0; e < 3; ++e)
+                out[c * 4 + e] *= has > 1e-9F ? own / has : 1.0F;
+        }
+        load_position(out);
+        return;
+    }
+    const float share = hold.kh2_share;
+    const bool kh2 = share > 0.001F && hold.grip_valid;
+    if (!kh2 && !hold.carry)
+        return;
+    float pos[16], vecm[16], proj[16];
+    khdays_g3d_matrices(pos, vecm, proj);
+    Mat game;
+    std::copy(pos, pos + 16, game.begin());
+    if (hold.carry) { // carried by the drawn hand as `weapon ... hand` (let_go)
+        const Mat &game_hand = hold.game_hand, &hand_node = hold.hand_node;
+        float loose = 0.0F;
+        const Mat carried = khdays::models::let_go(mul(hand_node, mul(inverse(game_hand), game)), game, game_hand,
+                                                   apart(hand_node, game_hand), hold.reach, &loose);
+        // KHDAYS_TRACE_MODELS: now and then, how far the game holds it from its hand, how much the carry lets it go,
+        // and how many vblanks old the body's hand is (drawn after the weapon in a frame: one)
+        if (tracing()) {
+            static u32 told = 0;
+            const u32 now = khdays_events_vblank_count();
+            if (now - told >= 10U) {
+                told = now;
+                khdays_log("models: weapon_model %s: %.1f cm from the game's hand (reach %.1f), let go %.2f, hand %u "
+                           "vblanks old, KH2 share %.2f",
+                           hold.node.c_str(), static_cast<double>(distance(game, game_hand) * 100.0F),
+                           static_cast<double>(hold.reach * 100.0F), static_cast<double>(loose), now - hold.vblank,
+                           static_cast<double>(hold.kh2_share));
+            }
+        }
+        game = carried;
+        if (!kh2) {
+            load_position(game);
+            return;
+        }
+    }
+    // each frame's axes made unit, their lengths kept: the hand's (the body's scale) and the weapon's own
+    const auto unit = [](Mat m, std::array<float, 3> &lengths) {
+        for (std::size_t c = 0; c < 3; ++c) {
+            lengths[c] = length({m[c * 4], m[c * 4 + 1], m[c * 4 + 2]});
+            for (std::size_t e = 0; e < 3; ++e)
+                m[c * 4 + e] /= lengths[c] > 1e-9F ? lengths[c] : 1.0F;
+        }
+        return m;
+    };
+    std::array<float, 3> body{}, own{};
+    const Mat hand = unit(hold.hand, body), weapon = unit(game, own);
+    const Mat game_grip = mul(inverse(hand), weapon);
+    Mat kh2_grip = hold.grip; // the hand's own units (the model's metres): the body's scale on its place
+    for (std::size_t e = 0; e < 3; ++e)
+        kh2_grip[12 + e] *= body[0];
+    Mat grip = khdays::models::attached_frame(game_grip, kh2_grip, share);
+    for (std::size_t e = 0; e < 3; ++e)
+        grip[12 + e] = game_grip[12 + e] + (kh2_grip[12 + e] - game_grip[12 + e]) * share;
+    Mat out = mul(hand, grip);
+    for (std::size_t c = 0; c < 3; ++c)
+        for (std::size_t e = 0; e < 3; ++e)
+            out[c * 4 + e] *= own[c];
+    load_position(out);
+}
+
 extern "C" void khdays_models_node_placed(unsigned node, int sent)
 {
-    if (active == nullptr || !active->own || !sent || static_cast<int>(node) != active->own->game_weapon_node)
+    for (const auto &[index, hold] : weapon_model_nodes)
+        if (depth == 1 && sent && static_cast<int>(node) == index && hold < weapon_model_holds.size()) {
+            place_weapon_model(weapon_model_holds[hold]);
+            return;
+        }
+    if (active == nullptr || !active->own || !sent)
         return;
     const OwnSkeleton &o = *active->own;
-    if (o.weapon_bone < 0 || static_cast<std::size_t>(o.weapon_bone) >= o.world_now.size())
+    const OwnSkeleton::Held *held = nullptr;
+    for (const OwnSkeleton::Held &h : o.held) {
+        if (h.game_node == static_cast<int>(node))
+            held = &h;
+    }
+    if (held == nullptr || held->bone < 0 || static_cast<std::size_t>(held->bone) >= o.world_now.size())
         return;
     // the model's place: its first node drawn so far, as the joints' (draw)
     int first = -1;
@@ -1005,7 +1677,9 @@ extern "C" void khdays_models_node_placed(unsigned node, int sent)
     s[0] = s[5] = s[10] = active->scale;
     const Mat root =
         mul(node_matrix[static_cast<std::size_t>(first)], active->node_rest_inverse[static_cast<std::size_t>(first)]);
-    const Mat hand = mul(mul(root, s), mul(o.world_now[static_cast<std::size_t>(o.weapon_bone)], o.weapon_fix));
+    Mat hand = mul(mul(root, s), mul(o.world_now[static_cast<std::size_t>(held->bone)], held->fix));
+    for (std::size_t c = 0; c < 11 && active->weapon_scale != 1.0F; ++c)
+        hand[c] *= active->weapon_scale; // [model] weapon_scale: its weapons at that size
     // MTX_MODE 2 (the position and vector matrices), MTX_LOAD_4x4: the DS's rows are these columns
     const uint32_t mode = 2;
     khdays_g3d_command(0x10, &mode);
@@ -1070,7 +1744,12 @@ extern "C" int khdays_models_result_matrix(const void *render_obj, unsigned node
 
 extern "C" void khdays_models_joint_saved(void *matrix, unsigned node)
 {
-    if (active != nullptr && depth == 1 && node < active->kh2_weapon.size() && active->kh2_weapon[node] >= 0)
+    // a `weapon` line's node, on a KH2 bone or carried by a hand (`weapon ... hand`), or a mod's character's node on
+    // its joint
+    if (active != nullptr && depth == 1 &&
+        ((node < active->kh2_weapon.size() && active->kh2_weapon[node] >= 0) ||
+         (node < active->kh2_weapon_hand.size() && active->kh2_weapon_hand[node] >= 0) ||
+         (active->attached_on_joints && node < active->node_joint.size() && active->node_joint[node] >= 0)))
         saved_joints.emplace_back(matrix, node);
 }
 
@@ -1082,24 +1761,11 @@ extern "C" void khdays_models_joint_saved_at(unsigned matrix, unsigned node)
         khdays_models_joint_saved(KHDAYS_W(matrix), node);
 }
 
-extern "C" int khdays_models_shape(const void *list, unsigned int size)
+namespace {
+// A shape's list with its matrix commands run and its drawing left out: packed words of up to four command
+// numbers, each command's parameters after them in order. 1: left out.
+int matrices_only(const void *list, unsigned int size)
 {
-    if (active == nullptr) {
-        return 0;
-    }
-    if (shapes++ == 0) {
-        khdays_g3d_material(&material);
-    }
-    // a shape of a node the mod's model keeps: the game's own, sent
-    if (!active->kept_lists.empty() && model_start != nullptr && list != nullptr &&
-        active->kept_lists.count(static_cast<std::uint32_t>(static_cast<const unsigned char *>(list) - model_start)) !=
-            0) {
-        return 0;
-    }
-    if (khdays_shadow_sprite_active())
-        return 0; // retain the original flat shadow until its animated replacement is ready
-    // the list's matrix commands run, its drawing left out: packed words of up
-    // to four command numbers, each command's parameters after them in order
     const auto *words = static_cast<const uint32_t *>(list);
     const unsigned int count = list != nullptr ? size / 4U : 0U;
     for (unsigned int i = 0; i < count;) {
@@ -1117,6 +1783,35 @@ extern "C" int khdays_models_shape(const void *list, unsigned int size)
         }
     }
     return 1;
+}
+} // namespace
+
+extern "C" int khdays_models_shape(const void *list, unsigned int size)
+{
+    if (active == nullptr) {
+        if ((kh2_enemy_drawn || room_hidden) && depth == 1)
+            return matrices_only(list, size);
+        if (!corridor_drawn || depth != 1)
+            return 0; /* the game's own (or a draw inside the oval's) */
+        khdays_kh2_corridors_shape();
+        return matrices_only(list, size);
+    }
+    if (shapes++ == 0) {
+        khdays_g3d_material(&material);
+    }
+    if (!active->limit_lists.empty() && model_start != nullptr && list != nullptr &&
+        active->limit_lists.count(static_cast<std::uint32_t>(static_cast<const unsigned char *>(list) - model_start)) !=
+            0)
+        limit_shape_drawn = true;
+    // a shape of a node the mod's model keeps: the game's own, sent
+    if (!active->kept_lists.empty() && model_start != nullptr && list != nullptr &&
+        active->kept_lists.count(static_cast<std::uint32_t>(static_cast<const unsigned char *>(list) - model_start)) !=
+            0) {
+        return 0;
+    }
+    if (khdays_shadow_sprite_active())
+        return 0; // retain the original flat shadow until its animated replacement is ready
+    return matrices_only(list, size);
 }
 
 extern "C" void khdays_models_dialogue_speaker(int portrait)
@@ -1141,6 +1836,7 @@ extern "C" void khdays_models_draw_end(void)
         return;
     }
     khdays_walk_model_draw_end();
+    weapon_model_nodes.clear();
     // its polygons inside the game model's draw: keyed by the draw for the
     // pictures between lists (g3d_interp.c), not among the loose ones, whose
     // number moves with every effect's
@@ -1150,7 +1846,69 @@ extern "C" void khdays_models_draw_end(void)
         node_results.erase(begun_object); /* drawn as the game's: what is attached to it reads the game's nodes */
     }
     khdays_g3d_draw_end();
+    if (lit) {
+        khdays_g3d_set_tint(1.0F, 1.0F, 1.0F);
+        lit = false;
+    }
     active = nullptr;
+    corridor_drawn = false;
+    kh2_enemy_drawn = false;
+    room_hidden = false;
+}
+
+// khdays-secondary-replay's `--days`: one draw of the mod's model for the game model at `file`@`offset`, its nodes at
+// `nodes` (the game's world matrices) and the game playing `animations` (name, frame, share, length in frames), posed by
+// draw() up to the cloth: each joint's frame (model space, unscaled), its KH2 bone (-1 none), and per animation the KH2
+// slot and section it plays (-1 none). False: no mod model for it, or not that many nodes.
+bool khdays_models_offline_pose(const char *file, unsigned offset, const std::vector<std::array<float, 16>> &nodes,
+                                const std::vector<std::tuple<std::string, float, float, float>> &animations,
+                                std::vector<std::array<float, 16>> &joints, std::vector<int> &kh2_bones,
+                                std::vector<std::pair<int, float>> &played)
+{
+    char key[160];
+    std::snprintf(key, sizeof(key), "%s@%x", file, offset);
+    auto it = models.find(key);
+    if (it == models.end()) {
+        char name[160], relative[200], path[260];
+        std::unique_ptr<Model> loaded;
+        if (khdays_names_model(file, offset, name, sizeof(name)) != 0)
+            for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
+                std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
+                if (khdays_mods_find(relative, path, sizeof(path))) {
+                    loaded = load(name, path, file, offset);
+                    break;
+                }
+            }
+        it = models.emplace(key, std::move(loaded)).first;
+    }
+    Model *m = it->second.get();
+    if (m == nullptr || nodes.size() != m->node_rest_inverse.size())
+        return false;
+    active = m;
+    shapes = 1;
+    node_matrix.assign(nodes.begin(), nodes.end());
+    node_sent.assign(nodes.size(), 1);
+    saved_joints.clear();
+    playing.clear();
+    for (const auto &[name, frame, ratio, frames] : animations)
+        playing.push_back({name, frame, ratio, frames});
+    drawn_object = nullptr;
+    drawn_start = kIdentity;
+    drawn_base_kind = 0;
+    drawn_has_camera = false;
+    offline_joints = &joints;
+    offline_bones = &kh2_bones;
+    draw(*m);
+    offline_joints = nullptr;
+    offline_bones = nullptr;
+    active = nullptr;
+    played.clear();
+    for (const auto &a : animations) {
+        const auto it_played = kh2_played.find(std::get<0>(a));
+        played.emplace_back(it_played == kh2_played.end() ? -1 : static_cast<int>(it_played->second.first),
+                            it_played == kh2_played.end() ? -1.0F : it_played->second.second);
+    }
+    return !joints.empty();
 }
 
 namespace {
@@ -1183,6 +1941,22 @@ extern "C" int khdays_models_placed_bounds(const char *path, float low[3], float
         high[c] = m->high[c];
     }
     return 1;
+}
+
+extern "C" int khdays_models_draw_posed(const char *path, const float place[16], const float *projection,
+                                        unsigned int attr, const float *bones, size_t count, unsigned int hidden_parts)
+{
+    std::vector<khdays::assets::kh2::Mat4> pose(count);
+    for (std::size_t b = 0; b < count; ++b)
+        std::copy(bones + 16 * b, bones + 16 * (b + 1), pose[b].begin());
+    posed_now = &pose;
+    posed_projection = projection;
+    posed_hidden = hidden_parts;
+    const int drawn = khdays_models_draw_placed(path, place, attr);
+    posed_now = nullptr;
+    posed_projection = nullptr;
+    posed_hidden = 0;
+    return drawn;
 }
 
 extern "C" int khdays_models_draw_placed(const char *path, const float place[16], unsigned int attr)

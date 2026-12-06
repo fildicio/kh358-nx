@@ -379,6 +379,59 @@ void test_added() {
     expect(refused, "not over the set's own slots");
 }
 
+void test_variants() {
+    // a slot of motions for another object (an entry of type 0x14: KH2's 1:29, Cerberus's for the player): '0010'
+    // with a motion and its attributes, '0011' with another, a third '0010' of no size at the first's offset
+    const auto with_header = [](const Bytes& b) {
+        Bytes m(0x90, 0);
+        m.insert(m.end(), b.begin(), b.end());
+        return m;
+    };
+    const Bytes body = with_header(motion_body(2, {0, 1}, {0.0F, 60.0F}, {}, {}, 4.0F));
+    const Bytes weapon = with_header(motion_body(2, {0, 1}, {0.0F, 60.0F}, {}, {}, 0.0F));
+    const Bytes attributes{0, 1, 4, 0, 10, 0, 1, 1, 46, 0}; // no range, one trigger: an effect (1, 46) at 10
+    // (the third marked as repeating another's data, the type's high half, as KH2's files mark it)
+    Bytes inner =
+        bar({{0x11, bar({{0x09, body}, {0x10, attributes}})}, {0x11, bar({{0x09, weapon}})}, {0x10011, {}}});
+    const auto name = [&inner](std::size_t entry, const char* n) {
+        std::memcpy(inner.data() + 16 + 16 * entry + 4, n, 4);
+    };
+    name(0, "0010");
+    name(1, "0011");
+    name(2, "0010");
+    std::memcpy(inner.data() + 16 + 32 + 8, inner.data() + 16 + 8, 4); // the third at the first's offset
+    const Bytes own = bar({{0x09, with_header(motion_body(2, {0, 1}, {0.0F, 60.0F}, {}, {}, 0.0F))}});
+    const Bytes set = bar({{0x11, own}, {0x14, inner}});
+    const kh2::MotionSet motions(set.data(), set.size());
+    expect(motions.slots() == 2 && motions.motion(0) != nullptr && motions.motion(1) == nullptr &&
+               motions.variants(0).empty(),
+           "the variants' slot has no motion of its own, the set's own slot no variants");
+    const auto& v = motions.variants(1);
+    expect(v.size() == 3 && v[0].name == "0010" && v[1].name == "0011" && v[2].name == "0010", "three, named");
+    expect(v[0].motion && near(v[0].motion->root_motion(0.0F)[12], 4.0F) && v[1].motion &&
+               near(v[1].motion->root_motion(0.0F)[12], 0.0F),
+           "each its own motion");
+    expect(v[2].motion && v[2].attributes && v[2].attributes->triggers.size() == 1 &&
+               v[2].attributes->triggers[0].params == std::vector<std::uint16_t>{46},
+           "the entry of no size read from the sized one at its offset");
+    expect(v[0].own && v[1].own && !v[2].own, "the entries with data of their own, not the repeat");
+    expect(motions.variant(1, "0011") == &v[1] && motions.variant(1, "0010") == &v[0] &&
+               motions.variant(1, "0012") == nullptr && motions.variant(0, "0010") == nullptr,
+           "found by name");
+}
+
+void test_match_by_rest() {
+    // a source of four bones (3 at the root's place, on the root); the target the same places renumbered and one
+    // more: its 1 (on the root, at its place) is the source's 3, not the root itself; its 4 lies by no source bone
+    kh2::MotionSkeleton source, target;
+    source.joints = {bone(-1, 0.0F), bone(0, 10.0F), bone(1, 10.0F), bone(0, 0.0F)};
+    target.joints = {bone(-1, 0.0F), bone(0, 0.0F), bone(0, 10.0F), bone(2, 10.0F), bone(0, 50.0F)};
+    expect(kh2::match_by_rest(source, target) == std::vector<int>{0, 3, 1, 2, -1}, "matched by place and parent");
+    target.joints[2].translation[1] = 10.5F;
+    expect(kh2::match_by_rest(source, target)[2] == 1 && kh2::match_by_rest(source, target, 0.25F)[2] == -1,
+           "within the distance given");
+}
+
 void test_refusals() {
     const Bytes junk{1, 2, 3, 4};
     bool refused = false;
@@ -585,6 +638,67 @@ void test_bad_tables() {
 
 }  // namespace
 
+// A baked motion (MotionRAW, its header's type 1: Demyx's water clones'): two joints, three frames at 30 a second,
+// joint 1 moved 10 * the frame along x, its root moved 100 * the frame; its frame the ticks' nearest, kept within
+// its frames; a header that names more matrices than the file holds leaves the slot empty
+Bytes raw_body(int frames, bool with_root, std::uint32_t matrices_at = 0x60) {
+    Writer w;
+    w.u32(1);
+    w.zeros(0x0C);
+    w.u32(2);  // + 0x10 its joints
+    w.zeros(0x0C);
+    w.u32(static_cast<std::uint32_t>((frames - 1) * 2));  // + 0x20 its length in ticks
+    w.u32(static_cast<std::uint32_t>(frames));            // + 0x24
+    w.u32(matrices_at);                                   // + 0x28
+    w.u32(with_root ? 0x60U + 2U * 64U * static_cast<std::uint32_t>(frames) : 0U);  // + 0x2c
+    w.zeros(0x20);                                        // + 0x30 its bounds
+    w.f32(0.0F);                                          // + 0x50 its start
+    w.f32(static_cast<float>(frames - 1));                // + 0x54 its end
+    w.f32(30.0F);                                         // + 0x58
+    w.f32(0.0F);                                          // + 0x5c
+    const auto matrix = [&w](float x) {
+        for (int i = 0; i < 16; ++i) {
+            w.f32(i == 12 ? x : (i % 5 == 0 ? 1.0F : 0.0F));
+        }
+    };
+    for (int f = 0; f < frames; ++f) {
+        matrix(0.0F);
+        matrix(10.0F * static_cast<float>(f));
+    }
+    if (with_root) {
+        for (int f = 0; f < frames; ++f) {
+            matrix(100.0F * static_cast<float>(f));
+        }
+    }
+    return w.b;
+}
+
+void test_raw() {
+    const Bytes model = two_bones();
+    const Bytes set = in_set(raw_body(3, true));
+    const kh2::MotionSet motions(set.data(), set.size());
+    const kh2::Motion* m = motions.motion(0);
+    expect(m != nullptr && m->raw(), "a baked motion to play");
+    expect(near(m->length_ticks(), 4.0F) && near(m->fps(), 30.0F), "a baked motion's length and frame rate");
+    kh2::MotionPlayer player(kh2::read_motion_skeleton(model.data(), model.size()));
+    for (const auto& [ticks, x] : std::vector<std::pair<float, float>>{{0.0F, 0.0F}, {0.9F, 0.0F}, {1.0F, 10.0F},
+                                                                       {2.0F, 10.0F}, {3.0F, 20.0F}, {99.0F, 20.0F},
+                                                                       {-5.0F, 0.0F}}) {
+        player.evaluate(*m, ticks, kUnit4, nullptr);
+        expect(player.joints().size() == 2 && near(joint(player, 1)[12], x) && near(joint(player, 0)[12], 0.0F),
+               "a baked motion's frame at " + std::to_string(ticks) + " ticks");
+    }
+    expect(near(m->root_motion(3.0F)[12], 200.0F) && near(m->root_motion(1.0F)[15], 1.0F), "a baked motion's root");
+    const Bytes rootless = in_set(raw_body(3, false));
+    const kh2::MotionSet plain(rootless.data(), rootless.size());
+    expect(plain.motion(0) != nullptr && near(plain.motion(0)->root_motion(2.0F)[12], 0.0F) &&
+               near(plain.motion(0)->root_motion(2.0F)[0], 1.0F),
+           "a baked motion without a root: none");
+    const Bytes short_of = in_set(raw_body(3, false, 0x200));
+    const kh2::MotionSet broken(short_of.data(), short_of.size());
+    expect(broken.motion(0) == nullptr, "a baked motion naming matrices past its end: none");
+}
+
 int main() {
     try {
         test_curves();
@@ -592,12 +706,15 @@ int main() {
         test_retarget();
         test_attributes();
         test_added();
+        test_variants();
+        test_match_by_rest();
         test_refusals();
         test_huge_angles();
         test_repeats();
         test_expressions();
         test_more_joints_than_the_skeleton();
         test_bad_tables();
+        test_raw();
     } catch (const std::exception& e) {
         std::cerr << "FAILED: " << e.what() << "\n";
         return 1;

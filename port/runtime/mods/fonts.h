@@ -59,10 +59,16 @@ struct Atlas {
 // from the SAME mod. Returns null for no mod or invalid data; errors are logged.
 // An original NFTR can be 'text/font_eu_10.nftr' or 'sf/ssfont_8.nftr'.
 std::shared_ptr<const Atlas> load(const std::string &original_resource);
+// The same for the C callers (a glyph's every metric): a few recent names per thread are remembered, since a
+// cached atlas never changes, so a hit skips the path's strings, the lock and the map.
+std::shared_ptr<const Atlas> load(const char *original_resource);
 // Capture keeps configured artwork identities while the display preference is off.
 bool observe(bool enabled);
 int layout_override(int mode);
 std::shared_ptr<const Atlas> load_configured(const std::string &original_resource);
+// Reads the font's HD atlas into the cache ahead of its first use, outside the cache's lock (the Switch's
+// preload thread: the PNG decode cost the game's thread ~50 ms the first time a text box used a font).
+void preload(const std::string &original_resource);
 
 // Called by the offline graphics dump for an initial independent smoke test.
 // Return: 0=no override, 1=valid, -1=invalid override.

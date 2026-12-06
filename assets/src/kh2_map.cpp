@@ -1,5 +1,7 @@
 #include "khdays/assets/kh2_map.h"
 
+#include "ps2_gs.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -302,7 +304,9 @@ void read_object_model(const Bytes& b, const std::size_t h, Model& model) {
         const std::size_t o = h + bone_table + i * 0x40U;
         Bone bone;
         bone.parent = b.i32(o + 4);
+        bone.no_envelope = (b.u32(o + 0xC) & 1U) != 0U;
         bone.scale = {b.f32(o + 0x10), b.f32(o + 0x14), b.f32(o + 0x18)};
+        bone.length = b.f32(o + 0x1C);
         bone.rotation = {b.f32(o + 0x20), b.f32(o + 0x24), b.f32(o + 0x28)};
         bone.translation = {b.f32(o + 0x30), b.f32(o + 0x34), b.f32(o + 0x38)};
         model.bones.push_back(bone);
@@ -501,8 +505,34 @@ std::optional<int> Group::scroll_index() const {
     return (uv_option >> 2U) & 15U;
 }
 
-TextureContainer read_textures(const std::uint8_t* data, const std::size_t size, const std::size_t at) {
+// A texture entry that holds several containers (u32 0xFFFFFFFF, u32 their count, then each one's offset from the
+// entry: the Thresholder's B_BB100, two sets of pictures for the same places) is read as its first, the set its model
+// is drawn with at first; one container is read where it is.
+namespace {
+std::size_t first_container(const Bytes& b, const std::size_t at) {
+    if (b.u32(at) == 0xFFFFFFFFU && b.u32(at + 4) != 0U) {
+        return at + b.u32(at + 8);
+    }
+    return at;
+}
+}  // namespace
+
+std::vector<std::size_t> texture_containers(const std::uint8_t* data, const std::size_t size, const std::size_t entry) {
     const Bytes b(data, size);
+    if (b.u32(entry) != 0xFFFFFFFFU) {
+        return {entry};
+    }
+    std::vector<std::size_t> out;
+    const std::uint32_t count = b.u32(entry + 4);
+    for (std::uint32_t i = 0; i < count; ++i) {
+        out.push_back(entry + b.u32(entry + 8 + 4 * static_cast<std::size_t>(i)));
+    }
+    return out;
+}
+
+TextureContainer read_textures(const std::uint8_t* data, const std::size_t size, const std::size_t entry) {
+    const Bytes b(data, size);
+    const std::size_t at = first_container(b, entry);
     TextureContainer c;
     const std::uint32_t colors = b.u32(at + 4);
     const std::uint32_t count = b.u32(at + 12);
@@ -559,44 +589,20 @@ TextureContainer read_textures(const std::uint8_t* data, const std::size_t size,
 namespace {
 
 // The GS's local memory (4 MB of 32-bit words) as a container's pictures fill
-// it. PSMCT32 pages are 64 x 32 pixels of 32 blocks of 8 x 8; PSMT8 pages 128
-// x 64 of 16 x 16 blocks numbered the same, each block the same 256 bytes as
-// a PSMCT32 block. Buffer widths (BW) count 64 pixels.
+// it (ps2_gs.h: where each pixel is), its addresses wrapped at its end.
 class GsMemory final {
 public:
     GsMemory() : bytes_(4U * 1024U * 1024U, 0) {}
 
     std::uint8_t* ct32(const unsigned x, const unsigned y, const unsigned bp, const unsigned bw) {
-        const unsigned page = (y / 32U) * bw + x / 64U;
-        return word(bp, page, kBlocks[(y % 32U) / 8U][(x % 64U) / 8U], kColumns[y % 8U][x % 8U]);
+        return bytes_.data() + (ps2::ct32_word(x, y, bp, bw) & 0xFFFFFU) * 4U;
     }
 
     std::uint8_t* t8(const unsigned x, const unsigned y, const unsigned bp, const unsigned bw) {
-        const unsigned page = (y / 64U) * (bw / 2U) + x / 128U;
-        // within a 16 x 16 block: which 32-bit word of the block's 8 x 8, and which of its bytes
-        const unsigned bx = x % 16U, by = y % 16U;
-        const unsigned swap = ((by + 2U) >> 2U & 1U) * 4U;
-        const unsigned wy = ((by & ~3U) >> 1U) + (by & 1U);
-        const unsigned wx = (bx + swap) & 7U;
-        const unsigned byte = (by >> 1U & 1U) + (bx >> 2U & 2U);
-        return word(bp, page, kBlocks[(y % 64U) / 16U][(x % 128U) / 16U], kColumns[wy & 7U][wx]) + byte;
+        return bytes_.data() + (ps2::t8_byte(x, y, bp, bw) & 0x3FFFFFU);
     }
 
 private:
-    static constexpr unsigned kBlocks[4][8] = {{0, 1, 4, 5, 16, 17, 20, 21},
-                                               {2, 3, 6, 7, 18, 19, 22, 23},
-                                               {8, 9, 12, 13, 24, 25, 28, 29},
-                                               {10, 11, 14, 15, 26, 27, 30, 31}};
-    static constexpr unsigned kColumns[8][8] = {{0, 1, 4, 5, 8, 9, 12, 13},       {2, 3, 6, 7, 10, 11, 14, 15},
-                                                {16, 17, 20, 21, 24, 25, 28, 29}, {18, 19, 22, 23, 26, 27, 30, 31},
-                                                {32, 33, 36, 37, 40, 41, 44, 45}, {34, 35, 38, 39, 42, 43, 46, 47},
-                                                {48, 49, 52, 53, 56, 57, 60, 61}, {50, 51, 54, 55, 58, 59, 62, 63}};
-
-    std::uint8_t* word(const unsigned bp, const unsigned page, const unsigned block, const unsigned column) {
-        const std::size_t w = (static_cast<std::size_t>(bp) * 64U + page * 2048U + block * 64U + column) & 0xFFFFFU;
-        return bytes_.data() + w * 4U;
-    }
-
     std::vector<std::uint8_t> bytes_;
 };
 
@@ -683,7 +689,7 @@ struct TexturePictures::Memory final {
 };
 
 TexturePictures::TexturePictures(const std::uint8_t* data, const std::size_t size, const std::size_t at)
-    : data_(data), size_(size), at_(at) {}
+    : data_(data), size_(size), at_(first_container(Bytes(data, size), at)) {}
 
 TexturePictures::~TexturePictures() = default;
 

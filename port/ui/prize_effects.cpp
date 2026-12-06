@@ -3,6 +3,8 @@
 // A picture's frames sit side by side in one program and each billboard samples its own frame's column. A picture
 // with a model instead (graphics/mo/prize.pak.z/mdl/<picture>) is drawn as that model, upright and turning.
 #include "prize_effects.h"
+#include "heart_points.h"
+#include "kh2_reticles.h"
 #include "prize_effects_model.h"
 #include "../gfx/kh2_sequence.h"
 #include "../host/app/hud_settings.h"
@@ -69,7 +71,7 @@ constexpr unsigned gone_after = 30; // game frames: a second of the field
 
 std::array<Picture, KHDAYS_PRIZE_PROGRAMS> pictures;
 // the program numbers in the frame package: after the reticles' and the heart counter's
-constexpr unsigned first_program = KSI_3D_PROGRAMS - KHDAYS_PRIZE_PROGRAMS;
+constexpr unsigned first_program = KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS;
 
 bool traced()
 {
@@ -344,6 +346,10 @@ extern "C" void khdays_prize_picture(int index, unsigned btx0, unsigned words)
         p.tried = p.drawn = false; // another pack: its effect looked for again
     p.name = name;
     p.words = words;
+    // its effect or model read now, as the field loads, not at the first prize dropped (a gltf read off the
+    // card mid-fight was a 60 ms frame on the Switch)
+    if (!p.tried && !name.empty() && khdays_textures_hd() && khdays_hud_setting(KHDAYS_OPT_PRIZES))
+        load(p);
     if (traced())
         note("prizes: picture %d is %s (words %08x)", index, name.empty() ? "?" : name.c_str(), words);
 }

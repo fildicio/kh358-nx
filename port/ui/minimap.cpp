@@ -522,10 +522,68 @@ extern "C" void khdays_minimap_reset(void)
 extern "C" void khdays_minimap_frame(unsigned frame)
 {
     khdays_situation_take(&context, frame);
-    clear_programs();
-    owns = false;
+    /* KHDAYS_UI_ALIKE: the programs are cleared only when the emit would not refill them
+     * (the part off, or its gate refusing): while its inputs hold they stand as the emit
+     * built them, and the commands keep them. The emit clears them itself before refilling. */
+    if (khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_OFF || !ready() || !complete || owner != read(0x0207f638) ||
+        context.scene != 2 || context.camp_screen != KHDAYS_CAMP_NONE || context.movie || context.tutorial ||
+        (context.overlays & ((1ull << 8) | (1ull << 25) | (1ull << 26) | (1ull << 27))) != 0) {
+        clear_programs();
+        owns = false;
+    }
     if (ready() && complete)
         khdays_ui_changed();
+    /* KHDAYS_UI_ALIKE: the whole-frame path still says the part moved every VBlank it shows
+     * (above); the part's own mark fires only when what it draws moved -- its owner, its
+     * scene, its anchor, or the icons the game recorded on it */
+    {
+        unsigned long long digest = 0x9e3779b97f4a7c15ull;
+        const auto mix = [&digest](const void *data, std::size_t n) {
+            const auto *bytes = static_cast<const unsigned char *>(data);
+            for (std::size_t i = 0; i < n; ++i)
+                digest = (digest ^ bytes[i]) * 1099511628211ull;
+        };
+        const unsigned now_owner = read(0x0207f638);
+        bool gate = ready() && complete && owner == now_owner && context.scene == 2 &&
+                    context.camp_screen == KHDAYS_CAMP_NONE && !context.movie && !context.tutorial &&
+                    (context.overlays & ((1ull << 8) | (1ull << 25) | (1ull << 26) | (1ull << 27))) == 0;
+        float x = 0.0f, y = 0.0f;
+        if (gate && !locate(x, y))
+            gate = false;
+        mix(&now_owner, sizeof now_owner);
+        mix(&owner, sizeof owner);
+        mix(&complete, sizeof complete);
+        mix(&output_scale, sizeof output_scale);
+        mix(&terrain_hash, sizeof terrain_hash);
+        mix(&atlas, sizeof atlas);
+        mix(&layer, sizeof layer);
+        mix(&context.scene, sizeof context.scene);
+        mix(&context.camp_screen, sizeof context.camp_screen);
+        mix(&context.movie, sizeof context.movie);
+        mix(&context.tutorial, sizeof context.tutorial);
+        mix(&context.overlays, sizeof context.overlays);
+        mix(&gate, sizeof gate);
+        if (gate) {
+            const int scale = khdays_ui_scale();
+            mix(&scale, sizeof scale);
+            mix(&x, sizeof x);
+            mix(&y, sizeof y);
+            const auto count = draws.size();
+            mix(&count, sizeof count);
+            for (const Draw &d : draws) {
+                mix(d.sprite.data(), d.sprite.size());
+                mix(&d.x, sizeof d.x);
+                mix(&d.y, sizeof d.y);
+                mix(&d.angle, sizeof d.angle);
+                mix(&d.scale, sizeof d.scale);
+            }
+        }
+        static unsigned long long held = 0;
+        if (digest != held) {
+            held = digest;
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        }
+    }
 }
 extern "C" void khdays_minimap_emit(void)
 {

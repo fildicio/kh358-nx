@@ -5,6 +5,16 @@
 
 #define KD_OPAQUE 0x8000u
 
+/* Said when the output pixel's place inside its DS pixel can decide the colour (a replacement's or an
+ * element's texel), and what kd_pixel found at the pixel (its layers' colours, the topmost sprite): by them
+ * compose2d.hlsl's pass at the DS's size tells the dots that are the same at every place. Nothing elsewhere. */
+#ifndef KD_PLACE_USED
+#define KD_PLACE_USED()
+#endif
+#ifndef KD_STACK_SEEN
+#define KD_STACK_SEEN(color, spr)
+#endif
+
 KD_FN int kd_s16(uint v)
 {
     return (int)((v & 0xffffu) ^ 0x8000u) - 0x8000;
@@ -95,7 +105,8 @@ KD_FN float kd_cubic(float d)
 }
 
 /* A replaced tile's colour under an output pixel `ru` x `rv` DS pixels wide at (u, v): the texels it
- * covers averaged, or, when it is smaller than a texel, a smooth Catmull-Rom blend of the 4 x 4 around.
+ * covers averaged, or, when it is smaller than a texel, a smooth Catmull-Rom blend of the 4 x 4 around
+ * (the texel under it, sharp, for a sheet at the DS's own size).
  * KD_HD | the colour, how much shows through in bits 24-30 (KD_SEE_THROUGH); 0 where clear. */
 KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
 {
@@ -119,12 +130,48 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
     k = (float)side / 8.0f; /* texels in a DS pixel */
     ox = (tile % columns) * side;
     oy = (tile / columns) * side;
+    if (texels < 1.0f && scale == 1u) {
+        /* a sheet at the DS's own size: its texels are DS pixels, drawn as the game's own are -- sharp, the
+         * texel under the pixel (a 1x sheet blended as an HD one came out blurred) */
+        const uint tx = (uint)kd_clampi((int)u, 0, 7), ty = (uint)kd_clampi((int)v, 0, 7);
+        uint texel = 0u; /* past the picture: clear */
+        if (ox + tx < width && oy + ty < height) {
+            texel = KD_HD_TEXEL(first + (oy + ty) * width + ox + tx);
+        }
+        seen = (uint)((1.0f - (float)(texel >> 24) / 255.0f) * 127.0f + 0.5f);
+        return seen >= 127u ? 0u : KD_HD | (seen << 24) | (texel & 0xffffffu);
+    }
     if (texels < 1.0f) {
         /* drawn larger than its texels: the 4 x 4 round the pixel's centre, those past the tile's edge
          * read at its edge (the tile beside it in the sheet is not the one beside it on the screen) */
         const float fx = u * k - 0.5f, fy = v * k - 0.5f;
         const float bx = kd_floorf(fx), by = kd_floorf(fy);
         const int last = (int)side - 1;
+        if (KD_HD_BILINEAR) {
+            /* hd_2d_bilinear: the 2 x 2 round the centre, plain bilinear weights (4 taps, not 16).
+             * At 2-3x magnification this is near-indistinguishable from Catmull-Rom on tile art and
+             * ~4x less sampling work -- the 2D compose's dominant per-pixel cost. */
+            const float sx = fx - bx, sy = fy - by; /* the fractional offset inside the 2 x 2 */
+            for (int j = 0; j <= 1; ++j) {
+                const float wy = j ? sy : 1.0f - sy;
+                const uint ty = (uint)kd_clampi((int)by + j, 0, last);
+                for (int i = 0; i <= 1; ++i) {
+                    const float w = wy * (i ? sx : 1.0f - sx);
+                    const uint tx = (uint)kd_clampi((int)bx + i, 0, last);
+                    uint texel = 0u; /* past the picture: clear */
+                    float ta;
+                    area += w;
+                    if (ox + tx < width && oy + ty < height) {
+                        texel = KD_HD_TEXEL(first + (oy + ty) * width + ox + tx);
+                    }
+                    ta = w * (float)(texel >> 24);
+                    r += ta * (float)(texel & 255u);
+                    g += ta * (float)((texel >> 8) & 255u);
+                    b += ta * (float)((texel >> 16) & 255u);
+                    a += ta;
+                }
+            }
+        } else {
         for (int j = -1; j <= 2; ++j) {
             const float wy = kd_cubic(fy - (by + (float)j));
             const uint ty = (uint)kd_clampi((int)by + j, 0, last);
@@ -144,6 +191,7 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
                 a += ta;
             }
         }
+        }
         x1 = x0 = 0.0f; /* the area's loop below reads none */
         y1 = y0 = 0.0f;
     } else {
@@ -152,24 +200,44 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
         y0 = kd_maxf((v - 0.5f * rv) * k, 0.0f);
         y1 = kd_minf((v + 0.5f * rv) * k, (float)side);
     }
-    for (y = (uint)y0; (float)y < y1; ++y) {
-        const float wy = kd_minf((float)(y + 1u), y1) - kd_maxf((float)y, y0);
-        for (x = (uint)x0; (float)x < x1; ++x) {
-            const float w = wy * (kd_minf((float)(x + 1u), x1) - kd_maxf((float)x, x0));
-            uint texel;
-            float ta;
-            area += w;
-            if (ox + x >= width || oy + y >= height) {
-                continue; /* past the picture: clear */
+#define KD_HD_AREA_TAP(tx, ty, wy)                                                       \
+    {                                                                                    \
+        const float w = (wy) * (kd_minf((float)((tx) + 1u), x1) - kd_maxf((float)(tx), x0)); \
+        area += w;                                                                       \
+        if (ox + (tx) < width && oy + (ty) < height) { /* past the picture: clear */     \
+            const uint texel = KD_HD_TEXEL(first + (oy + (ty)) * width + ox + (tx));     \
+            const float ta = w * (float)(texel >> 24);                                   \
+            r += ta * (float)(texel & 255u);                                             \
+            g += ta * (float)((texel >> 8) & 255u);                                      \
+            b += ta * (float)((texel >> 16) & 255u);                                     \
+            a += ta;                                                                     \
+        }                                                                                \
+    }
+    x = (uint)x0;
+    y = (uint)y0;
+    if (KD_HD_FAST && (float)(x + 2u) >= x1 && (float)(y + 2u) >= y1) {
+        /* hd_2d_fast: the area at most 2 x 2 texels (the mip copy keeps it under 2 across), its taps
+         * unrolled -- the loop below's very sums in its order, so the same bits, without its bounds */
+        const int x_1 = (float)x < x1, x_2 = (float)(x + 1u) < x1;
+        if ((float)y < y1) {
+            const float wy = kd_minf((float)(y + 1u), y1) - kd_maxf((float)y, y0);
+            if (x_1) KD_HD_AREA_TAP(x, y, wy)
+            if (x_2) KD_HD_AREA_TAP(x + 1u, y, wy)
+        }
+        if ((float)(y + 1u) < y1) {
+            const float wy = kd_minf((float)(y + 2u), y1) - kd_maxf((float)(y + 1u), y0);
+            if (x_1) KD_HD_AREA_TAP(x, y + 1u, wy)
+            if (x_2) KD_HD_AREA_TAP(x + 1u, y + 1u, wy)
+        }
+    } else {
+        for (y = (uint)y0; (float)y < y1; ++y) {
+            const float wy = kd_minf((float)(y + 1u), y1) - kd_maxf((float)y, y0);
+            for (x = (uint)x0; (float)x < x1; ++x) {
+                KD_HD_AREA_TAP(x, y, wy)
             }
-            texel = KD_HD_TEXEL(first + (oy + y) * width + ox + x);
-            ta = w * (float)(texel >> 24);
-            r += ta * (float)(texel & 255u);
-            g += ta * (float)((texel >> 8) & 255u);
-            b += ta * (float)((texel >> 16) & 255u);
-            a += ta;
         }
     }
+#undef KD_HD_AREA_TAP
     if (a <= 0.0f || area <= 0.0f) {
         return 0u;
     }
@@ -187,6 +255,7 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
  * for an output pixel `ru` x `rv` DS pixels wide. Bitmaps are read by kd_hd_bitmap. */
 KD_FN uint kd_hd(uint entry, float u, float v, float ru, float rv)
 {
+    KD_PLACE_USED();
     const uint id = (entry >> 20) - 1u;
     const uint tile = entry & 0xfffffu;
     const uint info = KD_HD_INFO(id);
@@ -201,6 +270,7 @@ KD_FN uint kd_hd(uint entry, float u, float v, float ru, float rv)
  * Its info holds the 32-byte units per row in bits 8-15 and the rows in bits 16-31. */
 KD_FN uint kd_hd_bitmap(uint entry, uint at, float fu, float fv)
 {
+    KD_PLACE_USED();
     const uint id = (entry >> 20) - 1u;
     const uint unit = entry & 0xfffffu;
     const uint info = KD_HD_INFO(id);
@@ -489,7 +559,16 @@ KD_FN KdSprite kd_sprites(int x, int row)
     acc.prio = 0u;
     acc.mode = 0u;
     acc.window = 0u;
+#ifdef KD_SPRITE_ROW
+    /* only the sprites whose box reaches the row (KD_SPRITE_ROW: four words of 32, a bit a sprite), in OAM order */
+    for (uint k = 0u; k < 4u; ++k) {
+        uint bits = KD_SPRITE_ROW(row, k);
+        while (bits != 0u) {
+            i = (int)(k * 32u + KD_LOWEST_BIT(bits));
+            bits &= bits - 1u;
+#else
     for (i = 0; i < 128; ++i) {
+#endif
         const uint base = KD_SPRITES + (uint)i * KD_SPRITE_WORDS;
         const uint size = KD_DESC(base + KDS_SIZE);
         uint box, dy, bw, bh, w, h, tx, ty, color, mode, prio;
@@ -544,6 +623,9 @@ KD_FN KdSprite kd_sprites(int x, int row)
             acc.prio = prio;
             acc.mode = mode;
         }
+#ifdef KD_SPRITE_ROW
+        }
+#endif
     }
     return acc;
 }
@@ -916,12 +998,20 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
     const uint base = e * KE_WORDS;
     if ((KD_DESC(KD_FLAGS) & KDF_SPLIT) != 0u && (KD_ELEMENT(base + KE_SLOT) & KES_PICTURE) != 0u)
         return 0u;
-    const float fx = (float)x + KD_SUB_X, fy = (float)row + KD_SUB_Y;
     const float ex = KD_ASFLOAT(KD_ELEMENT(base + KE_X)), ey = KD_ASFLOAT(KD_ELEMENT(base + KE_Y));
     const float ew = KD_ASFLOAT(KD_ELEMENT(base + KE_W)), eh = KD_ASFLOAT(KD_ELEMENT(base + KE_H));
     const uint iw = KD_ELEMENT(base + KE_IW), ih = KD_ELEMENT(base + KE_IH);
     uint u, v, t;
-    if (fx < ex || fy < ey || fx >= ex + ew || fy >= ey + eh || iw == 0u || ih == 0u) {
+    float fx, fy;
+    /* the whole DS pixel outside the element: so is every place in it */
+    if ((float)x + 1.0f <= ex || (float)row + 1.0f <= ey || (float)x >= ex + ew || (float)row >= ey + eh || iw == 0u ||
+        ih == 0u) {
+        return 0u;
+    }
+    KD_PLACE_USED();
+    fx = (float)x + KD_SUB_X;
+    fy = (float)row + KD_SUB_Y;
+    if (fx < ex || fy < ey || fx >= ex + ew || fy >= ey + eh) {
         return 0u;
     }
     u = (uint)((fx - ex) * (float)iw / ew);
@@ -934,6 +1024,17 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
     }
     return (t & KET_OPAQUE) != 0u ? t : 0u;
 }
+
+#ifdef KD_ELEMENT_ROW
+/* Which of elements 32k..32k+31 can show on `row` (KD_ELEMENT_ROW: the first 64's rows listed, a bit an
+ * element; past those, all), so a pixel visits only those, in order. */
+KD_FN uint kd_element_bits(int row, uint k, uint count)
+{
+    const uint left = count - k * 32u;
+    const uint bits = left >= 32u ? 0xffffffffu : (1u << left) - 1u;
+    return k < 2u ? bits & KD_ELEMENT_ROW(row, k) : bits;
+}
+#endif
 
 /* A shown colour (BGR555 with KD_OPAQUE, or KD_HD RGB888) as RGB888. */
 KD_FN uint kd_rgb8(uint c)
@@ -970,13 +1071,25 @@ KD_FN uint kd_mix5(uint a, uint b, float t)
 
 /* Layer b's colour at (x, row) with the elements that take its slot, the topmost over the ones under
  * by its alpha, over the layer's own colour. Where the layer does not show either, the colour says how
- * much the elements let through (KD_SEE_THROUGH), composed with and without it (kd_through). */
-KD_FN uint kd_element_layer(int b, int x, int row, uint color)
+ * much the elements let through (KD_SEE_THROUGH), composed with and without it (kd_through).
+ *
+ * With KD_ELEMENT_BAND defined (compose2d.hlsl, B2), the elements that take a BG layer's slot are drawn
+ * apart, as the GPU's quads into per-slot band images (compose2d_deko3d.c): the band's texel at the
+ * place asked for is the slot's colour instead of the walk, which only a slot without a band takes. */
+KD_FN uint kd_element_layer_walk(int b, int x, int row, uint color)
 {
     const uint count = KD_DESC(KD_ELEMENTS);
     float r = 0.0f, g = 0.0f, bl = 0.0f, through = 1.0f; /* the colour so far, weighed; what still shows under it */
     uint e, under = 0u, c;
+#ifdef KD_ELEMENT_ROW
+    for (uint k = 0u; k * 32u < count && through > 0.0f && under == 0u; ++k) {
+        uint bits = kd_element_bits(row, k, count);
+        while (bits != 0u && through > 0.0f) {
+            e = k * 32u + KD_LOWEST_BIT(bits);
+            bits &= bits - 1u;
+#else
     for (e = 0u; e < count && through > 0.0f; ++e) {
+#endif
         const uint slot = KD_ELEMENT(e * KE_WORDS + KE_SLOT);
         uint t;
         if ((slot & KES_SPRITES) != 0u || (slot & KES_NUMBER_MASK) != (uint)b) {
@@ -1010,6 +1123,9 @@ KD_FN uint kd_element_layer(int b, int x, int row, uint color)
         under = c; /* an indexed texel under the direct ones: it covers the rest */
         break;
     }
+#ifdef KD_ELEMENT_ROW
+    }
+#endif
     if (through >= 1.0f) {
         return color;
     }
@@ -1036,14 +1152,45 @@ KD_FN uint kd_element_layer(int b, int x, int row, uint color)
     }
 }
 
+/* Layer b's colour at (x, row), the band form (B2): the slot's band image's texel when it has one
+ * (KD_ELEMENT_BAND, compose2d.hlsl), else the walk. */
+KD_FN uint kd_element_layer(int b, int x, int row, uint color)
+{
+#ifdef KD_NO_ELEMENTS
+    return color; /* the specialised compose (compose2d_noel.hlsl, hd_2d_split): the frame has no elements,
+                     so the walk is compiled out -- with none this is what the walk returns anyway */
+#else
+#ifdef KD_ELEMENT_BAND
+    if (KD_BANDS_ON) {
+        const uint band = KD_ELEMENT_BAND(b);
+        if (band != KD_NO_BAND) {
+            return KD_ELEMENT_BAND_AT(b, band, x, row, color);
+        }
+    }
+#endif
+    return kd_element_layer_walk(b, x, row, color);
+#endif
+}
+
 /* The topmost sprite at (x, row) with the elements that take the sprites'
  * slots: an element's opaque texel there wins over the sprites of its
  * priority and below. */
 KD_FN KdSprite kd_element_sprites(int x, int row, KdSprite spr)
 {
+#ifdef KD_NO_ELEMENTS
+    return spr; /* compose2d_noel.hlsl: as above, the elements' part compiled out */
+#else
     const uint count = KD_DESC(KD_ELEMENTS);
     uint e;
+#ifdef KD_ELEMENT_ROW
+    for (uint k = 0u; k * 32u < count; ++k) {
+        uint bits = kd_element_bits(row, k, count);
+        while (bits != 0u) {
+            e = k * 32u + KD_LOWEST_BIT(bits);
+            bits &= bits - 1u;
+#else
     for (e = 0u; e < count; ++e) {
+#endif
         const uint slot = KD_ELEMENT(e * KE_WORDS + KE_SLOT);
         const uint prio = slot & KES_NUMBER_MASK;
         uint t;
@@ -1062,7 +1209,11 @@ KD_FN KdSprite kd_element_sprites(int x, int row, KdSprite spr)
             return spr;
         }
     }
+#ifdef KD_ELEMENT_ROW
+    }
+#endif
     return spr;
+#endif
 }
 
 KD_FN KdSprite kd_no_sprite(KD_VOID)
@@ -1162,6 +1313,7 @@ KD_FN uint kd_pixel(int x, int row)
         if (flags & KDF_OBJ_ON) {
             spr = kd_sprites(x, row);
         }
+#ifndef KD_NO_ELEMENTS
         if (KD_DESC(KD_ELEMENTS) != 0u) {
             for (b = 0; b < 4; ++b) {
                 if (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) {
@@ -1172,6 +1324,8 @@ KD_FN uint kd_pixel(int x, int row)
                 spr = kd_element_sprites(x, row, spr);
             }
         }
+#endif
+        KD_STACK_SEEN(color, spr);
         {
             const uint mask = kd_mask(x, row, spr.window);
             const int through = kd_through(color, spr, mask);
@@ -1257,6 +1411,7 @@ KD_FN uint kd_pixel_wide(int column, int row)
     if (x >= 0 && x < 256 && (flags & KDF_OBJ_ON)) {
         spr = kd_sprites(x, row);
     }
+#ifndef KD_NO_ELEMENTS
     if (KD_DESC(KD_ELEMENTS) != 0u) {
         /* the elements at their place in the wider picture (in DS columns,
          * the DS's 256 starting at 0): placed by the layout, not moved as
@@ -1270,6 +1425,7 @@ KD_FN uint kd_pixel_wide(int column, int row)
             spr = kd_element_sprites(x, row, spr);
         }
     }
+#endif
     if (source >= 0 && source != x) {
         mask = kd_mask(source, row, (flags & KDF_OBJ_ON) ? kd_sprites(source, row).window : 0u);
     } else if (x >= 0 && x < 256) {

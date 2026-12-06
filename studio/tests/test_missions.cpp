@@ -1114,6 +1114,35 @@ TEST(a_new_missions_kind_saved_target_and_goal_first) {
     CHECK(!studio::set_mod_mission(mod, "plants", "goal", "", "4", &why) && why.find("goal 4") != std::string::npos);
 }
 
+TEST(kh2_enemies_in_a_wave_kept_through_its_places) {
+    const auto root = studio_test::scratch("mission_kh2_places");
+    const auto mod = root / "mods" / "M";
+    studio_test::write(mod / "missions" / "missions.txt",
+                       "[mission kh2]\nname en = W\nobjective en = O\nworld = tt\n"
+                       "wave 1 = kh2:M_EX010/4x3 0x1 at 0 0 1\n");
+    std::string why;
+    const auto spots = studio::mod_mission_spots(mod, "kh2", &why);
+    CHECK(spots.size() == 1 && spots[0].kh2.size() == 2 && spots[0].kh2[0] == "M_EX010" && spots[0].kh2[1].empty());
+    CHECK(studio::mission_spot_line(spots[0]) ==
+          std::make_pair(std::string("wave 1"), std::string("kh2:M_EX010/4x3 0x1 at 0 0 1")));
+}
+
+TEST(a_kh2_enemy_alone_reads_when_a_mod_makes_it) {
+    const auto root = studio_test::scratch("mission_kh2_alone");
+    const auto mod = root / "mods" / "M";
+    studio_test::write(mod / "missions" / "missions.txt",
+                       "[mission alone]\nname en = W\nobjective en = O\nworld = tt\n"
+                       "wave 1 = kh2:B_EX390x1 at 0 0 1\n");
+    std::string why;
+    // no mod makes Roxas: the mission does not read, as in the game
+    CHECK(studio::mod_mission_spots(mod, "alone", &why).empty() && why.find("B_EX390") != std::string::npos);
+    // another mod's list makes him: it reads, alone
+    studio_test::write(root / "mods" / "E" / "kh2_enemies.txt", "B_EX390\tRoxas\tyes\n");
+    why.clear();
+    const auto spots = studio::mod_mission_spots(mod, "alone", &why);
+    CHECK(spots.size() == 1 && spots[0].kh2.size() == 1 && spots[0].kh2[0] == "B_EX390" && spots[0].kh2_alone[0]);
+}
+
 TEST(a_new_missions_places_read_and_saved_at_once) {
     const auto root = studio_test::scratch("mission_places");
     const auto mod = root / "mods" / "M";
@@ -1233,5 +1262,25 @@ TEST(a_waves_line_of_more_enemies_than_a_spawner_holds_split_at_its_place) {
         total += held;
     }
     CHECK(total == 21 && plan.waves[0][2].enemies.size() == 2 && plan.waves[0][2].enemies[1].enemy_class == 4);
+    khdays_missions_free(&r);
+}
+
+TEST(kh2_enemies_take_rows_of_their_own_beside_their_stand_ins_class) {
+    // a KH2 enemy stands in its class's place on a row of its own (the port makes that row's enemies KH2's): a Days
+    // Soldier, two KH2 Soldiers in Soldiers' places, a KH2 Shadow in a Shadow's and one more Days Soldier are three rows
+    static const char text[] = "[mission kh2]\nname en = A\nobjective en = B\nworld = tt\nstart = 0 0 0 0\n"
+                               "wave 1 = 4x1 kh2:M_EX010/4x2 at 0 0 0\nwave 2 = kh2:M_EX020/0x1 4x1 at 1 0 1\n";
+    KhdaysMissions r{};
+    CHECK(khdays_missions_read(&r, "test.kh2", "kh2", text, sizeof(text) - 1, nullptr, nullptr) == 1);
+    studio::MissionPlan plan;
+    std::string why;
+    CHECK(studio::plan_of(r.list[0], &plan, &why));
+    const auto rows = studio::enemy_rows(plan);
+    CHECK(rows.size() == 3);
+    if (rows.size() == 3) {
+        CHECK(rows[0].enemy_class == 4 && rows[0].kh2.empty());
+        CHECK(rows[1].enemy_class == 4 && rows[1].kh2 == "M_EX010");
+        CHECK(rows[2].enemy_class == 0 && rows[2].kh2 == "M_EX020");
+    }
     khdays_missions_free(&r);
 }

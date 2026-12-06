@@ -2,13 +2,17 @@
  * file, written by the settings menu. The Switch has no settings menu yet, so the language is
  * read the same way the PC reads it without a file: KHDAYS_LANGUAGE if it is set, else the
  * system's, else English. The multiplayer's server and nickname are empty (its session is off,
- * net_stub.c). */
+ * net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
+ * PC's settings menu stood-in for by the file itself (see switch_sys.h). */
 #include "../app/host.h"
+#include "switch_sys.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <switch.h>
+#include <sys/stat.h>
 
 int khdays_settings_game_language(void)
 {
@@ -51,4 +55,683 @@ int khdays_settings_server(char *server, int size)
     (void)server;
     (void)size;
     return 0; /* no multiplayer server */
+}
+
+/* The port's own settings, the Switch's stand-in for the PC's settings menu: there the menu
+ * (profile.c's file) is written by the game's own screens; here the file itself is the menu,
+ * sdmc:/switch/khdays/settings.ini, read once by khdays_switch_settings_load (window_switch.c
+ * calls it at khdays_host_start, before any thread asks). A card with none gets a fresh file with
+ * the defaults and the comments, so the player finds a file to edit instead of a manual; a line
+ * the file does not have keeps its default, a value or key the port does not know is said in
+ * present.log, and the old flag files (twoscreens, dslayout, diagnostics) still work, one setting
+ * each, and win over the file. */
+static const char settings_path[] = "sdmc:/switch/khdays/settings.ini";
+
+static KhdaysSwitchSettings settings = {
+    0,   /* two_screens: the one-screen compose */
+    0,   /* ds_layout: the PC's KH2 preset by position */
+    0,   /* diagnostics */
+    100, /* camera_speed: the game's own turn rate */
+    0,   /* camera_invert_x */
+    0,   /* camera_invert_y */
+    30,  /* camera_dead_zone: the PC's default */
+    1,   /* gpu3d: the GPU draws the 3D */
+    1,   /* gpu2d: the GPU composes the 2D */
+    0,   /* session_log */
+    0,   /* fast_clocks: stock clocks; the user does not want overclocking (opt-in in settings.ini) */
+    1,   /* hd_graphics: the mods' models and textures */
+    1,   /* native3d: the GPU's own triangles */
+    0,   /* hd_picture: the CPU's one-screen pass, at the DS's size */
+    0,   /* hd_scale: the display's */
+    0,   /* hd_scale_docked: hd_scale's */
+    0,   /* hd_3d: off until the GPU hang at N is found (the field and the load menu hung) */
+    2,   /* hd_cull: cpu, the CPU lists the tiles (the GPU's own lists' barriers hung it once a frame had shapes and 3D) */
+    0,   /* hd_2d: off, at 5x the GPU took over 100 ms for the 2D and handed it to the CPU */
+    0,   /* hd_3d_keep: the 3D falls to the DS's size when the GPU is too slow for it at N */
+    1,   /* seq_late: the native 3D draws past the sequences */
+    0,   /* hd_texcache: off until tried on the Switch */
+    1,   /* hd_2d_once: the PC's two passes, the same pixels */
+    0,   /* upscale: linear until FSR is seen on the Switch */
+    0,   /* hd_2d_scale: hd_scale's */
+    0,   /* hd_depth24: off until tried on the Switch */
+    0,   /* hd_serial: off until tried on the Switch */
+    0,   /* hd_2d_rows: off until tried on the Switch */
+    0,   /* hd_2d_ab: a test */
+    0,   /* hd_3d_once: off until tried on the Switch */
+    0,   /* hd_zcull: off until tried on the Switch */
+    0,   /* hd_3d_cache: off until tried on the Switch */
+    0,   /* hd_3d_slim: off until tried on the Switch */
+    0,   /* hd_3d_early: off until tried on the Switch */
+    0,   /* hd_3d_probe: a test */
+    0,   /* hd_3d_cutout: off until tried on the Switch */
+    0,   /* hd_2d_probe: a test */
+    0,   /* hd_3d_split: a test */
+    0,   /* hd_3d_slim_ds: off until tried on the Switch */
+    0,   /* hd_bench: a test */
+    0,   /* hd_3d_ds_probe: a test */
+    0,   /* hd_3d_ds_decode: off until tried on the Switch */
+    0,   /* hd_3d_ds_lean: off until tried on the Switch */
+    0,   /* hd_3d_ds_cache: off until tried on the Switch */
+    0,   /* hd_pipeline: off until tried on the Switch */
+    0,   /* hd_2d_quads: the elements as the GPU's quads, off until the Switch tries it */
+    0,   /* hd_2d_bilinear: HD tiles bilinear (4 taps) not Catmull-Rom (16), off: sharpest */
+    0,   /* hd_2d_fast: the HD area average unrolled, off until tried on the Switch */
+    0,   /* hd_2d_texcache: the 2D's HD texels through the texture cache, off until tried on the Switch */
+    1,   /* hd_2d_bands: the compose's under-text elements as band images (B2), on with hd_2d_quads; the ini lever turns it off */
+    0,   /* hd_2d_dump: debug, the composed screens and the used band blocks to the card as BMPs; off */
+    1,   /* hd_2d_pre3d: dots proven 3D-only composed of the 3D alone; on, the ini lever turns it off */
+    0,   /* hd_2d_split: the smaller specialised composes, off until the Switch tries them */
+    0,   /* hd_2d_gl: the raster 2D backend, off until the first hardware gate passes */
+    1,   /* hd_3d_ds_wrap: on, 4 Dec A/B: 3D draws 6.85 vs 8.0 ms in a field */
+    0,   /* hd_2d_drop: off until tried on the Switch */
+    0,   /* hd_3d_clip_tiles: off until tried on the Switch */
+    0,   /* hd_2d_text: off until tried on the Switch */
+    1,   /* kh2_pause: on, as the PC */
+    1,   /* seq_split: the HUD's rows on two cores */
+    0,   /* seq_gpu: 5 Dec, off: whole warps drew wrong texels (speckles) */
+    1,   /* seq_async: the HUD's pictures drawn in the background */
+    3,   /* seq_every: a HUD picture at most every 3rd frame (each one a 2D recompose) */
+    1,   /* hd_2d_precise: a picture refill redraws only the engines that show it */
+    0,   /* probe_log: 4 Dec, 1286 lines in one 2-minute boot, written by the game's thread */
+    0,   /* hd_2d_reuse: 5 Dec, untested on the console */
+    1,   /* seq_half: the HUD's wide bars at half resolution (a quarter of their CPU drawing) */
+    1,   /* seq_3d: the HUD's 3D sequences (the examine mark) drawn on the CPU, one texel read on the GPU */
+    1,   /* seq_tiles: seq_3d's polygons computed only on the tiles their visible texels reach */
+    1,   /* hd_pic_split: the picture's plain tiles by a small shader of their own */
+    1,   /* movies: the HD videos in the movies' places (hd_cutscenes' whole point); the ini turns it off */
+    0,   /* hd_movie_hw: 0 software (tested); 1 NVDEC on the console's own block (untested on hardware) */
+    2,   /* hd_movie_threads: the software decoder's frame threads */
+    1,   /* hd_movie_sound: the videos' own sound is played */
+};
+
+const KhdaysSwitchSettings *khdays_switch_settings(void)
+{
+    return &settings;
+}
+
+/* present_deko3d.cpp's channel to the card (files_switch.c declares it the same way). */
+void log_present(const char *format, ...);
+
+/* The file written when the card has none: the defaults, one line each with its comment (the
+ * parser takes a '#' the PC's way, with a space on each side of it). */
+static const char settings_default_file[] =
+    "# Kingdom Hearts 358/2 Days: the port's own settings. The Switch has no settings\n"
+    "# menu, so this file is the menu, read once at the game's start. A line missing\n"
+    "# here keeps the value written beside it; a value the game does not know is said\n"
+    "# in present.log and the default kept. The old flag files in this folder\n"
+    "# (twoscreens, dslayout, diagnostics) still work, and win over this file.\n"
+    "\n"
+    "screens = one          # one: the one-screen present; two: the reference's own two\n"
+    "pad_layout = kh2       # kh2: the PC's KH2 preset by position; ds: the DS's own\n"
+    "diagnostics = off      # on: the hang trap, the stall sampler, the script traces\n"
+    "camera_speed = 100     # the camera's rate, percent of the game's own, 25..200\n"
+    "camera_invert_x = off  # on: the camera stick's left looks right\n"
+    "camera_invert_y = off  # on: the camera stick's up looks down\n"
+    "camera_dead_zone = 30  # percent of the stick's range the camera ignores, 5..90\n"
+    "gpu3d = on             # on: the GPU draws the 3D; off: the CPU does (slower)\n"
+    "gpu2d = on             # on: the GPU composes the 2D screens; off: the CPU does (slower)\n"
+    "session_log = off      # on: the game's own log (mods, models) to logs/session-*.log\n"
+    "fast_clocks = off      # off: stock clocks (default). on: CPU 1785, GPU 384, memory 1600 MHz (overclock)\n"
+    "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
+    "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
+    "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
+    "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
+    "hd_scale_docked = 0    # docked's own hd_scale (the GPU twice as fast there: e.g. 4 with hd_scale 3); 0: hd_scale's\n"
+    "hd_3d = off            # on: the HD picture's 3D drawn sharp at its size (slower GPU); off: the DS's, grown\n"
+    "hd_cull = cpu          # cpu: the CPU lists what reaches each tile, the HD pass skips the rest (faster); on: the GPU lists them (it hung); off: none\n"
+    "hd_2d = off            # on: the menus' 2D (and HD text) drawn at the HD picture's size, sharp; all: the field's HUD and dialogue too (costs more); off: the DS's\n"
+    "hd_3d_keep = off       # on: hd_3d stays sharp even when the GPU is too slow for it (lower frame rate); off: it falls to 1x and climbs back once the scene is light again\n"
+    "seq_late = on          # on: the GPU's triangles draw all but the HUD's sequences, the slow compute only those (faster); off: the compute draws all from the first\n"
+    "hd_texcache = off      # on: the 3D reads the HD textures through the GPU's texture cache (test: faster?); off: plain reads\n"
+    "hd_2d_once = on        # with hd_2d: each DS dot composed once, at HD only where HD tiles are (fast); off: every pixel\n"
+    "upscale = linear       # fsr: AMD FSR 1 (EASU) grows the HD picture to the screen, sharper edges (for hd_scale 3 or less); linear: plain\n"
+    "hd_2d_scale = 0        # with hd_2d: the 2D's (and text's) own sharpness, 1..6 below hd_scale is faster (2 at hd_scale 3: under half the 2D's cost); 0: hd_scale's\n"
+    "hd_depth24 = off       # on: the 3D's depth buffer in half the memory (24-bit, the DS's own), its depth tests faster (test: same picture?); off: 32-bit float\n"
+    "hd_serial = off        # on: the GPU draws the 3D after the 2D, not both at once taking turns (test: faster? and true timings); ab: the two ways in turn every 300 frames, each timed in the log; off: both at once\n"
+    "hd_2d_rows = off       # on: each 2D pixel looks only at the sprites on its row, not all 128 (test: faster 2D? same picture?); off: all\n"
+    "hd_2d_ab = off         # test: hd_2d_once and hd_2d_rows taken in turn every 300 frames, each way timed in the log; off: as set\n"
+    "hd_3d_once = off       # on: 3D polygons with a fully opaque HD texture drawn in one pass, not two (test: faster 3D? same picture?); off: two\n"
+    "hd_zcull = off         # on (needs hd_depth24): the GPU skips hidden 3D pixels early (Z-cull) and compresses the depth (test: faster 3D? same picture?); off: not\n"
+    "hd_3d_cache = off      # on: the 3D reads the DS's textures through the GPU's texture cache (test: faster 3D? same picture?); ab: on and off in turn every 300 frames, each timed in the log; off: plain loads\n"
+    "hd_3d_slim = off       # on: the commonest 3D polygons (HD texture, plain colour mode) drawn by a small shader of their own (faster 3D, the same picture); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_early = off      # on: the second (translucent) draw of a polygon drawn twice skips the pixels the first drew before shading them (faster 3D; a rare soft edge may go missing where two polygons of one ID overlap); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_cutout = off     # on (with hd_3d_once): 3D polygons whose HD texture is cut out (each texel clear or solid, like leaves and fences) drawn in one pass, not two; its far, smaller copies keep hard edges (faster 3D); ab: one and two passes in turn every 300 frames, each timed in the log\n"
+    "hd_2d_probe = off      # test: ab: the 2D real, without the port's elements, without HD tiles and without sprites in turn every 300 frames, each timed in the log; off: real\n"
+    "hd_2d_quads = off       # on (with hd_2d): the elements drawn as the GPU's quads over the composed picture, the 2D composed once a DS dot (fix 4: faster 2D, the same picture; the once pass at 2x comes with it); off: every pixel composes them\n"
+    "hd_2d_bilinear = off    # on (with hd_2d): HD tiles drawn larger than their texels (art smaller than hd_scale) sampled bilinear (4 taps) instead of Catmull-Rom (16): a little softer; off: sharpest\n"
+    "hd_2d_fast = off        # on (with hd_2d): the HD tiles' area average done as an unrolled 2 x 2 (the same picture bit for bit; test: faster?); ab: on in odd 300-frame turns (gpu2d logs which); off: the general loop\n"
+    "hd_2d_texcache = off    # on (with hd_2d): the 2D reads the HD tiles through the GPU's texture cache, as hd_texcache does for the 3D (the same picture; test: faster?); ab: on in turns 2-3 of every 4 (with hd_2d_fast = ab, all four pairs); off: plain reads\n"
+    "hd_2d_bands = on        # on (with hd_2d_quads, B2): the compose's under-text elements drawn into per-slot band images first, their per-dot walk gone; off: only the quads' over-picture elements, as before B2\n"
+    "hd_2d_split = off       # on: an engine's frame with no elements (plain: none and no HD tiles either) composed by a smaller specialised shader, the same picture; ab: on and off in turn every 300 frames, each timed in the log; off: the one big compose\n"
+    "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
+    "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
+    "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
+    "hd_3d_slim_ds = off    # on (with hd_3d_slim): the 3D polygons without an HD texture by a slim shader too (the 3D's biggest cost); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_bench = off         # test: on runs every test in turn, each beside slices of its base setting (~12 s each, ~2 min a cycle; stand still in a field 4+ min), pairs whose scene changed left out; a table of their times in present.log; the tests' own settings then ignored\n"
+    "hd_3d_ds_probe = off   # test (with hd_3d_ds_decode on): ab, the slim DS pixels in turn real, one texel, no texel read, opaque, each timed in the log\n"
+    "hd_3d_ds_decode = off  # on (with hd_3d_slim_ds): their DS textures decoded once a picture on the GPU, each pixel then reads one word; ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_3d_ds_lean = off    # on (with hd_3d_ds_decode): a lean shader for those DS pixels (no decode of its own, float maths) when all their textures are decoded\n"
+    "hd_3d_ds_wrap = on     # on (with hd_3d_ds_lean): its polygons that repeat or clamp both ways drawn without the per-pixel wrap choice (faster 3D?); ab: on and off in turn every 300 frames, each timed in the log\n"
+    "hd_2d_drop = off       # on: a 2D too slow for the GPU at N (a heavy cutscene) composed at the DS's size until the scene is light again\n"
+"kh2_pause = on         # off: the game's own DS pause instead of the Menu Overhaul's KH2-look one\n"
+    "seq_split = on         # on: the KH2 HUD's pictures drawn by two cores (half the rows each); off: the window thread alone\n"
+    "seq_gpu = off          # on: the KH2 HUD's pictures drawn by the GPU (kh2_sequence.comp; speckles); off: by the CPU\n"
+    "seq_async = on         # on: the CPU draws the KH2 HUD's pictures in the background, shown a frame or two later; off: the frame waits for them\n"
+    "seq_every = 3          # with seq_async: a HUD picture (minimap, INFORMATION) shown again at most every N frames; each one redraws that screen's 2D on the GPU\n"
+    "hd_2d_precise = on     # on: a refilled HUD/text picture redraws only the 2D that shows it; off: any refill redraws both screens' 2D\n"
+    "probe_log = off        # on (with session_log): why the text/HUD replays were defeated, a line each time (slow)\n"
+    "hd_2d_reuse = off      # test: on: a 2D dot whose verdict, 3D bits and first colour match the last compose keeps its pixels (faster 2D; may leave a sub-dot detail stale up to 8 frames)\n"
+    "seq_half = on          # on: the KH2 HUD's wide bars (INFORMATION, the examine bar) drawn at half resolution, a quarter of the CPU work; off: full\n"
+    "seq_3d = on            # on: the HUD's 3D sequences (the examine triangle/\"?\") drawn once on the CPU at half resolution, the GPU reads one texel; off: every quad on the GPU (slow)\n"
+    "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
+    "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
+    "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
+    "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
+    "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
+    "hd_movie_sound = on    # on: the videos' own sound is played; off: the picture alone\n"
+    "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
+    "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
+    "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
+    "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
+    "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
+    "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
+
+/* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
+static char *trim(char *s)
+{
+    char *end;
+    while (*s == ' ' || *s == '\t') {
+        ++s;
+    }
+    end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r')) {
+        *--end = '\0';
+    }
+    return s;
+}
+
+/* profile.c's cut_comment: a '#' with a space on each side cuts the value there, so a '#'
+ * without them survives (the value may hold one). */
+static void cut_comment(char *value)
+{
+    for (char *c = value; *c != '\0'; ++c) {
+        if (c > value && *c == '#' && (c[-1] == ' ' || c[-1] == '\t') && (c[1] == ' ' || c[1] == '\t')) {
+            *c = '\0';
+            return;
+        }
+    }
+}
+
+/* profile.c's read_number: a whole number kept inside low..high (clamped, and said when it was
+ * not); anything else is said and the default kept. */
+static int read_number(const char *key, char *value, int low, int high, int *out)
+{
+    char *end;
+    const long n = strtol(value, &end, 10);
+    if (end == value || *trim(end) != '\0') {
+        log_present("settings: %s: \"%s\" is not a number; the default is kept", key, value);
+        return 0;
+    }
+    *out = (int)(n < low ? low : n > high ? high : n);
+    if (n < low || n > high) {
+        log_present("settings: %s: %ld is outside %d..%d; %d is used", key, n, low, high, *out);
+    }
+    return 1;
+}
+
+/* profile.c's read_switch: on or off (yes/no, true/false, 1/0); anything else is said and the
+ * default kept. */
+static int read_switch(const char *key, const char *value, int *out)
+{
+    if (strcasecmp(value, "on") == 0 || strcasecmp(value, "yes") == 0 || strcasecmp(value, "true") == 0 ||
+        strcmp(value, "1") == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (strcasecmp(value, "off") == 0 || strcasecmp(value, "no") == 0 || strcasecmp(value, "false") == 0 ||
+        strcmp(value, "0") == 0) {
+        *out = 0;
+        return 1;
+    }
+    log_present("settings: %s: \"%s\" should be on or off; the default is kept", key, value);
+    return 0;
+}
+
+/* One line's key and value, given to the setting it names, the words matched without case as the
+ * PC's are. A key this version does not know is said and skipped (the PC keeps its unknown lines
+ * to rewrite them into the file; this file is the player's own and is never rewritten). */
+static void read_setting(const char *key, char *value)
+{
+    if (strcasecmp(key, "screens") == 0) {
+        if (strcasecmp(value, "one") == 0) {
+            settings.two_screens = 0;
+        } else if (strcasecmp(value, "two") == 0) {
+            settings.two_screens = 1;
+        } else {
+            log_present("settings: screens: \"%s\" should be one or two; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "pad_layout") == 0) {
+        if (strcasecmp(value, "kh2") == 0) {
+            settings.ds_layout = 0;
+        } else if (strcasecmp(value, "ds") == 0) {
+            settings.ds_layout = 1;
+        } else {
+            log_present("settings: pad_layout: \"%s\" should be kh2 or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "diagnostics") == 0) {
+        read_switch(key, value, &settings.diagnostics);
+    } else if (strcasecmp(key, "camera_speed") == 0) {
+        read_number(key, value, 25, 200, &settings.camera_speed);
+    } else if (strcasecmp(key, "camera_invert_x") == 0) {
+        read_switch(key, value, &settings.camera_invert_x);
+    } else if (strcasecmp(key, "camera_invert_y") == 0) {
+        read_switch(key, value, &settings.camera_invert_y);
+    } else if (strcasecmp(key, "camera_dead_zone") == 0) {
+        read_number(key, value, 5, 90, &settings.camera_dead_zone);
+    } else if (strcasecmp(key, "gpu3d") == 0) {
+        read_switch(key, value, &settings.gpu3d);
+    } else if (strcasecmp(key, "gpu2d") == 0) {
+        read_switch(key, value, &settings.gpu2d);
+    } else if (strcasecmp(key, "native3d") == 0) {
+        read_switch(key, value, &settings.native3d);
+    } else if (strcasecmp(key, "session_log") == 0) {
+        read_switch(key, value, &settings.session_log);
+    } else if (strcasecmp(key, "fast_clocks") == 0) {
+        read_switch(key, value, &settings.fast_clocks);
+    } else if (strcasecmp(key, "hd_graphics") == 0) {
+        read_switch(key, value, &settings.hd_graphics);
+    } else if (strcasecmp(key, "hd_picture") == 0) {
+        read_switch(key, value, &settings.hd_picture);
+    } else if (strcasecmp(key, "hd_scale") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_scale);
+    } else if (strcasecmp(key, "hd_scale_docked") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_scale_docked);
+    } else if (strcasecmp(key, "hd_3d") == 0) {
+        read_switch(key, value, &settings.hd_3d);
+    } else if (strcasecmp(key, "hd_cull") == 0) {
+        if (strcasecmp(value, "cpu") == 0) {
+            settings.hd_cull = 2;
+        } else {
+            read_switch(key, value, &settings.hd_cull);
+        }
+    } else if (strcasecmp(key, "hd_2d") == 0) {
+        if (strcasecmp(value, "all") == 0) {
+            settings.hd_2d = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d);
+        }
+    } else if (strcasecmp(key, "hd_3d_keep") == 0) {
+        read_switch(key, value, &settings.hd_3d_keep);
+    } else if (strcasecmp(key, "seq_late") == 0) {
+        read_switch(key, value, &settings.seq_late);
+    } else if (strcasecmp(key, "hd_texcache") == 0) {
+        read_switch(key, value, &settings.hd_texcache);
+    } else if (strcasecmp(key, "hd_2d_scale") == 0) {
+        read_number(key, value, 0, 6, &settings.hd_2d_scale);
+    } else if (strcasecmp(key, "hd_depth24") == 0) {
+        read_switch(key, value, &settings.hd_depth24);
+    } else if (strcasecmp(key, "hd_2d_ab") == 0) {
+        read_switch(key, value, &settings.hd_2d_ab);
+    } else if (strcasecmp(key, "hd_zcull") == 0) {
+        read_switch(key, value, &settings.hd_zcull);
+    } else if (strcasecmp(key, "hd_2d_probe") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_probe = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d_probe);
+        }
+    } else if (strcasecmp(key, "hd_bench") == 0) {
+        read_switch(key, value, &settings.hd_bench);
+    } else if (strcasecmp(key, "hd_3d_ds_probe") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_ds_probe = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_ds_probe);
+        }
+    } else if (strcasecmp(key, "hd_3d_ds_decode") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_ds_decode = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_ds_decode);
+        }
+    } else if (strcasecmp(key, "hd_3d_ds_lean") == 0) {
+        read_switch(key, value, &settings.hd_3d_ds_lean);
+    } else if (strcasecmp(key, "hd_3d_ds_wrap") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_ds_wrap = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_ds_wrap);
+        }
+    } else if (strcasecmp(key, "kh2_pause") == 0) {
+        read_switch(key, value, &settings.kh2_pause);
+    } else if (strcasecmp(key, "seq_split") == 0) {
+        read_switch(key, value, &settings.seq_split);
+    } else if (strcasecmp(key, "seq_gpu") == 0) {
+        read_switch(key, value, &settings.seq_gpu);
+    } else if (strcasecmp(key, "seq_async") == 0) {
+        read_switch(key, value, &settings.seq_async);
+    } else if (strcasecmp(key, "seq_every") == 0) {
+        read_number(key, value, 1, 10, &settings.seq_every);
+    } else if (strcasecmp(key, "hd_2d_precise") == 0) {
+        read_switch(key, value, &settings.hd_2d_precise);
+    } else if (strcasecmp(key, "probe_log") == 0) {
+        read_switch(key, value, &settings.probe_log);
+    } else if (strcasecmp(key, "hd_2d_reuse") == 0) {
+        read_switch(key, value, &settings.hd_2d_reuse);
+    } else if (strcasecmp(key, "seq_half") == 0) {
+        read_switch(key, value, &settings.seq_half);
+    } else if (strcasecmp(key, "seq_3d") == 0) {
+        read_switch(key, value, &settings.seq_3d);
+    } else if (strcasecmp(key, "seq_tiles") == 0) {
+        read_switch(key, value, &settings.seq_tiles);
+    } else if (strcasecmp(key, "hd_pic_split") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_pic_split = 2;
+        } else {
+            read_switch(key, value, &settings.hd_pic_split);
+        }
+    } else if (strcasecmp(key, "movies") == 0) {
+        if (strcasecmp(value, "hd") == 0) {
+            settings.movies = 1;
+        } else if (strcasecmp(value, "ds") == 0) {
+            settings.movies = 0;
+        } else {
+            log_present("settings: movies: \"%s\" should be hd or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "hd_movie_hw") == 0) {
+        read_switch(key, value, &settings.hd_movie_hw);
+    } else if (strcasecmp(key, "hd_movie_threads") == 0) {
+        read_number(key, value, 1, 4, &settings.hd_movie_threads);
+    } else if (strcasecmp(key, "hd_movie_sound") == 0) {
+        read_switch(key, value, &settings.hd_movie_sound);
+    } else if (strcasecmp(key, "hd_2d_text") == 0) {
+        read_switch(key, value, &settings.hd_2d_text);
+    } else if (strcasecmp(key, "hd_2d_drop") == 0) {
+        read_switch(key, value, &settings.hd_2d_drop);
+    } else if (strcasecmp(key, "hd_3d_clip_tiles") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_clip_tiles = 2;
+        } else if (strcasecmp(value, "skip") == 0) {
+            settings.hd_3d_clip_tiles = 3;
+        } else {
+            read_switch(key, value, &settings.hd_3d_clip_tiles);
+        }
+    } else if (strcasecmp(key, "hd_3d_ds_cache") == 0) {
+        read_switch(key, value, &settings.hd_3d_ds_cache);
+    } else if (strcasecmp(key, "hd_3d_slim_ds") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_slim_ds = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_slim_ds);
+        }
+    } else if (strcasecmp(key, "hd_3d_split") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_split = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_split);
+        }
+    } else if (strcasecmp(key, "hd_3d_cutout") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_cutout = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_cutout);
+        }
+    } else if (strcasecmp(key, "hd_3d_slim") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_slim = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_slim);
+        }
+    } else if (strcasecmp(key, "hd_3d_early") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_early = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_early);
+        }
+    } else if (strcasecmp(key, "hd_3d_probe") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_probe = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_probe);
+        }
+    } else if (strcasecmp(key, "hd_3d_cache") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_cache = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_cache);
+        }
+    } else if (strcasecmp(key, "hd_3d_once") == 0) {
+        read_switch(key, value, &settings.hd_3d_once);
+    } else if (strcasecmp(key, "hd_2d_rows") == 0) {
+        read_switch(key, value, &settings.hd_2d_rows);
+    } else if (strcasecmp(key, "hd_2d_quads") == 0) {
+        read_switch(key, value, &settings.hd_2d_quads);
+    } else if (strcasecmp(key, "hd_2d_bilinear") == 0) {
+        read_switch(key, value, &settings.hd_2d_bilinear);
+    } else if (strcasecmp(key, "hd_2d_fast") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_fast = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d_fast);
+        }
+    } else if (strcasecmp(key, "hd_2d_texcache") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_texcache = 2;
+        } else {
+            read_switch(key, value, &settings.hd_2d_texcache);
+        }
+    } else if (strcasecmp(key, "hd_2d_bands") == 0) {
+        read_switch(key, value, &settings.hd_2d_bands);
+    } else if (strcasecmp(key, "hd_2d_split") == 0) {
+        read_switch(key, value, &settings.hd_2d_split);
+    } else if (strcasecmp(key, "hd_2d_gl") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_2d_gl = 2;
+        } else if (strcasecmp(value, "diag") == 0 || strcmp(value, "8") == 0) {
+            settings.hd_2d_gl = 8; /* the fault's self-running diagnosis (the bisect ladder) */
+        } else {
+            /* the numeric bisect modes pass straight through: 3 draws alone, 4 the stack alone,
+             * 5/6/7 the layers/sprites/elements part-draws + the stack (the box's bisect),
+             * 9-13 the ladder's stages. Anything else stays read_switch's honest on/off */
+            int n = 0, digits = value[0] != '\0';
+            for (const char *p = value; *p != '\0'; ++p) {
+                if (*p < '0' || *p > '9') {
+                    digits = 0;
+                }
+                n = n * 10 + (*p - '0');
+            }
+            if (digits && n >= 3 && n <= 13) {
+                settings.hd_2d_gl = n;
+            } else {
+                read_switch(key, value, &settings.hd_2d_gl);
+            }
+        }
+    } else if (strcasecmp(key, "hd_2d_dump") == 0) {
+        if (strcasecmp(value, "capture") == 0 || strcmp(value, "2") == 0) {
+            settings.hd_2d_dump = 2; /* the SwitchGL migration's capture mode: a frame every
+                                       * ~900 composes for the offline frame-diff harness */
+        } else {
+            read_switch(key, value, &settings.hd_2d_dump);
+        }
+    } else if (strcasecmp(key, "hd_2d_pre3d") == 0) {
+        read_switch(key, value, &settings.hd_2d_pre3d);
+    } else if (strcasecmp(key, "hd_serial") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_serial = 2;
+        } else {
+            read_switch(key, value, &settings.hd_serial);
+        }
+    } else if (strcasecmp(key, "hd_pipeline") == 0) {
+        read_switch(key, value, &settings.hd_pipeline);
+    } else if (strcasecmp(key, "hd_2d_once") == 0) {
+        read_switch(key, value, &settings.hd_2d_once);
+    } else if (strcasecmp(key, "upscale") == 0) {
+        if (strcasecmp(value, "fsr") == 0) {
+            settings.upscale = 1;
+        } else if (strcasecmp(value, "linear") == 0) {
+            settings.upscale = 0;
+        } else {
+            log_present("settings: upscale \"%s\" is not fsr or linear; kept %s", value,
+                        settings.upscale ? "fsr" : "linear");
+        }
+    } else {
+        log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
+    }
+}
+
+/* The file's lines as profile.c's read_text walks them: each cut at its '\n' and trimmed, the
+ * blank and comment lines ('#' or ';') skipped, the rest cut at '=' into key and value, the
+ * value's own '#' comment cut off first. A line with no '=' is said and skipped (the PC calls
+ * the whole file broken for one; here one typo costs its own setting, not the file). */
+static void read_text(char *text)
+{
+    for (char *line = text, *next; line != NULL; line = next) {
+        char *equals;
+        next = strchr(line, '\n');
+        if (next != NULL) {
+            *next++ = '\0';
+        }
+        line = trim(line);
+        if (*line == '\0' || *line == '#' || *line == ';') {
+            continue;
+        }
+        equals = strchr(line, '=');
+        if (equals == NULL) {
+            log_present("settings: \"%s\" is not a setting; the line is skipped", line);
+            continue;
+        }
+        *equals = '\0';
+        cut_comment(equals + 1);
+        read_setting(trim(line), trim(equals + 1));
+    }
+}
+
+/* files_switch.c's make_folders: the folders above `path` that are missing are made, so the
+ * default file (and present.log beside it) has a place to be written. */
+static void make_folders(const char *path)
+{
+    char copy[1024];
+    const size_t length = strlen(path);
+    if (length >= sizeof(copy)) {
+        return;
+    }
+    memcpy(copy, path, length + 1);
+    for (char *c = copy + 1; *c != '\0'; ++c) {
+        if (*c == '/') {
+            const char keep = *c;
+            *c = '\0';
+            mkdir(copy, 0777);
+            *c = keep;
+        }
+    }
+}
+
+void khdays_switch_settings_load(void)
+{
+    static int done; /* the one read: khdays_host_start, before any thread asks */
+    FILE *file;
+    long size;
+    char *text;
+
+    if (done) {
+        return;
+    }
+    done = 1;
+    file = fopen(settings_path, "rb");
+    if (file == NULL) {
+        /* no file yet: the card gets one with the defaults, the menu there to be edited */
+        make_folders(settings_path);
+        file = fopen(settings_path, "wb");
+        if (file == NULL) {
+            log_present("settings: %s is not there and would not be written; the defaults are used", settings_path);
+            return;
+        }
+        fwrite(settings_default_file, 1, sizeof(settings_default_file) - 1, file);
+        fclose(file);
+        log_present("settings: %s was not there; one with the defaults is written", settings_path);
+        return;
+    }
+    size = 0;
+    if (fseek(file, 0, SEEK_END) == 0) {
+        size = ftell(file);
+    }
+    if (size <= 0) {
+        fclose(file);
+        log_present("settings: %s is empty; the defaults are used", settings_path);
+        return;
+    }
+    if (size > 64 * 1024) {
+        fclose(file);
+        log_present("settings: %s is too long to be a settings file; the defaults are used", settings_path);
+        return;
+    }
+    text = (char *)malloc((size_t)size + 1);
+    if (text == NULL || fseek(file, 0, SEEK_SET) != 0 || fread(text, 1, (size_t)size, file) != (size_t)size) {
+        log_present("settings: %s could not be read; the defaults are used", settings_path);
+        free(text);
+        fclose(file);
+        return;
+    }
+    fclose(file);
+    if (memchr(text, '\0', (size_t)size) != NULL) {
+        log_present("settings: %s holds a zero byte, not a text file; the defaults are used", settings_path);
+    } else {
+        char *start = text;
+        if (size >= 3 && (unsigned char)text[0] == 0xef && (unsigned char)text[1] == 0xbb && (unsigned char)text[2] == 0xbf) {
+            start += 3; /* the UTF-8 byte order mark, as profile.c's reader skips it */
+            size -= 3;
+        }
+        start[size] = '\0';
+        read_text(start);
+        log_present("settings: %s: screens=%s pad_layout=%s diagnostics=%s camera_speed=%d camera_invert_x=%s "
+                    "camera_invert_y=%s camera_dead_zone=%d",
+                    settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
+                    settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
+                    settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
+        log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s native3d=%s fast_clocks=%s session_log=%s",
+                    settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
+                    settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
+                    settings.session_log ? "on" : "off");
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s",
+                    settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
+                    settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
+                    settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
+                    settings.hd_2d_once ? "on" : "off", settings.upscale ? "fsr" : "linear", settings.hd_2d_scale,
+                    settings.hd_pipeline ? "on" : "off",
+                    settings.hd_serial == 2 ? "ab" : settings.hd_serial ? "on" : "off",
+                    settings.hd_depth24 ? "on" : "off", settings.hd_2d_rows ? "on" : "off",
+                    settings.hd_2d_ab ? "on" : "off", settings.hd_3d_once ? "on" : "off",
+                    settings.hd_zcull ? (settings.hd_depth24 ? "on" : "off (needs hd_depth24)") : "off",
+                    settings.hd_3d_cache == 2 ? "ab" : settings.hd_3d_cache ? "on" : "off",
+                    settings.hd_3d_probe == 2 ? "ab" : settings.hd_3d_probe ? "on" : "off",
+                    settings.hd_3d_early == 2 ? "ab" : settings.hd_3d_early ? "on" : "off",
+                    settings.hd_3d_slim == 2 ? "ab" : settings.hd_3d_slim ? "on" : "off",
+                    settings.hd_3d_cutout == 2 ? "ab" : settings.hd_3d_cutout ? "on" : "off",
+                    settings.hd_2d_probe == 2 ? "ab" : settings.hd_2d_probe ? "on" : "off",
+                    settings.hd_3d_split == 2 ? "ab" : settings.hd_3d_split ? "on" : "off",
+                    settings.hd_3d_slim_ds == 2 ? "ab" : settings.hd_3d_slim_ds ? "on" : "off",
+                    settings.hd_3d_ds_decode == 2 ? "ab" : settings.hd_3d_ds_decode ? "on" : "off",
+                    settings.hd_3d_ds_probe == 2 ? "ab" : settings.hd_3d_ds_probe ? "on" : "off",
+                    settings.hd_3d_ds_lean ? "on" : "off", settings.hd_3d_ds_cache ? "on" : "off",
+                    settings.hd_bench ? "on" : "off", settings.hd_2d_quads ? "on" : "off",
+                    settings.hd_2d_bands ? "on" : "off",
+                    settings.hd_2d_dump == 2 ? "capture" : settings.hd_2d_dump ? "on" : "off",
+                    settings.hd_2d_bilinear ? "on" : "off", settings.hd_2d_texcache == 2 ? "ab" : settings.hd_2d_texcache ? "on" : "off",
+                    settings.hd_2d_fast == 2 ? "ab" : settings.hd_2d_fast ? "on" : "off",
+                    settings.hd_2d_split == 2 ? "ab" : settings.hd_2d_split ? "on" : "off",
+                    settings.hd_2d_gl == 2 ? "ab" : settings.hd_2d_gl ? "on" : "off",
+                    settings.hd_3d_ds_wrap == 2 ? "ab" : settings.hd_3d_ds_wrap ? "on" : "off",
+                    settings.hd_3d_clip_tiles == 3   ? "skip"
+                    : settings.hd_3d_clip_tiles == 2 ? "ab"
+                    : settings.hd_3d_clip_tiles      ? "on"
+                                                     : "off",
+                    settings.hd_2d_drop ? "on" : "off", settings.hd_2d_text ? "on" : "off",
+                    settings.kh2_pause ? "on" : "off", settings.seq_split ? "on" : "off",
+                    settings.seq_gpu ? "on" : "off", settings.seq_async ? "on" : "off", settings.seq_every,
+                    settings.hd_2d_precise ? "on" : "off",
+                    settings.probe_log ? "on" : "off", settings.hd_2d_reuse ? "on" : "off");
+        log_present("settings: hd_pic_split=%s",
+                    settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off");
+    }
+    free(text);
 }

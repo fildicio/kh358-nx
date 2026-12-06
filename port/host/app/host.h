@@ -24,6 +24,11 @@ void khdays_host_close(void);
  * held for it, sends no frames that would. */
 void khdays_host_wake(void);
 
+/* The portable code's line for the player to read back after a run: the diagnostics of a screen
+ * that does not answer, one line each -- the Switch's present.log, the PC's console. What a run
+ * on the console saw of itself, it says here, beside the host's own lines. */
+void khdays_host_trace(const char *format, ...);
+
 /* Shows a finished frame: both screens, 256x192 each, 0x00RRGGBB (copied). */
 void khdays_host_present(const uint32_t *upper, const uint32_t *lower);
 
@@ -32,6 +37,10 @@ void khdays_host_present(const uint32_t *upper, const uint32_t *lower);
  * them besides the two screens (KHDAYS_WANT_*): 0 when headless, or when it
  * shows the two screens as they are. It only changes between frames. */
 int khdays_host_frame_wants(void);
+
+/* KHDAYS_SHOTS_HD=DIR: the next frame the window shows saved there as a picture, asked by the game thread (a KH2
+ * enemy entering a state KHDAYS_SHOT_STATES names); nothing without that folder or a window. */
+void khdays_host_shot_soon(void);
 
 /* How many times the DS's width the 3D should cover (more than 1 in
  * widescreen; 1 when headless or at 4:3), for khdays_g3d_set_widen. It only
@@ -50,6 +59,7 @@ int khdays_host_frame_scale(void);
 #define KHDAYS_HOST_MOVIES_DS 0x4   /* [video] movies = ds: the DS's own pictures */
 #define KHDAYS_HOST_MOVIES_HD 0x8   /* [video] movies = hd: the player's HD videos */
 #define KHDAYS_HOST_ONE_SCREEN 0x10 /* [video] screens = one */
+#define KHDAYS_HOST_NO_CULLING 0x20 /* [video] culling = off: a mod's models drawn whole */
 int khdays_host_graphics_flags(void);
 
 /* The package the game thread fills next (NULL without a window). It belongs
@@ -84,6 +94,7 @@ enum {
     KHDAYS_ENH_CHASE_FREE = 1 << 5,       /* Chase Camera's Free (runtime/menus/camp.h khdays_camp_chase_free) */
     KHDAYS_ENH_KH2_CAMERA = 1 << 6,       /* the field camera moves as KH2's (runtime/camera/kh2_camera.c) */
     KHDAYS_ENH_KH2_FIRST_PERSON = 1 << 7, /* with it, Select is KH2's first person view */
+    KHDAYS_ENH_AUTO_LOCK = 1 << 8,        /* a lock lost but by letting it go locks on again */
 };
 
 /* Everything the game needs to know about the player's input at one moment.
@@ -122,6 +133,9 @@ void khdays_host_input_take(KhdaysInputSnapshot *out);
 /* The DS buttons held (KHDAYS_KEY_* bits, runtime/input/input.h), from the latest
  * snapshot. */
 uint16_t khdays_host_buttons(void);
+
+/* The movement stick (KhdaysInputSnapshot's move_x, move_y) from the latest snapshot. */
+void khdays_host_movement(int *x, int *y);
 
 /* KHDAYS_TRACE_LATENCY: the game sampled the pad at VBlank `vblank` (game thread). */
 void khdays_host_latency_sampled(uint32_t vblank);

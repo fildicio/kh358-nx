@@ -6,16 +6,87 @@
 /* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card. */
 void log_present(const char *format, ...);
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <switch.h>
 
 static PadState pad;
 
+/* The clocks khdays_switch_sys_fast_clocks raised, with their rates before, for the exit. */
+static const struct {
+    PcvModuleId id;
+    PcvModule old_id;
+    u32 hz;
+    const char *name;
+} fast[] = {
+    {PcvModuleId_CpuBus, PcvModule_CpuBus, 1785000000u, "cpu"},
+    {PcvModuleId_GPU, PcvModule_GPU, 384000000u, "gpu"},
+    {PcvModuleId_EMC, PcvModule_EMC, 1600000000u, "memory"},
+};
+static u32 fast_before[3];
+static int fast_raised;
+
+static int clock_rate(int i, u32 *hz, int set)
+{
+    if (hosversionAtLeast(8, 0, 0)) {
+        ClkrstSession session;
+        Result rc = clkrstOpenSession(&session, fast[i].id, 3);
+        if (R_SUCCEEDED(rc)) {
+            rc = set ? clkrstSetClockRate(&session, *hz) : clkrstGetClockRate(&session, hz);
+            clkrstCloseSession(&session);
+        }
+        return R_SUCCEEDED(rc);
+    }
+    return R_SUCCEEDED(set ? pcvSetClockRate(fast[i].old_id, *hz) : pcvGetClockRate(fast[i].old_id, hz));
+}
+
+static void fast_clocks_back(void)
+{
+    for (int i = 0; fast_raised && i < 3; ++i) {
+        if (fast_before[i] != 0) {
+            clock_rate(i, &fast_before[i], 1);
+        }
+    }
+    if (fast_raised) {
+        hosversionAtLeast(8, 0, 0) ? clkrstExit() : pcvExit();
+        fast_raised = 0;
+    }
+}
+
+int khdays_switch_sys_fast_clocks(void)
+{
+    const Result rc = hosversionAtLeast(8, 0, 0) ? clkrstInitialize() : pcvInitialize();
+    if (R_FAILED(rc)) {
+        log_present("clocks: the clock service would not open (0x%x)", (unsigned)rc);
+        return 0;
+    }
+    fast_raised = 1;
+    for (int i = 0; i < 3; ++i) {
+        u32 hz = fast[i].hz, now = 0;
+        if (!clock_rate(i, &fast_before[i], 0)) {
+            fast_before[i] = 0;
+        }
+        if (fast_before[i] < hz) { /* never lowered (a docked default, sys-clk's) */
+            clock_rate(i, &hz, 1);
+        }
+        clock_rate(i, &now, 0);
+        log_present("clocks: %s %u MHz (was %u)", fast[i].name, (unsigned)(now / 1000000u),
+                    (unsigned)(fast_before[i] / 1000000u));
+    }
+    atexit(fast_clocks_back);
+    return 1;
+}
+
 int khdays_switch_sys_pad_init(void)
 {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
+    /* The touch screen's shared memory is not active until this is asked for, and the npad
+     * path (padUpdate and its padGetButtons) never asks: only hidScanInput does, which this
+     * port does not use. Without it every hidGetTouchScreenStates read returns nothing --
+     * the taps were dead here, below every layer the last session hunted through. */
+    hidInitializeTouchScreen();
     padUpdate(&pad);
     return 1;
 }
@@ -53,17 +124,27 @@ uint64_t khdays_switch_sys_pad_buttons(void)
     if (down & HidNpadButton_R) {
         keys |= KHDAYS_SWITCH_BTN_R;
     }
-    if (down & HidNpadButton_AnyUp) {
-        keys |= KHDAYS_SWITCH_BTN_UP;
-    }
-    if (down & HidNpadButton_AnyDown) {
-        keys |= KHDAYS_SWITCH_BTN_DOWN;
-    }
-    if (down & HidNpadButton_AnyLeft) {
-        keys |= KHDAYS_SWITCH_BTN_LEFT;
-    }
-    if (down & HidNpadButton_AnyRight) {
-        keys |= KHDAYS_SWITCH_BTN_RIGHT;
+    /* the D-pad and the left stick apart (HidNpadButton_AnyUp would count the right stick, the camera's) */
+    static const struct {
+        u64 hid;
+        uint64_t key;
+    } more[] = {
+        {HidNpadButton_Up, KHDAYS_SWITCH_BTN_UP},
+        {HidNpadButton_Down, KHDAYS_SWITCH_BTN_DOWN},
+        {HidNpadButton_Left, KHDAYS_SWITCH_BTN_LEFT},
+        {HidNpadButton_Right, KHDAYS_SWITCH_BTN_RIGHT},
+        {HidNpadButton_ZL, KHDAYS_SWITCH_BTN_ZL},
+        {HidNpadButton_ZR, KHDAYS_SWITCH_BTN_ZR},
+        {HidNpadButton_StickR, KHDAYS_SWITCH_BTN_STICK_R},
+        {HidNpadButton_StickLUp, KHDAYS_SWITCH_BTN_LSTICK_UP},
+        {HidNpadButton_StickLDown, KHDAYS_SWITCH_BTN_LSTICK_DOWN},
+        {HidNpadButton_StickLLeft, KHDAYS_SWITCH_BTN_LSTICK_LEFT},
+        {HidNpadButton_StickLRight, KHDAYS_SWITCH_BTN_LSTICK_RIGHT},
+    };
+    for (size_t i = 0; i < sizeof(more) / sizeof(more[0]); ++i) {
+        if (down & more[i].hid) {
+            keys |= more[i].key;
+        }
     }
     return keys;
 }
@@ -181,9 +262,190 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
     }
 }
 
+/* The pinned threads, for khdays_switch_sys_cores_report: a name pinned again (a model's import) takes its old row. */
+#define PINNED_MAX 24
+static struct {
+    const char *who;
+    Handle thread;
+    int core;
+    u64 ticks; /* at the last report */
+} pinned[PINNED_MAX];
+static int pinned_count;
+static Mutex pinned_lock;
+
+static u64 thread_ticks(Handle thread, int *ok)
+{
+    u64 ticks = 0;
+    Result rc = svcGetInfo(&ticks, InfoType_ThreadTickCount, thread, TickCountInfo_Total);
+    if (R_FAILED(rc)) {
+        rc = svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, thread, TickCountInfo_Total);
+    }
+    *ok = R_SUCCEEDED(rc);
+    return ticks;
+}
+
+static void remember_pinned(const char *who, int core)
+{
+    int i = 0, ok = 0;
+    const Handle thread = threadGetCurHandle();
+    mutexLock(&pinned_lock);
+    while (i < pinned_count && strcmp(pinned[i].who, who) != 0) {
+        ++i;
+    }
+    if (i == pinned_count && pinned_count < PINNED_MAX) {
+        ++pinned_count;
+    }
+    if (i < pinned_count) {
+        pinned[i].who = who;
+        pinned[i].thread = thread;
+        pinned[i].core = core;
+        pinned[i].ticks = thread_ticks(thread, &ok);
+    }
+    mutexUnlock(&pinned_lock);
+}
+
+void khdays_switch_sys_cores_report(void)
+{
+    static u64 last;
+    const u64 now = armGetSystemTick();
+    char line[1024];
+    double busy[4] = {0.0, 0.0, 0.0, 0.0};
+    int at = 0;
+    if (last == 0) {
+        last = now;
+        return;
+    }
+    if (now - last < 5u * 19200000u) {
+        return;
+    }
+    const double span = (double)(now - last);
+    last = now;
+    mutexLock(&pinned_lock);
+    for (int i = 0; i < pinned_count && at < (int)sizeof(line) - 80; ++i) {
+        int ok = 0;
+        const u64 ticks = thread_ticks(pinned[i].thread, &ok);
+        if (!ok || ticks < pinned[i].ticks) {
+            continue; /* gone (a model's import done) */
+        }
+        const double share = (double)(ticks - pinned[i].ticks) / span * 100.0;
+        pinned[i].ticks = ticks;
+        if (share < 0.5) {
+            continue;
+        }
+        busy[pinned[i].core & 3] += share;
+        at += snprintf(line + at, sizeof(line) - (size_t)at, "%s%s (core %d) %.0f%%", at ? ", " : "",
+                       pinned[i].who, pinned[i].core, share);
+    }
+    mutexUnlock(&pinned_lock);
+    log_present("cpu: busy over 5 s: core 0 %.0f%%, core 1 %.0f%%, core 2 %.0f%% (pinned threads only); %s", busy[0],
+                busy[1], busy[2], at ? line : "none above 0.5%");
+}
+
+int khdays_switch_sys_pin(int core, const char *who)
+{
+    const int before = (int)svcGetCurrentProcessorNumber();
+    const Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+    int after;
+    svcSleepThread(YieldType_WithCoreMigration);
+    after = (int)svcGetCurrentProcessorNumber();
+    log_present("cores: %s on core %d, asked %d: 0x%x, now on %d", who, before, core, rc, after);
+    if (R_SUCCEEDED(rc)) {
+        remember_pinned(who, core);
+    }
+    return R_SUCCEEDED(rc) ? after : -1;
+}
+
+int khdays_switch_sys_diagnostics(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/diagnostics", "rb");
+        if (flag != NULL) {
+            fclose(flag);
+            on = 1; /* the flag wins over the file */
+            log_present("diagnostics: on (sdmc:/switch/khdays/diagnostics)");
+        } else {
+            on = khdays_switch_settings()->diagnostics;
+            if (on) {
+                log_present("diagnostics: on (settings.ini)");
+            }
+        }
+    }
+    return on;
+}
+
+void khdays_switch_sys_raise(int steps, const char *who)
+{
+    s32 priority = 0;
+    Result rc = svcGetThreadPriority(&priority, CUR_THREAD_HANDLE);
+    if (R_SUCCEEDED(rc)) {
+        rc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(priority - steps));
+    }
+    log_present("priority: %s from 0x%x to 0x%x: 0x%x", who, priority, priority - steps, rc);
+}
+
 void *khdays_switch_sys_event_create(void)
 {
     return khdays_switch_event_create(0);
+}
+
+/* The console's word on whether the game goes on (libnx's appletMainLoop): 0 once it asked the
+ * application to leave -- the home menu's close, the power menu's turn-off -- which is the
+ * application's to honour; a thread of its own that never comes back to its frame cannot. */
+int khdays_switch_sys_running(void)
+{
+    return appletMainLoop() ? 1 : 0;
+}
+
+static Handle game_thread = INVALID_HANDLE;
+
+void khdays_switch_sys_mark_game_thread(void)
+{
+    game_thread = threadGetCurHandle();
+}
+
+int khdays_switch_sys_inspect_game(void (*look)(const unsigned long long *regs, void *user), void *user)
+{
+    ThreadContext context;
+    Result rc = MAKERESULT(Module_Libnx, LibnxError_BadInput);
+
+    static int told; /* the console's refusal, said once a run */
+
+    if (game_thread == INVALID_HANDLE) {
+        return 0;
+    }
+    rc = svcSetThreadActivity(game_thread, ThreadActivity_Paused);
+    if (R_FAILED(rc)) {
+        if (!told) {
+            told = 1;
+            log_present("stall: the console would not pause the game's thread, 0x%x", (unsigned)rc);
+        }
+        return 0;
+    }
+    /* the pause takes hold once the thread leaves its core: until then the read is refused */
+    for (int tries = 0; tries < 20; ++tries) {
+        rc = svcGetThreadContext3(&context, game_thread);
+        if (R_SUCCEEDED(rc)) {
+            break;
+        }
+        svcSleepThread(1000000);
+    }
+    if (R_SUCCEEDED(rc)) {
+        unsigned long long regs[9];
+        regs[0] = context.pc.x;
+        regs[1] = context.lr;
+        regs[2] = context.fp;
+        regs[3] = context.sp;
+        for (int i = 0; i < 5; ++i) {
+            regs[4 + i] = context.cpu_gprs[19 + i].x;
+        }
+        look(regs, user); /* reads memory alone: no lock the paused thread could hold */
+    } else if (!told) {
+        told = 1;
+        log_present("stall: the console would not read the paused thread, 0x%x", (unsigned)rc);
+    }
+    svcSetThreadActivity(game_thread, ThreadActivity_Runnable);
+    return R_SUCCEEDED(rc) ? 1 : 0;
 }
 
 void khdays_switch_sys_event_set(void *event)
@@ -194,4 +456,31 @@ void khdays_switch_sys_event_set(void *event)
 int khdays_switch_sys_event_wait(void *event, unsigned timeout_ms)
 {
     return khdays_switch_wait_one(event, timeout_ms) == WAIT_OBJECT_0;
+}
+
+int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder), void *ctx)
+{
+    char fs_path[FS_MAX_PATH];
+    FsFileSystem *device = NULL;
+    if (path == NULL || fsdevTranslatePath(path, &device, fs_path) == -1 || device == NULL)
+        return 0;
+    FsDir dir;
+    if (R_FAILED(fsFsOpenDirectory(device, fs_path, FsDirOpenMode_ReadDirs | FsDirOpenMode_ReadFiles, &dir)))
+        return 0;
+    enum { batch = 32 };
+    FsDirectoryEntry *entries = (FsDirectoryEntry *)malloc(batch * sizeof *entries);
+    if (entries != NULL) {
+        for (;;) {
+            s64 got = 0;
+            if (R_FAILED(fsDirRead(&dir, &got, batch, entries)) || got <= 0)
+                break;
+            for (s64 i = 0; i < got; ++i) {
+                entries[i].name[FS_MAX_PATH - 1] = '\0';
+                each(ctx, entries[i].name, entries[i].type == FsDirEntryType_Dir);
+            }
+        }
+        free(entries);
+    }
+    fsDirClose(&dir);
+    return 1;
 }

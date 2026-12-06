@@ -39,6 +39,14 @@ int khdays_ui_element_direct(const KhdaysUiElement *element);
  * next VBlank composes the frame again even if the game's picture is the same. */
 void khdays_ui_changed(void);
 int khdays_ui_take_changed(void);
+/* The same, per part: a part marks its own state wherever it calls khdays_ui_changed
+ * for it, and a part that can tell its inputs have not moved registers a probe.
+ * While a part's probe says nothing moved, its elements and its left-out bits are
+ * replayed as they were instead of asked for again (KHDAYS_UI_ALIKE=0 leaves the
+ * parts always asked). */
+void khdays_ui_part_mark(int part);
+unsigned khdays_ui_part_version(int part);
+void khdays_ui_register_probe(int part, int (*probe)(void));
 /* cell (cx, cy) of text layer `layer`'s map (0-63 each, gfx/elements.h
  * KE_CELLS), or sprite `index` of the screen's 128 */
 void khdays_ui_left_out_cell(int part, int screen, int layer, int cx, int cy);
@@ -73,6 +81,9 @@ int khdays_ui_scale(void);
  * the upper screen). An element placed on the other screen is drawn in direct colour from its own
  * engine's palettes; one no line places moves with the one it lies inside. */
 void khdays_ui_collect(int wide_margin, int upper);
+/* KHDAYS_PROFILE: the three parts whose elements took longest since the last call ("name ms, ..."; empty
+ * when none), and starts again. */
+void khdays_ui_collect_report(char *out, int size);
 
 /* This frame's records (KE_WORDS words each, the topmost of a slot first):
  * those of the parts that are on (`list` 0), or of every part that is not off

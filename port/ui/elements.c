@@ -7,6 +7,7 @@
 #include "../runtime/mods/textures.h"
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
+#include "../runtime/core/phases.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -18,8 +19,17 @@
 /* Each image is a changing replacement (runtime/mods/textures.h) that the
  * graphics card holds. One that is given back is kept for the next image of
  * its size. */
+/* The window draws an element from its replacement's texels as they are then, its place from the frame, and
+ * may still be drawing an earlier frame: texels written in place would show at that frame's place. So an image
+ * a frame's elements were given with is written into another replacement, a copy of it; the frame's own stays
+ * until IMAGE_KEPT more writes. One a part asked for by number (khdays_ui_image_replacement) keeps the one. */
+#define IMAGE_KEPT 2
+
 typedef struct Image {
     int replacement;
+    int kept[IMAGE_KEPT]; /* the replacements it was written into before, the latest first (-1: none yet) */
+    int given;            /* an element of a frame names `replacement` */
+    int fixed;            /* (khdays_ui_image_replacement) */
     int width, height;
     int used;
     uint32_t version; /* counts its changes (khdays_ui_image_end) */
@@ -41,9 +51,11 @@ int khdays_ui_image_get(int width, int height)
     }
     for (int i = 0; i < image_count; ++i) {
         if (!images[i].used && images[i].width == width && images[i].height == height) {
-            uint32_t *texels = khdays_textures_change_begin(images[i].replacement);
+            uint32_t *texels;
+            images[i].fixed = 0; /* another part's now */
+            texels = khdays_ui_image_begin(i);
             memset(texels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
-            khdays_textures_change_end(images[i].replacement);
+            khdays_ui_image_end(i);
             images[i].used = 1;
             return i;
         }
@@ -63,6 +75,10 @@ int khdays_ui_image_get(int width, int height)
         return -1;
     }
     images[image_count].replacement = id;
+    for (int k = 0; k < IMAGE_KEPT; ++k) {
+        images[image_count].kept[k] = -1;
+    }
+    images[image_count].given = images[image_count].fixed = 0;
     images[image_count].width = width;
     images[image_count].height = height;
     images[image_count].used = 1;
@@ -80,7 +96,36 @@ void khdays_ui_image_put(int image)
 
 uint32_t *khdays_ui_image_begin(int image)
 {
-    return image >= 0 && image < image_count ? khdays_textures_change_begin(images[image].replacement) : NULL;
+    Image *im;
+    if (image < 0 || image >= image_count) {
+        return NULL;
+    }
+    im = &images[image];
+    if (im->given && !im->fixed) {
+        /* a frame has it as it is (Image): written into the replacement left alone longest, a copy first */
+        int next = im->kept[IMAGE_KEPT - 1];
+        if (next < 0) {
+            static int made;
+            char name[64];
+            snprintf(name, sizeof(name), "ui:image:%d:%d", image, ++made);
+            next = khdays_textures_add_changing(name, im->width, im->height, 0);
+        }
+        if (next >= 0) { /* (none to be had: written where it is) */
+            const KhdaysTextureReplacement *from = khdays_textures_replacement(im->replacement);
+            uint32_t *texels = khdays_textures_change_begin(next);
+            if (from != NULL && from->rgba != NULL) {
+                memcpy(texels, from->rgba, (size_t)im->width * (size_t)im->height * sizeof(uint32_t));
+            }
+            for (int k = IMAGE_KEPT - 1; k > 0; --k) {
+                im->kept[k] = im->kept[k - 1];
+            }
+            im->kept[0] = im->replacement;
+            im->replacement = next;
+            im->given = 0;
+            return texels;
+        }
+    }
+    return khdays_textures_change_begin(im->replacement);
 }
 
 void khdays_ui_image_end(int image)
@@ -105,7 +150,11 @@ const uint32_t *khdays_ui_texels(uint32_t image)
 
 int khdays_ui_image_replacement(int image)
 {
-    return image >= 0 && image < image_count ? images[image].replacement : -1;
+    if (image < 0 || image >= image_count) {
+        return -1;
+    }
+    images[image].fixed = 1; /* the part may keep the number: the image stays in this one */
+    return images[image].replacement;
 }
 
 /* --- This frame's elements ------------------------------------------------------- */
@@ -144,6 +193,270 @@ static int left_any_cells[2][2], left_any_obj[2][2];
 static uint8_t captured_cells[2][KE_LEFT_CELL_WORDS * 4];
 static int captured_any[2];
 static unsigned captured_layers[2];
+
+/* --- the unchanged-part fast path ---------------------------------------------------
+ * A part whose own inputs have not moved since it last emitted (its probe says so)
+ * is not asked again: its elements and its left-out bits are replayed as they were.
+ * The parts mark their own state changes with khdays_ui_part_mark, beside the
+ * khdays_ui_changed calls that already tell the display they moved. */
+static unsigned part_versions[KHDAYS_UI_PARTS];
+static int (*probes[KHDAYS_UI_PARTS])(void);
+static int alike_on = -1;
+
+void khdays_ui_part_mark(int part)
+{
+    if (part >= 0 && part < KHDAYS_UI_PARTS) {
+        ++part_versions[part];
+#ifdef KHDAYS_SWITCH
+        /* KHDAYS_PROFILE: which caller keeps bumping this part's version. A part marked every
+         * frame can never replay, and the mark sites are too many to read; the return address
+         * names the culprit in one run. */
+        if (part == KHDAYS_UI_HUD && getenv("KHDAYS_PROFILE") != NULL) {
+            extern void log_present(const char *format, ...);
+            const void *caller = __builtin_return_address(0);
+            static const void *seen[12];
+            static int seen_count;
+            int known = 0;
+            for (int i = 0; i < seen_count; ++i) {
+                if (seen[i] == caller) {
+                    known = 1;
+                    break;
+                }
+            }
+            if (!known && seen_count < 12) {
+                seen[seen_count++] = caller;
+                log_present("part_mark: HUD marked from %p (version now %u)", caller, part_versions[part]);
+            }
+        }
+#endif
+    }
+}
+
+unsigned khdays_ui_part_version(int part)
+{
+    return part >= 0 && part < KHDAYS_UI_PARTS ? part_versions[part] : 0;
+}
+
+void khdays_ui_register_probe(int part, int (*probe)(void))
+{
+    if (part >= 0 && part < KHDAYS_UI_PARTS) {
+        probes[part] = probe;
+    }
+}
+
+static int alike_enabled(void)
+{
+    if (alike_on < 0) {
+        const char *v = getenv("KHDAYS_UI_ALIKE");
+        alike_on = v == NULL || strcmp(v, "0") != 0;
+    }
+    return alike_on;
+}
+
+/* what one part emitted, and the left-out bits it set, to replay while its probe
+ * says nothing moved: the entries with `follows` relative to the slice, and the
+ * bits the part added to the cleared bitmaps of this collect */
+typedef struct PartSaved {
+    int valid, mode;
+    int count, count_room;
+    Entry *slice;
+    uint8_t cells[2][2][KE_LEFT_CELL_WORDS * 4];
+    uint8_t obj[2][2][KE_LEFT_OBJ_WORDS * 4];
+    uint8_t captured[2][KE_LEFT_CELL_WORDS * 4];
+    unsigned captured_layers[2];
+    int any_cells[2][2], any_obj[2][2], any_captured[2];
+} PartSaved;
+
+static PartSaved saved[KHDAYS_UI_PARTS];
+/* the bitmaps as they were when the part being asked began */
+static uint8_t before_cells[2][2][KE_LEFT_CELL_WORDS * 4];
+static uint8_t before_obj[2][2][KE_LEFT_OBJ_WORDS * 4];
+static uint8_t before_captured[2][KE_LEFT_CELL_WORDS * 4];
+static unsigned before_captured_layers[2];
+
+static void replay_part(const PartSaved *s)
+{
+    const int at = entry_count;
+    if (s->count > 0) {
+        while (entry_count + s->count > entry_room) {
+            const int room = entry_room ? entry_room * 2 : 64;
+            Entry *grown = (Entry *)realloc(entries, (size_t)room * sizeof(Entry));
+            if (grown == NULL) {
+                return; /* no room: this part draws nothing this frame */
+            }
+            entries = grown;
+            entry_room = room;
+        }
+        memcpy(&entries[at], s->slice, (size_t)s->count * sizeof(Entry));
+        for (int i = 0; i < s->count; ++i) {
+            Entry *n = &entries[at + i];
+            n->seq = at + i;
+            n->follows = s->slice[i].follows < 0 ? -1 : s->slice[i].follows + at;
+        }
+        entry_count = at + s->count;
+    }
+    for (int list = 0; list < 2; ++list) {
+        for (int e = 0; e < 2; ++e) {
+            if (s->any_cells[list][e]) {
+                for (int b = 0; b < (int)sizeof(s->cells[list][e]); ++b) {
+                    left_cells[list][e][b] |= s->cells[list][e][b];
+                }
+                left_any_cells[list][e] = 1;
+            }
+            if (s->any_obj[list][e]) {
+                for (int b = 0; b < (int)sizeof(s->obj[list][e]); ++b) {
+                    left_obj[list][e][b] |= s->obj[list][e][b];
+                }
+                left_any_obj[list][e] = 1;
+            }
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        if (s->any_captured[e]) {
+            for (int b = 0; b < (int)sizeof(s->captured[e]); ++b) {
+                captured_cells[e][b] |= s->captured[e][b];
+            }
+            captured_any[e] = 1;
+            captured_layers[e] |= s->captured_layers[e];
+        }
+    }
+}
+
+static void save_part(int part, int first)
+{
+    PartSaved *s = &saved[part];
+    const int count = entry_count - first;
+    if (count > 0) {
+        if (count > s->count_room) {
+            Entry *grown = (Entry *)realloc(s->slice, (size_t)count * sizeof(Entry));
+            if (grown == NULL) {
+                return; /* without room to save it, the part is asked again */
+            }
+            s->slice = grown;
+            s->count_room = count;
+        }
+        memcpy(s->slice, &entries[first], (size_t)count * sizeof(Entry));
+        for (int i = 0; i < count; ++i) {
+            if (s->slice[i].follows >= 0) {
+                s->slice[i].follows -= first; /* the slice's own entries */
+            }
+        }
+    }
+    s->count = count;
+    s->mode = khdays_ui_mode(part);
+    s->valid = 1;
+    for (int list = 0; list < 2; ++list) {
+        for (int e = 0; e < 2; ++e) {
+            int any = 0;
+            for (int b = 0; b < (int)sizeof(s->cells[list][e]); ++b) {
+                const uint8_t d = left_cells[list][e][b] & ~before_cells[list][e][b];
+                s->cells[list][e][b] = d;
+                any |= d != 0;
+            }
+            s->any_cells[list][e] = any;
+            any = 0;
+            for (int b = 0; b < (int)sizeof(s->obj[list][e]); ++b) {
+                const uint8_t d = left_obj[list][e][b] & ~before_obj[list][e][b];
+                s->obj[list][e][b] = d;
+                any |= d != 0;
+            }
+            s->any_obj[list][e] = any;
+        }
+    }
+    for (int e = 0; e < 2; ++e) {
+        int any = 0;
+        for (int b = 0; b < (int)sizeof(s->captured[e]); ++b) {
+            const uint8_t d = captured_cells[e][b] & ~before_captured[e][b];
+            s->captured[e][b] = d;
+            any |= d != 0;
+        }
+        s->any_captured[e] = any;
+        s->captured_layers[e] = captured_layers[e] & ~before_captured_layers[e];
+    }
+}
+
+/* the ids of the entries placed already, to find an element's placed twin (a piece's
+ * other layers) without walking them all: open addressing over (source, id), first
+ * placed wins as the walk found it */
+static uint32_t *placed_hash;
+static int *placed_at;
+static uint8_t *placed_used;
+static int placed_room; /* a power of two */
+
+static uint32_t id_hash(int source, const char *text)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)source * 0x9e3779b9u;
+    while (*text != '\0') {
+        h = (h ^ (uint8_t)*text++) * 16777619u;
+    }
+    return h != 0 ? h : 1u;
+}
+
+static void placed_clear(int count)
+{
+    int room = 64;
+    while (room < count * 2) {
+        room <<= 1;
+    }
+    if (room > placed_room) {
+        /* fresh buffers (the table is cleared anyway), the old kept unless all grow */
+        uint32_t *hash = (uint32_t *)malloc((size_t)room * sizeof(*hash));
+        int *at = hash != NULL ? (int *)malloc((size_t)room * sizeof(*at)) : NULL;
+        uint8_t *used = at != NULL ? (uint8_t *)malloc((size_t)room) : NULL;
+        if (used != NULL) {
+            free(placed_hash);
+            free(placed_at);
+            free(placed_used);
+            placed_hash = hash;
+            placed_at = at;
+            placed_used = used;
+            placed_room = room;
+        } else {
+            free(hash);
+            free(at);
+            free(used);
+        }
+    }
+    if (placed_used != NULL) {
+        memset(placed_used, 0, (size_t)placed_room);
+    }
+}
+
+static int placed_find(int source, const char *id)
+{
+    const uint32_t h = id_hash(source, id);
+    for (int step = 0; step < placed_room; ++step) {
+        const int k = (int)((h + (uint32_t)step) & (uint32_t)(placed_room - 1));
+        if (!placed_used[k]) {
+            return -1;
+        }
+        if (placed_hash[k] == h) {
+            const Entry *t = &entries[placed_at[k]];
+            if (t->source == source && t->e.id != NULL && strcmp(t->e.id, id) == 0) {
+                return placed_at[k];
+            }
+        }
+    }
+    return -1;
+}
+
+static void placed_insert(int source, const char *id, int at)
+{
+    const uint32_t h = id_hash(source, id);
+    for (int step = 0; step < placed_room; ++step) {
+        const int k = (int)((h + (uint32_t)step) & (uint32_t)(placed_room - 1));
+        if (!placed_used[k]) {
+            placed_used[k] = 1;
+            placed_hash[k] = h;
+            placed_at[k] = at;
+            return;
+        }
+        if (placed_hash[k] == h && entries[placed_at[k]].source == source &&
+            entries[placed_at[k]].e.id != NULL && strcmp(entries[placed_at[k]].e.id, id) == 0) {
+            return; /* the first placed with this id is the twin the walk found */
+        }
+    }
+}
 
 void khdays_ui_register(int part, void (*emit)(void))
 {
@@ -286,7 +599,7 @@ static int above(const void *a, const void *b)
 
 static void add_record(int screen, int list, const Entry *n)
 {
-    const Image *image = &images[n->e.image];
+    Image *image = &images[n->e.image];
     uint32_t *r;
     if (record_count[screen][list] == record_room[screen][list]) {
         const uint32_t room = record_room[screen][list] ? record_room[screen][list] * 2 : 32;
@@ -311,6 +624,7 @@ static void add_record(int screen, int list, const Entry *n)
     r[KE_W] = float_bits(n->e.w);
     r[KE_H] = float_bits(n->e.h);
     r[KE_IMAGE] = (uint32_t)image->replacement;
+    image->given = 1;
     r[KE_IW] = (uint32_t)image->width;
     r[KE_IH] = (uint32_t)image->height;
 }
@@ -523,6 +837,33 @@ static int find_groups(void)
     return 1;
 }
 
+/* KHDAYS_PROFILE: each part's elements' time since the last report */
+static unsigned long long part_ticks[KHDAYS_UI_PARTS];
+
+void khdays_ui_collect_report(char *out, int size)
+{
+    int n = 0;
+    out[0] = '\0';
+    for (int k = 0; k < 3; ++k) {
+        int top = -1;
+        for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
+            if (part_ticks[part] != 0 && (top < 0 || part_ticks[part] > part_ticks[top])) {
+                top = part;
+            }
+        }
+        if (top < 0) {
+            break;
+        }
+        if (n < size) {
+            const char *name = khdays_ui_part_name(top);
+            n += snprintf(out + n, (size_t)(size - n), "%s%s %.2f ms", k ? ", " : "", name ? name : "?",
+                          khdays_phase_ms(part_ticks[top]));
+        }
+        part_ticks[top] = 0;
+    }
+    memset(part_ticks, 0, sizeof(part_ticks));
+}
+
 void khdays_ui_collect(int wide_margin, int upper)
 {
     int grouped;
@@ -547,7 +888,26 @@ void khdays_ui_collect(int wide_margin, int upper)
     memset(captured_layers, 0, sizeof(captured_layers));
     for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
         if (emitters[part] != NULL && khdays_ui_mode(part) != KHDAYS_UI_OFF) {
-            emitters[part]();
+            const unsigned long long at = khdays_phase_start();
+            if (alike_enabled() && probes[part] != NULL && saved[part].valid &&
+                saved[part].mode == khdays_ui_mode(part) && probes[part]() == 0) {
+                /* its inputs have not moved since it last emitted: what it drew then
+                 * stands again, its elements and its left-out bits as they were */
+                replay_part(&saved[part]);
+            } else {
+                memcpy(before_cells, left_cells, sizeof(before_cells));
+                memcpy(before_obj, left_obj, sizeof(before_obj));
+                memcpy(before_captured, captured_cells, sizeof(before_captured));
+                memcpy(before_captured_layers, captured_layers, sizeof(before_captured_layers));
+                const int first = entry_count;
+                emitters[part]();
+                save_part(part, first);
+            }
+            if (at != 0) {
+                part_ticks[part] += khdays_phase_start() - at;
+            }
+        } else if (saved[part].valid) {
+            saved[part].valid = 0; /* off, or nothing emits for it: what it saved is stale */
         }
     }
     /* the layout's sections apply while an element of their id is there */
@@ -562,7 +922,21 @@ void khdays_ui_collect(int wide_margin, int upper)
         ids[i] = entries[i].e.id;
     }
     khdays_ui_layout_frame(ids, entry_count < id_room ? entry_count : id_room);
-    grouped = wide_margin > 0 && find_groups();
+    /* Only find groups when there are elements that could be grouped:
+     * not placed, no layout name, on screen 0, with positive size. */
+    int any_groupable = 0;
+    if (wide_margin > 0) {
+        for (int i = 0; i < entry_count; ++i) {
+            const Entry *n = &entries[i];
+            if (n->follows < 0 && n->e.screen == 0 && n->e.w > 0.0f && n->e.h > 0.0f &&
+                khdays_ui_mode(n->part) == KHDAYS_UI_ON && !khdays_ui_layout_names(n->e.id)) {
+                any_groupable = 1;
+                break;
+            }
+        }
+    }
+    grouped = any_groupable && find_groups();
+    placed_clear(entry_count);
     for (int i = 0; i < entry_count; ++i) {
         Entry *n = &entries[i];
         n->seq = i;
@@ -575,11 +949,9 @@ void khdays_ui_collect(int wide_margin, int upper)
             continue;
         if (khdays_ui_mode(n->part) == KHDAYS_UI_ON) {
             /* if one with its id is placed already (a piece's other layers), it goes the same way */
-            for (int k = 0; k < i && n->leader < 0; ++k) {
-                if (entries[k].placed && entries[k].source == n->source && entries[k].e.id != NULL && n->e.id != NULL &&
-                    strcmp(entries[k].e.id, n->e.id) == 0) {
-                    n->leader = k;
-                }
+            const int found = n->e.id != NULL ? placed_find(n->source, n->e.id) : -1;
+            if (found >= 0) {
+                n->leader = found;
             }
             if (n->leader < 0) {
                 /* where the layout puts it (the check compares at the DS's place) */
@@ -587,6 +959,9 @@ void khdays_ui_collect(int wide_margin, int upper)
                 float x = n->box.x, y = n->box.y, w = n->box.w, h = n->box.h;
                 n->placed = khdays_ui_layout_place(n->e.id, &n->e.screen, upper, wide_margin, group, &x, &y, &w, &h,
                                                    &n->e.slot, &n->order);
+                if (n->placed && n->e.id != NULL) {
+                    placed_insert(n->source, n->e.id, i);
+                }
                 const float sx = n->box.w > 0 ? w / n->box.w : 1, sy = n->box.h > 0 ? h / n->box.h : 1;
                 n->e.x = x + (n->e.x - n->box.x) * sx;
                 n->e.y = y + (n->e.y - n->box.y) * sy;
@@ -599,43 +974,71 @@ void khdays_ui_collect(int wide_margin, int upper)
      * HUD piece), moves with it: with the smallest one of its own engine that
      * holds the middle of what the screen shows of it (a canvas can be wider
      * than the screen) */
-    for (int i = 0; i < entry_count; ++i) {
-        Entry *n = &entries[i];
-        const Entry *parent = NULL;
-        float mx, my;
-        if (n->placed || khdays_ui_mode(n->part) != KHDAYS_UI_ON) {
-            continue;
+    /* Pre-filter: collect indices of entries that can be parents (placed, positive size).
+     * The list is kept between frames (grown as needed): the collect runs every VBlank, and a
+     * malloc/free pair per frame was a measurable part of its time. */
+    {
+        static int *parent_candidates;
+        static int parent_room; /* how many entries the buffer holds, once allocated */
+        int candidate_count = 0;
+        int room = parent_room;
+        if (entry_count > room) {
+            int *grown = (int *)realloc(parent_candidates, (size_t)entry_count * sizeof(int));
+            if (grown != NULL) {
+                parent_candidates = grown;
+                parent_room = room = entry_count;
+            } else {
+                /* Out of memory: no candidates this pass, so unplaced elements keep their design
+                 * coordinates (what the original malloc-failure path did). parent_room keeps the
+                 * buffer's real size so a later pass can use it, and growing is retried then. */
+                room = 0;
+            }
         }
-        if (n->leader >= 0) {
-            parent = &entries[n->leader];
-            goto follow;
-        }
-        mx = ((n->dx > 0.0f ? n->dx : 0.0f) + (n->dx + n->dw < 256.0f ? n->dx + n->dw : 256.0f)) / 2.0f;
-        my = ((n->dy > 0.0f ? n->dy : 0.0f) + (n->dy + n->dh < 192.0f ? n->dy + n->dh : 192.0f)) / 2.0f;
-        for (int k = 0; k < entry_count; ++k) {
+        for (int k = 0; k < entry_count && candidate_count < room; ++k) {
             const Entry *q = &entries[k];
-            if (k == i || !q->placed || q->source != n->source || q->dw <= 0.0f || q->dh <= 0.0f || mx < q->dx ||
-                my < q->dy || mx >= q->dx + q->dw || my >= q->dy + q->dh) {
+            if (q->placed && q->dw > 0.0f && q->dh > 0.0f) {
+                parent_candidates[candidate_count++] = k;
+            }
+        }
+        for (int i = 0; i < entry_count; ++i) {
+            Entry *n = &entries[i];
+            const Entry *parent = NULL;
+            float mx, my;
+            if (n->placed || khdays_ui_mode(n->part) != KHDAYS_UI_ON) {
                 continue;
             }
-            if (parent == NULL || q->dw * q->dh < parent->dw * parent->dh) {
-                parent = q;
+            if (n->leader >= 0) {
+                parent = &entries[n->leader];
+                goto follow;
             }
-        }
-    follow:
-        if (parent != NULL) {
-            const float sx = parent->e.w / parent->dw, sy = parent->e.h / parent->dh;
-            n->e.x = parent->e.x + (n->dx - parent->dx) * sx;
-            n->e.y = parent->e.y + (n->dy - parent->dy) * sy;
-            n->e.w = n->dw * sx;
-            n->e.h = n->dh * sy;
-            n->e.screen = parent->e.screen;
-            n->order = parent->order;
-            if (n->leader >= 0 &&
-                (n->dslot & (KES_SPRITES | KES_NUMBER_MASK)) == (parent->dslot & (KES_SPRITES | KES_NUMBER_MASK))) {
-                /* of its id and its layer (a piece's mods' tiles over it, ui/hud.c): its layer too */
-                n->e.slot =
-                    (n->e.slot & ~(KES_SPRITES | KES_NUMBER_MASK)) | (parent->e.slot & (KES_SPRITES | KES_NUMBER_MASK));
+            mx = ((n->dx > 0.0f ? n->dx : 0.0f) + (n->dx + n->dw < 256.0f ? n->dx + n->dw : 256.0f)) / 2.0f;
+            my = ((n->dy > 0.0f ? n->dy : 0.0f) + (n->dy + n->dh < 192.0f ? n->dy + n->dh : 192.0f)) / 2.0f;
+            for (int ci = 0; ci < candidate_count; ++ci) {
+                const int k = parent_candidates[ci];
+                const Entry *q = &entries[k];
+                if (k == i || q->source != n->source || mx < q->dx || my < q->dy || mx >= q->dx + q->dw ||
+                    my >= q->dy + q->dh) {
+                    continue;
+                }
+                if (parent == NULL || q->dw * q->dh < parent->dw * parent->dh) {
+                    parent = q;
+                }
+            }
+        follow:
+            if (parent != NULL) {
+                const float sx = parent->e.w / parent->dw, sy = parent->e.h / parent->dh;
+                n->e.x = parent->e.x + (n->dx - parent->dx) * sx;
+                n->e.y = parent->e.y + (n->dy - parent->dy) * sy;
+                n->e.w = n->dw * sx;
+                n->e.h = n->dh * sy;
+                n->e.screen = parent->e.screen;
+                n->order = parent->order;
+                if (n->leader >= 0 &&
+                    (n->dslot & (KES_SPRITES | KES_NUMBER_MASK)) == (parent->dslot & (KES_SPRITES | KES_NUMBER_MASK))) {
+                    /* of its id and its layer (a piece's mods' tiles over it, ui/hud.c): its layer too */
+                    n->e.slot = (n->e.slot & ~(KES_SPRITES | KES_NUMBER_MASK)) |
+                                (parent->e.slot & (KES_SPRITES | KES_NUMBER_MASK));
+                }
             }
         }
     }

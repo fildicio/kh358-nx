@@ -45,11 +45,26 @@ void khdays_present_resized(void);
  * the lower screen one after the other, 256x192 each. */
 void khdays_present_package(const KhdaysFramePackage *package);
 
+/* The next package shown saved as a picture in KHDAYS_SHOTS_HD (khdays_host_shot_soon; any thread). */
+void khdays_present_shot_soon(void);
+
 /* The 3D at the monitor's rate: whether the newest package is drawn again at each refresh
- * (picture_pace smooth), the 3D placed between the two latest logic frames at the refresh's time (at
- * most one logic frame behind). Returns 0 when there is nothing new to draw. */
+ * (picture_pace smooth), the 3D placed between two of the latest logic frames at the game's time a steady
+ * while ago (a logic frame and the longest the latest took to reach the window). Returns 0 when there is
+ * nothing new to draw. */
 int khdays_present_smooth(void);
+
+/* Whether presenting waits for the screen's refresh (VSync): on while the window draws on its own time (the
+ * smooth pace, a movie, a moving backdrop...), off while it draws only the game's pictures as they come, so
+ * that neither a press nor a picture waits in the swapchain. */
+void khdays_present_wait_for_refresh(int wait);
 int khdays_present_refresh(void);
+
+/* The smooth pace without VSync (the screen's lock holding): each package drawn as it comes, and the
+ * refreshes between packages (a screen faster than 60 Hz) drawn when due -- the ms until the next of them,
+ * at most `most` (`most` when none is to come). */
+int khdays_present_smooth_unblocked(void);
+int khdays_present_between_due_ms(int most);
 
 /* An animated backdrop (the title's) moves at the display's pace even when a still menu sends no
  * frames: whether the latest picture has one, and drawing the newest package again for it (not while the

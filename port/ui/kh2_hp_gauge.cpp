@@ -216,4 +216,20 @@ seq::SequenceFrame evaluate_hp_gauge(const seq::SequenceData &data, const HpGaug
     return out;
 }
 
+bool hp_gauge_animating(const seq::SequenceData &data, const HpGaugeSample &sample, const HpGaugeStyle &style)
+{
+    if (style.center_override >= 0)
+        return true; // an arbitrary clip; assume it moves with sample.frame
+    if (sample.damage_frame < 100.0f)
+        return true; // the damage clips run up to their blank restart
+    if (sample.status == HpGaugeStatus::Alert)
+        return true; // the circle, bar, and center alert clips pulse in a loop
+    if (style.play_intro && sample.entering &&
+        sample.frame < float(seq::sequence_frame_count(data, style.intro)))
+        return true;
+    if (sample.exiting && sample.frame < float(seq::sequence_frame_count(data, style.fade)))
+        return true;
+    return false;
+}
+
 } // namespace khdays::ui::kh2

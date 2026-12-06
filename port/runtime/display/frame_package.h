@@ -31,6 +31,10 @@ enum {
     KHDAYS_WANT_2D = 1 << 3,          /* the port's own 2D: the screens' descriptions and what they read */
     KHDAYS_WANT_MOVIE = 1 << 4,       /* the 2D may show a movie's picture (video.h): composed in 8 bits */
     KHDAYS_WANT_SITUATION = 1 << 5,   /* the one-screen picture's inputs */
+    KHDAYS_WANT_LAYER3D = 1 << 6,     /* the software 3D's picture too (layer3d), though the window draws the 3D
+                                       * itself: the host composes engine A's screen WITH its 3D for a card (the
+                                       * story's Panels page, onescreen.c's lower_whole), and reads the 3D there
+                                       * from layer3d -- the Switch, whose compose has no raster targets to read */
 };
 
 /* KHDAYS_WANT_2D: the memory the screens' layers and sprites read (as the
@@ -146,6 +150,14 @@ typedef struct KhdaysFramePackage {
     uint32_t information_hold_frames;
     uint32_t information_state;
     uint32_t hud_options;
+    /* A KH2 enemy's screen trail (runtime/kh2_enemies/shell/events.cpp, an event sequence's command 0x17): the 3D drawn
+     * before laid over the new at trail[0] (0: none), as a quad trail[1] x trail[2] of the view about its middle,
+     * turned trail[3] radians (host/render/gpu_raster3d.c). */
+    float trail[4];
+    /* The bar over the command deck of a reaction command offered (ui/reaction_command.h) */
+    KhdaysSequenceImage reaction_command_image;
+    /* KH2's command menu in a KH2 enemy's own pictures in the deck's place (ui/reaction_command.h: Zexion's book) */
+    KhdaysSequenceImage command_image_image;
 } KhdaysFramePackage;
 
 /* What KHDAYS_RECORD_FRAMES writes of a package (version 14): all of it but

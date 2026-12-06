@@ -53,20 +53,41 @@ cbuffer Params : register(b0, space2) {
     uint piece_count;     // an animated picture's pieces this frame
     uint is_animated;     // 1: an animated picture: its pieces from the atlas on `backdrop`, its ground
     uint unused2;
-    uint unused3;
-    uint unused4;
+    uint cull;            // 1: each tile lists the shapes and pieces reaching it first (the Switch's; 0: all),
+                          // 2: the CPU listed them (`lists`), the tiles 8 x 8 DS dots
+    uint lists;           // cull 2: the lists' first word in `shapes`, after the shapes
     uint scale3d;         // the 3D's N (`scale` but when the picture is drawn finer than the 3D)
     uint width3d;         // its targets, texels
     uint height3d;
     uint smooth3d;        // 1: the 3D read between its texels (smooth scaling)
     uint hud3d;           // 1: the HUD's 3D apart, over the rest (as wide as the picture, at N)
-    uint unused5;
-    uint unused6;
+    uint list_tiles_x;    // cull 2: the tiles in a row
+    uint over2d;          // 1: a 3D polygon drawn over all the 2D this frame (KHDAYS_G3D_OVER_2D): the
+                          // lean pass off, a shown shape blends such a 3D over it
     uint unused7;
 };
 
+// Each 8 x 8 group of texels (a tile) lists first, in order, the shapes and the pieces that can reach it:
+// a texel then looks at those alone. A list longer than it holds, or `cull` 0: all.
+#define TILE 8u
+#define TILE_SHAPES 64u
+#define TILE_PIECES 128u
+#define TILE_STEPS 4u // 64 shapes and pieces each
+groupshared uint tile_shapes[TILE_SHAPES];
+groupshared uint tile_pieces[TILE_PIECES];
+groupshared uint tile_bits[4]; // a step's: the shapes kept of its 64 (words 0-1), the pieces (2-3)
+static uint tile_shape_count, tile_piece_count;
+static bool all_shapes, all_pieces;
+static bool listed;                  // cull 2: the tile's lists in `shapes`, from these words on
+static uint listed_shapes, listed_pieces;
+
 #define FINISH3D_SCALED
 #include "finish3d.hlsli"
+
+uint shape_at(uint i)
+{
+    return listed ? shapes.Load((listed_shapes + i) * 4u) : all_shapes ? i : tile_shapes[i];
+}
 
 uint pack(float4 c)
 {
@@ -85,7 +106,7 @@ uint source_at(uint lower, float x, float y)
 
 #define KO_STEPS
 #define KO_FN
-#define KO_SHAPE(i, w) shapes.Load(((i) * KO_WORDS + (w)) * 4u)
+#define KO_SHAPE(i, w) shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u)
 #define KO_KEY(i) keys.Load((i) * 4u)
 #define KO_ASFLOAT(u) asfloat(u)
 #define KO_FLOOR(f) floor(f)
@@ -99,6 +120,12 @@ uint image_at(uint image, float x, float y)
     return hd.Load((first + (uint)y * w + (uint)x) * 4u);
 }
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
+/* the lean pass's ground (ko_ground, ko_pixel_lean in onescreen.h): the 3D and the backdrop at the
+ * texel, read only where they can show -- both defined below, so declared here for the include */
+uint x3d_at(uint2 at);
+uint backdrop_at(uint2 at);
+#define KO_X3D(at_x, at_y) x3d_at(uint2((at_x), (at_y)))
+#define KO_BACKDROP(at_x, at_y) backdrop_at(uint2((at_x), (at_y)))
 #include "../gfx/onescreen.h"
 
 // The 3D at the texel, 8-bit channels, bit 24 when it shows there; drawn over
@@ -150,8 +177,9 @@ float4 piece_corner(uint at)
 float3 animated_at(float px, float py)
 {
     float3 c = float3((float)(backdrop & 255u), (float)((backdrop >> 8) & 255u), (float)((backdrop >> 16) & 255u)) / 255.0f;
-    for (uint i = 0u; i < piece_count; ++i) {
-        const uint at = i * 32u;
+    const uint count = all_pieces ? piece_count : tile_piece_count;
+    for (uint n = 0u; n < count; ++n) {
+        const uint at = (listed ? shapes.Load((listed_pieces + n) * 4u) : all_pieces ? n : tile_pieces[n]) * 32u;
         const float x0 = asfloat(pieces.Load(at * 4u)), y0 = asfloat(pieces.Load((at + 1u) * 4u));
         const float x1 = asfloat(pieces.Load((at + 2u) * 4u)), y1 = asfloat(pieces.Load((at + 3u) * 4u));
         float u, v, w, h, fx, fy;
@@ -201,16 +229,125 @@ uint backdrop_at(uint2 id)
     return pack(backdrop_texel(px, py, 0, 0, (int)backdrop_w - 1, (int)backdrop_h - 1)) & 0xffffffu;
 }
 
+// The tile's lists: 64 shapes and 64 pieces a step, each thread one of each; the bits of those kept give
+// each its place, so the lists keep the shapes' order. The tile's texels' middles, `lo` to `hi` (DS dots
+// for the shapes, the backdrop's texels for the pieces), with a margin: a list may hold more, never less.
+void list_tile(uint2 first, uint t)
+{
+    const float margin = 1.0f / 1024.0f;
+    const float lo_x = ((float)first.x + 0.5f) / (float)scale - margin;
+    const float lo_y = ((float)first.y + 0.5f) / (float)scale - margin;
+    const float hi_x = ((float)(first.x + TILE - 1u) + 0.5f) / (float)scale + margin;
+    const float hi_y = ((float)(first.y + TILE - 1u) + 0.5f) / (float)scale + margin;
+    const bool pieced = backdrop_w != 0u && is_animated != 0u;
+    const float pa_x = ((float)first.x + 0.5f - backdrop_x) / backdrop_scale;
+    const float pa_y = ((float)first.y + 0.5f - backdrop_y) / backdrop_scale;
+    const float pb_x = ((float)(first.x + TILE - 1u) + 0.5f - backdrop_x) / backdrop_scale;
+    const float pb_y = ((float)(first.y + TILE - 1u) + 0.5f - backdrop_y) / backdrop_scale;
+    const float plo_x = min(pa_x, pb_x) - margin, plo_y = min(pa_y, pb_y) - margin;
+    const float phi_x = max(pa_x, pb_x) + margin, phi_y = max(pa_y, pb_y) + margin;
+    const uint pieces_here = pieced ? piece_count : 0u;
+    const uint below = t < 32u ? (1u << t) - 1u : (1u << (t - 32u)) - 1u;
+    tile_shape_count = 0u;
+    tile_piece_count = 0u;
+    // a fixed count of steps, unrolled: every barrier in straight code. A barrier in a loop counted by a
+    // uniform hung the Switch's GPU (uam cannot tell all threads take it alike); more than they list: all.
+    [unroll] for (uint n = 0u; n < TILE_STEPS; ++n) {
+        const uint step = n * TILE * TILE;
+        const uint i = step + t;
+        bool shape = false, piece = false;
+        if (t < 4u) {
+            tile_bits[t] = 0u;
+        }
+        GroupMemoryBarrierWithGroupSync();
+        if (i < shape_count) {
+            const uint flags = shapes.Load(i * KO_WORDS * 4u);
+            const float x1 = asfloat(shapes.Load((i * KO_WORDS + KO_DST_X1) * 4u));
+            const float y1 = asfloat(shapes.Load((i * KO_WORDS + KO_DST_Y1) * 4u));
+            const float x2 = asfloat(shapes.Load((i * KO_WORDS + KO_DST_X2) * 4u));
+            const float y2 = asfloat(shapes.Load((i * KO_WORDS + KO_DST_Y2) * 4u));
+            shape = ((x2 >= lo_x && x1 <= hi_x) || (flags & KOF_REPEAT_X) != 0u) &&
+                    ((y2 >= lo_y && y1 <= hi_y) || (flags & KOF_REPEAT_Y) != 0u);
+        }
+        if (i < pieces_here) {
+            const uint at = i * 32u;
+            const float x0 = asfloat(pieces.Load(at * 4u)), y0 = asfloat(pieces.Load((at + 1u) * 4u));
+            const float x1 = asfloat(pieces.Load((at + 2u) * 4u)), y1 = asfloat(pieces.Load((at + 3u) * 4u));
+            piece = x1 > plo_x && x0 <= phi_x && y1 > plo_y && y0 <= phi_y;
+        }
+        if (shape) {
+            InterlockedOr(tile_bits[t >> 5], 1u << (t & 31u));
+        }
+        if (piece) {
+            InterlockedOr(tile_bits[2u + (t >> 5)], 1u << (t & 31u));
+        }
+        GroupMemoryBarrierWithGroupSync();
+        {
+            const uint s0 = tile_bits[0], s1 = tile_bits[1], p0 = tile_bits[2], p1 = tile_bits[3];
+            const uint shape_place =
+                tile_shape_count + (t < 32u ? countbits(s0 & below) : countbits(s0) + countbits(s1 & below));
+            const uint piece_place =
+                tile_piece_count + (t < 32u ? countbits(p0 & below) : countbits(p0) + countbits(p1 & below));
+            if (shape && shape_place < TILE_SHAPES) {
+                tile_shapes[shape_place] = i;
+            }
+            if (piece && piece_place < TILE_PIECES) {
+                tile_pieces[piece_place] = i;
+            }
+            tile_shape_count += countbits(s0) + countbits(s1);
+            tile_piece_count += countbits(p0) + countbits(p1);
+        }
+        GroupMemoryBarrierWithGroupSync(); // the bits read by all before the next step clears them; the lists
+    }
+    all_shapes = tile_shape_count > TILE_SHAPES || shape_count > TILE_STEPS * TILE * TILE;
+    all_pieces = tile_piece_count > TILE_PIECES || pieces_here > TILE_STEPS * TILE * TILE;
+}
+
 [numthreads(8, 8, 1)]
-void cs_main(uint3 id : SV_DispatchThreadID)
+void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : SV_GroupIndex)
 {
     uint c;
+    listed = false;
+    // every thread through the tile's barriers first, those past the picture's edge too
+    if (cull == 2u) {
+        // the CPU's lists (onescreen_deko3d.c bin_tiles), words from `lists`: each tile's first shape entry, the
+        // end, then each tile's first piece entry, the end, as words from `lists`; no barrier
+        const uint tiles = list_tiles_x * 24u;
+        const uint tile = min(id.y / scale / 8u, 23u) * list_tiles_x + min(id.x / scale / 8u, list_tiles_x - 1u);
+        listed = true;
+        all_shapes = false;
+        all_pieces = false;
+        listed_shapes = lists + shapes.Load((lists + tile) * 4u);
+        tile_shape_count = lists + shapes.Load((lists + tile + 1u) * 4u) - listed_shapes;
+        listed_pieces = lists + shapes.Load((lists + tiles + 1u + tile) * 4u);
+        tile_piece_count = lists + shapes.Load((lists + tiles + 2u + tile) * 4u) - listed_pieces;
+    } else if (cull != 0u) {
+        list_tile(group.xy * TILE, t);
+    } else {
+        all_shapes = true;
+        all_pieces = true;
+    }
     if (id.x >= width || id.y >= height) {
         return;
     }
-    c = ko_pixel(((float)id.x + 0.5f) / (float)scale, ((float)id.y + 0.5f) / (float)scale, 1.0f / (float)scale,
-                 x3d_at(id.xy), shape_count,
-                 rule, masters, backdrop_at(id.xy), (float)width / (float)scale / 2.0f, a_upper);
+    {
+        /* the tile's own shapes alone: one of the plain class (no effects, no keys, no shrinking),
+         * or none at all, takes the lean pass -- the source's one texel, the 3D and the backdrop
+         * read only where they can show. A frame with the 3D drawn over all the 2D (over2d) keeps
+         * ko_pixel's walk, its shapes blended with such a 3D; so does any other tile. */
+        const float px = ((float)id.x + 0.5f) / (float)scale, py = ((float)id.y + 0.5f) / (float)scale;
+        const float mid = (float)width / (float)scale / 2.0f;
+        if (listed && tile_shape_count == 0u) {
+            c = ko_ground(rule, masters, px, mid, id.x, id.y);
+        } else if (listed && over2d == 0u && tile_shape_count == 1u &&
+                   (KO_SHAPE(0u, KO_FLAGS) & ~KOF_LOWER) == 0u && KO_SHAPE(0u, KO_KEY_COUNT) == 0u &&
+                   ko_float(0u, KO_SCALE_X) >= 1.0f && ko_float(0u, KO_SCALE_Y) >= 1.0f) {
+            c = ko_pixel_lean(px, py, 0u, rule, masters, mid, a_upper, id.x, id.y);
+        } else {
+            c = ko_pixel(px, py, 1.0f / (float)scale, x3d_at(id.xy), all_shapes ? shape_count : tile_shape_count,
+                         rule, masters, backdrop_at(id.xy), mid, a_upper);
+        }
+    }
     out_picture[id.xy] = float4((float)(c & 255u) / 255.0f, (float)((c >> 8) & 255u) / 255.0f,
                                 (float)((c >> 16) & 255u) / 255.0f, 1.0f);
 }

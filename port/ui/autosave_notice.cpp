@@ -119,16 +119,33 @@ int notice_image(int language, int scale)
 
 } // namespace
 
-extern "C" void khdays_ui_autosave_notice_emit(void)
+extern "C" void khdays_ui_autosave_notice_frame(unsigned)
 {
+    /* the queue and the expiry are taken here, not in emit(): while the notice is up its element can
+     * be replayed unchanged, so its coming and its going are marks of the HUD part */
+    static bool was_up = false;
     const unsigned now = khdays_events_vblank_count();
     int file, ok;
+    bool taken = false;
     while (khdays_autosave_take_notice(&file, &ok)) {
         drop_image();
         shown.file = file;
         shown.ok = ok;
         shown.since = now;
+        taken = true;
     }
+    if (taken)
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    const bool up = shown.file >= 0 && now - shown.since < kShown;
+    if (up != was_up) {
+        was_up = up;
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    }
+}
+
+extern "C" void khdays_ui_autosave_notice_emit(void)
+{
+    const unsigned now = khdays_events_vblank_count();
     if (shown.file < 0 || now - shown.since >= kShown) {
         return;
     }

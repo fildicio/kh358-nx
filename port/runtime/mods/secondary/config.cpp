@@ -494,6 +494,13 @@ void Reader::group(const std::vector<Line> &lines, std::size_t &i)
             }
             g.hang = normalized(d);
             g.hang_given = true;
+        } else if (w == "rest") {
+            Vec3 d;
+            if (l.words.size() != 5 || !vec3(l, 2, d)) {
+                error(l.number, "write `rest <bone> <x> <y> <z>` (its turn on its parent, degrees)");
+                continue;
+            }
+            g.rest.push_back({{l.words[1], l.number}, d});
         } else if (w == "twist") {
             if (l.words.size() == 2 && (l.words[1] == "neighbours" || l.words[1] == "reference"))
                 g.twist_from_neighbours = l.words[1] == "neighbours";
@@ -767,7 +774,11 @@ void Reader::run(const std::vector<Line> &lines, int depth)
             for (std::size_t k = 1; k + 1 < l.words.size(); k += 2) {
                 const std::string &key = l.words[k];
                 if (key == "rate" && number(l.words[k + 1], v) && v >= 10.0F && v <= 480.0F)
+#ifdef KHDAYS_SWITCH
+                    c_.rate = std::min(v, 30.0F); // ticks run on real time: 60 a second cost the game's thread ~19 %
+#else
                     c_.rate = v;
+#endif
                 else if (key == "substeps" && integer(l.words[k + 1], n) && n >= 1 && n <= 16)
                     c_.substeps = n;
                 else if (key == "iterations" && integer(l.words[k + 1], n) && n >= 1 && n <= 16)
@@ -1018,11 +1029,15 @@ void ConfigWatch::record(const std::vector<std::filesystem::path> &read)
 
 bool ConfigWatch::changed() const
 {
+#ifdef KHDAYS_SWITCH
+    return false; /* no one edits a mod's files while the Switch plays, and each stat is an SD call in the game's frame */
+#else
     std::error_code ec;
     for (std::size_t i = 0; i < files.size(); ++i)
         if (std::filesystem::last_write_time(files[i], ec) != stamps[i])
             return true;
     return false;
+#endif
 }
 
 } // namespace khdays::secondary

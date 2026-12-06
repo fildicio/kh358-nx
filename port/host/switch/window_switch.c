@@ -6,13 +6,20 @@
 #include "../app/host.h"
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
+#include "../movies/movie_hd.h"
 #include "present_deko3d.h"
+#include "raster3d_deko3d.h"
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
+#include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/movies/movie_hd.h"
+#include "../../runtime/movies/scene_trace.h"
 
+#include <math.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,6 +34,12 @@ void log_present(const char *format, ...);
 /* The one-screen composer (onescreen_switch.c): takes a finished package and presents it -- one
  * widescreen picture of the frame, or the two screens the composition lays out. */
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
+void khdays_onescreen_switch_flush(void);
+int khdays_onescreen_switch_hd_scale(void);
+int khdays_onescreen_switch_lower_whole(void);
+
+/* The static profile the ported screens read (devices_switch.c): filled once, at host start. */
+void khdays_devices_switch_init(void);
 
 #define W 256
 #define H 192
@@ -34,7 +47,8 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *package);
 /* The latest snapshot and the presses since it, as the PC's window keeps them. */
 static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static KhdaysInputSnapshot input;
-static KhdaysPressEdges edges;
+static KhdaysPressEdges edges, edges_field;
+static uint16_t movie_taps; /* pressed since the movie's last look, let go or not (media_host_presses) */
 
 /* The plain two-screen frames of khdays_host_present (the packages' fallback, and all there is
  * before khdays_host_start has run): three deep, the game fills the next one and never waits (a
@@ -61,69 +75,156 @@ static atomic_int host_started;    /* the host is up, and not closed */
 
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
-static uint16_t pad_buttons(uint64_t down)
+/* The pad's layout. The default is the PC's Kingdom Hearts II preset (profile.c's kh2_gamepad) by
+ * position, with attack/confirm on A and jump/cancel on B as KH 1.5's Switch release has them
+ * (the PC's preset has them the other way), guard on the left (Y), DS X on the top (X), L for the shortcuts, R lock-on, ZR/ZL the next/previous target, the right stick's click the
+ * DS's R (the camera's reset), the D-pad the command menu in the field, the left stick to move and the
+ * right stick the camera. The DS's own layout by position (A right, B bottom, R the DS's R, as
+ * the PC's default gamepad) is asked of settings.ini (pad_layout = ds, profile_switch.c), or of
+ * the old flag sdmc:/switch/khdays/dslayout, which wins. */
+static int ds_layout(void)
+{
+    static int checked = -1;
+    if (checked < 0) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/dslayout", "rb");
+        if (flag != NULL) {
+            fclose(flag);
+            checked = 1; /* the flag wins over the file */
+            log_present("window: the DS's own pad layout asked of the SD flag");
+        } else {
+            checked = khdays_switch_settings()->ds_layout;
+            if (checked) {
+                log_present("window: the DS's own pad layout asked of settings.ini");
+            }
+        }
+    }
+    return checked;
+}
+
+typedef struct PadMap {
+    uint64_t switch_bit;
+    uint16_t key;
+} PadMap;
+
+static uint16_t keys_of(uint64_t down, const PadMap *map, size_t count)
 {
     uint16_t keys = 0;
-    if (down & KHDAYS_SWITCH_BTN_A) {
-        keys |= KHDAYS_KEY_A;
-    }
-    if (down & KHDAYS_SWITCH_BTN_B) {
-        keys |= KHDAYS_KEY_B;
-    }
-    if (down & KHDAYS_SWITCH_BTN_X) {
-        keys |= KHDAYS_KEY_X;
-    }
-    if (down & KHDAYS_SWITCH_BTN_Y) {
-        keys |= KHDAYS_KEY_Y;
-    }
-    if (down & KHDAYS_SWITCH_BTN_PLUS) {
-        keys |= KHDAYS_KEY_START;
-    }
-    if (down & KHDAYS_SWITCH_BTN_MINUS) {
-        keys |= KHDAYS_KEY_SELECT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_R) {
-        keys |= KHDAYS_KEY_R;
-    }
-    if (down & KHDAYS_SWITCH_BTN_L) {
-        keys |= KHDAYS_KEY_L;
-    }
-    if (down & KHDAYS_SWITCH_BTN_RIGHT) {
-        keys |= KHDAYS_KEY_RIGHT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_LEFT) {
-        keys |= KHDAYS_KEY_LEFT;
-    }
-    if (down & KHDAYS_SWITCH_BTN_UP) {
-        keys |= KHDAYS_KEY_UP;
-    }
-    if (down & KHDAYS_SWITCH_BTN_DOWN) {
-        keys |= KHDAYS_KEY_DOWN;
+    for (size_t i = 0; i < count; ++i) {
+        if (down & map[i].switch_bit) {
+            keys |= map[i].key;
+        }
     }
     return keys;
+}
+
+static const PadMap DPAD[] = {
+    {KHDAYS_SWITCH_BTN_UP, KHDAYS_KEY_UP},
+    {KHDAYS_SWITCH_BTN_DOWN, KHDAYS_KEY_DOWN},
+    {KHDAYS_SWITCH_BTN_LEFT, KHDAYS_KEY_LEFT},
+    {KHDAYS_SWITCH_BTN_RIGHT, KHDAYS_KEY_RIGHT},
+};
+static const PadMap LEFT_STICK[] = {
+    {KHDAYS_SWITCH_BTN_LSTICK_UP, KHDAYS_KEY_UP},
+    {KHDAYS_SWITCH_BTN_LSTICK_DOWN, KHDAYS_KEY_DOWN},
+    {KHDAYS_SWITCH_BTN_LSTICK_LEFT, KHDAYS_KEY_LEFT},
+    {KHDAYS_SWITCH_BTN_LSTICK_RIGHT, KHDAYS_KEY_RIGHT},
+};
+static const PadMap KH2_BUTTONS[] = {
+    {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_B},
+    {KHDAYS_SWITCH_BTN_Y, KHDAYS_KEY_Y},       {KHDAYS_SWITCH_BTN_X, KHDAYS_KEY_X},
+    {KHDAYS_SWITCH_BTN_L, KHDAYS_KEY_L},       {KHDAYS_SWITCH_BTN_STICK_R, KHDAYS_KEY_R},
+    {KHDAYS_SWITCH_BTN_PLUS, KHDAYS_KEY_START}, {KHDAYS_SWITCH_BTN_MINUS, KHDAYS_KEY_SELECT},
+};
+static const PadMap DS_BUTTONS[] = {
+    {KHDAYS_SWITCH_BTN_A, KHDAYS_KEY_A},       {KHDAYS_SWITCH_BTN_B, KHDAYS_KEY_B},
+    {KHDAYS_SWITCH_BTN_X, KHDAYS_KEY_X},       {KHDAYS_SWITCH_BTN_Y, KHDAYS_KEY_Y},
+    {KHDAYS_SWITCH_BTN_L, KHDAYS_KEY_L},       {KHDAYS_SWITCH_BTN_R, KHDAYS_KEY_R},
+    {KHDAYS_SWITCH_BTN_PLUS, KHDAYS_KEY_START}, {KHDAYS_SWITCH_BTN_MINUS, KHDAYS_KEY_SELECT},
+};
+#define COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+/* The snapshot's buttons, actions and enhancements for the pad's buttons held (`down`). */
+static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
+{
+    const uint16_t stick = keys_of(down, LEFT_STICK, COUNT(LEFT_STICK));
+    const uint16_t dpad = keys_of(down, DPAD, COUNT(DPAD));
+    if (ds_layout()) {
+        snapshot->ds_buttons = (uint16_t)(keys_of(down, DS_BUTTONS, COUNT(DS_BUTTONS)) | stick | dpad);
+        snapshot->ds_buttons_field = snapshot->ds_buttons;
+        snapshot->enhancements = KHDAYS_ENH_ANALOG_CAMERA;
+        return;
+    }
+    {
+        const uint16_t buttons = keys_of(down, KH2_BUTTONS, COUNT(KH2_BUTTONS));
+        snapshot->ds_buttons = (uint16_t)(buttons | stick | dpad);
+        snapshot->ds_buttons_field = (uint16_t)(buttons | stick); /* the D-pad is the command menu's there */
+    }
+    snapshot->actions = ((down & KHDAYS_SWITCH_BTN_R) ? KHDAYS_ACTION_LOCK_ON : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_ZR) ? KHDAYS_ACTION_TARGET_NEXT : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_ZL) ? KHDAYS_ACTION_TARGET_PREV : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_UP) ? KHDAYS_ACTION_MENU_UP : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_DOWN) ? KHDAYS_ACTION_MENU_DOWN : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_LEFT) ? KHDAYS_ACTION_MENU_LEFT : 0u) |
+                        ((down & KHDAYS_SWITCH_BTN_RIGHT) ? KHDAYS_ACTION_MENU_RIGHT : 0u);
+    snapshot->enhancements =
+        KHDAYS_ENH_ANALOG_CAMERA | KHDAYS_ENH_SEPARATE_LOCK_ON | KHDAYS_ENH_DPAD_COMMAND_MENU;
 }
 
 /* The stylus on the lower screen: the touch panel's pixels mapped into the screen's rectangle. */
 static void touch_state(uint16_t *x, uint16_t *y, uint8_t *touching)
 {
+    static uint8_t was_touching; /* the press the next block's own line reports */
     int32_t touch_x, touch_y;
     int rx, ry, rw, rh;
     *touching = 0;
     *x = *y = 0;
     if (!khdays_switch_sys_touch(&touch_x, &touch_y)) {
+        was_touching = 0;
         return;
     }
     khdays_present_screen_rect(1, &rx, &ry, &rw, &rh);
     if (rw <= 0 || rh <= 0) {
+        was_touching = 0;
         return;
     }
     *x = (uint16_t)((int)touch_x - rx) * W / (uint16_t)rw;
     *y = (uint16_t)((int)touch_y - ry) * H / (uint16_t)rh;
     if (*x >= W || *y >= H) {
         *x = *y = 0;
+        if (!was_touching) {
+            /* a press on the glass that is not on the game's lower screen: where it landed,
+             * so "the tap did nothing" says whether it missed the drawn screen or died deeper */
+            log_present("touch: the pad's raw %d,%d is outside the rect %d,%d %dx%d, ignored",
+                        (int)touch_x, (int)touch_y, rx, ry, rw, rh);
+        }
+        was_touching = 0;
         return;
     }
     *touching = 1;
+    if (!was_touching) {
+        /* each press's own line: the raw place on the glass and the dot it maps to, so a tap
+         * that never selects says which step lost it -- the pad, the rect, or the game itself */
+        log_present("touch: the pad's raw %d,%d in the rect %d,%d %dx%d is dot %u,%u",
+                    (int)touch_x, (int)touch_y, rx, ry, rw, rh, *x, *y);
+    }
+    was_touching = 1;
+}
+
+/* The right stick as the PC's analog camera takes it (bindings.c's stick_axes): 0 inside the dead
+ * zone (settings.ini's camera_dead_zone, the PC's own default 30 percent), the rest rescaled to
+ * the full range; right and up positive, as libnx's sticks already are. */
+static void camera_axes(int32_t x, int32_t y, int16_t *out_x, int16_t *out_y)
+{
+    const int dead_zone = khdays_switch_settings()->camera_dead_zone;
+    const double pushed = sqrt((double)x * x + (double)y * y) * 100.0 / 32767.0;
+    double scale;
+    *out_x = *out_y = 0;
+    if (pushed < dead_zone || pushed == 0.0) {
+        return;
+    }
+    scale = ((pushed > 100.0 ? 100.0 : pushed) - dead_zone) / (100.0 - dead_zone) * 100.0 / pushed;
+    *out_x = (int16_t)fmax(-32767.0, fmin(32767.0, x * scale));
+    *out_y = (int16_t)fmax(-32767.0, fmin(32767.0, y * scale));
 }
 
 /* Polls the pad and the touch screen, publishes the snapshot. */
@@ -133,19 +234,56 @@ static void poll_input(void)
     int32_t sticks[2][2];
     khdays_switch_sys_pad_update();
     memset(&snapshot, 0, sizeof(snapshot));
-    snapshot.ds_buttons = pad_buttons(khdays_switch_sys_pad_buttons());
-    snapshot.ds_buttons_field = snapshot.ds_buttons; /* no field bindings of its own here */
+    pad_state(khdays_switch_sys_pad_buttons(), &snapshot);
     khdays_switch_sys_pad_stick(0, &sticks[0][0], &sticks[0][1]);
     khdays_switch_sys_pad_stick(1, &sticks[1][0], &sticks[1][1]);
     for (int s = 0; s < 2; ++s) {
         snapshot.sticks[s][0] = (int16_t)sticks[s][0];
-        snapshot.sticks[s][1] = (int16_t)sticks[s][1];
+        snapshot.sticks[s][1] = (int16_t)-sticks[s][1]; /* SDL's way, y growing downwards (host.h) */
     }
+    /* the analog camera on the right stick, as the PC's profile takes it (bindings.c): the
+     * settings' dead zone (camera_axes above) and rate, the inversions last of all */
+    camera_axes(sticks[1][0], sticks[1][1], &snapshot.camera_x, &snapshot.camera_y);
+    if (khdays_switch_settings()->camera_invert_x) {
+        snapshot.camera_x = (int16_t)-snapshot.camera_x;
+    }
+    if (khdays_switch_settings()->camera_invert_y) {
+        snapshot.camera_y = (int16_t)-snapshot.camera_y;
+    }
+    snapshot.camera_speed = (uint16_t)khdays_switch_settings()->camera_speed;
     touch_state(&snapshot.touch_x, &snapshot.touch_y, &snapshot.touching);
+    {
+        static uint16_t was_held; /* each new press's own line: what the player actually pressed */
+        const uint16_t pressed_now = (uint16_t)(snapshot.ds_buttons & (uint16_t)~was_held);
+        if (pressed_now != 0) {
+            log_present("pad: %04x pressed, %04x held", pressed_now, snapshot.ds_buttons);
+        }
+        was_held = snapshot.ds_buttons;
+        pthread_mutex_lock(&input_lock);
+        movie_taps |= pressed_now; /* a press let go between two of the movie's looks must not be lost */
+        pthread_mutex_unlock(&input_lock);
+    }
     pthread_mutex_lock(&input_lock);
     khdays_press_edges_note(&edges, input.ds_buttons, snapshot.ds_buttons);
+    /* the field word's own edges: while the player has field control it is the buttons WITHOUT the
+     * D-pad (pad_state's ds_buttons_field -- the D-pad is the command menu's there), and it must
+     * reach the game without the full word's D-pad ever mixed back in */
+    khdays_press_edges_note(&edges_field, input.ds_buttons_field, snapshot.ds_buttons_field);
     input = snapshot;
     pthread_mutex_unlock(&input_lock);
+}
+
+/* The movie's presses (khdays_media_host_presses' `taps`): the buttons pressed since the last take,
+ * even those let go again between two of its looks -- the pad is polled far less often than the
+ * video's pause samples. */
+static uint16_t take_movie_taps(void)
+{
+    uint16_t taps;
+    pthread_mutex_lock(&input_lock);
+    taps = movie_taps;
+    movie_taps = 0;
+    pthread_mutex_unlock(&input_lock);
+    return taps;
 }
 
 /* The window's thread: presents each newest frame at the display's refresh, and keeps the pad
@@ -164,34 +302,166 @@ static double seconds_now(void)
 void khdays_beat_line(char *line, int size);
 void khdays_beat_threads(char *line, int size);
 
+/* present.log's lines reach the card here and only here: a line waits in a ring
+ * (present_deko3d.cpp's log_present) and this thread writes the waiting ones to the file, telling
+ * the card at most twice a second (khdays_present_log_commit) -- the console keeps what was written
+ * in its cache until something commits the file system, and a game that freezes and is switched
+ * off by its button takes the whole session's log with it otherwise. Off the window's thread and
+ * the game's: a line written where it was asked was a wait as long as the card takes, there with
+ * no pad polled, here mid-frame. */
+static void *log_committer(void *unused)
+{
+    (void)unused;
+    khdays_switch_sys_pin(1, "the log's thread"); /* off core 0: the game's thread has it alone */
+    while (!atomic_load(&closing)) {
+        struct timespec tenth = {0, 100 * 1000 * 1000};
+        nanosleep(&tenth, NULL);
+        khdays_present_log_commit(0);
+        khdays_switch_sys_cores_report();
+    }
+    return NULL;
+}
+
+/* The console asked the game to leave -- the home menu's close, the power menu's turn-off: libnx's
+ * AppletMsg_Exit, which nothing pumped before, so a game hung in a loop of its own could be
+ * switched off only by holding the power button down (24 Nov: the new game's difficulty, frozen).
+ * The game's thread is not waited for: one still in its frame loop ends the frame it is on in the
+ * half second the log's last lines take to the card (a save is written whole, a file at a time:
+ * one cut short leaves the old file), and a stalled one (events.c's stall) needs none. */
+static void leave_when_asked(void)
+{
+    struct timespec moment = {0, 500 * 1000 * 1000};
+
+    log_present("window: the console asks to leave, the game's frame %u", khdays_input_game_frames());
+    nanosleep(&moment, NULL);
+    khdays_present_log_commit(1); /* the card before hbmenu's */
+    exit(0);
+}
+
+/* A game thread whose VBlanks stopped for good (24 Nov: the field's start, twice) is in no frame
+ * loop the stall sampler can ask, and the console would not pause it for a look: the window
+ * crashes the app on purpose instead, so Atmosphère's crash report (atmosphere/crash_reports)
+ * holds every thread's call stack -- the stuck game's too. A loop of the window's that slept
+ * more than a second (the home menu suspends the whole app) restarts the count. */
+static void hang_trap(double now)
+{
+    static double looked_at, moved_at;
+    static u32 vblanks;
+    const u32 count = khdays_events_vblank_count();
+
+    if (count == 0u || looked_at == 0.0 || now - looked_at > 1.0 || count != vblanks) {
+        moved_at = now;
+        vblanks = count;
+    }
+    looked_at = now;
+    if (now - moved_at >= 15.0) {
+        volatile u32 *volatile nowhere = (u32 *)(uintptr_t)8u;
+
+        log_present("hang: no VBlank for 15 s at vblank %u: crashing for the crash report's stacks", count);
+        khdays_present_log_commit(1);
+        *nowhere = 0u;
+    }
+}
+
 static void *window_thread(void *unused)
 {
     unsigned waits = 0, presents = 0;
     double beat_at = seconds_now();
+    double composed_ms = 0.0, composed_worst = 0.0; /* each composed frame's cost, this beat's */
+    unsigned composed = 0;
+    double package_at = seconds_now(); /* the last package's, or the last flush's */
     (void)unused;
+    khdays_switch_sys_pin(1, "the window thread"); /* the game's thread keeps core 0 */
     for (;;) {
+        double now;
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
-        {
-            const double now = seconds_now();
-            if (now - beat_at >= 5.0) {
-                char line[512];
-                beat_at = now;
-                khdays_beat_line(line, (int)sizeof(line));
-                log_present("beat: %s", line);
-                khdays_beat_threads(line, (int)sizeof(line));
-                log_present("beat2: %s", line);
-            }
+        if (!khdays_switch_sys_running()) {
+            leave_when_asked();
+        }
+        now = seconds_now();
+        if (now - beat_at >= 5.0) {
+            char line[512];
+            beat_at = now;
+            khdays_beat_line(line, (int)sizeof(line));
+            log_present("beat: %s", line);
+            khdays_beat_threads(line, (int)sizeof(line));
+            log_present("beat2: %s", line);
+            /* where the window's own time went since its last word: each frame it composed (the
+             * one-screen picture made of the package and shown: onescreen_switch.c,
+             * present_deko3d.cpp) against all it showed and the loops that found nothing to show */
+            log_present("window: %u frames composed, %.1f ms each (worst %.1f), %u presents, %u waits",
+                        composed, composed != 0 ? composed_ms / (double)composed : 0.0, composed_worst,
+                        presents, waits);
+            composed = 0;
+            composed_ms = composed_worst = 0.0;
+        }
+        if (khdays_switch_sys_diagnostics()) {
+            khdays_events_stall(now);
+            hang_trap(now);
+        } else if (khdays_switch_settings()->session_log) {
+            khdays_events_hitch();
         }
         poll_input();
+        { /* MODO CINE's chapters, the port's list (the PC's event loop feeds it every pass): the
+           * buttons the game held back while the list was up */
+            extern void khdays_cine_screen_buttons(uint16_t buttons);
+            extern int khdays_cinelist_seen(void);
+            khdays_cine_screen_buttons((uint16_t)khdays_cinelist_seen());
+        }
+        { /* the HD video in a movie's place (runtime/movies/movie_hd.h), as the PC's event loop:
+           * its end watched for and START passed on (the game is held and reads no pad), its
+           * picture shown at the display's refresh whether or not the game sends frames */
+            const int movie = khdays_movie_hd_running();
+            const int monologue = !movie && khdays_monologue_running();
+            if (movie) {
+                khdays_movie_hd_poll();
+            }
+            if (movie || monologue) {
+                khdays_media_host_presses(khdays_host_buttons(), take_movie_taps(), monologue);
+            } else {
+                (void)take_movie_taps(); /* the presses kept only for a video: an old START must not pause the next */
+            }
+            if (khdays_movie_hd_showing()) {
+                KhdaysHdPicture picture;
+                /* the newest picture due, or the kept one drawn again (its overlays on time) */
+                if (khdays_hd_picture_begin(&picture)) {
+                    khdays_present_movie(picture.luma, picture.chroma, picture.width, picture.height,
+                                         picture.pitch, picture.level, picture.time, picture.fps);
+                    khdays_hd_picture_done();
+                } else {
+                    khdays_present_movie(NULL, NULL, 0, 0, 0, 0.0f, 0.0, 0.0);
+                }
+                /* the game is held behind the video: its frames pass by uncomposed, and its wake
+                 * is answered at once (the next pass is the next video picture's draw) */
+                if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
+                    package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+                }
+                atomic_exchange(&frame_new, 0);
+                ++presents;
+                continue;
+            }
+        }
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
             /* the newest finished package: the swap hands the one the window held back to the
              * game, which fills it next (a package the window never got to is dropped) */
             const KhdaysFramePackage *package;
             package_host = atomic_exchange(&package_mailbox, package_host) & 3;
             package = frame_packages[package_host];
-            khdays_onescreen_switch_frame(package);
+            package_at = seconds_now();
+            {
+                /* what one composed frame costs the window's thread: said with the beat */
+                const double at = seconds_now();
+                double cost;
+                khdays_onescreen_switch_frame(package);
+                cost = (seconds_now() - at) * 1000.0;
+                ++composed;
+                composed_ms += cost;
+                if (cost > composed_worst) {
+                    composed_worst = cost;
+                }
+            }
             ++presents;
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
@@ -204,7 +474,16 @@ static void *window_thread(void *unused)
             khdays_present_frame(shown, shown + W * H);
             ++presents;
         } else {
-            khdays_switch_sys_event_wait(frame_ready, 100); /* a tenth of the DS's frames */
+            /* a tenth of a second; 5 ms while the hitch sampler watches, a frame stuck past 30 ms
+             * is one no package wakes this thread for */
+            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->session_log &&
+                                                         !khdays_switch_sys_diagnostics() ? 5 : 100);
+            if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH) && seconds_now() - package_at >= 0.1) {
+                package_at = seconds_now();
+                /* no package for that long (a load, a pause): the picture the pipeline holds
+                 * back for the next package's overlap shown now (onescreen_switch.c) */
+                khdays_onescreen_switch_flush();
+            }
             /* the game mails about sixty frames a second: waits that keep coming with few
              * presents between them are the mails not reaching this thread (starved), while
              * a few of them with the present's stages slow is the present itself blocking */
@@ -214,6 +493,7 @@ static void *window_thread(void *unused)
         }
     }
     khdays_present_stop();
+    khdays_present_log_commit(1); /* the present's last lines, on the card before hbmenu's */
     return NULL;
 }
 
@@ -224,8 +504,28 @@ int khdays_host_start(void)
         fprintf(stderr, "host: the pad would not open\n");
         return 0;
     }
+    khdays_switch_settings_load(); /* the port's own settings (profile_switch.c): read from the
+     * card before any thread asks -- the window's, the pad's and the diagnostics' first reads, and the
+     * present's (hd_picture: its framebuffers' size) */
+    khdays_devices_switch_init(); /* the static profile (devices_switch.c) the ported screens
+     * read: the language and the one-screen present, no bindings. Here, complete before the
+     * game thread (reaction_command) or the window thread (the screens) first asks */
     if (!khdays_present_init()) {
         return 0;
+    }
+    if (khdays_switch_settings()->fast_clocks) {
+        khdays_switch_sys_fast_clocks();
+    }
+    if (khdays_switch_settings()->session_log) {
+        khdays_log_want(1);
+        /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
+         * present.log: events.c, phases.c */
+        setenv("KHDAYS_PROFILE", "1", 1);
+        if (khdays_switch_settings()->probe_log) {
+            setenv("KHDAYS_PROFILE_TEXT", "1", 1); /* text_probe: why the unchanged-frame replay is defeated */
+            setenv("KHDAYS_PROFILE_HUD", "1", 1);  /* hud_probe: the same question for the field's HUD */
+        }
+        setenv("KHDAYS_SECONDARY_PROFILE", "1", 1); /* the cloth's cost by step, every ten seconds */
     }
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
      * plain two-screen mail above stays as the path before they are up, and the host's fallback */
@@ -245,11 +545,23 @@ int khdays_host_start(void)
         fprintf(stderr, "host: the window's event would not be made\n");
         return 0;
     }
+    khdays_switch_sys_pin(0, "the game's thread");
+    khdays_switch_sys_mark_game_thread(); /* this thread runs the game's contexts: the stall sampler pauses it */
+    if (khdays_switch_sys_diagnostics()) {
+        void khdays_switch_trace_loads(void); /* diag_stub.c: the field scripts' loads in the log */
+        khdays_switch_trace_loads();
+    }
     if (pthread_create(&thread, NULL, window_thread, NULL) != 0) {
         fprintf(stderr, "host: no window thread\n");
         return 0;
     }
     pthread_detach(thread);
+    if (pthread_create(&thread, NULL, log_committer, NULL) == 0) {
+        pthread_detach(thread);
+        khdays_present_log_async(1); /* from now a line waits for that thread, not the card */
+    } else {
+        log_present("host: no thread to put present.log on the card: a freeze loses its lines");
+    }
     return 1;
 }
 
@@ -276,6 +588,18 @@ void khdays_host_wake(void)
     /* nothing is drawn but the frames themselves (no HD video of its own, no settings menu) */
 }
 
+void khdays_host_trace(const char *format, ...)
+{
+    /* one line, made whole first: log_present takes arguments of its own */
+    char line[512];
+    va_list args;
+
+    va_start(args, format);
+    vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    log_present("%s", line);
+}
+
 void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
 {
     const int slot = (mail_write + 1) % 3;
@@ -288,14 +612,21 @@ void khdays_host_present(const uint32_t *upper, const uint32_t *lower)
     khdays_switch_sys_event_set(frame_ready);
 }
 
-/* The one-screen present, on unless the SD flag says no (see khdays_host_frame_wants). */
+/* The one-screen present, on unless the settings say two (see khdays_host_frame_wants). */
 static int one_screen_on(void)
 {
     static int checked = -1;
     if (checked < 0) {
-        checked = fopen("sdmc:/switch/khdays/twoscreens", "rb") == NULL;
-        if (!checked) {
+        FILE *const flag = fopen("sdmc:/switch/khdays/twoscreens", "rb");
+        if (flag != NULL) {
+            fclose(flag);
+            checked = 0; /* the flag wins over the file */
             log_present("window: the two-screen present asked of the SD flag");
+        } else {
+            checked = !khdays_switch_settings()->two_screens;
+            if (!checked) {
+                log_present("window: the two-screen present asked of settings.ini");
+            }
         }
     }
     return checked;
@@ -311,10 +642,15 @@ int khdays_host_frame_wants(void)
      * cannot take (the fallback mail before the host is up, a want not filled) is presented the
      * reference's way by khdays_onescreen_switch_frame itself.
      *
-     * sdmc:/switch/khdays/twoscreens, asked once, keeps the reference's own two-screen present
-     * (the wants 0 the port ran before the composer): a console that shows the composer wrong
-     * needs no rebuild to go back. */
-    return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION)
+     * The old flag sdmc:/switch/khdays/twoscreens, asked once, keeps the reference's own
+     * two-screen present (the wants 0 the port ran before the composer) over what settings.ini
+     * says (screens = two): a console that shows the composer wrong needs no rebuild, and no file
+     * edit either, to go back. */
+    /* KHDAYS_WANT_LAYER3D: the last composition showed the lower screen whole with its 3D in it (the story's
+     * Panels page's card), so the software 3D draws layer3d for the compose as well (display.c's
+     * draw_3d_for_next): the page lasts many frames, the first without its icons. */
+    return one_screen_on() ? (KHDAYS_WANT_2D | KHDAYS_WANT_3D | KHDAYS_WANT_COMPOSITION | KHDAYS_WANT_SITUATION |
+                              (khdays_onescreen_switch_lower_whole() ? KHDAYS_WANT_LAYER3D : 0))
                            : 0;
 }
 
@@ -328,15 +664,40 @@ float khdays_host_frame_widen(void)
 
 int khdays_host_frame_scale(void)
 {
+    /* the game's own pictures (the mods' HD text, the KH2 HUD's) drawn at the 2D's N, as the PC's window
+     * does: at 1 they were the DS's size, blurred however sharply the 2D was composed */
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (one_screen_on() && settings->hd_picture && settings->hd_2d) {
+        return khdays_onescreen_switch_hd_scale();
+    }
     return 1;
 }
 
 int khdays_host_graphics_flags(void)
 {
-    /* the DS's own movies; the HD videos' decoder is not the PC's. One screen: the composer is in,
+    /* movies = hd (settings.ini): the HD videos play in the movies' places (movie_hd.c's state machine
+     * over movie_hd_switch.c's decoder); ds keeps the game's own pictures. One screen: the composer is in,
      * and the game's one-screen fallback pages (newgame.c's language, charselect.c's DS pages) are
      * left to the window -- the composition's rules place them (onescreen.c's shapes). */
-    return one_screen_on() ? (KHDAYS_HOST_MOVIES_DS | KHDAYS_HOST_ONE_SCREEN) : KHDAYS_HOST_MOVIES_DS;
+    int flags = khdays_switch_settings()->movies ? KHDAYS_HOST_MOVIES_HD : KHDAYS_HOST_MOVIES_DS;
+    if (one_screen_on()) {
+        flags |= KHDAYS_HOST_ONE_SCREEN;
+    }
+    /* the mods' models and textures: only raster3d_deko3d.c draws them (gpu3d.c leaves a mod's model
+     * out), so only while the one-screen picture's 3D is the GPU's */
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
+        flags |= KHDAYS_HOST_HD_GRAPHICS;
+    }
+    return flags;
+}
+
+/* The one-picture mode as the overlay screens ask it (the PC's gpu_present.c answers the same
+ * question): whether the window holds one composed picture. Their whole-window layouts draw
+ * only then -- the two-screen present has no window of the picture's own to cover. */
+int khdays_present_one_picture(void)
+{
+    return one_screen_on();
 }
 
 KhdaysFramePackage *khdays_host_frame_begin(void)
@@ -358,8 +719,18 @@ void khdays_host_input_take(KhdaysInputSnapshot *out)
     pthread_mutex_lock(&input_lock);
     *out = input;
     out->ds_buttons = khdays_press_edges_take(&edges, input.ds_buttons);
-    out->ds_buttons_field = out->ds_buttons;
+    out->ds_buttons_field = khdays_press_edges_take(&edges_field, input.ds_buttons_field);
     pthread_mutex_unlock(&input_lock);
+    {
+        /* each new press as the game's frame takes it: a press logged by the pad and not here never
+         * reached the game; one here that the menu ignores, the game's own */
+        static uint16_t taken_before;
+        const uint16_t taken = (uint16_t)(out->ds_buttons & (uint16_t)~taken_before);
+        if (taken != 0) {
+            log_present("pad: the game takes %04x", taken);
+        }
+        taken_before = out->ds_buttons;
+    }
 }
 
 uint16_t khdays_host_buttons(void)
@@ -371,6 +742,19 @@ uint16_t khdays_host_buttons(void)
     return held;
 }
 
+void khdays_host_movement(int *x, int *y)
+{
+    pthread_mutex_lock(&input_lock);
+    *x = input.move_x;
+    *y = input.move_y;
+    pthread_mutex_unlock(&input_lock);
+}
+
+void khdays_host_shot_soon(void)
+{
+    /* KHDAYS_SHOTS_HD's pictures are the PC window's; the Switch has the Capture button */
+}
+
 void khdays_host_latency_sampled(uint32_t vblank)
 {
     (void)vblank; /* KHDAYS_TRACE_LATENCY's report is the PC's */
@@ -378,12 +762,31 @@ void khdays_host_latency_sampled(uint32_t vblank)
 
 int khdays_host_touch(int *x, int *y)
 {
-    KhdaysInputSnapshot snapshot;
-    khdays_host_input_take(&snapshot);
-    if (!snapshot.touching) {
+    /* The touch panel reads the snapshot alone. khdays_host_input_take would take the button
+     * edges too, and the panel's sampling runs many times between the pad's once-a-frame read:
+     * every edge it took was a press the game's pad never saw -- the stylus turned on and the
+     * buttons went dead together, the new game's difficulty select the first victim. */
+    static uint32_t asks, told_at;
+    uint8_t touching;
+    uint16_t tx, ty;
+    pthread_mutex_lock(&input_lock);
+    touching = input.touching;
+    tx = input.touch_x;
+    ty = input.touch_y;
+    pthread_mutex_unlock(&input_lock);
+    if (asks == 0) {
+        log_present("touch: the game's first stylus ask");
+    }
+    ++asks;
+    if (touching && asks - told_at > 60) {
+        /* the first sample of a press, and at most one a second of asks while it holds */
+        told_at = asks;
+        log_present("touch: the game sees the stylus at dot %u,%u (ask %u)", tx, ty, asks);
+    }
+    if (!touching) {
         return 0;
     }
-    *x = snapshot.touch_x;
-    *y = snapshot.touch_y;
+    *x = tx;
+    *y = ty;
     return 1;
 }

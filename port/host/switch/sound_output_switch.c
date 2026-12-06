@@ -10,6 +10,7 @@
 #include "../../runtime/sound/sound_bridge.h"
 
 #include "switch_sys.h"
+#include "movie_hd_switch.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -212,6 +213,9 @@ static void *sound_thread(void *unused)
      * OUT_SAMPLES stereo frames, the rest is padding. */
     static int16_t frames[BUFFERS][0x1000 / sizeof(int16_t)] __attribute__((aligned(0x1000)));
     int queued = 0, next_buffer = 0;
+    khdays_switch_sys_pin(2, "the sound thread");
+    /* above the compose helper it shares core 2 with: a picture's half takes tens of ms, the ring holds 40 */
+    khdays_switch_sys_raise(2, "the sound thread");
     unsigned passed = 0;
     (void)unused;
     if (!khdays_switch_sys_audout_open()) {
@@ -267,10 +271,17 @@ static void *sound_thread(void *unused)
         khdays_sound_bridge_advance(khdays_clock_cycles());
         if (queued == BUFFERS) {
             const int freed = khdays_switch_sys_audout_wait(2);
+            if (freed > 0) {
+                khdays_hd_sound_freed((unsigned)freed); /* what they held is played: the video's clock reads on */
+            }
             queued = freed >= queued ? 0 : queued - freed;
         }
         if (queued < BUFFERS) {
+            unsigned movie = 0, voice = 0;
             resample(frames[next_buffer]);
+            /* the HD media's sound (movie_hd_switch.c): the video's and a monologue's voice, at the
+             * device's own 48 kHz, added where the game's own mix is muted behind a video */
+            khdays_hd_sound_mix(frames[next_buffer], OUT_SAMPLES, &movie, &voice);
             /* the page's tail is padding: buffer_size names the whole page, and whatever the
              * service makes of it hears silence there, not the pass before */
             memset(frames[next_buffer] + OUT_SAMPLES * 2, 0,
@@ -279,6 +290,7 @@ static void *sound_thread(void *unused)
                                                 OUT_SAMPLES * 2 * sizeof(frames[next_buffer][0]))) {
                 ++queued;
                 next_buffer = (next_buffer + 1) % BUFFERS;
+                khdays_hd_sound_pushed(movie, voice);
             }
         }
         usleep(1000); /* the bridge's millisecond, as the PC's */

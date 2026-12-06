@@ -106,6 +106,11 @@ struct TextureContainer final {
 
 TextureContainer read_textures(const std::uint8_t* data, std::size_t size, std::size_t at);
 
+// Where each container of the texture entry at `entry` starts: the entry itself, or, for one that holds several
+// (u32 0xFFFFFFFF, u32 their count, then each one's offset from the entry: Hades's B_HE030_CLSM, the Thresholder's
+// B_BB100), each of them in order. Throws std::runtime_error when the list runs past the file.
+std::vector<std::size_t> texture_containers(const std::uint8_t* data, std::size_t size, std::size_t entry);
+
 // A container's pictures in a model of the GS's memory, uploaded once as its packets send them, on first need. The
 // data must outlive this. Both throw std::runtime_error naming what they cannot decode.
 class TexturePictures final {
@@ -172,7 +177,9 @@ struct Group final {
 
 struct Bone final {
     int parent = -1;
+    bool no_envelope = false;  // +0xC bit 0 (PS3 kn::Model::getParentEnvelope skips such a bone)
     std::array<float, 3> scale{1.0F, 1.0F, 1.0F};
+    float length = 0.0F;              // the scale's w: the bone's own length along its x (kn::ModelHRC)
     std::array<float, 3> rotation{};  // radians, x y z
     std::array<float, 3> translation{};
 };
@@ -249,6 +256,15 @@ struct CollisionFace final {
     std::array<std::array<float, 3>, 3> corners{};
     std::uint32_t surface = 0;  // the COCT's surface flags
 };
+
+// A surface word's fields (`dk::ATTR_BIT`, read from the PS3 build): its kind in the low four bits (KIND_NULL 0,
+// FLOOR 1, WALL 2, DUMMY0 3, STEP 4, WATER 5), then whom it stops (the faces a test reads, `setSelectMask`).
+constexpr std::uint32_t kSurfaceKind = 0xFU;
+constexpr std::uint32_t kSurfaceWall = 2U;
+constexpr std::uint32_t kStopsPlayer = 0x10U;
+constexpr std::uint32_t kStopsEnemy = 0x20U;
+constexpr std::uint32_t kStopsFlyingEnemy = 0x40U;
+constexpr std::uint32_t kStopsAttack = 0x80U;
 
 std::vector<CollisionFace> read_collision(const std::uint8_t* data, std::size_t size, std::size_t at);
 

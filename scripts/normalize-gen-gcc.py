@@ -79,6 +79,28 @@ def normalize_int_signatures(text: str) -> tuple[str, int]:
     return "".join(out), len(changes)
 
 
+# The DS's (and MSVC's) `long` is 4 bytes, as layout.py lays the game's types out; the Switch is
+# LP64, where it is 8. The game's `va_arg(v, long)` then reads two of the argument block's 4-byte
+# slots (every %d through OS_SPrintf printed junk: script names, the day counter), so each plain
+# `long` the rewrite emits becomes the 4-byte int it was on the DS (`long long` is left alone).
+LONG = re.compile(r"\b(?:(unsigned|signed)\s+)?(?<!long\s)long\b(?!\s+(?:long|double)\b)(?:\s+int\b)?")
+
+
+def normalize_long(text: str) -> tuple[str, int]:
+    count = 0
+
+    def repl(match: re.Match) -> str:
+        nonlocal count
+        start = text.rfind("\n", 0, match.start()) + 1
+        line = text[start:match.start()]
+        if line.lstrip().startswith("#") or line.count('"') % 2:
+            return match[0]
+        count += 1
+        return "unsigned int" if match[1] == "unsigned" else "int"
+
+    return LONG.sub(repl, text), count
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("gen", help="KHDAYS_GEN's rewritten/ directory")
@@ -100,6 +122,9 @@ def main() -> int:
                 count += more
             else:
                 new, count = normalize_int_signatures(text)
+            new, longs = normalize_long(new if count else text)
+            if longs:
+                count += longs
             if count and new != text:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(new)

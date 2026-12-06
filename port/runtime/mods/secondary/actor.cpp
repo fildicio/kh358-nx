@@ -13,8 +13,15 @@ using Clock = std::chrono::steady_clock;
 constexpr std::size_t kProfileRing = 1024;
 // a draw's time is a sum of frame lengths in floating point: a tick due a hair later still counts
 constexpr double kTickSlack = 1e-3;
-// ticks a fresh start or a camera cut settles the cloth in its pose for (Simulation::settle)
+// ticks a fresh start or a camera cut settles the cloth in its pose for (Simulation::settle), and the most
+// first-pose relaxations: fewer on the Switch, where a restart (an attack's pose cut) costs the helper core ~4x
+#ifdef KHDAYS_SWITCH
+constexpr int kSettleTicks = 16;
+constexpr int kMostSettleIterations = 12;
+#else
 constexpr int kSettleTicks = 40;
+constexpr int kMostSettleIterations = 1 << 30;
+#endif
 // m: a place on the game model moving this far about its hips in one draw is the game's pose snapping (further than
 // a leg swinging at 6 m/s moves in a 30 Hz draw)
 constexpr float kGameSnap = 0.35F;
@@ -59,7 +66,11 @@ float envelope(const ControlConfig &k, const AnimationState &a)
     if (t < from || t > to)
         return 0.0F;
     float e = 1.0F;
-    if (k.blend_in > 0.0F)
+    // eased in from a range that starts later than the animation; one that starts with it is not eased again each
+    // time the animation starts over (a game animation looping, or played again): the control's own easing toward
+    // what the animations ask covers its turning on. Eased here, a coat guided by its KH2 motion fell back to the
+    // plain cloth at every loop of the game's run (0.6 s)
+    if (k.blend_in > 0.0F && from > 0.0F)
         e = minf(e, (t - from) / k.blend_in);
     if (k.blend_out > 0.0F && std::isfinite(to))
         e = minf(e, (to - t) / k.blend_out);
@@ -163,13 +174,15 @@ void Actor::drive(const ActorInput &in, float dt)
         winds[g] = rig.groups[g].wind.given ? wind_of(rig.groups[g].wind, rig.groups[g].wind_bone, in, g)
                                             : wind_of(rig.config.wind, rig.wind_bone, in, g);
     // controls by priority, the higher applied over the lower
-    std::vector<std::size_t> order(rig.controls.size());
-    for (std::size_t k = 0; k < order.size(); ++k)
-        order[k] = k;
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return rig.controls[a].config->priority < rig.controls[b].config->priority;
-    });
-    for (const std::size_t k : order) {
+    if (control_order_.size() != rig.controls.size()) { // sorted once: the priorities are the file's
+        control_order_.resize(rig.controls.size());
+        for (std::size_t k = 0; k < control_order_.size(); ++k)
+            control_order_[k] = k;
+        std::stable_sort(control_order_.begin(), control_order_.end(), [&](std::size_t a, std::size_t b) {
+            return rig.controls[a].config->priority < rig.controls[b].config->priority;
+        });
+    }
+    for (const std::size_t k : control_order_) {
         const ControlRig &c = rig.controls[k];
         const ControlConfig &cfg = *c.config;
         float want = 0.0F;
@@ -241,7 +254,7 @@ void Actor::start(const ActorInput &in)
             sim_.set_game_shell(*in.game_shell,
                                 in.game_shell_open != nullptr ? *in.game_shell_open : std::vector<std::uint8_t>{});
     }
-    sim_.initialize(*in.pose, s, rig_->config.settle_iterations);
+    sim_.initialize(*in.pose, s, std::min(rig_->config.settle_iterations, kMostSettleIterations));
     // the hanging groups hung as this first pose has them (they start in their rest shape on their bones: a bent
     // first pose flung the cords)
     sim_.settle(*in.pose, settling(s), kSettleTicks);

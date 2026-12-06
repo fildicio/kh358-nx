@@ -6,10 +6,19 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Reads a PNG as 8-bit RGBA (width * height * 4 bytes, rows top to bottom).
  * Returns the pixels, to be freed with khdays_png_free, or NULL with the
  * reason in *error. */
 uint8_t *khdays_png_read(const char *path, int *width, int *height, const char **error);
+
+/* Decodes a PNG now (any thread) and keeps it for the next khdays_png_read of the same path, which takes
+ * it instead of decoding: a screen's first opening then skips the decode (the Menu Overhaul's camp menu
+ * decoded ~100 MB of pictures on the window's thread, a 1.4 s freeze). Each kept picture serves one read. */
+void khdays_png_preload(const char *path);
 
 /* The same, from `size` bytes of PNG in memory. */
 uint8_t *khdays_png_read_memory(const uint8_t *png, int size, int *width, int *height, const char **error);
@@ -32,5 +41,9 @@ uint8_t *khdays_png_read_indexed(const char *path, int *width, int *height, uint
  * failed. */
 const char *khdays_png_write_indexed(const char *path, const uint8_t *indices, int width, int height,
                                      const uint8_t *palette, int colours, int transparent0);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

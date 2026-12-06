@@ -9,9 +9,13 @@
 #include "../display/display.h"
 #include "../input/input.h"
 #include "session_log.h"
+#include "phases.h"
+#include "../../ui/elements.h"
 #include "../movies/video.h"
+#include "../mods/tiles2d.h"
 #include "../net/net_session.h"
 #include "../sound/sound_bridge.h"
+#include "../sound/room_place.h"
 #include "runtime.h"
 #include "../../gfx/g3d.h"
 
@@ -190,12 +194,15 @@ void khdays_events_update(void)
         /* VBlank: the frame the game prepared is shown (only the last when several VBlanks passed at once),
          * then the next frame's input is read. */
         if (now < next_vblank + KHDAYS_CYCLES_PER_FRAME) {
+            const unsigned long long capture_at = khdays_phase_start();
             khdays_display_vblank(vblank_count);
+            khdays_phase_end(KHDAYS_PHASE_CAPTURE, capture_at);
 #ifdef KHDAYS_SWITCH
             ++vblanks_shown;
 #endif
         }
         khdays_input_frame(vblank_count + 1);
+        khdays_room_place_frame(); /* a room's music: where the player is */
         if (IO16(0x004) & 0x0008) { /* DISPSTAT: VBlank IRQ enabled */
             if (IO32(0x214) & 1u) {
                 ++timing_merged; /* the last VBlank's interrupt is not taken yet: one handler serves both */
@@ -272,12 +279,32 @@ static void profile_wait(u64 enter)
     }
     ++waits;
     if (enter >= report_at) {
+#ifdef KHDAYS_SWITCH
+        log_present("wait: %llu waits, %.1f ms running, %.1f ms waiting in the last second, longest %.1f ms",
+#else
         fprintf(stderr, "wait: %llu waits, %.1f ms running, %.1f ms waiting in the last second, longest %.1f ms\n",
+#endif
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
         busy = waited = waits = longest = 0;
-        khdays_files_second(); /* the file reads of that second */
-        khdays_video_second(); /* the movie frames of that second */
+        khdays_files_second();  /* the file reads of that second */
+        khdays_video_second();  /* the movie frames of that second */
+        khdays_phases_second(); /* the frame's phases in that second */
+#ifdef KHDAYS_SWITCH
+        {
+            char parts[200];
+            khdays_ui_collect_report(parts, (int)sizeof(parts));
+            if (parts[0] != '\0') {
+                log_present("collect: %s", parts); /* cap collect's time by part */
+            }
+        }
+        {
+            unsigned pages, windows;
+            khdays_tiles2d_second(&pages, &windows);
+            if (pages + windows != 0)
+                log_present("hd2d: %u pages mapped whole, %u windows alone", pages, windows);
+        }
+#endif
         report_at = enter + KHDAYS_CLOCK_HZ;
     }
 }
@@ -326,11 +353,31 @@ static void frame_pace(void)
 }
 
 /* The CPU halted until an interrupt (OS_Halt, SWI Halt, the RTC busy-wait): runs time forward to the
- * next event, presents finished frames, and returns once the interrupt line is up. */
+ * next event, presents finished frames, and returns once the interrupt line is up -- or, with `stop`,
+ * once it says so (another thread woke the wait: khdays_clock_wake). */
+static void wait_for_interrupt(int (*stop)(void));
+
 void khdays_runtime_wait(void)
+{
+    wait_for_interrupt(NULL);
+}
+
+void khdays_runtime_wait_or(int (*stop)(void))
+{
+    wait_for_interrupt(stop);
+}
+
+#ifdef KHDAYS_SWITCH
+static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
+#endif
+
+static void wait_for_interrupt(int (*stop)(void))
 {
     static u64 log_wait_end;
     const u64 enter = khdays_clock_cycles();
+#ifdef KHDAYS_SWITCH
+    __atomic_store_n(&game_busy_since, 0ull, __ATOMIC_RELEASE);
+#endif
     profile_wait(enter);
     if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 && khdays_log_on()) {
         /* the session log: over 50 ms without a wait (so without a frame), and in which scene */
@@ -370,7 +417,13 @@ void khdays_runtime_wait(void)
                 waited += wait_end - enter;
             }
             log_wait_end = khdays_clock_cycles();
+#ifdef KHDAYS_SWITCH
+            __atomic_store_n(&game_busy_since, log_wait_end, __ATOMIC_RELEASE);
+#endif
             khdays_irq_deliver();
+            return;
+        }
+        if (stop != NULL && stop()) {
             return;
         }
         khdays_clock_sleep_until_or_woken(next_event());
@@ -397,9 +450,18 @@ void khdays_beat_line(char *line, int size)
         return;
     }
     khdays_video_counters(&decoded, &blitted);
-    snprintf(line, (size_t)size, "scene %u, alarms %u, video %u+%u, rom %llu reads %.1f MB",
-             *(const volatile u32 *)KHDAYS_W(0x0204bdb0), switch_alarm_irqs, decoded, blitted, reads,
-             (double)bytes / (1024.0 * 1024.0));
+    {
+        /* the touch panel's asks since the start: none says the game never samples the stylus,
+         * asks with no `touched' says the taps die before the game's thread, a `movie' count
+         * says the HD video's gate holds them (input/input.c) */
+        extern unsigned khdays_input_touch_asks, khdays_input_touch_movie, khdays_input_touch_host,
+            khdays_input_touch_touched; /* input/input.c */
+        snprintf(line, (size_t)size, "scene %u, alarms %u, video %u+%u, rom %llu reads %.1f MB, "
+                 "touch asks %u (movie %u, host %u, touched %u)",
+                 *(const volatile u32 *)KHDAYS_W(0x0204bdb0), switch_alarm_irqs, decoded, blitted, reads,
+                 (double)bytes / (1024.0 * 1024.0), khdays_input_touch_asks, khdays_input_touch_movie,
+                 khdays_input_touch_host, khdays_input_touch_touched);
+    }
 }
 
 /* The heartbeat's second line, for a load that stops mid-way: the scene the controller means to
@@ -441,5 +503,129 @@ void khdays_beat_threads(char *line, int size)
         }
     }
     line[size - 1] = '\0';
+}
+
+/* The stall sampler (events.h), the window's thread's each loop. The game's thread has stalled
+ * when the count of its pad samples (Pad_Sample's, input.c) stands still for half a second while
+ * its VBlanks go on: it is in a loop that never comes back to its frame (24 Nov: the new game's
+ * difficulty, its A taken and no frame after). It is then asked for the chain of calls it is in
+ * (io.h), which it answers at its next access to the registers -- the accesses that keep its
+ * VBlanks going -- and each answer is printed as it comes: raw addresses beside the anchor's,
+ * since the console's slide comes off them on the Mac (scripts/decode-stall.py). A long load is a
+ * stall too, and says where its time goes: three samples at most each time, nine a run, one and a
+ * half seconds apart. */
+int khdays_events_stall(double now)
+{
+    static double checked_at, sampled_at;
+    static u32 checked_frames, checked_vblanks;
+    static unsigned samples, episode; /* a run's samples, this stall's */
+    const u32 have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
+
+    if (have != 0u) {
+        log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", samples, have,
+                    khdays_input_game_frames(), vblank_count, (unsigned long long)khdays_stall_anchor);
+        for (u32 i = 0; i < have && i < KHDAYS_STALL_FRAMES; ++i) {
+            log_present("stall[%u] %llx %llx %llx %llx %llx %llx", (unsigned)i,
+                        (unsigned long long)khdays_stall[i][0], (unsigned long long)khdays_stall[i][1],
+                        (unsigned long long)khdays_stall[i][2], (unsigned long long)khdays_stall[i][3],
+                        (unsigned long long)khdays_stall[i][4], (unsigned long long)khdays_stall[i][5]);
+        }
+        __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_RELEASE);
+        sampled_at = now;
+        return 1;
+    }
+    if (checked_at == 0.0) {
+        checked_at = now;
+        checked_frames = khdays_input_game_frames();
+        checked_vblanks = vblank_count;
+        return 0;
+    }
+    if (now - checked_at < 0.5) {
+        return 0;
+    }
+    {
+        const u32 frames = khdays_input_game_frames();
+
+        if (frames != checked_frames) {
+            episode = 0; /* back in its frame loop: the next stall asks anew */
+        } else if (frames != 0u && samples < 9u && episode < 3u && now - sampled_at >= 1.5 &&
+                   __atomic_load_n(&khdays_stall_want, __ATOMIC_RELAXED) == 0u) {
+            /* paused and read from here first: that reaches a stall whose VBlanks stopped too (a
+             * lock, a loop that never touches the registers -- 24 Nov: the field's start). The
+             * game's own answer only when the console would not pause it, and then only while its
+             * VBlanks go on, the register accesses that answer come with */
+            ++episode;
+            ++samples;
+            if (khdays_stall_take_paused()) {
+                log_present("stall: the game's thread paused where it stands ([0] its pc, [1] its link register)");
+            } else if (vblank_count - checked_vblanks >= 24u) {
+                __atomic_store_n(&khdays_stall_want, 1u, __ATOMIC_RELEASE);
+            }
+        }
+        checked_at = now;
+        checked_frames = frames;
+        checked_vblanks = vblank_count;
+    }
+    return 0;
+}
+
+/* The hitch sampler, the window's thread's each loop: the game's thread over 30 ms in a frame without a wait (its
+ * frames take ~20) is paused where it stands and that printed as a stall's sample (scripts/decode-stall.py names
+ * it), up to four times 10 ms apart in one long frame, 120 a run. */
+int khdays_events_hitch(void)
+{
+    static u64 hitch, last_at, profiled_at;
+    static unsigned in_hitch, taken, profiled;
+    const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
+    const char *why = "hitch";
+    u64 now;
+    u32 have;
+    if (since == 0 || __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE) != 0u) {
+        return 0;
+    }
+    now = khdays_clock_cycles();
+    if (now < since) {
+        return 0;
+    }
+    if (now - since < KHDAYS_CLOCK_HZ / 33u || taken >= 120u) {
+        /* the profile: the game's busy thread taken every tenth of a second, whatever it does (the
+         * functions a frame's time goes to, counted over the run) */
+        if (profiled >= 300u || now - profiled_at < KHDAYS_CLOCK_HZ / 10u) {
+            return 0;
+        }
+        profiled_at = now;
+        if (!khdays_stall_take_paused()) {
+            return 0;
+        }
+        ++profiled;
+        why = "profile";
+        goto said;
+    }
+    if (since != hitch) {
+        hitch = since;
+        in_hitch = 0;
+    }
+    if (in_hitch >= 4u || (in_hitch != 0u && now - last_at < KHDAYS_CLOCK_HZ / 100u)) {
+        return 0;
+    }
+    ++in_hitch;
+    last_at = now;
+    if (!khdays_stall_take_paused()) {
+        return 0;
+    }
+    ++taken;
+said:
+    have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
+    log_present("%s: %.0f ms into the game's frame", why, (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ);
+    log_present("stall: sample %u, %u frames, the game's frame %u, vblank %u, anchor %llx", taken + profiled, have,
+                khdays_input_game_frames(), vblank_count, (unsigned long long)khdays_stall_anchor);
+    for (u32 i = 0; i < have && i < KHDAYS_STALL_FRAMES; ++i) {
+        log_present("stall[%u] %llx %llx %llx %llx %llx %llx", (unsigned)i, (unsigned long long)khdays_stall[i][0],
+                    (unsigned long long)khdays_stall[i][1], (unsigned long long)khdays_stall[i][2],
+                    (unsigned long long)khdays_stall[i][3], (unsigned long long)khdays_stall[i][4],
+                    (unsigned long long)khdays_stall[i][5]);
+    }
+    __atomic_store_n(&khdays_stall_have, 0u, __ATOMIC_RELEASE);
+    return 1;
 }
 #endif

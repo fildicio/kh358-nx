@@ -1,0 +1,132 @@
+diff --git a/port/gfx/compose.h b/port/gfx/compose.h
+index 0299d6e6..96413fa7 100644
+--- a/port/gfx/compose.h
++++ b/port/gfx/compose.h
+@@ -147,6 +147,31 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
+         const float fx = u * k - 0.5f, fy = v * k - 0.5f;
+         const float bx = kd_floorf(fx), by = kd_floorf(fy);
+         const int last = (int)side - 1;
++        if (KD_HD_BILINEAR) {
++            /* hd_2d_bilinear: the 2 x 2 round the centre, plain bilinear weights (4 taps, not 16).
++             * At 2-3x magnification this is near-indistinguishable from Catmull-Rom on tile art and
++             * ~4x less sampling work -- the 2D compose's dominant per-pixel cost. */
++            const float sx = fx - bx, sy = fy - by; /* the fractional offset inside the 2 x 2 */
++            for (int j = 0; j <= 1; ++j) {
++                const float wy = j ? sy : 1.0f - sy;
++                const uint ty = (uint)kd_clampi((int)by + j, 0, last);
++                for (int i = 0; i <= 1; ++i) {
++                    const float w = wy * (i ? sx : 1.0f - sx);
++                    const uint tx = (uint)kd_clampi((int)bx + i, 0, last);
++                    uint texel = 0u; /* past the picture: clear */
++                    float ta;
++                    area += w;
++                    if (ox + tx < width && oy + ty < height) {
++                        texel = KD_HD_TEXEL(first + (oy + ty) * width + ox + tx);
++                    }
++                    ta = w * (float)(texel >> 24);
++                    r += ta * (float)(texel & 255u);
++                    g += ta * (float)((texel >> 8) & 255u);
++                    b += ta * (float)((texel >> 16) & 255u);
++                    a += ta;
++                }
++            }
++        } else {
+         for (int j = -1; j <= 2; ++j) {
+             const float wy = kd_cubic(fy - (by + (float)j));
+             const uint ty = (uint)kd_clampi((int)by + j, 0, last);
+@@ -166,6 +191,7 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
+                 a += ta;
+             }
+         }
++        }
+         x1 = x0 = 0.0f; /* the area's loop below reads none */
+         y1 = y0 = 0.0f;
+     } else {
+@@ -1321,7 +1347,15 @@ KD_FN int kd_side(int x, int row)
+ /* Column X of a picture KD_WIDE DS columns wider on each side: the 3D at its own column, the layers
+  * 1-3 at the DS column their HUD piece came from, the sprites and windows at the DS column there
+  * (docs/RENDERING.md, "Widescreen"). */
+-KD_FN uint kd_pixel_wide(int column, int row)
++/* The wide composition's core, the pixel at (column, row) of a picture KD_WIDE DS columns wider on
++ * each side: the 3D at its own column, the layers 1-3 at the DS column their HUD piece came from,
++ * the sprites and windows at the DS column there (docs/RENDERING.md, "Widescreen").
++ * with_2d 1: the 2D fetched and composed as the screen shows it. with_2d 0: the dots pass proved
++ * no 2D shows at the DS dot (compose2d.hlsl's PRE_3DONLY -- g_only_3d and no place used: every
++ * layer, sprite and element 0 there, no HD texel sampled), so the fetches are left out and their
++ * colours known 0; everything else -- the piece the column is in, the 3D, the windows, the
++ * blending, the brightness -- is composed exactly the same. */
++KD_FN uint kd_pixel_wide_core(int column, int row, uint with_2d)
+ {
+     const uint flags = KD_DESC(KD_FLAGS);
+     const int margin = (int)KD_DESC(KD_WIDE);
+@@ -1340,6 +1374,9 @@ KD_FN uint kd_pixel_wide(int column, int row)
+         source = x;
+     }
+     color[0] = 0u;
++    color[1] = 0u;
++    color[2] = 0u;
++    color[3] = 0u;
+     if ((flags & (1u << KDF_BG_ON_SHIFT)) && target >= 0 && target < 256 + 2 * margin) {
+         p3 = KD_3D((uint)target, row);
+         if (((p3 >> 24) & 31u) != 0u) {
+@@ -1348,25 +1385,28 @@ KD_FN uint kd_pixel_wide(int column, int row)
+             fine3d = p3 & 0xffffffu;
+         }
+     }
+-    for (b = 1; b < 4; ++b) {
+-        color[b] = source >= 0 && (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) ? kd_layer(b, source, row) : 0u;
+-    }
+-    if (x >= 0 && x < 256 && (flags & KDF_OBJ_ON)) {
+-        spr = kd_sprites(x, row);
+-    }
+-    if (KD_DESC(KD_ELEMENTS) != 0u) {
+-        /* the elements at their place in the wider picture (in DS columns,
+-         * the DS's 256 starting at 0): placed by the layout, not moved as
+-         * pieces */
++    if (with_2d != 0u) {
+         for (b = 1; b < 4; ++b) {
+-            if (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) {
+-                color[b] = kd_element_layer(b, x, row, color[b]);
+-            }
++            color[b] = source >= 0 && (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) ? kd_layer(b, source, row) : 0u;
+         }
+-        if (flags & KDF_OBJ_ON) {
+-            spr = kd_element_sprites(x, row, spr);
++        if (x >= 0 && x < 256 && (flags & KDF_OBJ_ON)) {
++            spr = kd_sprites(x, row);
++        }
++        if (KD_DESC(KD_ELEMENTS) != 0u) {
++            /* the elements at their place in the wider picture (in DS columns,
++             * the DS's 256 starting at 0): placed by the layout, not moved as
++             * pieces */
++            for (b = 1; b < 4; ++b) {
++                if (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) {
++                    color[b] = kd_element_layer(b, x, row, color[b]);
++                }
++            }
++            if (flags & KDF_OBJ_ON) {
++                spr = kd_element_sprites(x, row, spr);
++            }
+         }
+     }
++    KD_STACK_SEEN(color, spr);
+     if (source >= 0 && source != x) {
+         mask = kd_mask(source, row, (flags & KDF_OBJ_ON) ? kd_sprites(source, row).window : 0u);
+     } else if (x >= 0 && x < 256) {
+@@ -1401,3 +1441,16 @@ KD_FN uint kd_pixel_wide(int column, int row)
+         return kd_bright(result, KD_DESC(KD_MASTER));
+     }
+ }
++
++/* The pixel at (column, row) as the screen shows it in the wider picture: the 2D composed with the 3D. */
++KD_FN uint kd_pixel_wide(int column, int row)
++{
++    return kd_pixel_wide_core(column, row, 1u);
++}
++
++/* The dots pass's fast form (compose2d.hlsl's PRE_3DONLY): the wide composition with the 2D
++ * proven absent at the dot, only the 3D read and composed. */
++KD_FN uint kd_pixel_wide_3d(int column, int row)
++{
++    return kd_pixel_wide_core(column, row, 0u);
++}

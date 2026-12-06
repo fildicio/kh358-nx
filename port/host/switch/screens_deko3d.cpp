@@ -1363,15 +1363,17 @@ SDL_bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
         u1 = (srcrect->x + srcrect->w) / (float)texture->w;
         v1 = (srcrect->y + srcrect->h) / (float)texture->h;
     }
-    if (flip == SDL_FLIP_HORIZONTAL || flip == SDL_FLIP_VERTICAL) {
-        const float u = u0, v = v0;
-        if (flip == SDL_FLIP_HORIZONTAL) {
-            u0 = u1;
-            u1 = u;
-        } else {
-            v0 = v1;
-            v1 = v;
-        }
+    /* each axis on its own: SDL_FlipMode is a bit mask, and both at once (the day card's right end)
+     * is a half turn -- testing for equality left that case unflipped, the card's line stepped */
+    if (flip & SDL_FLIP_HORIZONTAL) {
+        const float u = u0;
+        u0 = u1;
+        u1 = u;
+    }
+    if (flip & SDL_FLIP_VERTICAL) {
+        const float v = v0;
+        v0 = v1;
+        v1 = v;
     }
     SDL_FRect all;
     if (dstrect == NULL) {

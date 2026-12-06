@@ -186,6 +186,10 @@ static int open_nx(void)
     queue.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_MediumPrio |
                   (khdays_native3d_nx_zcull() ? DkQueueFlags_EnableZcull : DkQueueFlags_DisableZcull);
     queue.perWarpScratchMemorySize = 16 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* raster3d's 5 KB, with room */
+    if (khdays_skin_nx_scratch() > queue.perWarpScratchMemorySize) { /* gpu_skinning's kernel runs here too */
+        queue.perWarpScratchMemorySize = (khdays_skin_nx_scratch() + DK_PER_WARP_SCRATCH_MEM_ALIGNMENT - 1) &
+                                         ~(uint32_t)(DK_PER_WARP_SCRATCH_MEM_ALIGNMENT - 1);
+    }
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);

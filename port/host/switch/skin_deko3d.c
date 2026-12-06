@@ -159,6 +159,14 @@ static void pack_params(uint8_t *data, const void *palette, int32_t joints, cons
     memcpy(data + SKIN_PARAMS_BYTES, palette, (size_t)joints * SKIN_PALETTE_JOINT);
 }
 
+uint32_t khdays_skin_nx_scratch(void)
+{
+    const uint32_t *header = (const uint32_t *)skin_comp_dksh;
+    if (khdays_switch_settings()->gpu_skinning == 0)
+        return 0;
+    return ((const uint32_t *)(skin_comp_dksh + header[4]))[5]; /* the program entry's 6th word */
+}
+
 /* ---- opening: the shader and the three arenas, once, the first mesh registered ---- */
 
 static int open_locked(void)

@@ -37,6 +37,9 @@ void khdays_skin_nx_shown(void);
 /* The window thread records this frame's dispatches (raster3d_deko3d.c submit), before the native 3D's
  * draws: `serial` is the frame package's list3d_serial, `stamp` a 16-byte GPU timestamp slot for the
  * skin's own span. */
+/* The scratch memory a warp of the kernel needs (its .dksh), 0 with gpu_skinning off: the 3D queue it runs on is
+ * made with at least this much, or binding the kernel aborts. */
+uint32_t khdays_skin_nx_scratch(void);
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp);
 
 /* The window thread, after the fence: validate (gpu_skinning = validate) compares the kernel's output

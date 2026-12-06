@@ -9,10 +9,15 @@
 // GPU-skinning bug. `gpu_skinning` (settings.ini, default off) gates the whole thing until it is proven on
 // hardware.
 //
+// NO LOCAL COPIES OF THE BUFFERS: the palette, the lights and the shininess table are read straight from the
+// storage buffers at each use. A value copy of the old Params struct (with its 128-byte shininess table) cost
+// 84 KB of scratch a warp and 1.35 ms of GPU time a frame on hardware; only scalars and short vectors live in
+// registers now. The math is unchanged.
+//
 // Data contract (mirrors skin_vertices' inputs), all raw `ByteAddressBuffer` bytes at fixed offsets -- the
 // one layout the HLSL -> SPIR-V -> spirv-cross GLSL -> uam chain carries unchanged (an HLSL
 // StructuredBuffer/cbuffer with nested fixed arrays cannot be expressed in GLSL std430/std140). The C side
-// packs the same bytes (`KhdaysSkinParams` in port/host/switch/skin_deko3d.c, static_assert'ed):
+// packs the same bytes (`pack_params` in port/host/switch/skin_deko3d.c, static_assert'ed):
 //
 //   neutral    NeutralVertex[?]  68 B each (assets/include/khdays/assets/mesh.h, as laid out in C):
 //                                position 0 (3f), texcoord 12 (2f), color 20 (4 u8), normal 24 (3f),
@@ -61,7 +66,7 @@ static const uint OFF_P_UNSKINNED = 0, OFF_P_PROJ = 64, OFF_P_ATTR = 128, OFF_P_
                   OFF_P_VERTEX_ALPHA_BLENDED = 504, OFF_P_UNLIT_RGB = 508, OFF_P_VERTEX_COUNT = 520,
                   OFF_P_JOINT_COUNT = 524;
 
-// ---- input layouts, mirroring the CPU structs (value copies made from the raw bytes) ----
+// ---- input/output layouts (value copies of the raw bytes: vectors and scalars only, registers) ----
 
 // NeutralVertex (assets/include/khdays/assets/mesh.h).
 struct NeutralVertex {
@@ -81,30 +86,8 @@ struct ClipVertex {
     float a;         // alpha 0..1
 };
 
-// KhdaysG3dMaterial (port/gfx/g3d.h): 5 bits a channel. Scalar arrays (not int3) so nothing packs
-// differently on the way through the bytes.
-struct Material {
-    uint attr;       // POLYGON_ATTR: bits 0-3 the lights it turns on
-    int color[3];    // 5-bit vertex colour (used when it turns no light on)
-    int diffuse[3], ambient[3], specular[3], emission[3]; // 5 bits each
-};
-
-// The lights now (g in g3d_geometry.c), flattened: light i, component c = light_vec[i*3 + c], etc.
-struct Lights {
-    int light_vec[12];
-    int half_vec[12];
-    int light_color[12];
-    int shininess[128];
-    int shininess_on;
-};
-
-// The per-mesh constants skin_vertices takes. Matrices are raw float[16] (column-major), not float4x4, to match
-// the CPU's Mat byte for byte (no HLSL packing reinterpretation).
-struct Params {
-    float unskinned[16];
-    float proj[16];
-    Material material;
-    Lights lights;
+// The per-mesh constants, scalars only (registers -- the arrays they replace were the scratch spill).
+struct Const {
     float2 side;               // side_x, side_y (the clip factor)
     float2 offset;             // texture offset
     float tex_w, tex_h;
@@ -113,51 +96,15 @@ struct Params {
     uint sky;                  // 1 when the mesh is a sky (turned, not moved)
     uint vertex_alpha_blended; // VertexAlpha::blended -> a = colour.a/255, else 1
     float3 unlit_rgb;          // the colour when unlit
-    uint vertex_count;
     uint joint_count;          // palette length; jt >= this falls back to `unskinned`
 };
 
-// ---- readers: the raw bytes -> the value structs above ----
+// ---- readers: the raw bytes -> the values above ----
 
 float3 read_f3(uint base, uint off)
 {
     return float3(asfloat(params.Load(base + off)), asfloat(params.Load(base + off + 4)),
                   asfloat(params.Load(base + off + 8)));
-}
-
-Material read_material(uint base)
-{
-    Material m;
-    m.attr = params.Load(base + OFF_P_ATTR);
-    [unroll]
-    for (int c = 0; c < 3; ++c) {
-        m.color[c] = asint(params.Load(base + OFF_P_COLOR + c * 4));
-        m.diffuse[c] = asint(params.Load(base + OFF_P_DIFFUSE + c * 4));
-        m.ambient[c] = asint(params.Load(base + OFF_P_AMBIENT + c * 4));
-        m.specular[c] = asint(params.Load(base + OFF_P_SPECULAR + c * 4));
-        m.emission[c] = asint(params.Load(base + OFF_P_EMISSION + c * 4));
-    }
-    return m;
-}
-
-Lights read_lights(uint base)
-{
-    Lights g;
-    [unroll]
-    for (int i = 0; i < 12; ++i) {
-        g.light_vec[i] = asint(params.Load(base + OFF_P_LIGHT_VEC + i * 4));
-        g.half_vec[i] = asint(params.Load(base + OFF_P_HALF_VEC + i * 4));
-        g.light_color[i] = asint(params.Load(base + OFF_P_LIGHT_COLOR + i * 4));
-    }
-    for (int i = 0; i < 32; ++i) { // 32 aligned dwords, not 128 byte loads: Load() reads a whole dword
-        const uint word = params.Load(base + OFF_P_SHININESS + i * 4);
-        g.shininess[i * 4 + 0] = (int)(word & 0xffu);
-        g.shininess[i * 4 + 1] = (int)((word >> 8) & 0xffu);
-        g.shininess[i * 4 + 2] = (int)((word >> 16) & 0xffu);
-        g.shininess[i * 4 + 3] = (int)((word >> 24) & 0xffu);
-    }
-    g.shininess_on = asint(params.Load(base + OFF_P_SHININESS_ON));
-    return g;
 }
 
 NeutralVertex read_neutral(uint i)
@@ -196,26 +143,27 @@ void write_clip(uint i, ClipVertex o)
 // ---- faithful ports of the CPU helpers (model_parts.h, models.cpp, g3d_geometry.c) ----
 
 // One matrix component of the palette entry for joint `jt`, falling back to `unskinned` past the palette
-// (skin_vertices: `jt < skin.size() ? skin[jt] : unskinned`, models.cpp:470).
-float mat_at(uint jt, int k, Params pr)
+// (skin_vertices: `jt < skin.size() ? skin[jt] : unskinned`, models.cpp:470). Straight buffer reads: `k` is
+// a literal at every call.
+float mat_at(uint jt, uint k, uint joint_count)
 {
-    return jt < (uint)pr.joint_count ? asfloat(palette.Load(jt * 64u + k * 4u)) : pr.unskinned[k];
+    return jt < joint_count ? asfloat(palette.Load(jt * 64u + k * 4u)) : asfloat(params.Load(OFF_P_UNSKINNED + k * 4u));
 }
 
 // point(m, p): the matrix transforms the point, translation included (model_parts.h:1136).
-float3 skin_point(uint jt, float3 p, Params pr)
+float3 skin_point(uint jt, float3 p, uint joint_count)
 {
-    return float3(mat_at(jt, 0, pr) * p.x + mat_at(jt, 4, pr) * p.y + mat_at(jt, 8, pr) * p.z + mat_at(jt, 12, pr),
-                  mat_at(jt, 1, pr) * p.x + mat_at(jt, 5, pr) * p.y + mat_at(jt, 9, pr) * p.z + mat_at(jt, 13, pr),
-                  mat_at(jt, 2, pr) * p.x + mat_at(jt, 6, pr) * p.y + mat_at(jt, 10, pr) * p.z + mat_at(jt, 14, pr));
+    return float3(mat_at(jt, 0, joint_count) * p.x + mat_at(jt, 4, joint_count) * p.y + mat_at(jt, 8, joint_count) * p.z + mat_at(jt, 12, joint_count),
+                  mat_at(jt, 1, joint_count) * p.x + mat_at(jt, 5, joint_count) * p.y + mat_at(jt, 9, joint_count) * p.z + mat_at(jt, 13, joint_count),
+                  mat_at(jt, 2, joint_count) * p.x + mat_at(jt, 6, joint_count) * p.y + mat_at(jt, 10, joint_count) * p.z + mat_at(jt, 14, joint_count));
 }
 
 // vec(m, v): the matrix turns the vector, no translation (model_parts.h:1142).
-float3 skin_vec(uint jt, float3 v, Params pr)
+float3 skin_vec(uint jt, float3 v, uint joint_count)
 {
-    return float3(mat_at(jt, 0, pr) * v.x + mat_at(jt, 4, pr) * v.y + mat_at(jt, 8, pr) * v.z,
-                  mat_at(jt, 1, pr) * v.x + mat_at(jt, 5, pr) * v.y + mat_at(jt, 9, pr) * v.z,
-                  mat_at(jt, 2, pr) * v.x + mat_at(jt, 6, pr) * v.y + mat_at(jt, 10, pr) * v.z);
+    return float3(mat_at(jt, 0, joint_count) * v.x + mat_at(jt, 4, joint_count) * v.y + mat_at(jt, 8, joint_count) * v.z,
+                  mat_at(jt, 1, joint_count) * v.x + mat_at(jt, 5, joint_count) * v.y + mat_at(jt, 9, joint_count) * v.z,
+                  mat_at(jt, 2, joint_count) * v.x + mat_at(jt, 6, joint_count) * v.y + mat_at(jt, 10, joint_count) * v.z);
 }
 
 // past_sides(x, y, w, kx, ky): which clip sides the vertex lies past (models.cpp:212).
@@ -225,33 +173,46 @@ uint past_sides(float x, float y, float w, float kx, float ky)
 }
 
 // khdays_g3d_light(m, n, rgb): the DS's lighting of a unit normal (g3d_geometry.c:921), 6 bits a channel.
-void g3d_light(Material m, Lights g, float3 n, out float3 rgb)
+// The material and the lights are read straight from `params` at each use -- no local tables.
+void g3d_light(float3 n, out float3 rgb)
 {
+    const uint attr = params.Load(OFF_P_ATTR);
     float3 color;
-    if ((m.attr & 0xfu) == 0u) {
-        rgb = float3(m.color[0], m.color[1], m.color[2]) * 63.0f / 31.0f;
+    if ((attr & 0xfu) == 0u) {
+        rgb = float3((float)asint(params.Load(OFF_P_COLOR)), (float)asint(params.Load(OFF_P_COLOR + 4)),
+                     (float)asint(params.Load(OFF_P_COLOR + 8))) * 63.0f / 31.0f;
         return;
     }
-    color = float3(m.emission[0], m.emission[1], m.emission[2]);
+    color = float3((float)asint(params.Load(OFF_P_EMISSION)), (float)asint(params.Load(OFF_P_EMISSION + 4)),
+                   (float)asint(params.Load(OFF_P_EMISSION + 8)));
     for (int i = 0; i < 4; ++i) {
-        if ((m.attr & (1u << i)) == 0u)
+        if ((attr & (1u << i)) == 0u)
             continue;
-        float diffuse = -((float)g.light_vec[i * 3 + 0] * n.x + (float)g.light_vec[i * 3 + 1] * n.y + (float)g.light_vec[i * 3 + 2] * n.z) / 4096.0f;
+        float diffuse = -((float)asint(params.Load(OFF_P_LIGHT_VEC + (uint)(i * 3 + 0) * 4)) * n.x +
+                          (float)asint(params.Load(OFF_P_LIGHT_VEC + (uint)(i * 3 + 1) * 4)) * n.y +
+                          (float)asint(params.Load(OFF_P_LIGHT_VEC + (uint)(i * 3 + 2) * 4)) * n.z) / 4096.0f;
         if (diffuse < 0.0f)
             diffuse = 0.0f;
-        float shine = -((float)g.half_vec[i * 3 + 0] * n.x + (float)g.half_vec[i * 3 + 1] * n.y + (float)g.half_vec[i * 3 + 2] * n.z) / 4096.0f;
+        float shine = -((float)asint(params.Load(OFF_P_HALF_VEC + (uint)(i * 3 + 0) * 4)) * n.x +
+                        (float)asint(params.Load(OFF_P_HALF_VEC + (uint)(i * 3 + 1) * 4)) * n.y +
+                        (float)asint(params.Load(OFF_P_HALF_VEC + (uint)(i * 3 + 2) * 4)) * n.z) / 4096.0f;
         if (shine < 0.0f)
             shine = 0.0f;
         shine *= shine;
         if (shine > 1.0f)
             shine = 1.0f;
-        if (g.shininess_on != 0) {
+        if (params.Load(OFF_P_SHININESS_ON) != 0u) {
             const int k = (int)(shine * 4096.0f) >> 5;
-            shine = (float)g.shininess[k > 127 ? 127 : k] / 256.0f;
+            const int ki = k > 127 ? 127 : k;
+            // the table is 128 bytes: one byte of the dword at ki >> 2 (byte loads read whole dwords)
+            const uint word = params.Load(OFF_P_SHININESS + ((uint)ki >> 2) * 4u);
+            shine = (float)((word >> (((uint)ki & 3u) * 8u)) & 0xffu) / 256.0f;
         }
         for (int c = 0; c < 3; ++c) {
-            const float lc = (float)g.light_color[i * 3 + c];
-            color[c] += ((float)m.specular[c] * shine + (float)m.diffuse[c] * diffuse + (float)m.ambient[c]) * lc / 32.0f;
+            const float lc = (float)asint(params.Load(OFF_P_LIGHT_COLOR + (uint)(i * 3 + c) * 4));
+            color[c] += ((float)asint(params.Load(OFF_P_SPECULAR + (uint)c * 4)) * shine +
+                         (float)asint(params.Load(OFF_P_DIFFUSE + (uint)c * 4)) * diffuse +
+                         (float)asint(params.Load(OFF_P_AMBIENT + (uint)c * 4))) * lc / 32.0f;
         }
     }
     rgb = min(color, 31.0f) * 63.0f / 31.0f; // the CPU clamps only the upper bound (g3d_geometry.c:967)
@@ -259,7 +220,7 @@ void g3d_light(Material m, Lights g, float3 n, out float3 rgb)
 
 // ---- the kernel: one vertex, exactly skin_vertices' loop body (models.cpp:457-517) ----
 
-void skin_vertex(NeutralVertex v, Params pr, out ClipVertex o, out uint clip_past_out)
+void skin_vertex(NeutralVertex v, Const c, out ClipVertex o, out uint clip_past_out)
 {
     float3 p = float3(0, 0, 0), nrm = float3(0, 0, 0);
     float total = 0.0f;
@@ -271,41 +232,41 @@ void skin_vertex(NeutralVertex v, Params pr, out ClipVertex o, out uint clip_pas
             continue;
         uint jt = v.joints[w];
         // a sky stays around the camera: turned with the room, not moved (models.cpp:472)
-        float3 q = pr.sky != 0 ? skin_vec(jt, v.position, pr) : skin_point(jt, v.position, pr);
+        float3 q = c.sky != 0 ? skin_vec(jt, v.position, c.joint_count) : skin_point(jt, v.position, c.joint_count);
         p += weight * q;
-        if (pr.lit != 0) {
-            float3 n = skin_vec(jt, v.normal, pr);
+        if (c.lit != 0) {
+            float3 n = skin_vec(jt, v.normal, c.joint_count);
             nrm += weight * n;
         }
         total += weight;
     }
 
     if (total <= 0.0f) {
-        uint none = pr.joint_count; // >= joint_count -> mat_at falls back to `unskinned`
-        p = pr.sky != 0 ? skin_vec(none, v.position, pr) : skin_point(none, v.position, pr);
-        if (pr.lit != 0)
-            nrm = skin_vec(none, v.normal, pr);
+        uint none = c.joint_count; // >= joint_count -> mat_at falls back to `unskinned`
+        p = c.sky != 0 ? skin_vec(none, v.position, c.joint_count) : skin_point(none, v.position, c.joint_count);
+        if (c.lit != 0)
+            nrm = skin_vec(none, v.normal, c.joint_count);
     } else if (abs(total - 1.0f) > 1e-4f) {
         p /= total;
     }
 
-    // project to clip space (models.cpp:489-492), Mat proj column-major
-    o.x = pr.proj[0] * p.x + pr.proj[4] * p.y + pr.proj[8] * p.z + pr.proj[12];
-    o.y = pr.proj[1] * p.x + pr.proj[5] * p.y + pr.proj[9] * p.z + pr.proj[13];
-    o.z = pr.proj[2] * p.x + pr.proj[6] * p.y + pr.proj[10] * p.z + pr.proj[14];
-    o.w = pr.proj[3] * p.x + pr.proj[7] * p.y + pr.proj[11] * p.z + pr.proj[15];
+    // project to clip space (models.cpp:489-492), Mat proj column-major, read at each use
+    o.x = asfloat(params.Load(OFF_P_PROJ + 0)) * p.x + asfloat(params.Load(OFF_P_PROJ + 16)) * p.y + asfloat(params.Load(OFF_P_PROJ + 32)) * p.z + asfloat(params.Load(OFF_P_PROJ + 48));
+    o.y = asfloat(params.Load(OFF_P_PROJ + 4)) * p.x + asfloat(params.Load(OFF_P_PROJ + 20)) * p.y + asfloat(params.Load(OFF_P_PROJ + 36)) * p.z + asfloat(params.Load(OFF_P_PROJ + 52));
+    o.z = asfloat(params.Load(OFF_P_PROJ + 8)) * p.x + asfloat(params.Load(OFF_P_PROJ + 24)) * p.y + asfloat(params.Load(OFF_P_PROJ + 40)) * p.z + asfloat(params.Load(OFF_P_PROJ + 56));
+    o.w = asfloat(params.Load(OFF_P_PROJ + 12)) * p.x + asfloat(params.Load(OFF_P_PROJ + 28)) * p.y + asfloat(params.Load(OFF_P_PROJ + 44)) * p.z + asfloat(params.Load(OFF_P_PROJ + 60));
 
-    clip_past_out = pr.cull != 0 ? past_sides(o.x, o.y, o.w, pr.side.x, pr.side.y) : 0u;
+    clip_past_out = c.cull != 0 ? past_sides(o.x, o.y, o.w, c.side.x, c.side.y) : 0u;
 
     // light (models.cpp:496-506)
-    float3 rgb = pr.unlit_rgb;
-    if (pr.lit != 0) {
+    float3 rgb = c.unlit_rgb;
+    if (c.lit != 0) {
         float ln = length(nrm);
         if (ln > 1e-6f) {
             float3 unit = nrm / ln;
-            g3d_light(pr.material, pr.lights, unit, rgb);
+            g3d_light(unit, rgb);
         } else {
-            g3d_light(pr.material, pr.lights, float3(0, 0, 0), rgb);
+            g3d_light(float3(0, 0, 0), rgb);
         }
     }
     o.r = rgb.x * v.color.x / 255.0f;
@@ -313,11 +274,11 @@ void skin_vertex(NeutralVertex v, Params pr, out ClipVertex o, out uint clip_pas
     o.b = rgb.z * v.color.z / 255.0f;
 
     // texture coordinates (models.cpp:507-508)
-    o.s = (v.texcoord.x + pr.offset.x) / pr.tex_w * 1024.0f * 16.0f;
-    o.t = (v.texcoord.y + pr.offset.y) / pr.tex_h * 1024.0f * 16.0f;
+    o.s = (v.texcoord.x + c.offset.x) / c.tex_w * 1024.0f * 16.0f;
+    o.t = (v.texcoord.y + c.offset.y) / c.tex_h * 1024.0f * 16.0f;
 
     // alpha (models.cpp:509)
-    o.a = pr.vertex_alpha_blended != 0 ? v.color.w / 255.0f : 1.0f;
+    o.a = c.vertex_alpha_blended != 0 ? v.color.w / 255.0f : 1.0f;
 }
 
 [numthreads(64, 1, 1)]
@@ -325,32 +286,24 @@ void cs_main(uint3 tid : SV_DispatchThreadID)
 {
     const uint i = tid.x;
 
-    // the one Params at byte 0, read from the raw bytes
-    Params pr;
-    [unroll]
-    for (int k = 0; k < 16; ++k) {
-        pr.unskinned[k] = asfloat(params.Load(OFF_P_UNSKINNED + k * 4));
-        pr.proj[k] = asfloat(params.Load(OFF_P_PROJ + k * 4));
-    }
-    pr.material = read_material(0);
-    pr.lights = read_lights(0);
-    pr.side = float2(asfloat(params.Load(OFF_P_SIDE)), asfloat(params.Load(OFF_P_SIDE + 4)));
-    pr.offset = float2(asfloat(params.Load(OFF_P_OFFSET)), asfloat(params.Load(OFF_P_OFFSET + 4)));
-    pr.tex_w = asfloat(params.Load(OFF_P_TEX_W));
-    pr.tex_h = asfloat(params.Load(OFF_P_TEX_H));
-    pr.lit = params.Load(OFF_P_LIT);
-    pr.cull = params.Load(OFF_P_CULL);
-    pr.sky = params.Load(OFF_P_SKY);
-    pr.vertex_alpha_blended = params.Load(OFF_P_VERTEX_ALPHA_BLENDED);
-    pr.unlit_rgb = read_f3(0, OFF_P_UNLIT_RGB);
-    pr.vertex_count = params.Load(OFF_P_VERTEX_COUNT);
-    pr.joint_count = params.Load(OFF_P_JOINT_COUNT);
-    if (i >= pr.vertex_count)
+    // the one Params at byte 0: scalars into registers, the rest read at its uses above
+    Const c;
+    c.side = float2(asfloat(params.Load(OFF_P_SIDE)), asfloat(params.Load(OFF_P_SIDE + 4)));
+    c.offset = float2(asfloat(params.Load(OFF_P_OFFSET)), asfloat(params.Load(OFF_P_OFFSET + 4)));
+    c.tex_w = asfloat(params.Load(OFF_P_TEX_W));
+    c.tex_h = asfloat(params.Load(OFF_P_TEX_H));
+    c.lit = params.Load(OFF_P_LIT);
+    c.cull = params.Load(OFF_P_CULL);
+    c.sky = params.Load(OFF_P_SKY);
+    c.vertex_alpha_blended = params.Load(OFF_P_VERTEX_ALPHA_BLENDED);
+    c.unlit_rgb = read_f3(0, OFF_P_UNLIT_RGB);
+    c.joint_count = params.Load(OFF_P_JOINT_COUNT);
+    if (i >= params.Load(OFF_P_VERTEX_COUNT))
         return;
 
     ClipVertex o;
     uint cp;
-    skin_vertex(read_neutral(i), pr, o, cp);
+    skin_vertex(read_neutral(i), c, o, cp);
     write_clip(i, o);
     out_past.Store(i * 4, cp);
 }

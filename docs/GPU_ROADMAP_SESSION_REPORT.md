@@ -106,7 +106,7 @@ frame interpolation.
   is viable here.
 - *Reuse:* `g3d_interp.c` was already compiled into the Switch build (`libkhdays-gfx.a`); no CMake change.
 
-### Job 8 — `present60`: present every VBlank ⏳ (not yet implemented)
+### Job 8 — `present60`: present every VBlank ✅ (commit `8299f07f`)
 - **Goal:** make the present path re-present the **last finished picture** every VBlank (~0.25 ms GPU per
   present), proving the swapchain + pacing work at 60 with **no visual change**. Check pacing with the
   existing `present:` log line.
@@ -116,7 +116,7 @@ frame interpolation.
   game picture on the intermediate VBlank.
 - **Number to look for on hardware:** the `present:` pacing log (frames, fence/acquire/build ms) — presents
   should reach the display's 60 Hz refresh with stable pacing and unchanged visuals.
-- *Status:* deferred to the next increment so this report is preserved first. It is the one remaining job.
+- *Status:* **done** (`8299f07f`) — the kept picture is captured in `present_deko3d.cpp` and re-shown by `khdays_present_again()`; `window_switch.c`'s idle branch calls it on each VBlank (`present60 = on`). Frame doubling proves 60 pacing before real interpolation is built.
 
 ---
 
@@ -134,12 +134,14 @@ frame interpolation.
 - Repo `/Users/filippo/Desktop/khdays-port-gpu`, branch **`wip-gpu-3d`**, base `bc232778`.
 - Commits (oldest→newest): `2de907bf` (skin_vertices extract) → `6b0fe894` (HANDOFF) → `afb71baa`
   (baseline logs) → `c7fa7273` (GPU skinning kernel) → **`257ee07a`** (reuse2d) → **`1dd246e3`**
-  (HANDOFF, job 6) → **`32dbb735`** (frame_interp).
+  (HANDOFF, job 6) → **`32dbb735`** (frame_interp) → **`e8b2d903`** (this report) → **`8299f07f`**
+  (present60).
 - Highest-value review: `skin.comp.hlsl` vs `skin_vertices` (models.cpp 457–517) — is the translation
   faithful? And job 5's `engine_same` gating (default path must stay byte-identical).
 
 ## 7. What's next
-1. Implement **Job 8** (`present60`) and verify pacing on hardware.
-2. Hardware A/B the flags: `reuse2d` on/off (`reuse2d: N of M`), `frame_interp` (`interp: X% pairable`).
-3. Only after the spike numbers come back: decide whether to build the Vita-style 60 FPS interpolation
-   (jobs 6+7 answer "is it possible"), and revisit GPU skinning's ByteAddressBuffer data layer.
+1. Hardware A/B the flags: `reuse2d` on/off (`reuse2d: N of M`), `frame_interp` (`interp: X% pairable`),
+   `present60` (`present:` pacing at 60).
+2. Only after the spike numbers come back: decide whether to build the Vita-style 60 FPS interpolation
+   (jobs 6+7 answer "is it possible"; job 8 proves the pacing), and revisit GPU skinning's
+   ByteAddressBuffer data layer.

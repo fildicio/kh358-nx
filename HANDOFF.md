@@ -4691,3 +4691,14 @@ Switch window thread behind `frame_interp` and report `interp: X% pairable` from
 interp.polygons`. Two rows to settle before building: (a) confirm the Vita's snap-on-mismatch from their
 source (our refs omit it) -- ours already snaps; (b) decide whether scrolling textures should interpolate
 in position like the Vita (ours currently snaps texcoords to the newer).
+
+### 6 Dec — the extra jobs 5–8, done (one line each; all behind flags, gates PASS, not deployed)
+- **Job 5 `reuse2d` (`257ee07a`, default on):** gated the existing `engine_same` 2D reuse + a `reuse2d: N of M frames
+  reused` log. `off` = force the compose (the "if in doubt, compose" A/B). Look for `reuse2d: N of M` (`off` → `0 of M`).
+- **Job 6 (`1dd246e3`, read-only):** the Vita's model-by-model pairing vs ours — table above. Two rows open (Vita's
+  snap-on-mismatch; scrolling textures in position).
+- **Job 7 `frame_interp` (`32dbb735`, data only):** the Switch window thread keeps prev+current `list3d`, pairs with
+  `g3d_interp`'s rule, logs `interp: X% pairable`. Discards the blend; draws nothing new. Look for `interp: X% pairable`.
+- **Job 8 `present60` (`8299f07f`):** frame doubling — `khdays_present_again()` re-shows the last finished picture on
+  each VBlank no new frame came for. Look for the `present:` pacing log reaching 60 with unchanged visuals.
+- Session report with the full baseline, the bottleneck pivot and the 16.7 ms budget table: `docs/GPU_ROADMAP_SESSION_REPORT.md` (`e8b2d903`).

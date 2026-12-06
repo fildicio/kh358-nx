@@ -60,6 +60,7 @@ int khdays_shop_screen_draw_over(SDL_Renderer *renderer);
 int khdays_camp_screen_draw(SDL_Renderer *renderer);
 int khdays_mod_screen_draw(SDL_Renderer *renderer);
 void khdays_movie_pause_draw(SDL_Renderer *renderer);
+int khdays_movie_pause_menu(int *row, int *can_skip);
 /* the HD video's own overlays (present_deko3d.cpp's khdays_present_movie draws the picture): its
  * subtitles (movies/movie_subtitles.h) and its DS-look pause (screens/movie_pause.h) */
 int khdays_present_movie_state(double *time, double *fps, int *w, int *h, float *level);
@@ -870,6 +871,10 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
     }
     r.target = NULL;
     r.bound_target = NULL;
+    /* the draws before this pass (the HD video's, the present's) bind their own blend and textures:
+     * nothing cached from the last pass holds, else the subtitles draw unblended -- a black bar */
+    r.blend_known = 0;
+    r.bound_handle = -1;
     r.framebuffer_w = khdays_present_width();
     r.framebuffer_h = khdays_present_height();
     bind_target();
@@ -895,8 +900,13 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
         glove |= khdays_camp_screen_draw(&r);
         glove |= khdays_shop_screen_draw_over(&r);
         khdays_mod_screen_draw(&r);
-        if (khdays_switch_settings()->kh2_pause) {
-            khdays_movie_pause_draw(&r); /* off: never ready, so the game draws its own DS pause */
+        {
+            int row, can_skip;
+            /* kh2_pause off: never ready, so the game draws its own DS pause. A movie's menu (the
+             * Menu Overhaul's START over a video) has no DS pause, so it is drawn regardless */
+            if (khdays_switch_settings()->kh2_pause || khdays_movie_pause_menu(&row, &can_skip)) {
+                khdays_movie_pause_draw(&r);
+            }
         }
         movie_over_draw(); /* the HD video's subtitles and its DS-look pause over it */
         if (backend.quads != before) {

@@ -4617,3 +4617,4 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Subtitles drew as a black bar: `screens_deko3d.cpp` cached `blend_known` across passes, but the video draw binds no-blend first. Reset per pass.
 - Old log: `present.log.prev130`; NRO backup `khdays.nro.bak-0f7b1c6e`.
 - 547d7587: sound stopped after ~0.7 s: `track_room` compared the running `put` total with the wrapped `read` index. Now uses masked write-read. Run log prev131.
+- 6 Dec 14:55: video sound and pause confirmed working by Filippo. SD `kh2_pause = on` again (he wants the KH2-look pause in game); backup settings.ini.bak-kh2pause. The video pause has no cursor sounds on the PC either (the game is held, its sound muted).

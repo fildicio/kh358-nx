@@ -4579,3 +4579,10 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   (import, cook, finish_load) on the "a model's import" worker; the game's model is drawn meanwhile.
   textures.c add() now takes a writer lock. hd_fonts::load(const char*) memoizes 4 names per thread.
 - Check next run: "models: ... built on a worker in N ms (no hitch)" and no "loaded in" lines for them.
+
+### Upstream picks trimmed (0a70ae4a)
+- Filippo wanted only the room-heights fix and the stopped-effect fix. Branch reset to 9e4eb632 (the full set is kept on
+  local branch `backup-all-upstream-picks`), then cherry-picked upstream ada5b175 (rooms heights) only.
+- The stopped-effect fix (0b65fa4f) was skipped: it patches `matrix_step`/`held`, code added by the Hostile Program boss
+  commit, so without the bosses there is nothing to fix. No npc/prizes in CMakeLists; gen-nx regenerated.
+- Deployed 0a70ae4a; present.log -> prev130, old NRO -> khdays.nro.bak-41d74359.

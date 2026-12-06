@@ -4586,3 +4586,15 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - The stopped-effect fix (0b65fa4f) was skipped: it patches `matrix_step`/`held`, code added by the Hostile Program boss
   commit, so without the bosses there is nothing to fix. No npc/prizes in CMakeLists; gen-nx regenerated.
 - Deployed 0a70ae4a; present.log -> prev130, old NRO -> khdays.nro.bak-41d74359.
+
+## Picture split (hd_pic_split), 56007044 -- untested on hardware
+- onescreen.comp (the HD picture, 6-10 ms GPU) uses 56 registers for every tile, even the plain ones. Plain
+  tiles (no shape, or one shape with no effects/keys/shrink, over2d 0, no animated backdrop) now go to the
+  hand-written `port/switch/shaders/onescreen_lean.comp.glsl` (29 registers -> about twice the warps at once);
+  the rest to onescreen.comp dispatched (N, N, tiles) over a CPU list (`split_tiles` in onescreen_deko3d.c).
+- onescreen.comp.glsl's `_gid` edit is `split_patch` in gen-switch-compute.py (kept on regeneration; or
+  `--split-patch <file>` in place).
+- `settings.ini` `hd_pic_split = on|off|ab` (default on). The SD has `ab`: the 300-picture log line
+  "hd: the GPU's own time for the picture X ms each (hd_pic_split ab: on/off, N% plain tiles)" compares both.
+  Watch for wrong text, 3D edges, fog or backdrop on plain tiles; `off` restores the old path.
+- SD: NRO backup `khdays.nro.bak-0a70ae4a`.

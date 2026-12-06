@@ -1064,6 +1064,11 @@ Mat align_part(bool foot, const std::vector<std::array<float, 3>> &own, const st
 // thread's alone.
 bool imported(const std::string &path, const std::string &name);
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset);
+// The same built on a worker (the game's model read here first, at once): false while it builds, the game's own
+// drawn meanwhile (no hitch); true once done, `out` the model (null: it could not be read). `key` names the
+// game's model drawn. The game's thread's alone.
+bool load_ahead(const std::string &key, const std::string &name, const std::string &path, const char *file, u32 offset,
+                std::unique_ptr<Model> &out);
 
 // model_own_skeleton.cpp
 Mat compose(const Trs &x);

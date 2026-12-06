@@ -386,7 +386,19 @@ int khdays_textures_add(const char *name, int width, int height, const uint8_t *
 /* A new entry, counted once whole: one that changes has its version and lock
  * before any other thread sees it (the card keeps no smaller sizes of those,
  * host/render/gpu_hd.c). */
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing);
+/* One adder at a time (a model built on a worker adds its textures while the game's thread may too); the readers
+ * need no lock: an entry is whole before the count takes it in. */
 static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
+{
+    static SRWLOCK adding = SRWLOCK_INIT;
+    int id;
+    AcquireSRWLockExclusive(&adding);
+    id = add_alone(name, width, height, texels, info, changing);
+    ReleaseSRWLockExclusive(&adding);
+    return id;
+}
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
 {
     const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     const int known = find_entry(name, n);

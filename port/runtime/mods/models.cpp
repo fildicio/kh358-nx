@@ -1475,11 +1475,10 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
-                    if (!imported(path, name)) {
+                    if (!load_ahead(key, name, path, file, offset, loaded)) {
                         importing = true;
                         break;
                     }
-                    loaded = load(name, path, file, offset);
                     if (loaded && room_of_replaced_world(name, path)) {
                         loaded->room = true;
                         khdays_log(

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <iterator>
+#include <map>
 #include <memory>
 #include <thread>
 
@@ -1403,32 +1404,28 @@ bool imported(const std::string &path, const std::string &name)
     return it->second->done.load(std::memory_order_acquire);
 }
 
-std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
-{
-    const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD); // KHDAYS_PROFILE (phases.h)
-    // a slow load's steps, told with its name: what to make faster (a load is a hitch in play)
-    using Clock = std::chrono::steady_clock;
-    const Clock::time_point began = Clock::now();
-    Clock::time_point step = began;
+namespace {
+using Clock = std::chrono::steady_clock;
+
+// load's steps timed, told with its name when slow: what to make faster
+struct Laps {
+    Clock::time_point began = Clock::now(), step = began;
     std::string steps;
-    const auto lap = [&](const char *what) {
+    void lap(const char *what)
+    {
         const Clock::time_point now = Clock::now();
         char text[64];
-        const double ms = std::chrono::duration<double, std::milli>(now - step).count();
-        std::snprintf(text, sizeof(text), " %s %.1f", what, ms);
+        std::snprintf(text, sizeof(text), " %s %.1f", what, std::chrono::duration<double, std::milli>(now - step).count());
         steps += text;
         step = now;
-    };
-    auto model = std::make_unique<Model>();
-    model->name = name;
-    model->path = path;
-    Loading loading{name, path};
-    if (!read_game_model(model.get(), loading, file, offset))
-        return nullptr;
-    lap("game");
-    if (!read_mod_model(loading))
-        return nullptr;
-    lap("file");
+    }
+};
+
+// Everything after the game's model and the mod's file are read: touches only the model, the log and the texture
+// registry (which takes one adder at a time), so a worker can run it.
+std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loading, Laps &laps)
+{
+    const std::string &name = loading.name, &path = loading.path;
     read_settings(model.get(), loading);
     add_joints(model.get(), loading);
     // its secondary motion, cooked against the file's skeleton and skinned mesh before the meshes are taken
@@ -1440,7 +1437,7 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
             khdays::secondary::load_model_secondary(path, name, loading.mod, loading.placed, inverse_binds,
                                                     std::move(loading.cooked));
     }
-    lap("secondary");
+    laps.lap("secondary");
     correct_rest_pose(model.get(), loading);
     set_character_joints(model.get(), loading);
     add_limbs(model.get(), loading);
@@ -1450,28 +1447,132 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
     set_cloth_game_shape(model.get(), loading);
     add_mesh_scales(model.get(), loading);
     add_twists(model.get(), loading);
-    lap("joints");
+    laps.lap("joints");
     const auto [vertices, triangles] = add_meshes(model.get(), loading);
-    lap("meshes");
+    laps.lap("meshes");
     hide_vertices(model.get(), loading);
     order_sky_layers(*model);
     take_own_animation(model.get(), loading);
     log_loaded(model.get(), loading, vertices, triangles);
     set_rest_size(*model);
     resolve_cuffs(*model, loading.bones.cuffs, loading.bones.cuff_pose, name);
-    lap("pose");
+    laps.lap("pose");
     load_kh2_motions(*model, path, loading.mdlx.empty() ? nullptr : &loading.mdlx);
-    lap("motions");
+    laps.lap("motions");
     if (!model->held_name.empty() && std::none_of(model->joints.begin(), model->joints.end(),
                                                   [&](const Joint &j) { return j.name == model->held_name; }))
         khdays_log("models: %s: bones.txt's `held %s` names no joint of the model, so the weapon stays where the game "
                    "draws it; name the joint the weapon's mesh follows",
                    name.c_str(), model->held_name.c_str());
     box_meshes(*model); // last: the meshes as they are drawn
-    lap("boxes");
-    const double total = std::chrono::duration<double, std::milli>(Clock::now() - began).count();
+    laps.lap("boxes");
+    return model;
+}
+
+// A model built on a worker (load_ahead): the game's thread reads the game's model, the worker the rest.
+struct Build {
+    std::string name, path;
+    std::unique_ptr<Model> model;
+    std::unique_ptr<Loading> loading;
+    std::atomic<bool> done{false};
+};
+std::map<std::string, std::shared_ptr<Build>> builds; // the game's thread's alone
+
+void run_build(Build &b)
+{
+    Laps laps;
+    try {
+        import_file(b.path, b.loading->mod, b.loading->mdlx);
+        b.loading->cooked = khdays::secondary::cook_model_secondary(b.path, b.name, b.loading->mod);
+        laps.lap("file");
+        b.model = finish_load(std::move(b.model), *b.loading, laps);
+    } catch (const std::exception &e) {
+        khdays_log("models: %s cannot be read (%s): export it again; the game's is drawn", b.path.c_str(), e.what());
+        b.model.reset();
+    }
+    b.loading.reset();
+    if (b.model)
+        khdays_log("models: %s built on a worker in %.0f ms (no hitch):%s", b.name.c_str(),
+                   std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count(), laps.steps.c_str());
+    b.done.store(true, std::memory_order_release);
+}
+
+#ifdef KHDAYS_SWITCH
+void *build_main(void *arg)
+{
+    std::unique_ptr<std::shared_ptr<Build>> job(static_cast<std::shared_ptr<Build> *>(arg));
+    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_raise(-8, "a model's import");
+    run_build(**job);
+    return nullptr;
+}
+#endif
+} // namespace
+
+bool load_ahead(const std::string &key, const std::string &name, const std::string &path, const char *file, u32 offset,
+                std::unique_ptr<Model> &out)
+{
+    auto it = builds.find(key);
+    if (it == builds.end()) {
+        auto job = std::make_shared<Build>();
+        job->name = name;
+        job->path = path;
+        job->model = std::make_unique<Model>();
+        job->model->name = name;
+        job->model->path = path;
+        job->loading.reset(new Loading{job->name, job->path});
+        {
+            const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD);
+            if (!read_game_model(job->model.get(), *job->loading, file, offset)) {
+                out.reset();
+                return true;
+            }
+        }
+#ifdef KHDAYS_SWITCH
+        pthread_attr_t attr;
+        pthread_t thread;
+        auto *arg = new std::shared_ptr<Build>(job);
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 2 * 1024 * 1024); // the importers' parsers recurse
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        const bool started = pthread_create(&thread, &attr, build_main, arg) == 0;
+        pthread_attr_destroy(&attr);
+        if (!started) {
+            delete arg;
+            out = load(name, path, file, offset); /* no worker: built at once */
+            return true;
+        }
+#else
+        std::thread([job] { run_build(*job); }).detach();
+#endif
+        builds.emplace(key, job);
+        return false;
+    }
+    if (!it->second->done.load(std::memory_order_acquire))
+        return false;
+    out = std::move(it->second->model);
+    builds.erase(it);
+    return true;
+}
+
+std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)
+{
+    const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD); // KHDAYS_PROFILE (phases.h)
+    Laps laps;
+    auto model = std::make_unique<Model>();
+    model->name = name;
+    model->path = path;
+    Loading loading{name, path};
+    if (!read_game_model(model.get(), loading, file, offset))
+        return nullptr;
+    laps.lap("game");
+    if (!read_mod_model(loading))
+        return nullptr;
+    laps.lap("file");
+    model = finish_load(std::move(model), loading, laps);
+    const double total = std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count();
     if (total >= 100.0)
-        khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, steps.c_str());
+        khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, laps.steps.c_str());
     return model;
 }
 

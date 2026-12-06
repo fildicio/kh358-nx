@@ -25,7 +25,8 @@
 Model compaction (lossless): many mod glTFs give every part (primitive) of a mesh the whole shared vertex list,
 and the port's loader (assets/src/gltf.cpp) copies that whole list into each part, so a 7.8k-vertex keyblade in
 6 parts is skinned as 47k vertices on the CPU every frame. The staged copies are rewritten so each part keeps
-only the vertices its triangles use (indices remapped); nothing is simplified, the picture is the same.
+only the vertices its triangles use (indices remapped). The HD PACK's models are only compacted (lossless);
+the HD Keyblades are also simplified (meshoptimizer, KEYBLADE_SIMPLIFY) to about the Kingdom Key's weight.
 
 Left out until they are drawn: the prizes above. The KH2 prizes' days-mods marker and models stay
 in the pack's folder untouched.
@@ -133,9 +134,10 @@ COMPONENT = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 
 
-def compact_gltf(path: Path):
+def compact_gltf(path: Path, simplify_error=None):
     """Rewrites a glTF so each primitive owns only the vertices its triangles use; returns (before, after)
-    vertex counts as the loader would copy them, or None when it was left as it was."""
+    vertex counts as the loader would copy them, or None when it was left as it was. With simplify_error
+    (a fraction of the model's size) the triangles are first simplified by meshoptimizer (lossy)."""
     g = json.loads(path.read_text())
     buffers = []
     for b in g.get("buffers", []):
@@ -156,6 +158,9 @@ def compact_gltf(path: Path):
         data = buffers[view.get("buffer", 0)]
         return [struct.unpack_from(f"<{n}{fmt}", data, at + i * stride) for i in range(a["count"])]
 
+    if simplify_error and sum(g["accessors"][p["attributes"]["POSITION"]]["count"] for m in g.get("meshes", [])
+                              for p in m["primitives"] if "POSITION" in p["attributes"]) <= SIMPLIFY_ABOVE:
+        simplify_error = None  # already light (the Kingdom Key's ~900): left as it is
     before = after = 0
     out = bytearray()
     views, accessors = [], []
@@ -187,6 +192,8 @@ def compact_gltf(path: Path):
                 if "indices" not in prim:
                     return None  # unindexed: nothing to compact
                 idx = [r[0] for r in read(prim["indices"])]
+                if simplify_error:
+                    idx = simplified(idx, read(attrs["POSITION"]), simplify_error)
                 used = sorted(set(idx))
                 after += len(used)
                 remap = {old: new for new, old in enumerate(used)}
@@ -238,17 +245,40 @@ def compact_gltf(path: Path):
     return before, after
 
 
-def compact_models(dest: Path, name: str):
+def simplified(indices, positions, error):
+    """meshoptimizer's edge-collapse simplifier: removes triangles while the shape moves by less than `error`
+    of the model's size; open borders (where a part meets another material) stay locked so no gaps open."""
+    import numpy as np
+    import meshoptimizer
+    idx = np.asarray(indices, dtype=np.uint32)
+    out = np.zeros_like(idx)
+    n = meshoptimizer.simplify(out, idx, np.asarray(positions, dtype=np.float32), target_index_count=3,
+                               target_error=error, options=meshoptimizer.SIMPLIFY_LOCK_BORDER)
+    return out[:n].tolist() if n else list(indices)
+
+
+def compact_models(dest: Path, name: str, simplify_error=None):
+    if simplify_error:
+        try:
+            import numpy, meshoptimizer  # noqa: F401
+        except ImportError:
+            print(f"{name}: meshoptimizer not installed (pip3 install meshoptimizer), models not simplified")
+            simplify_error = None
     before = after = changed = 0
     for model in sorted(dest.glob("**/*.gltf")):
-        got = compact_gltf(model)
+        got = compact_gltf(model, simplify_error)
         if got:
             before, after, changed = before + got[0], after + got[1], changed + 1
+            if simplify_error:
+                print(f"  {model.stem}: {got[0]} -> {got[1]}")
     if changed:
-        print(f"{name}: {changed} models compacted, {before} -> {after} vertices per frame")
+        print(f"{name}: {changed} models {'simplified' if simplify_error else 'compacted'}, "
+              f"{before} -> {after} vertices per frame")
 
 
 KEYBLADE_TEXTURE = 256
+SIMPLIFY_ABOVE = 2000  # vertices as the loader copies them
+KEYBLADE_SIMPLIFY = 0.002  # 0.2% of a keyblade's length: looks the same; 0.004+ loses the keychain links
 
 
 def shrink_textures(dest: Path, name: str, size: int):
@@ -275,7 +305,7 @@ def stage_keyblades():
         shutil.rmtree(dest)  # compaction rewrites the copies: start from the originals each time
     shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".DS_Store", "._*"))
     print("HD Keyblades: copied")
-    compact_models(dest, "HD Keyblades")
+    compact_models(dest, "HD Keyblades", KEYBLADE_SIMPLIFY)
     shrink_textures(dest, "HD Keyblades", KEYBLADE_TEXTURE)
 
 

@@ -255,6 +255,29 @@ Nothing of it is distributed with this repository; it is the operating system's.
 
 License: part of Windows, under the operating system's license.
 
+## FFmpeg (switch-ffmpeg, the Switch build only)
+
+Project: FFmpeg
+
+Upstream repository: <https://ffmpeg.org/> (source), <https://github.com/devkitPro/pacman-packages/tree/master/switch/ffmpeg> (the Switch port)
+
+Pinned release: **7.1** (`switch-ffmpeg 7.1-5`, devkitPro's portlibs, the devkitA64 Docker image's own).
+
+Usage: **statically linked** into the Switch NRO only, to decode the player's own HD videos
+(H.264 and AAC; `port/host/switch/movie_hd_switch.c`). It comes from the devkitPro image's portlibs
+and is not distributed in this repository. Its own closure comes with it (dav1d, libass, freetype,
+harfbuzz, fribidi, libpng, zlib, bzip2), each under its own licence.
+
+License: the devkitPro package is built with `--enable-gpl` and declares **GPL** (see its PKGBUILD,
+linked above). FFmpeg itself is LGPL 2.1+ with GPL-only parts enabled by that flag.
+
+**Pending decision (GPL):** statically linking this build makes the shipped NRO a GPL-covered
+combined work, which sits against this repository's MIT licence. Before any public distribution of
+the NRO either the licence of the whole Switch binary must be settled (GPL-compatible release), or
+the decoder replaced (a locally built LGPL-only FFmpeg, or the console's own NVDEC hardware decode,
+which links no FFmpeg at all -- the `hd_movie_hw` setting already reserves that path).
+
+
 ## The installer's parts
 
 The Windows installer (`installer/`, built by `installer/build_installer.py`) carries, besides the

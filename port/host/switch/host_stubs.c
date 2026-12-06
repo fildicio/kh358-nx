@@ -47,11 +47,8 @@ const char *khdays_mouse_input_name(int input)
  * khdays_game_pause_kh2_ready are its. The pause PICTURE in KH2's look stays the PC's until its
  * own port: modern_pause's own drawing gates on it, and the game's DS pause keeps drawing. */
 
-void khdays_movie_subtitles_load(const char *movie, int language)
-{
-    (void)movie; /* the subtitles go with the HD videos, which the DS's own movies replace */
-    (void)language;
-}
+/* the theater's subtitles are drawn now (movies/movie_subtitles.c, over the HD video by
+ * screens_deko3d.cpp): the stub that answered "none of it" is gone */
 
 /* The camp's and the Moogle Shop's own screens are drawn now (camp_screen.c, shop_screen.c,
  * overhaul_camp_screen.c and the rest of host/screens, on deko3d by screens_deko3d.cpp): their

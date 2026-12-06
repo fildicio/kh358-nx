@@ -1,6 +1,8 @@
 # Build output
 /build/
 /build-switch/
+# The HD videos' pre-720p originals (scripts/hd720_reencode.sh's backup), hundreds of MB
+/encodes-orig/
 /out/
 /cmake-build-*/
 CMakeCache.txt

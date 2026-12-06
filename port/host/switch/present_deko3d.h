@@ -34,6 +34,18 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
 int khdays_present_width(void);
 int khdays_present_height(void);
 
+/* The HD video's picture in a movie's place (movie_hd_switch.c's KhdaysHdPicture): NV12's planes at
+ * `w` x `h`, the luma rows `pitch` bytes apart (chroma half height, the same pitch), shown letterboxed
+ * over black at the display's size, faded by `level` (1 full, 0 black), its subtitles and its pause
+ * drawn over it as the PC's window draws them. The picture is uploaded and kept: called with `luma`
+ * NULL, the last one is drawn again (its overlays on time). One thread only, as khdays_present_frame. */
+int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int pitch,
+                         float level, double time, double fps);
+
+/* What khdays_present_movie shows now (screens_deko3d.cpp's overlays draw over it): the picture's
+ * time, rate and size and its level. 0 when no video shows. */
+int khdays_present_movie_state(double *time, double *fps, int *w, int *h, float *level);
+
 /* Where each screen is on the display, in pixels (top-left of each). */
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h);
 

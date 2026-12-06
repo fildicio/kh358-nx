@@ -60,7 +60,21 @@ int khdays_shop_screen_draw_over(SDL_Renderer *renderer);
 int khdays_camp_screen_draw(SDL_Renderer *renderer);
 int khdays_mod_screen_draw(SDL_Renderer *renderer);
 void khdays_movie_pause_draw(SDL_Renderer *renderer);
+/* the HD video's own overlays (present_deko3d.cpp's khdays_present_movie draws the picture): its
+ * subtitles (movies/movie_subtitles.h) and its DS-look pause (screens/movie_pause.h) */
+int khdays_present_movie_state(double *time, double *fps, int *w, int *h, float *level);
+void khdays_movie_subtitles_load(const char *movie, int language);
+void khdays_movie_subtitles_draw(SDL_Renderer *renderer, double time, double fps, int width, int height);
+int khdays_movie_hd_movie_pause(int *selected, int *lit, int *language);
+SDL_Texture *khdays_movie_pause_panel(SDL_Renderer *renderer, int language, int selected, int lit);
+int khdays_subtitles_shown(void);
+int khdays_hd_voice_clock(char *name, size_t size, double *seconds);
+int khdays_language_choose(int setting);
 } /* overhaul_camp_screen.c's own draws happen inside khdays_camp_screen_draw */
+
+extern "C" {
+#include "../app/devices.h" /* khdays_devices_profile()->language, the subtitles' file's */
+}
 
 /* A .dksh module's own header (present_deko3d.cpp's loader of the same shape). */
 struct OverlayDkshHeader {
@@ -761,6 +775,65 @@ int khdays_screens_enabled(void)
     return backend.enabled > 0;
 }
 
+/* A day's monologue's subtitles at the voice's clock (the PC's window.c draw_voice_subtitles), over
+ * whatever shows: the video it names (the theater's file of its lines), loaded when it changes. */
+static void voice_over_draw(void)
+{
+    static char loaded[64] = "";
+    char name[64] = "";
+    double seconds = 0.0;
+    if (!khdays_subtitles_shown() || !khdays_hd_voice_clock(name, sizeof(name), &seconds)) {
+        if (loaded[0] != '\0') {
+            loaded[0] = '\0';
+            khdays_movie_subtitles_load("", 0); /* none */
+        }
+        return;
+    }
+    if (strcmp(name, loaded) != 0) {
+        const int chosen = khdays_language_choose(khdays_devices_profile()->language);
+        snprintf(loaded, sizeof(loaded), "%s", name);
+        khdays_movie_subtitles_load(strncmp(name, "hd", 2) == 0 ? name + 2 : name,
+                                    chosen >= 1 && chosen <= 5 ? chosen : 1);
+    }
+    SDL_SetRenderLogicalPresentation(&r, 1920, 1080, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    khdays_movie_subtitles_draw(&r, seconds, 0.0, 1920, 1080);
+}
+
+/* The HD video's overlays over its picture (present_deko3d.cpp's khdays_present_movie), as the PC's
+ * window draws them (gpu_present.c's draw_hd_movie and draw_movie_pause): its subtitles at the
+ * picture's own clock, then, while the video is paused, the DS's darkening and the pause panel
+ * centred over it at 4:3. */
+static void movie_over_draw(void)
+{
+    double time = 0.0, fps = 0.0;
+    int w = 0, h = 0;
+    float level = 1.0f;
+    if (!khdays_present_movie_state(&time, &fps, &w, &h, &level)) {
+        voice_over_draw(); /* no video: a monologue's lines over the game's own picture */
+        return;
+    }
+    SDL_SetRenderLogicalPresentation(&r, w, h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+    if (khdays_subtitles_shown()) {
+        khdays_movie_subtitles_draw(&r, time, fps, w, h);
+    }
+    {
+        int selected, lit, language;
+        SDL_Texture *panel;
+        if (!khdays_movie_hd_movie_pause(&selected, &lit, &language)) {
+            return;
+        }
+        SDL_SetRenderDrawBlendMode(&r, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(&r, 0, 0, 0, 128);
+        SDL_RenderFillRect(&r, NULL);
+        panel = khdays_movie_pause_panel(&r, language, selected, lit);
+        if (panel != NULL) {
+            const float ph = (float)h, pw = ph * 4.0f / 3.0f;
+            const SDL_FRect at = {((float)w - pw) / 2.0f, 0.0f, pw, ph};
+            SDL_RenderTexture(&r, panel, NULL, &at);
+        }
+    }
+}
+
 void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cmdbuf,
                             const dk::Image &framebuffer, unsigned staging)
 {
@@ -825,6 +898,7 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
         if (khdays_switch_settings()->kh2_pause) {
             khdays_movie_pause_draw(&r); /* off: never ready, so the game draws its own DS pause */
         }
+        movie_over_draw(); /* the HD video's subtitles and its DS-look pause over it */
         if (backend.quads != before) {
             ++backend.drew;
         }
@@ -1751,6 +1825,16 @@ char *SDL_strtok_r(char *text, const char *delim, char **rest)
 float SDL_fabsf(float x)
 {
     return fabsf(x);
+}
+
+double SDL_fabs(double x)
+{
+    return fabs(x);
+}
+
+double SDL_floor(double x)
+{
+    return floor(x);
 }
 
 float SDL_cosf(float x)

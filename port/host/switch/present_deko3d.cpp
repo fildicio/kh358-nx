@@ -128,7 +128,6 @@ static struct {
     bool again; /* a re-present in progress: what it shows is not a new picture to keep */
     uint64_t last_tick; /* the last present's, of any kind */
     bool vsync_tried, vsync_ok;
-    ViDisplay display;
     Event vsync;
     unsigned vblanks, real, repeats, skipped;
     double longest_ms;
@@ -696,8 +695,7 @@ void khdays_present_stop(void)
     }
     present.queue.waitIdle();
     if (p60.vsync_ok) {
-        eventClose(&p60.vsync);
-        viCloseDisplay(&p60.display);
+        eventClose(&p60.vsync); /* only the event: the display stays open for __nx_win_exit to close (job 1) */
         p60.vsync_ok = false;
     }
 }
@@ -976,6 +974,57 @@ void khdays_present_one(const void *picture, int columns)
 static int present_gpu_now(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
                            DkFence *ready, DkFence *done, const float clip[4]);
 
+/* Our own libnx default-window init, overriding libnx's weak default_window.o -- __nx_win_init, __nx_win_exit and
+ * nwindowGetDefault (all three, or the linker pulls default_window.o for the rest and you get duplicate symbols).
+ * It is libnx's nx/source/display/default_window.c copied exactly, with one addition: the ViDisplay it opens is kept
+ * where khdays_present_again can reach it. Why this exists (job 1): libnx opens the "Default" display here at
+ * startup whenever nwindowGetDefault is referenced (deko3d's swapchain calls it), so by the time khdays_present_again
+ * runs the display is already open and a second viOpenDefaultDisplay fails -- present60 fell back to the clock. Taking
+ * the vsync event on the display we open here is the fix. Behaviour is unchanged for everything else. */
+static ViDisplay p60_viDisplay;
+static ViLayer p60_viLayer;
+static NWindow p60_defaultWin;
+
+extern "C" NWindow *nwindowGetDefault(void)
+{
+    return &p60_defaultWin;
+}
+
+extern "C" void __nx_win_init(void)
+{
+    Result rc = viInitialize(ViServiceType_Default);
+    if (R_SUCCEEDED(rc)) {
+        rc = viOpenDefaultDisplay(&p60_viDisplay);
+        if (R_SUCCEEDED(rc)) {
+            rc = viCreateLayer(&p60_viDisplay, &p60_viLayer);
+            if (R_SUCCEEDED(rc)) {
+                rc = viSetLayerScalingMode(&p60_viLayer, ViScalingMode_FitToLayer);
+                if (R_SUCCEEDED(rc)) {
+                    rc = nwindowCreateFromLayer(&p60_defaultWin, &p60_viLayer);
+                    if (R_SUCCEEDED(rc))
+                        nwindowSetDimensions(&p60_defaultWin, 1280, 720);
+                }
+                if (R_FAILED(rc))
+                    viCloseLayer(&p60_viLayer);
+            }
+            if (R_FAILED(rc))
+                viCloseDisplay(&p60_viDisplay);
+        }
+        if (R_FAILED(rc))
+            viExit();
+    }
+    if (R_FAILED(rc))
+        diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadGfxInit));
+}
+
+extern "C" void __nx_win_exit(void)
+{
+    nwindowClose(&p60_defaultWin);
+    viCloseLayer(&p60_viLayer);
+    viCloseDisplay(&p60_viDisplay);
+    viExit();
+}
+
 /* present60 (job 8): called by the window thread on every pass. On each display VBlank (the console's own vsync
  * event; a 16.7 ms clock only if it cannot be had) exactly one picture is presented: the pending new one, else
  * the last one again (frame doubling, no compose, ~0.25 ms of GPU). One per VBlank keeps the swapchain from
@@ -988,23 +1037,17 @@ int khdays_present_again(void)
         return 0;
     }
     if (!p60.vsync_tried) {
-        Result rc_open, rc_event = 0;
+        Result rc_event;
         p60.vsync_tried = true;
-        rc_open = viOpenDefaultDisplay(&p60.display);
-        if (R_FAILED(rc_open) && R_SUCCEEDED(viInitialize(ViServiceType_Default))) {
-            rc_open = viOpenDefaultDisplay(&p60.display); /* the vi service was not open in this process */
-        }
-        if (R_SUCCEEDED(rc_open)) {
-            rc_event = viGetDisplayVsyncEvent(&p60.display, &p60.vsync);
-            if (R_SUCCEEDED(rc_event)) {
-                p60.vsync_ok = true;
-            } else {
-                viCloseDisplay(&p60.display);
-            }
+        /* The display __nx_win_init opened (above): libnx already holds "Default", so a second viOpenDefaultDisplay
+         * fails. Take its vsync event on the display we opened at startup instead (job 1). */
+        rc_event = viGetDisplayVsyncEvent(&p60_viDisplay, &p60.vsync);
+        if (R_SUCCEEDED(rc_event)) {
+            p60.vsync_ok = true;
         }
         log_present(p60.vsync_ok ? "present60: paced by the display's vsync event"
-                                 : "present60: no display vsync event (open 0x%x, event 0x%x): paced by the clock",
-                    (unsigned)rc_open, (unsigned)rc_event);
+                                 : "present60: no display vsync event (event 0x%x): paced by the clock",
+                    (unsigned)rc_event);
     }
     if (p60.vsync_ok) {
         if (R_FAILED(eventWait(&p60.vsync, 0))) {

@@ -145,3 +145,20 @@ frame interpolation.
 2. Only after the spike numbers come back: decide whether to build the Vita-style 60 FPS interpolation
    (jobs 6+7 answer "is it possible"; job 8 proves the pacing), and revisit GPU skinning's
    ByteAddressBuffer data layer.
+
+## Job 4 — cheaper picture pass: the backdrop lever (2026-12-06, measured then reverted)
+
+The one-screen picture pass, `hd: the GPU's own time for the picture`, measured on hardware:
+
+| scene (plain tiles) | before | after the backdrop-lazy lever (e803bf4d) |
+|---|---|---|
+| busy (~52% plain) | 9.2–10.1 ms | 9.6–10.0 ms |
+| 75% plain | 6.1–6.9 ms | 6.1 ms |
+| 100% plain | 3.2–6.6 ms | 3.2 ms |
+
+**No measurable gain on the busy scene (~0.1 ms, within noise).** The backdrop's 4-tap filter was cheap
+all along. The cost scales almost purely with the % of complex (shape-heavy) tiles (3.2 ms at 100% plain →
+9.7 ms at 52% plain): it is **ko_pixel's per-texel shape walk** on the complex tiles.
+
+**Verdict (reviewer-accepted):** the backdrop lever is reverted (no gain → no extra code). The shape walk is
+the real cost; Job 5 sidesteps it with the 2D-overlay decomposition instead of making the picture faster.

@@ -4598,3 +4598,9 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   "hd: the GPU's own time for the picture X ms each (hd_pic_split ab: on/off, N% plain tiles)" compares both.
   Watch for wrong text, 3D edges, fog or backdrop on plain tiles; `off` restores the old path.
 - SD: NRO backup `khdays.nro.bak-0a70ae4a`.
+
+## HD cutscenes merged (13b6b3a3, 68f858bd) -- untested together with the split
+- Cherry-picked from the `hd-cutscenes` worktree (`../khdays-port-hd`); settings conflicts resolved by keeping
+  both lists (hd_pic_split's block first, then movies/hd_movie_*). Build PASS.
+- SD: 140 videos in `data/cutscenes/` (5.4 GB, never committed); NRO backup `khdays.nro.bak-56007044`.
+- FFmpeg is devkitPro's GPL build: see THIRD_PARTY_NOTICES.md before publishing an NRO.

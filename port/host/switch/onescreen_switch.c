@@ -159,17 +159,22 @@ static uint image_at(uint image, float x, float y)
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
 #include "../../gfx/onescreen.h"
 
-/* The frame colour beside the picture: the frame screen's backdrop (BGR555) widened to 8-bit channels as
- * kd_fine does, with the screen's brightness effect (BLDY) when the backdrop is its first target, as the DS
- * fades it. Without it a scene fading to black that way (Twilight Town's Vexen) kept the bands in the
- * backdrop's raw colour (blue there). */
-static uint32_t frame_colour(const uint32_t *desc)
+/* The frame colour beside the picture, what the frame screen shows where nothing is drawn: its 3D's clear
+ * colour when its BG0 is the 3D, shown and cleared opaque (a camera cut's frame with no 3D yet showed black
+ * in the 4:3 and the backdrop's raw colour, blue, beside it), else its backdrop. BGR555 widened to 8-bit
+ * channels as kd_fine does, with the screen's brightness effect (BLDY) when that layer is its first target,
+ * as the DS fades it (a scene fading to black that way, Twilight Town's Vexen). */
+static uint32_t frame_colour(const uint32_t *desc, const uint8_t *io3d)
 {
-    const uint32_t bd = desc[KD_BACKDROP] & 0x7fffu;
+    const uint32_t clear = (uint32_t)io3d[0x50] | (uint32_t)io3d[0x51] << 8 | (uint32_t)io3d[0x52] << 16;
+    const int on3d = (desc[KD_FLAGS] & KDF_BG0_IS_3D) && (desc[KD_FLAGS] & (1u << KDF_BG_ON_SHIFT)) &&
+                     ((clear >> 16) & 31u) != 0u;
+    const uint32_t bd = (on3d ? clear : desc[KD_BACKDROP]) & 0x7fffu;
+    const uint32_t target = on3d ? 1u : 1u << 5;
     const uint32_t r = bd & 31u, g = (bd >> 5) & 31u, b = (bd >> 10) & 31u;
     const uint32_t effect = (desc[KD_BLEND] >> 16) & 3u;
     const uint32_t c = ((r << 3) | (r >> 2)) | (((g << 3) | (g >> 2)) << 8) | (((b << 3) | (b >> 2)) << 16);
-    if ((desc[KD_BLEND] & (1u << 5)) == 0u || (effect != 2u && effect != 3u)) {
+    if ((desc[KD_BLEND] & target) == 0u || (effect != 2u && effect != 3u)) {
         return c;
     }
     return ko_bright(c, (effect == 2u ? 1u : 2u) << 14 | ((desc[KD_COEF] >> 16) & 31u));
@@ -1236,7 +1241,7 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     find_wipe(has3d && p->field_wipe && one->frame == (int)KOS_UPPER && p->upper == 0 ? &p->list3d : NULL);
 
     job.masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
-    job.frame_colour = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower);
+    job.frame_colour = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower, p->io3d);
     pass_shapes = one->shapes;
     pass_keys = one->keys;
 }
@@ -1506,7 +1511,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     op.frame = (uint32_t)one->frame;
     op.rule = (uint32_t)one->rule;
     op.masters = (desc_upper[KD_MASTER] & 0xffffu) | (desc_lower[KD_MASTER] & 0xffffu) << 16;
-    op.backdrop = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower);
+    op.backdrop = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower, p->io3d);
     op.a_upper = upper == 0 ? 1u : 0u;
     op.hide3d = one->hide3d_all ? 1u : 0u;
     {

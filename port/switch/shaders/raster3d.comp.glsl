@@ -70,15 +70,18 @@ layout(binding = 1, r32ui) uniform uimage2D out_attr;
 
 void main()
 {
+    // Switch only (hand-added; keep when regenerating): the dispatch covers only the tiles with work
+    // (raster3d_deko3d.c), from pixel (unused0, unused1) of the target
+    uvec3 _gid = gl_GlobalInvocationID + uvec3(Params.unused0, Params.unused1, 0u);
     do
     {
-        int _342 = int(gl_GlobalInvocationID.x);
-        int _345 = int(gl_GlobalInvocationID.y);
+        int _342 = int(_gid.x);
+        int _345 = int(_gid.y);
         uint _349 = (Params.swap_params >> 1u) & 1u;
         bool _358;
-        if (gl_GlobalInvocationID.x < Params.width)
+        if (_gid.x < Params.width)
         {
-            _358 = gl_GlobalInvocationID.y >= Params.height;
+            _358 = _gid.y >= Params.height;
         }
         else
         {
@@ -89,18 +92,18 @@ void main()
             break;
         }
         float _7181 = 1.0 / float(Params.scale);
-        uint _7184 = uint(float(gl_GlobalInvocationID.y) * _7181);
-        uint _7190 = _7184 + uint(int(float(int(gl_GlobalInvocationID.y - (_7184 * Params.scale))) * _7181));
-        uint _7192 = gl_GlobalInvocationID.y - (_7190 * Params.scale);
+        uint _7184 = uint(float(_gid.y) * _7181);
+        uint _7190 = _7184 + uint(int(float(int(_gid.y - (_7184 * Params.scale))) * _7181));
+        uint _7192 = _gid.y - (_7190 * Params.scale);
         bool _7193 = int(_7192) < int(0u);
         uint _7195 = _7193 ? (_7190 - 1u) : _7190;
         uint _7197 = _7193 ? (_7192 + Params.scale) : _7192;
         bool _7198 = _7197 >= Params.scale;
         uint _363 = _7198 ? (_7195 + 1u) : _7195;
         float _7158 = 1.0 / float(Params.scale);
-        uint _7161 = uint(float(gl_GlobalInvocationID.x) * _7158);
-        uint _7167 = _7161 + uint(int(float(int(gl_GlobalInvocationID.x - (_7161 * Params.scale))) * _7158));
-        uint _7169 = gl_GlobalInvocationID.x - (_7167 * Params.scale);
+        uint _7161 = uint(float(_gid.x) * _7158);
+        uint _7167 = _7161 + uint(int(float(int(_gid.x - (_7161 * Params.scale))) * _7158));
+        uint _7169 = _gid.x - (_7167 * Params.scale);
         bool _7170 = int(_7169) < int(0u);
         uint _7172 = _7170 ? (_7167 - 1u) : _7167;
         uint _7174 = _7170 ? (_7169 + Params.scale) : _7169;
@@ -171,9 +174,9 @@ void main()
         uint _684;
         if (_429)
         {
-            uvec4 _435 = imageLoad(out_color, ivec2(gl_GlobalInvocationID.xy));
+            uvec4 _435 = imageLoad(out_color, ivec2(_gid.xy));
             uint _436 = _435.x;
-            uvec4 _438 = imageLoad(out_attr, ivec2(gl_GlobalInvocationID.xy));
+            uvec4 _438 = imageLoad(out_attr, ivec2(_gid.xy));
             uint _439 = _438.x;
             uint _443 = (Params.fine != 0u) ? 255u : 63u;
             _675 = (_439 >> 30u) & 1u;
@@ -6099,8 +6102,8 @@ void main()
         {
             _6272 = _6259;
         }
-        imageStore(out_color, ivec2(gl_GlobalInvocationID.xy), uvec4(((((uint(_6258) | (uint(_6257) << 8u)) | (uint(_6256) << 16u)) | (uint(_6255) << 24u)) | (_719 << 29u)) | (_717 << 31u)));
-        imageStore(out_attr, ivec2(gl_GlobalInvocationID.xy), uvec4((((_6268 ? _739 : _737) | ((_6268 ? _733 : _715) << 24u)) | (_713 << 30u)) | (_6272 << 31u)));
+        imageStore(out_color, ivec2(_gid.xy), uvec4(((((uint(_6258) | (uint(_6257) << 8u)) | (uint(_6256) << 16u)) | (uint(_6255) << 24u)) | (_719 << 29u)) | (_717 << 31u)));
+        imageStore(out_attr, ivec2(_gid.xy), uvec4((((_6268 ? _739 : _737) | ((_6268 ? _733 : _715) << 24u)) | (_713 << 30u)) | (_6272 << 31u)));
         break;
     } while(false);
 }

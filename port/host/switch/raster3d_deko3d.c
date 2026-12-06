@@ -474,6 +474,7 @@ static struct {
     uint64_t skip_frames; /* hd_3d_clip_tiles = skip: frames whose clip volumes were left out */
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
     uint64_t clip_timed, clip_ticks;                   /* those collected, their raster3d.comp ticks */
+    uint64_t work_groups, all_groups; /* raster3d.comp's groups dispatched, of the whole target's */
     uint64_t seq_frames, seq_ticks, seq_worst, plain_worst; /* raster3d.comp in frames with HUD sequences / not */
     uint32_t draws;
     int polys;
@@ -907,10 +908,29 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             }
         }
     }
+    /* resumed (the native 3D drew the rest), raster3d.comp's empty tiles return at once, yet each of their
+     * upscaled pixels is a thread (~2 ms at 3x): the dispatch covers only the box of the tiles with work */
+    int work_x0 = 0, work_y0 = 0, work_x1 = tiles_x - 1, work_y1 = TILES_Y - 1, work_none = 0;
     if (rest) {
         entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
             return 0;
+        }
+        if (native && khdays_switch_settings()->seq_tiles) {
+            work_x0 = tiles_x;
+            work_y0 = TILES_Y;
+            work_x1 = work_y1 = -1;
+            for (int ty = 0; ty < TILES_Y; ++ty) {
+                for (int tx = 0; tx < tiles_x; ++tx) {
+                    if (count[ty * tiles_x + tx] != 0) {
+                        work_x0 = tx < work_x0 ? tx : work_x0;
+                        work_x1 = tx > work_x1 ? tx : work_x1;
+                        work_y0 = ty < work_y0 ? ty : work_y0;
+                        work_y1 = ty;
+                    }
+                }
+            }
+            work_none = work_x1 < 0;
         }
     }
     timing.tiles += ticks_since(&at);
@@ -1010,6 +1030,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         r.nverts = (uint32_t)list->nverts;
         r.entries = entries;
         r.resume = clipped ? 2u : (uint32_t)native;
+        r.unused0 = work_none ? 0u : (uint32_t)(work_x0 * TILE * scale); /* the dispatch's first pixel */
+        r.unused1 = work_none ? 0u : (uint32_t)(work_y0 * TILE * scale);
         for (int i = 0; i < 16; ++i) {
             r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
         }
@@ -1081,7 +1103,18 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
-            dkCmdBufDispatchCompute(nx.cmdbuf, groups_x, groups_y, 1);
+            if (!work_none) {
+                /* the box of the tiles with work, in 8x8 groups (a tile is 8 * scale pixels: whole groups);
+                 * the last tile row or column takes the target's rest (raster3d.comp clamps to the last tile) */
+                const uint32_t gx0 = (uint32_t)(work_x0 * TILE * scale) / 8u;
+                const uint32_t gy0 = (uint32_t)(work_y0 * TILE * scale) / 8u;
+                const uint32_t gx1 = work_x1 == tiles_x - 1 ? groups_x : (uint32_t)((work_x1 + 1) * TILE * scale) / 8u;
+                const uint32_t gy1 = work_y1 == TILES_Y - 1 ? groups_y : (uint32_t)((work_y1 + 1) * TILE * scale) / 8u;
+                dkCmdBufDispatchCompute(nx.cmdbuf, (gx1 < groups_x ? gx1 : groups_x) - gx0,
+                                        (gy1 < groups_y ? gy1 : groups_y) - gy0, 1);
+                timing.work_groups += (uint64_t)((gx1 - gx0) * (gy1 - gy0));
+            }
+            timing.all_groups += (uint64_t)(groups_x * groups_y);
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 32u);
@@ -1263,14 +1296,15 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));
         log_present("gpu3d: raster3d.comp with the HUD's 3D sequences (reaction mark, reticles) in %llu of 300 frames: "
-                    "%.2f ms each (worst %.2f); without them %.2f ms each (worst %.2f)",
+                    "%.2f ms each (worst %.2f); without them %.2f ms each (worst %.2f); %.1f%% of its groups dispatched",
                     (unsigned long long)timing.seq_frames,
                     timing.seq_frames ? timing.seq_ticks / GPU_TICKS_PER_MS / (double)timing.seq_frames : 0.0,
                     timing.seq_worst / GPU_TICKS_PER_MS,
                     timing.seq_frames < 300u ? (timing.raster_ticks - timing.seq_ticks) / GPU_TICKS_PER_MS /
                                                    (double)(300u - timing.seq_frames)
                                              : 0.0,
-                    timing.plain_worst / GPU_TICKS_PER_MS);
+                    timing.plain_worst / GPU_TICKS_PER_MS,
+                    timing.all_groups ? 100.0 * (double)timing.work_groups / (double)timing.all_groups : 0.0);
         if (timing.run_polys > timing.once_polys) {
             const unsigned *w = khdays_native3d_nx_why;
             log_present("gpu3d: hd_3d_once drew twice (per frame): mod vertex alpha %u, replacement not opaque %u, "

@@ -420,6 +420,8 @@ static void *window_thread(void *unused)
             }
             if (movie || monologue) {
                 khdays_media_host_presses(khdays_host_buttons(), take_movie_taps(), monologue);
+            } else {
+                (void)take_movie_taps(); /* the presses kept only for a video: an old START must not pause the next */
             }
             if (khdays_movie_hd_showing()) {
                 KhdaysHdPicture picture;

@@ -801,7 +801,8 @@ static void follow_sound_end(void)
     const double queued = sound_queued();
     const long long flow = atomic_load(&hd.audio.ended) ? (long long)(queued * OUT_RATE) : (long long)sound_played();
     const uint64_t now = counter();
-    if (!hd.still_set || flow != hd.still_queued) {
+    /* paused, the device takes none of the sound: not a stall (else the video loses its sound for good) */
+    if (!hd.still_set || flow != hd.still_queued || atomic_load_explicit(&hd.paused, memory_order_acquire)) {
         hd.still_queued = flow;
         hd.still_since = now;
         hd.still_set = 1;

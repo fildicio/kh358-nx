@@ -467,7 +467,7 @@ void khdays_skin_nx_collect(double gpu_ms)
                     (int)(skin.window_meshes / skin.window_frames),
                     (int)(skin.window_vertices / skin.window_frames),
                     skin.window_gpu_ms / (double)skin.window_frames, 0.0);
-        if (skin.window_compared > 0 && skin.window_differing > 0) {
+        if (skin.window_compared > 0) { /* "0 of N" is the pass: silent would read as "not run" */
             log_present("gpu_skinning: validate: %u of %u vertices differed from the CPU (worst %.4f x tolerance)",
                         skin.window_differing, skin.window_compared, (double)skin.window_worst);
         }

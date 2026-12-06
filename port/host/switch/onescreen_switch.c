@@ -30,6 +30,7 @@
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
 #include "../../gfx/character_shadow.h"
+#include "../../gfx/g3d_interp.h"
 #include "../../gpu/gpu3d.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/mods/textures.h"
@@ -1119,11 +1120,60 @@ static unsigned current2d; /* the engines the GPU's split holds this package's o
 /* The KH2 HUD's pictures, the replacement graphics, and the 2D of the engines `want` names handed to the
  * GPU: 1 when compose2d has it. The HUD's pictures are drawn in place, so a pending pass sees this
  * package's. */
+/* frame_interp (the GPU-3D roadmap's extra job 7, data only): the window thread keeps the previous and
+ * current list3d and pairs them with g3d_interp's rule (step 6's: a newer model drawing to the nearest older
+ * drawing of the same model, polygons by same_key), logging how often they pair cleanly -- whether 60 fps
+ * interpolation is possible before it is built. Nothing new is drawn: the blended list is thrown away and only
+ * matched/polygons is read. */
+static KhdaysG3dList fi_older, fi_newer; /* the two kept game frames' 3D lists */
+static uint64_t fi_time_older, fi_time_newer;
+static KhdaysG3dInterp fi_work;
+static uint64_t fi_serial = (uint64_t)-1; /* the game frame's list3d taken last */
+static int fi_have;                       /* how many lists are kept (2 are needed to pair) */
+static uint32_t fi_pairs, fi_matched, fi_polys;
+
+static void frame_interp_note(const KhdaysFramePackage *p)
+{
+    KhdaysG3dList scratch;
+    if (!khdays_switch_settings()->frame_interp || !(p->wants & KHDAYS_WANT_3D) || p->list3d.npolys <= 0 ||
+        p->list3d_serial == fi_serial) {
+        return; /* off, no 3D, or this game frame's list already taken */
+    }
+    fi_serial = p->list3d_serial;
+    { /* the current newest becomes the older; the recycled buffer takes the new package (no leak) */
+        KhdaysG3dList tmp = fi_older;
+        fi_older = fi_newer;
+        fi_newer = tmp;
+        fi_time_older = fi_time_newer;
+    }
+    fi_time_newer = p->list3d_time;
+    if (fi_have < 2) {
+        ++fi_have;
+    }
+    if (!khdays_g3d_list_copy(&fi_newer, &p->list3d) || fi_have < 2) {
+        return; /* out of memory, or only one list so far */
+    }
+    memset(&scratch, 0, sizeof(scratch));
+    khdays_g3d_interp_pair(&fi_work, fi_time_older, fi_time_newer);
+    if (khdays_g3d_interpolate(&fi_work, &fi_older, &fi_newer, 0.5f, &scratch)) {
+        fi_matched += (uint32_t)fi_work.matched;
+        fi_polys += (uint32_t)fi_work.polygons;
+    }
+    khdays_g3d_list_free(&scratch);
+    ++fi_pairs;
+    if (fi_pairs == 300u) {
+        log_present("interp: %u%% pairable (%u of %u polygons over %u pairs)",
+                    fi_polys ? (unsigned)((uint64_t)fi_matched * 100u / fi_polys) : 0u, fi_matched, fi_polys, fi_pairs);
+        fi_pairs = fi_matched = fi_polys = 0;
+    }
+}
+
 static int stage_package(const KhdaysFramePackage *p, unsigned want)
 {
     const double at = seconds_now();
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
     int submitted = 0;
+    frame_interp_note(p); /* job 7, data only: pair this game frame's list3d with the previous one */
     khdays_sequence_nx_draw(p); /* the KH2 HUD's pictures, before either pass (or the HD sync) reads them */
     if (settings->gpu3d || settings->gpu2d) {
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */

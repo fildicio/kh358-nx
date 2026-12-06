@@ -65,6 +65,8 @@ layout(binding = 0, std140) uniform type_Params
     uint list_tiles_x;
     uint over2d;
     uint unused7;
+    uint split_lean;
+    uint split_full;
 } Params;
 
 layout(binding = 0, r32ui) uniform readonly uimage2D color3d;
@@ -100,8 +102,17 @@ shared uint tile_shapes[64];
 shared uint tile_pieces[128];
 shared uint tile_bits[4];
 
+uvec3 _gid;
+
 void main()
 {
+    _gid = gl_GlobalInvocationID;
+    if (Params.split_full != 0u)
+    {
+        uint _tile = shapes._m0[Params.split_full + gl_WorkGroupID.z];
+        _gid = uvec3((_tile & 0xffffu) * 8u * Params.scale + gl_WorkGroupID.x * 8u + gl_LocalInvocationID.x,
+                     (_tile >> 16u) * 8u * Params.scale + gl_WorkGroupID.y * 8u + gl_LocalInvocationID.y, 0u);
+    }
     do
     {
         bool _267 = Params.cull == 2u;
@@ -114,18 +125,18 @@ void main()
         if (_267)
         {
             float _21407 = 1.0 / float(Params.scale);
-            uint _21410 = uint(float(gl_GlobalInvocationID.y) * _21407);
-            uint _21416 = _21410 + uint(int(float(int(gl_GlobalInvocationID.y - (_21410 * Params.scale))) * _21407));
-            uint _21418 = gl_GlobalInvocationID.y - (_21416 * Params.scale);
+            uint _21410 = uint(float(_gid.y) * _21407);
+            uint _21416 = _21410 + uint(int(float(int(_gid.y - (_21410 * Params.scale))) * _21407));
+            uint _21418 = _gid.y - (_21416 * Params.scale);
             bool _21419 = int(_21418) < int(0u);
             uint _21421 = _21419 ? (_21416 - 1u) : _21416;
             uint _21423 = _21419 ? (_21418 + Params.scale) : _21418;
             bool _21424 = _21423 >= Params.scale;
             uint _1012 = _21424 ? (_21421 + 1u) : _21421;
             float _21384 = 1.0 / float(Params.scale);
-            uint _21387 = uint(float(gl_GlobalInvocationID.x) * _21384);
-            uint _21393 = _21387 + uint(int(float(int(gl_GlobalInvocationID.x - (_21387 * Params.scale))) * _21384));
-            uint _21395 = gl_GlobalInvocationID.x - (_21393 * Params.scale);
+            uint _21387 = uint(float(_gid.x) * _21384);
+            uint _21393 = _21387 + uint(int(float(int(_gid.x - (_21387 * Params.scale))) * _21384));
+            uint _21395 = _gid.x - (_21393 * Params.scale);
             bool _21396 = int(_21395) < int(0u);
             uint _21398 = _21396 ? (_21393 - 1u) : _21393;
             uint _21400 = _21396 ? (_21395 + Params.scale) : _21395;
@@ -872,9 +883,9 @@ void main()
             _1059 = _1004;
         }
         bool _1072;
-        if (gl_GlobalInvocationID.x < Params.width)
+        if (_gid.x < Params.width)
         {
-            _1072 = gl_GlobalInvocationID.y >= Params.height;
+            _1072 = _gid.y >= Params.height;
         }
         else
         {
@@ -884,10 +895,10 @@ void main()
         {
             break;
         }
-        float _1076 = float(gl_GlobalInvocationID.x) + 0.5;
+        float _1076 = float(_gid.x) + 0.5;
         float _1079 = float(Params.scale);
         float _1080 = _1076 / _1079;
-        float _1084 = float(gl_GlobalInvocationID.y) + 0.5;
+        float _1084 = float(_gid.y) + 0.5;
         float _1085 = _1084 / _1079;
         float _1088 = (float(Params.width) / _1079) * 0.5;
         bool _1092;
@@ -922,11 +933,11 @@ void main()
                 uint _18370;
                 if (Params.scale3d == Params.scale)
                 {
-                    int _18009 = int(gl_GlobalInvocationID.x);
-                    int _18010 = int(gl_GlobalInvocationID.y);
+                    int _18009 = int(_gid.x);
+                    int _18010 = int(_gid.y);
                     int _18015 = int(Params.width3d);
                     int _18018 = int(Params.height3d);
-                    uvec2 _18019 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                    uvec2 _18019 = uvec2(_gid.x, _gid.y);
                     uvec4 _18020 = imageLoad(color3d, ivec2(_18019));
                     uint _18021 = _18020.x;
                     uvec4 _18022 = imageLoad(attr3d, ivec2(_18019));
@@ -3187,9 +3198,9 @@ void main()
                 {
                     int _18378 = int(Params.width);
                     int _18381 = int(Params.height);
-                    int _18382 = int(gl_GlobalInvocationID.x);
-                    int _18383 = int(gl_GlobalInvocationID.y);
-                    uvec2 _18384 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                    int _18382 = int(_gid.x);
+                    int _18383 = int(_gid.y);
+                    uvec2 _18384 = uvec2(_gid.x, _gid.y);
                     uvec4 _18385 = imageLoad(hud_color3d, ivec2(_18384));
                     uint _18386 = _18385.x;
                     uvec4 _18387 = imageLoad(hud_attr3d, ivec2(_18384));
@@ -4197,11 +4208,11 @@ void main()
                             uint _8762;
                             if (Params.scale3d == Params.scale)
                             {
-                                int _8401 = int(gl_GlobalInvocationID.x);
-                                int _8402 = int(gl_GlobalInvocationID.y);
+                                int _8401 = int(_gid.x);
+                                int _8402 = int(_gid.y);
                                 int _8407 = int(Params.width3d);
                                 int _8410 = int(Params.height3d);
-                                uvec2 _8411 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                uvec2 _8411 = uvec2(_gid.x, _gid.y);
                                 uvec4 _8412 = imageLoad(color3d, ivec2(_8411));
                                 uint _8413 = _8412.x;
                                 uvec4 _8414 = imageLoad(attr3d, ivec2(_8411));
@@ -6462,9 +6473,9 @@ void main()
                             {
                                 int _8770 = int(Params.width);
                                 int _8773 = int(Params.height);
-                                int _8774 = int(gl_GlobalInvocationID.x);
-                                int _8775 = int(gl_GlobalInvocationID.y);
-                                uvec2 _8776 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                int _8774 = int(_gid.x);
+                                int _8775 = int(_gid.y);
+                                uvec2 _8776 = uvec2(_gid.x, _gid.y);
                                 uvec4 _8777 = imageLoad(hud_color3d, ivec2(_8776));
                                 uint _8778 = _8777.x;
                                 uvec4 _8779 = imageLoad(hud_attr3d, ivec2(_8776));
@@ -7307,11 +7318,11 @@ void main()
                             uint _12155;
                             if (Params.scale3d == Params.scale)
                             {
-                                int _11794 = int(gl_GlobalInvocationID.x);
-                                int _11795 = int(gl_GlobalInvocationID.y);
+                                int _11794 = int(_gid.x);
+                                int _11795 = int(_gid.y);
                                 int _11800 = int(Params.width3d);
                                 int _11803 = int(Params.height3d);
-                                uvec2 _11804 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                uvec2 _11804 = uvec2(_gid.x, _gid.y);
                                 uvec4 _11805 = imageLoad(color3d, ivec2(_11804));
                                 uint _11806 = _11805.x;
                                 uvec4 _11807 = imageLoad(attr3d, ivec2(_11804));
@@ -9572,9 +9583,9 @@ void main()
                             {
                                 int _12163 = int(Params.width);
                                 int _12166 = int(Params.height);
-                                int _12167 = int(gl_GlobalInvocationID.x);
-                                int _12168 = int(gl_GlobalInvocationID.y);
-                                uvec2 _12169 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                int _12167 = int(_gid.x);
+                                int _12168 = int(_gid.y);
+                                uvec2 _12169 = uvec2(_gid.x, _gid.y);
                                 uvec4 _12170 = imageLoad(hud_color3d, ivec2(_12169));
                                 uint _12171 = _12170.x;
                                 uvec4 _12172 = imageLoad(hud_attr3d, ivec2(_12169));
@@ -10339,11 +10350,11 @@ void main()
                             uint _15416;
                             if (Params.scale3d == Params.scale)
                             {
-                                int _15055 = int(gl_GlobalInvocationID.x);
-                                int _15056 = int(gl_GlobalInvocationID.y);
+                                int _15055 = int(_gid.x);
+                                int _15056 = int(_gid.y);
                                 int _15061 = int(Params.width3d);
                                 int _15064 = int(Params.height3d);
-                                uvec2 _15065 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                uvec2 _15065 = uvec2(_gid.x, _gid.y);
                                 uvec4 _15066 = imageLoad(color3d, ivec2(_15065));
                                 uint _15067 = _15066.x;
                                 uvec4 _15068 = imageLoad(attr3d, ivec2(_15065));
@@ -12604,9 +12615,9 @@ void main()
                             {
                                 int _15424 = int(Params.width);
                                 int _15427 = int(Params.height);
-                                int _15428 = int(gl_GlobalInvocationID.x);
-                                int _15429 = int(gl_GlobalInvocationID.y);
-                                uvec2 _15430 = uvec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y);
+                                int _15428 = int(_gid.x);
+                                int _15429 = int(_gid.y);
+                                uvec2 _15430 = uvec2(_gid.x, _gid.y);
                                 uvec4 _15431 = imageLoad(hud_color3d, ivec2(_15430));
                                 uint _15432 = _15431.x;
                                 uvec4 _15433 = imageLoad(hud_attr3d, ivec2(_15430));
@@ -13276,11 +13287,11 @@ void main()
                     uint _3466;
                     if (Params.scale3d == Params.scale)
                     {
-                        int _3104 = int(gl_GlobalInvocationID.x);
-                        int _3106 = int(gl_GlobalInvocationID.y);
+                        int _3104 = int(_gid.x);
+                        int _3106 = int(_gid.y);
                         int _3111 = int(Params.width3d);
                         int _3114 = int(Params.height3d);
-                        uvec2 _3115 = uvec2(gl_GlobalInvocationID.xy);
+                        uvec2 _3115 = uvec2(_gid.xy);
                         uvec4 _3116 = imageLoad(color3d, ivec2(_3115));
                         uint _3117 = _3116.x;
                         uvec4 _3118 = imageLoad(attr3d, ivec2(_3115));
@@ -13646,8 +13657,8 @@ void main()
                     else
                     {
                         float _1229 = float(Params.scale3d);
-                        float _1231 = ((float(gl_GlobalInvocationID.x) + 0.5) * _1229) / _1079;
-                        float _1236 = ((float(gl_GlobalInvocationID.y) + 0.5) * _1229) / _1079;
+                        float _1231 = ((float(_gid.x) + 0.5) * _1229) / _1079;
+                        float _1236 = ((float(_gid.y) + 0.5) * _1229) / _1079;
                         uint _3102;
                         do
                         {
@@ -15541,9 +15552,9 @@ void main()
                     {
                         int _3474 = int(Params.width);
                         int _3477 = int(Params.height);
-                        int _3479 = int(gl_GlobalInvocationID.x);
-                        int _3481 = int(gl_GlobalInvocationID.y);
-                        uvec2 _3482 = uvec2(gl_GlobalInvocationID.xy);
+                        int _3479 = int(_gid.x);
+                        int _3481 = int(_gid.y);
+                        uvec2 _3482 = uvec2(_gid.xy);
                         uvec4 _3483 = imageLoad(hud_color3d, ivec2(_3482));
                         uint _3484 = _3483.x;
                         uvec4 _3485 = imageLoad(hud_attr3d, ivec2(_3482));
@@ -15983,8 +15994,8 @@ void main()
                         _4312 = Params.backdrop;
                         break;
                     }
-                    float _3953 = ((float(gl_GlobalInvocationID.x) + 0.5) - Params.backdrop_x) / Params.backdrop_scale;
-                    float _3960 = ((float(gl_GlobalInvocationID.y) + 0.5) - Params.backdrop_y) / Params.backdrop_scale;
+                    float _3953 = ((float(_gid.x) + 0.5) - Params.backdrop_x) / Params.backdrop_scale;
+                    float _3960 = ((float(_gid.y) + 0.5) - Params.backdrop_y) / Params.backdrop_scale;
                     if (Params.is_animated != 0u)
                     {
                         uint _3983;
@@ -18135,7 +18146,7 @@ void main()
             }
             _19370 = _16114;
         }
-        imageStore(out_picture, ivec2(gl_GlobalInvocationID.xy), vec4(float(_19370 & 255u) * 0.0039215688593685626983642578125, float((_19370 >> 8u) & 255u) * 0.0039215688593685626983642578125, float((_19370 >> 16u) & 255u) * 0.0039215688593685626983642578125, 1.0));
+        imageStore(out_picture, ivec2(_gid.xy), vec4(float(_19370 & 255u) * 0.0039215688593685626983642578125, float((_19370 >> 8u) & 255u) * 0.0039215688593685626983642578125, float((_19370 >> 16u) & 255u) * 0.0039215688593685626983642578125, 1.0));
         break;
     } while(false);
 }

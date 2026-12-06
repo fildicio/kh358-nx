@@ -241,8 +241,13 @@ static void track_put(Track *t, const float *frames, int n)
  * reading only understates the room). */
 static long long track_room(const Track *t)
 {
-    const long long used = (long long)atomic_load(&t->put) - (long long)atomic_load_explicit(&t->read, memory_order_relaxed);
-    return used < 0 ? (long long)t->frames : (long long)t->frames - used;
+    /* both ring positions (masked), never the running `put` total against `read`: past one lap that read
+     * as a full ring and the sound stopped after its first 0.7 s. One frame kept free: write == read is
+     * empty */
+    const unsigned write = (unsigned)atomic_load_explicit(&t->write, memory_order_relaxed);
+    const unsigned read = (unsigned)atomic_load_explicit(&t->read, memory_order_relaxed);
+    const long long used = (long long)((write - read) & t->mask);
+    return (long long)t->frames - 1 - used;
 }
 
 /* How much of the video shows and sounds at `t` seconds of the file through its fades: 0 to 1. */

@@ -18,7 +18,9 @@
   the prize models' composer (khdays_gfx_render_shop's own kind) is a later task of its own. Its
   menu_sounds stay out too (the PC settings menu's only), and its animations/walk are the Walk mod's.
 
-- HD Keyblades (data/mods/HD Keyblades): the HD keyblade models, copied and then compacted (below).
+- HD Keyblades (data/mods/HD Keyblades): the HD keyblade models, copied and then compacted (below); their
+  1024x1024 textures are shrunk to KEYBLADE_TEXTURE (macOS `sips`): a keyblade is at most ~200 px tall in the
+  576p picture, and the HD buffer keeps every texel as 4 bytes (4 MB per 1024x1024, 256 KB at 256).
 
 Model compaction (lossless): many mod glTFs give every part (primitive) of a mesh the whole shared vertex list,
 and the port's loader (assets/src/gltf.cpp) copies that whole list into each part, so a 7.8k-vertex keyblade in
@@ -246,6 +248,23 @@ def compact_models(dest: Path, name: str):
         print(f"{name}: {changed} models compacted, {before} -> {after} vertices per frame")
 
 
+KEYBLADE_TEXTURE = 256
+
+
+def shrink_textures(dest: Path, name: str, size: int):
+    if shutil.which("sips") is None:
+        print(f"{name}: sips not found, textures left at full size")
+        return
+    shrunk = 0
+    for png in sorted(dest.glob("**/*.png")):
+        got = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(png)],
+                             capture_output=True, text=True, check=True).stdout.split()
+        if max(int(got[-3]), int(got[-1])) > size:
+            subprocess.run(["sips", "-Z", str(size), str(png)], capture_output=True, check=True)
+            shrunk += 1
+    print(f"{name}: {shrunk} textures shrunk to {size}px")
+
+
 def stage_keyblades():
     src = ROOT / "data/mods/HD Keyblades"
     if not (src / "graphics").is_dir():
@@ -257,6 +276,7 @@ def stage_keyblades():
     shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".DS_Store", "._*"))
     print("HD Keyblades: copied")
     compact_models(dest, "HD Keyblades")
+    shrink_textures(dest, "HD Keyblades", KEYBLADE_TEXTURE)
 
 
 def stage_hd_pack():

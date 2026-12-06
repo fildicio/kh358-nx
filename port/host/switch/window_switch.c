@@ -462,7 +462,10 @@ static void *window_thread(void *unused)
                     composed_worst = cost;
                 }
             }
-            ++presents;
+            /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
+            if (!khdays_switch_settings()->present60 || khdays_present_again()) {
+                ++presents;
+            }
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
             pthread_mutex_lock(&frame_lock);
@@ -483,7 +486,7 @@ static void *window_thread(void *unused)
                                                             ? 5
                                                             : 100);
             if (khdays_switch_settings()->present60 && khdays_present_again()) {
-                ++presents; /* frame doubling (job 8): the last picture shown again on this VBlank */
+                ++presents; /* job 8: this VBlank's one picture, the pending new one or the last again */
             }
             if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH) && seconds_now() - package_at >= 0.1) {
                 package_at = seconds_now();

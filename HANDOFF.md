@@ -4559,3 +4559,13 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   polygon only on tiles whose corners' projective uv box (s/w, t/w, 1/w linear in x, y) meets the CPU
   picture's visible box (+1 texel). Mac test: a full-screen quad with a 20% box kept 30 of 768 tiles.
   Next check: tile entries and `gpu3d: raster3d.comp with the HUD's 3D sequences` (expect < 1 ms).
+
+## 6 Dec 10:00: seq_tiles worked; dispatch box (22d55676, deployed)
+- Run logs/sd-1206-1003 (7a33c67b): in play 148-150 frames/5 s. GPU per frame (avg of 26 timelines): 2D 8.8,
+  3D 11.4 (native 9.8 + compute 2.0), picture 8.9, span 28.6 ms. Dips (43-136) are loads (scene 1/5, stall
+  samples with ROM reads), not GPU. The ~1040 "tile entries" are just the tile headers: culling works.
+- The 2 ms compute left was the launch: one thread per 3x pixel, nearly all returning at once. 22d55676
+  dispatches only the box of tiles with work (resumed frames), none if empty; raster3d.comp.glsl's second
+  **hand edit**: `_gid = gl_GlobalInvocationID + (Params.unused0, unused1)`. Log: "% of its groups dispatched".
+- Next costs: native draws ~8.5, compose2d 7-10 (dots 3.7-5.8), onescreen.comp picture 6-10 (already culled
+  with a lean path; no quick win seen). Expect span ~26-27 ms now.

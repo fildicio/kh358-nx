@@ -139,7 +139,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* seq_tiles: seq_3d's polygons computed only on the tiles their visible texels reach */
     1,   /* hd_pic_split: the picture's plain tiles by a small shader of their own */
     1,   /* movies: the HD videos in the movies' places (hd_cutscenes' whole point); the ini turns it off */
-    0,   /* hd_movie_hw: NVDEC not wired yet, the picture decodes in software */
+    0,   /* hd_movie_hw: 0 software (tested); 1 NVDEC on the console's own block (untested on hardware) */
     2,   /* hd_movie_threads: the software decoder's frame threads */
     1,   /* hd_movie_sound: the videos' own sound is played */
 };
@@ -226,7 +226,7 @@ static const char settings_default_file[] =
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
     "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
-    "hd_movie_hw = off      # on: the HD video decodes on NVDEC when the console has it (not wired yet: software decode either way)\n"
+    "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
     "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
     "hd_movie_sound = on    # on: the videos' own sound is played; off: the picture alone\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"

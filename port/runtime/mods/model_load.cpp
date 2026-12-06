@@ -3,6 +3,9 @@
 #include "model_parts.h"
 #include "../core/phases.h"
 #include "../../gfx/mips.h"
+extern "C" {
+#include "../../host/app/host.h" // GPU skinning (khdays_host_gpu_skin_mesh)
+}
 
 #include <algorithm>
 #include <atomic>
@@ -1570,6 +1573,22 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         return nullptr;
     laps.lap("file");
     model = finish_load(std::move(model), loading, laps);
+    /* GPU skinning (host.h): each mesh's neutral vertices uploaded once, here at the load. The layout is
+     * skin.comp's byte contract (port/shaders/skin.comp.hlsl) -- kept true by these asserts. */
+    static_assert(sizeof(khdays::assets::NeutralVertex) == 68, "skin.comp: NeutralVertex is 68 bytes");
+    static_assert(offsetof(khdays::assets::NeutralVertex, position) == 0, "skin.comp: position at 0");
+    static_assert(offsetof(khdays::assets::NeutralVertex, texcoord) == 12, "skin.comp: texcoord at 12");
+    static_assert(offsetof(khdays::assets::NeutralVertex, color) == 20, "skin.comp: color at 20");
+    static_assert(offsetof(khdays::assets::NeutralVertex, normal) == 24, "skin.comp: normal at 24");
+    static_assert(offsetof(khdays::assets::NeutralVertex, joints) == 36, "skin.comp: joints at 36");
+    static_assert(offsetof(khdays::assets::NeutralVertex, weights) == 52, "skin.comp: weights at 52");
+    if (khdays_host_gpu_skinning() != 0) {
+        for (const auto &mesh : model->meshes) {
+            if (!khdays_host_gpu_skin_mesh(&mesh, mesh.vertices.data(), static_cast<int32_t>(mesh.vertices.size()),
+                                           mesh.indices.data(), static_cast<int32_t>(mesh.indices.size() / 3U)))
+                break; /* out of GPU room: this and the rest skin on the CPU as before */
+        }
+    }
     const double total = std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count();
     if (total >= 100.0)
         khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, laps.steps.c_str());

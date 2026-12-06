@@ -1208,6 +1208,19 @@ void draw(Model &m)
                 (*static_cast<decltype(place) *>(ctx))(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
             },
             const_cast<void *>(static_cast<const void *>(&place)), static_cast<int>(mesh.vertices.size()), 256);
+        // GPU skinning (host.h): the mesh's skinning sent to the kernel beside the CPU's own -- which stays
+        // the draws' source until the skinned draws land, and the reference while gpu_skinning = validate
+        if (khdays_host_gpu_skinning() != 0) {
+            KhdaysG3dLights lights;
+            khdays_g3d_lights(&lights);
+            const bool validate = khdays_host_gpu_skinning() == 2;
+            khdays_host_gpu_skin(&mesh, skin.data(), static_cast<int32_t>(skin.size()), &unskinned, &proj, &material,
+                                 &lights, side_x, side_y, offset[0], offset[1], tex_w, tex_h, lit ? 1 : 0,
+                                 cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
+                                 mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb,
+                                 validate ? clip.data() : nullptr, validate ? clip_past.data() : nullptr,
+                                 static_cast<int32_t>(mesh.vertices.size()));
+        }
         // the session log's diagnosis: where the mesh falls on the screen (x/w and y/w: -1..1
         // the view), and how near (w)
         if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600) && !clip.empty()) {

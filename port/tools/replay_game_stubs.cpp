@@ -156,6 +156,25 @@ extern "C" int khdays_host_graphics_flags(void) // the default settings (host.h)
     return 0;
 }
 
+extern "C" int khdays_host_gpu_skinning(void) // GPU skinning is the Switch's (host.h)
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin_mesh(const void *, const void *, int32_t, const void *, int32_t)
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin(const void *, const void *, int32_t, const void *, const void *, const void *,
+                                    const void *, float, float, float, float, float, float, int, int, int, int,
+                                    const float *, const void *, const void *, int32_t)
+{
+    return 0;
+}
+
+extern "C" void khdays_host_models_shown(void) {}
+
 // --- the game's memory, clock and log: none of the game's own, one VBlank a draw, the log to stderr off ------------
 
 unsigned char *khdays_window = no_window;

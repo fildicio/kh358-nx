@@ -309,6 +309,16 @@ void khdays_g3d_material(KhdaysG3dMaterial *out);
  * channel. */
 void khdays_g3d_light(const KhdaysG3dMaterial *m, const float n[3], float rgb[3]);
 
+/* The lights now (khdays_g3d_light's own state), read whole: the GPU skinning kernel takes them
+ * (port/shaders/skin.comp.hlsl). Flattened [4][3] arrays as the DS sends them. */
+typedef struct KhdaysG3dLights {
+    int32_t light_vec[4][3], half_vec[4][3];
+    int32_t light_color[4][3];
+    int32_t shininess_on;
+    uint8_t shininess[128];
+} KhdaysG3dLights;
+void khdays_g3d_lights(KhdaysG3dLights *out);
+
 /* A vertex of a mod's polygon in clip space, in floats (1.0 the DS's
  * 0x1000). */
 typedef struct KhdaysG3dClipVertex {

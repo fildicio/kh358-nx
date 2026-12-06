@@ -9,6 +9,7 @@
 #include "../movies/movie_hd.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
+#include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
 #include "../../runtime/core/events.h"
@@ -681,6 +682,35 @@ int khdays_host_frame_scale(void)
         return khdays_onescreen_switch_hd_scale();
     }
     return 1;
+}
+
+/* GPU skinning (host.h): the kernel's work, skin_deko3d.c. The calls are the game thread's (models.cpp
+ * and its model loads); 0 tells the caller to skin on the CPU as always. */
+int khdays_host_gpu_skinning(void)
+{
+    return khdays_switch_settings()->gpu_skinning;
+}
+
+int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
+                              int32_t triangles)
+{
+    return khdays_skin_nx_register(mesh, neutral, vertices, indices, triangles);
+}
+
+int khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
+                         const void *proj, const void *material, const void *lights, float side_x, float side_y,
+                         float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
+                         int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
+                         const void *reference_past, int32_t vertices)
+{
+    return khdays_skin_nx_request(mesh, palette, joints, unskinned, proj, material, lights, side_x, side_y, offset_x,
+                                  offset_y, tex_w, tex_h, lit, cull, sky, vertex_alpha_blended, unlit_rgb, reference,
+                                  reference_past, vertices);
+}
+
+void khdays_host_models_shown(void)
+{
+    khdays_skin_nx_shown();
 }
 
 int khdays_host_graphics_flags(void)

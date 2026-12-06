@@ -918,6 +918,16 @@ void khdays_g3d_material(KhdaysG3dMaterial *out)
 
 /* normal()'s steps, in floats: the lights' vectors and colours, the
  * material's colours and the shininess table as they are now. */
+/* The lights now, read whole (g3d.h KhdaysG3dLights): the GPU skinning kernel takes them. */
+void khdays_g3d_lights(KhdaysG3dLights *out)
+{
+    memcpy(out->light_vec, g.light_vec, sizeof(g.light_vec));
+    memcpy(out->half_vec, g.half_vec, sizeof(g.half_vec));
+    memcpy(out->light_color, g.light_color, sizeof(g.light_color));
+    out->shininess_on = g.shininess_on;
+    memcpy(out->shininess, g.shininess, sizeof(g.shininess));
+}
+
 void khdays_g3d_light(const KhdaysG3dMaterial *m, const float n[3], float rgb[3])
 {
     float color[3];

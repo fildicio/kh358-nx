@@ -149,8 +149,13 @@ Lights read_lights(uint base)
         g.half_vec[i] = asint(params.Load(base + OFF_P_HALF_VEC + i * 4));
         g.light_color[i] = asint(params.Load(base + OFF_P_LIGHT_COLOR + i * 4));
     }
-    for (int i = 0; i < 128; ++i) // not [unroll]: 128 loads per thread stay a loop
-        g.shininess[i] = (int)(params.Load(base + OFF_P_SHININESS + i) & 0xffu); // the CPU's uint8_t
+    for (int i = 0; i < 32; ++i) { // 32 aligned dwords, not 128 byte loads: Load() reads a whole dword
+        const uint word = params.Load(base + OFF_P_SHININESS + i * 4);
+        g.shininess[i * 4 + 0] = (int)(word & 0xffu);
+        g.shininess[i * 4 + 1] = (int)((word >> 8) & 0xffu);
+        g.shininess[i * 4 + 2] = (int)((word >> 16) & 0xffu);
+        g.shininess[i * 4 + 3] = (int)((word >> 24) & 0xffu);
+    }
     g.shininess_on = asint(params.Load(base + OFF_P_SHININESS_ON));
     return g;
 }

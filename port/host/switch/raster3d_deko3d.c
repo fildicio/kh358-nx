@@ -30,6 +30,7 @@
 #include "finish3d_comp_dksh.h"
 #include "hd_deko3d.h"
 #include "native3d_deko3d.h"
+#include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 #include "sequence_switch.h"
@@ -46,8 +47,8 @@ void log_present(const char *format, ...);
 #define VRAM_PAGES (TEX_PAGES + KHDAYS_FRAME_TEXPAL_BYTES / KHDAYS_FRAME_VRAM_PAGE)
 #define VRAM_BYTES (KHDAYS_FRAME_TEX_BYTES + KHDAYS_FRAME_TEXPAL_BYTES)
 #define FINISHED_BYTES (MAX_COLUMNS * H * 4u)
-#define STAMPS 6 /* the GPU's timestamps after the finished picture, 16 bytes each (the 5th: native draws done, the 6th:
-                  * hd_3d_ds_decode's decode done) */
+#define STAMPS 8 /* the GPU's timestamps after the finished picture, 16 bytes each (the 5th: native draws done, the 6th:
+                  * hd_3d_ds_decode's decode done; the 7th and 8th: the skinning kernel's dispatches, skin_deko3d.c) */
 #define STAMPS_AT FINISHED_BYTES
 #define GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer runs at 614.4 MHz */
 #define CMD_BYTES 0x100000u /* the native 3D's draws too (native3d_deko3d.c MAX_DRAWS) */
@@ -1084,6 +1085,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu);
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
         khdays_native3d_nx_decode_stamp = stamps_gpu + 80u;
+        /* the mod models' skinning kernel (skin_deko3d.c), before the native 3D's draws read its output */
+        if (khdays_switch_settings()->gpu_skinning != 0) {
+            khdays_skin_nx_record(nx.cmdbuf, p->list3d_serial, stamps_gpu + 96u);
+        }
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
@@ -1250,6 +1255,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                 log_present("gpu3d: the 3D back at %dx (1x took %.2f ms, %.1f predicted, %d quiet frames)", slow_scale,
                             total_ms, predicted_ms, quiet_frames);
             }
+        }
+        /* the skinning kernel's own span (its 7th and 8th stamps) and its validate (skin_deko3d.c) */
+        if (khdays_switch_settings()->gpu_skinning != 0) {
+            const double skin_ms = stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0;
+            khdays_skin_nx_collect(skin_ms);
         }
     }
     if (out != NULL && !unfinished) {

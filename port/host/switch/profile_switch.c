@@ -145,6 +145,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* reuse2d: compose2d reuses an unchanged 2D picture (off: always compose; a stale HUD is worse than a slow frame) */
     0,   /* frame_interp: the window thread keeps two list3d frames and reports interp: X% pairable (measure only, off until the spike) */
     0,   /* present60: re-present the last finished picture every VBlank (frame doubling to 60; off until the pacing is measured) */
+    0,   /* gpu_skinning: off until the kernel is proven on hardware (on, then validate as a test) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -240,7 +241,8 @@ static const char settings_default_file[] =
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
-    "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n";
+    "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
+    "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -340,6 +342,16 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu2d);
     } else if (strcasecmp(key, "native3d") == 0) {
         read_switch(key, value, &settings.native3d);
+    } else if (strcasecmp(key, "gpu_skinning") == 0) {
+        if (strcasecmp(value, "off") == 0) {
+            settings.gpu_skinning = 0;
+        } else if (strcasecmp(value, "on") == 0) {
+            settings.gpu_skinning = 1;
+        } else if (strcasecmp(value, "validate") == 0) {
+            settings.gpu_skinning = 2;
+        } else {
+            log_present("settings: gpu_skinning: \"%s\" should be off, on or validate; the default is kept", value);
+        }
     } else if (strcasecmp(key, "session_log") == 0) {
         read_switch(key, value, &settings.session_log);
     } else if (strcasecmp(key, "fast_clocks") == 0) {

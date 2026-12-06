@@ -18,12 +18,21 @@
   the prize models' composer (khdays_gfx_render_shop's own kind) is a later task of its own. Its
   menu_sounds stay out too (the PC settings menu's only), and its animations/walk are the Walk mod's.
 
+- HD Keyblades (data/mods/HD Keyblades): the HD keyblade models, copied and then compacted (below).
+
+Model compaction (lossless): many mod glTFs give every part (primitive) of a mesh the whole shared vertex list,
+and the port's loader (assets/src/gltf.cpp) copies that whole list into each part, so a 7.8k-vertex keyblade in
+6 parts is skinned as 47k vertices on the CPU every frame. The staged copies are rewritten so each part keeps
+only the vertices its triangles use (indices remapped); nothing is simplified, the picture is the same.
+
 Left out until they are drawn: the prizes above. The KH2 prizes' days-mods marker and models stay
 in the pack's folder untouched.
 
 Usage: scripts/stage-switch-mods.py [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
 Needs `flac` and `7zz` (or `7z`) on PATH."""
 import argparse
+import base64
+import json
 import shutil
 import struct
 import subprocess
@@ -118,6 +127,138 @@ def stage_copy_mods():
         print(f"{name}: copied")
 
 
+COMPONENT = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
+WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
+
+
+def compact_gltf(path: Path):
+    """Rewrites a glTF so each primitive owns only the vertices its triangles use; returns (before, after)
+    vertex counts as the loader would copy them, or None when it was left as it was."""
+    g = json.loads(path.read_text())
+    buffers = []
+    for b in g.get("buffers", []):
+        uri = b.get("uri", "")
+        if not uri.startswith("data:"):
+            return None  # an external .bin: left as it is
+        buffers.append(base64.b64decode(uri.split(",", 1)[1]))
+
+    def read(index):
+        a = g["accessors"][index]
+        if "sparse" in a or "bufferView" not in a:
+            raise ValueError("sparse accessor")
+        view = g["bufferViews"][a["bufferView"]]
+        fmt, n = COMPONENT[a["componentType"]], WIDTH[a["type"]]
+        size = struct.calcsize("<" + fmt)
+        stride = view.get("byteStride") or size * n
+        at = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+        data = buffers[view.get("buffer", 0)]
+        return [struct.unpack_from(f"<{n}{fmt}", data, at + i * stride) for i in range(a["count"])]
+
+    before = after = 0
+    out = bytearray()
+    views, accessors = [], []
+
+    def add(rows, like):
+        a = g["accessors"][like]
+        fmt, n = COMPONENT[a["componentType"]], WIDTH[a["type"]]
+        while len(out) % 4:
+            out.append(0)
+        views.append({"buffer": 0, "byteOffset": len(out), "byteLength": len(rows) * struct.calcsize(f"<{n}{fmt}")})
+        for row in rows:
+            out.extend(struct.pack(f"<{n}{fmt}", *row))
+        acc = {k: v for k, v in a.items() if k not in ("bufferView", "byteOffset", "count", "min", "max", "sparse")}
+        acc.update(bufferView=len(views) - 1, count=len(rows))
+        if "min" in a or "max" in a:
+            acc["min"] = [min(r[i] for r in rows) for i in range(n)]
+            acc["max"] = [max(r[i] for r in rows) for i in range(n)]
+        accessors.append(acc)
+        return len(accessors) - 1
+
+    try:
+        new_meshes = []
+        for mesh in g.get("meshes", []):
+            prims = []
+            for prim in mesh["primitives"]:
+                attrs = prim["attributes"]
+                count = g["accessors"][attrs["POSITION"]]["count"]
+                before += count
+                if "indices" not in prim:
+                    return None  # unindexed: nothing to compact
+                idx = [r[0] for r in read(prim["indices"])]
+                used = sorted(set(idx))
+                after += len(used)
+                remap = {old: new for new, old in enumerate(used)}
+                new = dict(prim)
+                new["attributes"] = {}
+                for name, acc in attrs.items():
+                    rows = read(acc)
+                    new["attributes"][name] = add([rows[i] for i in used], acc)
+                if "targets" in prim:
+                    return None  # morph targets: left as they are
+                kind = 5123 if len(used) < 65536 else 5125
+                like = dict(g["accessors"][prim["indices"]], componentType=kind)
+                g["accessors"].append(like)
+                new["indices"] = add([(remap[i],) for i in idx], len(g["accessors"]) - 1)
+                g["accessors"].pop()
+                prims.append(new)
+            new_meshes.append(dict(mesh, primitives=prims))
+    except (ValueError, KeyError):
+        return None
+    if after >= before:
+        return None
+    # the accessors no primitive reads (inverse bind matrices, animations) carried over after the new ones
+    keep = {}
+    for i, a in enumerate(g["accessors"]):
+        used_elsewhere = any(s.get("inverseBindMatrices") == i for s in g.get("skins", [])) or any(
+            ch.get("input") == i or ch.get("output") == i for an in g.get("animations", []) for ch in an.get("samplers", []))
+        if used_elsewhere:
+            keep[i] = add(read(i), i)
+    for s in g.get("skins", []):
+        if "inverseBindMatrices" in s:
+            s["inverseBindMatrices"] = keep[s["inverseBindMatrices"]]
+    for an in g.get("animations", []):
+        for sm in an.get("samplers", []):
+            sm["input"], sm["output"] = keep[sm["input"]], keep[sm["output"]]
+    # images held in buffer views move into the new buffer too
+    for image in g.get("images", []):
+        if "bufferView" in image:
+            v = g["bufferViews"][image["bufferView"]]
+            blob = buffers[v.get("buffer", 0)][v.get("byteOffset", 0):v.get("byteOffset", 0) + v["byteLength"]]
+            while len(out) % 4:
+                out.append(0)
+            views.append({"buffer": 0, "byteOffset": len(out), "byteLength": len(blob)})
+            out.extend(blob)
+            image["bufferView"] = len(views) - 1
+    g["meshes"], g["accessors"], g["bufferViews"] = new_meshes, accessors, views
+    g["buffers"] = [{"byteLength": len(out),
+                     "uri": "data:application/octet-stream;base64," + base64.b64encode(bytes(out)).decode()}]
+    path.write_text(json.dumps(g, separators=(",", ":")))
+    return before, after
+
+
+def compact_models(dest: Path, name: str):
+    before = after = changed = 0
+    for model in sorted(dest.glob("**/*.gltf")):
+        got = compact_gltf(model)
+        if got:
+            before, after, changed = before + got[0], after + got[1], changed + 1
+    if changed:
+        print(f"{name}: {changed} models compacted, {before} -> {after} vertices per frame")
+
+
+def stage_keyblades():
+    src = ROOT / "data/mods/HD Keyblades"
+    if not (src / "graphics").is_dir():
+        print(f"skip HD Keyblades: {src}/graphics not found")
+        return
+    dest = OUT / "HD Keyblades"
+    if dest.exists():
+        shutil.rmtree(dest)  # compaction rewrites the copies: start from the originals each time
+    shutil.copytree(src, dest, ignore=shutil.ignore_patterns(".DS_Store", "._*"))
+    print("HD Keyblades: copied")
+    compact_models(dest, "HD Keyblades")
+
+
 def stage_hd_pack():
     """The HD PACK's own data, minus the prizes: its layouts (the HD menus the overlay screens
     draw from), its fonts (the NFTR replacements, fonts.cpp's) and its graphics (the KH2 models
@@ -151,6 +292,8 @@ def main():
     stage_walk()
     stage_copy_mods()
     stage_hd_pack()
+    compact_models(OUT / "HD PACK", "HD PACK")
+    stage_keyblades()
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

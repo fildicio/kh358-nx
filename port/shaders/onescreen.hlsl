@@ -344,8 +344,14 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
                    ko_float(0u, KO_SCALE_X) >= 1.0f && ko_float(0u, KO_SCALE_Y) >= 1.0f) {
             c = ko_pixel_lean(px, py, 0u, rule, masters, mid, a_upper, id.x, id.y);
         } else {
-            c = ko_pixel(px, py, 1.0f / (float)scale, x3d_at(id.xy), all_shapes ? shape_count : tile_shape_count,
-                         rule, masters, backdrop_at(id.xy), mid, a_upper);
+            /* The backdrop read lazily: ko_pixel uses it only where the 3D is not at the texel (its `under`
+             * is the 3D's own colour there, ko_pixel's first line), so passing it as a value forced the
+             * 4-sample filter on every texel including the 3D-covered ones that never show it. Reading it
+             * only where the 3D is absent is the same picture, cheaper in a busy scene. */
+            const uint x3d = x3d_at(id.xy);
+            const uint back = ((x3d >> 24) & 1u) != 0u ? 0u : backdrop_at(id.xy);
+            c = ko_pixel(px, py, 1.0f / (float)scale, x3d, all_shapes ? shape_count : tile_shape_count,
+                         rule, masters, back, mid, a_upper);
         }
     }
     out_picture[id.xy] = float4((float)(c & 255u) / 255.0f, (float)((c >> 8) & 255u) / 255.0f,

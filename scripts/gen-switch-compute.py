@@ -170,7 +170,36 @@ def scale2d(glsl: str) -> str:
         return f"int {scale} = int(Params.unused2 != 0u ? Params.unused2 : Params.scale);{read}{read_n}"
 
     glsl = pattern.sub(patch, glsl)
-    return text_overlay(glsl, places)
+    return split_patch(text_overlay(glsl, places))
+
+
+def split_patch(glsl: str) -> str:
+    """hd_pic_split (onescreen_deko3d.c): Params gains split_lean and split_full past unused7. With split_full
+    set (a word offset in `shapes`, never 0 when used) the pass is dispatched (N, N, tiles) over that list of
+    tiles (x | y << 16): each texel's place comes from its group's tile, not from gl_GlobalInvocationID; the
+    plain tiles go to onescreen_lean.comp. Idempotent: an already patched shader is returned."""
+    if "uint split_full;" in glsl:
+        return glsl
+    params = "    uint unused7;\n} Params;\n"
+    if params not in glsl:
+        raise SystemExit("[compute] onescreen: Params' end not found")
+    glsl = glsl.replace(params, "    uint unused7;\n    uint split_lean;\n    uint split_full;\n} Params;\n", 1)
+    glsl = glsl.replace("gl_GlobalInvocationID", "_gid")
+    main = "void main()\n{\n"
+    if glsl.count(main) != 1:
+        raise SystemExit("[compute] onescreen: main not found")
+    return glsl.replace(main, """uvec3 _gid;
+
+void main()
+{
+    _gid = gl_GlobalInvocationID;
+    if (Params.split_full != 0u)
+    {
+        uint _tile = shapes._m0[Params.split_full + gl_WorkGroupID.z];
+        _gid = uvec3((_tile & 0xffffu) * 8u * Params.scale + gl_WorkGroupID.x * 8u + gl_LocalInvocationID.x,
+                     (_tile >> 16u) * 8u * Params.scale + gl_WorkGroupID.y * 8u + gl_LocalInvocationID.y, 0u);
+    }
+""", 1)
 
 
 def text_overlay(glsl: str, places: list) -> str:
@@ -218,6 +247,13 @@ def main() -> int:
                 glsl = f.read()
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(reuse_patch(glsl))
+        return 0
+    if sys.argv[1:2] == ["--split-patch"]:  # the committed onescreen GLSL patched in place
+        for path in sys.argv[2:]:
+            with open(path, "r", encoding="utf-8") as f:
+                glsl = f.read()
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(split_patch(glsl))
         return 0
     for name in sys.argv[1:] or SHADERS:
         convert(name)

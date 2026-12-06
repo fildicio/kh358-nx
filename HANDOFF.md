@@ -4618,3 +4618,4 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
 - Old log: `present.log.prev130`; NRO backup `khdays.nro.bak-0f7b1c6e`.
 - 547d7587: sound stopped after ~0.7 s: `track_room` compared the running `put` total with the wrapped `read` index. Now uses masked write-read. Run log prev131.
 - 6 Dec 14:55: video sound and pause confirmed working by Filippo. SD `kh2_pause = on` again (he wants the KH2-look pause in game); backup settings.ini.bak-kh2pause. The video pause has no cursor sounds on the PC either (the game is held, its sound muted).
+- 0d281e66: KH2 pause in game showed only the Esc/gear hint: khdays_present_one (CPU present) drew no overlays; now it does. Day card line step: shim flip ignored H|V together (right end unflipped). Run log prev132.

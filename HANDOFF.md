@@ -4632,3 +4632,7 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   that colour. `frame_colour()` in onescreen_switch.c now applies BLDY to it (GPU op.backdrop and CPU frame_colour).
   Unverified on hardware: re-check at Twilight Town's Vexen scene. The credits (Album 2026120420050100) keep blue
   bands while not fading: if those should go too, the next step is black bands when the backdrop is hidden.
+- 15:35 user: the black + blue bands last ~1 s at every camera cut in real-time cutscenes (not videos). b2fef349
+  (deployed, backup khdays.nro.bak-icon-5f785a1e): frame_colour() takes the 3D's clear colour (io3d 0x50,
+  alpha bits 16-20) when the frame screen's BG0 is the 3D, shown, cleared opaque; the backdrop only otherwise.
+  Unverified: check a camera cut; watch for menus whose sides changed colour (hide3d_all screens with BG0 3D on).

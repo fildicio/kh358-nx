@@ -4647,3 +4647,12 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   the differential-test reference + the CPU fallback. Measure `skin` (`KHDAYS_PROFILE`, `present.log`) before/after.
 - Reviewer's corrections verified in code: the loop blends up to 4 glTF weights and already skips zeros (no CPU
   micro-opt left); "3.5 ms" was an estimate. Branch `wip-gpu-3d`; no SD deploy while videos are tested.
+
+## skin baseline measured (6 Dec hardware, present.log) -- the "before" number for job 2
+- Run clean (no faults/crashes); the behavior-neutral extraction held (models render fine). Build gpuskin-2de907bf
+  (my 2 commits rebased onto bc232778, the video/bands work), deployed + md5-verified (dcd5ecb1).
+- `skin` (KHDAYS_PROFILE): **2.19 ms avg per skinned model** (1.19-4.13 ms, 111 samples); ~106-116 ms CPU/second.
+  Game thread runs ~450 ms/sec (waits ~550 ms hitting the 30 fps cap) -> skin is ~22-25% of the active CPU time.
+  GPU whole-frame only 6-15 ms: the bottleneck is CPU skinning, which is what job 2 moves to the GPU.
+- model pose 1.41 ms each, cloth 0.41 ms each (for comparison). This `skin` number is the A/B baseline: the GPU
+  kernel is only worth it if it cuts it. Per-call = per skinned model (2-3 models on screen => 2-3x per frame).

@@ -462,3 +462,10 @@ on every log), per-layer caches (item 17) before step 2's verdict exists.
   dependent, and is the before/after line. Work is on its own branch `wip-gpu-3d` (was `wip-b2-alignment`).
 - Next: the GPU skinning kernel (native3d vertex shader skin→project→light) behind `hd_skin`, CPU path kept. Every
   GPU stage is hardware-verified (no offline shader run); batched tests, no SD deploy while videos are tested.
+
+**Baseline measured (6 Dec hardware, `present.log`, build gpuskin-2de907bf — the "before" for job 2).** Run clean;
+the extraction held. `skin` phase: **2.19 ms avg per skinned model** (1.19–4.13 ms, 111 samples) = ~106–116 ms CPU
+per second; the game thread runs ~450 ms/sec (waits ~550 ms at the 30 fps cap), so skin ≈ **22–25 % of active CPU**,
+while the GPU whole-frame is only 6–15 ms. This confirms the bottleneck is CPU skinning — exactly what the GPU
+kernel removes. model pose 1.41, cloth 0.41 ms each. This number is the A/B line: the kernel is only worth it if it
+cuts it. Per-call = per skinned model (2–3 on screen ⇒ 2–3× per frame).

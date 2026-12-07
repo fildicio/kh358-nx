@@ -33,6 +33,7 @@ inner() {
     -DCMAKE_TOOLCHAIN_FILE="${ROOT}/cmake/toolchains/Switch.cmake" \
     -DDEVKITPRO="/opt/devkitpro" \
     -DKHDAYS_GEN="${GEN_DIR}" \
+    -DKHDAYS_FRAME_GEN="${KHDAYS_FRAME_GEN:-OFF}" \
     -DCMAKE_BUILD_TYPE="${CMAKE_BUILD_TYPE:-Release}"
   cmake --build "${BUILD_DIR}" --target khdays_nro --parallel "${JOBS}"
 
@@ -84,6 +85,7 @@ else
   # files absolutely, and the path inside the container must match the path it was made at).
   docker run --rm \
     -v "${ROOT}:${ROOT}" -w "${ROOT}" \
+    -e KHDAYS_FRAME_GEN="${KHDAYS_FRAME_GEN:-OFF}" \
     ${DEVKIT_CPUS:+--cpus="${DEVKIT_CPUS}"} \
     "${IMAGE}" \
     bash scripts/build-switch.sh

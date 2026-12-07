@@ -380,13 +380,15 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
         }
     }
     piece_cached = piece_cache != 0u ? min(all_pieces ? piece_count : tile_piece_count, TILE_PIECES) : 0u;
-    if (t < piece_cached) {
-        const uint at = (listed ? shapes.Load((listed_pieces + t) * 4u) : all_pieces ? t : tile_pieces[t]) * 32u;
-        piece_walk[t] = at;
-        piece_rect[t * 4u] = pieces.Load(at * 4u);
-        piece_rect[t * 4u + 1u] = pieces.Load((at + 1u) * 4u);
-        piece_rect[t * 4u + 2u] = pieces.Load((at + 2u) * 4u);
-        piece_rect[t * 4u + 3u] = pieces.Load((at + 3u) * 4u);
+    /* the tile's 64 threads fill the 128 pieces in strides of 64. shape_cached and key_cached stop at
+     * TILE_SHAPES (64) = the thread count, so their single `if (t < ...)` above covers every kept one. */
+    for (uint n = t; n < piece_cached; n += TILE * TILE) {
+        const uint at = (listed ? shapes.Load((listed_pieces + n) * 4u) : all_pieces ? n : tile_pieces[n]) * 32u;
+        piece_walk[n] = at;
+        piece_rect[n * 4u] = pieces.Load(at * 4u);
+        piece_rect[n * 4u + 1u] = pieces.Load((at + 1u) * 4u);
+        piece_rect[n * 4u + 2u] = pieces.Load((at + 2u) * 4u);
+        piece_rect[n * 4u + 3u] = pieces.Load((at + 3u) * 4u);
     }
     GroupMemoryBarrierWithGroupSync();
     if (id.x >= width || id.y >= height) {

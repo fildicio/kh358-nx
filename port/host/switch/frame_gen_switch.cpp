@@ -33,6 +33,8 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
 #define FG_TICKS_PER_MS 614400.0
 #define FG_CACHE_DIR "sdmc:/switch/khdays/lsfg/Cache"
 #define FG_TALLY 300
+/* deko3d aborts on a memory block whose size is not a whole number of DK_MEMBLOCK_ALIGNMENT (4 KB) */
+#define FG_BLOCK(bytes) (((uint32_t)(bytes) + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(uint32_t)(DK_MEMBLOCK_ALIGNMENT - 1u))
 #define FG_SLOTS 2 /* lists in flight: their command memory, fence and stamp pair */
 #define FG_CMD_BYTES (256u * 1024u) /* 100 compute dispatches a list, each with its own job state: room to spare */
 
@@ -146,6 +148,7 @@ int make_images(void)
         }
         dkImageLayoutMakerDefaults(&lm, fg.device);
         lm.type = DkImageType_2D;
+        lm.flags = DkImageFlags_UsageLoadStore; /* the passes write them as storage images */
         lm.format = fmt;
         lm.dimensions[0] = p.extent.width;
         lm.dimensions[1] = p.extent.height;
@@ -157,7 +160,7 @@ int make_images(void)
         return 0;
     }
     fg.image_bytes = (uint32_t)arena.block_size();
-    dkMemBlockMakerDefaults(&maker, fg.device, fg.image_bytes);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(fg.image_bytes));
     maker.flags |= DkMemBlockFlags_Image;
     fg.image_mem = dkMemBlockCreate(&maker);
     if (!fg.image_mem) {
@@ -211,7 +214,7 @@ int make_shaders(void)
     for (i = 0; i < fg.cache.passes.size(); ++i) {
         total += fg.cache.passes[i].dksh.size() + DK_SHADER_CODE_ALIGNMENT;
     }
-    dkMemBlockMakerDefaults(&maker, fg.device, (uint32_t)total);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(total));
     maker.flags = DkMemBlockFlags_Code | DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
     fg.code_mem = dkMemBlockCreate(&maker);
     if (!fg.code_mem) {
@@ -238,7 +241,7 @@ int make_descriptors(void)
     uint8_t *cpu;
     uint32_t i;
 
-    dkMemBlockMakerDefaults(&maker, fg.device, (uint32_t)(image_bytes + sampler_bytes));
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(image_bytes + sampler_bytes));
     fg.desc_mem = dkMemBlockCreate(&maker);
     if (!fg.desc_mem) {
         return 0;
@@ -462,11 +465,11 @@ extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width,
     }
     /* the constant buffers: fixed per slot (constant_buffer(index, config)), written once */
     dkMemBlockMakerDefaults(&maker, fg.device,
-                            (uint32_t)((uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride));
+                            FG_BLOCK((uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride));
     fg.uniform_mem = dkMemBlockCreate(&maker);
-    dkMemBlockMakerDefaults(&maker, fg.device, FG_SLOTS * 32u);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(FG_SLOTS * 32u));
     fg.stamp_mem = dkMemBlockCreate(&maker);
-    dkMemBlockMakerDefaults(&maker, fg.device, FG_SLOTS * FG_CMD_BYTES);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(FG_SLOTS * FG_CMD_BYTES));
     fg.cmd_mem = dkMemBlockCreate(&maker);
     if (!fg.uniform_mem || !fg.stamp_mem || !fg.cmd_mem) {
         log_present("frame_gen: out of memory for the flow's uniforms: running without generation");

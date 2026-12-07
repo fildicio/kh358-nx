@@ -241,6 +241,46 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
     return true;
 }
 
+// gpu_skinning's gates, counted: why a mesh draw stays on the CPU, one line every 600 considered draws
+// (each draw is counted at its first failing gate, in gpu_wants's order)
+static struct {
+    unsigned considered, held, unboxed, no_sides, translucent, blended, sky, state, unsafe, gpu, refused;
+} gpu_gates;
+
+template <typename Safe>
+static void gpu_gate_tally(bool held, bool boxed, int sides, bool translucent, bool blended, bool sky, uint32_t attr,
+                           bool wants, Safe safe)
+{
+    auto &t = gpu_gates;
+    ++t.considered;
+    if (!wants) {
+        if (held)
+            ++t.held;
+        else if (!boxed)
+            ++t.unboxed;
+        else if (sides == 0)
+            ++t.no_sides;
+        else if (translucent)
+            ++t.translucent;
+        else if (blended)
+            ++t.blended;
+        else if (sky)
+            ++t.sky;
+        else if (!khdays_g3d_mod_skinned_ok(attr, 0, 0))
+            ++t.state;
+        else if (!safe())
+            ++t.unsafe;
+    }
+    if (t.considered >= 600U) {
+        khdays_log("models: gpu_skinning gates over %u mesh draws: held %u, no box %u, no view sides %u, "
+                   "translucent picture %u, blended vertices %u, sky %u, draw state/attr %u, outside the safe box %u; "
+                   "sent: %u drawn from GPU rows, %u refused by the request",
+                   t.considered, t.held, t.unboxed, t.no_sides, t.translucent, t.blended, t.sky, t.state, t.unsafe,
+                   t.gpu, t.refused);
+        t = {};
+    }
+}
+
 // The face's frame (face.h), once a game frame: each block's slot held by what comes first -- its character's text typing
 // (`face talk`), the game's pattern animation (`face ds`) unless what it would cover is `face closed`, its speaker's last
 // portrait (`face portrait`), the KH2 motion's ranges (id 23) --, the motion's triggers passed (4 a default, 5 the file's
@@ -1244,6 +1284,10 @@ void draw(Model &m)
             khdays_g3d_mod_skinned_ok(attr, picture.translucent || mesh.vertex_alpha == VertexAlpha::blended,
                                       mesh.sky) &&
             gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+        if (gpu_mode != 0)
+            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides, picture.translucent,
+                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, attr, gpu_wants,
+                           [&] { return gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y); });
         const auto send = [&](const void *reference) -> std::int32_t {
             KhdaysG3dLights lights;
             float viewport[4];
@@ -1259,6 +1303,8 @@ void draw(Model &m)
         std::int32_t gpu_rows = 0;
         if (gpu_wants && !validate)
             gpu_rows = send(nullptr);
+        if (gpu_wants && !validate)
+            ++(gpu_rows > 0 ? gpu_gates.gpu : gpu_gates.refused);
         if (gpu_rows > 0) {
             // every 300th draw the CPU's skin+clip runs once more beside the kernel's, timed and thrown
             // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs

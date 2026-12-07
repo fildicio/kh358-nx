@@ -4,6 +4,7 @@
 #include "frame_gen_switch.h"
 
 #include "present_deko3d.h"
+#include "switch_sys.h"
 
 #if KHDAYS_FRAME_GEN
 
@@ -83,6 +84,7 @@ struct Fg {
     uint32_t out_w, out_h;         /* the flow's size (0: none made yet) */
     uint32_t want_w, want_h, want_n; /* a new content size and the pictures seen at it */
     uint32_t ran, shown, busy; /* generations run, shown in a gap, and lists skipped (GPU still busy) */
+    int dumped;                /* frame_gen_dump: written once a run */
 };
 
 Fg fg;
@@ -172,6 +174,12 @@ int make_images(void)
     if (!fg.image_mem) {
         return 0;
     }
+    /* the flow reads images it never writes: the 4x4 "black" constant is the coarsest level's coarser
+     * motion (gamma/delta step 0), which must be zero -- left as the allocator's leftovers it starts
+     * every motion search from garbage (a broken generated frame). All of it zeroed: the new block is
+     * the GPU's to use only after this, and zero is every format's black. */
+    memset(dkMemBlockGetCpuAddr(fg.image_mem), 0, FG_BLOCK(fg.image_bytes));
+    armDCacheFlush(dkMemBlockGetCpuAddr(fg.image_mem), FG_BLOCK(fg.image_bytes));
     fg.images.resize(fg.plan.images.size());
     fg.history_n = 0;
     fg.generated = lsfg::backend::no_descriptor;
@@ -315,6 +323,65 @@ void harvest(uint32_t i)
     }
 }
 
+/* frame_gen_dump: the pair and the generated frame of one generation, written as raw RGBA8 with a
+ * 8-byte {width, height} header to sdmc:/switch/khdays/logs/fg-{prev,newest,generated}.rgba. Stalls
+ * the queue once (a debug look). `phase` is the generation's: history[phase%2] its newest picture. */
+void fg_dump(uint32_t phase)
+{
+    const uint32_t w = fg.out_w, h = fg.out_h, bytes = w * h * 4u;
+    const uint32_t which[3] = {fg.history[(phase + 1u) % lsfg::graph::history_image_count],
+                               fg.history[phase % lsfg::graph::history_image_count], fg.generated};
+    const char *names[3] = {"prev", "newest", "generated"};
+    DkMemBlockMaker maker;
+    DkMemBlock mem;
+    DkCmdBufMaker cm;
+    DkCmdBuf cmd;
+    DkMemBlock cmd_mem;
+    uint32_t i;
+
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(3u * bytes));
+    maker.flags = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;
+    mem = dkMemBlockCreate(&maker);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(16u * 1024u));
+    cmd_mem = dkMemBlockCreate(&maker);
+    dkCmdBufMakerDefaults(&cm, fg.device);
+    cmd = dkCmdBufCreate(&cm);
+    if (!mem || !cmd_mem || !cmd) {
+        log_present("frame_gen: no memory for the dump");
+        return;
+    }
+    dkQueueWaitIdle(fg.queue);
+    dkCmdBufAddMemory(cmd, cmd_mem, 0, FG_BLOCK(16u * 1024u));
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    for (i = 0; i < 3u; ++i) {
+        DkImageView view;
+        DkImageRect rect = {0u, 0u, 0u, w, h, 1u};
+        DkCopyBuf buf = {dkMemBlockGetGpuAddr(mem) + (uint64_t)i * bytes, 0u, 0u};
+        dkImageViewDefaults(&view, &fg.images[which[i]]);
+        dkCmdBufCopyImageToBuffer(cmd, &view, &rect, &buf, 0);
+    }
+    dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+    dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(cmd));
+    dkQueueWaitIdle(fg.queue);
+    armDCacheFlush(dkMemBlockGetCpuAddr(mem), 3u * bytes);
+    for (i = 0; i < 3u; ++i) {
+        char path[96];
+        snprintf(path, sizeof path, "sdmc:/switch/khdays/logs/fg-%s.rgba", names[i]);
+        FILE *f = fopen(path, "wb");
+        if (f != nullptr) {
+            const uint32_t head[2] = {w, h};
+            fwrite(head, sizeof head, 1, f);
+            fwrite((uint8_t *)dkMemBlockGetCpuAddr(mem) + (uint64_t)i * bytes, 1, bytes, f);
+            fclose(f);
+        }
+    }
+    log_present("frame_gen: dumped generation %u (phase %u, %ux%u) to logs/fg-{prev,newest,generated}.rgba",
+                (unsigned)fg.frame, (unsigned)phase, (unsigned)w, (unsigned)h);
+    dkCmdBufDestroy(cmd);
+    dkMemBlockDestroy(cmd_mem);
+    dkMemBlockDestroy(mem);
+}
+
 /* One list: the real picture fed into the history pair this phase reads as its newest (the other
  * keeps the previous one), then -- with `generate` -- the flow's dispatches, timed between two
  * counter reports. Returns the generated image (to present in the gap's place) or NULL. */
@@ -402,6 +469,10 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     fg.next = (slot + 1u) % FG_SLOTS;
     ++fg.frame;
     ++fg.ran;
+    if (khdays_switch_settings()->frame_gen_dump && !fg.dumped && fg.frame == 120u) {
+        fg.dumped = 1;
+        fg_dump(phase);
+    }
     /* the warmup's first runs fill the flow's state: their frames are not pictures yet */
     if (!generate || fg.frame <= fg.sched.warmup_frames || fg.frame < 2u) {
         return nullptr;

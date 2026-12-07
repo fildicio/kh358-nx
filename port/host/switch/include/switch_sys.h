@@ -176,6 +176,8 @@ typedef struct {
     int frame_gen;        /* 1: one frame generated between two real ones (frame_gen_switch.h, the lsfg
                              flow; needs its shader cache on the SD): shown in the gap, the real one at
                              the next gap; 0: the gap re-shows the real one */
+    int frame_gen_dump;   /* 1: frame_gen writes its two real frames and the generated one of its 120th
+                             generation to sdmc:/switch/khdays/logs/fg-*.rgba (a debug look, once a run) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

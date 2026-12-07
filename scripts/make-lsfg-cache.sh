@@ -92,6 +92,7 @@ case "${1:-}" in
       -v "${OUT}:${OUT}" \
       -e IN_CONTAINER=1 -e SPIRV_CROSS_ROOT="${SPIRV_CROSS_ROOT}" \
       -e LSFG_PERFORMANCE="${LSFG_PERFORMANCE:-}" ${LSFG_FLOW:+-e LSFG_FLOW="${LSFG_FLOW}"} \
+      ${LSFG_DUMP_GLSL:+-v "${LSFG_DUMP_GLSL}:${LSFG_DUMP_GLSL}" -e LSFG_DUMP_GLSL="${LSFG_DUMP_GLSL}"} \
       ${DEVKIT_CPUS:+--cpus="${DEVKIT_CPUS}"} \
       "${IMAGE}" bash scripts/make-lsfg-cache.sh "${DLL}" "${OUT}"
     ;;

@@ -75,9 +75,15 @@ int build(const char *dll_path, const char *out_dir)
         options.graph.flow_denominator = d;
     }
 
+    /* LSFG_DUMP_GLSL=<dir>: also write each pass's translated GLSL there (to inspect what uam compiled) */
+    const char *dump = std::getenv("LSFG_DUMP_GLSL");
+    options.keep_glsl = dump != nullptr;
     lsfg::prepare::Result result;
     const lsfg::ErrorCode err = lsfg::prepare::run(
-        image, options, result, [](const lsfg::prepare::ModuleReport &r) {
+        image, options, result, [dump](const lsfg::prepare::ModuleReport &r) {
+            if (dump != nullptr) {
+                std::ofstream(std::string(dump) + "/" + r.name + ".comp.glsl") << r.glsl;
+            }
             std::printf("  module %-18s %6zu B dksh  regs %4u  scratch %6u  shared %5u%s\n",
                         r.name.c_str(), r.dksh_bytes, r.registers, r.scratch_bytes,
                         r.shared_memory_bytes,

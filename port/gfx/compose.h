@@ -1216,6 +1216,137 @@ KD_FN KdSprite kd_element_sprites(int x, int row, KdSprite spr)
 #endif
 }
 
+#ifdef KD_GPU2D_SPLIT
+/* --- gpu2d_split (compose2d_split.hlsl): the elements' five walks as one ------------------- *
+ * kd_element_layer_walk runs an element walk per layer slot and kd_element_sprites a fifth one
+ * over the sprites' slots: five walks that read the same element records and call the same
+ * kd_element_texel per element. The merged pass walks the elements once and keeps one chain per
+ * slot -- each chain's floats, op order and value-driven early exits exactly as its own walk has
+ * them (kd_fold_slot_step is kd_element_layer_walk's body, kd_fold_slot_finish its tail), so
+ * every slot's colour is bit-identical to its walk's and kd_element_texel is called once per
+ * element, for the same elements (the same marks). tools/gpu2d_split_proof.c proves both. */
+
+/* A layer slot's chain across the merged walk: kd_element_layer_walk's own state. The four chains
+ * are four scalar locals in kd_pixel (not an array): an array a loop indexes goes to scratch
+ * memory at DRAM's speed (registers4 in scripts/gen-switch-compute.py), which would cost the
+ * merged walk the saving it exists for. */
+typedef struct KdFoldSlot {
+    uint state;  /* 0 = still walking, 1 = its colour decided (result), 2 = broken with under */
+    uint under;  /* the indexed texel under the direct ones (walk's break) */
+    uint result; /* the colour its walk returned early */
+    uint color;  /* its colour so far (kd_element_layer's argument: its band's or its walk's base) */
+    float r, g, bl, through;
+} KdFoldSlot;
+
+/* kd_element_layer's start for one slot: its colour kept, or the slot's band's texel instead of
+ * any walk (B2), or nothing of it shown. */
+KD_FN KdFoldSlot kd_fold_slot_begin(uint b, uint flags, int x, int row, uint color)
+{
+    KdFoldSlot s;
+    s.state = 0u;
+    s.under = 0u;
+    s.result = 0u;
+    s.color = color;
+    s.r = 0.0f;
+    s.g = 0.0f;
+    s.bl = 0.0f;
+    s.through = 1.0f;
+    if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) == 0u) {
+        s.state = 3u; /* not shown: no chain, its colour stays what it is */
+        return s;
+    }
+#ifdef KD_ELEMENT_BAND
+    if (KD_BANDS_ON) {
+        const uint band = KD_ELEMENT_BAND(b);
+        if (band != KD_NO_BAND) {
+            s.color = KD_ELEMENT_BAND_AT(b, band, x, row, color);
+            s.state = 3u;
+        }
+    }
+#endif
+    return s;
+}
+
+/* kd_element_layer_walk's body for one element it takes (its continue/break/return as states). */
+KD_FN KdFoldSlot kd_fold_slot_step(KdFoldSlot s, uint b, uint eslot, uint t)
+{
+    if (t == 0u) {
+        return s;
+    }
+    if ((eslot & KES_DIRECT) != 0u) {
+        const float a = (float)(t >> 24) / 255.0f;
+        if (a >= 1.0f && s.through >= 1.0f) {
+            s.result = KD_HD | (t & 0xffffffu);
+            s.state = 1u;
+            return s;
+        }
+        s.r += s.through * a * (float)(t & 255u);
+        s.g += s.through * a * (float)((t >> 8) & 255u);
+        s.bl += s.through * a * (float)((t >> 16) & 255u);
+        s.through *= 1.0f - a;
+        return s;
+    }
+    {
+        uint c = KD_OPAQUE | (KD_PAL16(t & 0xffu) & 0x7fffu);
+        if ((t & KET_EXTENDED) != 0u) {
+            const uint ext = (KD_DESC(KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND) >> KDL_EXT_SLOT_SHIFT) & 7u;
+            if (ext != 0u) {
+                c = KD_OPAQUE | kd_ext_color(ext - 1u, (t >> KET_EXT_PAL_SHIFT) & 15u, t & 0xffu);
+            }
+        }
+        if (s.through >= 1.0f) {
+            s.result = c;
+            s.state = 1u;
+            return s;
+        }
+        s.under = c; /* an indexed texel under the direct ones: it covers the rest */
+        s.state = 2u;
+        return s;
+    }
+}
+
+/* kd_element_layer_walk's tail for a chain that walked all it takes (its last return). */
+KD_FN uint kd_fold_slot_finish(KdFoldSlot s, uint color)
+{
+    if (s.through >= 1.0f) {
+        return color;
+    }
+    if (s.under == 0u && kd_shown(color) != 0u) {
+        s.under = color;
+    }
+    if (s.under != 0u || s.through <= 0.0f) {
+        const uint u = s.under != 0u ? kd_rgb8(s.under) : 0u;
+        s.r += s.through * (float)(u & 255u);
+        s.g += s.through * (float)((u >> 8) & 255u);
+        s.bl += s.through * (float)((u >> 16) & 255u);
+        return KD_HD | (uint)(s.r + 0.5f) | ((uint)(s.g + 0.5f) << 8) | ((uint)(s.bl + 0.5f) << 16);
+    }
+    {
+        /* nothing of the layer under them: their own colour, and how much shows through */
+        const float k = 1.0f / (1.0f - s.through);
+        const uint seen = (uint)(s.through * 127.0f + 0.5f);
+        return KD_HD |
+               (seen < 1u     ? 0u
+                : seen > 127u ? 127u
+                              : seen)
+                   << 24 |
+               (uint)(s.r * k + 0.5f) | ((uint)(s.g * k + 0.5f) << 8) | ((uint)(s.bl * k + 0.5f) << 16);
+    }
+}
+
+/* The slot's colour at the end of the merged walk: what its own walk would have returned. */
+KD_FN uint kd_fold_slot_end(KdFoldSlot s)
+{
+    if (s.state == 1u) {
+        return s.result;
+    }
+    if (s.state == 3u) {
+        return s.color;
+    }
+    return kd_fold_slot_finish(s, s.color);
+}
+#endif /* KD_GPU2D_SPLIT */
+
 KD_FN KdSprite kd_no_sprite(KD_VOID)
 {
     KdSprite none;
@@ -1315,6 +1446,108 @@ KD_FN uint kd_pixel(int x, int row)
         }
 #ifndef KD_NO_ELEMENTS
         if (KD_DESC(KD_ELEMENTS) != 0u) {
+#ifdef KD_GPU2D_SPLIT
+            /* gpu2d_split: the five element walks merged into one pass over the elements
+             * (kd_fold_slot_step / kd_fold_slot_finish above): one record read and one
+             * kd_element_texel per element, one chain per slot, each chain's own floats, order
+             * and value-driven early exits exactly as its walk has them. A slot with a band (B2)
+             * takes its band's texel instead of walking, as kd_element_layer does. */
+            {
+                const uint count = KD_DESC(KD_ELEMENTS);
+                uint live = 0u, spr_found = 0u, spr_take = 0u;
+                /* the four chains as four scalar locals (kd_fold_slot_begin): one per slot, each
+                 * stepped only by the elements its own walk would take (the `want` bits) */
+                KdFoldSlot s0 = kd_fold_slot_begin(0u, flags, x, row, color[0]);
+                KdFoldSlot s1 = kd_fold_slot_begin(1u, flags, x, row, color[1]);
+                KdFoldSlot s2 = kd_fold_slot_begin(2u, flags, x, row, color[2]);
+                KdFoldSlot s3 = kd_fold_slot_begin(3u, flags, x, row, color[3]);
+                if (s0.state == 0u)
+                    live |= 1u;
+                if (s1.state == 0u)
+                    live |= 2u;
+                if (s2.state == 0u)
+                    live |= 4u;
+                if (s3.state == 0u)
+                    live |= 8u;
+                if ((flags & KDF_OBJ_ON) != 0u) {
+                    spr_take = 1u;
+                    live |= 16u;
+                }
+#ifdef KD_ELEMENT_ROW
+                for (uint k = 0u; k * 32u < count && live != 0u; ++k) {
+                    uint bits = kd_element_bits(row, k, count);
+                    while (bits != 0u && live != 0u) {
+                        const uint e = k * 32u + KD_LOWEST_BIT(bits);
+                        bits &= bits - 1u;
+#else
+                for (uint e = 0u; e < count && live != 0u; ++e) {
+#endif
+                        const uint eslot = KD_ELEMENT(e * KE_WORDS + KE_SLOT);
+                        uint t = 0u, want = 0u;
+                        if ((live & 1u) != 0u && (eslot & KES_SPRITES) == 0u && (eslot & KES_NUMBER_MASK) == 0u)
+                            want |= 1u;
+                        if ((live & 2u) != 0u && (eslot & KES_SPRITES) == 0u && (eslot & KES_NUMBER_MASK) == 1u)
+                            want |= 2u;
+                        if ((live & 4u) != 0u && (eslot & KES_SPRITES) == 0u && (eslot & KES_NUMBER_MASK) == 2u)
+                            want |= 4u;
+                        if ((live & 8u) != 0u && (eslot & KES_SPRITES) == 0u && (eslot & KES_NUMBER_MASK) == 3u)
+                            want |= 8u;
+                        if (spr_take != 0u && spr_found == 0u && (eslot & KES_SPRITES) != 0u &&
+                            !(kd_shown(spr.color) != 0u && spr.prio < (eslot & KES_NUMBER_MASK))) {
+                            want |= 16u;
+                        }
+                        if (want == 0u) {
+                            continue;
+                        }
+                        t = kd_element_texel(e, x, row); /* one sample for every slot that takes it */
+                        if ((want & 1u) != 0u) {
+                            s0 = kd_fold_slot_step(s0, 0u, eslot, t);
+                            if (s0.state != 0u || s0.through <= 0.0f || s0.under != 0u)
+                                live &= ~1u;
+                        }
+                        if ((want & 2u) != 0u) {
+                            s1 = kd_fold_slot_step(s1, 1u, eslot, t);
+                            if (s1.state != 0u || s1.through <= 0.0f || s1.under != 0u)
+                                live &= ~2u;
+                        }
+                        if ((want & 4u) != 0u) {
+                            s2 = kd_fold_slot_step(s2, 2u, eslot, t);
+                            if (s2.state != 0u || s2.through <= 0.0f || s2.under != 0u)
+                                live &= ~4u;
+                        }
+                        if ((want & 8u) != 0u) {
+                            s3 = kd_fold_slot_step(s3, 3u, eslot, t);
+                            if (s3.state != 0u || s3.through <= 0.0f || s3.under != 0u)
+                                live &= ~8u;
+                        }
+                        if ((want & 16u) != 0u) {
+                            /* kd_element_sprites' chain: a sprite's slot takes no part of what is under it */
+                            uint st = t;
+                            if ((eslot & KES_DIRECT) != 0u && (st >> 24) < 128u) {
+                                st = 0u;
+                            }
+                            if (st != 0u) {
+                                spr.color = (eslot & KES_DIRECT) != 0u
+                                                ? (KD_HD | (st & 0xffffffu))
+                                                : (KD_OPAQUE | (KD_PAL16(256u + (st & 0xffu)) & 0x7fffu));
+                                spr.prio = eslot & KES_NUMBER_MASK;
+                                spr.mode = (eslot >> KES_SEMI_SHIFT) & 1u;
+                                spr_found = 1u;
+                                live &= ~16u;
+                            }
+                        }
+#ifdef KD_ELEMENT_ROW
+                    }
+                }
+#else
+                }
+#endif
+                color[0] = kd_fold_slot_end(s0);
+                color[1] = kd_fold_slot_end(s1);
+                color[2] = kd_fold_slot_end(s2);
+                color[3] = kd_fold_slot_end(s3);
+            }
+#else
             for (b = 0; b < 4; ++b) {
                 if (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) {
                     color[b] = kd_element_layer(b, x, row, color[b]);
@@ -1323,6 +1556,7 @@ KD_FN uint kd_pixel(int x, int row)
             if (flags & KDF_OBJ_ON) {
                 spr = kd_element_sprites(x, row, spr);
             }
+#endif /* KD_GPU2D_SPLIT */
         }
 #endif
         KD_STACK_SEEN(color, spr);

@@ -121,6 +121,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_dump: debug, the composed screens and the used band blocks to the card as BMPs; off */
     1,   /* hd_2d_pre3d: dots proven 3D-only composed of the 3D alone; on, the ini lever turns it off */
     0,   /* hd_2d_split: the smaller specialised composes, off until the Switch tries them */
+    0,   /* gpu2d_split: the pixels pass one DS dot a thread, the elements' walks merged; off until the Switch tries it */
     0,   /* hd_2d_gl: the raster 2D backend, off until the first hardware gate passes */
     1,   /* hd_3d_ds_wrap: on, 4 Dec A/B: 3D draws 6.85 vs 8.0 ms in a field */
     0,   /* hd_2d_drop: off until tried on the Switch */
@@ -209,6 +210,7 @@ static const char settings_default_file[] =
     "hd_2d_texcache = off    # on (with hd_2d): the 2D reads the HD tiles through the GPU's texture cache, as hd_texcache does for the 3D (the same picture; test: faster?); ab: on in turns 2-3 of every 4 (with hd_2d_fast = ab, all four pairs); off: plain reads\n"
     "hd_2d_bands = on        # on (with hd_2d_quads, B2): the compose's under-text elements drawn into per-slot band images first, their per-dot walk gone; off: only the quads' over-picture elements, as before B2\n"
     "hd_2d_split = off       # on: an engine's frame with no elements (plain: none and no HD tiles either) composed by a smaller specialised shader, the same picture; ab: on and off in turn every 300 frames, each timed in the log; off: the one big compose\n"
+    "gpu2d_split = off       # on: the 2D's pixels pass composed one DS dot a thread and the elements' five walks merged into one (the same picture bit for bit; test: faster?); ab: on and off in turn every 300 frames, each timed in the log; off: today's per-pixel compose\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
     "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
@@ -552,6 +554,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_2d_bands);
     } else if (strcasecmp(key, "hd_2d_split") == 0) {
         read_switch(key, value, &settings.hd_2d_split);
+    } else if (strcasecmp(key, "gpu2d_split") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_split = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_split);
+        }
     } else if (strcasecmp(key, "hd_2d_gl") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_2d_gl = 2;
@@ -720,7 +728,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s hd_rgb16=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s hd_rgb16=%s gpu2d_split=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -758,7 +766,8 @@ void khdays_switch_settings_load(void)
                     settings.seq_gpu ? "on" : "off", settings.seq_async ? "on" : "off", settings.seq_every,
                     settings.hd_2d_precise ? "on" : "off",
                     settings.probe_log ? "on" : "off", settings.hd_2d_reuse ? "on" : "off",
-                    settings.hd_rgb16 ? "on" : "off");
+                    settings.hd_rgb16 ? "on" : "off",
+                    settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off");
         log_present("settings: hd_pic_split=%s reuse2d=%s frame_interp=%s present60=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",

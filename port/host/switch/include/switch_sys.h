@@ -130,6 +130,9 @@ typedef struct {
     int hd_2d_pre3d;      /* hd_2d: where the dots pass proves no 2D shows over the wide 3D, its pixels composed of the 3D alone */
     int hd_2d_split;     /* hd_2d: an engine's frame with no elements (and plain: no HD tiles either) composed by a
                              smaller specialised shader (compose2d_noel / compose2d_plain), off: the one big compose */
+    int gpu2d_split;     /* gpu2d: the pixels pass composed one DS dot a thread (gpu2d_split's place loop) with the
+                             elements' five walks merged into one (compose.h's kd_element_fold); the same picture;
+                             ab: on and off in turn every 300 frames, each timed in the log */
     int hd_2d_gl;       /* hd_2d: the raster 2D backend (the SwitchGL migration's gl2d) takes the frames its
                              coverage rule allows -- quads and the elements' fold atlas, one lean stack pass;
                              ab: the two ways in turn, timed; off: the per-pixel compute emulation */

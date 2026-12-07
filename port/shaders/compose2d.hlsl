@@ -335,7 +335,13 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
     const uint pass = (part >> 24) & 3u;
     // the dispatch covers the screen from this DS dot (only a part of it composed: gfx_render.c one_reads)
     const uint2 origin = uint2(part & 0xfffu, (part >> 12) & 0xfffu) * 8u;
+#ifdef KD_GPU2D_SPLIT
+    // gpu2d_split (compose2d_split.hlsl): both passes dispatch the dots' grid (compose2d_deko3d.c) --
+    // the thread is one DS dot, its scale x scale output pixels placed by the loop in the pixels pass
+    const uint2 id = dispatched.xy + origin;
+#else
     const uint2 id = dispatched.xy + (pass == PASS_DOTS ? origin : origin * scale);
+#endif
     uint c6, verdict = PRE_EACH;
     int x, row;
     if (pass == PASS_DOTS) {
@@ -347,6 +353,65 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
         x = (int)id.x;
         row = (int)id.y;
     } else {
+#ifdef KD_GPU2D_SPLIT
+        /* gpu2d_split: the thread is one DS dot (id is its dot, the dispatch is the dots' grid).
+         * The verdict's read and the 3D's read run once per dot; the place loop pays per output
+         * pixel only what varies between the places of the dot -- each place's own sub-pixel
+         * samples and merges (compose.h's element fold, kd_hd and the sprite samples). Each place
+         * writes its output pixel exactly as the per-pixel compose does (the same order: the
+         * corner probe first, then the verdict's, then the colour). */
+        bool untouched = false;
+        g_fx = 0u;
+        g_fy = 0u;
+        x = (int)id.x;
+        row = (int)id.y;
+        if (id.x >= width / scale || id.y >= height / scale) {
+            return;
+        }
+        if (pass == PASS_READ) {
+            verdict = pre[uint2((uint)x * 2u, (uint)row)];
+            untouched = (verdict & 4u) != 0u; /* its dot left as it was this frame: its pixels composed already */
+            verdict &= 3u;
+        }
+        c6 = verdict == PRE_SAME ? pre[uint2((uint)x * 2u + 1u, (uint)row)] : 0u;
+        g_place_used = false;
+        g_3d_used = false;
+        g_only_3d = false;
+        if (!untouched && verdict != PRE_NOTHING && verdict != PRE_SAME) {
+            read3d_once(x, row); /* once per dot: the same value at every place */
+        }
+        for (uint place = 0u; place < scale * scale; ++place) {
+            g_fx = place % scale;
+            g_fy = place / scale;
+            const uint2 pid = uint2(x, row) * scale + uint2(g_fx, g_fy);
+            if (((part >> 29) & 1u) != 0u && pid.x >= width - 64u && pid.y >= height - 16u) {
+                // B2's on-screen probe (hd_2d_dump), before the verdict as the per-pixel compose has it
+                out_screen[pid] = band_echo((pid.x - (width - 64u)) / 16u);
+                continue;
+            }
+            if (untouched) {
+                continue;
+            }
+            if (verdict == PRE_NOTHING) {
+                out_screen[pid] = float4(0.0f, 0.0f, 0.0f, 0.0f);
+                continue;
+            }
+            if (verdict != PRE_SAME) {
+                c6 = KD_DESC(KD_WIDE) != 0u ? kd_pixel_wide(x, row) : kd_pixel(x, row);
+            }
+            if ((KD_DESC(KD_FLAGS) & KDF_SPLIT) != 0u) {
+                out_screen[pid] = float4((float)(c6 & 255u) / 255.0f, (float)((c6 >> 8) & 255u) / 255.0f,
+                                           (float)((c6 >> 16) & 255u) / 255.0f, (float)(c6 >> 24) / 255.0f);
+            } else if ((KD_DESC(KD_FLAGS) & KDF_FINE) != 0u) {
+                out_screen[pid] = float4((float)(c6 & 255u) / 255.0f, (float)((c6 >> 8) & 255u) / 255.0f,
+                                           (float)((c6 >> 16) & 255u) / 255.0f, 1.0f);
+            } else {
+                out_screen[pid] =
+                    float4(channel8(c6 & 63u), channel8((c6 >> 8) & 63u), channel8((c6 >> 16) & 63u), 1.0f);
+            }
+        }
+        return;
+#else
         if (id.x >= width || id.y >= height) {
             return;
         }
@@ -372,6 +437,7 @@ void cs_main(uint3 dispatched : SV_DispatchThreadID)
                 return;
             }
         }
+#endif
     }
     g_place_used = false;
     g_3d_used = false;

@@ -104,6 +104,7 @@ typedef struct SkinBatch {
     uint32_t count, room;
     uint32_t vertices; /* the vertices skinned (the log's V) */
     uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
+    float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     SkinRequest **req;
 } SkinBatch;
 
@@ -444,6 +445,28 @@ void khdays_skin_nx_shown(void)
 
 /* ---- the window thread: one dispatch of the batch this frame's package names ---- */
 
+/* the one-screen picture's placement of the 3D (onescreen_switch.c's place_all: x' = k x + dx, y' = k y + dy
+ * in the DS's dots), set before each picture's 3D is recorded */
+static float skin_place[3] = {1.0f, 0.0f, 0.0f};
+
+void khdays_skin_nx_place(float k, float dx, float dy)
+{
+    skin_place[0] = k;
+    skin_place[1] = dx;
+    skin_place[2] = dy;
+}
+
+/* finish_mod_polygon's viewport (x1, y1, vw, vh) with the placement folded in: the rows come out where
+ * place_all would have moved the CPU's (y is 192 - ..., hence y1's own form) */
+static void placed_viewport(const float in[4], float out[4], const float place[3])
+{
+    const float k = place[0];
+    out[0] = k * in[0] + place[1];
+    out[1] = k * in[1] + 192.0f - 192.0f * k - place[2];
+    out[2] = k * in[2];
+    out[3] = k * in[3];
+}
+
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
 {
     const DkShader *shaders[1];
@@ -464,6 +487,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         return;
     }
     slot = (uint32_t)(b - skin.batches);
+    memcpy(b->place, skin_place, sizeof(b->place));
     /* the dispatch's table at the stage's byte 0, then each mesh's palette and constants (the stage is
      * CPU-uncached: written here, the GPU reads it at once) */
     count = b->count;
@@ -485,6 +509,12 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         at += palette_bytes;
         put_u32(entry + E_PARAMS, at);
         memcpy(skin.stage_cpu + at, r->data, SKIN_PARAMS_BYTES);
+        {
+            float vp[4], placed[4];
+            memcpy(vp, r->data + 528, sizeof(vp));
+            placed_viewport(vp, placed, b->place);
+            memcpy(skin.stage_cpu + at + 528, placed, sizeof(placed));
+        }
         at += SKIN_PARAMS_BYTES;
         put_u32(entry + E_OUT_ROWS, r->clip_at);
         put_u32(entry + E_OUT_CULL, r->out_cull_at);
@@ -569,12 +599,13 @@ static void validate_batch(SkinBatch *b)
         SkinRequest *r = b->req[i];
         const float *ref;
         const uint32_t *indices = (const uint32_t *)(skin.neutral_cpu + r->indices_at);
-        const float *vp;
+        float vp[4], raw_vp[4];
         uint32_t draw_attr;
         if (r->ref_at == 0 || !r->dispatched)
             continue;
         ref = (const float *)(r->data + r->ref_at);
-        vp = (const float *)(r->data + 528);
+        memcpy(raw_vp, r->data + 528, sizeof(raw_vp));
+        placed_viewport(raw_vp, vp, b->place); /* as the dispatch placed them */
         memcpy(&draw_attr, r->data + 544, 4);
         for (t = 0; t < (uint32_t)r->triangles; ++t) {
             const uint32_t *idx = indices + t * 3u;
@@ -624,11 +655,18 @@ void khdays_skin_nx_collect(double gpu_ms)
         validate_batch(b);
         b->diffed = 1;
     }
+    /* the batch stays (khdays_skin_nx_shown frees it five lists on): a picture recorded again -- the early
+     * 3D dropped for the shapes it guessed wrong -- dispatches it again, with its own placement; freed here,
+     * the next list's requests took its slot and blanked the same rows before that draw */
+    if (b->counted) {
+        unlock();
+        return;
+    }
+    b->counted = 1;
     skin.window_meshes += b->count;
     skin.window_vertices += b->vertices;
     skin.window_gpu_ms += gpu_ms;
     ++skin.window_frames;
-    free_batch(b); /* the fence has passed: the GPU is done with the batch's rows and requests */
     if (skin.window_frames >= SKIN_WINDOW) {
         const double per_vertex = skin.saved_vertices > 0 ? skin.saved_ms / (double)skin.saved_vertices : 0.0;
         log_present("gpu_skinning: %d meshes, %d vertices, GPU %.2f ms, CPU saved %.2f ms",

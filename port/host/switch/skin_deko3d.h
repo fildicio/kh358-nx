@@ -54,6 +54,11 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp);
  * skinning has opened. */
 int khdays_skin_nx_arena(DkGpuAddr *addr, uint32_t *size);
 
+/* The one-screen picture's placement of the whole 3D (onescreen_switch.c's place_all, a "group all" shape:
+ * x' = k x + dx, y' = k y + dy in the DS's dots), which the CPU's rows get by moving their vertices: the
+ * kernel's get it through their viewport at the next record. Identity is (1, 0, 0). The window thread. */
+void khdays_skin_nx_place(float k, float dx, float dy);
+
 /* The window thread, after the fence: validate (gpu_skinning = validate) compares the kernel's output
  * with the CPU's, and every 300 frames the gpu_skinning: line goes to the log. `gpu_ms` is the skin
  * dispatch's own GPU span (the stamps above). */

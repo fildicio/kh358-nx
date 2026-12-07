@@ -1364,7 +1364,8 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     if (row <= 0 || g.draw == 0 || !faded(&attr)) {
         return 0;
     }
-    if (!pre_reserve(building, building->npre + 1, building->npre_verts)) {
+    if (!pre_reserve(building, building->npre + 1, building->npre_verts) ||
+        !khdays_g3d_list_reserve(building, building->npolys + 1, building->nverts)) {
         missing(MISSING_MEMORY, "no memory for a list's polygons (the ones that do not fit are left out)");
         return 0;
     }
@@ -1384,6 +1385,14 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     info->ordinal = g.draw_ordinal++;
     memcpy(info->viewport, g.viewport, 4);
     info->widen = g.widen;
+    /* the drawn list's record too, as finish_body makes it from the pre record (mod_polygon's
+     * finish_mod_polygon adds the CPU's at record time): without it nothing draws the rows */
+    {
+        Polygon *p = &building->polys[building->npolys++];
+        *p = what;
+        p->ymin = 0.0f;
+        p->ymax = 192.0f;
+    }
     return 1;
 }
 

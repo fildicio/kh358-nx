@@ -24,6 +24,7 @@
 #include "hd_deko3d.h"
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
+#include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 
@@ -605,9 +606,21 @@ static int place_all(const KhdaysG3dList *list, int origin_x)
             continue;
         }
         memset(hud_vertex_moved, 0, (size_t)list->nverts);
+        if (h->whole) {
+            /* the GPU-skinned rows are not the list's vertices: the kernel places them (skin_deko3d.c) */
+            khdays_skin_nx_place(h->scale, h->x + (float)origin_x - h->src_x * h->scale, h->y - h->src_y * h->scale);
+            any = 1;
+        }
         for (int i = 0; i < list->npolys; ++i) {
             KhdaysG3dPolygon *const p = &placed_polys[i];
             float x0 = 1e9f, x1 = -1e9f, mx, my;
+            if (p->flags & KHDAYS_G3D_SKINNED) {
+                if (!h->whole) {
+                    p->ymin = p->ymax = -100000.0f; /* its box is the kernel's: hidden, as one outside */
+                    any = 1;
+                }
+                continue;
+            }
             if ((p->flags & KHDAYS_G3D_SHADOW_SOURCE) || p->count <= 0 || p->first < 0 ||
                 p->first + p->count > list->nverts || (h->world && (p->flags & KHDAYS_G3D_HUD))) {
                 continue;
@@ -745,7 +758,8 @@ static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out
 
 static int overlay_polygon(const KhdaysG3dPolygon *p, const KhdaysG3dVertex *v)
 {
-    if ((p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER)) || p->count <= 0) {
+    if ((p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_SKINNED)) ||
+        p->count <= 0) {
         return 0;
     }
     for (int k = 0; k < p->count; ++k) {
@@ -761,6 +775,7 @@ static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, 
     const float origin = (float)((columns - W) / 2);
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     int any = 0, stretch;
+    khdays_skin_nx_place(1.0f, 0.0f, 0.0f); /* place_all sets it again when a shape moves the whole 3D */
     /* the HUD first, in the game's columns, as gpu_raster3d.c's draw does: place_hud's origin_x turns a
      * shape's picture column into the game's, the shift below brings every vertex to the target's */
     if (hud_shape_count > 0 && place_hud(list, columns > W ? -((columns - W) / 2) : 0, out)) {

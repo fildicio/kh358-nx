@@ -35,6 +35,7 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
 #define FG_TALLY 60
 /* deko3d aborts on a memory block whose size is not a whole number of DK_MEMBLOCK_ALIGNMENT (4 KB) */
 #define FG_BLOCK(bytes) (((uint32_t)(bytes) + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(uint32_t)(DK_MEMBLOCK_ALIGNMENT - 1u))
+#define FG_RESIZE_AFTER 30 /* pictures at a new content size before the flow is remade for it */
 #define FG_SLOTS 2 /* lists in flight: their command memory, fence and stamp pair */
 #define FG_CMD_BYTES (256u * 1024u) /* 100 compute dispatches a list, each with its own job state: room to spare */
 
@@ -78,8 +79,10 @@ struct Fg {
     /* the tally: the generations' GPU times, the picture tally's shape */
     double samples[FG_TALLY];
     int samples_n;
+    int loaded;                    /* the cache, shaders and constants are in (khdays_frame_gen_start) */
+    uint32_t out_w, out_h;         /* the flow's size (0: none made yet) */
+    uint32_t want_w, want_h, want_n; /* a new content size and the pictures seen at it */
     uint32_t ran, shown, busy; /* generations run, shown in a gap, and lists skipped (GPU still busy) */
-    int size_said;
 };
 
 Fg fg;
@@ -407,22 +410,91 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     return &fg.images[fg.generated];
 }
 
-} // namespace
-
-extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width, int height)
+/* The size-dependent part (plan, layout, schedule, images, descriptors) at width x height: the
+ * one-screen picture's content, columns x scale by 192 x scale -- not its whole image, whose spare
+ * columns would cost the flow for nothing. Rebuilt when the content's size changes for good. */
+int fg_size(int width, int height)
 {
-    lsfg::graph::Config config;
     lsfg::backend::Request request;
     lsfg::backend::Rejection why{};
-    lsfg::cache::Precision precisions[2] = {lsfg::cache::Precision::high, lsfg::cache::Precision::low};
+    const lsfg::cache::Precision precisions[2] = {lsfg::cache::Precision::high, lsfg::cache::Precision::low};
+    uint32_t i;
+    int p;
+
+    if (fg.image_mem != nullptr || fg.desc_mem != nullptr) {
+        /* the last flow's lists and the presents of its generated frame are on this queue */
+        dkQueueWaitIdle(fg.queue);
+        if (fg.desc_mem != nullptr) {
+            dkMemBlockDestroy(fg.desc_mem);
+        }
+        if (fg.image_mem != nullptr) {
+            dkMemBlockDestroy(fg.image_mem);
+        }
+        fg.desc_mem = fg.image_mem = nullptr;
+    }
+    fg.images.clear();
+    fg.image_layouts.clear();
+    fg.generated = lsfg::backend::no_descriptor;
+    fg.fed = 0;
+    fg.frame = 0;
+    for (i = 0; i < FG_SLOTS; ++i) {
+        fg.slots[i].armed = 0;
+    }
+    fg.out_w = (uint32_t)width;
+    fg.out_h = (uint32_t)height;
+
+    request.config = fg.cache.graph.config;
+    request.output = {(uint32_t)width, (uint32_t)height};
+    for (p = 0; p < 2; ++p) {
+        request.precision = precisions[p];
+        if (lsfg::backend::accept(fg.cache, request, fg.plan, why)) {
+            break;
+        }
+    }
+    if (p == 2) {
+        log_present("frame_gen: the cache does not serve %dx%d (%.*s): no generation at this size", width,
+                    height, (int)why.reason.size(), why.reason.data());
+        return 0;
+    }
+    if (lsfg::backend::describe(fg.cache.graph, fg.layout) != lsfg::ErrorCode::ok ||
+        lsfg::backend::schedule(fg.cache.graph, fg.sched) != lsfg::ErrorCode::ok) {
+        log_present("frame_gen: the cache's plan is unusable: no generation at this size");
+        return 0;
+    }
+    /* the present queue's scratch is its maker's default (4 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT): a
+     * pass wanting more than that would run with too little (a wrong picture or a hang) */
+    if (fg.plan.max_scratch_bytes_per_warp > 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT) {
+        log_present("frame_gen: the flow's passes want %u B of scratch a warp, the present queue has %u: no "
+                    "generation",
+                    fg.plan.max_scratch_bytes_per_warp, 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
+        return 0;
+    }
+    if (!make_images() || !make_descriptors()) {
+        log_present("frame_gen: out of memory for the flow at %dx%d: no generation at this size", width, height);
+        fg.images.clear();
+        return 0;
+    }
+    log_present("frame_gen: one frame generated between two real ones (%dx%d, %u images %u KB, %u dispatches a "
+                "generation, warmup %u, performance %d, flow %u/%u)",
+                width, height, (unsigned)fg.plan.images.size(), fg.image_bytes / 1024u,
+                (unsigned)fg.plan.dispatches.size(), fg.sched.warmup_frames, (int)fg.cache.graph.config.performance,
+                fg.cache.graph.config.flow_numerator, fg.cache.graph.config.flow_denominator);
+    return 1;
+}
+
+} // namespace
+
+/* the size-independent part: the cache, its shaders, the constant buffers, stamps and command memory */
+extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue)
+{
+    lsfg::graph::Config config;
     DkMemBlockMaker maker;
     lsfg::ErrorCode err;
     uint8_t *cpu;
-    unsigned u;
-    int p;
+    unsigned u, ubos;
 
     if (fg.inited) {
-        return fg.generated != lsfg::backend::no_descriptor && fg.images.size() != 0;
+        return fg.loaded;
     }
     fg.inited = 1;
     fg.device = device;
@@ -434,8 +506,6 @@ extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width,
                     "Lossless.dll, the player's own, like the ROM): running without generation");
         return 0;
     }
-    /* the cache's own configuration (its flow division, precision, generated frames) is what it was
-     * built for: asking for exactly it is what accept() checks */
     config = fg.cache.graph.config;
     if (config.generated_frames != 1u) {
         log_present("frame_gen: a cache generating %u frames a gap: this build generates one between "
@@ -443,39 +513,12 @@ extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width,
                     config.generated_frames);
         return 0;
     }
-    request.config = config;
-    request.output = {(uint32_t)width, (uint32_t)height};
-    for (p = 0; p < 2; ++p) {
-        request.precision = precisions[p];
-        if (lsfg::backend::accept(fg.cache, request, fg.plan, why)) {
-            break;
-        }
-    }
-    if (p == 2) {
-        log_present("frame_gen: the cache does not serve %dx%d (%.*s): running without generation", width,
-                    height, (int)why.reason.size(), why.reason.data());
+    ubos = fg.cache.graph.uniform_buffer_count;
+    if (!make_shaders()) {
+        log_present("frame_gen: out of memory for the flow's shaders: running without generation");
         return 0;
     }
-    if (lsfg::backend::describe(fg.cache.graph, fg.layout) != lsfg::ErrorCode::ok ||
-        lsfg::backend::schedule(fg.cache.graph, fg.sched) != lsfg::ErrorCode::ok) {
-        log_present("frame_gen: the cache's plan is unusable: running without generation");
-        return 0;
-    }
-    /* the present queue's scratch is its maker's default (4 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT): a
-     * pass wanting more than that would run with too little (a wrong picture or a hang) */
-    if (fg.plan.max_scratch_bytes_per_warp > 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT) {
-        log_present("frame_gen: the flow's passes want %u B of scratch a warp, the present queue has "
-                    "%u: running without generation",
-                    fg.plan.max_scratch_bytes_per_warp, 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
-        return 0;
-    }
-    if (!make_images() || !make_shaders() || !make_descriptors()) {
-        log_present("frame_gen: out of memory for the flow: running without generation");
-        return 0;
-    }
-    /* the constant buffers: fixed per slot (constant_buffer(index, config)), written once */
-    dkMemBlockMakerDefaults(&maker, fg.device,
-                            FG_BLOCK((uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride));
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK((uint64_t)ubos * lsfg::backend::uniform_buffer_stride));
     fg.uniform_mem = dkMemBlockCreate(&maker);
     dkMemBlockMakerDefaults(&maker, fg.device, FG_BLOCK(FG_SLOTS * 32u));
     fg.stamp_mem = dkMemBlockCreate(&maker);
@@ -485,12 +528,13 @@ extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width,
         log_present("frame_gen: out of memory for the flow's uniforms: running without generation");
         return 0;
     }
+    /* the constant buffers depend on the cache's configuration only, not the size */
     cpu = (uint8_t *)dkMemBlockGetCpuAddr(fg.uniform_mem);
-    for (u = 0; u < fg.plan.uniform_buffers; ++u) {
+    for (u = 0; u < ubos; ++u) {
         const lsfg::graph::ConstantBuffer cb = lsfg::graph::constant_buffer(u, config);
         memcpy(cpu + (uint64_t)u * lsfg::backend::uniform_buffer_stride, &cb, sizeof cb);
     }
-    armDCacheFlush(cpu, (uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride);
+    armDCacheFlush(cpu, (uint64_t)ubos * lsfg::backend::uniform_buffer_stride);
     {
         DkCmdBufMaker cm;
         dkCmdBufMakerDefaults(&cm, fg.device);
@@ -499,32 +543,39 @@ extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width,
             return 0;
         }
     }
-    log_present("frame_gen: one frame generated between two real ones (%dx%d, %u images %u KB, %u "
-                "dispatches a generation, warmup %u, cache " FG_CACHE_DIR ")",
-                width, height, (unsigned)fg.plan.images.size(), fg.image_bytes / 1024u,
-                (unsigned)fg.plan.dispatches.size(), fg.sched.warmup_frames);
+    fg.loaded = 1;
+    log_present("frame_gen: cache " FG_CACHE_DIR " loaded (performance %d, flow %u/%u): the flow is made at "
+                "the picture's content size",
+                (int)config.performance, config.flow_numerator, config.flow_denominator);
     return 1;
 }
 
 extern "C" int khdays_frame_gen_active(void)
 {
-    return fg.inited && fg.images.size() != 0;
+    return fg.inited && fg.loaded;
 }
 
 extern "C" const DkImage *khdays_frame_gen_real(const DkImage *picture, int width, int height,
                                                 DkFence *ready, int generate)
 {
-    if (!khdays_frame_gen_active()) {
+    if (!khdays_frame_gen_active() || width <= 0 || height <= 0) {
         return nullptr;
     }
-    if (width != (int)fg.plan.output.width || height != (int)fg.plan.output.height) {
-        if (!fg.size_said) {
-            fg.size_said = 1;
-            log_present("frame_gen: the picture's size changed to %dx%d (the flow serves %ux%u): no "
-                        "generation until it returns",
-                        width, height, fg.plan.output.width, fg.plan.output.height);
+    if ((uint32_t)width != fg.out_w || (uint32_t)height != fg.out_h) {
+        /* a new content size: made at once the first time, else after FG_RESIZE_AFTER pictures at it
+         * (a menu's few pictures at another width do not remake the flow) */
+        if ((uint32_t)width != fg.want_w || (uint32_t)height != fg.want_h) {
+            fg.want_w = (uint32_t)width;
+            fg.want_h = (uint32_t)height;
+            fg.want_n = 0;
         }
-        return nullptr;
+        if (fg.out_w != 0u && ++fg.want_n < FG_RESIZE_AFTER) {
+            return nullptr;
+        }
+        fg_size(width, height);
+    }
+    if (fg.images.empty()) {
+        return nullptr; /* this size failed (logged once when it was tried) */
     }
     if (ready != nullptr) {
         dkQueueWaitFence(fg.queue, ready); /* onescreen's queue made the picture */
@@ -545,12 +596,10 @@ extern "C" void khdays_frame_gen_tally(void)
 
 #else /* !KHDAYS_FRAME_GEN: the default build: the calls exist, nothing else does */
 
-extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width, int height)
+extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue)
 {
     (void)device;
     (void)queue;
-    (void)width;
-    (void)height;
     return 0;
 }
 

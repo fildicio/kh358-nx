@@ -19,6 +19,7 @@
 #include <lsfg/common/sha256.hpp>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -59,6 +60,20 @@ int build(const char *dll_path, const char *out_dir)
     lsfg::prepare::Options options;
     options.precision = lsfg::shaders::Precision::high;
     options.graph.generated_frames = 1;
+    /* Lossless Scaling's own cheap options: performance mode (half the flow's channels) and a flow
+     * scale (the motion search at N/D of the picture's size), e.g. LSFG_PERFORMANCE=1 LSFG_FLOW=1/4 */
+    if (const char *perf = std::getenv("LSFG_PERFORMANCE"); perf != nullptr && perf[0] == '1') {
+        options.graph.performance = true;
+    }
+    if (const char *flow = std::getenv("LSFG_FLOW"); flow != nullptr) {
+        unsigned n = 0, d = 0;
+        if (std::sscanf(flow, "%u/%u", &n, &d) != 2 || n == 0 || d == 0 || n > d) {
+            std::fprintf(stderr, "make-lsfg-cache: LSFG_FLOW must be N/D with 0 < N <= D (got %s)\n", flow);
+            return 1;
+        }
+        options.graph.flow_numerator = n;
+        options.graph.flow_denominator = d;
+    }
 
     lsfg::prepare::Result result;
     const lsfg::ErrorCode err = lsfg::prepare::run(
@@ -86,7 +101,8 @@ int build(const char *dll_path, const char *out_dir)
     }
 
     std::printf("cache: %s (%zu passes)\n", dir.c_str(), result.contents.passes.size());
-    std::printf("  precision high, generated_frames %u, flow %u/%u\n",
+    std::printf("  precision high, performance %d, generated_frames %u, flow %u/%u\n",
+                (int)result.contents.graph.config.performance,
                 result.contents.graph.config.generated_frames,
                 result.contents.graph.config.flow_numerator,
                 result.contents.graph.config.flow_denominator);

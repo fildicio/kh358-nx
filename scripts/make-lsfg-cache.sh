@@ -76,7 +76,7 @@ case "${1:-}" in
       "${IMAGE}" bash scripts/make-lsfg-cache.sh --verify "${CACHE_DIR}"
     ;;
   "")
-    echo "usage: scripts/make-lsfg-cache.sh <Lossless.dll> [out-dir]   (default out-dir: ~/lsfg-cache)" >&2
+    echo "usage: [LSFG_PERFORMANCE=1] [LSFG_FLOW=1/4] scripts/make-lsfg-cache.sh <Lossless.dll> [out-dir]   (default out-dir: ~/lsfg-cache)" >&2
     echo "       scripts/make-lsfg-cache.sh --verify <cache-dir>" >&2
     exit 2
     ;;
@@ -91,6 +91,7 @@ case "${1:-}" in
       -v "$(dirname "${DLL}")":$(dirname "${DLL}"):ro \
       -v "${OUT}:${OUT}" \
       -e IN_CONTAINER=1 -e SPIRV_CROSS_ROOT="${SPIRV_CROSS_ROOT}" \
+      -e LSFG_PERFORMANCE="${LSFG_PERFORMANCE:-}" ${LSFG_FLOW:+-e LSFG_FLOW="${LSFG_FLOW}"} \
       ${DEVKIT_CPUS:+--cpus="${DEVKIT_CPUS}"} \
       "${IMAGE}" bash scripts/make-lsfg-cache.sh "${DLL}" "${OUT}"
     ;;

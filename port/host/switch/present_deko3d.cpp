@@ -1106,11 +1106,13 @@ int khdays_present_again(void)
              * generated in the same list and shown in the gap's place. The real one is shown at the
              * next gap (the repeat slot below), so the screen keeps
              * [generated(N-1, N), real N, generated(N, N+1), real N+1, ...] in time order */
-            const DkImage *gen = khdays_frame_gen_real(p60.image, p60.image_w, p60.image_h, p60.ready,
-                                                       fg_gap != 0);
+            /* the flow runs on the picture's content only (columns x scale by 192 x scale, from its
+             * top-left), and the generated frame is exactly that size */
+            const int content_w = p60.columns * p60.scale, content_h = (int)ScreenH * p60.scale;
+            const DkImage *gen = khdays_frame_gen_real(p60.image, content_w, content_h, p60.ready, fg_gap != 0);
             fg_gap = 0;
             if (gen != nullptr &&
-                present_gpu_now(gen, p60.image_w, p60.image_h, 4, p60.columns, p60.scale, nullptr,
+                present_gpu_now(gen, content_w, content_h, 4, p60.columns, p60.scale, nullptr,
                                 nullptr, p60.clip_on ? p60.clip : nullptr)) {
                 /* the picture itself is shown at the next gap: its `done` (the one-screen pass's
                  * slot release) waits for that showing, after the feed above on the queue */
@@ -1201,8 +1203,10 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         }
         present.stamp_read[staging] = stamp[1];
     }
-    if (present.gpu_pictures[slot] != image) {
-        /* the slot's image is the same for the run: its descriptor written once */
+    if (present.gpu_pictures[slot] != image || slot == 4) {
+        /* the slot's image is the same for the run: its descriptor written once -- frame_gen's (4) every
+         * time, as its flow is remade at a new content size behind the same DkImage address (the old
+         * one's presents are over: the remake waits the queue idle) */
         DkImageView view;
         dkImageViewDefaults(&view, image);
         dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)present.pool_data.getCpuAddr() +
@@ -1354,7 +1358,7 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
         return 0;
     }
     if (khdays_switch_settings()->present60 && khdays_switch_settings()->frame_gen) {
-        khdays_frame_gen_start(present.device, present.queue, image_w, image_h);
+        khdays_frame_gen_start(present.device, present.queue);
     }
     if (fg_owed_done != nullptr) {
         /* a newer picture before the owed one was shown (the game sped up): its feed read it ahead of

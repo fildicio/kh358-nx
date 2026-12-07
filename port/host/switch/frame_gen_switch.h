@@ -19,7 +19,7 @@
  * gap's place; the real one is presented at the next gap, so the screen shows
  * [generated(N-1, N), real N, generated(N, N+1), real N+1, ...]: each generated frame lies between
  * two real ones in time. Generation is timed with {value, timestamp} counter reports like the
- * picture tally: every 300 generations, median/p95/mean in the log.
+ * picture tally: every 60 generations, median/p95/mean in the log.
  *
  * Off (the default) costs nothing: no memory, no GPU work, one flag read. Built without
  * KHDAYS_FRAME_GEN the calls below are stubs. */
@@ -32,14 +32,16 @@
 extern "C" {
 #endif
 
-/* Loads the cache and builds the flow's plan (images, descriptors, dispatches) at width x height.
- * 1: generating. Logs and returns 0 when the cache is missing or does not serve this size. */
-int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width, int height);
+/* Loads the cache, its shaders and constants. The size-dependent flow (plan, images, descriptors) is
+ * made by khdays_frame_gen_real at the picture's content size (columns x scale by 192 x scale) and
+ * remade when that size holds for 30 pictures. 1: loaded. Logs and returns 0 when the cache is missing. */
+int khdays_frame_gen_start(DkDevice device, DkQueue queue);
 
-/* 1: the flow is loaded and generating. */
+/* 1: the cache is loaded (generation runs once a flow is made at the content size). */
 int khdays_frame_gen_active(void);
 
-/* A real picture arrived (khdays_present_again's pending slot). Its first read is a feed into the
+/* A real picture arrived (khdays_present_again's pending slot); width x height is its content (from
+ * its top-left), which the flow and the generated frame are sized to. Its first read is a feed into the
  * flow's history pair, waiting `ready` on the queue (onescreen then keeps the slot safe with `done`
  * as ever -- the feed is ahead of that present on the queue). With `generate` (a gap to fill) the
  * generation runs in the same list and the generated image comes back to present in the gap's
@@ -48,7 +50,7 @@ int khdays_frame_gen_active(void);
 const DkImage *khdays_frame_gen_real(const DkImage *picture, int width, int height, DkFence *ready,
                                      int generate);
 
-/* The generations' GPU times in: every 300, median/p95/mean in the log (the picture tally's shape).
+/* The generations' GPU times in: every 60, median/p95/mean in the log (the picture tally's shape).
  * Reads the stamps whose lists are done; call once a VBlank. */
 void khdays_frame_gen_tally(void);
 

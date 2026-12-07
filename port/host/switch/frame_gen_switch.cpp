@@ -32,7 +32,7 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
 /* the Switch GPU's timer, the repo's everywhere (614.4 MHz ticks) */
 #define FG_TICKS_PER_MS 614400.0
 #define FG_CACHE_DIR "sdmc:/switch/khdays/lsfg/Cache"
-#define FG_TALLY 300
+#define FG_TALLY 60
 /* deko3d aborts on a memory block whose size is not a whole number of DK_MEMBLOCK_ALIGNMENT (4 KB) */
 #define FG_BLOCK(bytes) (((uint32_t)(bytes) + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(uint32_t)(DK_MEMBLOCK_ALIGNMENT - 1u))
 #define FG_SLOTS 2 /* lists in flight: their command memory, fence and stamp pair */
@@ -78,6 +78,7 @@ struct Fg {
     /* the tally: the generations' GPU times, the picture tally's shape */
     double samples[FG_TALLY];
     int samples_n;
+    uint32_t ran, shown, busy; /* generations run, shown in a gap, and lists skipped (GPU still busy) */
     int size_said;
 };
 
@@ -112,9 +113,11 @@ void tally_log(void)
         i = fg.samples_n - 1;
     }
     p95 = sort[i];
-    log_present("frame_gen: the GPU's own time for the generated frame over %d: med %.2f p95 %.2f mean %.2f ms",
-                fg.samples_n, med, p95, mean);
+    log_present("frame_gen: the GPU's own time for the generated frame over %d: med %.2f p95 %.2f mean %.2f ms "
+                "(%u run, %u shown, %u skipped: GPU busy)",
+                fg.samples_n, med, p95, mean, fg.ran, fg.shown, fg.busy);
     fg.samples_n = 0;
+    fg.ran = fg.shown = fg.busy = 0;
 }
 
 /* the flow's images in one block: internal and constant are the library's own working set, the
@@ -322,6 +325,7 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     uint32_t d;
 
     if (dkFenceWait(&s.fence, 0) != DkResult_Success) {
+        ++fg.busy;
         return nullptr; /* the GPU is still on the last list: this gap shows the real frame */
     }
     harvest(slot); /* the stamps this slot held, before the list below reuses it */
@@ -337,15 +341,15 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     full.height = (uint32_t)height;
     full.depth = 1u;
     dkImageViewDefaults(&src, picture);
-    dkImageViewDefaults(&dst, &fg.images[fg.history[fg.fed % lsfg::graph::history_image_count]]);
+    /* the flow runs on every real picture, gap or not, with phase = the feed's index: phase p builds
+     * the newest picture's pyramid from history[p] and generates between history[1-p] and history[p]
+     * (image_graph.cpp), and its internal images carry state from the last run. Another phase or a
+     * skipped run blends the pair backwards (a flicker). `generate` only decides the showing; the
+     * warmup's runs (the pair not yet two pictures) are not shown. */
+    const uint32_t phase = fg.fed;
+    dkImageViewDefaults(&dst, &fg.images[fg.history[phase % lsfg::graph::history_image_count]]);
     dkCmdBufCopyImage(fg.cmd, &src, &full, &dst, &full, 0);
     ++fg.fed;
-    if (!generate || fg.fed < 2) {
-        dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
-        dkQueueSignalFence(fg.queue, &s.fence, true);
-        fg.next = (slot + 1u) % FG_SLOTS;
-        return nullptr;
-    }
 
     dkCmdBufBarrier(fg.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
     dkCmdBufBindImageDescriptorSet(fg.cmd, dkMemBlockGetGpuAddr(fg.desc_mem), fg.layout.image_descriptors);
@@ -360,7 +364,7 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     for (d = 0; d < fg.plan.dispatches.size(); ++d) {
         lsfg::backend::DispatchBinding b{};
         uint32_t t;
-        if (lsfg::backend::bind(fg.cache, fg.plan, fg.layout, d, (uint32_t)fg.frame, b) != lsfg::ErrorCode::ok) {
+        if (lsfg::backend::bind(fg.cache, fg.plan, fg.layout, d, phase, b) != lsfg::ErrorCode::ok) {
             log_present("frame_gen: dispatch %u does not bind: this gap shows the real frame", d);
             dkCmdBufReportCounter(fg.cmd, DkCounter_Timestamp, stamp_gpu + 16u);
             dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
@@ -394,6 +398,12 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     s.armed = 1;
     fg.next = (slot + 1u) % FG_SLOTS;
     ++fg.frame;
+    ++fg.ran;
+    /* the warmup's first runs fill the flow's state: their frames are not pictures yet */
+    if (!generate || fg.frame <= fg.sched.warmup_frames || fg.frame < 2u) {
+        return nullptr;
+    }
+    ++fg.shown;
     return &fg.images[fg.generated];
 }
 

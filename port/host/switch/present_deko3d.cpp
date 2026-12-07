@@ -109,6 +109,60 @@ struct Present {
 
 Present present;
 
+/* present60 (job 8): the last finished one-screen picture kept, re-shown on each display VBlank no new picture
+ * reached (khdays_present_again) -- frame doubling, so the swapchain and pacing run at 60 with no visual change.
+ * The GPU path keeps only where its picture is (the image, its slot and its `done` fence: the one-screen pass
+ * waits on that fence before drawing into the slot again, so a re-present re-signals it); the CPU path, its
+ * pixels. The two-screen and video paths drop the kept picture: they are never re-shown. */
+enum { KeptNone, KeptCpu, KeptGpu };
+static uint8_t present_kept[PictureMaxW * ScreenH * 4];
+static struct {
+    int kind;
+    int columns;
+    const DkImage *image;
+    int image_w, image_h, slot, scale;
+    DkFence *ready, *done;
+    bool pending; /* a new GPU picture waiting for the next display VBlank */
+    bool clip_on;
+    float clip[4];
+    bool again; /* a re-present in progress: what it shows is not a new picture to keep */
+    uint64_t last_tick; /* the last present's, of any kind */
+    bool vsync_tried, vsync_ok;
+    Event vsync;
+    unsigned vblanks, real, repeats, skipped;
+    unsigned busy; /* VBlanks put off: the GPU still held every staging area */
+    bool busy_noted;
+    unsigned waited; /* presents whose CPU waited for the GPU to free a staging area */
+    double longest_ms;
+} p60;
+
+/* The staging area's last list is over before the CPU writes its commands, stamps and overlay again. The queue's
+ * own waitFence only makes the GPU wait: the CPU then rewrote a list still queued behind a slow picture (present60's
+ * flicker in heavy scenes, the stamps' "(N read)" under 120). */
+static void staging_wait(unsigned staging)
+{
+    if (present.fences[staging].wait(0) != DkResult_Success) {
+        ++p60.waited;
+        present.fences[staging].wait();
+    }
+}
+
+/* Any present: the gap since the one before (the pacing log's longest), and a real picture counted. */
+static void p60_note_present(void)
+{
+    const uint64_t now = armGetSystemTick();
+    if (p60.last_tick != 0) {
+        const double gap = (double)armTicksToNs(now - p60.last_tick) / 1.0e6;
+        if (gap > p60.longest_ms) {
+            p60.longest_ms = gap;
+        }
+    }
+    p60.last_tick = now;
+    if (!p60.again) {
+        ++p60.real;
+    }
+}
+
 /* Whether a line reached the card's file that the card has not been told of. */
 static std::atomic<bool> log_dirty{false};
 
@@ -654,6 +708,10 @@ void khdays_present_stop(void)
         return;
     }
     present.queue.waitIdle();
+    if (p60.vsync_ok) {
+        eventClose(&p60.vsync); /* only the event: the display stays open for __nx_win_exit to close (job 1) */
+        p60.vsync_ok = false;
+    }
 }
 
 void khdays_present_frame(const void *upper, const void *lower)
@@ -671,6 +729,9 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     }
     side_by_side = side != 0;
     follow_mode();
+    p60.kind = KeptNone; /* the two screens: nothing for present60 to re-show */
+    p60.pending = false;
+    p60_note_present();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
     present.movie_on = false; /* no video on screen: the overlays' hook draws nothing over this */
     /* the quads at the display's size now (khdays_present_one rewrites the first two) */
@@ -684,7 +745,7 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     uint64_t stage_tick = armGetSystemTick();
     uint64_t stage_ns[4]; /* fence, acquire, build, put: the window thread's cost of a frame */
     /* the GPU is past this slot's last use, or has never touched it (the fences start signalled) */
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
@@ -802,12 +863,23 @@ void khdays_present_one(const void *picture, int columns)
     }
     follow_mode();
     one_columns = columns; /* the picture is what the window holds: its middle 256 is the tap target */
+    if (!p60.again) {
+        /* a new CPU picture: kept only while present60 can re-show it (the copy costs the window thread) */
+        p60.kind = KeptNone;
+        p60.pending = false; /* shown now: a GPU picture still waiting is older */
+        if (khdays_switch_settings()->present60) {
+            memcpy(present_kept, picture, (size_t)columns * ScreenH * 4);
+            p60.columns = columns;
+            p60.kind = KeptCpu;
+        }
+    }
+    p60_note_present();
     present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
@@ -913,11 +985,142 @@ void khdays_present_one(const void *picture, int columns)
     }
 }
 
+static int present_gpu_now(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
+                           DkFence *ready, DkFence *done, const float clip[4]);
+
+/* Our own libnx default-window init, overriding libnx's weak default_window.o -- __nx_win_init, __nx_win_exit and
+ * nwindowGetDefault (all three, or the linker pulls default_window.o for the rest and you get duplicate symbols).
+ * It is libnx's nx/source/display/default_window.c copied exactly, with one addition: the ViDisplay it opens is kept
+ * where khdays_present_again can reach it. Why this exists (job 1): libnx opens the "Default" display here at
+ * startup whenever nwindowGetDefault is referenced (deko3d's swapchain calls it), so by the time khdays_present_again
+ * runs the display is already open and a second viOpenDefaultDisplay fails -- present60 fell back to the clock. Taking
+ * the vsync event on the display we open here is the fix. Behaviour is unchanged for everything else. */
+static ViDisplay p60_viDisplay;
+static ViLayer p60_viLayer;
+static NWindow p60_defaultWin;
+
+extern "C" NWindow *nwindowGetDefault(void)
+{
+    return &p60_defaultWin;
+}
+
+extern "C" void __nx_win_init(void)
+{
+    Result rc = viInitialize(ViServiceType_Default);
+    if (R_SUCCEEDED(rc)) {
+        rc = viOpenDefaultDisplay(&p60_viDisplay);
+        if (R_SUCCEEDED(rc)) {
+            rc = viCreateLayer(&p60_viDisplay, &p60_viLayer);
+            if (R_SUCCEEDED(rc)) {
+                rc = viSetLayerScalingMode(&p60_viLayer, ViScalingMode_FitToLayer);
+                if (R_SUCCEEDED(rc)) {
+                    rc = nwindowCreateFromLayer(&p60_defaultWin, &p60_viLayer);
+                    if (R_SUCCEEDED(rc))
+                        nwindowSetDimensions(&p60_defaultWin, 1280, 720);
+                }
+                if (R_FAILED(rc))
+                    viCloseLayer(&p60_viLayer);
+            }
+            if (R_FAILED(rc))
+                viCloseDisplay(&p60_viDisplay);
+        }
+        if (R_FAILED(rc))
+            viExit();
+    }
+    if (R_FAILED(rc))
+        diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadGfxInit));
+}
+
+extern "C" void __nx_win_exit(void)
+{
+    nwindowClose(&p60_defaultWin);
+    viCloseLayer(&p60_viLayer);
+    viCloseDisplay(&p60_viDisplay);
+    viExit();
+}
+
+/* present60 (job 8): called by the window thread on every pass. On each display VBlank (the console's own vsync
+ * event; a 16.7 ms clock only if it cannot be had) exactly one picture is presented: the pending new one, else
+ * the last one again (frame doubling, no compose, ~0.25 ms of GPU). One per VBlank keeps the swapchain from
+ * filling, so no present waits and no real picture is pushed a VBlank late behind a repeat. 1 when it presented. */
+int khdays_present_again(void)
+{
+    const uint64_t now = armGetSystemTick();
+    int shown = 0;
+    if (!present.ready) {
+        return 0;
+    }
+    if (!p60.vsync_tried) {
+        Result rc_event;
+        p60.vsync_tried = true;
+        /* The display __nx_win_init opened (above): libnx already holds "Default", so a second viOpenDefaultDisplay
+         * fails. Take its vsync event on the display we opened at startup instead (job 1). */
+        rc_event = viGetDisplayVsyncEvent(&p60_viDisplay, &p60.vsync);
+        if (R_SUCCEEDED(rc_event)) {
+            p60.vsync_ok = true;
+        }
+        log_present(p60.vsync_ok ? "present60: paced by the display's vsync event"
+                                 : "present60: no display vsync event (event 0x%x): paced by the clock",
+                    (unsigned)rc_event);
+    }
+    if (p60.vsync_ok) {
+        if (R_FAILED(eventWait(&p60.vsync, 0))) {
+            return 0; /* no VBlank since the last look */
+        }
+    } else if (p60.last_tick != 0 && armTicksToNs(now - p60.last_tick) < 16666667ull) {
+        return 0;
+    }
+    if (present.fences[present.staging_next].wait(0) != DkResult_Success) {
+        /* the GPU is behind (a slow picture): this VBlank kept for the next look rather than the window thread
+         * blocked; a repeat queued now would only wait too */
+        if (!p60.busy_noted) {
+            p60.busy_noted = true;
+            ++p60.busy;
+        }
+        return 0;
+    }
+    p60.busy_noted = false;
+    if (p60.vsync_ok) {
+        eventClear(&p60.vsync);
+    }
+    ++p60.vblanks;
+    if (p60.pending) {
+        p60.pending = false;
+        shown = present_gpu_now(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale, p60.ready,
+                                p60.done, p60.clip_on ? p60.clip : nullptr);
+    } else if (p60.kind == KeptGpu) {
+        p60.again = true;
+        if (present_gpu_now(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale, nullptr,
+                            p60.done, p60.clip_on ? p60.clip : nullptr)) {
+            ++p60.repeats;
+            shown = 1;
+        }
+        p60.again = false;
+    } else if (p60.kind == KeptCpu) {
+        p60.again = true;
+        khdays_present_one(present_kept, p60.columns);
+        p60.again = false;
+        ++p60.repeats;
+        shown = 1;
+    } else {
+        ++p60.skipped; /* nothing kept: the two screens, a video, or no picture yet */
+    }
+    if (p60.vblanks >= 300u) {
+        log_present("present60: %u VBlanks: %u real, %u repeats, %u skipped, %u put off (GPU busy), %u CPU waits, "
+                    "longest gap %.1f ms (%s)",
+                    p60.vblanks, p60.real, p60.repeats, p60.skipped, p60.busy, p60.waited, p60.longest_ms,
+                    p60.vsync_ok ? "vsync" : "clock");
+        p60.vblanks = p60.real = p60.repeats = p60.skipped = p60.busy = p60.waited = 0;
+        p60.longest_ms = 0.0;
+    }
+    return shown;
+}
+
 /* The GPU's one-screen picture (onescreen_deko3d.c): `columns` * `scale` x 192 * `scale` texels of `image`,
  * drawn as khdays_present_one draws its own once `ready` is signalled, filtered to the display's size; `done`
  * signalled when the draw has read it. `clip` (picture fractions x0, y0, x1, y1, or NULL): only that part
  * drawn, the rest left black (the room change's wipe). */
-int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
+static int present_gpu_now(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
                            DkFence *ready, DkFence *done, const float clip[4])
 {
     const unsigned staging = present.staging_next;
@@ -930,12 +1133,13 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     }
     follow_mode();
     one_columns = columns;
+    p60_note_present();
     present.movie_on = false;
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     {
         /* the slot's last list is over: its stamps can be read (the CPU's own paths use the slots without writing
          * them: a start read already is the last GPU draw's here) */
@@ -1087,6 +1291,39 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     return 1;
 }
 
+/* The GPU's one-screen picture handed over by onescreen_switch.c. Without present60 it is presented now. With
+ * it, it is kept as the pending picture and the window thread's next display VBlank presents it
+ * (khdays_present_again): one picture per VBlank, new or repeated, so a repeat never queues in front of a real
+ * picture. Its slot stays safe: the one-screen pass draws into it again only after waiting on `done`, which the
+ * slot's last present signalled -- and a newer picture there replaces the pending one. */
+int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int slot, int columns, int scale,
+                           DkFence *ready, DkFence *done, const float clip[4])
+{
+    if (!present.ready || image == nullptr || slot < 0 || slot > 1 || columns <= 0 ||
+        (unsigned)columns > PictureMaxW || scale < 1) {
+        return 0;
+    }
+    p60.kind = KeptGpu;
+    p60.image = image;
+    p60.image_w = image_w;
+    p60.image_h = image_h;
+    p60.slot = slot;
+    p60.columns = columns;
+    p60.scale = scale;
+    p60.ready = ready;
+    p60.done = done;
+    p60.clip_on = clip != nullptr;
+    if (clip != nullptr) {
+        memcpy(p60.clip, clip, sizeof(p60.clip));
+    }
+    if (khdays_switch_settings()->present60) {
+        p60.pending = true;
+        return 1;
+    }
+    p60.pending = false;
+    return present_gpu_now(image, image_w, image_h, slot, columns, scale, ready, done, clip);
+}
+
 /* The HD video in a movie's place (movie_hd_switch.c): its NV12 picture at `w` x `h`, the luma rows
  * `pitch` bytes apart (chroma half height, the same pitch), uploaded to the pool's kept images and
  * drawn as one quad letterboxed over the backdrop, its fade `level` (1 full, 0 black) in the
@@ -1126,13 +1363,16 @@ int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int
         return 0; /* none shown yet: nothing kept to draw */
     }
     present.movie_on = true;
+    p60.kind = KeptNone; /* the video paces itself: present60 re-shows no game picture over it */
+    p60.pending = false;
+    p60_note_present();
     one_columns = 0; /* no touch map: the video fills the window while its pause takes the pad */
     follow_mode();
     if (present.queue.isInErrorState()) {
         log_present("present: the queue is in its error state at frame %u", present.frames);
     }
     present.staging_next = (staging + 1) % NumStaging;
-    present.queue.waitFence(present.fences[staging]);
+    staging_wait(staging);
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     if (luma != nullptr) {

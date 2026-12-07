@@ -64,6 +64,16 @@ typedef struct KhdaysG3dPreInfo {
 #define KHDAYS_G3D_SEQUENCE 0x20   /* ordered native sequence commands; pltt identifies the retained program */
 #define KHDAYS_G3D_MARKER 0x40     /* screen-projected selection art: after world geometry, inside the 3D layer */
 #define KHDAYS_G3D_CLIP 0x20000000 /* a mod model's clip volume: not drawn; the world inside it left out */
+#define KHDAYS_G3D_SKINNED 0x10000000 /* a mod model's triangle skinned by the GPU (skin.comp,             \
+                                      * skin_deko3d.c): its three rows are not in `verts` but in the skin   \
+                                      * output's arena, `first` their row there (khdays_skin_nx_request's   \
+                                      * row base + 3 a triangle before it) and `count` 3. The rows are      \
+                                      * finished (the viewport placed, the backface rule applied) by the    \
+                                      * kernel itself, so the native 3D draws them as ordinary rows. One    \
+                                      * record a drawn triangle, as khdays_g3d_mod_polygon would make.     \
+                                      * Shadows, clip volumes, the sky and translucent meshes keep the      \
+                                      * CPU's records (their sort and positions need them). Only ever set   \
+                                      * while [graphics] gpu_skinning is on. */
 /* A KINGDOM HEARTS II effect's triangle (assets/kh2_effect.h, runtime/mods/kh2_corridors.h): after the translucent
  * polygons, before the markers, in the order sent, depth-tested; blended as the GS's ALPHA byte in its `pltt` says,
  * (A - B) * C / 128 + D, with A, B, D the source colour, the colour there or 0 and C the source alpha. Its own
@@ -309,6 +319,16 @@ void khdays_g3d_material(KhdaysG3dMaterial *out);
  * channel. */
 void khdays_g3d_light(const KhdaysG3dMaterial *m, const float n[3], float rgb[3]);
 
+/* The lights now (khdays_g3d_light's own state), read whole: the GPU skinning kernel takes them
+ * (port/shaders/skin.comp.hlsl). Flattened [4][3] arrays as the DS sends them. */
+typedef struct KhdaysG3dLights {
+    int32_t light_vec[4][3], half_vec[4][3];
+    int32_t light_color[4][3];
+    int32_t shininess_on;
+    uint8_t shininess[128];
+} KhdaysG3dLights;
+void khdays_g3d_lights(KhdaysG3dLights *out);
+
 /* A vertex of a mod's polygon in clip space, in floats (1.0 the DS's
  * 0x1000). */
 typedef struct KhdaysG3dClipVertex {
@@ -341,6 +361,24 @@ int khdays_g3d_mod_cull_sides(float *kx, float *ky);
  * without making them, so that each later polygon of the draw keeps its place (the pictures between
  * steps pair polygons by it). */
 void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons);
+
+/* One triangle of a mod's model skinned by the GPU (KHDAYS_G3D_SKINNED; skin.comp, host/switch/skin_deko3d.c)
+ * instead of the CPU's skin_vertices. khdays_g3d_mod_skinned_ok asks whether the state being drawn with
+ * allows it (nothing tinted, marked, clipped, skyward or translucent -- those need the CPU's rows or their
+ * order), and khdays_g3d_mod_skinned records one triangle: `row` the triangle's three rows' first in the
+ * skin output (khdays_skin_nx_request's row base + 3 a triangle before it), `attr` its polygon attributes
+ * (triangle_attr's), `tex` and `replacement` as khdays_g3d_mod_polygon takes them. Each record takes the
+ * triangle's place in the draw's ordinal stream exactly as khdays_g3d_mod_polygon would (a triangle
+ * triangle_attr leaves out takes none: the caller does not call this for it). Returns 0 when not recorded
+ * (the caller then skins on the CPU and makes its polygons as before -- but only while no record of the
+ * mesh was made yet: once one is, the rest must follow). */
+int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent, int sky);
+int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement);
+
+/* The viewport the finish places a mod's polygons with, as finish_mod_polygon reads it (g3d_geometry.c):
+ * x1, y1, then the width and height (viewport[2] - [0] + 1, [3] - [1] + 1). The GPU skinning's kernel
+ * places its rows with the same four numbers (skin_deko3d.c's request packs them). */
+void khdays_g3d_mod_viewport(float viewport[4]);
 
 /* A KH2 effect's triangle or quad (KHDAYS_G3D_EFFECT): `gs_alpha` the GS ALPHA byte it blends with, `effect_flags`
  * its KHDAYS_G3D_EFFECT_* depth rules, `replacement` its picture (runtime/mods/textures.h, -1 for none: its vertex

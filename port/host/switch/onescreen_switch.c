@@ -24,12 +24,14 @@
 #include "hd_deko3d.h"
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
+#include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
 #include "../../gfx/character_shadow.h"
+#include "../../gfx/g3d_interp.h"
 #include "../../gpu/gpu3d.h"
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/mods/textures.h"
@@ -604,9 +606,21 @@ static int place_all(const KhdaysG3dList *list, int origin_x)
             continue;
         }
         memset(hud_vertex_moved, 0, (size_t)list->nverts);
+        if (h->whole) {
+            /* the GPU-skinned rows are not the list's vertices: the kernel places them (skin_deko3d.c) */
+            khdays_skin_nx_place(h->scale, h->x + (float)origin_x - h->src_x * h->scale, h->y - h->src_y * h->scale);
+            any = 1;
+        }
         for (int i = 0; i < list->npolys; ++i) {
             KhdaysG3dPolygon *const p = &placed_polys[i];
             float x0 = 1e9f, x1 = -1e9f, mx, my;
+            if (p->flags & KHDAYS_G3D_SKINNED) {
+                if (!h->whole) {
+                    p->ymin = p->ymax = -100000.0f; /* its box is the kernel's: hidden, as one outside */
+                    any = 1;
+                }
+                continue;
+            }
             if ((p->flags & KHDAYS_G3D_SHADOW_SOURCE) || p->count <= 0 || p->first < 0 ||
                 p->first + p->count > list->nverts || (h->world && (p->flags & KHDAYS_G3D_HUD))) {
                 continue;
@@ -744,7 +758,8 @@ static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out
 
 static int overlay_polygon(const KhdaysG3dPolygon *p, const KhdaysG3dVertex *v)
 {
-    if ((p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER)) || p->count <= 0) {
+    if ((p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_SKINNED)) ||
+        p->count <= 0) {
         return 0;
     }
     for (int k = 0; k < p->count; ++k) {
@@ -760,6 +775,7 @@ static const KhdaysG3dList *placed_list(const KhdaysG3dList *list, int columns, 
     const float origin = (float)((columns - W) / 2);
     float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
     int any = 0, stretch;
+    khdays_skin_nx_place(1.0f, 0.0f, 0.0f); /* place_all sets it again when a shape moves the whole 3D */
     /* the HUD first, in the game's columns, as gpu_raster3d.c's draw does: place_hud's origin_x turns a
      * shape's picture column into the game's, the shift below brings every vertex to the target's */
     if (hud_shape_count > 0 && place_hud(list, columns > W ? -((columns - W) / 2) : 0, out)) {
@@ -1119,11 +1135,60 @@ static unsigned current2d; /* the engines the GPU's split holds this package's o
 /* The KH2 HUD's pictures, the replacement graphics, and the 2D of the engines `want` names handed to the
  * GPU: 1 when compose2d has it. The HUD's pictures are drawn in place, so a pending pass sees this
  * package's. */
+/* frame_interp (the GPU-3D roadmap's extra job 7, data only): the window thread keeps the previous and
+ * current list3d and pairs them with g3d_interp's rule (step 6's: a newer model drawing to the nearest older
+ * drawing of the same model, polygons by same_key), logging how often they pair cleanly -- whether 60 fps
+ * interpolation is possible before it is built. Nothing new is drawn: the blended list is thrown away and only
+ * matched/polygons is read. */
+static KhdaysG3dList fi_older, fi_newer; /* the two kept game frames' 3D lists */
+static uint64_t fi_time_older, fi_time_newer;
+static KhdaysG3dInterp fi_work;
+static uint64_t fi_serial = (uint64_t)-1; /* the game frame's list3d taken last */
+static int fi_have;                       /* how many lists are kept (2 are needed to pair) */
+static uint32_t fi_pairs, fi_matched, fi_polys;
+
+static void frame_interp_note(const KhdaysFramePackage *p)
+{
+    KhdaysG3dList scratch;
+    if (!khdays_switch_settings()->frame_interp || !(p->wants & KHDAYS_WANT_3D) || p->list3d.npolys <= 0 ||
+        p->list3d_serial == fi_serial) {
+        return; /* off, no 3D, or this game frame's list already taken */
+    }
+    fi_serial = p->list3d_serial;
+    { /* the current newest becomes the older; the recycled buffer takes the new package (no leak) */
+        KhdaysG3dList tmp = fi_older;
+        fi_older = fi_newer;
+        fi_newer = tmp;
+        fi_time_older = fi_time_newer;
+    }
+    fi_time_newer = p->list3d_time;
+    if (fi_have < 2) {
+        ++fi_have;
+    }
+    if (!khdays_g3d_list_copy(&fi_newer, &p->list3d) || fi_have < 2) {
+        return; /* out of memory, or only one list so far */
+    }
+    memset(&scratch, 0, sizeof(scratch));
+    khdays_g3d_interp_pair(&fi_work, fi_time_older, fi_time_newer);
+    if (khdays_g3d_interpolate(&fi_work, &fi_older, &fi_newer, 0.5f, &scratch)) {
+        fi_matched += (uint32_t)fi_work.matched;
+        fi_polys += (uint32_t)fi_work.polygons;
+    }
+    khdays_g3d_list_free(&scratch);
+    ++fi_pairs;
+    if (fi_pairs == 300u) {
+        log_present("interp: %u%% pairable (%u of %u polygons over %u pairs)",
+                    fi_polys ? (unsigned)((uint64_t)fi_matched * 100u / fi_polys) : 0u, fi_matched, fi_polys, fi_pairs);
+        fi_pairs = fi_matched = fi_polys = 0;
+    }
+}
+
 static int stage_package(const KhdaysFramePackage *p, unsigned want)
 {
     const double at = seconds_now();
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
     int submitted = 0;
+    frame_interp_note(p); /* job 7, data only: pair this game frame's list3d with the previous one */
     khdays_sequence_nx_draw(p); /* the KH2 HUD's pictures, before either pass (or the HD sync) reads them */
     if (settings->gpu3d || settings->gpu2d) {
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */

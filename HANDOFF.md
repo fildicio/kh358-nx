@@ -4636,3 +4636,104 @@ Risks: frame matching for interpolation, translucent sorting, clip volumes, HUD/
   (deployed, backup khdays.nro.bak-icon-5f785a1e): frame_colour() takes the 3D's clear colour (io3d 0x50,
   alpha bits 16-20) when the frame screen's BG0 is the 3D, shown, cleared opaque; the backdrop only otherwise.
   Unverified: check a camera cut; watch for menus whose sides changed colour (hide3d_all screens with BG0 3D on).
+
+## skin_vertices extracted (1276d78e) -- offline, gates PASS, behavior unchanged
+- draw()'s per-vertex skin/place/light loop moved into `skin_vertices(mesh, skin, unskinned, proj, clip, clip_past,
+  cull, side_x, side_y, material, lit, unlit_rgb, offset, tex_w, tex_h, from, to)` (models.cpp): the contract the
+  GPU skinning kernel matches (neutral vertex + skin matrices in, clip-space `KhdaysG3dClipVertex` + the view sides
+  it is past out). The lambda delegates. Extract-function, so a clean revert point.
+- GPU skinning (roadmap job 2) is coupled to the DS 3D CPU pipeline: the skinned clip verts feed sort, `g3d_interp`,
+  shadows and clip volumes on the CPU, so skinning alone can't pay off until those move (job 3). This function is
+  the differential-test reference + the CPU fallback. Measure `skin` (`KHDAYS_PROFILE`, `present.log`) before/after.
+- Reviewer's corrections verified in code: the loop blends up to 4 glTF weights and already skips zeros (no CPU
+  micro-opt left); "3.5 ms" was an estimate. Branch `wip-gpu-3d`; no SD deploy while videos are tested.
+
+## skin baseline measured (6 Dec hardware, present.log) -- the "before" number for job 2
+- Run clean (no faults/crashes); the behavior-neutral extraction held (models render fine). Build gpuskin-2de907bf
+  (my 2 commits rebased onto bc232778, the video/bands work), deployed + md5-verified (dcd5ecb1).
+- `skin` (KHDAYS_PROFILE): **2.19 ms avg per skinned model** (1.19-4.13 ms, 111 samples); ~106-116 ms CPU/second.
+  Game thread runs ~450 ms/sec (waits ~550 ms hitting the 30 fps cap) -> skin is ~22-25% of the active CPU time.
+  GPU whole-frame only 6-15 ms: the bottleneck is CPU skinning, which is what job 2 moves to the GPU.
+- model pose 1.41 ms each, cloth 0.41 ms each (for comparison). This `skin` number is the A/B baseline: the GPU
+  kernel is only worth it if it cuts it. Per-call = per skinned model (2-3 models on screen => 2-3x per frame).
+
+### 6 Dec — Job 6 (read-only): the Vita's in-between-frame vertex pairing, vs our list3d
+Extra job 6 of the GPU-3D roadmap: how does the KH-DAYS-VITA port pair 3D vertices between two game
+frames, and what does it do when they don't pair? Read only, no code changed. Sources: the 2 Dec
+reference (KH-DAYS-VITA docs/resumo_e_proximos_passos.md 0.4.6-0.4.10, already read into HANDOFF
+~3254), and our own g3d_interp.c / g3d_interp.h / gpu_present.c.
+
+**The Vita pairs model-by-model** -- each model's drawing matched to the older drawing of the SAME TYPE
+with the SAME TEXTURE COORDINATES, the NEAREST candidate. So NOT by draw order and NOT by a model ID.
+Particles are skipped (not interpolated); scrolling textures (water/sky) interpolate in position; the
+blend fraction comes from the hardware VBlank counter. Their result: "~300 of 300 frames interpolated
+each 10 s, 98% of vertices paired." Our references do NOT record their camera-cut/mismatch rule.
+
+**Our list3d pairs in g3d_interp.c:** each newer MODEL DRAWING (a draw + its occurrence) is matched to
+the older drawing of the SAME MODEL nearest to it on the view (within a FAR distance) -- "not its place
+in the list" (g3d_interp.h). Within a pair, polygons match by `same_key` (texture + palette +
+attributes); matched vertices blend at t, and texcoords (7, 8) take the NEWER's.
+
+| How they pair | KH-DAYS-VITA | Ours (list3d / g3d_interp) |
+|---|---|---|
+| Pairing unit | model drawing, by type | model drawing (draw + occurrence) |
+| Match key | same type + same texture coordinates | same model + polygon `same_key` (tex + palette + attr) |
+| Tie-break | nearest candidate | nearest drawing on the view (within FAR), nearest pairs first |
+| Particles / effects | skipped | skipped (`work->effects` counted out, not interpolated) |
+| Scrolling textures | interpolated in position (water/sky) | texcoords snapped to the newer's (not position-interpolated) |
+| Blend fraction | hardware VBlank counter | picture clock (`*alpha`, picture_delay from khdays_clock_cycles) |
+| Pairs that don't match (camera cut, a model appearing) | not recorded in our references; the requirement is SNAP, not blend | snap: `camera_cut` (rot > 14 deg, or move > 1 not a follow) or `logic_cut` (game cut, screen switch, time backwards) lets the older lists go |
+| Pairable-ness metric | 98% of vertices paired | `interp.matched` / `interp.polygons` (polygons placed between, of all), `interp.jumped`, `interp.effects` |
+
+**What this means for jobs 7-8 (the interpolation spike):** our pairing + snap-on-cut machinery ALREADY
+exists (g3d_interp + gpu_present's logic_list/logic_cut/camera_cut); job 7 is to expose it on the
+Switch window thread behind `frame_interp` and report `interp: X% pairable` from `interp.matched /
+interp.polygons`. Two rows to settle before building: (a) confirm the Vita's snap-on-mismatch from their
+source (our refs omit it) -- ours already snaps; (b) decide whether scrolling textures should interpolate
+in position like the Vita (ours currently snaps texcoords to the newer).
+
+### 6 Dec — the extra jobs 5–8, done (one line each; all behind flags, gates PASS, not deployed)
+- **Job 5 `reuse2d` (`257ee07a`, default on):** gated the existing `engine_same` 2D reuse + a `reuse2d: N of M frames
+  reused` log. `off` = force the compose (the "if in doubt, compose" A/B). Look for `reuse2d: N of M` (`off` → `0 of M`).
+- **Job 6 (`1dd246e3`, read-only):** the Vita's model-by-model pairing vs ours — table above. Two rows open (Vita's
+  snap-on-mismatch; scrolling textures in position).
+- **Job 7 `frame_interp` (`32dbb735`, data only):** the Switch window thread keeps prev+current `list3d`, pairs with
+  `g3d_interp`'s rule, logs `interp: X% pairable`. Discards the blend; draws nothing new. Look for `interp: X% pairable`.
+- **Job 8 `present60` (`8299f07f`):** frame doubling — `khdays_present_again()` re-shows the last finished picture on
+  each VBlank no new frame came for. Look for the `present:` pacing log reaching 60 with unchanged visuals.
+- Session report with the full baseline, the bottleneck pivot and the 16.7 ms budget table: `docs/GPU_ROADMAP_SESSION_REPORT.md` (`e8b2d903`).
+
+### 6 Dec — GPU skinning for mod models: kernel + data layer (increments 1-2 of 3), not run yet
+Job card: move the mod models' per-frame CPU skin+clip (`skin_vertices`, `khdays_g3d_clip_polygon`) to a
+GPU compute kernel so world swaps become possible. Before number (KHDAYS_PROFILE, :4654): **2.19 ms avg
+per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active CPU.
+- **Increment 1 (`15943fa6`):** `port/shaders/skin.comp.hlsl` rewritten on ByteAddressBuffer raw reads
+  (math untouched, line-by-line vs `skin_vertices`), `cs_main` entry, `[[vk::binding(N,set)]]` pins;
+  `skin_cs.h` via glslang (no dxc here; DXIL omitted, documented in the header); uam GLSL via
+  `gen-switch-compute.py skin`; `skin.comp` in KHDAYS_GPU_SHADERS. Nothing dispatched it yet.
+- **Increment 2 (`f6bc7a46`):** `skin_deko3d.c/.h` — meshes registered at model load (neutral verts +
+  indices uploaded once, keyed by the `Mesh*` models keep for the session), each draw's palette + the
+  kernel's 528-byte Params blob (offsets = skin.comp.hlsl's header, single source of truth) dispatched in
+  the frame's own command buffer. Requests travel game→window thread by list3d serial (sealed at
+  `show_list` via `khdays_host_models_shown`; `KhdaysG3dList`/frame package wire formats untouched).
+  `[graphics] gpu_skinning` (settings.ini): 0 off (default, byte-for-byte old behaviour), 1 on, 2
+  validate. The kernel's own GPU span = the stamps block's 7th/8th timestamps. Every 300 collected
+  frames logs `gpu_skinning: N meshes, V vertices, GPU X ms, CPU saved Y ms` (saved is honestly 0.00
+  until the skinned draws land). validate diffs the kernel's clip rows (10 floats, 1e-3 + 1e-4 x
+  tolerance) and past_sides bytes against the CPU's, logging counts + worst delta.
+- Kernel fix in 2: the shininess table reads 32 aligned dwords (Load() reads whole dwords; 128 byte
+  loads would have been unaligned). Regenerated skin_cs.h + GLSL after.
+- Build: tls-check PASS (301 sites), dksh-check PASS (64 modules), bindings-check PASS, NRO built.
+- **Increment 3 (skinned draws) parked until the kernel is hardware-validated** (agreed): the CPU's
+  skin+clip output doubles as `pre_verts`, which `g3d_interp` (window thread, fi path) lerps between
+  captures and re-clips via `khdays_g3d_finish` per shown frame — so "the CPU skip/clip loop unneeded"
+  needs a skinned-draw record (KHDAYS_G3D_SKINNED, keeps draw/occurrence/ordinal for frame matching)
+  feeding BOTH native3d (kernel's clip-space rows straight to SV_Position, hardware clipping; a slot
+  pair + frame alpha lerped in the vs = the CPU's position lerp exactly) and interpolation. Conservative
+  scope agreed: opaque non-shadow non-sky non-clip-owner meshes first; translucent (per-polygon Y-sort),
+  shadows (need CPU positions), coat clip volumes and sky depth tricks keep the CPU path.
+- **What needs hardware test:** (1) `gpu_skinning = validate` in play: the `gpu_skinning: validate:` line
+  must show 0 differing vertices (worst delta under 1.0 x tolerance) — the kernel's skin+light+proj math
+  vs the CPU's; (2) `gpu_skinning = on`: no visual change (the CPU still draws), the GPU ms number in
+  the `gpu_skinning:` line, no dispatch drops; (3) mod-model-heavy scenes (HD Keyblades installed) for
+  the arena sizes (96 MB neutral / 24 MB out) and the `no room` logs.

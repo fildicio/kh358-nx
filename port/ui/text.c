@@ -115,6 +115,7 @@ typedef struct Canvas {
     int in_vram;          /* VRAM holds what its transfers put there */
     KhdaysRef copy_owner; /* Allocation containing a copied resource's character data. */
     int copied;           /* A full RAM copy retains commands without a DS canvas object. */
+    int orphaned; /* copied because its DS canvas object went to another buffer: it may come back */
     int detached;         /* original DS canvas buffer is gone; VRAM snapshot still valid */
     int hd_reported;      /* trace the first successful HD overlay */
     int hd_last_state;    /* diagnostic: -1 unknown, 0 fallback, 1 HD */
@@ -126,6 +127,8 @@ typedef struct Canvas {
     int said_shown; /* the trace: 1 reported where it is shown, 2 reported that it is not */
     int said_obj;   /* the trace: reported that it was loaded into the sprites' characters */
     uint32_t diag_key; /* text_diag: what it last reported of this canvas (0: nothing yet) */
+    unsigned diag_why[8]; /* text_diag: glyphs recorded [0], and each capture_glyph fallback's count [1..7] */
+    unsigned diag_clears; /* text_diag: ClearContinuous calls */
     char id[48];
     GlyphOp *ops;
     int op_count, op_room, ops_disabled;
@@ -626,6 +629,29 @@ static Canvas *new_canvas(KhdaysRef ref, KhdaysRef buffer, int width, int height
     return c;
 }
 
+/* The game reuses one DS canvas object for several buffers (the field dialog box's object draws a
+ * 64x2 line, a 30x4 box and an 8x24 list in turn). A canvas whose object went to another buffer
+ * keeps its glyphs, found again by its buffer, while that buffer lives (khdays_ui_text_freed):
+ * else the object's return to it made a new canvas from the drawn pixels, without glyphs (DS text). */
+static int orphan(Canvas *c)
+{
+    static int said;
+    if (c->detached || c->copied || !c->op_count || c->ops_disabled)
+        return 0;
+    for (int i = 0; i < canvas_count; ++i)
+        if (&canvases[i] != c && !canvases[i].detached && canvases[i].buffer == c->buffer)
+            return 0;
+    if (said < 20) {
+        ++said;
+        say("canvas %08x keeps %d glyphs in its buffer %08x (%dx%d) while its object draws elsewhere", c->cc,
+            c->op_count, c->buffer, c->area_w, c->area_h);
+    }
+    c->cc = 0;
+    c->copied = c->orphaned = 1;
+    c->copy_owner = c->buffer;
+    return 1;
+}
+
 /* The canvas for the game's structure at `cc_host`: made the first time, and
  * made again when its buffer or its size changed. */
 static Canvas *canvas_of(const void *cc_host, const char *made_by)
@@ -641,7 +667,8 @@ static Canvas *canvas_of(const void *cc_host, const char *made_by)
     Canvas *c = find(ref);
     if (c != NULL && (c->buffer != cc->char_base || c->area_w != cc->area_width || c->area_h != cc->area_height ||
                       c->bpp != bpp || c->param != (int)cc->param)) {
-        detach_or_forget(c);
+        if (c->buffer == cc->char_base || !orphan(c))
+            detach_or_forget(c);
         c = NULL;
     }
     if (c == NULL) {
@@ -650,8 +677,18 @@ static Canvas *canvas_of(const void *cc_host, const char *made_by)
             if (copy->copied && !copy->detached && copy->buffer == cc->char_base && copy->area_w == cc->area_width &&
                 copy->area_h == cc->area_height && copy->bpp == bpp && copy->param == (int)cc->param) {
                 copy->cc = ref;
-                copy->copied = 0;
+                copy->copied = copy->orphaned = 0;
                 return copy;
+            }
+        }
+        /* an orphan whose memory this canvas now uses is stale */
+        for (int i = 0; i < canvas_count; ++i) {
+            Canvas *o = &canvases[i];
+            if (o->orphaned && !o->detached && o->buffer < end && cc->char_base < (uint64_t)o->buffer + o->bytes) {
+                const int kept = o->pending || o->in_vram;
+                detach_or_forget(o);
+                if (!kept)
+                    --i; /* forget() moved the final entry into this slot */
             }
         }
         c = new_canvas(ref, cc->char_base, cc->area_width, cc->area_height, bpp, (int)cc->param, made_by);
@@ -1343,6 +1380,7 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     if ((c->information || pickup || notice) && !path)
         path = "";
     if ((!hd_enabled() && !c->information && !pickup && !notice) || !path || !font || !glyph || c->ops_disabled) {
+        ++c->diag_why[1];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1351,11 +1389,13 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     const uint32_t *g = (const uint32_t *)glyph;
     const uint32_t info_ref = *(const uint32_t *)font;
     if (!info_ref || !g[0]) {
+        ++c->diag_why[2];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
     const uint32_t table_ref = *(const uint32_t *)((const uint8_t *)KHDAYS_W(info_ref) + 8);
     if (!table_ref) {
+        ++c->diag_why[3];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1363,6 +1403,7 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     const uint32_t stride = table[2] | (uint32_t)table[3] << 8;
     const uint32_t start = table_ref + 8u;
     if (!stride || g[1] < start || (g[1] - start) % stride != 0) {
+        ++c->diag_why[4];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1376,10 +1417,12 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     int piece = 0;
     const int button = !native || small ? glyph_button(font, index, &piece) : KHDAYS_BUTTON_NONE;
     if (native && !button && ((!fitted && !layout_pending && !c->information && !pickup && !notice) || !small)) {
+        ++c->diag_why[5];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
     if (!table[0] || !table[1]) {
+        ++c->diag_why[6];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1479,14 +1522,17 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
         }
     }
     if (record(c, &op)) {
+        ++c->diag_why[0];
         /* Observe the game's output, but leave the graphics plane untouched.
            No original glyph samples are inspected or used as an alpha mask. */
         const uint8_t *now = (const uint8_t *)KHDAYS_W(c->buffer);
         for (int py = y > 0 ? y : 0; py < y + table[1] && py < c->area_h * 8; ++py)
             for (int px = x > 0 ? x : 0; px < x + widths[1] && px < c->area_w * 8; ++px)
                 put_pixel(c, c->source, px, py, pixel(c, now, px, py));
-    } else
+    } else {
+        ++c->diag_why[7];
         fallback_glyph(c, font, glyph, x, y);
+    }
 }
 
 void khdays_ui_text_glyph(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
@@ -1502,6 +1548,7 @@ void khdays_ui_text_clear(const void *canvas, int cl)
     Canvas *c = canvas_of(canvas, "ClearContinuous");
     if (!c || c->scrolling)
         return;
+    ++c->diag_clears;
     c->command_cache = 0;
     memcpy(c->source, KHDAYS_W(c->buffer), c->bytes);
     memcpy(c->base, c->source, c->bytes);
@@ -1680,7 +1727,7 @@ void khdays_ui_text_memory_copy(const void *src_host, void *dst_host, unsigned i
         Canvas *c = &canvases[i];
         if (c->detached)
             continue;
-        if (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer)
+        if (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer && !orphan(c))
             continue;
         if ((uintptr_t)KHDAYS_W(c->buffer) == src && c->bytes == size)
             from = i;
@@ -2240,7 +2287,7 @@ static void chars_loaded(int engine, int bg, const void *src_host, uint32_t offs
     for (int i = 0; i < canvas_count; ++i) {
         Canvas *c = &canvases[i];
         if (mine == NULL && !c->detached && src >= c->buffer && src < c->buffer + c->bytes &&
-            (c->copied || ((const DsCanvas *)KHDAYS_W(c->cc))->char_base == c->buffer)) {
+            (c->copied || ((const DsCanvas *)KHDAYS_W(c->cc))->char_base == c->buffer || orphan(c))) {
             mine = c; /* (a canvas that was let go, whose memory is used again, no longer names it) */
         }
     }
@@ -3909,10 +3956,12 @@ static void text_diag(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int x, 
     c->diag_key = key;
     say("text_diag: canvas %08x engine %c BG%d vram +%u chars +%u %dx%d param %d detached %d hd %d: placed "
         "from cell %d,%d at %d,%d; glyphs %d (live %d, dead %d, partial %d); owned characters %d; cells on "
-        "screen %d; VRAM unlike its snapshot in %d bytes; extra %d",
+        "screen %d; VRAM unlike its snapshot in %d bytes; extra %d; ops %d, recorded %u, fallbacks %u/%u/%u/%u/%u/%u/%u, "
+        "clears %u",
         c->cc, c->engine ? 'B' : 'A', c->bg, c->vram, l->chars, c->area_w, c->area_h, c->param, c->detached,
         c->hd_image >= 0, ox, oy, x, y, c->display_count, live, dead, partial, owned, copies, stale_bytes,
-        c->extra != NULL);
+        c->extra != NULL, c->op_count, c->diag_why[0], c->diag_why[1], c->diag_why[2], c->diag_why[3],
+        c->diag_why[4], c->diag_why[5], c->diag_why[6], c->diag_why[7], c->diag_clears);
 }
 
 static void emit(void)
@@ -3938,7 +3987,8 @@ static void emit(void)
         int ox, oy, lw, lh, x, y;
         c->probe_placed = 0; /* until display_layer places it below; every 'continue' emits nothing */
         if (!c->in_vram && !c->pending) {
-            if (c->detached || (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer)) {
+            if (c->detached ||
+                (!c->copied && ((const DsCanvas *)KHDAYS_W(c->cc))->char_base != c->buffer && !orphan(c))) {
                 forget(c); /* let go, and no longer in VRAM */
                 --i;
             }

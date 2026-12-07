@@ -918,6 +918,16 @@ void khdays_g3d_material(KhdaysG3dMaterial *out)
 
 /* normal()'s steps, in floats: the lights' vectors and colours, the
  * material's colours and the shininess table as they are now. */
+/* The lights now, read whole (g3d.h KhdaysG3dLights): the GPU skinning kernel takes them. */
+void khdays_g3d_lights(KhdaysG3dLights *out)
+{
+    memcpy(out->light_vec, g.light_vec, sizeof(g.light_vec));
+    memcpy(out->half_vec, g.half_vec, sizeof(g.half_vec));
+    memcpy(out->light_color, g.light_color, sizeof(g.light_color));
+    out->shininess_on = g.shininess_on;
+    memcpy(out->shininess, g.shininess, sizeof(g.shininess));
+}
+
 void khdays_g3d_light(const KhdaysG3dMaterial *m, const float n[3], float rgb[3])
 {
     float color[3];
@@ -1151,6 +1161,12 @@ int khdays_g3d_replay_take(KhdaysG3dReplay *r)
     if (npolys < 0 || nverts < 0 || npre < 0 || npre_verts < 0) {
         return 0;
     }
+    for (int32_t i = r->pre_base; i < building->npre; ++i) {
+        if (building->pre[i].flags & KHDAYS_G3D_SKINNED) {
+            return 0; /* a GPU-skinned mesh's rows are the kernel's, not the list's: the draw is not kept
+                       * (models.cpp does not offer such a draw for keeping, in fact) */
+        }
+    }
     if (npolys > 0) {
         KhdaysG3dPolygon *polys = (KhdaysG3dPolygon *)realloc(r->polys, (size_t)npolys * sizeof(*polys));
         if (polys == NULL) {
@@ -1330,6 +1346,64 @@ void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons)
     }
 }
 
+/* One triangle of a mod's model, skinned by the GPU (g3d.h): one record for the draw instead of
+ * khdays_g3d_mod_polygon's, its rows the kernel's (KHDAYS_G3D_SKINNED) instead of the list's. Each
+ * record takes the triangle's place in the draw's ordinal stream exactly as record_pre would give a
+ * polygon its (khdays_g3d_mod_polygon's path), so what comes after the mesh keeps its place whether
+ * the mesh is skinned here or on the CPU. */
+int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent_, int sky)
+{
+    return g.draw != 0 && !g.marker && !g.clip_owner && !g.hud && !g.tinted && sky == 0 && !translucent_ &&
+           !translucent(attr, 0);
+}
+
+int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement)
+{
+    Polygon what;
+    KhdaysG3dPreInfo *info;
+    if (row <= 0 || g.draw == 0 || !faded(&attr)) {
+        return 0;
+    }
+    if (!pre_reserve(building, building->npre + 1, building->npre_verts) ||
+        !khdays_g3d_list_reserve(building, building->npolys + 1, building->nverts)) {
+        missing(MISSING_MEMORY, "no memory for a list's polygons (the ones that do not fit are left out)");
+        return 0;
+    }
+    memset(&what, 0, sizeof(what));
+    what.attr = attr;
+    what.tex = replacement >= 0 ? tex : 0;
+    what.flags = KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED;
+    what.replacement = replacement;
+    what.translucent = 0; /* the translucent ones are not skinned here (skinned_ok) */
+    what.first = row;     /* the skin output's rows, not the list's verts */
+    what.count = 3;
+    info = &building->pre_info[building->npre];
+    building->pre[building->npre] = what;
+    ++building->npre;
+    info->draw = g.draw;
+    info->occurrence = g.occurrence;
+    info->ordinal = g.draw_ordinal++;
+    memcpy(info->viewport, g.viewport, 4);
+    info->widen = g.widen;
+    /* the drawn list's record too, as finish_body makes it from the pre record (mod_polygon's
+     * finish_mod_polygon adds the CPU's at record time): without it nothing draws the rows */
+    {
+        Polygon *p = &building->polys[building->npolys++];
+        *p = what;
+        p->ymin = 0.0f;
+        p->ymax = 192.0f;
+    }
+    return 1;
+}
+
+void khdays_g3d_mod_viewport(float viewport[4])
+{
+    viewport[0] = (float)g.viewport[0];
+    viewport[1] = (float)g.viewport[1];
+    viewport[2] = (float)(g.viewport[2] - g.viewport[0] + 1);
+    viewport[3] = (float)(g.viewport[3] - g.viewport[1] + 1);
+}
+
 void khdays_g3d_effect_polygon(const KhdaysG3dClipVertex *v, int n, int32_t replacement, uint32_t gs_alpha,
                                uint32_t effect_flags)
 {
@@ -1491,6 +1565,19 @@ static int finish_body(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vert
     out->widen = from->widen;
     for (int32_t i = 0; i < from->npre; ++i) {
         const Polygon *in = &from->pre[i];
+        if (in->flags & KHDAYS_G3D_SKINNED) {
+            /* the GPU-skinned triangle: its rows are the skin kernel's output (KHDAYS_G3D_SKINNED),
+             * already finished there (the viewport placed, the backface rule applied) -- nothing
+             * clipped or placed here. ymin/ymax span the screen: the rows' own places are the draw's
+             * (native3d.hlsl's edge_at finds the first and last row from them). */
+            if (khdays_g3d_list_reserve(out, out->npolys + 1, out->nverts)) {
+                Polygon *p = &out->polys[out->npolys++];
+                *p = *in;
+                p->ymin = 0.0f;
+                p->ymax = 192.0f; /* the DS's screen: always in it (its rows' places are the draws') */
+            }
+            continue;
+        }
         if (in->flags & KHDAYS_G3D_MOD) {
             KhdaysG3dClipVertex v[4];
             memcpy(v, &source[in->first], sizeof(KhdaysG3dPreVertex) * (size_t)in->count);

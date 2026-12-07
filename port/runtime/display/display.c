@@ -624,6 +624,9 @@ static int show_list(void)
         const u32 scene = *(const volatile u32 *)KHDAYS_W(0x0204bdb0);
         khdays_textures_shown(khdays_g3d_shown());
         ++list3d_serial;
+        /* the GPU skinning's requests sent while the list was built belong to this serial now
+         * (host.h khdays_host_models_shown) */
+        khdays_host_models_shown();
         list3d_time = khdays_events_vblank_time();
         list3d_cut = scene != list3d_scene;
         list3d_scene = scene;

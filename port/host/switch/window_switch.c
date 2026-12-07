@@ -9,6 +9,7 @@
 #include "../movies/movie_hd.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
+#include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "../../runtime/input/input.h"
 #include "../../runtime/core/events.h"
@@ -462,7 +463,10 @@ static void *window_thread(void *unused)
                     composed_worst = cost;
                 }
             }
-            ++presents;
+            /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
+            if (!khdays_switch_settings()->present60 || khdays_present_again()) {
+                ++presents;
+            }
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
             pthread_mutex_lock(&frame_lock);
@@ -476,8 +480,15 @@ static void *window_thread(void *unused)
         } else {
             /* a tenth of a second; 5 ms while the hitch sampler watches, a frame stuck past 30 ms
              * is one no package wakes this thread for */
-            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->session_log &&
-                                                         !khdays_switch_sys_diagnostics() ? 5 : 100);
+            /* present60 looks every 4 ms, so a display VBlank no picture went out for is caught early in it */
+            khdays_switch_sys_event_wait(frame_ready, khdays_switch_settings()->present60 ? 4
+                                                      : khdays_switch_settings()->session_log &&
+                                                                !khdays_switch_sys_diagnostics()
+                                                            ? 5
+                                                            : 100);
+            if (khdays_switch_settings()->present60 && khdays_present_again()) {
+                ++presents; /* job 8: this VBlank's one picture, the pending new one or the last again */
+            }
             if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH) && seconds_now() - package_at >= 0.1) {
                 package_at = seconds_now();
                 /* no package for that long (a load, a pause): the picture the pipeline holds
@@ -671,6 +682,40 @@ int khdays_host_frame_scale(void)
         return khdays_onescreen_switch_hd_scale();
     }
     return 1;
+}
+
+/* GPU skinning (host.h): the kernel's work, skin_deko3d.c. The calls are the game thread's (models.cpp
+ * and its model loads); 0 tells the caller to skin on the CPU as always. */
+int khdays_host_gpu_skinning(void)
+{
+    return khdays_switch_settings()->gpu_skinning;
+}
+
+int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
+                              int32_t triangles)
+{
+    return khdays_skin_nx_register(mesh, neutral, vertices, indices, triangles);
+}
+
+int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
+                             const void *proj, const void *material, const void *lights, float side_x, float side_y,
+                             float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
+                             int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
+                             int32_t vertices, int32_t triangles, const float viewport[4], uint32_t draw_attr)
+{
+    return khdays_skin_nx_request(mesh, palette, joints, unskinned, proj, material, lights, side_x, side_y, offset_x,
+                                  offset_y, tex_w, tex_h, lit, cull, sky, vertex_alpha_blended, unlit_rgb, reference,
+                                  vertices, triangles, viewport, draw_attr);
+}
+
+void khdays_host_gpu_skin_saved(double cpu_ms, int32_t vertices)
+{
+    khdays_skin_nx_cpu_sample(cpu_ms, vertices);
+}
+
+void khdays_host_models_shown(void)
+{
+    khdays_skin_nx_shown();
 }
 
 int khdays_host_graphics_flags(void)

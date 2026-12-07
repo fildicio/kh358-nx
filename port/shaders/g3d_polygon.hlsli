@@ -16,6 +16,7 @@
 #endif
 
 static const uint G3D_MOD = 4u; // gfx/g3d.h KHDAYS_G3D_MOD: a mod's model's polygon
+static const uint G3D_SKINNED = 0x10000000u; // gfx/g3d.h KHDAYS_G3D_SKINNED: its rows are the skin output's, placed by the kernel
 // gfx/g3d.h KHDAYS_G3D_EFFECT*: a KINGDOM HEARTS II effect's triangle, blended as the GS's ALPHA byte in its pltt
 static const uint G3D_EFFECT = 0x1000000u;
 static const uint G3D_EFFECT_DEPTH_WRITE = 0x2000000u;

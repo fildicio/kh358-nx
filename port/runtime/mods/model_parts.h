@@ -205,6 +205,19 @@ struct Mesh {
     bool boxed = false;
     std::uint32_t box_joint = kNoJoint;
     std::array<float, 3> box_low{0.0F, 0.0F, 0.0F}, box_high{0.0F, 0.0F, 0.0F};
+    // a mesh whose vertices follow several joints (boxed stays false; the room culling keeps the
+    // single-joint box above exactly as it is): a box per joint round the rest-pose positions of the
+    // vertices with weight > 0 on it (the space its skin matrix maps from, as the one-joint box above),
+    // for the GPU skinning's safe box (models.cpp gpu_safe_box). Every skinned vertex is then a convex
+    // mix of points within the transformed boxes -- weights_ok is the convexity's condition (box_meshes:
+    // every vertex's weights >= 0 and summing to 1, +-1e-3); a mesh whose weights are not so has no
+    // boxes and skins on the CPU (the tally's "weights")
+    struct JointBox {
+        std::uint32_t joint = kNoJoint; /* kNoJoint: the unskinned transform's own (a weight naming none) */
+        std::array<float, 3> low{0.0F, 0.0F, 0.0F}, high{0.0F, 0.0F, 0.0F};
+    };
+    std::vector<JointBox> joint_boxes;
+    bool weights_ok = true;
     std::uint32_t drawn_triangles = 0;
 };
 

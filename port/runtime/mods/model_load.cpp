@@ -3,6 +3,9 @@
 #include "model_parts.h"
 #include "../core/phases.h"
 #include "../../gfx/mips.h"
+extern "C" {
+#include "../../host/app/host.h" // GPU skinning (khdays_host_gpu_skin_mesh)
+}
 
 #include <algorithm>
 #include <atomic>
@@ -1197,6 +1200,54 @@ void box_meshes(Model &model)
             mesh.box_joint = joint;
             first = false;
         }
+        // several joints (boxed above left false): a box per joint, round the rest-pose positions of the
+        // vertices with weight > 0 on it (the GPU skinning's safe box, models.cpp gpu_safe_box). The
+        // convexity it relies on needs the weights taking part as a mix: all >= 0 and summing to 1
+        // (+-1e-3). A mesh whose weights are not so gets no boxes and skins on the CPU (tally's "weights")
+        if (!mesh.boxed && mesh.sky == 0 && !mesh.vertices.empty()) {
+            mesh.weights_ok = true;
+            for (const auto &v : mesh.vertices) {
+                float total = 0.0F;
+                for (std::size_t w = 0; w < 4; ++w) {
+                    if (v.weights[w] < 0.0F) {
+                        mesh.weights_ok = false;
+                        break;
+                    }
+                    total += v.weights[w];
+                }
+                if (!mesh.weights_ok || !(std::fabs(total - 1.0F) <= 1e-3F)) {
+                    mesh.weights_ok = false;
+                    break;
+                }
+            }
+            if (mesh.weights_ok) {
+                for (const auto &v : mesh.vertices) {
+                    for (std::size_t w = 0; w < 4; ++w) {
+                        if (v.weights[w] <= 0.0F)
+                            continue;
+                        const std::uint32_t joint = v.joints[w] < model.joints.size() ? v.joints[w] : Mesh::kNoJoint;
+                        Mesh::JointBox *box = nullptr;
+                        for (auto &b : mesh.joint_boxes) {
+                            if (b.joint == joint) {
+                                box = &b;
+                                break;
+                            }
+                        }
+                        if (box == nullptr) {
+                            mesh.joint_boxes.push_back({});
+                            box = &mesh.joint_boxes.back();
+                            box->joint = joint;
+                            box->low = box->high = v.position;
+                        } else {
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                box->low[c] = std::fmin(box->low[c], v.position[c]);
+                                box->high[c] = std::fmax(box->high[c], v.position[c]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         mesh.drawn_triangles = 0;
         for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
             uint32_t attr = 0;
@@ -1469,6 +1520,27 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
     return model;
 }
 
+/* GPU skinning (host.h): each mesh's neutral vertices uploaded once, when its model is ready -- load()'s and
+ * load_ahead's (a worker's build) alike. The layout is skin.comp's byte contract (port/shaders/skin.comp.hlsl)
+ * -- kept true by these asserts. */
+static void gpu_skin_register(const Model &model)
+{
+    static_assert(sizeof(khdays::assets::NeutralVertex) == 68, "skin.comp: NeutralVertex is 68 bytes");
+    static_assert(offsetof(khdays::assets::NeutralVertex, position) == 0, "skin.comp: position at 0");
+    static_assert(offsetof(khdays::assets::NeutralVertex, texcoord) == 12, "skin.comp: texcoord at 12");
+    static_assert(offsetof(khdays::assets::NeutralVertex, color) == 20, "skin.comp: color at 20");
+    static_assert(offsetof(khdays::assets::NeutralVertex, normal) == 24, "skin.comp: normal at 24");
+    static_assert(offsetof(khdays::assets::NeutralVertex, joints) == 36, "skin.comp: joints at 36");
+    static_assert(offsetof(khdays::assets::NeutralVertex, weights) == 52, "skin.comp: weights at 52");
+    if (khdays_host_gpu_skinning() != 0) {
+        for (const auto &mesh : model.meshes) {
+            if (!khdays_host_gpu_skin_mesh(&mesh, mesh.vertices.data(), static_cast<int32_t>(mesh.vertices.size()),
+                                           mesh.indices.data(), static_cast<int32_t>(mesh.indices.size() / 3U)))
+                break; /* out of GPU room: this and the rest skin on the CPU as before */
+        }
+    }
+}
+
 // A model built on a worker (load_ahead): the game's thread reads the game's model, the worker the rest.
 struct Build {
     std::string name, path;
@@ -1552,6 +1624,8 @@ bool load_ahead(const std::string &key, const std::string &name, const std::stri
         return false;
     out = std::move(it->second->model);
     builds.erase(it);
+    if (out)
+        gpu_skin_register(*out); /* the game's thread, as load()'s */
     return true;
 }
 
@@ -1570,6 +1644,7 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         return nullptr;
     laps.lap("file");
     model = finish_load(std::move(model), loading, laps);
+    gpu_skin_register(*model);
     const double total = std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count();
     if (total >= 100.0)
         khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, laps.steps.c_str());

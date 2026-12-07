@@ -6,6 +6,7 @@
 #include "../gfx/g3d.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static int failures;
 
@@ -222,6 +223,31 @@ static void tinted(void)
     CHECK(l->npolys == 1 && l->verts[l->polys[0].first].r == 31.0f);
 }
 
+/* A GPU-skinned triangle (khdays_g3d_mod_skinned) is in the drawn list, as finish rebuilds it from the
+ * pre record: missing there, the native 3D never drew the kernel's rows (Roxas vanished). */
+static void skinned_drawn(void)
+{
+    static const int resource = 0;
+    khdays_g3d_reset();
+    khdays_g3d_draw_begin(&resource);
+    CHECK(khdays_g3d_mod_skinned(40, BOTH_SIDES, 0, 3));
+    khdays_g3d_draw_end();
+    const uint32_t swap = 0;
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *l = khdays_g3d_shown();
+    CHECK(l != NULL && l->npre == 1 && l->npolys == 1);
+    if (l == NULL || l->npolys != 1)
+        return;
+    const KhdaysG3dPolygon *p = &l->polys[0];
+    CHECK((p->flags & KHDAYS_G3D_SKINNED) && p->first == 40 && p->count == 3 && p->replacement == 3);
+    CHECK(p->ymin == 0.0f && p->ymax == 192.0f);
+    KhdaysG3dList replay = {0};
+    CHECK(khdays_g3d_finish(l, NULL, &replay));
+    CHECK(replay.npolys == 1 && memcmp(&replay.polys[0], p, sizeof(*p)) == 0);
+    khdays_g3d_list_free(&replay);
+}
+
 int main(void)
 {
     khdays_g3d_reset();
@@ -288,6 +314,7 @@ int main(void)
     effect_keys();
     banked_pltt();
     tinted();
+    skinned_drawn();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

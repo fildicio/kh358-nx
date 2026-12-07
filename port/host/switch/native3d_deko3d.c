@@ -19,6 +19,7 @@
 #include "../../runtime/menus/camp.h"
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
+#include "skin_deko3d.h" /* KHDAYS_G3D_SKINNED draws read the kernel's rows (khdays_skin_nx_arena) */
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
@@ -156,6 +157,8 @@ typedef struct Draw {
     int key;               /* the polygon state's, or CLEAR_* */
     uint8_t reference;     /* the stencil's */
     uint8_t alone;         /* no other polygon joins it */
+    uint8_t skinned;       /* KHDAYS_G3D_SKINNED's polygons: their rows are the skin output's (its arena
+                            * bound as the vertices while they draw, record below), not the list's */
 } Draw;
 static uint32_t *corners;
 static uint32_t corner_count, corner_room;
@@ -544,7 +547,7 @@ static int corners_for(uint32_t more)
     return 1;
 }
 
-static Draw *new_draw(int key, uint8_t reference, int alone)
+static Draw *new_draw(int key, uint8_t reference, int alone, int skinned)
 {
     Draw *d;
     if (draw_count == draw_room) {
@@ -562,6 +565,7 @@ static Draw *new_draw(int key, uint8_t reference, int alone)
     d->key = key;
     d->reference = reference;
     d->alone = (uint8_t)alone;
+    d->skinned = (uint8_t)skinned;
     return d;
 }
 
@@ -570,12 +574,13 @@ enum { PIXELS_ALL, PIXELS_OPAQUE, PIXELS_TRANSLUCENT };
 static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key, uint8_t reference, int alone)
 {
     const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
+    const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
     Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
     if (!corners_for(n)) {
         return fail_here(__LINE__);
     }
-    if (d == NULL || d->key != key || d->reference != reference || d->alone || alone) {
-        d = new_draw(key, reference, alone);
+    if (d == NULL || d->key != key || d->reference != reference || d->alone || alone || d->skinned != skinned) {
+        d = new_draw(key, reference, alone, skinned);
         if (d == NULL) {
             return fail_here(__LINE__);
         }
@@ -962,15 +967,18 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     run_count = 0;
     khdays_native3d_nx_once = 0;
     khdays_native3d_nx_runs = 0;
-    if (count > ds_slot_room) {
-        uint32_t *grown = (uint32_t *)realloc(ds_slot, (size_t)count * 2u * sizeof(uint32_t));
+    /* the ds slots' words a polygon each (native3d_hd.hlsl reads them by the polygon's index): room for
+     * every polygon, the ones past `count`'s split included (a KHDAYS_G3D_SKINNED one draws natively
+     * wherever the sort left it) */
+    if (list->npolys > ds_slot_room) {
+        uint32_t *grown = (uint32_t *)realloc(ds_slot, (size_t)list->npolys * 2u * sizeof(uint32_t));
         if (grown == NULL) {
             return fail_here(__LINE__);
         }
         ds_slot = grown;
-        ds_slot_room = count * 2;
+        ds_slot_room = list->npolys * 2;
     }
-    memset(ds_slot, 0xff, (size_t)count * sizeof(uint32_t)); /* NO_SLOT */
+    memset(ds_slot, 0xff, (size_t)list->npolys * sizeof(uint32_t)); /* NO_SLOT */
     ds_jobs = 0u;
     ds_total = 0u;
     ds_misses = 0u;
@@ -979,12 +987,18 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         const uint32_t attr = list->polys[i].attr;
         shadows |= ((attr >> 4) & 3u) == 3u && ((attr >> 24) & 63u) != 0u;
     }
-    for (int i = 0; i < count; ++i) {
+    for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
         const uint32_t attr = p->attr, mode = (attr >> 4) & 3u, id = (attr >> 24) & 63u, alpha = (attr >> 16) & 31u;
         const uint32_t format = (p->tex >> 26) & 7u;
         const int textured = format != 0u && (disp3dcnt & 1u) != 0u;
         const int marker = (p->flags & KHDAYS_G3D_MARKER) != 0;
+        /* a GPU-skinned triangle's rows are the skin output's, wherever the sort left the polygon: drawn
+         * natively even past `count`'s split (raster3d leaves it out: raster3d_deko3d.c's left_out) */
+        const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
+        if (i >= count && !skinned) {
+            continue;
+        }
         const int depth_test = marker ? DEPTH_ALWAYS : (attr & 0x4000u) ? DEPTH_EQUAL : DEPTH_LESS;
         const int z = zbuffer && (depth_test != DEPTH_EQUAL || zcull);
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
@@ -1021,8 +1035,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         if (p->flags & hidden) {
             continue;
         }
-        if (p->count < 1 || p->first < 0 || p->first > list->nverts - p->count || p->ymax < 0.0f ||
-            p->ymin >= (float)KHDAYS_FRAME_H) {
+        if (p->count < 1 || p->first < 0 || (!skinned && p->first > list->nverts - p->count) ||
+            (skinned && p->count != 3) || p->ymax < 0.0f || p->ymin >= (float)KHDAYS_FRAME_H) {
             continue;
         }
         if (p->count < 3) {
@@ -1050,8 +1064,10 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         }
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
+            /* hd_3d_once looks at the rows' alpha in the list (no_translucent_pixels): a skinned
+             * triangle's are the kernel's, so it is drawn as with hd_3d_once off (both passes) */
             const int once =
-                khdays_switch_settings()->hd_3d_once && list->npolys > KHDAYS_NX_LEVER_POLYS &&
+                !skinned && khdays_switch_settings()->hd_3d_once && list->npolys > KHDAYS_NX_LEVER_POLYS &&
                 no_translucent_pixels(list, p, textured, format, mode);
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
@@ -1066,7 +1082,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             return fail_here(__LINE__);
         }
         if (mode == 3u && id == 0u) {
-            if (!masks && new_draw(CLEAR_MASKS, 0, 1) == NULL) {
+            if (!masks && new_draw(CLEAR_MASKS, 0, 1, 0) == NULL) {
                 return fail_here(__LINE__);
             }
             masks = 1;
@@ -1077,7 +1093,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         }
         masks = 0;
         if (marker && !markers) {
-            if (new_draw(CLEAR_TRANSLUCENT, 0, 1) == NULL) {
+            if (new_draw(CLEAR_TRANSLUCENT, 0, 1, 0) == NULL) {
                 return fail_here(__LINE__);
             }
             markers = 1;
@@ -1171,14 +1187,16 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
         }
         return fail_here(__LINE__);
     }
-    /* the corners, then a word a polygon for native3d_hd.hlsl's ds_slots */
+    /* the corners, then a word a polygon for native3d_hd.hlsl's ds_slots (every polygon: a skinned one's
+     * index may pass `count`'s split) */
     bytes = corner_count * 2u * (uint32_t)sizeof(uint32_t);
     n3.slots_at = ALIGN(bytes, 0x100u);
-    if (!corners_room(n3.slots_at + (uint32_t)(count > 0 ? count : 1) * 4u)) {
+    if (!corners_room(n3.slots_at + (uint32_t)(list->npolys > 0 ? list->npolys : 1) * 4u)) {
         return fail_here(__LINE__);
     }
     memcpy(dkMemBlockGetCpuAddr(n3.corners), corners, bytes);
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(n3.corners) + n3.slots_at, ds_slot, (size_t)count * sizeof(uint32_t));
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(n3.corners) + n3.slots_at, ds_slot,
+           (size_t)list->npolys * sizeof(uint32_t));
     /* the lean shader has no decode of its own: only when every DS polygon's texture is decoded */
     ds_lean = ds_decoding && frame->ds_lean != 0u && frame->ds_rgba != 0u && ds_misses == 0u && frame->ds_probe == 0u;
     if (ds_jobs > 0u) {
@@ -1265,6 +1283,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     State states[2];
     const State *was = NULL;
     int bound_key = 0x7fffffff, reference = -1;
+    int skinned_bound = 0; /* the vertices' slot: the list's rows, or the skin output's (skinned draws) */
     Params pr;
     memset(&pr, 0, sizeof(pr));
     pr.scale = (uint32_t)frame->scale;
@@ -1414,6 +1433,17 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         if (reference != (int)d->reference) {
             dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, was->write_mask, d->reference, was->compare_mask);
             reference = (int)d->reference;
+        }
+        /* a skinned draw reads its rows from the skin output (KHDAYS_G3D_SKINNED: khdays_skin_nx_arena),
+         * the vertices' slot rebound to the whole arena: the rows' numbers index it directly */
+        if ((int)d->skinned != skinned_bound) {
+            DkBufExtents rows = buffers[1];
+            if (d->skinned) {
+                khdays_skin_nx_arena(&rows.addr, &rows.size); /* the kernel's rows (records need it open) */
+            }
+            dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 1, &rows, 1);
+            dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 1, &rows, 1);
+            skinned_bound = d->skinned != 0;
         }
         if (d->key < 0) {
             dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);

@@ -445,3 +445,45 @@ Phase 3 — in parallel, cheap
 3: documentation items, not FPS), 60 fps / clocks (`gpu_mhz` withdrawn and `fast_clocks` closed by
 user rule; Perf lead 4 in the task file repeats it only because it looks like the cheapest lever
 on every log), per-layer caches (item 17) before step 2's verdict exists.
+
+### 6 Dec — GPU skinning (roadmap job 2): the contract extracted; the coupling that caps it, named
+- `skin_vertices` extracted (1276d78e, offline, gates PASS): draw()'s per-vertex skin/place/light loop is now one
+  named function — the contract the GPU skinning kernel matches (neutral vertex + skin matrices in, clip-space
+  `KhdaysG3dClipVertex` + the view sides it is past out) and the CPU fallback for shadows, clip volumes and
+  `[graphics] gpu3d off`. Behavior unchanged (extract-function refactor).
+- **The finding that reshapes the order:** GPU skinning is coupled to the DS 3D CPU pipeline. The skinned clip
+  verts feed four CPU consumers (sort `into_drawing_order_with`, interp `g3d_interp`, character shadows, clip
+  volumes). Skinning to the GPU alone either reads back (the pipeline stall eats the gain) or forces those four to
+  move too — which is job 3 (drop the DS 3D emulation). So the skinning CPU win is capped until job 3 lands; the
+  two are one combined GPU-3D path, built skinning-kernel-first.
+- **Reviewer corrections (each verified against the code):** the loop blends up to 4 glTF weights (not DS 1-joint)
+  and already skips zero weights (`models.cpp:1142-1144`), so no CPU micro-opt is left; and "3.5 ms" is an
+  estimate, not a measurement — the `skin` phase (`KHDAYS_PROFILE`, `present.log`) is ~1.28–3.3 ms/frame, scene-
+  dependent, and is the before/after line. Work is on its own branch `wip-gpu-3d` (was `wip-b2-alignment`).
+- Next: the GPU skinning kernel (native3d vertex shader skin→project→light) behind `hd_skin`, CPU path kept. Every
+  GPU stage is hardware-verified (no offline shader run); batched tests, no SD deploy while videos are tested.
+
+**Baseline measured (6 Dec hardware, `present.log`, build gpuskin-2de907bf — the "before" for job 2).** Run clean;
+the extraction held. `skin` phase: **2.19 ms avg per skinned model** (1.19–4.13 ms, 111 samples) = ~106–116 ms CPU
+per second; the game thread runs ~450 ms/sec (waits ~550 ms at the 30 fps cap), so skin ≈ **22–25 % of active CPU**,
+while the GPU whole-frame is only 6–15 ms. This confirms the bottleneck is CPU skinning — exactly what the GPU
+kernel removes. model pose 1.41, cloth 0.41 ms each. This number is the A/B line: the kernel is only worth it if it
+cuts it. Per-call = per skinned model (2–3 on screen ⇒ 2–3× per frame).
+
+### 6 Dec — GPU-perf roadmap's extra jobs 5–8 (the "measure, then build" spike toward 60 fps)
+The reviewer's pivot (measured, not assumed): **skinning is the biggest game-thread phase but the game thread is
+not the 60 fps bottleneck — the window/GPU path is.** From `hd: the GPU's own timeline`, a busy fight spans
+**28–31 ms** of GPU (2D ~10 + 3D ~9.5–12.6 + one-screen "picture" ~9.6, minus 2D∩3D overlap) — a 30 fps envelope,
+not 60. Biggest single lever = the one-screen picture pass (~9.6 ms flat). GPU skinning is **parked** (kernel kept at
+`c7fa7273`). All jobs below are behind a `settings.ini` flag, one commit each, gates PASS, **not deployed**.
+- **Job 5 `reuse2d` (on by default), `257ee07a`.** The 2D reuse already existed (`engine_same`); gated it behind
+  `reuse2d` (default ON so no regression; `off` = force the compose) + a `reuse2d: N of M frames reused` log.
+- **Job 6 (read-only), `1dd246e3`.** KH-DAYS-VITA pairs in-between 3D frames model-by-model (same type + texcoords,
+  nearest), skips particles, interpolates scrolling textures in position, blends on the HW VBlank counter (~98 %
+  verts). Comparison table in HANDOFF. Ours (`g3d_interp.c`) already snaps on cuts; two rows to settle before building.
+- **Job 7 `frame_interp` (data only), `32dbb735`.** The Switch window thread keeps prev+current `list3d`, pairs them
+  with `g3d_interp`'s rule, logs `interp: X% pairable` — measures whether interpolation is possible before building
+  it. The blended list is discarded; nothing new drawn. (`g3d_interp.c` was already in the Switch build.)
+- **Job 8 `present60`, `8299f07f`.** Frame doubling: the window thread re-presents the last finished picture on each
+  VBlank no new frame came for (`khdays_present_again()`), so a picture reaches the display at 60 with no visual
+  change (~0.25 ms GPU present). Watch the existing `present:` pacing log reach 60.

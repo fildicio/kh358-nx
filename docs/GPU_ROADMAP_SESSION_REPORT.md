@@ -162,3 +162,160 @@ all along. The cost scales almost purely with the % of complex (shape-heavy) til
 
 **Verdict (reviewer-accepted):** the backdrop lever is reverted (no gain → no extra code). The shape walk is
 the real cost; Job 5 sidesteps it with the 2D-overlay decomposition instead of making the picture faster.
+
+---
+
+## GPU Roadmap Session — Steps 1–5 + frame-gen groundwork (2026-07-07)
+
+For the 5-step frame-gen plan on `wip-gpu-3d` (LSFG is our implementation — job 5). Everything below
+is behind settings.ini flags **off by default**; nothing raises clocks.
+
+### 1. `ko_pixel` shape walk cut — `shape_cache` flag (off by default)
+
+The walk is per-texel and re-read: every one of a tile's 64 texels re-walks the tile's shapes, each
+field a `shapes` buffer round trip — `KO_SHAPE(i, w) = shapes.Load((shape_at(i) * KO_WORDS + w) * 4)`
+≈ 100+ loads per texel, all cached away inside one 8×8 tile. Cut: the tile's shapes' 20 words are read
+**once per tile** into `groupshared uint shape_words[1280]` (64 shapes max × KO_WORDS) before the
+barrier; `KO_SHAPE` reads the cached word. Bit-identical by construction: the cache stores the same
+words the load would return (guarded by `shape_cached`; past TILE_SHAPES or flag off, the walk reads
+the buffer exactly as before — same values, same order). All 64 threads reach the barrier (the fill is
+before the out-of-bounds early return — a divergent barrier once hung this GPU).
+
+Diff (`port/shaders/onescreen.hlsl`; GLSL regenerated via `port/tools/build_shaders.py` →
+`scripts/gen-switch-compute.py`, dxc 1.9.2609.5 — the version recorded in the generated headers,
+now runnable from this repo via `~/tools/dxc/shim-gpu/dxc`; `onescreen_lean.comp.glsl` hand-patched
+with the same Params slot):
+
+```diff
+-#define KO_SHAPE(i, w) shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u)
++#define KO_SHAPE(i, w) ((i) < shape_cached ? shape_words[(i) * KO_WORDS + (w)] \
++                                          : shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u))
+ groupshared uint tile_shapes[TILE_SHAPES]; ...
++groupshared uint shape_words[TILE_SHAPES * 20u];
++static uint shape_cached;
+ ...
+     } else { all_shapes = true; all_pieces = true; }
++    shape_cached = shape_cache != 0u ? min(all_shapes ? shape_count : tile_shape_count, TILE_SHAPES) : 0u;
++    if (t < shape_cached) {
++        const uint base = shape_at(t) * KO_WORDS;
++        [unroll] for (uint w = 0u; w < KO_WORDS; ++w)
++            shape_words[t * KO_WORDS + w] = shapes.Load((base + w) * 4u);
++    }
++    GroupMemoryBarrierWithGroupSync();
+     if (id.x >= width || id.y >= height) return;
+```
+
+Params gains `shape_cache` (word-aligned in HLSL, C struct and the hand-written lean GLSL):
+settings.ini `shape_cache = off|on` (`switch_sys.h`, `profile_switch.c`, `onescreen_switch.c` feeds it).
+
+**Before/after picture GPU time: to be measured on device** (measured, not calculated — per your rule).
+`khdays_onescreen_nx_idle` already logs "picture pass (300)" runs; a/b on `shape_cache` gives the cut's
+number. Bit-identity: both settings in one boot and the picture buffers compare equal (the cull's
+`picture differs` check); by construction the read values are identical.
+
+### 2. Per-frame GPU time by reuse2d group — measurement code in, numbers from device
+
+`hd_timeline` (onescreen_switch.c) now tallies each frame's gpu2d + gpu3d + picture into two groups —
+**the composes ran** vs **reuse2d skipped a wanted compose** (`khdays_compose2d_nx_reused()`, new getter
+on the existing `reuse2d_last`) — and every 300 frames logs median + p95 + mean per pass and the sum:
+
+```
+gpu frame (the composes ran, N of 300): gpu2d med .. p95 .., gpu3d med .. p95 .., picture med .. p95 .., sum med .. p95 ..
+gpu frame (reuse2d skipped a compose, N of 300): ...
+```
+
+The table you asked for fills from that log on one normal-scene run (the form below; "sum" = the frame's
+real GPU work; reuse2d-off runs force-compose every frame so the skippers' 2D row is 0/0):
+
+| group | gpu2d med / p95 | gpu3d med / p95 | picture med / p95 | sum med / p95 | n |
+|---|---|---|---|---|---|
+| composes ran | (from log) | | | | |
+| reuse2d skipped | (log: 2D 0.00) | | | | |
+
+### 3. GPU clocks: gow's ~10 ms scaled to ours (nothing raised)
+
+From gow-collection-nx's own logs: generation **~9.5–10 ms at GPU 460.8 MHz** handheld — their `apm
+0x92220008` "official handheld profile, no overclock"; docked profile 768 MHz. Ours: `switch_sys.c`
+keeps GPU at 384 MHz handheld (fast_clocks; never raised past), 768 docked (CPU 1785, mem 1600).
+
+Scaling the 10 ms by clock ratio (a planning number — flow is ALU+bandwidth mixed, so step 2's
+measurement is the truth):
+
+| | GPU clock | gow's gen time | scaled to ours |
+|---|---|---|---|
+| handheld | 384 MHz | ~10 ms @ 460.8 | **~11.5–12 ms** |
+| docked | 768 MHz | ~10 ms @ 460.8 | **~5.8–6 ms** |
+
+Docked it fits a 60 fps half-slot (generation on the alternate half); handheld it does not fit 30 fps
+alongside a ~10 ms picture + the game — hence the pause rule below. (Their resolution 1271×720; ours
+720p similar, so no resolution correction.)
+
+### 4. Keeping the HUD sharp
+
+Generate **from the 3D/world image only, then draw the HUD on top of the generated frame**:
+
+1. The real frame's 3D/world is the LSFG input (history image — no HUD in it).
+2. Present `outputFor(realFrame, 0)` (or the generated frame) as usual.
+3. After the generation dispatches (same command buffer, fenced before display), draw the HUD (seq_gpu's
+   picture/overlay stage) **over the presented image at real-frame cadence** (30 Hz), not interpolated.
+   The HUD's screen positions come from the world-space anchors of that real frame — the same projection
+   LSFG's motion vectors are consistent with.
+
+Why sharp: interpolation smears fast-moving small glyphs (the worst case for flow — thin high-contrast
+edges); drawing them at real cadence keeps them pixel-exact. Interpolation artifacts (haloing on
+overlap/occlusion) live in world content, where they read as motion and are masked.
+
+**Cost**: one extra full-screen HUD pass per generated frame (~0.5–1 ms GPU at 720p with seq_gpu's
+batched quads; +1 fence: the HUD pass must wait the generation it overlays) and 1 frame of HUD lag
+(already traded by frame-gen); minor: HUD pixels bypass the flow so its occlusion must not cover HUD —
+draw order settles it. If the HUD's own CPU part (seq_split) is the bottleneck, this pass reuses
+seq_gpu's existing overlay path — no new pipeline.
+
+### 5. "Pause generation when over budget" — exact rule
+
+Model (matches how the log already works): each real frame costs `G` ms of GPU; generation costs `F`
+ms (measured per frame by the FrameGen stamps, like gow's "geracao (gpu)"). Budget: **33.3 ms of GPU
+work per real frame at 30 fps** (60 fps halves — a generation half-slot and a game half-slot).
+
+Per real frame, on CPU after the fences (timeline numbers, 614.4 MHz stamps):
+
+```
+cost = gpu3d + gpu2d + picture + last_measured_F
+```
+
+- **Pause** when `cost > 33.0 ms` for 3 consecutive frames (0.3 s at 30 fps) → generation off for 5 s
+  (gow's values).
+- **Resume** only when `gpu3d + gpu2d + picture + F_reserve <= 30.0 ms` — `F_reserve` = the p95 of the
+  last 300 generation times (not the mean: a flow spike must not be the frame that re-trips the guard).
+  Resume needs the condition true 3 consecutive frames (so it can't flap with a single light frame).
+- **Never** a mid-frame switch: the flag is sampled at a frame boundary and the generation's frame
+  slot is either full (generated frame) or a plain re-present — never a half-updated image.
+- **Anti-flicker**: when paused, don't present the last generated frame (stale motion); re-present the
+  real frame (present60's repeat) so cadence drops to real 30 fps without tearing artifacts, and keep
+  the history image advancing (LSFG `input()` still fed each real frame) so resume doesn't interpolate
+  across a time hole — the first frame after resume uses the last real pair, and its `outputFor` is
+  presented only if `ready()` (the API's own guarantee: on a failure/first frame it returns the current
+  frame — same-image present = plain re-present, no flicker).
+- **Why these numbers**: 33.0 catches the budget with 0.3 ms margin for the present copy; 30.0 = 33.3
+  minus the p95 delta between the frame's mid-frame estimate and its final measured cost; 3 frames of
+  hysteresis both ways makes the on/off period ≥ 5.3 s worst case — visually a mode change, not a
+  flicker. gow's reference: pause at ~32 ms observed GPU, resume when game + last generation fits 30 ms.
+
+### Frame-gen prototype progress (this session)
+
+- `third_party/lsfg-deko3d/` **vendored**: GPL-3.0-or-later source, 33 files byte-identical to
+  NaGaa95/Cemu-nx `2979481d` ("Bump version to 1.3.4"); `VENDOR.md` (URL, commit, tar SHA, MISSING:none),
+  `LICENSE`, `.gitignore` for the runtime outputs. Headers pin GPL copyright; LICENSE/LICENSE-pixelate
+  retained as the README requires.
+- Runtime vs host-only split identified: the NRO needs `error, image_graph, pe_resources, shader_set,
+  sha256, cache_format, cache_store, cache_load, binding, layout, schedule` (all std-only); `spirv_module,
+  translate, compile_uam, prepare` are the host-side DLL→cache tools and stay out of the NRO build.
+  Runtime entry: `lsfg::backend::load(root, key, request, cache, plan, why)`.
+- Cache path will be `sdmc:/switch/khdays/lsfg/Cache/` (not celosia's); cache absent ⇒ log once, run
+  without generation. `Lossless.dll`/shaders never committed — same rule as the ROM.
+- **Next**: the compat shim (celosia's `lsfg.cpp` FrameGen wrapper on this API) + CMake option
+  `KHDAYS_FRAME_GEN` + `frame_gen = off` flag wired to `khdays_present_again`, generation GPU-time
+  logging, then the screenshot pair (generated vs real, camera pan). No build config touched yet —
+  until the option exists, the default build is untouched.
+
+Deploy remains on your go — the a/b runs (step 1) and the step-2 table are on-device work.

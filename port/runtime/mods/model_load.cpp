@@ -1200,6 +1200,54 @@ void box_meshes(Model &model)
             mesh.box_joint = joint;
             first = false;
         }
+        // several joints (boxed above left false): a box per joint, round the rest-pose positions of the
+        // vertices with weight > 0 on it (the GPU skinning's safe box, models.cpp gpu_safe_box). The
+        // convexity it relies on needs the weights taking part as a mix: all >= 0 and summing to 1
+        // (+-1e-3). A mesh whose weights are not so gets no boxes and skins on the CPU (tally's "weights")
+        if (!mesh.boxed && mesh.sky == 0 && !mesh.vertices.empty()) {
+            mesh.weights_ok = true;
+            for (const auto &v : mesh.vertices) {
+                float total = 0.0F;
+                for (std::size_t w = 0; w < 4; ++w) {
+                    if (v.weights[w] < 0.0F) {
+                        mesh.weights_ok = false;
+                        break;
+                    }
+                    total += v.weights[w];
+                }
+                if (!mesh.weights_ok || !(std::fabs(total - 1.0F) <= 1e-3F)) {
+                    mesh.weights_ok = false;
+                    break;
+                }
+            }
+            if (mesh.weights_ok) {
+                for (const auto &v : mesh.vertices) {
+                    for (std::size_t w = 0; w < 4; ++w) {
+                        if (v.weights[w] <= 0.0F)
+                            continue;
+                        const std::uint32_t joint = v.joints[w] < model.joints.size() ? v.joints[w] : Mesh::kNoJoint;
+                        Mesh::JointBox *box = nullptr;
+                        for (auto &b : mesh.joint_boxes) {
+                            if (b.joint == joint) {
+                                box = &b;
+                                break;
+                            }
+                        }
+                        if (box == nullptr) {
+                            mesh.joint_boxes.push_back({});
+                            box = &mesh.joint_boxes.back();
+                            box->joint = joint;
+                            box->low = box->high = v.position;
+                        } else {
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                box->low[c] = std::fmin(box->low[c], v.position[c]);
+                                box->high[c] = std::fmax(box->high[c], v.position[c]);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         mesh.drawn_triangles = 0;
         for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
             uint32_t attr = 0;

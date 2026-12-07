@@ -225,20 +225,33 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
 {
     if (!(side_x > 0.0F) || !(side_y > 0.0F))
         return false;
-    const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
-    for (std::size_t c = 0; c < 8; ++c) {
-        const auto p = point(s, {(c & 1) != 0 ? mesh.box_high[0] : mesh.box_low[0],
-                                 (c & 2) != 0 ? mesh.box_high[1] : mesh.box_low[1],
-                                 (c & 4) != 0 ? mesh.box_high[2] : mesh.box_low[2]});
-        const float x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
-        const float y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
-        const float z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
-        const float w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
-        if (!(std::fabs(x) <= side_x / 2.0F * w) || !(std::fabs(y) <= side_y / 2.0F * w) || !(z >= -w) ||
-            !(z <= 0.9999F * w))
-            return false; // also w <= 0: the inequalities cannot all hold behind the camera
-    }
-    return true;
+    // one box's 8 corners under its joint's skin (its transform, the unskinned one's for a weight naming
+    // no joint) all within the view's clipped sides
+    const auto within = [&](std::uint32_t joint, const std::array<float, 3> &low, const std::array<float, 3> &high) {
+        const Mat &s = joint < skin.size() ? skin[joint] : unskinned;
+        for (std::size_t c = 0; c < 8; ++c) {
+            const auto p = point(s, {(c & 1) != 0 ? high[0] : low[0], (c & 2) != 0 ? high[1] : low[1],
+                                     (c & 4) != 0 ? high[2] : low[2]});
+            const float x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+            const float y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+            const float z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+            const float w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+            if (!(std::fabs(x) <= side_x / 2.0F * w) || !(std::fabs(y) <= side_y / 2.0F * w) || !(z >= -w) ||
+                !(z <= 0.9999F * w))
+                return false; // also w <= 0: the inequalities cannot all hold behind the camera
+        }
+        return true;
+    };
+    // every skinned vertex is a convex mix of points within the transformed boxes (its joints' boxes, the
+    // weights summing to 1: box_meshes weights_ok), and the sides' inequalities are convex -- so every box's
+    // corners within them puts the whole mesh within, and the finish is identity for it (the kernel's rows
+    // are then exactly the CPU's)
+    if (mesh.boxed)
+        return within(mesh.box_joint, mesh.box_low, mesh.box_high);
+    for (const Mesh::JointBox &box : mesh.joint_boxes)
+        if (!within(box.joint, box.low, box.high))
+            return false;
+    return !mesh.joint_boxes.empty();
 }
 
 extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: the log the SD keeps */
@@ -249,7 +262,7 @@ extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: t
 // MODEL_ALIKE capture is made again every frame (khdays_g3d_replay_take keeps no draw whose records
 // name kernel rows -- they would outlive their batch), so a captured draw skins here all the same.
 static struct {
-    unsigned model_draws, considered, held, unboxed, no_sides, translucent, blended, sky, state, unsafe;
+    unsigned model_draws, considered, held, unboxed, weights, no_sides, translucent, blended, sky, state, unsafe;
     unsigned sent, drew, triangles, refused, ref_args, ref_closed, ref_unreg, ref_batch, ref_arena, ref_memory;
 } gpu_gates;
 
@@ -259,10 +272,10 @@ static void gpu_gate_report(void)
     /* both logs: khdays_log is the session's, log_present the SD's present.log */
     for (int twice = 0; twice < 2; ++twice) {
         void (*say)(const char *, ...) = twice == 0 ? khdays_log : log_present;
-        say("models: gpu_skinning over %u model draws, %u mesh draws: held %u, no box %u, no view sides %u, "
-            "translucent %u, blended %u, sky %u, draw state %u, safe box %u",
-            t.model_draws, t.considered, t.held, t.unboxed, t.no_sides, t.translucent, t.blended, t.sky, t.state,
-            t.unsafe);
+        say("models: gpu_skinning over %u model draws, %u mesh draws: held %u, no box %u, weights %u, "
+            "no view sides %u, translucent %u, blended %u, sky %u, draw state %u, safe box %u",
+            t.model_draws, t.considered, t.held, t.unboxed, t.weights, t.no_sides, t.translucent, t.blended, t.sky,
+            t.state, t.unsafe);
         say("models: gpu_skinning sent %u (drew GPU rows: %u meshes, %u triangles), refused %u: args %u, closed %u, "
             "unregistered %u, no batch %u, arena %u, memory %u",
             t.sent, t.drew, t.triangles, t.refused, t.ref_args, t.ref_closed, t.ref_unreg, t.ref_batch, t.ref_arena,
@@ -280,17 +293,20 @@ static void gpu_gate_draw(void) /* once a model draw, when the setting is on: th
 /* The outcome of one mesh draw (models.cpp's draw loop): the gates' facts, whether the mesh was wanted,
  * the request's answer (host.h KHDAYS_HOST_SKIN_REFUSED_* when refused, 0 when no request was made) and
  * how many triangles the draw took from the kernel's rows. */
-static void gpu_gate_tally(bool held, bool boxed, bool no_sides, bool translucent, bool blended, bool sky, bool state,
-                           bool safe, bool wants, std::int32_t rows, unsigned triangles)
+static void gpu_gate_tally(bool held, bool has_box, bool weights_ok, bool no_sides, bool translucent, bool blended,
+                           bool sky, bool state, bool safe, bool wants, std::int32_t rows, unsigned triangles)
 {
     auto &t = gpu_gates;
     ++t.considered;
     if (held)
         ++t.held;
     if (!wants) {
-        if (!boxed)
-            ++t.unboxed;
-        else if (no_sides)
+        if (!has_box) {
+            if (weights_ok)
+                ++t.unboxed;
+            else
+                ++t.weights; /* box_meshes: its weights are no convex mix (gpu_safe_box's exactness) */
+        } else if (no_sides)
             ++t.no_sides;
         else if (translucent)
             ++t.translucent;
@@ -1340,10 +1356,11 @@ void draw(Model &m)
         // reaches here all the same
         const bool translucent = picture.translucent || mesh.vertex_alpha == VertexAlpha::blended;
         const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky);
-        // gpu_safe_box is only asked when the mesh is drawn boxed, with view sides (its box is what it
-        // means then); gpu_wants folds the gates in gpu_gate_tally's own order
+        // gpu_safe_box is only asked when the mesh has a box (its one-joint box or its joint boxes) and
+        // view sides (their meaning depends on both); gpu_wants folds the gates in gpu_gate_tally's order
+        const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
         const bool safe =
-            mesh.boxed && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
         const bool gpu_wants = gpu_mode != 0 && safe;
         const auto send = [&](const void *reference) -> std::int32_t {
             KhdaysG3dLights lights;
@@ -1385,7 +1402,7 @@ void draw(Model &m)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
                 ++drawn;
             }
-            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides == 0, picture.translucent,
+            gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
                            sent_rows, drawn);
             continue;
@@ -1452,7 +1469,7 @@ void draw(Model &m)
         if (past_view != 0)
             khdays_g3d_mod_skip(attr, past_view);
         if (gpu_mode != 0)
-            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides == 0, picture.translucent,
+            gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
                            sent_rows, 0);
     }

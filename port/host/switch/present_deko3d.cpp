@@ -312,7 +312,10 @@ extern "C" int khdays_present_log_commit(int force)
 /* Everything the data pool holds, by its offset in it. */
 constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
-constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
+/* the vertices, one block per staging slot: the GPU may still be drawing one frame's (frame_gen's
+ * generated frame waits behind its compute) while the next frame's UVs are written */
+constexpr uint32_t kVertexBlock = (sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
+constexpr uint32_t kDescriptorsOffset = kVerticesOffset + NumStaging * kVertexBlock;
 /* the screens, the backdrop, the picture, then the GPU's two pictures, the movie's luma and chroma,
  * and frame_gen's generated frame (slot 4: kept for the run like the pictures, so its descriptor is
  * written once); the samplers: nearest, linear */
@@ -679,8 +682,10 @@ int khdays_present_init(void)
     }
 
     /* the vertices, the backdrop's black pixel, then both are made real on the GPU */
-    vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
-    build_vertices(vertices);
+    for (unsigned i = 0; i < NumStaging; ++i) {
+        vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset + i * kVertexBlock);
+        build_vertices(vertices);
+    }
     backdrop = (uint32_t *)((uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset);
     *backdrop = 0x00000000u; /* BGRA8: opaque black (the fragment makes the alpha one) */
     {
@@ -747,8 +752,6 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     p60_note_present();
     one_columns = 0; /* the two screens again: their rects are what the touch panel maps through */
     present.movie_on = false; /* no video on screen: the overlays' hook draws nothing over this */
-    /* the quads at the display's size now (khdays_present_one rewrites the first two) */
-    build_vertices((Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset));
     /* a fault's own report is the next present's abort, which would take this line with it --
      * asked for here, it is on the SD first */
     if (present.queue.isInErrorState()) {
@@ -759,6 +762,9 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
     uint64_t stage_ns[4]; /* fence, acquire, build, put: the window thread's cost of a frame */
     /* the GPU is past this slot's last use, or has never touched it (the fences start signalled) */
     staging_wait(staging);
+    /* the quads at the display's size now (khdays_present_one rewrites the first two), in this slot's
+     * block once the GPU is past its last use */
+    build_vertices((Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset + staging * kVertexBlock));
     stage_ns[0] = armTicksToNs(armGetSystemTick() - stage_tick);
     stage_tick = armGetSystemTick();
     slot = (uint8_t *)present.pool_data.getCpuAddr() + kStagingOffset + staging * StagingBytes;
@@ -795,7 +801,7 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
         present.cmdbuf.bindRasterizerState(rasterizer);
         present.cmdbuf.bindColorState(color);
         present.cmdbuf.bindColorWriteState(color_write);
-        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset,
+        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset + staging * kVertexBlock,
                                      sizeof(Vertex) * 18);
         present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
         present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
@@ -915,7 +921,7 @@ void khdays_present_one(const void *picture, int columns)
         const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
         const DkResHandle picture_handle = dkMakeTextureHandle(3, 0);
         dk::ImageView picture_view{present.picture};
-        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset + staging * kVertexBlock);
         float rect[4];
         const float u1 = (float)columns / (float)PictureMaxW;
         float px0, py0, px1, py1, x0, y0, x1, y1;
@@ -1232,7 +1238,7 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         const DkShader *shaders[2] = {&present.vertex, &present.fragment};
         const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
         const DkResHandle picture_handle = dkMakeTextureHandle(4u + (unsigned)slot, 1);
-        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset + staging * kVertexBlock);
         const float iw = (float)image_w, ih = (float)image_h;
         const float u1 = (float)(columns * scale) / iw, v1 = (float)(ScreenH * (unsigned)scale) / ih;
         float rect[4];
@@ -1243,7 +1249,8 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         present.cmdbuf.bindRasterizerState(rasterizer);
         present.cmdbuf.bindColorState(color);
         present.cmdbuf.bindColorWriteState(color_write);
-        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset, sizeof(Vertex) * 18);
+        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset + staging * kVertexBlock,
+                                     sizeof(Vertex) * 18);
         present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
         present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
         present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, kDescriptors);
@@ -1461,7 +1468,7 @@ int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int
         const DkShader *movie_shaders[2] = {&present.vertex, &present.movie_frag};
         const DkResHandle backdrop_handle = dkMakeTextureHandle(2, 0);
         const DkResHandle movie_handles[2] = {dkMakeTextureHandle(6, 1), dkMakeTextureHandle(7, 1)};
-        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset);
+        Vertex *vertices = (Vertex *)((uint8_t *)present.pool_data.getCpuAddr() + kVerticesOffset + staging * kVertexBlock);
         const float iw = (float)present.movie_w, ih = (float)present.movie_h;
         /* the video kept whole and centred over the backdrop, as the one picture is */
         const float scale = present.width / iw < present.height / ih ? present.width / iw : present.height / ih;
@@ -1479,7 +1486,8 @@ int khdays_present_movie(const void *luma, const void *chroma, int w, int h, int
         present.cmdbuf.bindRasterizerState(rasterizer);
         present.cmdbuf.bindColorState(color);
         present.cmdbuf.bindColorWriteState(color_write);
-        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset, sizeof(Vertex) * 18);
+        present.cmdbuf.bindVtxBuffer(0, present.pool_data.getGpuAddr() + kVerticesOffset + staging * kVertexBlock,
+                                     sizeof(Vertex) * 18);
         present.cmdbuf.bindVtxAttribState({2, kVertexAttribs});
         present.cmdbuf.bindVtxBufferState({1, kVertexBuffers});
         present.cmdbuf.bindImageDescriptorSet(present.pool_data.getGpuAddr() + kDescriptorsOffset, kDescriptors);

@@ -34,6 +34,8 @@
 #include "compose2d_noel_comp_dksh.h"
 #include "compose2d_noel_tex_comp_dksh.h"
 #include "compose2d_plain_comp_dksh.h"
+#include "compose2d_split_comp_dksh.h"
+#include "compose2d_split_tex_comp_dksh.h"
 #include "quads2d_fix_comp_dksh.h"
 #include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
@@ -100,6 +102,14 @@ static int split_on(void)
     /* hd_2d_split = ab: the specialised composes on in odd 300-frame turns, the one big compose in the
      * even ones, the gpu2d timings the measurement (fast_on's pattern) */
     const int setting = khdays_switch_settings()->hd_2d_split;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int gpu2d_split_on(void)
+{
+    /* gpu2d_split = ab: the per-dot pixels pass and the elements' merged walk on in odd 300-frame
+     * turns, today's per-pixel compose in the even ones (split_on's pattern), the gpu2d timeline
+     * the measurement */
+    const int setting = khdays_switch_settings()->gpu2d_split;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 static int gl_on(void)
@@ -513,8 +523,10 @@ static struct {
     DkShader compose, quad_vert, quad_frag, fix, band_clear;
     DkShader compose_tex; /* hd_2d_texcache: compose2d_tex, the HD texels through the texture cache */
     DkShader compose_noel, compose_noel_tex, compose_plain; /* hd_2d_split's specialised ones */
+    DkShader compose_split, compose_split_tex; /* gpu2d_split: compose2d_split, the pixels pass per DS dot */
     int texcache;         /* compose_tex loaded */
     int split;             /* the specialised composes loaded */
+    int psplit;            /* compose_split loaded */
     uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
     int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
@@ -708,6 +720,14 @@ static int open_nx(void)
         scratch = noel_tex > scratch ? noel_tex : scratch;
         scratch = plain > scratch ? plain : scratch;
     }
+    if (khdays_switch_settings()->gpu2d_split) { /* gpu2d_split's two: the queue must hold the largest */
+        const uint32_t dot = ((const uint32_t *)(compose2d_split_comp_dksh +
+                                                      ((const uint32_t *)compose2d_split_comp_dksh)[4]))[5];
+        const uint32_t dot_tex = ((const uint32_t *)(compose2d_split_tex_comp_dksh +
+                                                          ((const uint32_t *)compose2d_split_tex_comp_dksh)[4]))[5];
+        scratch = dot > scratch ? dot : scratch;
+        scratch = dot_tex > scratch ? dot_tex : scratch;
+    }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {
         return 0;
@@ -732,7 +752,14 @@ static int open_nx(void)
                                             ? compose2d_noel_comp_dksh_size + compose2d_noel_tex_comp_dksh_size +
                                                   compose2d_plain_comp_dksh_size
                                             : 0u) +
-                                       (khdays_switch_settings()->hd_2d_split ? 9u : 6u) * DK_SHADER_CODE_ALIGNMENT,
+                                       (khdays_switch_settings()->gpu2d_split
+                                            ? compose2d_split_comp_dksh_size +
+                                                  (khdays_switch_settings()->hd_2d_texcache
+                                                       ? compose2d_split_tex_comp_dksh_size
+                                                       : 0u)
+                                            : 0u) +
+                                       (khdays_switch_settings()->hd_2d_split ? 9u : 6u) * DK_SHADER_CODE_ALIGNMENT +
+                                       (khdays_switch_settings()->gpu2d_split ? 2u : 0u) * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -765,6 +792,20 @@ static int open_nx(void)
                     nx.split ? "loaded" : "would not load, the one big compose", compose2d_noel_comp_dksh_size,
                     khdays_switch_settings()->hd_2d_texcache ? compose2d_noel_tex_comp_dksh_size : 0u,
                     compose2d_plain_comp_dksh_size);
+    }
+    if (khdays_switch_settings()->gpu2d_split) { /* gpu2d_split: the pixels pass composed one DS dot a
+                                                    thread (compose2d_split.hlsl, its place loop) */
+        nx.psplit = khdays_nx_load_shader(nx.code, compose2d_split_comp_dksh, compose2d_split_comp_dksh_size,
+                                          &nx.compose_split, &code_at);
+        if (khdays_switch_settings()->hd_2d_texcache) {
+            nx.psplit = khdays_nx_load_shader(nx.code, compose2d_split_tex_comp_dksh,
+                                              compose2d_split_tex_comp_dksh_size, &nx.compose_split_tex, &code_at) &&
+                        nx.psplit;
+        }
+        log_present("gpu2d: gpu2d_split: the pixels pass per DS dot, the elements' walks merged %s (%u / %u bytes)",
+                    nx.psplit ? "loaded" : "would not load, today's per-pixel compose",
+                    compose2d_split_comp_dksh_size,
+                    khdays_switch_settings()->hd_2d_texcache ? compose2d_split_tex_comp_dksh_size : 0u);
     }
     if (!khdays_nx_load_shader(nx.code, quads2d_vert_dksh, quads2d_vert_dksh_size, &nx.quad_vert, &code_at) ||
         !khdays_nx_load_shader(nx.code, quads2d_frag_dksh, quads2d_frag_dksh_size, &nx.quad_frag, &code_at) ||
@@ -1536,7 +1577,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
     {
         const int texels = hd_texels_ready() && texcache_on(); /* hd_2d_texcache */
-        const DkShader *compose[] = {texels ? &nx.compose_tex : &nx.compose};
+        /* gpu2d_split: the one big compose as compose2d_split (its pixels pass one DS dot a thread,
+         * today's per-pixel compose where the specialised ones take the frame instead) */
+        const int dot = nx.psplit && gpu2d_split_on() && nx.dump == NULL && probe_kind() == 0u;
+        const DkShader *compose[] = {dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
+                                         : texels ? &nx.compose_tex
+                                                  : &nx.compose};
         /* hd_2d_split: an engine whose frame has no element records -- so no bands and no quads either --
          * composed by the smaller specialised shader, the same picture (compose2d_noel.hlsl). The plain one
          * (no HD tiles either) needs element-free too, for an element's image is a replacement read from
@@ -1810,8 +1856,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (gl_done[e]) {
                 continue; /* the raster path composed this engine whole */
             }
+            const int noel_pick = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
             const DkShader *pick[1] = {compose[0]};
-            if (split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u) {
+            if (noel_pick) {
                 pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
                 {
                     static int said_noel, said_plain;
@@ -1855,7 +1902,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (texels) { /* compose2d_tex.comp.glsl's hd_texels, binding 7 */
                 dkCmdBufBindTexture(nx.cmdbuf, DkStage_Compute, 7, dkMakeTextureHandle(HD_TEXELS, 0));
             }
-            if (dots) {
+            if (dots || (dot && !noel_pick)) { /* gpu2d_split: its thread is a DS dot (its places in the shader) */
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
                 dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
@@ -2588,14 +2635,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 ++probe_turn;
             }
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
-                khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2) {
+                khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
+                khdays_switch_settings()->gpu2d_split == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",
                                 fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
                                 (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 }
-                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl): every 300 composes */
+                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
+                                 composes */
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;

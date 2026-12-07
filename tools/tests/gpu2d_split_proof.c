@@ -1,0 +1,147 @@
+/* gpu2d_split's offline proof (Phase 2 step 4): the merged elements' fold (compose.h's
+ * KD_GPU2D_SPLIT) composes every placed output pixel bit-identically to today's five walks.
+ *
+ * The same source is built twice and its outputs compared byte for byte:
+ *
+ *     cc -O2 -ffp-contract=off -I port -I port/host/switch/gl2d \
+ *        -o proof_old tools/tests/gpu2d_split_proof.c
+ *     cc -O2 -ffp-contract=off -DKD_GPU2D_SPLIT -I port -I port/host/switch/gl2d \
+ *        -o proof_new tools/tests/gpu2d_split_proof.c
+ *     ./proof_old <dump-dir> <seq> <engine> > old.bin && ./proof_new <dump-dir> <seq> <engine> > new.bin
+ *     cmp old.bin new.bin
+ *
+ * Each run writes one 8-byte record per placed output pixel: the composed colour and the
+ * KD_PLACE_USED marks (kd_hd / element samples -- the dots pass's verdicts read them, so they must
+ * match too), with the place's coordinates and the wide flag in the high bytes. With cmp passing on every frame of
+ * the captured dumps (the hd_2d_text brown-box scenes at hd_2d_scale 2 and 3 included) the fold
+ * is bit-identical on all of them. What this cannot prove offline is listed in the report: the
+ * shader's own place loop (compose2d.hlsl, reasoned -- it re-runs kd_pixel per place with the
+ * place's g_fx/g_fy, the same the per-pixel thread does), the B2 band path (KD_ELEMENT_BAND is
+ * shader-only, not modelled here) and uam's compilation of the new GLSL.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint32_t marks;
+static void mark_site(int line)
+{
+    (void)line;
+    marks |= 1u;
+}
+#define KD_PLACE_USED() mark_site(__LINE__)
+#include "compose_host.c"
+
+#define PAGE 0x4000u
+enum { ABG, AOBJ, BBG, BOBJ, ABGEXT, AOBJEXT, BBGEXT, BOBJEXT, VRAM, AREAS };
+static const int area_pages[AREAS] = {32, 16, 8, 8, 2, 1, 2, 1, 8};
+#define ALIGNUP(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+static uint32_t area_bytes(int a)
+{
+    const uint32_t pages = (uint32_t)area_pages[a] * PAGE;
+    return ALIGNUP(pages + pages / 8u + (a == VRAM ? 0x10000u : 0u), 0x100u);
+}
+static uint32_t area_at(int a)
+{
+    uint32_t at = 0;
+    int i;
+    for (i = 0; i < a; ++i)
+        at += area_bytes(i);
+    return at;
+}
+static uint8_t *read_file(const char *path, size_t *bytes_out)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *data;
+    long size;
+    if (f == NULL)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = (uint8_t *)malloc(size > 0 ? (size_t)size : 1);
+    if (data == NULL || fread(data, 1, (size_t)size, f) != (size_t)size) {
+        free(data);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    *bytes_out = (size_t)size;
+    return data;
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = argc > 1 ? argv[1] : ".";
+    const char *seq = argc > 2 ? argv[2] : "dump001";
+    const int engine = argc > 3 ? atoi(argv[3]) : 0;
+    char path[512];
+    uint8_t *hd_global, *params, *mem, *d3;
+    size_t hd_global_bytes = 0, params_bytes, mem_bytes, d3_bytes;
+    uint32_t *desc;
+    size_t desc_bytes = 0;
+    const uint32_t *pp;
+    khdays_compose_host_memory m;
+    uint32_t scale, wide, x, row, fx, fy;
+
+    snprintf(path, sizeof(path), "%s/dump000-hd.bin", dir);
+    hd_global = read_file(path, &hd_global_bytes);
+    snprintf(path, sizeof(path), "%s/%s-params.bin", dir, seq);
+    params = read_file(path, &params_bytes);
+    snprintf(path, sizeof(path), "%s/%s-mem.bin", dir, seq);
+    mem = read_file(path, &mem_bytes);
+    snprintf(path, sizeof(path), "%s/%s-3d.bin", dir, seq);
+    d3 = read_file(path, &d3_bytes);
+    if (params == NULL || mem == NULL || params_bytes < 0x400u) {
+        fprintf(stderr, "%s: missing files\n", seq);
+        return 1;
+    }
+    desc = (uint32_t *)calloc(0x40000u, 1);
+    snprintf(path, sizeof(path), "%s/%s-e%d-desc.bin", dir, seq, engine);
+    {
+        uint8_t *raw = read_file(path, &desc_bytes);
+        if (raw != NULL && desc_bytes <= 0x40000u)
+            memcpy(desc, raw, desc_bytes);
+        free(raw);
+    }
+    pp = (const uint32_t *)params;
+    memset(&m, 0, sizeof(m));
+    {
+        const uint32_t bank = desc[KD_VRAM] & 3u;
+        m.bg = mem + area_at(ABG);
+        m.obj = mem + area_at(AOBJ);
+        m.bgext = mem + area_at(ABGEXT);
+        m.objext = mem + area_at(AOBJEXT);
+        m.vram = mem + area_at(VRAM) + (size_t)bank * 0x8000u;
+        m.hd = (const uint32_t *)hd_global;
+        m.layer3d = (const uint32_t *)d3;
+    }
+    if (ch_bind(desc, &m, pp) != 0) {
+        fprintf(stderr, "%s e%d: params not the compose's own\n", seq, engine);
+        return 1;
+    }
+    scale = pp[0];
+    wide = desc[KD_WIDE];
+
+    /* every DS dot, every place of it: the colour the pixels pass writes there and the marks */
+    for (row = 0; row < 192u; ++row) {
+        for (x = 0; x < 256u; ++x) {
+            for (fy = 0; fy < scale; ++fy) {
+                for (fx = 0; fx < scale; ++fx) {
+                    uint64_t out;
+                    ch_fx = fx;
+                    ch_fy = fy;
+                    marks = 0u;
+                    ch_read3d_once((int)x, (int)row);
+                    out = (uint64_t)kd_pixel((int)x, (int)row);
+                    if (marks & 1u)
+                        out |= 0x100000000ull;
+                    out |= (uint64_t)fx << 40 | (uint64_t)fy << 48 | (uint64_t)wide << 56;
+                    fwrite(&out, sizeof(out), 1, stdout);
+                }
+            }
+        }
+    }
+    return 0;
+}

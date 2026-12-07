@@ -70,9 +70,16 @@ int khdays_host_graphics_flags(void);
  * mesh's skinning to the GPU for the frame being drawn (its palette and constants copied; `viewport`
  * finish_mod_polygon's placement, `draw_attr` the cull bits). It returns the row base the mesh's
  * finished rows take in the skin output (each drawn triangle's KHDAYS_G3D_SKINNED record names its
- * rows there: the base + 3 a triangle, gfx/g3d.h), or 0 when the work cannot be taken and the caller
- * skins as before; khdays_host_models_shown (display.c, when a new list is shown) seals the requests
- * sent so far to that list. */
+ * rows there: the base + 3 a triangle, gfx/g3d.h), or one of the KHDAYS_HOST_SKIN_REFUSED_* below
+ * (0's meaning kept: the work cannot be taken and the caller skins as before; the negatives name the
+ * cause for the tally models.cpp logs). khdays_host_models_shown (display.c, when a new list is
+ * shown) seals the requests sent so far to that list. */
+#define KHDAYS_HOST_SKIN_REFUSED_ARGS (-1)       /* nothing to skin (no vertices, joints or triangles) */
+#define KHDAYS_HOST_SKIN_REFUSED_CLOSED (-2)     /* the kernel or its buffers would not set up */
+#define KHDAYS_HOST_SKIN_REFUSED_UNREGISTERED (-3) /* not registered, or its counts changed since */
+#define KHDAYS_HOST_SKIN_REFUSED_NO_BATCH (-4)   /* every batch slot is in flight */
+#define KHDAYS_HOST_SKIN_REFUSED_ARENA (-5)      /* the batch's part of the output arena is full */
+#define KHDAYS_HOST_SKIN_REFUSED_MEMORY (-6)     /* no memory for the request */
 int khdays_host_gpu_skinning(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);

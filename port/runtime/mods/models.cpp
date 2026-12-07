@@ -241,24 +241,56 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
     return true;
 }
 
-// gpu_skinning's gates, counted: why a mesh draw stays on the CPU, one line every 600 considered draws
-// (each draw is counted at its first failing gate, in gpu_wants's order)
+extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: the log the SD keeps */
+
+// gpu_skinning's tally (gpu_skinning on or validate): why mesh draws stay on the CPU and what the
+// request made of the rest, two lines in the logs every 300 model draws (gpu_gate_draw). A mesh draw is
+// counted at its first failing gate, in gpu_wants's order. `held` is counted but is not a gate: a
+// MODEL_ALIKE capture is made again every frame (khdays_g3d_replay_take keeps no draw whose records
+// name kernel rows -- they would outlive their batch), so a captured draw skins here all the same.
 static struct {
-    unsigned considered, held, unboxed, no_sides, translucent, blended, sky, state, unsafe, gpu, refused;
+    unsigned model_draws, considered, held, unboxed, no_sides, translucent, blended, sky, state, unsafe;
+    unsigned sent, drew, triangles, refused, ref_args, ref_closed, ref_unreg, ref_batch, ref_arena, ref_memory;
 } gpu_gates;
 
-template <typename Safe>
-static void gpu_gate_tally(bool held, bool boxed, int sides, bool translucent, bool blended, bool sky, uint32_t attr,
-                           bool wants, Safe safe)
+static void gpu_gate_report(void)
+{
+    const auto &t = gpu_gates;
+    /* both logs: khdays_log is the session's, log_present the SD's present.log */
+    for (int twice = 0; twice < 2; ++twice) {
+        void (*say)(const char *, ...) = twice == 0 ? khdays_log : log_present;
+        say("models: gpu_skinning over %u model draws, %u mesh draws: held %u, no box %u, no view sides %u, "
+            "translucent %u, blended %u, sky %u, draw state %u, safe box %u",
+            t.model_draws, t.considered, t.held, t.unboxed, t.no_sides, t.translucent, t.blended, t.sky, t.state,
+            t.unsafe);
+        say("models: gpu_skinning sent %u (drew GPU rows: %u meshes, %u triangles), refused %u: args %u, closed %u, "
+            "unregistered %u, no batch %u, arena %u, memory %u",
+            t.sent, t.drew, t.triangles, t.refused, t.ref_args, t.ref_closed, t.ref_unreg, t.ref_batch, t.ref_arena,
+            t.ref_memory);
+    }
+    gpu_gates = {};
+}
+
+static void gpu_gate_draw(void) /* once a model draw, when the setting is on: the tally's clock */
+{
+    if (++gpu_gates.model_draws >= 300U)
+        gpu_gate_report();
+}
+
+/* The outcome of one mesh draw (models.cpp's draw loop): the gates' facts, whether the mesh was wanted,
+ * the request's answer (host.h KHDAYS_HOST_SKIN_REFUSED_* when refused, 0 when no request was made) and
+ * how many triangles the draw took from the kernel's rows. */
+static void gpu_gate_tally(bool held, bool boxed, bool no_sides, bool translucent, bool blended, bool sky, bool state,
+                           bool safe, bool wants, std::int32_t rows, unsigned triangles)
 {
     auto &t = gpu_gates;
     ++t.considered;
+    if (held)
+        ++t.held;
     if (!wants) {
-        if (held)
-            ++t.held;
-        else if (!boxed)
+        if (!boxed)
             ++t.unboxed;
-        else if (sides == 0)
+        else if (no_sides)
             ++t.no_sides;
         else if (translucent)
             ++t.translucent;
@@ -266,19 +298,41 @@ static void gpu_gate_tally(bool held, bool boxed, int sides, bool translucent, b
             ++t.blended;
         else if (sky)
             ++t.sky;
-        else if (!khdays_g3d_mod_skinned_ok(attr, 0, 0))
+        else if (!state)
             ++t.state;
-        else if (!safe())
+        else if (!safe)
             ++t.unsafe;
+    } else if (rows > 0) {
+        ++t.sent;
+        if (triangles > 0) {
+            ++t.drew;
+            t.triangles += triangles;
+        }
+    } else if (rows < 0) {
+        ++t.refused;
+        switch (rows) {
+        case KHDAYS_HOST_SKIN_REFUSED_ARGS:
+            ++t.ref_args;
+            break;
+        case KHDAYS_HOST_SKIN_REFUSED_CLOSED:
+            ++t.ref_closed;
+            break;
+        case KHDAYS_HOST_SKIN_REFUSED_UNREGISTERED:
+            ++t.ref_unreg;
+            break;
+        case KHDAYS_HOST_SKIN_REFUSED_NO_BATCH:
+            ++t.ref_batch;
+            break;
+        case KHDAYS_HOST_SKIN_REFUSED_ARENA:
+            ++t.ref_arena;
+            break;
+        default:
+            ++t.ref_memory;
+            break;
+        }
     }
-    if (t.considered >= 600U) {
-        khdays_log("models: gpu_skinning gates over %u mesh draws: held %u, no box %u, no view sides %u, "
-                   "translucent picture %u, blended vertices %u, sky %u, draw state/attr %u, outside the safe box %u; "
-                   "sent: %u drawn from GPU rows, %u refused by the request",
-                   t.considered, t.held, t.unboxed, t.no_sides, t.translucent, t.blended, t.sky, t.state, t.unsafe,
-                   t.gpu, t.refused);
-        t = {};
-    }
+    if (t.model_draws >= 300U)
+        gpu_gate_report();
 }
 
 // The face's frame (face.h), once a game frame: each block's slot held by what comes first -- its character's text typing
@@ -1223,6 +1277,8 @@ void draw(Model &m)
     const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 && sides != 0;
     std::size_t left_out = 0;
     const bool limit = m.limit_meshes && limit_plays(m);
+    if (khdays_host_gpu_skinning() != 0)
+        gpu_gate_draw(); // the tally's clock: its two lines every 300 model draws
     for (const Mesh &mesh : m.meshes) {
         if (mesh.shadow_sprite && khdays_shadow_has_sprite())
             continue;
@@ -1279,15 +1335,16 @@ void draw(Model &m)
         // rows as the kernel's reference.
         const int gpu_mode = khdays_host_gpu_skinning();
         const bool validate = gpu_mode == 2;
-        const bool gpu_wants =
-            gpu_mode != 0 && held_draw == nullptr && mesh.boxed && sides != 0 &&
-            khdays_g3d_mod_skinned_ok(attr, picture.translucent || mesh.vertex_alpha == VertexAlpha::blended,
-                                      mesh.sky) &&
-            gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
-        if (gpu_mode != 0)
-            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides, picture.translucent,
-                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, attr, gpu_wants,
-                           [&] { return gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y); });
+        // held_draw is not a gate: a MODEL_ALIKE capture is made again every frame (khdays_g3d_replay_take
+        // keeps no draw whose records name kernel rows -- they would outlive their batch), so the draw
+        // reaches here all the same
+        const bool translucent = picture.translucent || mesh.vertex_alpha == VertexAlpha::blended;
+        const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky);
+        // gpu_safe_box is only asked when the mesh is drawn boxed, with view sides (its box is what it
+        // means then); gpu_wants folds the gates in gpu_gate_tally's own order
+        const bool safe =
+            mesh.boxed && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+        const bool gpu_wants = gpu_mode != 0 && safe;
         const auto send = [&](const void *reference) -> std::int32_t {
             KhdaysG3dLights lights;
             float viewport[4];
@@ -1300,11 +1357,9 @@ void draw(Model &m)
                                         static_cast<int32_t>(mesh.vertices.size()),
                                         static_cast<int32_t>(mesh.indices.size() / 3), viewport, attr);
         };
-        std::int32_t gpu_rows = 0;
+        std::int32_t gpu_rows = 0, sent_rows = 0;
         if (gpu_wants && !validate)
-            gpu_rows = send(nullptr);
-        if (gpu_wants && !validate)
-            ++(gpu_rows > 0 ? gpu_gates.gpu : gpu_gates.refused);
+            sent_rows = gpu_rows = send(nullptr);
         if (gpu_rows > 0) {
             // every 300th draw the CPU's skin+clip runs once more beside the kernel's, timed and thrown
             // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs
@@ -1318,7 +1373,9 @@ void draw(Model &m)
             }
             // each drawn triangle its three rows at the request's base (3 a triangle), one record each --
             // the ordinals the CPU's khdays_g3d_mod_polygon would take, and none for the ones
-            // triangle_attr leaves out
+            // triangle_attr leaves out (a wanted mesh's vertices all lie inside the safe box, so none is
+            // past a view side: no khdays_g3d_mod_skip breaks the ordinals either)
+            unsigned drawn = 0;
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
                 if (!triangle_attr(mesh, t, attr, tri_attr))
@@ -1326,10 +1383,14 @@ void draw(Model &m)
                 if (!khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
                                             picture.replacement))
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
+                ++drawn;
             }
+            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides == 0, picture.translucent,
+                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
+                           sent_rows, drawn);
             continue;
         }
-        /* gpu_rows == 0 here (the GPU path continued above): the CPU skins -- as always, or as the
+        /* gpu_rows <= 0 here (the GPU path continued above): the CPU skins -- as always, or as the
          * reference validate sends to the kernel beside it */
         khdays_split(
             [](void *ctx, int from, int to) {
@@ -1337,7 +1398,7 @@ void draw(Model &m)
             },
             const_cast<void *>(static_cast<const void *>(&place)), static_cast<int>(mesh.vertices.size()), 256);
         if (gpu_wants && validate) {
-            send(clip.data()); // the kernel runs beside the CPU's own, its rows compared after the fence
+            sent_rows = send(clip.data()); // the kernel runs beside the CPU's own, its rows compared after the fence
         }
         // the session log's diagnosis: where the mesh falls on the screen (x/w and y/w: -1..1
         // the view), and how near (w)
@@ -1390,6 +1451,10 @@ void draw(Model &m)
         }
         if (past_view != 0)
             khdays_g3d_mod_skip(attr, past_view);
+        if (gpu_mode != 0)
+            gpu_gate_tally(held_draw != nullptr, mesh.boxed, sides == 0, picture.translucent,
+                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
+                           sent_rows, 0);
     }
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,

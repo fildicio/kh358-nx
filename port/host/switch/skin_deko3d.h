@@ -28,6 +28,7 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
  * khdays_g3d_mod_viewport), `draw_attr` the polygon attributes' cull bits (0x80 draws the front, 0x40
  * the back), `triangles` the mesh's index count / 3. Returns the row base the mesh's finished rows
  * take in the skin output (KhdaysG3dPolygon's `first` there: + 3 a triangle, KHDAYS_G3D_SKINNED), or 0
+ * / a KHDAYS_HOST_SKIN_REFUSED_* negative (../../app/host.h, the cause for the tally models.cpp logs)
  * when not taken (the CPU path runs as always). */
 int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
                                const void *proj, const void *material, const void *lights, float side_x, float side_y,

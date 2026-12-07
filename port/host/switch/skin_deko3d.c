@@ -21,6 +21,7 @@
 #include "skin_deko3d.h"
 
 #include "switch_sys.h"
+#include "../../app/host.h" /* khdays_host_gpu_skin's KHDAYS_HOST_SKIN_REFUSED_* (the request's answers) */
 #include "../../gfx/g3d.h"
 
 #include <stdatomic.h>
@@ -319,11 +320,15 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     SkinMesh *m;
     uint32_t i;
     if (vertices <= 0 || joints <= 0 || triangles <= 0)
-        return 0;
+        return KHDAYS_HOST_SKIN_REFUSED_ARGS;
     lock();
-    if (!skin.on || (m = reg_find(mesh)) == NULL || m->vertices != vertices || m->triangles != triangles) {
+    if (!skin.on) {
         unlock();
-        return 0;
+        return KHDAYS_HOST_SKIN_REFUSED_CLOSED;
+    }
+    if ((m = reg_find(mesh)) == NULL || m->vertices != vertices || m->triangles != triangles) {
+        unlock();
+        return KHDAYS_HOST_SKIN_REFUSED_UNREGISTERED;
     }
     if (skin.building == NULL) {
         for (i = 0; i < SKIN_BATCHES; ++i) {
@@ -343,7 +348,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     if (b == NULL) {
         skin.request_overflow = 1;
         unlock();
-        return 0;
+        return KHDAYS_HOST_SKIN_REFUSED_NO_BATCH;
     }
     slot = (uint32_t)(b - skin.batches);
     /* the rows this mesh's triangles take, now: the draw's KHDAYS_G3D_SKINNED records name them while
@@ -353,7 +358,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     if (out_next > REGION_AT(slot) + REGION_BYTES) {
         skin.request_overflow = 1;
         unlock();
-        return 0;
+        return KHDAYS_HOST_SKIN_REFUSED_ARENA;
     }
     b->out_at = out_next;
     /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
@@ -361,7 +366,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     degenerate_rows(clip_at, rows);
     if ((r = (SkinRequest *)malloc(sizeof(SkinRequest) + bytes)) == NULL) {
         unlock();
-        return 0;
+        return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
     }
     r->neutral_at = m->neutral_at;
     r->indices_at = m->indices_at;
@@ -384,7 +389,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
         if (grown == NULL) {
             free(r);
             unlock();
-            return 0;
+            return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
         }
         b->req = grown;
         b->room = room;

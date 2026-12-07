@@ -263,11 +263,13 @@ static int lists_room(uint32_t bytes)
 }
 
 /* What raster3d.hlsl must not draw: the shadow masks' sources and the enhanced shadows' receivers (the
- * masks are not made: gpu_raster3d.c's hidden_flags when they are not ready), and broken polygons. */
+ * masks are not made: gpu_raster3d.c's hidden_flags when they are not ready), broken polygons, and the
+ * GPU-skinned ones (KHDAYS_G3D_SKINNED: their rows are the skin output's, the native 3D's draws read
+ * them there). */
 static int left_out(const KhdaysG3dList *list, const KhdaysG3dPolygon *p)
 {
-    return (p->flags & (KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER)) != 0 || p->count < 1 ||
-           p->first < 0 || p->first > list->nverts - p->count;
+    return (p->flags & (KHDAYS_G3D_SHADOW_SOURCE | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_SKINNED)) != 0 ||
+           p->count < 1 || p->first < 0 || p->first > list->nverts - p->count;
 }
 
 /* seq_3d (seq_tiles): the uv box (0..1, the program's WIDTH x HEIGHT) of each program's picture's visible

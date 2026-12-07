@@ -262,8 +262,8 @@ static void shadow_record_body(const KhdaysG3dList *list)
         return;
     const KhdaysG3dPolygon *p = &list->pre[list->npre - 1];
     if (p->count < 3 || p->count > 4 ||
-        (p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SKY | KHDAYS_G3D_MARKER | KHDAYS_G3D_CLIP)))
-        return;
+        (p->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_SKY | KHDAYS_G3D_MARKER | KHDAYS_G3D_CLIP | KHDAYS_G3D_SKINNED)))
+        return; /* (a GPU-skinned mesh's rows are the kernel's: it takes no shadows) */
     if (!inverse_valid) {
         float combined[16];
         for (int c = 0; c < 4; ++c)

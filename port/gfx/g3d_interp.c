@@ -224,7 +224,9 @@ static int32_t match_drawings(KhdaysG3dInterp *work, const KhdaysG3dList *older,
             if (list == 1) {
                 work->group_of[i] = g;
             }
-            if (clip_place(&l->pre_verts[l->pre[i].first], l->pre[i].flags, c) &&
+            /* (a GPU-skinned mesh's rows are the kernel's: its drawing keeps its own order's place) */
+            if (!(l->pre[i].flags & KHDAYS_G3D_SKINNED) &&
+                clip_place(&l->pre_verts[l->pre[i].first], l->pre[i].flags, c) &&
                 near_view(c, l->pre[i].flags, info->widen)) {
                 work->groups[g].x += c[0];
                 work->groups[g].y += c[1];
@@ -298,8 +300,8 @@ static void blend(KhdaysG3dInterp *work, const KhdaysG3dList *older, const Khday
         const KhdaysG3dPolygon *p = &newer->pre[i];
         const int32_t j = work->older_of[i];
         const KhdaysG3dPolygon *q;
-        if (j < 0) {
-            continue;
+        if (j < 0 || (p->flags & KHDAYS_G3D_SKINNED)) {
+            continue; /* (a GPU-skinned mesh's rows are the kernel's: where they meet is its draw's) */
         }
         q = &older->pre[j];
         for (int32_t k = 0; k < p->count; ++k) {

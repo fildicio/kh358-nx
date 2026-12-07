@@ -67,17 +67,24 @@ int khdays_host_graphics_flags(void);
  * (port/runtime/mods/models.cpp). khdays_host_gpu_skinning: 0 off, 1 on, 2 validate (the CPU skins
  * too and the kernel's output is compared with it). khdays_host_gpu_skin_mesh registers a mesh's
  * neutral vertices -- uploaded once, at the model's load -- and khdays_host_gpu_skin sends one
- * mesh's skinning to the GPU for the frame being drawn (its palette and constants copied). Both
- * return 0 when the work cannot be taken and the caller skins as before; khdays_host_models_shown
- * (display.c, when a new list is shown) seals the requests sent so far to that list. */
+ * mesh's skinning to the GPU for the frame being drawn (its palette and constants copied; `viewport`
+ * finish_mod_polygon's placement, `draw_attr` the cull bits). It returns the row base the mesh's
+ * finished rows take in the skin output (each drawn triangle's KHDAYS_G3D_SKINNED record names its
+ * rows there: the base + 3 a triangle, gfx/g3d.h), or 0 when the work cannot be taken and the caller
+ * skins as before; khdays_host_models_shown (display.c, when a new list is shown) seals the requests
+ * sent so far to that list. */
 int khdays_host_gpu_skinning(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
-int khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
-                         const void *proj, const void *material, const void *lights, float side_x, float side_y,
-                         float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
-                         int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
-                         const void *reference_past, int32_t vertices);
+int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
+                             const void *proj, const void *material, const void *lights, float side_x, float side_y,
+                             float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
+                             int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
+                             int32_t vertices, int32_t triangles, const float viewport[4], uint32_t draw_attr);
+/* The CPU skin+clip a sampled draw ran for a mesh the GPU skinned instead (models.cpp, every 300th
+ * draw, the result thrown away): its measured cost per vertex, times the vertices the kernel skinned,
+ * is the "CPU saved" the gpu_skinning: line reports (skin_deko3d.c collects it). */
+void khdays_host_gpu_skin_saved(double cpu_ms, int32_t vertices);
 void khdays_host_models_shown(void);
 
 /* The package the game thread fills next (NULL without a window). It belongs

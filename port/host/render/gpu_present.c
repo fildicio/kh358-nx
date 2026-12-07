@@ -1697,14 +1697,16 @@ int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t ver
     return 0;
 }
 
-int khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
-                         const void *proj, const void *material, const void *lights, float side_x, float side_y,
-                         float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
-                         int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
-                         const void *reference_past, int32_t vertices)
+int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
+                             const void *proj, const void *material, const void *lights, float side_x, float side_y,
+                             float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
+                             int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
+                             int32_t vertices, int32_t triangles, const float viewport[4], uint32_t draw_attr)
 {
     return 0;
 }
+
+void khdays_host_gpu_skin_saved(double cpu_ms, int32_t vertices) {}
 
 void khdays_host_models_shown(void) {}
 

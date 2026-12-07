@@ -697,15 +697,20 @@ int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t ver
     return khdays_skin_nx_register(mesh, neutral, vertices, indices, triangles);
 }
 
-int khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
-                         const void *proj, const void *material, const void *lights, float side_x, float side_y,
-                         float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
-                         int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
-                         const void *reference_past, int32_t vertices)
+int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
+                             const void *proj, const void *material, const void *lights, float side_x, float side_y,
+                             float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
+                             int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
+                             int32_t vertices, int32_t triangles, const float viewport[4], uint32_t draw_attr)
 {
     return khdays_skin_nx_request(mesh, palette, joints, unskinned, proj, material, lights, side_x, side_y, offset_x,
                                   offset_y, tex_w, tex_h, lit, cull, sky, vertex_alpha_blended, unlit_rgb, reference,
-                                  reference_past, vertices);
+                                  vertices, triangles, viewport, draw_attr);
+}
+
+void khdays_host_gpu_skin_saved(double cpu_ms, int32_t vertices)
+{
+    khdays_skin_nx_cpu_sample(cpu_ms, vertices);
 }
 
 void khdays_host_models_shown(void)

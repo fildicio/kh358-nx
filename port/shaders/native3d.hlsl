@@ -84,6 +84,18 @@ uint edge_at(Polygon p, float2 at)
     const int x = (int)floor(at.x), y = (int)floor(at.y);
     int y0 = (int)ceil(p.ymin * n - 0.5f), y1 = (int)ceil(p.ymax * n - 0.5f) - 1;
     float xl = 1e9f, xr = -1e9f;
+    if (((uint)p.flags & G3D_SKINNED) != 0u) {
+        // the kernel's rows (KHDAYS_G3D_SKINNED): the polygon's ymin/ymax span the screen, its own first
+        // and last rows are the rows' least and greatest y (as the CPU's ymin/ymax are)
+        float lo = 1e9f, hi = -1e9f;
+        for (int i = 0; i < p.count; ++i) {
+            const Vertex v = vertex_at(p.first + i);
+            lo = min(lo, v.y);
+            hi = max(hi, v.y);
+        }
+        y0 = (int)ceil(lo * n - 0.5f);
+        y1 = (int)ceil(hi * n - 0.5f) - 1;
+    }
     if (y1 < y0) {
         return 1u; // flatter than a pixel row: one row, all edge
     }

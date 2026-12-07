@@ -9,6 +9,7 @@
 #include "../core/split.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -212,6 +213,32 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
 unsigned past_sides(float x, float y, float w, float kx, float ky)
 {
     return (x > kx * w ? 1u : 0u) | (x < -kx * w ? 2u : 0u) | (y > ky * w ? 4u : 0u) | (y < -ky * w ? 8u : 0u);
+}
+
+// Whether every vertex of a boxed mesh lands inside the box finish_mod_polygon would leave untouched
+// (g3d_geometry.c): |x| and |y| by half the cull sides' margin of w, z between -w and MOD_FAR * w. The
+// kernel's finished rows are then exactly the CPU's (no clip pass runs, the depth clamp is its own) and
+// no triangle can lie wholly past a view side. A boxed mesh's vertices all follow one joint's matrix
+// (model_load.cpp box_meshes), so its box under that one image covers every vertex (convexity).
+static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
+                         float side_x, float side_y)
+{
+    if (!(side_x > 0.0F) || !(side_y > 0.0F))
+        return false;
+    const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+    for (std::size_t c = 0; c < 8; ++c) {
+        const auto p = point(s, {(c & 1) != 0 ? mesh.box_high[0] : mesh.box_low[0],
+                                 (c & 2) != 0 ? mesh.box_high[1] : mesh.box_low[1],
+                                 (c & 4) != 0 ? mesh.box_high[2] : mesh.box_low[2]});
+        const float x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+        const float y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+        const float z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+        const float w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+        if (!(std::fabs(x) <= side_x / 2.0F * w) || !(std::fabs(y) <= side_y / 2.0F * w) || !(z >= -w) ||
+            !(z <= 0.9999F * w))
+            return false; // also w <= 0: the inequalities cannot all hold behind the camera
+    }
+    return true;
 }
 
 // The face's frame (face.h), once a game frame: each block's slot held by what comes first -- its character's text typing
@@ -1149,10 +1176,11 @@ void draw(Model &m)
     const uint32_t tex = (7u << 26) | (7u << 23) | (7u << 20) | (1u << 17) | (1u << 16); // 1024x1024, repeated
     const uint32_t game_alpha = (material.attr >> 16) & 31u;
     // what lies wholly past a side of the view is left out (unless [video] culling is off): whole meshes by their
-    // boxes, then triangles
+    // boxes, then triangles. The sides' margins are read even with culling off: the GPU skinning's safe box
+    // (gpu_safe_box) is their half.
     float side_x = 0.0F, side_y = 0.0F;
-    const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 &&
-                      khdays_g3d_mod_cull_sides(&side_x, &side_y) != 0;
+    const int sides = khdays_g3d_mod_cull_sides(&side_x, &side_y);
+    const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 && sides != 0;
     std::size_t left_out = 0;
     const bool limit = m.limit_meshes && limit_plays(m);
     for (const Mesh &mesh : m.meshes) {
@@ -1203,23 +1231,67 @@ void draw(Model &m)
             skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, material, lit, unlit_rgb,
                           offset, tex_w, tex_h, from, to);
         };
+        // GPU skinning (host.h): a mesh whose state needs no CPU row (g3d.h khdays_g3d_mod_skinned_ok) and
+        // whose every vertex's place is inside the safe box (gpu_safe_box: the kernel's finished rows are
+        // then exactly the CPU's) is skinned by the kernel and drawn from its rows (KHDAYS_G3D_SKINNED).
+        // The request goes first: its answer decides who skins -- the request failing falls back to the
+        // CPU with nothing lost. Validate (2) skins on the CPU always (the draws' source) and sends the
+        // rows as the kernel's reference.
+        const int gpu_mode = khdays_host_gpu_skinning();
+        const bool validate = gpu_mode == 2;
+        const bool gpu_wants =
+            gpu_mode != 0 && held_draw == nullptr && mesh.boxed && sides != 0 &&
+            khdays_g3d_mod_skinned_ok(attr, picture.translucent || mesh.vertex_alpha == VertexAlpha::blended,
+                                      mesh.sky) &&
+            gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+        const auto send = [&](const void *reference) -> std::int32_t {
+            KhdaysG3dLights lights;
+            float viewport[4];
+            khdays_g3d_lights(&lights);
+            khdays_g3d_mod_viewport(viewport);
+            return khdays_host_gpu_skin(&mesh, skin.data(), static_cast<int32_t>(skin.size()), &unskinned, &proj,
+                                        &material, &lights, side_x, side_y, offset[0], offset[1], tex_w, tex_h,
+                                        lit ? 1 : 0, cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
+                                        mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb, reference,
+                                        static_cast<int32_t>(mesh.vertices.size()),
+                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, attr);
+        };
+        std::int32_t gpu_rows = 0;
+        if (gpu_wants && !validate)
+            gpu_rows = send(nullptr);
+        if (gpu_rows > 0) {
+            // every 300th draw the CPU's skin+clip runs once more beside the kernel's, timed and thrown
+            // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs
+            // it on two threads: what the draw waited for is what was saved)
+            if (m.draws % 300 == 0) {
+                const auto sampled = std::chrono::steady_clock::now();
+                place(0, mesh.vertices.size());
+                khdays_host_gpu_skin_saved(
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sampled).count(),
+                    static_cast<std::int32_t>(mesh.vertices.size()));
+            }
+            // each drawn triangle its three rows at the request's base (3 a triangle), one record each --
+            // the ordinals the CPU's khdays_g3d_mod_polygon would take, and none for the ones
+            // triangle_attr leaves out
+            for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+                uint32_t tri_attr;
+                if (!triangle_attr(mesh, t, attr, tri_attr))
+                    continue;
+                if (!khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
+                                            picture.replacement))
+                    break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
+            }
+            continue;
+        }
+        /* gpu_rows == 0 here (the GPU path continued above): the CPU skins -- as always, or as the
+         * reference validate sends to the kernel beside it */
         khdays_split(
             [](void *ctx, int from, int to) {
                 (*static_cast<decltype(place) *>(ctx))(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
             },
             const_cast<void *>(static_cast<const void *>(&place)), static_cast<int>(mesh.vertices.size()), 256);
-        // GPU skinning (host.h): the mesh's skinning sent to the kernel beside the CPU's own -- which stays
-        // the draws' source until the skinned draws land, and the reference while gpu_skinning = validate
-        if (khdays_host_gpu_skinning() != 0) {
-            KhdaysG3dLights lights;
-            khdays_g3d_lights(&lights);
-            const bool validate = khdays_host_gpu_skinning() == 2;
-            khdays_host_gpu_skin(&mesh, skin.data(), static_cast<int32_t>(skin.size()), &unskinned, &proj, &material,
-                                 &lights, side_x, side_y, offset[0], offset[1], tex_w, tex_h, lit ? 1 : 0,
-                                 cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
-                                 mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb,
-                                 validate ? clip.data() : nullptr, validate ? clip_past.data() : nullptr,
-                                 static_cast<int32_t>(mesh.vertices.size()));
+        if (gpu_wants && validate) {
+            send(clip.data()); // the kernel runs beside the CPU's own, its rows compared after the fence
         }
         // the session log's diagnosis: where the mesh falls on the screen (x/w and y/w: -1..1
         // the view), and how near (w)

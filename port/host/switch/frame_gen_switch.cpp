@@ -34,7 +34,7 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
 #define FG_CACHE_DIR "sdmc:/switch/khdays/lsfg/Cache"
 #define FG_TALLY 300
 #define FG_SLOTS 2 /* lists in flight: their command memory, fence and stamp pair */
-#define FG_CMD_BYTES (64u * 1024u)
+#define FG_CMD_BYTES (256u * 1024u) /* 100 compute dispatches a list, each with its own job state: room to spare */
 
 namespace {
 
@@ -137,8 +137,11 @@ int make_images(void)
         case lsfg::graph::Format::r8:
             fmt = DkImageFormat_R8_Unorm;
             break;
+        case lsfg::graph::Format::rgba16f: /* the high-precision cache's working images */
+            fmt = DkImageFormat_RGBA16_Float;
+            break;
         default:
-            log_present("frame_gen: a cache with 16-bit float images (HDR): not supported here yet");
+            log_present("frame_gen: a cache image format this build does not know (%u)", (unsigned)p.format);
             return 0;
         }
         dkImageLayoutMakerDefaults(&lm, fg.device);

@@ -135,9 +135,11 @@ float3 read_f3(uint at)
     return float3(asfloat(stage.Load(at)), asfloat(stage.Load(at + 4)), asfloat(stage.Load(at + 8)));
 }
 
-NeutralVertex read_neutral(uint i)
+// Vertex `i` of the mesh whose vertices start at byte `at` (its entry's neutral_at: the merged dispatch binds
+// the whole neutral buffer, every mesh at its own place)
+NeutralVertex read_neutral(uint at, uint i)
 {
-    const uint base = i * NEUTRAL_SIZE;
+    const uint base = at + i * NEUTRAL_SIZE;
     NeutralVertex v;
     v.position = float3(asfloat(neutral.Load(base + OFF_N_POSITION)), asfloat(neutral.Load(base + OFF_N_POSITION + 4)),
                         asfloat(neutral.Load(base + OFF_N_POSITION + 8)));
@@ -355,10 +357,11 @@ void cs_main(uint3 tid : SV_DispatchThreadID)
 
     // the triangle's three neutral vertices (the mesh's index words at indices_at)
     const uint index_at = stage.Load(entry + E_INDICES) + tri * 12u;
+    const uint neutral_at = stage.Load(entry + E_NEUTRAL);
     NeutralVertex v[3];
-    v[0] = read_neutral(neutral.Load(index_at));
-    v[1] = read_neutral(neutral.Load(index_at + 4));
-    v[2] = read_neutral(neutral.Load(index_at + 8));
+    v[0] = read_neutral(neutral_at, neutral.Load(index_at));
+    v[1] = read_neutral(neutral_at, neutral.Load(index_at + 4));
+    v[2] = read_neutral(neutral_at, neutral.Load(index_at + 8));
 
     // exactly skin_vertices' clip rows first (the reference validate compares against), then the rule and
     // the placement of the finish

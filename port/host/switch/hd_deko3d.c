@@ -35,7 +35,9 @@ void log_present(const char *format, ...);
 #define NOWHERE 0xffffffffu
 #define WHITE 0xffffffffu
 #define SMALLER 0x8u
-#define NX565 0x80u /* hd_rgb16: the picture's texels packed two RGB565 per word (bit 7, free on the GPU) */
+#define NX565 0x80u        /* hd_rgb16: the format's mirror in the info word (bit 7, free on the GPU) */
+#define NX565_SLOT (1u << 28) /* hd_rgb16: the entry's first-texel SLOTS (word * 2) carry the format in
+                                 bits 28-29 (0: the word itself), nx_texel in the shaders */
 
 static struct {
     int state; /* 0 not made, 1 ready, -1 given up */
@@ -86,7 +88,8 @@ uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y)
     for (int c = 0; c < 3; ++c) {
         const int v = (int)((rgba >> (c * 8)) & 255u);
         const int m = c == 1 ? 63 : 31;
-        const int q = (v * m + 127 + d) / 255;
+        /* the ends exact (white stays white, as the WHITE word must): no dither past the clamp */
+        const int q = v == 255 ? m : (v * m + 127 + d) / 255;
         h = (h << (c == 1 ? 6 : 5)) | (uint32_t)(q < 0 ? 0 : q > m ? m : q);
     }
     return h;
@@ -155,7 +158,7 @@ static void write_entry(uint32_t id)
     /* hd_rgb16: a packed picture's entry holds the first texel's SLOTS (its word * 2), the format
      * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0) */
     entry[0] = out ? TABLE * 4u
-                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565 : TABLE * 4u + places[id];
+                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT : TABLE * 4u + places[id];
     entry[1] = out ? 1u : (uint32_t)r->width;
     entry[2] = out ? 1u : (uint32_t)r->height;
     entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u) |
@@ -468,10 +471,11 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         uint64_t packed_words = 0;
         for (uint32_t id = 0; id < entries; ++id) {
             if (places[id] != NOWHERE) {
+                const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
                 ++on_card;
-                if (fmts[id] == 2) {
+                if (fmts[id] == 2 && r != NULL) {
                     ++packed;
-                    packed_words += words_of(id, khdays_textures_replacement((int)id));
+                    packed_words += words_of(id, r);
                 }
             }
         }

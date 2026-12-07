@@ -51,6 +51,7 @@ const DkImage *khdays_compose2d_nx_text(int e, int n);
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end);
 /* hd_2d_drop: the 2D at N too slow for the GPU lately, composed at 1x until the scene is light again */
 int khdays_compose2d_nx_slow(void);
+int khdays_compose2d_nx_reused(void); /* 1: the last frame skipped a wanted compose (reuse2d reused its image) */
 /* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */
 DkFence *khdays_compose2d_nx_fence(void);
 

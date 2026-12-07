@@ -164,6 +164,15 @@ typedef struct {
                            * skins), 1 on, 2 validate (the CPU skins too and the kernel's output is compared with it) */
     int hd_rgb16;         /* hd_rgb16: an opaque replacement picture's texels packed two RGB565 halfwords per
                              word (hd_deko3d.c), any picture with transparency kept RGBA8 */
+    int shape_cache;      /* 1: the HD picture's tile shape words read once into the tile's shared memory
+                             (onescreen.comp's shape_words), not by every texel; the same picture */
+    int piece_cache;      /* 1: the piece walk's index and rectangle words read once a tile (piece_walk/
+                             piece_rect), not by every texel; the same picture */
+    int key_cache;        /* 1: the tile's shapes' colour keys read once a tile (key_words), not by every
+                             tap of every texel; the same picture */
+    int frame_gen;        /* 1: one frame generated between two real ones (frame_gen_switch.h, the lsfg
+                             flow; needs its shader cache on the SD): shown in the gap, the real one at
+                             the next gap; 0: the gap re-shows the real one */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

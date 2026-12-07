@@ -151,6 +151,7 @@ static struct {
 } reuse_at[2];
 static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */
+static int reuse2d_last; /* the last frame's: a wanted engine's compose skipped (onescreen_switch.c's tally) */
 static uint32_t band_start[2][4], band_count[2][4];
 static int band_used[2]; /* this frame's, per engine: any of its slots drawn into a band */
 
@@ -1399,6 +1400,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
     }
     ++reuse2d_frames;
+    reuse2d_last = frame_reused;
     if (frame_reused) {
         ++reuse2d_reused;
     }
@@ -2686,6 +2688,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 int khdays_compose2d_nx_slow(void)
 {
     return drop.slow;
+}
+
+/* 1 when the last frame had a wanted engine's compose skipped (reuse2d reused its image). */
+int khdays_compose2d_nx_reused(void)
+{
+    return reuse2d_last;
 }
 
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end)

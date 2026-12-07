@@ -1,0 +1,18 @@
+# Never commit user-supplied proprietary material or generated shader/bin outputs.
+# The shaders come from the user's own Lossless.dll and must not be committed or shipped.
+
+# Proprietary DLLs (Lossless Scaling and anything else)
+Lossless.dll
+*.dll
+
+# Build / scratch output (anchored to this folder's root so the vendored
+# include/lsfg/ headers are NOT ignored)
+/out/
+/lsfg/
+
+# Shader caches and extracted/binary shader material
+cache
+*.bin
+*.dksh
+*.spv
+*.uam

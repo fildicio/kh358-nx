@@ -178,6 +178,8 @@ typedef struct {
                              the next gap; 0: the gap re-shows the real one */
     int frame_gen_dump;   /* 1: frame_gen writes its two real frames and the generated one of its 120th
                              generation to sdmc:/switch/khdays/logs/fg-*.rgba (a debug look, once a run) */
+    int frame_gen_lean;   /* 1: a real picture whose generated frame will not be shown runs only the flow's
+                             prepass (its history), not the generation (tools/tests/fg_prepass_split.cpp) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

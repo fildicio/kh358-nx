@@ -48,6 +48,7 @@ namespace {
 struct FgSlot {
     DkFence fence;
     int armed;     /* the stamps below hold a generation's, not yet read */
+    int full;      /* its list ran the whole flow (else the prepass alone: frame_gen_lean) */
     uint64_t last; /* the start timestamp last read: a pair read twice counts once */
 };
 
@@ -85,6 +86,8 @@ struct Fg {
     uint32_t want_w, want_h, want_n; /* a new content size and the pictures seen at it */
     uint32_t ran, shown, busy; /* generations run, shown in a gap, and lists skipped (GPU still busy) */
     int dumped;                /* frame_gen_dump: written once a run */
+    double lean_ms;            /* frame_gen_lean: the prepass-only lists' GPU time and count */
+    uint32_t lean_n;
 };
 
 Fg fg;
@@ -119,10 +122,13 @@ void tally_log(void)
     }
     p95 = sort[i];
     log_present("frame_gen: the GPU's own time for the generated frame over %d: med %.2f p95 %.2f mean %.2f ms "
-                "(%u run, %u shown, %u skipped: GPU busy)",
-                fg.samples_n, med, p95, mean, fg.ran, fg.shown, fg.busy);
+                "(%u run, %u shown, %u skipped: GPU busy; %u prepass only, %.2f ms each)",
+                fg.samples_n, med, p95, mean, fg.ran, fg.shown, fg.busy, fg.lean_n,
+                fg.lean_n ? fg.lean_ms / fg.lean_n : 0.0);
     fg.samples_n = 0;
     fg.ran = fg.shown = fg.busy = 0;
+    fg.lean_ms = 0.0;
+    fg.lean_n = 0;
 }
 
 /* the flow's images in one block: internal and constant are the library's own working set, the
@@ -315,6 +321,11 @@ void harvest(uint32_t i)
         return;
     }
     s.last = stamp[1];
+    if (!s.full) {
+        fg.lean_ms += (double)(stamp[3] - stamp[1]) / FG_TICKS_PER_MS;
+        ++fg.lean_n;
+        return;
+    }
     if (fg.samples_n < FG_TALLY) {
         fg.samples[fg.samples_n++] = (double)(stamp[3] - stamp[1]) / FG_TICKS_PER_MS;
         if (fg.samples_n == FG_TALLY) {
@@ -417,6 +428,14 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
      * skipped run blends the pair backwards (a flicker). `generate` only decides the showing; the
      * warmup's runs (the pair not yet two pictures) are not shown. */
     const uint32_t phase = fg.fed;
+    /* frame_gen_lean: a run whose frame will not be shown (no gap, or the warmup) stops after the
+     * prepass stage -- the history the next runs read; the generation stage reads only the prepass's
+     * images and its own of the same run (tools/tests/fg_prepass_split.cpp proves it on the graph) */
+    const int show = generate && fg.frame + 1u > fg.sched.warmup_frames && fg.frame + 1u >= 2u;
+    const int whole = show || !khdays_switch_settings()->frame_gen_lean ||
+                     (khdays_switch_settings()->frame_gen_dump && !fg.dumped && fg.frame + 1u == 120u);
+    const uint32_t run_n = whole || fg.sched.stages.size() < 2u ? (uint32_t)fg.plan.dispatches.size()
+                                                                : fg.sched.stages[1].first;
     dkImageViewDefaults(&dst, &fg.images[fg.history[phase % lsfg::graph::history_image_count]]);
     dkCmdBufCopyImage(fg.cmd, &src, &full, &dst, &full, 0);
     ++fg.fed;
@@ -431,7 +450,7 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
 
     stamp_gpu = dkMemBlockGetGpuAddr(fg.stamp_mem) + (uint64_t)slot * 32u;
     dkCmdBufReportCounter(fg.cmd, DkCounter_Timestamp, stamp_gpu);
-    for (d = 0; d < fg.plan.dispatches.size(); ++d) {
+    for (d = 0; d < run_n; ++d) {
         lsfg::backend::DispatchBinding b{};
         uint32_t t;
         if (lsfg::backend::bind(fg.cache, fg.plan, fg.layout, d, phase, b) != lsfg::ErrorCode::ok) {
@@ -466,6 +485,7 @@ const DkImage *fg_record(const DkImage *picture, int width, int height, int gene
     dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
     dkQueueSignalFence(fg.queue, &s.fence, true);
     s.armed = 1;
+    s.full = run_n == (uint32_t)fg.plan.dispatches.size();
     fg.next = (slot + 1u) % FG_SLOTS;
     ++fg.frame;
     ++fg.ran;

@@ -47,7 +47,7 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #define SKIN_PALETTE_JOINT 64u /* 16 floats a joint */
 #define SKIN_CULL_BYTES 4u     /* one cull word a triangle */
 
-#define ALIGN4(v) (((v) + 3u) & ~3u)
+#define ROW_ALIGN(v) ((((v) + SKIN_CLIP_BYTES - 1u) / SKIN_CLIP_BYTES) * SKIN_CLIP_BYTES)
 #define ALIGN256(v) (((v) + 255u) & ~255u) /* storage buffer views start 256-aligned */
 
 #define MAX_REG 4096u             /* registered meshes; past that the mesh skins on the CPU */
@@ -355,7 +355,9 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     /* the rows this mesh's triangles take, now: the draw's KHDAYS_G3D_SKINNED records name them while
      * the list is built, before the window thread dispatches */
     clip_at = b->out_at;
-    out_next = ALIGN4(clip_at + rows_bytes + (uint32_t)triangles * SKIN_CULL_BYTES);
+    /* the next request's rows start on a whole row: the draw names them by row (clip_at / SKIN_CLIP_BYTES),
+     * and the cull words (4 bytes a triangle) would leave the next start between two rows */
+    out_next = ROW_ALIGN(clip_at + rows_bytes + (uint32_t)triangles * SKIN_CULL_BYTES);
     if (out_next > REGION_AT(slot) + REGION_BYTES) {
         skin.request_overflow = 1;
         unlock();
@@ -620,7 +622,9 @@ static void validate_batch(SkinBatch *b)
             if (!culled) {
                 for (c = 0; c < 3; ++c) {
                     float want[10];
-                    const float *got = (const float *)(skin.out_cpu + r->clip_at + (t * 3u + c) * SKIN_CLIP_BYTES);
+                    /* read where the draw reads: the row the request handed out, not its byte */
+                    const float *got = (const float *)(skin.out_cpu + (r->clip_at / SKIN_CLIP_BYTES) * SKIN_CLIP_BYTES +
+                                                       (t * 3u + c) * SKIN_CLIP_BYTES);
                     place_ref(ref + idx[c] * 10u, want, vp);
                     for (int f = 0; f < 10; ++f) {
                         const float d = got[f] > want[f] ? got[f] - want[f] : want[f] - got[f];

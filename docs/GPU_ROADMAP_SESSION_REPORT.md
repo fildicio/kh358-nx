@@ -319,3 +319,27 @@ cost = gpu3d + gpu2d + picture + last_measured_F
   until the option exists, the default build is untouched.
 
 Deploy remains on your go — the a/b runs (step 1) and the step-2 table are on-device work.
+
+---
+
+## GPU Roadmap Session — shape_cache measured, piece/key caches, frame-gen build gate (2026-07-07, 2)
+
+Hardware measured `shape_cache` (Filippo's runs, same scene): picture med **13.42-14.01 ms off ->
+11.76-11.79 ms on** (~1.7-2.2 ms, ~13-15%); gpu3d unchanged. A field-order bug (c217993d) corrupted
+Params (`text` before `shape_cache` in the C struct vs the cbuffer); fixed in e9321643 and locked
+down in 23a700fc: **every** KhdaysOneScreenNxParams field is a _Static_assert against its cbuffer
+word (53 words pinned), so drift fails the build. Picture-identity A/B on hardware still pending.
+
+**piece_cache + key_cache** (18bb2eae, both off by default, same bit-identical fill/fallback pattern):
+the piece walk's per-piece index+rect loads (5 loads x 128 pieces x 64 texels of the same words) and
+the per-tap colour keys (KO_KEY_AT, new optional spelling in the shared onescreen.h) are now read
+once per tile. What remains per-texel is genuinely per-texel (source taps) or measured not to be the
+cost (the backdrop's 4-tap filter: job 4, e80d3300). Measure each with the gpu-frame tally, one flag
+at a time.
+
+**Frame-gen groundwork** (CMake gate): KHDAYS_FRAME_GEN (OFF) compiles the vendored lsfg-deko3d
+runtime subset (libkhdays-lsfg.a; the DLL->cache host tools stay out). ON verified to build+link,
+OFF verified unchanged. Note to self: build-switch.sh re-execs in docker without env forwarding --
+flags must be passed with -e (the first ON run silently stayed OFF; CMakeCache.txt is the truth).
+Next: the FrameGen wrapper, the frame_gen settings flag (off), khdays_present_again wiring,
+generation-time tally + screenshot pair.

@@ -346,8 +346,9 @@ target_include_directories(khdays-mobiclip PRIVATE "${MOBICLIP_PORTABLE}")
 # --- lsfg-deko3d (third_party/lsfg-deko3d, GPL-3.0-or-later, VENDOR.md): the frame-generation flow's
 # runtime, behind KHDAYS_FRAME_GEN (off by default: the default build neither compiles nor links any of
 # it). Only the runtime subset builds here -- cache_load/bindings/layout/schedule and their std-only
-# common files; the DLL->cache host tools (compile_uam, translate, spirv_module, prepare) need
-# SPIRV-Cross/uam and stay out of the NRO. The compiled shader cache is the player's own, read from
+# common files (spirv_module with them: shader_set reads its capability tables, std-only itself); the
+# DLL->cache host tools (compile_uam, translate, prepare) need SPIRV-Cross/uam and stay out of the
+# NRO. The compiled shader cache is the player's own, read from
 # sdmc:/switch/khdays/lsfg/Cache/ at runtime like the ROM; nothing of it is committed. ---
 option(KHDAYS_FRAME_GEN "frame generation with the vendored lsfg-deko3d (needs its SD cache)" OFF)
 if(KHDAYS_FRAME_GEN)
@@ -364,7 +365,8 @@ if(KHDAYS_FRAME_GEN)
         "${LSFG_DIR}/src/pe_resources.cpp"
         "${LSFG_DIR}/src/schedule.cpp"
         "${LSFG_DIR}/src/sha256.cpp"
-        "${LSFG_DIR}/src/shader_set.cpp")
+        "${LSFG_DIR}/src/shader_set.cpp"
+        "${LSFG_DIR}/src/spirv_module.cpp")
     target_include_directories(khdays-lsfg PUBLIC "${LSFG_DIR}/include")
 endif()
 
@@ -651,6 +653,7 @@ add_executable(khdays_nro
     ../host/switch/files_switch.c
     ../host/switch/window_switch.c
     ../host/switch/present_deko3d.cpp
+    ../host/switch/frame_gen_switch.cpp
     ../host/switch/raster3d_deko3d.c
     ../host/switch/onescreen_deko3d.c
     ../host/switch/native3d_deko3d.c
@@ -714,8 +717,11 @@ list(FILTER KHDAYS_DEKO3D_OPTIONS EXCLUDE REGEX "khdays_gcc")
 set_property(TARGET deko3d_patched PROPERTY COMPILE_OPTIONS "${KHDAYS_DEKO3D_OPTIONS}")
 
 add_dependencies(khdays_nro khdays-dksh)
-if(KHDAYS_FRAME_GEN) # the frame-generation flow's runtime (nothing references it until the frame_gen flag)
+if(KHDAYS_FRAME_GEN) # the frame-generation flow's runtime (nothing runs until the frame_gen flag)
     target_link_libraries(khdays_nro PRIVATE khdays-lsfg)
+    target_compile_definitions(khdays_nro PRIVATE KHDAYS_FRAME_GEN=1)
+else() # the default build: frame_gen_switch.cpp compiles its stubs, nothing of the flow with it
+    target_compile_definitions(khdays_nro PRIVATE KHDAYS_FRAME_GEN=0)
 endif()
 # the HD videos' decoder (movie_hd_switch.c): FFmpeg's own static libraries, the portlibs' switch-ffmpeg
 # (built --enable-gpl; THIRD_PARTY_NOTICES.md). Its whole static closure, in one linker group: the

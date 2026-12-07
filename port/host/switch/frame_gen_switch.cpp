@@ -1,0 +1,561 @@
+/* The frame_gen flow (frame_gen_switch.h): the vendored lsfg-deko3d (GPL, third_party/lsfg-deko3d)
+ * generating one frame between two real ones. Compiled only with KHDAYS_FRAME_GEN; without it these
+ * are stubs and nothing here touches the lsfg headers, the GPU or memory. */
+#include "frame_gen_switch.h"
+
+#include "present_deko3d.h"
+
+#if KHDAYS_FRAME_GEN
+
+#include <lsfg/backend/binding.hpp>
+#include <lsfg/backend/cache_load.hpp>
+#include <lsfg/backend/layout.hpp>
+#include <lsfg/backend/schedule.hpp>
+#include <lsfg/common/cache_store.hpp>
+#include <lsfg/common/image_graph.hpp>
+
+#include <switch.h>
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+extern "C" {
+/* the present's log (present_deko3d.cpp): the house declares it where it needs it */
+void log_present(const char *format, ...);
+/* raster3d_deko3d.c's .dksh loader, shared with compose2d_deko3d.c: splits a module's control from
+ * its code and initializes the DkShader (the cache's passes are .dksh modules) */
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at);
+}
+
+/* the Switch GPU's timer, the repo's everywhere (614.4 MHz ticks) */
+#define FG_TICKS_PER_MS 614400.0
+#define FG_CACHE_DIR "sdmc:/switch/khdays/lsfg/Cache"
+#define FG_TALLY 300
+#define FG_SLOTS 2 /* lists in flight: their command memory, fence and stamp pair */
+#define FG_CMD_BYTES (64u * 1024u)
+
+namespace {
+
+/* One submitted list's bookkeeping: every list (a feed alone, or a feed and the generation together)
+ * takes a slot, waits the slot's last fence before its command memory is rewritten, and carries its
+ * own {value, timestamp} counter pair (32 bytes, the picture tally's shape) when it generated. */
+struct FgSlot {
+    DkFence fence;
+    int armed;     /* the stamps below hold a generation's, not yet read */
+    uint64_t last; /* the start timestamp last read: a pair read twice counts once */
+};
+
+struct Fg {
+    int inited;
+    DkDevice device;
+    DkQueue queue;
+    DkCmdBuf cmd;
+
+    lsfg::cache::Loaded cache;
+    lsfg::backend::Plan plan;
+    lsfg::backend::DescriptorLayout layout;
+    lsfg::backend::Schedule sched;
+
+    DkMemBlock image_mem, code_mem, uniform_mem, desc_mem, cmd_mem, stamp_mem;
+    uint32_t image_bytes;
+
+    std::vector<DkImageLayout> image_layouts;
+    std::vector<DkImage> images;
+    std::vector<DkShader> shaders;
+    uint32_t history[lsfg::graph::history_image_count];
+    uint32_t history_n;
+    uint32_t generated;
+    uint32_t fed;   /* real pictures fed: the pair holds two after 2 */
+    uint64_t frame; /* the flow's phase: one per generation */
+
+    FgSlot slots[FG_SLOTS];
+    uint32_t next;
+
+    /* the tally: the generations' GPU times, the picture tally's shape */
+    double samples[FG_TALLY];
+    int samples_n;
+    int size_said;
+};
+
+Fg fg;
+
+void tally_log(void)
+{
+    double sort[FG_TALLY], mean = 0.0, med, p95;
+    int i, j;
+    if (fg.samples_n <= 0) {
+        return;
+    }
+    for (i = 0; i < fg.samples_n; ++i) {
+        sort[i] = fg.samples[i];
+        mean += sort[i];
+    }
+    mean /= fg.samples_n;
+    for (i = 1; i < fg.samples_n; ++i) { /* insertion sort: 300 once every 300 */
+        const double v = sort[i];
+        for (j = i; j > 0 && sort[j - 1] > v; --j) {
+            sort[j] = sort[j - 1];
+        }
+        sort[j] = v;
+    }
+    med = (fg.samples_n & 1) != 0 ? sort[fg.samples_n / 2]
+                                  : (sort[fg.samples_n / 2 - 1] + sort[fg.samples_n / 2]) / 2.0;
+    i = (95 * fg.samples_n + 99) / 100 - 1;
+    if (i < 0) {
+        i = 0;
+    }
+    if (i > fg.samples_n - 1) {
+        i = fg.samples_n - 1;
+    }
+    p95 = sort[i];
+    log_present("frame_gen: the GPU's own time for the generated frame over %d: med %.2f p95 %.2f mean %.2f ms",
+                fg.samples_n, med, p95, mean);
+    fg.samples_n = 0;
+}
+
+/* the flow's images in one block: internal and constant are the library's own working set, the
+ * history pair and the generated frame are ours to feed and present (the plan's imported roles).
+ * Placed by the real DkImageLayout's size and alignment, not the plan's estimate. */
+int make_images(void)
+{
+    lsfg::backend::Arena arena;
+    std::vector<uint32_t> at(fg.plan.images.size());
+    DkMemBlockMaker maker;
+    uint32_t i;
+
+    fg.image_layouts.resize(fg.plan.images.size());
+    for (i = 0; i < fg.plan.images.size(); ++i) {
+        const lsfg::backend::ImagePlan &p = fg.plan.images[i];
+        DkImageLayoutMaker lm;
+        DkImageFormat fmt;
+        switch (p.format) {
+        case lsfg::graph::Format::rgba8:
+            fmt = DkImageFormat_RGBA8_Unorm;
+            break;
+        case lsfg::graph::Format::r8:
+            fmt = DkImageFormat_R8_Unorm;
+            break;
+        default:
+            log_present("frame_gen: a cache with 16-bit float images (HDR): not supported here yet");
+            return 0;
+        }
+        dkImageLayoutMakerDefaults(&lm, fg.device);
+        lm.type = DkImageType_2D;
+        lm.format = fmt;
+        lm.dimensions[0] = p.extent.width;
+        lm.dimensions[1] = p.extent.height;
+        dkImageLayoutInitialize(&fg.image_layouts[i], &lm);
+        at[i] = arena.place(dkImageLayoutGetSize(&fg.image_layouts[i]),
+                            dkImageLayoutGetAlignment(&fg.image_layouts[i]));
+    }
+    if (arena.overflowed()) {
+        return 0;
+    }
+    fg.image_bytes = (uint32_t)arena.block_size();
+    dkMemBlockMakerDefaults(&maker, fg.device, fg.image_bytes);
+    maker.flags |= DkMemBlockFlags_Image;
+    fg.image_mem = dkMemBlockCreate(&maker);
+    if (!fg.image_mem) {
+        return 0;
+    }
+    fg.images.resize(fg.plan.images.size());
+    fg.history_n = 0;
+    fg.generated = lsfg::backend::no_descriptor;
+    for (i = 0; i < fg.plan.images.size(); ++i) {
+        dkImageInitialize(&fg.images[i], &fg.image_layouts[i], fg.image_mem, at[i]);
+        if (fg.plan.images[i].role == lsfg::graph::ImageRole::history &&
+            fg.history_n < lsfg::graph::history_image_count) {
+            fg.history[fg.history_n++] = i;
+        } else if (fg.plan.images[i].role == lsfg::graph::ImageRole::generated) {
+            if (fg.generated != lsfg::backend::no_descriptor) {
+                log_present("frame_gen: a cache generating more than one frame a gap: not what this "
+                            "build presents (it generates one)");
+                return 0;
+            }
+            fg.generated = i;
+        }
+    }
+    if (fg.history_n != lsfg::graph::history_image_count || fg.generated == lsfg::backend::no_descriptor) {
+        return 0;
+    }
+    /* the feed copies the picture exactly and the generated frame stands in for it at the present:
+     * all three must be the picture's own size */
+    for (i = 0; i < fg.history_n + 1u; ++i) {
+        const uint32_t idx = i < fg.history_n ? fg.history[i] : fg.generated;
+        if (fg.plan.images[idx].extent.width != fg.plan.output.width ||
+            fg.plan.images[idx].extent.height != fg.plan.output.height) {
+            log_present("frame_gen: the flow keeps its %s at %ux%u, not the picture's %ux%u: running "
+                        "without generation",
+                        i < fg.history_n ? "history" : "generated frame",
+                        fg.plan.images[idx].extent.width, fg.plan.images[idx].extent.height,
+                        fg.plan.output.width, fg.plan.output.height);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* the passes' .dksh compute modules, from the cache's own words (raster3d's loader splits them) */
+int make_shaders(void)
+{
+    uint64_t total = 0;
+    uint32_t code_at = 0;
+    DkMemBlockMaker maker;
+    uint32_t i;
+
+    for (i = 0; i < fg.cache.passes.size(); ++i) {
+        total += fg.cache.passes[i].dksh.size() + DK_SHADER_CODE_ALIGNMENT;
+    }
+    dkMemBlockMakerDefaults(&maker, fg.device, (uint32_t)total);
+    maker.flags = DkMemBlockFlags_Code | DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached;
+    fg.code_mem = dkMemBlockCreate(&maker);
+    if (!fg.code_mem) {
+        return 0;
+    }
+    fg.shaders.resize(fg.cache.passes.size());
+    for (i = 0; i < fg.cache.passes.size(); ++i) {
+        const std::vector<uint8_t> &dksh = fg.cache.passes[i].dksh;
+        if (!khdays_nx_load_shader(fg.code_mem, dksh.data(), (unsigned)dksh.size(), &fg.shaders[i], &code_at)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* one image descriptor per view describe() asked for (sampled and/or storage), and the four samplers
+ * the flow names: border black, border white, edge, and the compiler-introduced one (edge again) */
+int make_descriptors(void)
+{
+    const uint64_t image_bytes = (uint64_t)fg.layout.image_descriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
+    const uint64_t sampler_bytes =
+        (uint64_t)lsfg::backend::sampler_descriptor_count * DK_SAMPLER_DESCRIPTOR_ALIGNMENT;
+    DkMemBlockMaker maker;
+    uint8_t *cpu;
+    uint32_t i;
+
+    dkMemBlockMakerDefaults(&maker, fg.device, (uint32_t)(image_bytes + sampler_bytes));
+    fg.desc_mem = dkMemBlockCreate(&maker);
+    if (!fg.desc_mem) {
+        return 0;
+    }
+    cpu = (uint8_t *)dkMemBlockGetCpuAddr(fg.desc_mem);
+    for (i = 0; i < fg.plan.images.size(); ++i) {
+        const lsfg::backend::ImageDescriptors &d = fg.layout.images[i];
+        DkImageView view;
+        dkImageViewDefaults(&view, &fg.images[i]);
+        if (d.sampled != lsfg::backend::no_descriptor) {
+            dkImageDescriptorInitialize(
+                (DkImageDescriptor *)(cpu + d.sampled * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, false, false);
+        }
+        if (d.storage != lsfg::backend::no_descriptor) {
+            dkImageDescriptorInitialize(
+                (DkImageDescriptor *)(cpu + d.storage * DK_IMAGE_DESCRIPTOR_ALIGNMENT), &view, true, false);
+        }
+    }
+    cpu += image_bytes;
+    for (i = 0; i < lsfg::backend::sampler_descriptor_count; ++i) {
+        DkSampler sampler;
+        dkSamplerDefaults(&sampler);
+        sampler.minFilter = sampler.magFilter = DkFilter_Linear;
+        switch (i) {
+        case 0: /* border black */
+            sampler.wrapMode[0] = sampler.wrapMode[1] = sampler.wrapMode[2] = DkWrapMode_ClampToBorder;
+            break;
+        case 1: /* border white */
+            sampler.wrapMode[0] = sampler.wrapMode[1] = sampler.wrapMode[2] = DkWrapMode_ClampToBorder;
+            for (unsigned c = 0; c < 4; ++c) {
+                sampler.borderColor[c].value_f = 1.0f;
+            }
+            break;
+        default: /* edge, and the introduced one */
+            sampler.wrapMode[0] = sampler.wrapMode[1] = sampler.wrapMode[2] = DkWrapMode_ClampToEdge;
+            break;
+        }
+        dkSamplerDescriptorInitialize((DkSamplerDescriptor *)(cpu + i * DK_SAMPLER_DESCRIPTOR_ALIGNMENT), &sampler);
+    }
+    return 1;
+}
+
+/* A generation's stamps, once its list is done: read and count one sample. Called once a VBlank and
+ * again before a slot is recorded over (a pair read twice counts once: the slot's `last`). */
+void harvest(uint32_t i)
+{
+    FgSlot &s = fg.slots[i];
+    uint64_t *stamp;
+    if (!s.armed || dkFenceWait(&s.fence, 0) != DkResult_Success) {
+        return;
+    }
+    s.armed = 0;
+    stamp = (uint64_t *)((uint8_t *)dkMemBlockGetCpuAddr(fg.stamp_mem) + (uint64_t)i * 32u);
+    armDCacheFlush(stamp, 32);
+    /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks), the picture tally's way */
+    if (stamp[1] == 0 || stamp[3] < stamp[1] || stamp[1] == s.last) {
+        return;
+    }
+    s.last = stamp[1];
+    if (fg.samples_n < FG_TALLY) {
+        fg.samples[fg.samples_n++] = (double)(stamp[3] - stamp[1]) / FG_TICKS_PER_MS;
+        if (fg.samples_n == FG_TALLY) {
+            tally_log();
+        }
+    }
+}
+
+/* One list: the real picture fed into the history pair this phase reads as its newest (the other
+ * keeps the previous one), then -- with `generate` -- the flow's dispatches, timed between two
+ * counter reports. Returns the generated image (to present in the gap's place) or NULL. */
+const DkImage *fg_record(const DkImage *picture, int width, int height, int generate)
+{
+    const uint32_t slot = fg.next;
+    FgSlot &s = fg.slots[slot];
+    uint64_t stamp_gpu;
+    DkImageView src, dst;
+    DkImageRect full;
+    uint32_t d;
+
+    if (dkFenceWait(&s.fence, 0) != DkResult_Success) {
+        return nullptr; /* the GPU is still on the last list: this gap shows the real frame */
+    }
+    harvest(slot); /* the stamps this slot held, before the list below reuses it */
+    s.armed = 0;
+    dkCmdBufClear(fg.cmd);
+    dkCmdBufAddMemory(fg.cmd, fg.cmd_mem, slot * FG_CMD_BYTES, FG_CMD_BYTES);
+    dkCmdBufBarrier(fg.cmd, DkBarrier_Full,
+                    DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
+                        DkInvalidateFlags_L2Cache);
+
+    full.x = full.y = full.z = 0u;
+    full.width = (uint32_t)width;
+    full.height = (uint32_t)height;
+    full.depth = 1u;
+    dkImageViewDefaults(&src, picture);
+    dkImageViewDefaults(&dst, &fg.images[fg.history[fg.fed % lsfg::graph::history_image_count]]);
+    dkCmdBufCopyImage(fg.cmd, &src, &full, &dst, &full, 0);
+    ++fg.fed;
+    if (!generate || fg.fed < 2) {
+        dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
+        dkQueueSignalFence(fg.queue, &s.fence, true);
+        fg.next = (slot + 1u) % FG_SLOTS;
+        return nullptr;
+    }
+
+    dkCmdBufBarrier(fg.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    dkCmdBufBindImageDescriptorSet(fg.cmd, dkMemBlockGetGpuAddr(fg.desc_mem), fg.layout.image_descriptors);
+    dkCmdBufBindSamplerDescriptorSet(
+        fg.cmd,
+        dkMemBlockGetGpuAddr(fg.desc_mem) +
+            (uint64_t)fg.layout.image_descriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT,
+        lsfg::backend::sampler_descriptor_count);
+
+    stamp_gpu = dkMemBlockGetGpuAddr(fg.stamp_mem) + (uint64_t)slot * 32u;
+    dkCmdBufReportCounter(fg.cmd, DkCounter_Timestamp, stamp_gpu);
+    for (d = 0; d < fg.plan.dispatches.size(); ++d) {
+        lsfg::backend::DispatchBinding b{};
+        uint32_t t;
+        if (lsfg::backend::bind(fg.cache, fg.plan, fg.layout, d, (uint32_t)fg.frame, b) != lsfg::ErrorCode::ok) {
+            log_present("frame_gen: dispatch %u does not bind: this gap shows the real frame", d);
+            dkCmdBufReportCounter(fg.cmd, DkCounter_Timestamp, stamp_gpu + 16u);
+            dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
+            dkQueueSignalFence(fg.queue, &s.fence, true);
+            fg.next = (slot + 1u) % FG_SLOTS;
+            return nullptr;
+        }
+        if (b.uniform_slot != lsfg::backend::no_slot) {
+            /* the constant buffers are fixed per slot (constant_buffer writes them at start) */
+            dkCmdBufBindUniformBuffer(fg.cmd, DkStage_Compute, b.uniform_slot,
+                                      dkMemBlockGetGpuAddr(fg.uniform_mem) +
+                                          (uint64_t)b.uniform_buffer * lsfg::backend::uniform_buffer_stride,
+                                      lsfg::backend::uniform_buffer_stride);
+        }
+        for (t = 0; t < b.texture_count; ++t) {
+            dkCmdBufBindTexture(fg.cmd, DkStage_Compute, b.textures[t].slot,
+                                dkMakeTextureHandle(b.textures[t].descriptor, b.textures[t].sampler));
+        }
+        for (t = 0; t < b.storage_count; ++t) {
+            dkCmdBufBindImage(fg.cmd, DkStage_Compute, b.storages[t].slot,
+                              dkMakeImageHandle(b.storages[t].descriptor));
+        }
+        const DkShader *sh = &fg.shaders[b.pass];
+        dkCmdBufBindShaders(fg.cmd, DkStageFlag_Compute, &sh, 1);
+        dkCmdBufDispatchCompute(fg.cmd, b.groups_x, b.groups_y, 1);
+        dkCmdBufBarrier(fg.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    }
+    dkCmdBufReportCounter(fg.cmd, DkCounter_Timestamp, stamp_gpu + 16u);
+    dkQueueSubmitCommands(fg.queue, dkCmdBufFinishList(fg.cmd));
+    dkQueueSignalFence(fg.queue, &s.fence, true);
+    s.armed = 1;
+    fg.next = (slot + 1u) % FG_SLOTS;
+    ++fg.frame;
+    return &fg.images[fg.generated];
+}
+
+} // namespace
+
+extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width, int height)
+{
+    lsfg::graph::Config config;
+    lsfg::backend::Request request;
+    lsfg::backend::Rejection why{};
+    lsfg::cache::Precision precisions[2] = {lsfg::cache::Precision::high, lsfg::cache::Precision::low};
+    DkMemBlockMaker maker;
+    lsfg::ErrorCode err;
+    uint8_t *cpu;
+    unsigned u;
+    int p;
+
+    if (fg.inited) {
+        return fg.generated != lsfg::backend::no_descriptor && fg.images.size() != 0;
+    }
+    fg.inited = 1;
+    fg.device = device;
+    fg.queue = queue;
+
+    err = lsfg::cache::read(FG_CACHE_DIR, fg.cache);
+    if (err != lsfg::ErrorCode::ok) {
+        log_present("frame_gen: no shader cache at " FG_CACHE_DIR " (manifest.bin + NN.dksh from the "
+                    "Lossless.dll, the player's own, like the ROM): running without generation");
+        return 0;
+    }
+    /* the cache's own configuration (its flow division, precision, generated frames) is what it was
+     * built for: asking for exactly it is what accept() checks */
+    config = fg.cache.graph.config;
+    if (config.generated_frames != 1u) {
+        log_present("frame_gen: a cache generating %u frames a gap: this build generates one between "
+                    "two real ones: running without generation",
+                    config.generated_frames);
+        return 0;
+    }
+    request.config = config;
+    request.output = {(uint32_t)width, (uint32_t)height};
+    for (p = 0; p < 2; ++p) {
+        request.precision = precisions[p];
+        if (lsfg::backend::accept(fg.cache, request, fg.plan, why)) {
+            break;
+        }
+    }
+    if (p == 2) {
+        log_present("frame_gen: the cache does not serve %dx%d (%.*s): running without generation", width,
+                    height, (int)why.reason.size(), why.reason.data());
+        return 0;
+    }
+    if (lsfg::backend::describe(fg.cache.graph, fg.layout) != lsfg::ErrorCode::ok ||
+        lsfg::backend::schedule(fg.cache.graph, fg.sched) != lsfg::ErrorCode::ok) {
+        log_present("frame_gen: the cache's plan is unusable: running without generation");
+        return 0;
+    }
+    /* the present queue's scratch is its maker's default (4 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT): a
+     * pass wanting more than that would run with too little (a wrong picture or a hang) */
+    if (fg.plan.max_scratch_bytes_per_warp > 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT) {
+        log_present("frame_gen: the flow's passes want %u B of scratch a warp, the present queue has "
+                    "%u: running without generation",
+                    fg.plan.max_scratch_bytes_per_warp, 4u * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
+        return 0;
+    }
+    if (!make_images() || !make_shaders() || !make_descriptors()) {
+        log_present("frame_gen: out of memory for the flow: running without generation");
+        return 0;
+    }
+    /* the constant buffers: fixed per slot (constant_buffer(index, config)), written once */
+    dkMemBlockMakerDefaults(&maker, fg.device,
+                            (uint32_t)((uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride));
+    fg.uniform_mem = dkMemBlockCreate(&maker);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_SLOTS * 32u);
+    fg.stamp_mem = dkMemBlockCreate(&maker);
+    dkMemBlockMakerDefaults(&maker, fg.device, FG_SLOTS * FG_CMD_BYTES);
+    fg.cmd_mem = dkMemBlockCreate(&maker);
+    if (!fg.uniform_mem || !fg.stamp_mem || !fg.cmd_mem) {
+        log_present("frame_gen: out of memory for the flow's uniforms: running without generation");
+        return 0;
+    }
+    cpu = (uint8_t *)dkMemBlockGetCpuAddr(fg.uniform_mem);
+    for (u = 0; u < fg.plan.uniform_buffers; ++u) {
+        const lsfg::graph::ConstantBuffer cb = lsfg::graph::constant_buffer(u, config);
+        memcpy(cpu + (uint64_t)u * lsfg::backend::uniform_buffer_stride, &cb, sizeof cb);
+    }
+    armDCacheFlush(cpu, (uint64_t)fg.plan.uniform_buffers * lsfg::backend::uniform_buffer_stride);
+    {
+        DkCmdBufMaker cm;
+        dkCmdBufMakerDefaults(&cm, fg.device);
+        fg.cmd = dkCmdBufCreate(&cm);
+        if (!fg.cmd) {
+            return 0;
+        }
+    }
+    log_present("frame_gen: one frame generated between two real ones (%dx%d, %u images %u KB, %u "
+                "dispatches a generation, warmup %u, cache " FG_CACHE_DIR ")",
+                width, height, (unsigned)fg.plan.images.size(), fg.image_bytes / 1024u,
+                (unsigned)fg.plan.dispatches.size(), fg.sched.warmup_frames);
+    return 1;
+}
+
+extern "C" int khdays_frame_gen_active(void)
+{
+    return fg.inited && fg.images.size() != 0;
+}
+
+extern "C" const DkImage *khdays_frame_gen_real(const DkImage *picture, int width, int height,
+                                                DkFence *ready, int generate)
+{
+    if (!khdays_frame_gen_active()) {
+        return nullptr;
+    }
+    if (width != (int)fg.plan.output.width || height != (int)fg.plan.output.height) {
+        if (!fg.size_said) {
+            fg.size_said = 1;
+            log_present("frame_gen: the picture's size changed to %dx%d (the flow serves %ux%u): no "
+                        "generation until it returns",
+                        width, height, fg.plan.output.width, fg.plan.output.height);
+        }
+        return nullptr;
+    }
+    if (ready != nullptr) {
+        dkQueueWaitFence(fg.queue, ready); /* onescreen's queue made the picture */
+    }
+    return fg_record(picture, width, height, generate);
+}
+
+extern "C" void khdays_frame_gen_tally(void)
+{
+    uint32_t i;
+    if (!khdays_frame_gen_active()) {
+        return;
+    }
+    for (i = 0; i < FG_SLOTS; ++i) {
+        harvest(i);
+    }
+}
+
+#else /* !KHDAYS_FRAME_GEN: the default build: the calls exist, nothing else does */
+
+extern "C" int khdays_frame_gen_start(DkDevice device, DkQueue queue, int width, int height)
+{
+    (void)device;
+    (void)queue;
+    (void)width;
+    (void)height;
+    return 0;
+}
+
+extern "C" int khdays_frame_gen_active(void)
+{
+    return 0;
+}
+
+extern "C" const DkImage *khdays_frame_gen_real(const DkImage *picture, int width, int height,
+                                                DkFence *ready, int generate)
+{
+    (void)picture;
+    (void)width;
+    (void)height;
+    (void)ready;
+    (void)generate;
+    return nullptr;
+}
+
+extern "C" void khdays_frame_gen_tally(void)
+{
+}
+
+#endif

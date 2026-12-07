@@ -148,6 +148,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* shape_cache: the picture's tile shape words read once into shared memory (off until measured) */
     0,   /* piece_cache: the piece walk's rectangles read once into shared memory (off until measured) */
     0,   /* key_cache: the tile's shapes' colour keys read once into shared memory (off until measured) */
+    0,   /* frame_gen: one frame generated between two real ones (needs the lsfg cache on the SD; off until its hardware test) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -241,6 +242,7 @@ static const char settings_default_file[] =
     "shape_cache = off     # on: the HD picture reads each tile's shape words once for its texels, not by each (same picture; test: faster?); off: as before\n"
     "piece_cache = off     # on: the piece walk reads each piece's rectangle once a tile, not by each texel (same picture; test: faster?); off: as before\n"
     "key_cache = off       # on: the colour keys read once a tile, not by each tap of each texel (same picture; test: faster?); off: as before\n"
+    "frame_gen = off       # on (with present60): one frame generated between two real ones (lsfg; needs its shader cache in sdmc:/switch/khdays/lsfg/Cache/: manifest.bin + NN.dksh, the player's own like the ROM); off: the gap re-shows the real frame\n"
     "hd_2d_text = off       # on (with hd_2d_quads, hd_2d_scale below hd_scale): the text drawn apart at hd_scale over the 2D at hd_2d_scale -- sharp text, the 2D's cost\n"
     "hd_3d_clip_tiles = off # on: a scene with a KH2 model's clip volumes keeps the fast native 3D, the compute redrawing only the tiles the volumes touch; ab: on and off in turn, timed; skip: the volumes left out, no redraw (fastest; the world may show through the coat)\n"
     "hd_3d_ds_cache = off   # on (with hd_3d_ds_decode): decoded DS textures kept across pictures, decoded again only when their VRAM pages change\n"
@@ -442,6 +444,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.piece_cache);
     } else if (strcasecmp(key, "key_cache") == 0) {
         read_switch(key, value, &settings.key_cache);
+    } else if (strcasecmp(key, "frame_gen") == 0) {
+        read_switch(key, value, &settings.frame_gen);
     } else if (strcasecmp(key, "seq_half") == 0) {
         read_switch(key, value, &settings.seq_half);
     } else if (strcasecmp(key, "seq_3d") == 0) {
@@ -754,11 +758,12 @@ void khdays_switch_settings_load(void)
                     settings.seq_gpu ? "on" : "off", settings.seq_async ? "on" : "off", settings.seq_every,
                     settings.hd_2d_precise ? "on" : "off",
                     settings.probe_log ? "on" : "off", settings.hd_2d_reuse ? "on" : "off");
-        log_present("settings: hd_pic_split=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s",
+        log_present("settings: hd_pic_split=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
                     settings.present60 ? "on" : "off", settings.shape_cache ? "on" : "off",
-                    settings.piece_cache ? "on" : "off", settings.key_cache ? "on" : "off");
+                    settings.piece_cache ? "on" : "off", settings.key_cache ? "on" : "off",
+                    settings.frame_gen ? "on" : "off");
     }
     free(text);
 }

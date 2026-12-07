@@ -24,6 +24,7 @@
 #include "../render/two_screens.h"
 #include "screens_deko3d.h"
 #include "switch_sys.h"
+#include "frame_gen_switch.h"
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
 #include "present_easu_frag_dksh.h"
@@ -90,7 +91,7 @@ struct Present {
     bool easu_said = false;
     uint32_t width = 1280, height = 720;
     bool big = false; /* hd_picture: 1080p framebuffers, cropped to 720p handheld (follow_mode) */
-    const DkImage *gpu_pictures[2] = {}; /* what descriptors 4 and 5 view (khdays_present_one_gpu) */
+    const DkImage *gpu_pictures[5] = {}; /* what descriptors 4, 5 and 8 view (4 and 5: khdays_present_one_gpu's, 8: frame_gen's) */
     /* the HD video on screen now (khdays_present_movie): its kept picture's shape and the overlays'
      * clock (screens_deko3d.cpp draws its subtitles and pause over it) */
     bool movie_on = false;
@@ -135,6 +136,12 @@ static struct {
     unsigned waited; /* presents whose CPU waited for the GPU to free a staging area */
     double longest_ms;
 } p60;
+
+/* frame_gen (frame_gen_switch.h): the real picture owed a showing (its generated frame took the gap
+ * slot, its `done` fence waits for the gap that shows it) and whether a gap ran since the last real
+ * (the game slower than the display: a frame to fill between two reals) */
+static DkFence *fg_owed_done;
+static int fg_gap;
 
 /* The staging area's last list is over before the CPU writes its commands, stamps and overlay again. The queue's
  * own waitFence only makes the GPU wait: the CPU then rewrote a list still queued behind a slow picture (present60's
@@ -306,9 +313,10 @@ extern "C" int khdays_present_log_commit(int force)
 constexpr uint32_t kStagingOffset = 0;
 constexpr uint32_t kVerticesOffset = kStagingOffset + NumStaging * StagingBytes;
 constexpr uint32_t kDescriptorsOffset = (kVerticesOffset + sizeof(Vertex) * 18 + 0x1f) & ~0x1fu;
-/* the screens, the backdrop, the picture, then the GPU's two pictures, the movie's luma and chroma;
- * the samplers: nearest, linear */
-constexpr uint32_t kDescriptors = 8;
+/* the screens, the backdrop, the picture, then the GPU's two pictures, the movie's luma and chroma,
+ * and frame_gen's generated frame (slot 4: kept for the run like the pictures, so its descriptor is
+ * written once); the samplers: nearest, linear */
+constexpr uint32_t kDescriptors = 9;
 constexpr uint32_t kSamplerOffset = kDescriptorsOffset + kDescriptors * DK_IMAGE_DESCRIPTOR_ALIGNMENT;
 /* EASU's uniforms (present_easu.frag.glsl): the picture's used texels, pushed in each frame's list */
 constexpr uint32_t kUniformOffset =
@@ -1085,26 +1093,61 @@ int khdays_present_again(void)
     }
     ++p60.vblanks;
     if (p60.pending) {
+        int gen_shown = 0;
         p60.pending = false;
-        shown = present_gpu_now(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale, p60.ready,
-                                p60.done, p60.clip_on ? p60.clip : nullptr);
+        if (khdays_frame_gen_active()) {
+            /* frame_gen (frame_gen_switch.h): the real picture feeds the flow's history pair and, on
+             * the vblanks the game left a gap to fill, one frame between the last two reals is
+             * generated in the same list and shown in the gap's place. The real one is shown at the
+             * next gap (the repeat slot below), so the screen keeps
+             * [generated(N-1, N), real N, generated(N, N+1), real N+1, ...] in time order */
+            const DkImage *gen = khdays_frame_gen_real(p60.image, p60.image_w, p60.image_h, p60.ready,
+                                                       fg_gap != 0);
+            fg_gap = 0;
+            if (gen != nullptr &&
+                present_gpu_now(gen, p60.image_w, p60.image_h, 4, p60.columns, p60.scale, nullptr,
+                                nullptr, p60.clip_on ? p60.clip : nullptr)) {
+                /* the picture itself is shown at the next gap: its `done` (the one-screen pass's
+                 * slot release) waits for that showing, after the feed above on the queue */
+                fg_owed_done = p60.done;
+                gen_shown = 1;
+                shown = 1;
+            }
+        } else {
+            fg_gap = 0;
+        }
+        if (!gen_shown) {
+            shown = present_gpu_now(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale, p60.ready,
+                                    p60.done, p60.clip_on ? p60.clip : nullptr);
+        }
     } else if (p60.kind == KeptGpu) {
         p60.again = true;
         if (present_gpu_now(p60.image, p60.image_w, p60.image_h, p60.slot, p60.columns, p60.scale, nullptr,
                             p60.done, p60.clip_on ? p60.clip : nullptr)) {
-            ++p60.repeats;
+            if (fg_owed_done != nullptr) {
+                /* the owed real frame's own showing (frame_gen showed its generated frame first):
+                 * a real, not a repeat (p60_note_present saw `again`) */
+                ++p60.real;
+            } else {
+                ++p60.repeats;
+            }
             shown = 1;
+            fg_owed_done = nullptr;
         }
         p60.again = false;
+        fg_gap = 1;
     } else if (p60.kind == KeptCpu) {
         p60.again = true;
         khdays_present_one(present_kept, p60.columns);
         p60.again = false;
         ++p60.repeats;
         shown = 1;
+        fg_gap = 1;
     } else {
         ++p60.skipped; /* nothing kept: the two screens, a video, or no picture yet */
+        fg_gap = 1;
     }
+    khdays_frame_gen_tally();
     if (p60.vblanks >= 300u) {
         log_present("present60: %u VBlanks: %u real, %u repeats, %u skipped, %u put off (GPU busy), %u CPU waits, "
                     "longest gap %.1f ms (%s)",
@@ -1127,8 +1170,10 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
     int target;
     uint64_t stage_tick = armGetSystemTick();
     uint64_t stage_ns[4];
-    if (!present.ready || image == nullptr || slot < 0 || slot > 1 || columns <= 0 ||
-        (unsigned)columns > PictureMaxW || scale < 1) {
+    /* slot: the descriptor's picture index less 4 -- 0 and 1 the GPU pictures, 4 frame_gen's generated
+     * frame (kept for the run: its descriptor is written once, like the pictures') */
+    if (!present.ready || image == nullptr || slot < 0 || slot > 4 || (slot > 1 && slot != 4) ||
+        columns <= 0 || (unsigned)columns > PictureMaxW || scale < 1) {
         return 0;
     }
     follow_mode();
@@ -1302,6 +1347,15 @@ int khdays_present_one_gpu(const DkImage *image, int image_w, int image_h, int s
     if (!present.ready || image == nullptr || slot < 0 || slot > 1 || columns <= 0 ||
         (unsigned)columns > PictureMaxW || scale < 1) {
         return 0;
+    }
+    if (khdays_switch_settings()->present60 && khdays_switch_settings()->frame_gen) {
+        khdays_frame_gen_start(present.device, present.queue, image_w, image_h);
+    }
+    if (fg_owed_done != nullptr) {
+        /* a newer picture before the owed one was shown (the game sped up): its feed read it ahead of
+         * this signal on the queue, so the slot is the one-screen pass's again */
+        present.queue.signalFence(*fg_owed_done, false);
+        fg_owed_done = nullptr;
     }
     p60.kind = KeptGpu;
     p60.image = image;

@@ -51,6 +51,8 @@ layout(binding = 0, std140) uniform type_Params
     uint list_tiles_x;
     uint over2d;
     uint shape_cache; // onescreen.comp's tile shape words (this lean pass reads 1-2 shapes: not needed here)
+    uint piece_cache; // onescreen.comp's piece walk words (this lean pass has no piece walk)
+    uint key_cache; // onescreen.comp's colour keys (this lean pass reads no keys)
     uint unused7; // hd_2d_text: bit 1 the upper's text, bit 2 the lower's
     uint split_lean; // the lean tiles' list (x | y << 16 each), words in `shapes`
     uint split_full;

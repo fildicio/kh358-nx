@@ -1639,6 +1639,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     op.scale2d = (uint32_t)scale2d; /* compose2d's screens: at N, or the DS's own */
     op.cull = (uint32_t)khdays_switch_settings()->hd_cull;
     op.shape_cache = khdays_switch_settings()->shape_cache ? 1u : 0u;
+    op.piece_cache = khdays_switch_settings()->piece_cache ? 1u : 0u;
+    op.key_cache = khdays_switch_settings()->key_cache ? 1u : 0u;
     op.scale3d = (uint32_t)scale3d; /* raster3d's 3D: at N, or the DS's read at its nearest texel */
     op.width3d = (uint32_t)(columns * scale3d);
     op.height3d = (uint32_t)(H * scale3d);

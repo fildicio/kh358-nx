@@ -30,6 +30,9 @@ typedef struct KhdaysOneScreenNxParams {
                                            * (KHDAYS_G3D_OVER_2D): the lean pass off */
     uint32_t shape_cache; /* 1 (shape_cache): the tile's shape words read once for its texels
                            * (onescreen.hlsl's shape_words); the same picture. Before `text`, as in the cbuffer */
+    uint32_t piece_cache; /* 1 (piece_cache): the piece walk's rectangles read once for the tile
+                           * (onescreen.hlsl's piece_walk/piece_rect); the same picture */
+    uint32_t key_cache;   /* 1 (key_cache): the tile's shapes' colour keys read once (key_words); same picture */
     uint32_t text; /* Params.unused7, set by khdays_onescreen_nx_draw: hd_2d_text's overlays,
                     * bit 1 the upper's, bit 2 the lower's */
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
@@ -70,9 +73,10 @@ KHDAYS_PARAM_WORD(scale3d, 40);     KHDAYS_PARAM_WORD(width3d, 41);
 KHDAYS_PARAM_WORD(height3d, 42);    KHDAYS_PARAM_WORD(smooth3d, 43);
 KHDAYS_PARAM_WORD(hud3d, 44);       KHDAYS_PARAM_WORD(list_tiles_x, 45);
 KHDAYS_PARAM_WORD(over2d, 46);      KHDAYS_PARAM_WORD(shape_cache, 47);
-KHDAYS_PARAM_WORD(text, 48);        KHDAYS_PARAM_WORD(split_lean, 49);
-KHDAYS_PARAM_WORD(split_full, 50);
-_Static_assert(sizeof(KhdaysOneScreenNxParams) == 51 * 4u, "the cbuffer is 51 words");
+KHDAYS_PARAM_WORD(piece_cache, 48); KHDAYS_PARAM_WORD(key_cache, 49);
+KHDAYS_PARAM_WORD(text, 50);        KHDAYS_PARAM_WORD(split_lean, 51);
+KHDAYS_PARAM_WORD(split_full, 52);
+_Static_assert(sizeof(KhdaysOneScreenNxParams) == 53 * 4u, "the cbuffer is 53 words");
 #undef KHDAYS_PARAM_WORD
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the

@@ -34,6 +34,12 @@
 #define KO_OPACITY 13 /* float */
 #define KO_KEYS 14    /* the first of its colours made transparent in the keys' buffer */
 #define KO_KEY_COUNT 15
+/* the shape i's k-th colour key. An includer may define its own spelling before this point
+ * (onescreen.hlsl's KO_KEY_AT reads key_cache's kept words); the default is the keys' buffer at the
+ * shape's own base. */
+#ifndef KO_KEY_AT
+#define KO_KEY_AT(i, k) KO_KEY(KO_SHAPE(i, KO_KEYS) + (k))
+#endif
 #define KO_SCALE_X 16 /* float: destination dots per source dot (the sampling's) */
 #define KO_SCALE_Y 17
 #define KO_SEE_THROUGH 18 /* a colour (BGR555, bits 0-14) its texels drawn at an opacity (bits 16-23, of 255) */
@@ -287,7 +293,7 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
                     /* not shown over the 3D, or a colour made transparent: what is under the shape */
                     shown = (flags & KOF_FORCE) != 0u || (got >> 24) != 0u ? 1u : 0u;
                     for (k = 0u; k < KO_SHAPE(i, KO_KEY_COUNT); ++k) {
-                        if (ko_bgr555(got) == KO_KEY(KO_SHAPE(i, KO_KEYS) + k)) {
+                        if (ko_bgr555(got) == KO_KEY_AT(i, k)) {
                             shown = 0u;
                         }
                     }

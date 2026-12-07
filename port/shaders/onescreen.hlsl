@@ -66,6 +66,10 @@ cbuffer Params : register(b0, space2) {
                           // lean pass off, a shown shape blends such a 3D over it
     uint shape_cache;     // 1 (shape_cache): the tile's shapes' words read once into `shape_words`, KO_SHAPE
                           // reads them there -- the same words as the buffer, so the picture does not change
+    uint piece_cache;     // 1 (piece_cache): the piece walk's index and rectangle words read once a tile into
+                          // `piece_walk`/`piece_rect` (animated_at) -- the same words, the same picture
+    uint key_cache;       // 1 (key_cache): each tile shape's first TILE_KEYS colour keys read once into
+                          // `key_words` (KO_KEY_AT) -- the same words, the same picture
     uint unused7;
 };
 
@@ -74,14 +78,20 @@ cbuffer Params : register(b0, space2) {
 #define TILE 8u
 #define TILE_SHAPES 64u
 #define TILE_PIECES 128u
+#define TILE_KEYS 8u   // key_cache: the keys kept a shape (more: the walk reads the keys' buffer as before)
 #define TILE_STEPS 4u // 64 shapes and pieces each
 groupshared uint tile_shapes[TILE_SHAPES];
 groupshared uint tile_pieces[TILE_PIECES];
 groupshared uint tile_bits[4]; // a step's: the shapes kept of its 64 (words 0-1), the pieces (2-3)
 groupshared uint shape_words[TILE_SHAPES * 20u]; // shape_cache: the tile's shapes' KO_WORDS words (onescreen.h),
                                                  // each read once for the tile's 64 texels (cs_main fills it)
+groupshared uint piece_walk[TILE_PIECES];        // piece_cache: the walk's `at` a piece (its index resolved once)
+groupshared uint piece_rect[TILE_PIECES * 4u];   // piece_cache: its x0, y0, x1, y1 words
+groupshared uint key_words[TILE_SHAPES * TILE_KEYS]; // key_cache: each shape's keys' words
+groupshared uint key_counts[TILE_SHAPES];        // key_cache: its keys kept (its KO_KEY_COUNT)
 static uint tile_shape_count, tile_piece_count;
 static uint shape_cached;            // shape_cache: shapes' words kept in `shape_words` (0: none, reads as before)
+static uint piece_cached, key_cached; // piece_cache/key_cache: words kept above (0: reads as before)
 static bool all_shapes, all_pieces;
 static bool listed;                  // cull 2: the tile's lists in `shapes`, from these words on
 static uint listed_shapes, listed_pieces;
@@ -114,6 +124,9 @@ uint source_at(uint lower, float x, float y)
 #define KO_SHAPE(i, w) ((i) < shape_cached ? shape_words[(i) * KO_WORDS + (w)] \
                                           : shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u))
 #define KO_KEY(i) keys.Load((i) * 4u)
+/* the shape i's k-th colour key: `key_words` when key_cache keeps it (the same word as the buffer) */
+#define KO_KEY_AT(i, k) ((k) < TILE_KEYS && (i) < key_cached ? key_words[(i) * TILE_KEYS + (k)] \
+                                                            : KO_KEY(KO_SHAPE(i, KO_KEYS) + (k)))
 #define KO_ASFLOAT(u) asfloat(u)
 #define KO_FLOOR(f) floor(f)
 #define KO_ABS(i) abs(i)
@@ -185,9 +198,21 @@ float3 animated_at(float px, float py)
     float3 c = float3((float)(backdrop & 255u), (float)((backdrop >> 8) & 255u), (float)((backdrop >> 16) & 255u)) / 255.0f;
     const uint count = all_pieces ? piece_count : tile_piece_count;
     for (uint n = 0u; n < count; ++n) {
-        const uint at = (listed ? shapes.Load((listed_pieces + n) * 4u) : all_pieces ? n : tile_pieces[n]) * 32u;
-        const float x0 = asfloat(pieces.Load(at * 4u)), y0 = asfloat(pieces.Load((at + 1u) * 4u));
-        const float x1 = asfloat(pieces.Load((at + 2u) * 4u)), y1 = asfloat(pieces.Load((at + 3u) * 4u));
+        const uint at = n < piece_cached
+                            ? piece_walk[n]
+                            : (listed ? shapes.Load((listed_pieces + n) * 4u) : all_pieces ? n : tile_pieces[n]) * 32u;
+        float x0, y0, x1, y1;
+        if (n < piece_cached) { /* piece_cache: the rectangle read once for the tile (the same words) */
+            x0 = asfloat(piece_rect[n * 4u]);
+            y0 = asfloat(piece_rect[n * 4u + 1u]);
+            x1 = asfloat(piece_rect[n * 4u + 2u]);
+            y1 = asfloat(piece_rect[n * 4u + 3u]);
+        } else {
+            x0 = asfloat(pieces.Load(at * 4u));
+            y0 = asfloat(pieces.Load((at + 1u) * 4u));
+            x1 = asfloat(pieces.Load((at + 2u) * 4u));
+            y1 = asfloat(pieces.Load((at + 3u) * 4u));
+        }
         float u, v, w, h, fx, fy;
         float4 s, k;
         if (px < x0 || py < y0 || px >= x1 || py >= y1) {
@@ -333,15 +358,35 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
         all_shapes = true;
         all_pieces = true;
     }
-    /* shape_cache (shape_cache on): the tile's shapes' words read once here for all 64 texels (KO_SHAPE
-     * reads them below, not the buffer per texel) -- the same words, so the picture does not change. Past
-     * TILE_SHAPES of them the walk reads the buffer as before. Every thread through the barrier. */
+    /* shape_cache/key_cache/piece_cache (on): the tile's shapes' words, its shapes' colour keys and the
+     * piece walk's rectangles read once here for all 64 texels (KO_SHAPE, KO_KEY_AT and animated_at read
+     * them below, not the buffers per texel) -- the same words, so the picture does not change. Past the
+     * caps kept (TILE_SHAPES, TILE_KEYS a shape, TILE_PIECES) the walk reads the buffers as before.
+     * Every thread through the barrier. */
     shape_cached = shape_cache != 0u ? min(all_shapes ? shape_count : tile_shape_count, TILE_SHAPES) : 0u;
     if (t < shape_cached) {
         const uint base = shape_at(t) * KO_WORDS;
         [unroll] for (uint w = 0u; w < KO_WORDS; ++w) {
             shape_words[t * KO_WORDS + w] = shapes.Load((base + w) * 4u);
         }
+    }
+    key_cached = key_cache != 0u ? min(all_shapes ? shape_count : tile_shape_count, TILE_SHAPES) : 0u;
+    if (t < key_cached) {
+        const uint kn = KO_SHAPE(t, KO_KEY_COUNT); /* the fill's own row: this thread wrote it above */
+        const uint kb = KO_SHAPE(t, KO_KEYS);
+        key_counts[t] = kn;
+        [unroll] for (uint k = 0u; k < TILE_KEYS; ++k) {
+            key_words[t * TILE_KEYS + k] = k < kn ? keys.Load((kb + k) * 4u) : 0u;
+        }
+    }
+    piece_cached = piece_cache != 0u ? min(all_pieces ? piece_count : tile_piece_count, TILE_PIECES) : 0u;
+    if (t < piece_cached) {
+        const uint at = (listed ? shapes.Load((listed_pieces + t) * 4u) : all_pieces ? t : tile_pieces[t]) * 32u;
+        piece_walk[t] = at;
+        piece_rect[t * 4u] = pieces.Load(at * 4u);
+        piece_rect[t * 4u + 1u] = pieces.Load((at + 1u) * 4u);
+        piece_rect[t * 4u + 2u] = pieces.Load((at + 2u) * 4u);
+        piece_rect[t * 4u + 3u] = pieces.Load((at + 3u) * 4u);
     }
     GroupMemoryBarrierWithGroupSync();
     if (id.x >= width || id.y >= height) {

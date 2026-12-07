@@ -1146,40 +1146,54 @@ static KhdaysG3dInterp fi_work;
 static uint64_t fi_serial = (uint64_t)-1; /* the game frame's list3d taken last */
 static int fi_have;                       /* how many lists are kept (2 are needed to pair) */
 static uint32_t fi_pairs, fi_matched, fi_polys;
+static uint32_t fi_calls, fi_skip_no3d, fi_skip_nopoly, fi_skip_serial, fi_skip_copy; /* job 3: why a frame did not pair */
 
 static void frame_interp_note(const KhdaysFramePackage *p)
 {
     KhdaysG3dList scratch;
-    if (!khdays_switch_settings()->frame_interp || !(p->wants & KHDAYS_WANT_3D) || p->list3d.npolys <= 0 ||
-        p->list3d_serial == fi_serial) {
-        return; /* off, no 3D, or this game frame's list already taken */
+    if (!khdays_switch_settings()->frame_interp) {
+        return;
     }
-    fi_serial = p->list3d_serial;
-    { /* the current newest becomes the older; the recycled buffer takes the new package (no leak) */
-        KhdaysG3dList tmp = fi_older;
-        fi_older = fi_newer;
-        fi_newer = tmp;
-        fi_time_older = fi_time_newer;
+    ++fi_calls;
+    if (!(p->wants & KHDAYS_WANT_3D)) {
+        ++fi_skip_no3d;
+    } else if (p->list3d.npolys <= 0) {
+        ++fi_skip_nopoly;
+    } else if (p->list3d_serial == fi_serial) {
+        ++fi_skip_serial;
+    } else {
+        fi_serial = p->list3d_serial;
+        { /* the current newest becomes the older; the recycled buffer takes the new package (no leak) */
+            KhdaysG3dList tmp = fi_older;
+            fi_older = fi_newer;
+            fi_newer = tmp;
+            fi_time_older = fi_time_newer;
+        }
+        fi_time_newer = p->list3d_time;
+        if (fi_have < 2) {
+            ++fi_have;
+        }
+        if (khdays_g3d_list_copy(&fi_newer, &p->list3d) && fi_have >= 2) {
+            memset(&scratch, 0, sizeof(scratch));
+            khdays_g3d_interp_pair(&fi_work, fi_time_older, fi_time_newer);
+            if (khdays_g3d_interpolate(&fi_work, &fi_older, &fi_newer, 0.5f, &scratch)) {
+                fi_matched += (uint32_t)fi_work.matched;
+                fi_polys += (uint32_t)fi_work.polygons;
+            }
+            khdays_g3d_list_free(&scratch);
+            ++fi_pairs;
+        } else {
+            ++fi_skip_copy;
+        }
     }
-    fi_time_newer = p->list3d_time;
-    if (fi_have < 2) {
-        ++fi_have;
-    }
-    if (!khdays_g3d_list_copy(&fi_newer, &p->list3d) || fi_have < 2) {
-        return; /* out of memory, or only one list so far */
-    }
-    memset(&scratch, 0, sizeof(scratch));
-    khdays_g3d_interp_pair(&fi_work, fi_time_older, fi_time_newer);
-    if (khdays_g3d_interpolate(&fi_work, &fi_older, &fi_newer, 0.5f, &scratch)) {
-        fi_matched += (uint32_t)fi_work.matched;
-        fi_polys += (uint32_t)fi_work.polygons;
-    }
-    khdays_g3d_list_free(&scratch);
-    ++fi_pairs;
-    if (fi_pairs == 300u) {
-        log_present("interp: %u%% pairable (%u of %u polygons over %u pairs)",
-                    fi_polys ? (unsigned)((uint64_t)fi_matched * 100u / fi_polys) : 0u, fi_matched, fi_polys, fi_pairs);
+    /* Job 3's report: the pairable % and, when it is low, which guard kept frames from pairing. Every 300
+     * calls (~10 s at the game's 30 fps) so a short scene still yields a number to read. */
+    if (fi_calls >= 300u) {
+        log_present("interp: %u%% pairable (%u of %u polygons over %u pairs); %u calls: no3d %u nopoly %u serial %u copy %u",
+                    fi_polys ? (unsigned)((uint64_t)fi_matched * 100u / fi_polys) : 0u, fi_matched, fi_polys, fi_pairs,
+                    fi_calls, fi_skip_no3d, fi_skip_nopoly, fi_skip_serial, fi_skip_copy);
         fi_pairs = fi_matched = fi_polys = 0;
+        fi_calls = fi_skip_no3d = fi_skip_nopoly = fi_skip_serial = fi_skip_copy = 0;
     }
 }
 
@@ -1188,7 +1202,6 @@ static int stage_package(const KhdaysFramePackage *p, unsigned want)
     const double at = seconds_now();
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
     int submitted = 0;
-    frame_interp_note(p); /* job 7, data only: pair this game frame's list3d with the previous one */
     khdays_sequence_nx_draw(p); /* the KH2 HUD's pictures, before either pass (or the HD sync) reads them */
     if (settings->gpu3d || settings->gpu2d) {
         khdays_hd_nx_sync(p); /* the replacement graphics both passes read, the GPU idle */
@@ -1690,6 +1703,9 @@ static void switch_frame(const KhdaysFramePackage *p)
     int columns, staged = 0, submitted = 0;
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
+    frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
+                           * (the HD picture path never stages a package, so this is the one place that sees
+                           * every game frame) */
     if (khdays_switch_settings()->hd_picture && khdays_switch_settings()->hd_3d) {
         khdays_raster3d_nx_largest(hd_largest()); /* before raster3d makes its targets */
     }

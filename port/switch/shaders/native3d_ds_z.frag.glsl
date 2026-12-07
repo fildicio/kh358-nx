@@ -34,6 +34,21 @@ layout(binding = 0, std140) uniform type_Params
 layout(binding = 4) uniform usamplerBuffer vram_texels;
 layout(binding = 3) uniform usamplerBuffer hd_texels;
 
+uvec4 nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return texelFetch(hd_texels, int(slot));
+    }
+    uint h = (texelFetch(hd_texels, int((slot & 268435455u) >> 1)).x >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return uvec4(((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16),
+                 4278190080u, 0u, 0u);
+}
+
 layout(location = 0) in vec4 in_var_COLOR0;
 layout(location = 1) in vec2 in_var_TEXCOORD0;
 layout(location = 2) in float in_var_TEXCOORD1;
@@ -276,11 +291,11 @@ void main()
                 {
                     bool _487;
                     uint _454 = polys._m0[_195] * 16u;
-                    uvec4 _457 = texelFetch(hd_texels, int(_454 >> 2u));
+                    uvec4 _457 = nx_texel(_454 >> 2u);
                     uint _458 = _457.x;
-                    uvec4 _462 = texelFetch(hd_texels, int((_454 + 4u) >> 2u));
+                    uvec4 _462 = nx_texel((_454 + 4u) >> 2u);
                     uint _463 = _462.x;
-                    uvec4 _467 = texelFetch(hd_texels, int((_454 + 8u) >> 2u));
+                    uvec4 _467 = nx_texel((_454 + 8u) >> 2u);
                     uint _468 = _467.x;
                     float _472 = float(8u << ((polys._m0[_172] >> 20u) & 7u));
                     float _476 = float(8u << ((polys._m0[_172] >> 23u) & 7u));
@@ -517,7 +532,7 @@ void main()
                             _706 = _675 & (_676 - 1);
                             break;
                         } while(false);
-                        uvec4 _715 = texelFetch(hd_texels, int((((_458 + (uint(_706) * _463)) + uint(_672)) * 4u) >> 2u));
+                        uvec4 _715 = nx_texel((((_458 + (uint(_706) * _463)) + uint(_672)) * 4u) >> 2u);
                         uint _716 = _715.x;
                         float _734;
                         if (_637 != 0)

@@ -31,6 +31,21 @@ layout(binding = 0, std140) uniform type_Params
 
 layout(binding = 3) uniform usamplerBuffer hd_texels;
 
+uvec4 nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return texelFetch(hd_texels, int(slot));
+    }
+    uint h = (texelFetch(hd_texels, int((slot & 268435455u) >> 1)).x >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return uvec4(((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16),
+                 4278190080u, 0u, 0u);
+}
+
 layout(location = 0) in vec4 in_var_COLOR0;
 layout(location = 1) in vec2 in_var_TEXCOORD0;
 layout(location = 2) in float in_var_TEXCOORD1;
@@ -271,11 +286,11 @@ void main()
                 {
                     bool _461;
                     uint _428 = polys._m0[_169] * 16u;
-                    uvec4 _431 = texelFetch(hd_texels, int(_428 >> 2u));
+                    uvec4 _431 = nx_texel(_428 >> 2u);
                     uint _432 = _431.x;
-                    uvec4 _436 = texelFetch(hd_texels, int((_428 + 4u) >> 2u));
+                    uvec4 _436 = nx_texel((_428 + 4u) >> 2u);
                     uint _437 = _436.x;
-                    uvec4 _441 = texelFetch(hd_texels, int((_428 + 8u) >> 2u));
+                    uvec4 _441 = nx_texel((_428 + 8u) >> 2u);
                     uint _442 = _441.x;
                     float _446 = float(8u << ((polys._m0[_149] >> 20u) & 7u));
                     float _450 = float(8u << ((polys._m0[_149] >> 23u) & 7u));
@@ -512,7 +527,7 @@ void main()
                             _680 = _649 & (_650 - 1);
                             break;
                         } while(false);
-                        uvec4 _689 = texelFetch(hd_texels, int((((_432 + (uint(_680) * _437)) + uint(_646)) * 4u) >> 2u));
+                        uvec4 _689 = nx_texel((((_432 + (uint(_680) * _437)) + uint(_646)) * 4u) >> 2u);
                         uint _690 = _689.x;
                         float _708;
                         if (_611 != 0)

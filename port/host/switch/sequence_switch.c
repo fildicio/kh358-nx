@@ -1317,17 +1317,23 @@ static void check_input(const char *what, uint32_t id)
                     drawn ? " (a GPU-drawn picture)" : "");
         return;
     }
-    const uint32_t *gpu = table + first, *cpu = (const uint32_t *)r->rgba;
-    uint32_t differ = 0, at = 0;
+    const int fp = first >> 28 != 0; /* hd_rgb16: a packed picture's entry holds slots (the format in 28-29) */
+    const uint32_t *gpu = table + ((first & 268435455u) >> (fp ? 1 : 0)), *cpu = (const uint32_t *)r->rgba;
+    uint32_t differ = 0, at = 0, at_cpu = 0, at_gpu = 0;
     for (uint32_t i = 0; i < w * h; ++i) {
-        if (gpu[i] != cpu[i] && differ++ == 0) {
+        /* hd_rgb16: a packed copy is compared in 565 space (khdays_hd_nx_565's dither included) */
+        const uint32_t g = fp ? (gpu[i >> 1] >> ((i & 1u) * 16u)) & 65535u : gpu[i];
+        const uint32_t c = fp ? khdays_hd_nx_565(cpu[i], i % w, i / w) : cpu[i];
+        if (g != c && differ++ == 0) {
             at = i;
+            at_cpu = c;
+            at_gpu = g;
         }
     }
     log_present("seqcheck:   %s %u (%ux%u, version %u): %u texels differ%s", what, id, w, h,
                 khdays_textures_version((int)id), differ, drawn ? " (a GPU-drawn picture)" : "");
     if (differ) {
-        log_present("seqcheck:     first at %u,%u: cpu %08x gpu %08x", at % w, at / w, cpu[at], gpu[at]);
+        log_present("seqcheck:     first at %u,%u: cpu %08x gpu %08x", at % w, at / w, at_cpu, at_gpu);
     }
 }
 

@@ -127,6 +127,8 @@ typedef struct Canvas {
     int said_shown; /* the trace: 1 reported where it is shown, 2 reported that it is not */
     int said_obj;   /* the trace: reported that it was loaded into the sprites' characters */
     uint32_t diag_key; /* text_diag: what it last reported of this canvas (0: nothing yet) */
+    unsigned diag_why[8]; /* text_diag: glyphs recorded [0], and each capture_glyph fallback's count [1..7] */
+    unsigned diag_clears; /* text_diag: ClearContinuous calls */
     char id[48];
     GlyphOp *ops;
     int op_count, op_room, ops_disabled;
@@ -1378,6 +1380,7 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     if ((c->information || pickup || notice) && !path)
         path = "";
     if ((!hd_enabled() && !c->information && !pickup && !notice) || !path || !font || !glyph || c->ops_disabled) {
+        ++c->diag_why[1];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1386,11 +1389,13 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     const uint32_t *g = (const uint32_t *)glyph;
     const uint32_t info_ref = *(const uint32_t *)font;
     if (!info_ref || !g[0]) {
+        ++c->diag_why[2];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
     const uint32_t table_ref = *(const uint32_t *)((const uint8_t *)KHDAYS_W(info_ref) + 8);
     if (!table_ref) {
+        ++c->diag_why[3];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1398,6 +1403,7 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     const uint32_t stride = table[2] | (uint32_t)table[3] << 8;
     const uint32_t start = table_ref + 8u;
     if (!stride || g[1] < start || (g[1] - start) % stride != 0) {
+        ++c->diag_why[4];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1411,10 +1417,12 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     int piece = 0;
     const int button = !native || small ? glyph_button(font, index, &piece) : KHDAYS_BUTTON_NONE;
     if (native && !button && ((!fitted && !layout_pending && !c->information && !pickup && !notice) || !small)) {
+        ++c->diag_why[5];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
     if (!table[0] || !table[1]) {
+        ++c->diag_why[6];
         fallback_glyph(c, font, glyph, x, y);
         return;
     }
@@ -1514,14 +1522,17 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
         }
     }
     if (record(c, &op)) {
+        ++c->diag_why[0];
         /* Observe the game's output, but leave the graphics plane untouched.
            No original glyph samples are inspected or used as an alpha mask. */
         const uint8_t *now = (const uint8_t *)KHDAYS_W(c->buffer);
         for (int py = y > 0 ? y : 0; py < y + table[1] && py < c->area_h * 8; ++py)
             for (int px = x > 0 ? x : 0; px < x + widths[1] && px < c->area_w * 8; ++px)
                 put_pixel(c, c->source, px, py, pixel(c, now, px, py));
-    } else
+    } else {
+        ++c->diag_why[7];
         fallback_glyph(c, font, glyph, x, y);
+    }
 }
 
 void khdays_ui_text_glyph(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
@@ -1537,6 +1548,7 @@ void khdays_ui_text_clear(const void *canvas, int cl)
     Canvas *c = canvas_of(canvas, "ClearContinuous");
     if (!c || c->scrolling)
         return;
+    ++c->diag_clears;
     c->command_cache = 0;
     memcpy(c->source, KHDAYS_W(c->buffer), c->bytes);
     memcpy(c->base, c->source, c->bytes);
@@ -3944,10 +3956,12 @@ static void text_diag(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int x, 
     c->diag_key = key;
     say("text_diag: canvas %08x engine %c BG%d vram +%u chars +%u %dx%d param %d detached %d hd %d: placed "
         "from cell %d,%d at %d,%d; glyphs %d (live %d, dead %d, partial %d); owned characters %d; cells on "
-        "screen %d; VRAM unlike its snapshot in %d bytes; extra %d",
+        "screen %d; VRAM unlike its snapshot in %d bytes; extra %d; ops %d, recorded %u, fallbacks %u/%u/%u/%u/%u/%u/%u, "
+        "clears %u",
         c->cc, c->engine ? 'B' : 'A', c->bg, c->vram, l->chars, c->area_w, c->area_h, c->param, c->detached,
         c->hd_image >= 0, ox, oy, x, y, c->display_count, live, dead, partial, owned, copies, stale_bytes,
-        c->extra != NULL);
+        c->extra != NULL, c->op_count, c->diag_why[0], c->diag_why[1], c->diag_why[2], c->diag_why[3],
+        c->diag_why[4], c->diag_why[5], c->diag_why[6], c->diag_why[7], c->diag_clears);
 }
 
 static void emit(void)

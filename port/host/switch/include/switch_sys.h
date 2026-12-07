@@ -160,6 +160,8 @@ typedef struct {
     int reuse2d;          /* 1: compose2d reuses an engine's 2D picture when its inputs are unchanged; 0: always compose */
     int frame_interp;     /* 1: the window thread keeps two list3d frames and reports interp: X% pairable (measure only) */
     int present60;        /* 1: re-present the last finished picture every VBlank (frame doubling to 60) */
+    int shape_cache;      /* 1: the HD picture's tile shape words read once into the tile's shared memory
+                             (onescreen.comp's shape_words), not by every texel; the same picture */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

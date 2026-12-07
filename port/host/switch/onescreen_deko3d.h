@@ -29,6 +29,8 @@ typedef struct KhdaysOneScreenNxParams {
                                                  * (KHDAYS_G3D_OVER_2D): the lean pass off; text (Params.unused7,
                                                  * set by khdays_onescreen_nx_draw): hd_2d_text's overlays,
                                                  * bit 1 the upper's, bit 2 the lower's */
+    uint32_t shape_cache; /* 1 (shape_cache): the tile's shape words read once for its texels
+                           * (onescreen.hlsl's shape_words); the same picture */
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
                                       * the rest's, word offsets in the shapes' buffer; split_full 0: no split */
 } KhdaysOneScreenNxParams;

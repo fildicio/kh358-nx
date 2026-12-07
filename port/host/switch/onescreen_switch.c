@@ -1364,21 +1364,106 @@ static unsigned tl_samples;
 static double tl_2d_ms, tl_3d_ms, tl_pic_ms, tl_overlap_ms, tl_pic_3d_ms, tl_span_ms, tl_gap_ms;
 static uint64_t tl_prev_pic[2]; /* the sample before's picture, against the 3D drawn after it */
 
+/* step 2's table: the frame's real GPU time per pass over 300 frames, grouped by whether reuse2d skipped a
+ * wanted compose (its image reused) -- median and p95 in the log, not just a mean. The 2D's own time is 0 on
+ * a frame with nothing dispatched (nothing wanted, or all reused); the sum is the GPU work the frame asked
+ * for. The passes' own stamps (614.4 MHz ticks), read as hd_timeline reads them. */
+#define TALLY 300
+static double tl_tally[2][TALLY][4]; /* group (0: the composes ran, 1: reuse2d skipped one), frame: gpu2d, gpu3d, picture, sum */
+static int tl_tally_n[2];
+static double tl_sort[TALLY];
+
+static double tally_at(const double *v, int n, int p) /* p percent, the sorted value at or past it */
+{
+    int i = (p * n + 99) / 100 - 1;
+    if (i < 0) {
+        i = 0;
+    }
+    if (i > n - 1) {
+        i = n - 1;
+    }
+    return v[i];
+}
+
+static void tally_log(int group)
+{
+    static const char *const name[2] = {"the composes ran", "reuse2d skipped a compose"};
+    double m[4], med[4], p95[4];
+    const int n = tl_tally_n[group];
+    int k, i, j;
+    if (n <= 0) {
+        return;
+    }
+    for (k = 0; k < 4; ++k) {
+        for (i = 0; i < n; ++i) {
+            tl_sort[i] = tl_tally[group][i][k];
+        }
+        for (i = 1; i < n; ++i) { /* insertion sort: 300 once every 300 frames */
+            const double v = tl_sort[i];
+            for (j = i; j > 0 && tl_sort[j - 1] > v; --j) {
+                tl_sort[j] = tl_sort[j - 1];
+            }
+            tl_sort[j] = v;
+        }
+        med[k] = (n & 1) != 0 ? tl_sort[n / 2] : (tl_sort[n / 2 - 1] + tl_sort[n / 2]) / 2.0;
+        p95[k] = tally_at(tl_sort, n, 95);
+        m[k] = 0.0;
+        for (i = 0; i < n; ++i) {
+            m[k] += tl_tally[group][i][k];
+        }
+        m[k] /= n;
+    }
+    log_present("gpu frame (%s, %d of 300): gpu2d med %.2f p95 %.2f, gpu3d med %.2f p95 %.2f, "
+                "picture med %.2f p95 %.2f, sum med %.2f p95 %.2f (means %.2f %.2f %.2f %.2f)",
+                name[group], n, med[0], p95[0], med[1], p95[1], med[2], p95[2], med[3], p95[3],
+                m[0], m[1], m[2], m[3]);
+}
+
+static void tally(int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
+{
+    const int group = khdays_compose2d_nx_reused() ? 1 : 0;
+    double *out;
+    if (tl_tally_n[group] >= TALLY) {
+        return;
+    }
+    out = tl_tally[group][tl_tally_n[group]++];
+    out[0] = had_2d ? (double)(d2[1] - d2[0]) / HD_GPU_TICKS_PER_MS : 0.0;
+    out[1] = (double)(d3[1] - d3[0]) / HD_GPU_TICKS_PER_MS;
+    out[2] = (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
+    out[3] = out[0] + out[1] + out[2];
+    if (tl_tally_n[0] + tl_tally_n[1] >= TALLY) {
+        log_present("gpu frame: 300 frames tallied (%d composes ran, %d reuse2d skipped), the two groups below",
+                    tl_tally_n[0], tl_tally_n[1]);
+        tally_log(0);
+        tally_log(1);
+        tl_tally_n[0] = tl_tally_n[1] = 0;
+    }
+}
+
 static void hd_timeline(void)
 {
     uint64_t d2[2], d3[2], pic[2];
     double overlap;
-    if (!tl_had_2d || !tl_had_3d || !tl_had_pic) {
+    const int had_2d = tl_had_2d;
+    if (!tl_had_3d || !tl_had_pic) {
         return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
     }
     tl_had_2d = tl_had_3d = tl_had_pic = 0;
     if (!khdays_onescreen_nx_stamp(&pic[0], &pic[1])) {
         return; /* the picture's fence not waited since it was drawn: the stamps not one frame's */
     }
-    khdays_compose2d_nx_stamp(&d2[0], &d2[1]);
     khdays_raster3d_nx_stamp(&d3[0], &d3[1]);
-    if (d2[0] == 0 || d2[1] < d2[0] || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
+    if (had_2d) {
+        khdays_compose2d_nx_stamp(&d2[0], &d2[1]);
+    } else {
+        d2[0] = d2[1] = 0; /* nothing dispatched: its stamps an older frame's, not this one's */
+    }
+    if ((had_2d && (d2[0] == 0 || d2[1] < d2[0])) || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
         return;
+    }
+    tally(had_2d, d2, d3, pic);
+    if (!had_2d) {
+        return; /* below: the three passes' overlaps, the frames that ran all three alone */
     }
     ++tl_samples;
     tl_2d_ms += (double)(d2[1] - d2[0]) / HD_GPU_TICKS_PER_MS;
@@ -1553,6 +1638,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     op.has3d = (uint32_t)drawn;
     op.scale2d = (uint32_t)scale2d; /* compose2d's screens: at N, or the DS's own */
     op.cull = (uint32_t)khdays_switch_settings()->hd_cull;
+    op.shape_cache = khdays_switch_settings()->shape_cache ? 1u : 0u;
     op.scale3d = (uint32_t)scale3d; /* raster3d's 3D: at N, or the DS's read at its nearest texel */
     op.width3d = (uint32_t)(columns * scale3d);
     op.height3d = (uint32_t)(H * scale3d);

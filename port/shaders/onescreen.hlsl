@@ -64,6 +64,8 @@ cbuffer Params : register(b0, space2) {
     uint list_tiles_x;    // cull 2: the tiles in a row
     uint over2d;          // 1: a 3D polygon drawn over all the 2D this frame (KHDAYS_G3D_OVER_2D): the
                           // lean pass off, a shown shape blends such a 3D over it
+    uint shape_cache;     // 1 (shape_cache): the tile's shapes' words read once into `shape_words`, KO_SHAPE
+                          // reads them there -- the same words as the buffer, so the picture does not change
     uint unused7;
 };
 
@@ -76,7 +78,10 @@ cbuffer Params : register(b0, space2) {
 groupshared uint tile_shapes[TILE_SHAPES];
 groupshared uint tile_pieces[TILE_PIECES];
 groupshared uint tile_bits[4]; // a step's: the shapes kept of its 64 (words 0-1), the pieces (2-3)
+groupshared uint shape_words[TILE_SHAPES * 20u]; // shape_cache: the tile's shapes' KO_WORDS words (onescreen.h),
+                                                 // each read once for the tile's 64 texels (cs_main fills it)
 static uint tile_shape_count, tile_piece_count;
+static uint shape_cached;            // shape_cache: shapes' words kept in `shape_words` (0: none, reads as before)
 static bool all_shapes, all_pieces;
 static bool listed;                  // cull 2: the tile's lists in `shapes`, from these words on
 static uint listed_shapes, listed_pieces;
@@ -106,7 +111,8 @@ uint source_at(uint lower, float x, float y)
 
 #define KO_STEPS
 #define KO_FN
-#define KO_SHAPE(i, w) shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u)
+#define KO_SHAPE(i, w) ((i) < shape_cached ? shape_words[(i) * KO_WORDS + (w)] \
+                                          : shapes.Load((shape_at(i) * KO_WORDS + (w)) * 4u))
 #define KO_KEY(i) keys.Load((i) * 4u)
 #define KO_ASFLOAT(u) asfloat(u)
 #define KO_FLOOR(f) floor(f)
@@ -327,6 +333,17 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
         all_shapes = true;
         all_pieces = true;
     }
+    /* shape_cache (shape_cache on): the tile's shapes' words read once here for all 64 texels (KO_SHAPE
+     * reads them below, not the buffer per texel) -- the same words, so the picture does not change. Past
+     * TILE_SHAPES of them the walk reads the buffer as before. Every thread through the barrier. */
+    shape_cached = shape_cache != 0u ? min(all_shapes ? shape_count : tile_shape_count, TILE_SHAPES) : 0u;
+    if (t < shape_cached) {
+        const uint base = shape_at(t) * KO_WORDS;
+        [unroll] for (uint w = 0u; w < KO_WORDS; ++w) {
+            shape_words[t * KO_WORDS + w] = shapes.Load((base + w) * 4u);
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (id.x >= width || id.y >= height) {
         return;
     }

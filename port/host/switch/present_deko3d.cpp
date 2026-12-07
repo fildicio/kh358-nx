@@ -511,7 +511,12 @@ int khdays_present_init(void)
         setvbuf(stdout, nullptr, _IOLBF, 1024);
     }
     present.device = dk::DeviceMaker{}.create();
-    present.queue = dk::QueueMaker{present.device}.setFlags(DkQueueFlags_Graphics).create();
+    /* frame_gen dispatches its compute passes on this queue: a graphics-only queue has no compute engine set up */
+    present.queue = dk::QueueMaker{present.device}
+                        .setFlags(khdays_switch_settings()->present60 && khdays_switch_settings()->frame_gen
+                                      ? DkQueueFlags_Graphics | DkQueueFlags_Compute
+                                      : DkQueueFlags_Graphics)
+                        .create();
     present.cmdbuf = dk::CmdBufMaker{present.device}.create();
     present.static_cmdbuf = dk::CmdBufMaker{present.device}.create();
     if (khdays_switch_settings()->hd_picture && R_SUCCEEDED(nwindowSetDimensions(window, 1920, 1080))) {

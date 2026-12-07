@@ -98,7 +98,7 @@ void main()
         u = u < iw ? u : iw - 1u;
         v = v < ih ? v : ih - 1u;
     }
-    texel = hd_1._m0[hd_1._m0[image * 4u] + v * iw + u]; /* KD_EL_TEXEL: the image's hold */
+    texel = nx_texel(hd_1._m0[image * 4u] + v * iw + u); /* KD_EL_TEXEL: the image's hold */
     if ((slot & 0x8u) != 0u) { /* KES_DIRECT: its own colour and alpha */
         if ((texel >> 24) < ((slot & 0x4u) != 0u ? 128u : 1u)) {
             discard; /* a sprite's slot takes no part of what is under it: shown from half its alpha */

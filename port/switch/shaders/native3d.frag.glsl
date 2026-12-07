@@ -23,6 +23,20 @@ layout(binding = 3, std430) readonly buffer hd
     uint _m0[];
 } hd_1;
 
+uint nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return hd_1._m0[slot];
+    }
+    uint h = (hd_1._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
 layout(binding = 0, std140) uniform type_Params
 {
     uint scale;
@@ -523,7 +537,7 @@ void main()
                         {
                             _699 = 1.0 - _518;
                         }
-                        _590 = _589 + ((vec4(float(hd_1._m0[_673] & 255u), float((hd_1._m0[_673] >> 8u) & 255u), float((hd_1._m0[_673] >> 16u) & 255u), float(hd_1._m0[_673] >> 24u)) * vec4(0.0039215688593685626983642578125)) * (_693 * _699));
+                        _590 = _589 + ((vec4(float(nx_texel(_673) & 255u), float((nx_texel(_673) >> 8u) & 255u), float((nx_texel(_673) >> 16u) & 255u), float(nx_texel(_673) >> 24u)) * vec4(0.0039215688593685626983642578125)) * (_693 * _699));
                     }
                     _704 = _589.w;
                     _705 = _589.xyz;
@@ -821,7 +835,7 @@ void main()
                         uint _991 = 0u;
                         uint _992 = 2u;
                         uint _993 = _774 ? 0u : 2u;
-                        _1552 = ivec4(int((hd_1._m0[_986] & 255u) >> _993), int(((hd_1._m0[_986] >> 8u) & 255u) >> _993), int(((hd_1._m0[_986] >> 16u) & 255u) >> _993), int((hd_1._m0[_986] >> 24u) >> 3u));
+                        _1552 = ivec4(int((nx_texel(_986) & 255u) >> _993), int(((nx_texel(_986) >> 8u) & 255u) >> _993), int(((nx_texel(_986) >> 16u) & 255u) >> _993), int((nx_texel(_986) >> 24u) >> 3u));
                         break;
                     }
                     int _1009 = int(floor(_927));
@@ -1064,8 +1078,8 @@ void main()
                         {
                             _1242 = 1.0 - _1051;
                         }
-                        float _1243 = (float(int((hd_1._m0[_1208] >> 24u) >> 3u)) * _1235) * _1242;
-                        _1123 = _1122 + (vec3(float(int((hd_1._m0[_1208] & 255u) >> _1215)), float(int(((hd_1._m0[_1208] >> 8u) & 255u) >> _1215)), float(int(((hd_1._m0[_1208] >> 16u) & 255u) >> _1215))) * _1243);
+                        float _1243 = (float(int((nx_texel(_1208) >> 24u) >> 3u)) * _1235) * _1242;
+                        _1123 = _1122 + (vec3(float(int((nx_texel(_1208) & 255u) >> _1215)), float(int(((nx_texel(_1208) >> 8u) & 255u) >> _1215)), float(int(((nx_texel(_1208) >> 16u) & 255u) >> _1215))) * _1243);
                         _1126 = _1125 + _1243;
                     }
                     vec3 _1255;
@@ -1328,8 +1342,8 @@ void main()
                             {
                                 _1495 = 1.0 - _1307;
                             }
-                            float _1496 = (float(int((hd_1._m0[_1461] >> 24u) >> 3u)) * _1488) * _1495;
-                            _1376 = _1375 + (vec3(float(int((hd_1._m0[_1461] & 255u) >> _1468)), float(int(((hd_1._m0[_1461] >> 8u) & 255u) >> _1468)), float(int(((hd_1._m0[_1461] >> 16u) & 255u) >> _1468))) * _1496);
+                            float _1496 = (float(int((nx_texel(_1461) >> 24u) >> 3u)) * _1488) * _1495;
+                            _1376 = _1375 + (vec3(float(int((nx_texel(_1461) & 255u) >> _1468)), float(int(((nx_texel(_1461) >> 8u) & 255u) >> _1468)), float(int(((nx_texel(_1461) >> 16u) & 255u) >> _1468))) * _1496);
                             _1379 = _1378 + _1496;
                         }
                         vec3 _1508;

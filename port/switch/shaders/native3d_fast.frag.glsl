@@ -34,6 +34,21 @@ layout(binding = 0, std140) uniform type_Params
 layout(binding = 4) uniform usamplerBuffer vram_texels;
 layout(binding = 3) uniform usamplerBuffer hd_texels;
 
+uvec4 nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return texelFetch(hd_texels, int(slot));
+    }
+    uint h = (texelFetch(hd_texels, int((slot & 268435455u) >> 1)).x >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return uvec4(((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16),
+                 4278190080u, 0u, 0u);
+}
+
 layout(location = 0) in vec4 in_var_COLOR0;
 layout(location = 1) in vec2 in_var_TEXCOORD0;
 layout(location = 2) in float in_var_TEXCOORD1;
@@ -260,11 +275,11 @@ void main()
                 {
                     bool _455;
                     uint _422 = polys._m0[_205] * 16u;
-                    uvec4 _425 = texelFetch(hd_texels, int(_422 >> 2u));
+                    uvec4 _425 = nx_texel(_422 >> 2u);
                     uint _426 = _425.x;
-                    uvec4 _430 = texelFetch(hd_texels, int((_422 + 4u) >> 2u));
+                    uvec4 _430 = nx_texel((_422 + 4u) >> 2u);
                     uint _431 = _430.x;
-                    uvec4 _435 = texelFetch(hd_texels, int((_422 + 8u) >> 2u));
+                    uvec4 _435 = nx_texel((_422 + 8u) >> 2u);
                     uint _436 = _435.x;
                     float _440 = float(8u << ((polys._m0[_182] >> 20u) & 7u));
                     float _444 = float(8u << ((polys._m0[_182] >> 23u) & 7u));
@@ -501,7 +516,7 @@ void main()
                             _674 = _643 & (_644 - 1);
                             break;
                         } while(false);
-                        uvec4 _683 = texelFetch(hd_texels, int((((_426 + (uint(_674) * _431)) + uint(_640)) * 4u) >> 2u));
+                        uvec4 _683 = nx_texel((((_426 + (uint(_674) * _431)) + uint(_640)) * 4u) >> 2u);
                         uint _684 = _683.x;
                         float _702;
                         if (_605 != 0)
@@ -664,11 +679,11 @@ void main()
                 {
                     bool _860;
                     uint _822 = polys._m0[_205] * 16u;
-                    uvec4 _825 = texelFetch(hd_texels, int(_822 >> 2u));
+                    uvec4 _825 = nx_texel(_822 >> 2u);
                     uint _826 = _825.x;
-                    uvec4 _830 = texelFetch(hd_texels, int((_822 + 4u) >> 2u));
+                    uvec4 _830 = nx_texel((_822 + 4u) >> 2u);
                     uint _831 = _830.x;
-                    uvec4 _835 = texelFetch(hd_texels, int((_822 + 8u) >> 2u));
+                    uvec4 _835 = nx_texel((_822 + 8u) >> 2u);
                     uint _836 = _835.x;
                     float _845 = float(8u << ((polys._m0[_182] >> 20u) & 7u));
                     float _849 = float(8u << ((polys._m0[_182] >> 23u) & 7u));
@@ -736,7 +751,7 @@ void main()
                     int _925;
                     do
                     {
-                        if ((texelFetch(hd_texels, int((_822 + 12u) >> 2u)).x & 8u) == 0u)
+                        if ((nx_texel((_822 + 12u) >> 2u).x & 8u) == 0u)
                         {
                             _925 = 0;
                             break;
@@ -819,7 +834,7 @@ void main()
                                 break;
                             }
                         }
-                        uvec4 _1004 = texelFetch(hd_texels, int((((_957 + (uint(clamp(int(floor((_915 * float(_960)) / _849)), 0, int(_960) - 1)) * _962)) + uint(clamp(int(floor((_886 * float(_962)) / _845)), 0, int(_962) - 1))) * 4u) >> 2u));
+                        uvec4 _1004 = nx_texel((((_957 + (uint(clamp(int(floor((_915 * float(_960)) / _849)), 0, int(_960) - 1)) * _962)) + uint(clamp(int(floor((_886 * float(_962)) / _845)), 0, int(_962) - 1))) * 4u) >> 2u);
                         uint _1005 = _1004.x;
                         uint _1008 = 0u;
                         uint _1009 = 2u;
@@ -1045,7 +1060,7 @@ void main()
                             _1218 = _1156 & (_1188 - 1);
                             break;
                         } while(false);
-                        uvec4 _1227 = texelFetch(hd_texels, int((((_1030 + (uint(_1218) * _1035)) + uint(_1187)) * 4u) >> 2u));
+                        uvec4 _1227 = nx_texel((((_1030 + (uint(_1218) * _1035)) + uint(_1187)) * 4u) >> 2u);
                         uint _1228 = _1227.x;
                         uint _1231 = 0u;
                         uint _1232 = 2u;
@@ -1310,7 +1325,7 @@ void main()
                                 _1472 = _1410 & (_1442 - 1);
                                 break;
                             } while(false);
-                            uvec4 _1481 = texelFetch(hd_texels, int((((_1287 + (uint(_1472) * _1292)) + uint(_1441)) * 4u) >> 2u));
+                            uvec4 _1481 = nx_texel((((_1287 + (uint(_1472) * _1292)) + uint(_1441)) * 4u) >> 2u);
                             uint _1482 = _1481.x;
                             uint _1485 = 0u;
                             uint _1486 = 2u;

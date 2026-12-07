@@ -88,6 +88,24 @@ float kd_affine_reach(int along_x, int along_y)
     return float((along_x < 0 ? -along_x : along_x) + (along_y < 0 ? -along_y : along_y)) / 256.0 * KD_PIXEL;
 }
 
+/* hd_rgb16 (hd_deko3d.c's packing): an opaque picture's texels are two RGB565 halfwords per
+ * word, its entry's first texel's slot carrying the format in bits 28-29 (0: the word itself).
+ * The texel reads become nx_texel(slot), which returns the decoded RGBA8 word -- or the word
+ * itself for a plain slot, so a table read (KD_HD_FIRST and friends, always below the texels)
+ * passes through unchanged. All shifts, no division (uam's rule below kd_udiv). */
+uint nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u) {
+        return KD_HD_TEXEL(slot);
+    }
+    uint h = (KD_HD_TEXEL((slot & 268435455u) >> 1) >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
 /* A replaced tile in the game's palette: KD_HD_INDEX | the index at (u, v), or 0 where it
  * is clear (compose.h's kd_hd_index). */
 uint kd_hd_index(uint id, uint tile, float u, float v)
@@ -100,7 +118,7 @@ uint kd_hd_index(uint id, uint tile, float u, float v)
     if (x >= KD_HD_WIDTH(id) || y >= KD_HD_HEIGHT(id)) {
         return 0u;
     }
-    texel = KD_HD_TEXEL(KD_HD_FIRST(id) + y * KD_HD_WIDTH(id) + x);
+    texel = nx_texel(KD_HD_FIRST(id) + y * KD_HD_WIDTH(id) + x);
     return (texel & 0xffu) != 0u ? KD_HD_INDEX | (texel & 0xffu) : 0u;
 }
 
@@ -137,7 +155,7 @@ uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
         const uint tx = uint(kd_clampi(int(u), 0, 7)), ty = uint(kd_clampi(int(v), 0, 7));
         uint texel = 0u; /* past the picture: clear */
         if (ox + tx < width && oy + ty < height) {
-            texel = KD_HD_TEXEL(first + (oy + ty) * width + ox + tx);
+            texel = nx_texel(first + (oy + ty) * width + ox + tx);
         }
         seen = uint((1.0 - float(texel >> 24) / 255.0) * 127.0 + 0.5);
         return seen >= 127u ? 0u : KD_HD | (seen << 24) | (texel & 0xffffffu);
@@ -159,7 +177,7 @@ uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
                 float ta;
                 area += w;
                 if (ox + tx < width && oy + ty < height) {
-                    texel = KD_HD_TEXEL(first + (oy + ty) * width + ox + tx);
+                    texel = nx_texel(first + (oy + ty) * width + ox + tx);
                 }
                 ta = w * float(texel >> 24);
                 r += ta * float(texel & 255u);
@@ -186,7 +204,7 @@ uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
             if (ox + x >= width || oy + y >= height) {
                 continue; /* past the picture: clear */
             }
-            texel = KD_HD_TEXEL(first + (oy + y) * width + ox + x);
+            texel = nx_texel(first + (oy + y) * width + ox + x);
             ta = w * float(texel >> 24);
             r += ta * float(texel & 255u);
             g += ta * float((texel >> 8) & 255u);
@@ -239,6 +257,6 @@ uint kd_hd_bitmap(uint entry, uint at, float fu, float fv)
     if (x >= width || y >= height) {
         return 0u;
     }
-    texel = KD_HD_TEXEL(KD_HD_FIRST(id) + y * width + x);
+    texel = nx_texel(KD_HD_FIRST(id) + y * width + x);
     return (texel >> 24) >= 128u ? KD_HD | (texel & 0xffffffu) : 0u;
 }

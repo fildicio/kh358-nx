@@ -22,6 +22,21 @@ layout(binding = 0, std140) uniform type_Params
 
 layout(binding = 3) uniform usamplerBuffer hd_texels;
 
+uvec4 nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return texelFetch(hd_texels, int(slot));
+    }
+    uint h = (texelFetch(hd_texels, int((slot & 268435455u) >> 1)).x >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return uvec4(((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16),
+                 4278190080u, 0u, 0u);
+}
+
 layout(location = 0) in vec4 in_var_COLOR0;
 layout(location = 1) in vec2 in_var_TEXCOORD0;
 layout(location = 2) noperspective in float in_var_TEXCOORD1;
@@ -202,7 +217,7 @@ void main()
             break;
         }
     }
-    uvec4 _296 = texelFetch(hd_texels, int((((_249 + (uint(clamp(int(floor((_226 * float(_252)) / in_var_TEXCOORD3.y)), 0, int(_252) - 1)) * _254)) + uint(clamp(int(floor((_192 * float(_254)) / in_var_TEXCOORD3.x)), 0, int(_254) - 1))) * 4u) >> 2u));
+    uvec4 _296 = nx_texel((((_249 + (uint(clamp(int(floor((_226 * float(_252)) / in_var_TEXCOORD3.y)), 0, int(_252) - 1)) * _254)) + uint(clamp(int(floor((_192 * float(_254)) / in_var_TEXCOORD3.x)), 0, int(_254) - 1))) * 4u) >> 2u);
     uint _297 = _296.x;
     bool _300 = Params.fine != 0u;
     uint _303 = 0u;

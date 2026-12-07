@@ -17,6 +17,23 @@ layout(binding = 1, std430) readonly buffer hd
     uint _m0[];
 } hd_1;
 
+/* hd_rgb16 (hd_deko3d.c's packing): an opaque picture's texels are two RGB565 halfwords per
+ * word, its entry's first texel's slot carrying the format in bits 28-29 (0: the word itself).
+ * The texel read becomes nx_texel(slot), which returns the decoded RGBA8 word -- or the word
+ * itself for a plain slot (gl2d_kd.glsl's own). All shifts, no division. */
+uint nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u) {
+        return hd_1._m0[slot];
+    }
+    uint h = (hd_1._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
 layout(binding = 2, rgba8) uniform image2D out_screen;
 
 #define QUAD_AT 63488u
@@ -37,7 +54,7 @@ uint texel_of(uint b, float fx, float fy)
     int v = int((fy - at(b + 1u)) * at(b + 5u));
     u = u < int(iw) ? max(u, 0) : int(iw) - 1;
     v = v < int(ih) ? max(v, 0) : int(ih) - 1;
-    return hd_1._m0[desc_1._m0[b + 7u] + uint(v) * iw + uint(u)];
+    return nx_texel(desc_1._m0[b + 7u] + uint(v) * iw + uint(u));
 }
 
 /* whether the texel shows at all (a direct one by its alpha, an indexed one by KET_OPAQUE) */

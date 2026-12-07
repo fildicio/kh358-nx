@@ -25,6 +25,20 @@ layout(binding = 3, std430) readonly buffer hd
     uint _m0[];
 } hd_1;
 
+uint nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return hd_1._m0[slot];
+    }
+    uint h = (hd_1._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
 layout(binding = 0, std140) uniform type_Params
 {
     uint scale;
@@ -16645,7 +16659,7 @@ void main()
                                 bool _4813;
                                 if (!_4807)
                                 {
-                                    _4813 = _4765 >= float(hd_1._m0[_4796]);
+                                    _4813 = _4765 >= float(nx_texel(_4796));
                                 }
                                 else
                                 {
@@ -16654,7 +16668,7 @@ void main()
                                 bool _4819;
                                 if (!_4813)
                                 {
-                                    _4819 = _4788 >= float(hd_1._m0[(_4791 + 8u) >> 2u]);
+                                    _4819 = _4788 >= float(nx_texel((_4791 + 8u) >> 2u));
                                 }
                                 else
                                 {
@@ -16665,7 +16679,7 @@ void main()
                                     _4831 = 0u;
                                     break;
                                 }
-                                _4831 = hd_1._m0[(((hd_1._m0[_4791 >> 2u] + (uint(_4788) * hd_1._m0[_4796])) + uint(_4765)) * 4u) >> 2u];
+                                _4831 = nx_texel((((nx_texel(_4791 >> 2u) + (uint(_4788) * nx_texel(_4796))) + uint(_4765)) * 4u) >> 2u);
                                 break;
                             } while(false);
                             uint _4889;

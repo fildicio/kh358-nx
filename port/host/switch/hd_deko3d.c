@@ -30,10 +30,12 @@ void log_present(const char *format, ...);
  * 64 MB when that much cannot be had. */
 #define FIRST_WORDS (64u << 20)
 #define FALLBACK_WORDS (16u << 20)
-#define MOST_WORDS (256u << 20) /* and the most: 1 GB */
+#define MOST_WORDS ((1u << 28) - TABLE * 4u) /* and the most: 1 GB; word indices stay below 2^28,
+                                               NX565's format bits are 28-29 */
 #define NOWHERE 0xffffffffu
 #define WHITE 0xffffffffu
 #define SMALLER 0x8u
+#define NX565 0x80u /* hd_rgb16: the picture's texels packed two RGB565 per word (bit 7, free on the GPU) */
 
 static struct {
     int state; /* 0 not made, 1 ready, -1 given up */
@@ -49,6 +51,7 @@ static struct {
 } hd;
 
 static uint32_t *places, *versions, *drawn, *fills, room;
+static uint8_t *fmts; /* per picture: 0 not known yet, 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16) */
 
 static uint32_t *table(void)
 {
@@ -71,21 +74,92 @@ static int has_smaller(uint32_t id, const KhdaysTextureReplacement *r)
            (r->width > 1 || r->height > 1);
 }
 
-static uint32_t words_of(uint32_t id, const KhdaysTextureReplacement *r)
+/* hd_rgb16: one texel packed to RGB565. Bayer's 4x4 ordered dither -- the pattern from the texel's own
+ * (x, y), so the same texel always packs to the same halfword (a refill never flickers) -- round to
+ * nearest with the threshold moved up to one quantization step: a gradient's bands become fine noise.
+ * Exported: the diagnostics compare a packed picture's copy in 565 space. */
+uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y)
+{
+    static const int8_t pattern[16] = {-8, 0, -6, 2, 4, -4, 6, -2, -7, 1, -5, 3, 5, -3, 7, -1};
+    const int d = pattern[(y & 3u) * 4u + (x & 3u)] * 16;
+    uint32_t h = 0;
+    for (int c = 0; c < 3; ++c) {
+        const int v = (int)((rgba >> (c * 8)) & 255u);
+        const int m = c == 1 ? 63 : 31;
+        const int q = (v * m + 127 + d) / 255;
+        h = (h << (c == 1 ? 6 : 5)) | (uint32_t)(q < 0 ? 0 : q > m ? m : q);
+    }
+    return h;
+}
+
+/* hd_rgb16: is picture `id` packed? Only an opaque one (RGB565 has no alpha), plain (no palette, tiles
+ * or bitmap), never changed and not shader-written (those stores stay RGBA8). */
+static int packable(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint8_t *rgba = (const uint8_t *)r->rgba;
+    if (!khdays_switch_settings()->hd_rgb16 ||
+        (r->info & (KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0 ||
+        on_demand(r) || khdays_textures_version((int)id) != 0) {
+        return 0;
+    }
+    for (uint32_t k = (uint32_t)(r->width * r->height); k > 0; --k) {
+        if (rgba[k * 4u - 1u] != 255u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* One level's texels packed two per word (hd_rgb16), each halfword dithered by its own (x, y). */
+static void pack_level(uint16_t *out, const uint32_t *rgba, uint32_t w, uint32_t h)
+{
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            out[y * w + x] = (uint16_t)khdays_hd_nx_565(rgba[y * w + x], x, y);
+        }
+    }
+}
+
+/* The picture's smaller copies packed level by level (khdays_mips_words' walk). */
+static void pack_mips(uint16_t *out, const uint8_t *rgba, uint32_t w, uint32_t h)
+{
+    const uint32_t *from = (const uint32_t *)rgba;
+    while (w > 1 || h > 1) {
+        const uint32_t nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
+        pack_level(out, from, nw, nh);
+        out += (size_t)nw * nh;
+        from += (size_t)nw * nh;
+        w = nw;
+        h = nh;
+    }
+}
+
+static uint32_t slots_of(uint32_t id, const KhdaysTextureReplacement *r)
 {
     const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
     return w * h + (has_smaller(id, r) ? khdays_mips_words(w, h) : 0u);
+}
+
+static uint32_t words_of(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t slots = slots_of(id, r);
+    return fmts[id] == 2 ? (slots + 1u) >> 1 : slots; /* hd_rgb16: two texels per word */
 }
 
 static void write_entry(uint32_t id)
 {
     const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
     const int out = places[id] == NOWHERE || r == NULL;
+    const int p = !out && fmts[id] == 2;
     uint32_t *entry = table() + id * 4u;
-    entry[0] = TABLE * 4u + (out ? 0u : places[id]);
+    /* hd_rgb16: a packed picture's entry holds the first texel's SLOTS (its word * 2), the format
+     * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0) */
+    entry[0] = out ? TABLE * 4u
+                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565 : TABLE * 4u + places[id];
     entry[1] = out ? 1u : (uint32_t)r->width;
     entry[2] = out ? 1u : (uint32_t)r->height;
-    entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u);
+    entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u) |
+                              (p ? NX565 : 0u); /* the format bit's mirror in the info word */
 }
 
 /* hd_3d_cutout: whether a picture's texels are each clear or solid (alpha 0 or 31 in the shader's 5 bits, as
@@ -110,21 +184,33 @@ static void round_alpha(uint8_t *rgba, uint32_t n)
     }
 }
 
-/* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). */
+/* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
+ * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
 {
     uint8_t *out = (uint8_t *)(table() + TABLE * 4u + places[id]);
-    const uint32_t bytes = (uint32_t)(r->width * r->height) * 4u;
-    const uint32_t smaller = words_of(id, r) * 4u - bytes;
+    const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+    const uint32_t bytes = w * h * 4u;
+    const uint32_t smaller = slots_of(id, r) * 4u - bytes; /* the smaller copies' RGBA8 bytes */
+    const int p = fmts[id] == 2;
     ++hd.changes;
     ++fills[id];
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
-    memcpy(out, r->rgba, bytes);
-    hd.filled += bytes + smaller;
-    const int cut = smaller > 0 && khdays_switch_settings()->hd_3d_cutout && cut_out(r->rgba, bytes / 4u);
+    if (p) {
+        pack_level((uint16_t *)out, (const uint32_t *)r->rgba, w, h);
+    } else {
+        memcpy(out, r->rgba, bytes);
+    }
+    hd.filled += (uint64_t)words_of(id, r) * 4u;
+    const int cut = !p && smaller > 0 && khdays_switch_settings()->hd_3d_cutout &&
+                    cut_out(r->rgba, bytes / 4u); /* packed: no alpha to round */
     if (smaller > 0 && (r->info & KHDAYS_REPLACEMENT_SMALLER) && !cut) {
-        memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
+        if (p) {
+            pack_mips((uint16_t *)(out + bytes / 2u), (const uint8_t *)r->rgba + bytes, w, h);
+        } else {
+            memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
+        }
     } else if (smaller > 0) {
         /* made in cached memory: the block is uncached, slow to read back */
         uint8_t *copies = (uint8_t *)malloc(smaller);
@@ -137,10 +223,14 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
             if (cut) {
                 round_alpha(copies, smaller / 4u);
             }
-            memcpy(out + bytes, copies, smaller);
+            if (p) {
+                pack_mips((uint16_t *)(out + bytes / 2u), copies, w, h);
+            } else {
+                memcpy(out + bytes, copies, smaller);
+            }
             free(copies);
         } else {
-            memset(out + bytes, 0, smaller);
+            memset(p ? out + bytes / 2u : out + bytes, 0, p ? smaller / 2u : smaller);
         }
     }
     khdays_textures_read_end((int)id);
@@ -164,6 +254,12 @@ static uint64_t place_wanted(uint32_t entries)
     for (uint32_t id = 0; id < entries; ++id) {
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            /* hd_rgb16: packed when the picture qualifies and all its words stay below bit 28
+             * (NX565's format bits); else the RGBA8 stream it has always had */
+            fmts[id] = packable(id, r) &&
+                           (uint64_t)TABLE * 4u + hd.end + ((slots_of(id, r) + 1u) >> 1) <= (1u << 27)
+                       ? 2
+                       : 1;
             const uint32_t n = words_of(id, r);
             if ((uint64_t)hd.end + n > hd.words) {
                 left += n;
@@ -233,14 +329,23 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
                 continue;
             }
             const uint32_t n = (uint32_t)(r->width * r->height);
+            const int fp = fmts[id] == 2;
             const uint32_t *gpu = table() + TABLE * 4u + places[id];
             uint32_t cpu_ink = 0, gpu_ink = 0, differ = 0;
             khdays_textures_read_begin((int)id);
             for (uint32_t i = 0; i < n; ++i) {
-                const uint32_t c = r->rgba[i], g = gpu[i];
-                cpu_ink += (c >> 24) != 0u;
-                gpu_ink += (g >> 24) != 0u;
-                differ += c != g;
+                const uint32_t c = r->rgba[i];
+                if (fp) { /* hd_rgb16: the copy is packed -- compared in 565 space (the dither included) */
+                    const uint32_t g = (gpu[i >> 1] >> ((i & 1u) * 16u)) & 65535u;
+                    cpu_ink += (c >> 24) != 0u;
+                    gpu_ink += 1u;
+                    differ += khdays_hd_nx_565(c, i % (uint32_t)r->width, i / (uint32_t)r->width) != g;
+                } else {
+                    const uint32_t g = gpu[i];
+                    cpu_ink += (c >> 24) != 0u;
+                    gpu_ink += (g >> 24) != 0u;
+                    differ += c != g;
+                }
             }
             const uint32_t version = khdays_textures_version((int)id);
             khdays_textures_read_end((int)id);
@@ -285,7 +390,8 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         versions = (uint32_t *)realloc(versions, n * sizeof(uint32_t));
         drawn = (uint32_t *)realloc(drawn, n * sizeof(uint32_t));
         fills = (uint32_t *)realloc(fills, n * sizeof(uint32_t));
-        if (places == NULL || versions == NULL || drawn == NULL || fills == NULL) {
+        fmts = (uint8_t *)realloc(fmts, n * sizeof(uint8_t));
+        if (places == NULL || versions == NULL || drawn == NULL || fills == NULL || fmts == NULL) {
             hd.state = -1;
             log_present("hd: no memory for the replacement graphics' places");
             return 0;
@@ -297,6 +403,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         versions[id] = 0;
         drawn[id] = 0;
         fills[id] = 0;
+        fmts[id] = 1;
         write_entry(id);
     }
     hd.known = entries;
@@ -357,12 +464,22 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
     check_elements(p, entries);
     if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
-        uint32_t on_card = 0;
+        uint32_t on_card = 0, packed = 0;
+        uint64_t packed_words = 0;
         for (uint32_t id = 0; id < entries; ++id) {
-            on_card += places[id] != NOWHERE;
+            if (places[id] != NOWHERE) {
+                ++on_card;
+                if (fmts[id] == 2) {
+                    ++packed;
+                    packed_words += words_of(id, khdays_textures_replacement((int)id));
+                }
+            }
         }
-        log_present("hd: the GPU's replacement graphics %.1f MB used of %.1f MB, %u pictures on the card",
-                    (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card);
+        log_present("hd: the GPU's replacement graphics %.1f MB used of %.1f MB, %u pictures on the card "
+                    "(hd_rgb16 %s: %u packed RGB565 %.1f MB, %u kept RGBA8)",
+                    (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card,
+                    khdays_switch_settings()->hd_rgb16 ? "on" : "off", packed,
+                    (double)packed_words * 4.0 / 1048576.0, on_card - packed);
     }
     return 1;
 }

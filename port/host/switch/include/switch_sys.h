@@ -160,6 +160,8 @@ typedef struct {
     int reuse2d;          /* 1: compose2d reuses an engine's 2D picture when its inputs are unchanged; 0: always compose */
     int frame_interp;     /* 1: the window thread keeps two list3d frames and reports interp: X% pairable (measure only) */
     int present60;        /* 1: re-present the last finished picture every VBlank (frame doubling to 60) */
+    int hd_rgb16;         /* hd_rgb16: an opaque replacement picture's texels packed two RGB565 halfwords per
+                             word (hd_deko3d.c), any picture with transparency kept RGBA8 */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

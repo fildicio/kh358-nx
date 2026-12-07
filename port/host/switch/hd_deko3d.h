@@ -39,8 +39,14 @@ uint32_t khdays_hd_nx_entries(void);
  * that is not: drawn transparent, as compose_cpu.c's with no texels, not reading another picture). */
 int khdays_hd_nx_holds(uint32_t id, uint32_t width, uint32_t height);
 
-/* Replacement `id`'s first texel's word in the buffer (the table's own entry word, 0: not on the GPU). */
+/* Replacement `id`'s first texel's word in the buffer (the table's own entry word, 0: not on the GPU).
+ * hd_rgb16: a packed picture's entry holds its first texel's SLOTS (word * 2), the format in bits
+ * 28-29; the shaders' nx_texel reads it either way. */
 uint32_t khdays_hd_nx_first(uint32_t id);
+
+/* hd_rgb16: one RGBA8 texel packed to RGB565 (Bayer's 4x4 dither by the texel's own (x, y)) -- the
+ * packer's own step, the diagnostics compare a packed copy in 565 space with it. */
+uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y);
 
 /* How often replacement `id`'s place was filled from its CPU texels: a picture the GPU drew there
  * (sequence_switch.c) is gone when this moves. */

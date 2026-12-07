@@ -4,6 +4,7 @@
 #define KHDAYS_ONESCREEN_DEKO3D_H
 
 #include <deko3d.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "../render/gfx_render.h"
@@ -34,6 +35,45 @@ typedef struct KhdaysOneScreenNxParams {
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
                                       * the rest's, word offsets in the shapes' buffer; split_full 0: no split */
 } KhdaysOneScreenNxParams;
+
+#ifdef __cplusplus
+#define KHDAYS_STATIC_ASSERT(cond, msg) static_assert(cond, msg) /* the header is extern "C", may be C++ */
+#else
+#define KHDAYS_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
+#endif
+
+/* The struct is the cbuffer word for word: it is uploaded as 51 uint32s and the shader reads its own
+ * order. A field reordered or inserted here silently corrupts another's value (shape_cache once sat
+ * after `text` and turned the cache on from hd_2d_text's bits). So every field is pinned to its
+ * cbuffer word: any drift fails the build instead. Update the numbers only together with the
+ * cbuffer in onescreen.hlsl (mirrored by the generated onescreen.comp.glsl and the hand-written
+ * onescreen_lean.comp.glsl -- their Params must grow in the same place). */
+#define KHDAYS_PARAM_WORD(field, word) \
+    KHDAYS_STATIC_ASSERT(offsetof(KhdaysOneScreenNxParams, field) == (word) * 4u, \
+                         #field " must be the cbuffer's word " #word)
+KHDAYS_PARAM_WORD(scale, 0);        KHDAYS_PARAM_WORD(width, 1);
+KHDAYS_PARAM_WORD(height, 2);       KHDAYS_PARAM_WORD(has3d, 3);
+KHDAYS_PARAM_WORD(disp3dcnt, 4);    KHDAYS_PARAM_WORD(swap_params, 5);
+KHDAYS_PARAM_WORD(clear_color, 6);  KHDAYS_PARAM_WORD(clear_depth, 7);
+KHDAYS_PARAM_WORD(fog_color, 8);    KHDAYS_PARAM_WORD(fog_offset, 9);
+KHDAYS_PARAM_WORD(fine, 10);        KHDAYS_PARAM_WORD(shape_count, 11);
+KHDAYS_PARAM_WORD(edge_colors, 12); KHDAYS_PARAM_WORD(fog_table, 16);
+KHDAYS_PARAM_WORD(frame, 24);       KHDAYS_PARAM_WORD(rule, 25);
+KHDAYS_PARAM_WORD(masters, 26);     KHDAYS_PARAM_WORD(backdrop, 27);
+KHDAYS_PARAM_WORD(a_upper, 28);     KHDAYS_PARAM_WORD(backdrop_w, 29);
+KHDAYS_PARAM_WORD(backdrop_h, 30);  KHDAYS_PARAM_WORD(hide3d, 31);
+KHDAYS_PARAM_WORD(backdrop_scale, 32); KHDAYS_PARAM_WORD(backdrop_x, 33);
+KHDAYS_PARAM_WORD(backdrop_y, 34);  KHDAYS_PARAM_WORD(piece_count, 35);
+KHDAYS_PARAM_WORD(animated, 36);    KHDAYS_PARAM_WORD(scale2d, 37);
+KHDAYS_PARAM_WORD(cull, 38);        KHDAYS_PARAM_WORD(lists, 39);
+KHDAYS_PARAM_WORD(scale3d, 40);     KHDAYS_PARAM_WORD(width3d, 41);
+KHDAYS_PARAM_WORD(height3d, 42);    KHDAYS_PARAM_WORD(smooth3d, 43);
+KHDAYS_PARAM_WORD(hud3d, 44);       KHDAYS_PARAM_WORD(list_tiles_x, 45);
+KHDAYS_PARAM_WORD(over2d, 46);      KHDAYS_PARAM_WORD(shape_cache, 47);
+KHDAYS_PARAM_WORD(text, 48);        KHDAYS_PARAM_WORD(split_lean, 49);
+KHDAYS_PARAM_WORD(split_full, 50);
+_Static_assert(sizeof(KhdaysOneScreenNxParams) == 51 * 4u, "the cbuffer is 51 words");
+#undef KHDAYS_PARAM_WORD
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the
  * present views it through, the fence signalled when it is made and the one the present signals when it has

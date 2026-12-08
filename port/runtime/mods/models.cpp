@@ -18,7 +18,12 @@
 #include "../kh2_enemies/shell.h"
 extern "C" {
 #include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
+#include "../core/clock.h"
 }
+#ifdef KHDAYS_SWITCH
+#include <unistd.h>
+extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
+#endif
 
 namespace khdays::model_parts {
 
@@ -1703,8 +1708,25 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
                     if (!load_ahead(key, name, path, file, offset, loaded)) {
-                        importing = true;
-                        break;
+#ifdef KHDAYS_SWITCH
+                        if (khdays_switch_room_wait() && room_of_replaced_world(name, path)) {
+                            // the replaced archive's own room is a stand-in (grey slabs, 8 Dec: TT's scenes
+                            // opened on them for the 1.8-3.6 s a room takes): the game's time held meanwhile
+                            const auto began = std::chrono::steady_clock::now();
+                            khdays_clock_hold(KHDAYS_HOLD_MODEL, 1);
+                            while (!load_ahead(key, name, path, file, offset, loaded))
+                                usleep(2000);
+                            khdays_clock_hold(KHDAYS_HOLD_MODEL, 0);
+                            khdays_log("models: %s waited for (room_wait), %.0f ms", name,
+                                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                                 began)
+                                           .count());
+                        } else
+#endif
+                        {
+                            importing = true;
+                            break;
+                        }
                     }
                     if (loaded && room_of_replaced_world(name, path)) {
                         loaded->room = true;

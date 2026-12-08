@@ -325,6 +325,31 @@ bool kbc_beside(const std::filesystem::path& png) {
     return std::filesystem::is_regular_file(kbc, ec);
 }
 
+// A PNG's width and height from its header alone (8-byte signature, IHDR's 4-byte length and type, then the
+// width and height, both big-endian): what the .kbc's own header is checked against without reading the
+// image (textures.c khdays_textures_add_kbc). False: not a PNG whose IHDR can be read.
+bool png_header_size(const std::filesystem::path& png, int* width, int* height) {
+    std::FILE* file = std::fopen(png.string().c_str(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    std::uint8_t head[24];
+    const std::size_t got = std::fread(head, 1, sizeof head, file);
+    std::fclose(file);
+    if (got != sizeof head || std::memcmp(head, "\x89PNG\r\n\x1a\n", 8) != 0 || std::memcmp(head + 12, "IHDR", 4) != 0) {
+        return false;
+    }
+    const auto be = [&](int at) {
+        return static_cast<int>((static_cast<std::uint32_t>(head[at]) << 24) |
+                                (static_cast<std::uint32_t>(head[at + 1]) << 16) |
+                                (static_cast<std::uint32_t>(head[at + 2]) << 8) |
+                                static_cast<std::uint32_t>(head[at + 3]));
+    };
+    *width = be(16);
+    *height = be(20);
+    return *width > 0 && *height > 0;
+}
+
 }  // namespace
 
 namespace khdays::assets {
@@ -398,12 +423,10 @@ ImportedModel import_gltf(const std::filesystem::path& input_path, bool defer_kb
                 if (!file) {
                     throw std::runtime_error("not found");
                 }
-                // room_preload: a .kbc beside it is what the model's materials take (textures.c), so the PNG is
-                // neither read nor opened here -- its size comes from the .kbc where that is taken (the
-                // replacement's own), or from the PNG where add_meshes reads it for the texels a material's
-                // alpha needs. (It was opened once for its 24-byte header: one card operation a texture, the
-                // room import's biggest cost on the Switch -- 8 Dec, tt_06_1's 215 textures.)
-                if (!(defer_kbc_images && kbc_beside(*file))) {
+                // room_prefetch: a .kbc beside it is what the model's materials take (textures.c), so the
+                // PNG is not read or decoded here -- its header gives the size the .kbc is checked against,
+                // and add_meshes reads the texels only where the .kbc is not taken
+                if (!(defer_kbc_images && kbc_beside(*file) && png_header_size(*file, &texture.width, &texture.height))) {
                     texture = read_image(*file);
                 } else {
                     texture.deferred = true;
@@ -500,8 +523,7 @@ ImportedModel import_gltf(const std::filesystem::path& input_path, bool defer_kb
                 throw std::runtime_error("not found");
             }
             DecodedTexture texture;
-            // room_preload: as the file's own images above -- a .kbc beside it, and the PNG never opened
-            if (!(defer_kbc_images && kbc_beside(*file))) {
+            if (!(defer_kbc_images && kbc_beside(*file) && png_header_size(*file, &texture.width, &texture.height))) {
                 texture = read_image(*file);
             } else {
                 texture.deferred = true;

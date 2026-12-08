@@ -61,7 +61,7 @@ rooms keep about half their vertices and bytes and import 2-4x faster.
 
 ```
 tools/mod_prep/build.sh --test          # build/mod_prep/mod_prep (+ mod_prep_test; KHDAYS_DEPS = cgltf/stb dir)
-build/mod_prep/mod_prep                 # staged package mods -> out-mods/ (gitignored)
+build/mod_prep/mod_prep --with-assets   # staged package mods -> out-mods/ (gitignored); the test needs the textures beside the copies
 build/mod_prep/mod_prep_test build-switch/package/sdmc/switch/khdays/mods out-mods
 scripts/stage-switch-mods.py --mods-dir out-mods   # use the copies that are still current
 ```

@@ -58,6 +58,10 @@ inner() {
   # false "elements binding bug" claim. Two files, one contract, no assuming.
   python3 "${ROOT}/scripts/check-gl2d-bindings.py"
 
+  # The game hooks diag.c holds on the PC, against the Switch's diag_stub.c
+  # (scripts/check-switch-diag-hooks.py: 8 Dec, the missing scene skip).
+  python3 "${ROOT}/scripts/check-switch-diag-hooks.py"
+
   # The NRO itself: the ELF, its icon and its title (the NACP, what an NSP forwarder keeps of the
   # homebrew). The icon is port/switch/resources/icon.jpg when it is there (a 256x256 JPEG; not
   # committed, see the plan's repo hygiene). elf2nro takes its options after the two paths.

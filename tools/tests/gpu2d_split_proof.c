@@ -171,5 +171,13 @@ int main(int argc, char **argv)
             }
         }
     }
+#ifdef KD_PLAN_STATS
+    /* the hoists' coverage: were the walks' per-dot seams actually exercised (not vacuously equal)?
+     * [0] dot captures, [1..3] layers by mode (colour / HD text / today's walk), [4] OAM candidates,
+     * [5] fold elements listed, [7] fold's >64 fallbacks */
+    fprintf(stderr, "plan: captures=%u layers=%u/%u/%u oam=%u fold=%u plain=%u\n", kd_plan_stats[0],
+            kd_plan_stats[1], kd_plan_stats[2], kd_plan_stats[3], kd_plan_stats[4], kd_plan_stats[5],
+            kd_plan_stats[7]);
+#endif
     return 0;
 }

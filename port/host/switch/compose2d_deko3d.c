@@ -38,6 +38,10 @@
 #include "compose2d_split_tex_comp_dksh.h"
 #include "compose2d_split_rows_comp_dksh.h"
 #include "compose2d_split_rows_tex_comp_dksh.h"
+#include "compose2d_split_hoists_comp_dksh.h"
+#include "compose2d_split_hoists_tex_comp_dksh.h"
+#include "compose2d_split_hoists_rows_comp_dksh.h"
+#include "compose2d_split_hoists_rows_tex_comp_dksh.h"
 #include "quads2d_fix_comp_dksh.h"
 #include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
@@ -122,6 +126,16 @@ static int screen_rows_on(void)
      * that measures the masks is gpu2d_split = on, gpu2d_screen_rows = ab (the gpu2d line tags
      * each window's mode) */
     const int setting = khdays_switch_settings()->gpu2d_screen_rows;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int gpu2d_hoists_on(void)
+{
+    /* gpu2d_hoists = ab: the walks' per-dot plans captured once per dot in odd 300-frame turns,
+     * every place re-walking the dot in the even ones (gpu2d_split_on's pattern), the gpu2d
+     * timeline the measurement. With gpu2d_split = ab the two turn together -- the pair that
+     * measures the hoists is gpu2d_split = on, gpu2d_hoists = ab (the gpu2d line tags each
+     * window's mode) */
+    const int setting = khdays_switch_settings()->gpu2d_hoists;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 static int gl_on(void)
@@ -537,10 +551,14 @@ static struct {
     DkShader compose_noel, compose_noel_tex, compose_plain; /* hd_2d_split's specialised ones */
     DkShader compose_split, compose_split_tex; /* gpu2d_split: compose2d_split, the pixels pass per DS dot */
     DkShader compose_split_rows, compose_split_rows_tex; /* gpu2d_screen_rows: its screen-rows variant */
+    DkShader compose_split_hoists, compose_split_hoists_tex; /* gpu2d_hoists: its per-dot-plans variant */
+    DkShader compose_split_hoists_rows, compose_split_hoists_rows_tex; /* gpu2d_hoists + gpu2d_screen_rows */
     int texcache;         /* compose_tex loaded */
     int split;             /* the specialised composes loaded */
     int psplit;            /* compose_split loaded */
     int psplit_rows;       /* compose_split_rows loaded (gpu2d_screen_rows) */
+    int psplit_hoists;     /* compose_split_hoists loaded (gpu2d_hoists) */
+    int psplit_hoists_rows; /* compose_split_hoists_rows loaded (gpu2d_hoists + gpu2d_screen_rows) */
     uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
     int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
@@ -741,6 +759,23 @@ static int open_nx(void)
                                                           ((const uint32_t *)compose2d_split_tex_comp_dksh)[4]))[5];
         scratch = dot > scratch ? dot : scratch;
         scratch = dot_tex > scratch ? dot_tex : scratch;
+        if (khdays_switch_settings()->gpu2d_hoists) { /* gpu2d_hoists' four: their plans' registers */
+            const uint32_t h0 = ((const uint32_t *)(compose2d_split_hoists_comp_dksh +
+                                                        ((const uint32_t *)compose2d_split_hoists_comp_dksh)[4]))[5];
+            const uint32_t h1 =
+                ((const uint32_t *)(compose2d_split_hoists_tex_comp_dksh +
+                                    ((const uint32_t *)compose2d_split_hoists_tex_comp_dksh)[4]))[5];
+            const uint32_t h2 =
+                ((const uint32_t *)(compose2d_split_hoists_rows_comp_dksh +
+                                    ((const uint32_t *)compose2d_split_hoists_rows_comp_dksh)[4]))[5];
+            const uint32_t h3 =
+                ((const uint32_t *)(compose2d_split_hoists_rows_tex_comp_dksh +
+                                    ((const uint32_t *)compose2d_split_hoists_rows_tex_comp_dksh)[4]))[5];
+            scratch = h0 > scratch ? h0 : scratch;
+            scratch = h1 > scratch ? h1 : scratch;
+            scratch = h2 > scratch ? h2 : scratch;
+            scratch = h3 > scratch ? h3 : scratch;
+        }
     }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {
@@ -770,10 +805,28 @@ static int open_nx(void)
                                             ? compose2d_split_comp_dksh_size +
                                                   (khdays_switch_settings()->hd_2d_texcache
                                                        ? compose2d_split_tex_comp_dksh_size
+                                                       : 0u) +
+                                                  (khdays_switch_settings()->gpu2d_screen_rows
+                                                       ? compose2d_split_rows_comp_dksh_size +
+                                                             (khdays_switch_settings()->hd_2d_texcache
+                                                                  ? compose2d_split_rows_tex_comp_dksh_size
+                                                                  : 0u)
+                                                       : 0u) +
+                                                  (khdays_switch_settings()->gpu2d_hoists
+                                                       ? compose2d_split_hoists_comp_dksh_size +
+                                                             (khdays_switch_settings()->hd_2d_texcache
+                                                                  ? compose2d_split_hoists_tex_comp_dksh_size
+                                                                  : 0u) +
+                                                             (khdays_switch_settings()->gpu2d_screen_rows
+                                                                  ? compose2d_split_hoists_rows_comp_dksh_size +
+                                                                        (khdays_switch_settings()->hd_2d_texcache
+                                                                             ? compose2d_split_hoists_rows_tex_comp_dksh_size
+                                                                             : 0u)
+                                                                  : 0u)
                                                        : 0u)
                                             : 0u) +
                                        (khdays_switch_settings()->hd_2d_split ? 9u : 6u) * DK_SHADER_CODE_ALIGNMENT +
-                                       (khdays_switch_settings()->gpu2d_split ? 2u : 0u) * DK_SHADER_CODE_ALIGNMENT,
+                                       (khdays_switch_settings()->gpu2d_split ? 8u : 0u) * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -831,6 +884,34 @@ static int open_nx(void)
                         nx.psplit_rows ? "loaded" : "would not load, every element at every place",
                         compose2d_split_rows_comp_dksh_size,
                         khdays_switch_settings()->hd_2d_texcache ? compose2d_split_rows_tex_comp_dksh_size : 0u);
+        }
+        if (khdays_switch_settings()->gpu2d_hoists) { /* gpu2d_hoists: the walks' per-dot plans captured
+                                                        once per dot (compose2d_split_hoists.hlsl) */
+            nx.psplit_hoists = khdays_nx_load_shader(nx.code, compose2d_split_hoists_comp_dksh,
+                                                     compose2d_split_hoists_comp_dksh_size,
+                                                     &nx.compose_split_hoists, &code_at);
+            if (khdays_switch_settings()->hd_2d_texcache) {
+                nx.psplit_hoists = khdays_nx_load_shader(nx.code, compose2d_split_hoists_tex_comp_dksh,
+                                                         compose2d_split_hoists_tex_comp_dksh_size,
+                                                         &nx.compose_split_hoists_tex, &code_at) &&
+                                   nx.psplit_hoists;
+            }
+            if (khdays_switch_settings()->gpu2d_screen_rows) {
+                nx.psplit_hoists_rows = khdays_nx_load_shader(nx.code, compose2d_split_hoists_rows_comp_dksh,
+                                                              compose2d_split_hoists_rows_comp_dksh_size,
+                                                              &nx.compose_split_hoists_rows, &code_at);
+                if (khdays_switch_settings()->hd_2d_texcache) {
+                    nx.psplit_hoists_rows =
+                        khdays_nx_load_shader(nx.code, compose2d_split_hoists_rows_tex_comp_dksh,
+                                              compose2d_split_hoists_rows_tex_comp_dksh_size,
+                                              &nx.compose_split_hoists_rows_tex, &code_at) &&
+                        nx.psplit_hoists_rows;
+                }
+            }
+            log_present("gpu2d: gpu2d_hoists: the walks' per-dot plans once per dot %s (%u / %u bytes)",
+                        nx.psplit_hoists ? "loaded" : "would not load, every place re-walks the dot",
+                        compose2d_split_hoists_comp_dksh_size,
+                        khdays_switch_settings()->hd_2d_texcache ? compose2d_split_hoists_tex_comp_dksh_size : 0u);
         }
         log_present("gpu2d: gpu2d_split: the pixels pass per DS dot, the elements' walks merged %s (%u / %u bytes)",
                     nx.psplit ? "loaded" : "would not load, today's per-pixel compose",
@@ -1641,11 +1722,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         const int dot = nx.psplit && gpu2d_split_on() && nx.dump == NULL && probe_kind() == 0u;
         /* gpu2d_screen_rows: the split compose's screen-rows variant (its masks written whenever the
          * lever is on -- write_desc -- so the variant never reads stale words) */
-        const int scr = dot && nx.psplit_rows && screen_rows_on();
-        const DkShader *compose[] = {scr ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
-                                        : dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
-                                              : texels ? &nx.compose_tex
-                                                       : &nx.compose};
+        const int hoist = dot && nx.psplit_hoists && gpu2d_hoists_on();
+        const int scr = dot && (hoist ? nx.psplit_hoists_rows : nx.psplit_rows) && screen_rows_on();
+        const DkShader *compose[] = {
+            hoist ? (scr ? (texels ? &nx.compose_split_hoists_rows_tex : &nx.compose_split_hoists_rows)
+                         : (texels ? &nx.compose_split_hoists_tex : &nx.compose_split_hoists))
+                  : scr ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
+                        : dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
+                              : texels ? &nx.compose_tex
+                                       : &nx.compose};
         /* hd_2d_split: an engine whose frame has no element records -- so no bands and no quads either --
          * composed by the smaller specialised shader, the same picture (compose2d_noel.hlsl). The plain one
          * (no HD tiles either) needs element-free too, for an element's image is a replacement read from
@@ -2690,11 +2775,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
              * same boundary (lever_turn below, after this log), so every number above came from one
              * mode -- ab windows read "on" or "off" and can be compared pair by pair */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
-                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s",
+                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s, "
+                        "gpu2d_hoists %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
-                        gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off");
+                        gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off",
+                        gpu2d_hoists_on() ? "on" : "off");
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
@@ -2703,8 +2790,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
-                khdays_switch_settings()->gpu2d_split == 2 ||
-                khdays_switch_settings()->gpu2d_screen_rows == 2) {
+                khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
+                khdays_switch_settings()->gpu2d_hoists == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",

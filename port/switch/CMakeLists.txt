@@ -205,6 +205,11 @@ const int khdays_static_plugin_count = 0;
 # --- The present's shaders, compiled with uam (deko3d's) at build time ---
 set(DKSH_DIR "${CMAKE_CURRENT_BINARY_DIR}/dksh")
 file(MAKE_DIRECTORY "${DKSH_DIR}")
+# One uam at a time (JOB_POOLS/JOB_POOL, honoured by the Ninja generator, ignored by the rest): a
+# compose's compile peaks past 5 GB of RSS (measured on compose2d_split_hoists), so two at once run
+# the devkitA64 container out of memory and die with no message -- every full build lost shaders to
+# that. Serial: a full shader set takes its minutes, but it completes.
+set_property(GLOBAL PROPERTY JOB_POOLS dksh=1)
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present_vert_dksh.h"
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
@@ -213,6 +218,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_vert_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present.vert")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_frag_dksh.h"
@@ -222,6 +228,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present.frag")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present_easu.frag.dksh" "${DKSH_DIR}/present_easu_frag_dksh.h"
@@ -231,6 +238,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_easu_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present_easu.frag")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present_movie.frag.dksh" "${DKSH_DIR}/present_movie_frag_dksh.h"
@@ -240,6 +248,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_movie_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present_movie.frag")
 # The overlay screens' pair (screens_deko3d.cpp): a quad in clip space, its texture place and its
 # modulated colour, the blend state bound per draw by the facade.
@@ -251,6 +260,7 @@ add_custom_command(
             --header "${DKSH_DIR}/overlay_vert_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: overlay.vert")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/overlay.frag.dksh" "${DKSH_DIR}/overlay_frag_dksh.h"
@@ -260,10 +270,11 @@ add_custom_command(
             --header "${DKSH_DIR}/overlay_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: overlay.frag")
 # The 3D and the 2D on the GPU (raster3d_deko3d.c, native3d_deko3d.c, compose2d_deko3d.c): the PC's HLSL made
 # GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
-set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp compose2d_split.comp compose2d_split_tex.comp compose2d_split_rows.comp compose2d_split_rows_tex.comp onescreen.comp onescreen_lean.comp kh2_sequence.comp native3d_pack.comp native3d.vert
+set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp compose2d_split.comp compose2d_split_tex.comp compose2d_split_rows.comp compose2d_split_rows_tex.comp compose2d_split_hoists.comp compose2d_split_hoists_tex.comp compose2d_split_hoists_rows.comp compose2d_split_hoists_rows_tex.comp onescreen.comp onescreen_lean.comp kh2_sequence.comp native3d_pack.comp native3d.vert
     native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_lean_rr.frag native3d_ds_lean_rr_early.frag native3d_ds_lean_cc.frag native3d_ds_lean_cc_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag
     quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
     gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
@@ -282,6 +293,7 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
                 --header "${DKSH_DIR}/${name}_${stage}_dksh.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+        JOB_POOL dksh
         COMMENT "dksh: ${shader}")
     list(APPEND KHDAYS_GPU_DKSH "${DKSH_DIR}/${shader}.dksh")
 endforeach()

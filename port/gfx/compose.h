@@ -1418,6 +1418,431 @@ KD_FN uint kd_mix_split(uint a, uint b, float t)
     return kd_mix8(ka, kb, t) | ((1u + (uint)(f * 254.0f + 0.5f)) << 24);
 }
 
+/* --- gpu2d_hoists (compose2d_split_hoists.hlsl): the walks' per-dot work once per dot --------- *
+ * The split shader's place loop composes a dot's scale x scale places one after another, each its own
+ * kd_pixel call: the layer walk, the OAM scan and the fold's plan read only the description and
+ * (x, row), the same at every place of the dot -- only the samples and merges move with the place
+ * (KD_SUB_X/Y). The first place of a dot captures them (kd_plan_at, its cache keyed on the dot, a
+ * fresh capture forced at place 0 so an uninitialised key can never be mistaken for one); the places
+ * after it pay only what varies. Every captured value is the walk's own value from the walk's own
+ * expressions, and kd_hd, kd_hd_bitmap and kd_element_texel are still called per place with the same
+ * arguments -- so every place sees exactly what today's call gives it, marks included. A walk whose
+ * sample's maths moves with the place (kd_affine's and the movies' bitmaps') keeps today's call for
+ * that layer (mode 2 below): nothing unproven is ever optimised away. Four builds of
+ * tools/tests/gpu2d_split_proof.c (off / split / rows / both) and each hoist alone prove the pixels
+ * bit-identical over the captured frames. */
+
+#ifdef KD_GPU2D_HOISTS
+/* gpu2d_hoists (compose2d_split_hoists.hlsl): the shipping flag turns all three on at once. The
+ * proofs keep them apart (each its own -D) to prove each seam's bit-identity on its own. */
+#define KD_HOIST_LAYERS 1
+#define KD_HOIST_OAM 1
+#define KD_HOIST_FOLD 1
+#endif
+
+#if defined(KD_HOIST_LAYERS) || defined(KD_HOIST_OAM) || defined(KD_HOIST_FOLD)
+static int g_plan_x, g_plan_y; /* the dot the plan holds */
+static uint g_plan_valid;      /* its words are filled (zero at start-up: the first capture runs) */
+#ifdef KD_PLAN_STATS
+/* tools/tests/gpu2d_split_proof.c's coverage counts: captures, the layer plans by mode, the OAM
+ * candidates, the fold's elements listed and "here", and the fold's >64 fallbacks */
+uint kd_plan_stats[8];
+#define KD_PLAN_STAT(i) (++kd_plan_stats[i])
+#else
+#define KD_PLAN_STAT(i)
+#endif
+#endif
+
+#ifdef KD_HOIST_LAYERS
+/* One layer's plan: 0 its colour is the same at every place (a), 1 kd_text's HD tile samples at the
+ * place (a = the HD entry, b = the map entry, c = px | py << 3 | 256colours << 6 | slot << 7 -- its
+ * tail the walk's own), 2 today's walk per place */
+static uint g_lmode[4], g_la[4], g_lb[4], g_lc[4];
+#endif
+#if defined(KD_HOIST_OAM) && defined(KD_SPRITE_ROW)
+static uint g_ocand[4]; /* the scan's candidates at the dot, a bit a sprite, OAM order by its bits */
+#endif
+#if defined(KD_HOIST_FOLD) && defined(KD_ELEMENT_ROW)
+static uint g_fhere[2]; /* a bit an element: kd_element_texel's whole-DS-pixel test passes at the dot */
+static uint g_fplain;    /* more than 64 elements: today's walk (the plan's words hold 64) */
+#endif
+
+#ifdef KD_HOIST_LAYERS
+/* Layer b's seam at (x, row): kd_layer's walk up to its sample. A colour without a sample resolves
+ * here (mode 0), kd_text's HD tile is sampled per place (mode 1), and kd_affine's HD tiles and the
+ * movies' bitmaps keep today's walk (mode 2 -- their samples' maths moves with the place). Mosaic
+ * moves (x, row) to the block's corner first, as kd_layer does. kd_pixel's KDF_BG_ON gate stays
+ * where it is (kd_layer_placed is only asked for a shown layer), so the plan mirrors kd_layer. */
+KD_FN void kd_plan_layer(uint b, int x, int row)
+{
+    const uint base = KD_LAYERS + b * KD_LAYER_WORDS;
+    const uint kind = KD_DESC(base + KDL_KIND);
+    const uint k = kind & 0xffu;
+    g_lmode[b] = 2u;
+    g_la[b] = 0u;
+    g_lb[b] = 0u;
+    g_lc[b] = 0u;
+    if (k == KDK_NONE) {
+        g_lmode[b] = 0u; /* nothing: kd_layer's own 0 */
+        return;
+    }
+    if (k == KDK_3D) {
+        const uint sx = ((uint)x + KD_DESC(KD_HOFS3D)) & 511u;
+        uint p;
+        g_lmode[b] = 0u;
+        if (sx >= 256u) {
+            return;
+        }
+        p = KD_3D(sx, row);
+        if (((p >> 24) & 31u) == 0u) {
+            return;
+        }
+        g_la[b] = KD_OPAQUE | ((p >> 1) & 31u) | (((p >> 9) & 31u) << 5) | (((p >> 17) & 31u) << 10);
+        return;
+    }
+    if (kind & KDL_MOSAIC) {
+        const uint mosaic = KD_DESC(KD_MOSAIC);
+        const int mw = (int)(mosaic & 31u), mh = (int)((mosaic >> 8) & 31u);
+        row = row - row % mh;
+        x = x - x % mw;
+    }
+    if (k == KDK_TEXT) {
+        const uint w = KD_DESC(base + KDL_WIDTH), h = KD_DESC(base + KDL_HEIGHT);
+        const uint y = ((uint)row + KD_DESC(base + KDL_VOFS)) & (h - 1u);
+        const uint sx = ((uint)x + KD_DESC(base + KDL_HOFS)) & (w - 1u);
+        /* the map is laid out in 256x256 blocks: across first, then down */
+        const uint screen =
+            KD_DESC(base + KDL_MAP) + (y >> 8) * (w > 256u ? 2u : 1u) * 0x800u + ((y >> 3) & 31u) * 64u;
+        const uint entry = kd_bg16(screen + (sx >> 8) * 0x800u + ((sx >> 3) & 31u) * 2u);
+        const uint tile = entry & 0x3ffu;
+        const uint px = (entry & 0x400u) ? 7u - (sx & 7u) : (sx & 7u);
+        const uint py = (entry & 0x800u) ? 7u - (y & 7u) : (y & 7u);
+        const uint slot = (kind >> KDL_EXT_SLOT_SHIFT) & 7u;
+        const uint at = KD_DESC(base + KDL_CHARS) + tile * ((kind & KDL_256COLOURS) ? 64u : 32u);
+        const uint hd = KD_HD_BG((at & kd_bg_mask()) >> 5);
+        uint index;
+        if (KD_LEFT_OUT_CELL((base - KD_LAYERS) / KD_LAYER_WORDS * KE_CELLS + (y >> 3) * 64u + (sx >> 3)) != 0u) {
+            g_lmode[b] = 0u; /* left out: an element stands for it */
+            return;
+        }
+        if (hd != 0u) {
+            g_la[b] = hd;
+            g_lb[b] = entry;
+            g_lc[b] = px | (py << 3) | ((kind & KDL_256COLOURS) != 0u ? 0x40u : 0u) | (slot << 7);
+            g_lmode[b] = 1u;
+            return;
+        }
+        if ((kind & KDL_256COLOURS) != 0u) {
+            index = kd_bg8(at + py * 8u + px);
+        } else {
+            const uint pair = kd_bg8(at + py * 4u + px / 2u);
+            index = (px & 1u) ? pair >> 4 : pair & 15u;
+        }
+        g_lmode[b] = 0u;
+        if (index == 0u) {
+            return;
+        }
+        if ((kind & KDL_256COLOURS) != 0u) {
+            g_la[b] =
+                KD_OPAQUE | (slot != 0u ? kd_ext_color(slot - 1u, entry >> 12, index) : (KD_PAL16(index) & 0x7fffu));
+        } else {
+            g_la[b] = KD_OPAQUE | (KD_PAL16((entry >> 12) * 16u + (index & 15u)) & 0x7fffu);
+        }
+        return;
+    }
+    /* kd_affine's walk to its seam */
+    {
+        const int w = (int)KD_DESC(base + KDL_WIDTH), h = (int)KD_DESC(base + KDL_HEIGHT);
+        const uint papb = KD_DESC(base + KDL_PAPB), pcpd = KD_DESC(base + KDL_PCPD);
+        const int pa = kd_s16(papb), pb = kd_s16(papb >> 16), pc = kd_s16(pcpd), pd = kd_s16(pcpd >> 16);
+        /* the reference point for this row, then the step along it */
+        const int refx = (int)KD_DESC(base + KDL_REFX) + pb * row;
+        const int refy = (int)KD_DESC(base + KDL_REFY) + pd * row;
+        int px = (refx + pa * x) >> 8;
+        int py = (refy + pc * x) >> 8;
+        const uint slot = (kind >> KDL_EXT_SLOT_SHIFT) & 7u;
+        if ((kind & KDL_WRAP) != 0u) {
+            px = px & (w - 1);
+            py = py & (h - 1);
+        } else if (px < 0 || px >= w || py < 0 || py >= h) {
+            g_lmode[b] = 0u;
+            return;
+        }
+        if (k == KDK_AFFINE || k == KDK_AFFINE_EXT) {
+            const uint screen = KD_DESC(base + KDL_MAP);
+            const uint entry = k == KDK_AFFINE ? kd_bg8(screen + (uint)((py >> 3) * (w >> 3) + (px >> 3)))
+                                               : kd_bg16(screen + (uint)((py >> 3) * (w >> 3) + (px >> 3)) * 2u);
+            const uint tx = (entry & 0x400u) && k == KDK_AFFINE_EXT ? 7u - (uint)(px & 7) : (uint)(px & 7);
+            const uint ty = (entry & 0x800u) && k == KDK_AFFINE_EXT ? 7u - (uint)(py & 7) : (uint)(py & 7);
+            const uint at = KD_DESC(base + KDL_CHARS) + (k == KDK_AFFINE ? entry : entry & 0x3ffu) * 64u;
+            uint index;
+            if (KD_HD_BG((at & kd_bg_mask()) >> 5) != 0u) {
+                return; /* mode 2: kd_hd's own sample per place */
+            }
+            index = kd_bg8(at + ty * 8u + tx);
+            g_lmode[b] = 0u;
+            if (index == 0u) {
+                return;
+            }
+            if (k == KDK_AFFINE) {
+                g_la[b] = KD_OPAQUE | (KD_PAL16(index) & 0x7fffu);
+            } else {
+                g_la[b] =
+                    KD_OPAQUE | (slot != 0u ? kd_ext_color(slot - 1u, entry >> 12, index) : (KD_PAL16(index) & 0x7fffu));
+            }
+            return;
+        }
+        if (k == KDK_BITMAP256 || k == KDK_LARGE_BITMAP) {
+            const uint index = kd_bg8(KD_DESC(base + KDL_BITMAP) + (uint)(py * w + px));
+            g_lmode[b] = 0u;
+            g_la[b] = index != 0u ? KD_OPAQUE | (KD_PAL16(index) & 0x7fffu) : 0u;
+            return;
+        }
+        {
+            const uint at = KD_DESC(base + KDL_BITMAP) + (uint)(py * w + px) * 2u;
+            uint color;
+            if (KD_HD_BG((at & kd_bg_mask()) >> 5) != 0u) {
+                return; /* mode 2: a movie's frame samples at the place (kd_hd_bitmap) */
+            }
+            color = kd_bg16(at);
+            g_lmode[b] = 0u;
+            g_la[b] = (color & 0x8000u) ? color : 0u;
+        }
+    }
+}
+
+/* The layer's colour at the place: the plan's, or kd_text's HD sample and its tail, or today's walk */
+KD_FN uint kd_layer_placed(int b, int x, int row)
+{
+    if (g_lmode[b] == 0u) {
+        return g_la[b];
+    }
+    if (g_lmode[b] == 1u) {
+        const uint entry = g_lb[b], packed = g_lc[b];
+        const float fu = (entry & 0x400u) ? 1.0f - KD_SUB_X : KD_SUB_X;
+        const float fv = (entry & 0x800u) ? 1.0f - KD_SUB_Y : KD_SUB_Y;
+        const uint r = kd_hd(g_la[b], (float)(packed & 7u) + fu, (float)((packed >> 3) & 7u) + fv, KD_PIXEL, KD_PIXEL);
+        uint index;
+        if ((r & KD_HD) != 0u) {
+            return r;
+        }
+        index = r & 0xffu;
+        if (index == 0u) {
+            return 0u;
+        }
+        if ((packed & 0x40u) != 0u) {
+            return KD_OPAQUE | (((packed >> 7) & 7u) != 0u
+                                    ? kd_ext_color(((packed >> 7) & 7u) - 1u, entry >> 12, index)
+                                    : (KD_PAL16(index) & 0x7fffu));
+        }
+        return KD_OPAQUE | (KD_PAL16((entry >> 12) * 16u + (index & 15u)) & 0x7fffu);
+    }
+    return kd_layer(b, x, row);
+}
+#endif /* KD_HOIST_LAYERS */
+
+#if defined(KD_HOIST_OAM) && defined(KD_SPRITE_ROW)
+/* The OAM scan's candidates at (x, row): the sprites kd_sprites would sample here -- its own
+ * continues up to its sample, in its own order (the bits walk ascending, as its loops do). */
+KD_FN void kd_plan_oam(int x, int row)
+{
+    uint k;
+    for (k = 0u; k < 4u; ++k) {
+        uint bits = KD_SPRITE_ROW(row, k), here = 0u;
+        while (bits != 0u) {
+            const uint i = k * 32u + KD_LOWEST_BIT(bits);
+            const uint base = KD_SPRITES + i * KD_SPRITE_WORDS;
+            const uint size = KD_DESC(base + KDS_SIZE);
+            uint box, dy, bw, bh, w, h;
+            int dx;
+            bits &= bits - 1u;
+            if (!(size & KDS_SHOWN) || KD_LEFT_OUT_OBJ(i) != 0u) {
+                continue;
+            }
+            box = KD_DESC(base + KDS_BOX);
+            bw = (box >> 8) & 0xffu;
+            bh = (box >> 16) & 0xffu;
+            dy = ((uint)row - (box & 0xffu)) & 0xffu;
+            dx = x - (int)KD_DESC(base + KDS_X);
+            if (dy >= bh || dx < 0 || dx >= (int)bw) {
+                continue;
+            }
+            w = size & 0xffu;
+            h = (size >> 8) & 0xffu;
+            if (size & KDS_AFFINE) {
+                const uint papb = KD_DESC(base + KDS_PAPB), pcpd = KD_DESC(base + KDS_PCPD);
+                const int rx = dx - (int)(bw / 2u), ry = (int)dy - (int)(bh / 2u);
+                const int ax = ((kd_s16(papb) * rx + kd_s16(papb >> 16) * ry) >> 8) + (int)(w / 2u);
+                const int ay = ((kd_s16(pcpd) * rx + kd_s16(pcpd >> 16) * ry) >> 8) + (int)(h / 2u);
+                if (ax < 0 || ax >= (int)w || ay < 0 || ay >= (int)h) {
+                    continue;
+                }
+            }
+            here |= 1u << (i & 31u);
+        }
+        g_ocand[k] = here;
+    }
+}
+
+/* kd_sprites over the captured candidates: its own body, its loop's bits the plan's (a sprite the
+ * scan kept is re-derived and sampled exactly as its own walk does) */
+KD_FN KdSprite kd_sprites_placed(int x, int row)
+{
+    KdSprite acc;
+    int i;
+    acc.color = 0u;
+    acc.prio = 0u;
+    acc.mode = 0u;
+    acc.window = 0u;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint bits = g_ocand[k];
+        while (bits != 0u) {
+            i = (int)(k * 32u + KD_LOWEST_BIT(bits));
+            bits &= bits - 1u;
+            const uint base = KD_SPRITES + (uint)i * KD_SPRITE_WORDS;
+            const uint size = KD_DESC(base + KDS_SIZE);
+            uint box, dy, bw, bh, w, h, tx, ty, color, mode, prio;
+            float fu, fv, ru = KD_PIXEL, rv = KD_PIXEL;
+            int dx;
+            if (!(size & KDS_SHOWN) || KD_LEFT_OUT_OBJ((uint)i) != 0u) {
+                continue;
+            }
+            box = KD_DESC(base + KDS_BOX);
+            bw = (box >> 8) & 0xffu;
+            bh = (box >> 16) & 0xffu;
+            dy = ((uint)row - (box & 0xffu)) & 0xffu;
+            dx = x - (int)KD_DESC(base + KDS_X);
+            if (dy >= bh || dx < 0 || dx >= (int)bw) {
+                continue;
+            }
+            w = size & 0xffu;
+            h = (size >> 8) & 0xffu;
+            if (size & KDS_AFFINE) {
+                const uint papb = KD_DESC(base + KDS_PAPB), pcpd = KD_DESC(base + KDS_PCPD);
+                const int rx = dx - (int)(bw / 2u), ry = (int)dy - (int)(bh / 2u);
+                const int ax = ((kd_s16(papb) * rx + kd_s16(papb >> 16) * ry) >> 8) + (int)(w / 2u);
+                const int ay = ((kd_s16(pcpd) * rx + kd_s16(pcpd >> 16) * ry) >> 8) + (int)(h / 2u);
+                if (ax < 0 || ax >= (int)w || ay < 0 || ay >= (int)h) {
+                    continue;
+                }
+                tx = (uint)ax;
+                ty = (uint)ay;
+                fu = kd_affine_sub(kd_s16(papb) * rx + kd_s16(papb >> 16) * ry, kd_s16(papb), kd_s16(papb >> 16));
+                fv = kd_affine_sub(kd_s16(pcpd) * rx + kd_s16(pcpd >> 16) * ry, kd_s16(pcpd), kd_s16(pcpd >> 16));
+                ru = kd_affine_reach(kd_s16(papb), kd_s16(papb >> 16));
+                rv = kd_affine_reach(kd_s16(pcpd), kd_s16(pcpd >> 16));
+            } else {
+                tx = (size & KDS_HFLIP) ? w - 1u - (uint)dx : (uint)dx;
+                ty = (size & KDS_VFLIP) ? h - 1u - dy : dy;
+                fu = (size & KDS_HFLIP) ? 1.0f - KD_SUB_X : KD_SUB_X;
+                fv = (size & KDS_VFLIP) ? 1.0f - KD_SUB_Y : KD_SUB_Y;
+            }
+            color = kd_sprite_texel(size, KD_DESC(base + KDS_TILE), w, tx, ty, fu, fv, ru, rv);
+            if (color == 0u) {
+                continue;
+            }
+            mode = (size >> KDS_MODE_SHIFT) & 3u;
+            if (mode == 2u) {
+                acc.window = 1u;
+                continue;
+            }
+            prio = (size >> KDS_PRIO_SHIFT) & 3u;
+            /* the lowest priority value wins; on a tie, the first sprite in OAM order */
+            if (kd_shown(acc.color) == 0u || prio < acc.prio) {
+                acc.color = color;
+                acc.prio = prio;
+                acc.mode = mode;
+            }
+        }
+    }
+    return acc;
+}
+#endif /* KD_HOIST_OAM */
+
+#if defined(KD_HOIST_FOLD) && defined(KD_ELEMENT_ROW)
+/* The fold's plan at (x, row): of the walk's elements (kd_element_bits' own list), those
+ * kd_element_texel's whole-DS-pixel test lets through here -- its prelude by its own expressions, so
+ * a bit is exactly what the call would find. A miss takes no part in the walk (t = 0 is
+ * kd_fold_slot_step's no-op, a sprite's st is 0) and marks nothing (KD_PLACE_USED comes after this
+ * test), so the walk visits only the bits and calls exactly as before among them. */
+KD_FN void kd_plan_fold(int x, int row)
+{
+    const uint count = KD_DESC(KD_ELEMENTS);
+    g_fhere[0] = 0u;
+    g_fhere[1] = 0u;
+    g_fplain = count > 64u ? 1u : 0u; /* past the plan's words: today's walk, every element */
+    if (g_fplain != 0u) {
+        return;
+    }
+    for (uint k = 0u; k < 2u; ++k) {
+        uint bits = kd_element_bits(row, k, count), here = 0u;
+        while (bits != 0u) {
+            const uint e = k * 32u + KD_LOWEST_BIT(bits);
+            const uint base = e * KE_WORDS;
+            float ex, ey, ew, eh;
+            uint iw, ih;
+            bits &= bits - 1u;
+            KD_PLAN_STAT(5);
+            if ((KD_DESC(KD_FLAGS) & KDF_SPLIT) != 0u && (KD_ELEMENT(base + KE_SLOT) & KES_PICTURE) != 0u) {
+                continue;
+            }
+            ex = KD_ASFLOAT(KD_ELEMENT(base + KE_X));
+            ey = KD_ASFLOAT(KD_ELEMENT(base + KE_Y));
+            ew = KD_ASFLOAT(KD_ELEMENT(base + KE_W));
+            eh = KD_ASFLOAT(KD_ELEMENT(base + KE_H));
+            iw = KD_ELEMENT(base + KE_IW);
+            ih = KD_ELEMENT(base + KE_IH);
+            if ((float)x + 1.0f <= ex || (float)row + 1.0f <= ey || (float)x >= ex + ew || (float)row >= ey + eh ||
+                iw == 0u || ih == 0u) {
+                continue;
+            }
+            here |= 1u << (e & 31u);
+        }
+        g_fhere[k] = here;
+    }
+}
+#endif /* KD_HOIST_FOLD */
+
+#if defined(KD_HOIST_LAYERS) || defined(KD_HOIST_OAM) || defined(KD_HOIST_FOLD)
+/* The dot's plan, captured once per dot: every caller that reaches kd_pixel gets it (the split
+ * shader's place loop -- one thread a dot, its places after one another -- and the proofs' dot-major
+ * drive). The cache is keyed on the dot: the first place of a dot finds the previous dot's key (or a
+ * zero-initialised g_plan_valid at start-up) and captures; the places after it find their own dot and
+ * reuse. So a dot's per-dot walk runs once however many places it has. */
+KD_FN void kd_plan_at(int x, int row)
+{
+    if (g_plan_valid != 0u && g_plan_x == x && g_plan_y == row) {
+        return;
+    }
+    KD_PLAN_STAT(0);
+    g_plan_valid = 1u;
+    g_plan_x = x;
+    g_plan_y = row;
+#ifdef KD_HOIST_LAYERS
+    for (uint b = 0u; b < 4u; ++b) {
+        kd_plan_layer(b, x, row);
+        KD_PLAN_STAT(g_lmode[b] == 0u ? 1 : g_lmode[b] == 1u ? 2 : 3);
+    }
+#endif
+#if defined(KD_HOIST_OAM) && defined(KD_SPRITE_ROW)
+    kd_plan_oam(x, row);
+    for (uint k = 0u; k < 4u; ++k) {
+        uint bits = g_ocand[k];
+        while (bits != 0u) {
+            bits &= bits - 1u;
+            KD_PLAN_STAT(4);
+        }
+    }
+#endif
+#if defined(KD_HOIST_FOLD) && defined(KD_ELEMENT_ROW)
+    kd_plan_fold(x, row);
+    if (g_fplain != 0u) {
+        KD_PLAN_STAT(7);
+    }
+#endif
+}
+#endif
+
 /* The pixel at (x, row) as the screen shows it, in 6-bit channels as
  * kd_bright gives them (8-bit ones with KDF_FINE). */
 KD_FN uint kd_pixel(int x, int row)
@@ -1448,11 +1873,22 @@ KD_FN uint kd_pixel(int x, int row)
         uint color[4];
         KdSprite spr = kd_no_sprite();
         int b;
+#if defined(KD_HOIST_LAYERS) || defined(KD_HOIST_OAM) || defined(KD_HOIST_FOLD)
+        kd_plan_at(x, row); /* the walks' per-dot work, once per dot (the hoists above) */
+#endif
         for (b = 0; b < 4; ++b) {
+#ifdef KD_HOIST_LAYERS
+            color[b] = (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) ? kd_layer_placed(b, x, row) : 0u;
+#else
             color[b] = (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) ? kd_layer(b, x, row) : 0u;
+#endif
         }
         if (flags & KDF_OBJ_ON) {
+#ifdef KD_HOIST_OAM
+            spr = kd_sprites_placed(x, row);
+#else
             spr = kd_sprites(x, row);
+#endif
         }
 #ifndef KD_NO_ELEMENTS
         if (KD_DESC(KD_ELEMENTS) != 0u) {
@@ -1485,7 +1921,13 @@ KD_FN uint kd_pixel(int x, int row)
                 }
 #ifdef KD_ELEMENT_ROW
                 for (uint k = 0u; k * 32u < count && live != 0u; ++k) {
+#ifdef KD_HOIST_FOLD
+                    /* the plan's bits: only the elements kd_element_texel marks here (the rest are
+                     * its no-ops), or every element when there are more than the plan holds */
+                    uint bits = g_fplain != 0u ? kd_element_bits(row, k, count) : g_fhere[k];
+#else
                     uint bits = kd_element_bits(row, k, count);
+#endif
                     while (bits != 0u && live != 0u) {
                         const uint e = k * 32u + KD_LOWEST_BIT(bits);
                         bits &= bits - 1u;

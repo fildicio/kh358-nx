@@ -28,6 +28,7 @@ SHADERS = ["raster3d", "compose2d", "compose2d_tex", "native3d_pack", "native3d.
            "native3d_notex.frag", "native3d_notex_z.frag", "native3d_ds.frag", "native3d_ds_z.frag", "native3d_early_z.frag", "native3d_hd.vert", "native3d_hd.frag", "native3d_hd_early.frag", "native3d_hd_plain.frag", "native3d_hd_plain_early.frag", "native3d_ds_slim.frag", "native3d_ds_slim_early.frag", "native3d_ds_lean.frag", "native3d_ds_lean_early.frag", "native3d_ds_lean_rr.frag", "native3d_ds_lean_rr_early.frag", "native3d_ds_lean_cc.frag", "native3d_ds_lean_cc_early.frag", "native3d_ds_decode",
            "native3d_rear.vert", "native3d_rear.frag", "onescreen", "compose2d_noel", "compose2d_noel_tex", "compose2d_plain",
            "compose2d_split", "compose2d_split_tex", "compose2d_split_rows", "compose2d_split_rows_tex",
+           "compose2d_split_hoists", "compose2d_split_hoists_tex", "compose2d_split_hoists_rows", "compose2d_split_hoists_rows_tex",
            "gl2d_stack", "skin"]
 # a stage's generated header suffix and GLSL extension (a name without a stage is a compute shader)
 STAGES = {"comp": "cs", "vert": "vs", "frag": "ps"}
@@ -67,6 +68,7 @@ def convert(shader: str) -> None:
     glsl = re.sub(r"\bset = \d+, ", "", glsl)
     glsl = re.sub(r", set = \d+\)", ")", glsl)
     glsl = registers4(glsl)
+    glsl = plan_arrays(glsl)
     if name == "onescreen":
         glsl = scale2d(glsl)
     if name.startswith("compose2d"):
@@ -148,6 +150,22 @@ def registers4(glsl: str) -> str:
         glsl = re.sub(rf"^(\s*)({name})\[(_\d+)\] = ([^;]+);$", write, glsl, flags=re.M)
         glsl = re.sub(rf"\b({name})\[(_\d+)\]", read, glsl)
     return glsl
+
+
+def plan_arrays(glsl: str) -> str:
+    """The hoists' plan arrays (compose.h's KD_HOIST_* captures) are declared zero-filled and indexed
+    at runtime positions -- and uam materialises a constant-filled array constructor as a driver
+    constbuf-1 (check-dksh.py's FAIL: the class that died silently on the compose queue on 2 Dec).
+    The captures zero every word before any read, so the constructors carry no information: render
+    them as bare declarations with explicit stores, the shape measured cb1-free (the p9/p11 probes
+    of tools/tests' uam campaign). split's runtime-value tuple constructors (uint[](_123, ...)) are
+    not constant-filled and stay untouched."""
+    def bare(m):
+        name, count, values = m.group(1), int(m.group(2)), m.group(3)
+        stores = " ".join(f"{name}[{k}] = {v};" for k, v in enumerate(values.split(", ")))
+        return f"uint {name}[{count}]; {stores}"
+
+    return re.sub(r"\buint (g_[a-z_0-9]+)\[(\d+)\] = uint\[\]\(([0-9u]+(?:, [0-9u]+)*)\);", bare, glsl)
 
 
 def scale2d(glsl: str) -> str:

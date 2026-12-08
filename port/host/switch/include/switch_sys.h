@@ -191,6 +191,10 @@ typedef struct {
                              buffer (.kbc beside their PNGs, stage-switch-mods.py), the shaders decoding them
                              (bc_decode.hlsli): a quarter of the RGBA8 texels' memory (an eighth when hd_rgb16
                              would have packed it); 0: the PNGs' RGBA8. Needs hd_graphics */
+    int gpu2d_hoists;     /* gpu2d (with gpu2d_split): the layer walk, the OAM scan and the fold's plan capture
+                             their per-dot work once per dot (compose2d_split_hoists's KD_HOIST_*), each place
+                             paying only what moves with it; ab: on and off in turn every 300 frames (the gpu2d
+                             line says which); off: every place re-walks the dot */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

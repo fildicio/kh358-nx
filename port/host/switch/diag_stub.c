@@ -13,6 +13,7 @@
 #include "../../runtime/menus/daycard.h"
 #include "../../runtime/menus/shop.h"
 #include "../../runtime/net/roomlist.h"
+#include "../../runtime/movies/scene_trace.h"
 #include "../../ui/situation.h"
 #include "switch_sys.h"
 
@@ -52,7 +53,7 @@ void khdays_diag_callers(char *out, int size, int skip)
 }
 
 /* The two scene-tracing hooks that live in diag.c on the PC (scene_trace.c names them): the
- * Switch's reports have no script tracer, so each step is not recorded -- but a step onto a
+ * Switch's reports have no script tracer, so each step is not recorded (only the scenes' step) -- but a step onto a
  * command of zeroes (opcode 0, length 0: Game_RunActionScript loops on it for good, 24 Nov: the
  * field's start) is said once per place, with the script's bounds Script_Start recorded. */
 void khdays_trace_script(void *st, void *entry)
@@ -62,6 +63,10 @@ void khdays_trace_script(void *st, void *entry)
     const uint32_t cmd = *(const uint32_t *)((const uint8_t *)entry + 0x10);
     const uint32_t word = cmd != 0u ? *(const uint32_t *)KHDAYS_W(cmd) : 1u;
 
+    /* as diag.c's: the port's scene skips (an HD video's end, the scene map's) are handed to the game
+     * here, at its script's step -- without it a scene replaced by a video never ends (8 Dec: EV_S#4,
+     * black after hd004) */
+    khdays_scene_step(st);
     if (word != 0u || !khdays_switch_sys_diagnostics()) {
         return;
     }

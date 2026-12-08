@@ -30,8 +30,8 @@
 //      port/gfx/mips.c port/runtime/mods/textures.c port/runtime/core/phases.c port/gpu/vram_map.c $DEPS/ufbx.c
 //   c++ -std=c++20 -O1 -I assets/include -I port -I port/host/switch/include \
 //       -I port/runtime/mods -I port/runtime/mods/secondary -I $DEPS -include khdays_gcc.h \
-//       tools/tests/room_preload_test.cpp \
-//       port/runtime/mods/room_preload.cpp port/runtime/mods/names.cpp \
+//       tools/tests/room_preload_test.cpp tools/tests/room_preload_test_stubs.cpp \
+//       port/runtime/mods/room_preload.cpp port/runtime/mods/names.cpp port/runtime/mods/models.cpp \
 //       port/runtime/mods/model_load.cpp port/runtime/mods/model_lod.cpp port/runtime/mods/import_cache.cpp \
 //       port/runtime/mods/model_bones.cpp port/runtime/mods/model_kh2_motions.cpp \
 //       port/runtime/mods/model_own_skeleton.cpp port/runtime/mods/model_hands.cpp \
@@ -42,7 +42,8 @@
 //       port/runtime/mods/secondary/model_link.cpp \
 //       assets/src/gltf.cpp assets/src/fbx.cpp assets/src/image.cpp assets/src/dds.cpp \
 //       assets/src/kh2_mdlx.cpp assets/src/kh2_map.cpp assets/src/kh2_bar.cpp assets/src/kh2_motion.cpp \
-//       assets/src/animation.cpp assets/src/mesh.cpp \
+//       assets/src/animation.cpp assets/src/mesh.cpp assets/src/font.cpp assets/src/message.cpp \
+//       assets/src/gltf_export.cpp \
 //       third_party/meshoptimizer/src/simplifier.cpp third_party/meshoptimizer/src/vfetchoptimizer.cpp \
 //       mips.o textures.o phases.o vram_map.o ufbx.o -o /tmp/room_preload_test
 //   python3 scripts/stage-switch-mods.py   # once: the staged Twilight Town under build-switch/package

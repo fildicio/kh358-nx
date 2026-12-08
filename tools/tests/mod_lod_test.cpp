@@ -108,10 +108,6 @@ int khdays_textures_add_kbc(const char *, const char *, int, int, int, int)
 {
     return -1; // no .kbc in the test (tools/tests/gltf_textures_test.cpp settles the textures)
 }
-int khdays_textures_add_kbc_bytes(const char *, const uint8_t *, size_t, int, int, int, int)
-{
-    return -1;
-}
 const KhdaysTextureReplacement *khdays_textures_replacement(int)
 {
     return nullptr;

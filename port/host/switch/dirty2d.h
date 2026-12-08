@@ -1,0 +1,61 @@
+/* hd_2d_dirty: the DS dots an engine's 2D compose can change between two composes.
+ *
+ * compose2d_deko3d.c keeps, per engine, the description it last composed (write_desc's `built`: the
+ * description, its palettes, the element records, the parts left out, the row lists) and that compose's
+ * 2D memory. Given the next one, this finds the rectangle of DS dots whose composed colour can differ:
+ * every dot outside it reads only inputs that are byte-for-byte the same (compose.h's reads, followed
+ * input by input). What it cannot place (the head's registers, the layers', the BG palette, the
+ * extended palettes, an affine or bitmap layer over a changed BG byte, ...) asks for a whole compose.
+ * Pure C, no GPU: tools/tests/dirty2d_test.c checks it against compose_host.c's own compose. */
+#ifndef KHDAYS_DIRTY2D_H
+#define KHDAYS_DIRTY2D_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Why the whole screen must compose (khdays_dirty2d_rect's answer); DIRTY2D_PART: the rectangle does */
+enum {
+    DIRTY2D_PART,
+    DIRTY2D_SHAPE,      /* not the same layout (length, element count, the parts left out on or off) */
+    DIRTY2D_HEAD,       /* the registers, the layers or the windows (KD_FLAGS..KD_SPRITES) */
+    DIRTY2D_TAIL,       /* KD_WIDE / KD_SIDES */
+    DIRTY2D_BG_PALETTE, /* the layers' palette */
+    DIRTY2D_OTHER,      /* the caller's: extended palettes, VRAM, the HD tiles' layout */
+    DIRTY2D_BG_KIND,    /* a changed BG byte under a layer that is not a text one, or a display not of layers */
+    DIRTY2D_FLOAT,      /* an element's place not a number */
+    DIRTY2D_WHYS
+};
+
+typedef struct KhdaysDirty2dInput {
+    const uint32_t *was, *now; /* the two built descriptions, `words` long each */
+    uint32_t words;
+    /* each kept element record's image fills (khdays_hd_nx_fills of its KE_IMAGE), was[KD_ELEMENTS] long;
+     * NULL: the records' own words alone */
+    const uint32_t *was_fills, *now_fills;
+    /* the engine's layer memory and its HD tiles' map (a word per 32 bytes), as composed and now; the
+     * bytes the engine's mask (KDF_ENGINE_B: 128 KB, else 512 KB) */
+    const uint8_t *bg_was, *bg_now;
+    const uint32_t *bg_hd_was, *bg_hd_now;
+    uint32_t bg_pages_changed; /* a bit per 16 KB page that may differ (the rest are not read) */
+    const uint8_t *obj_was, *obj_now; /* the sprites' (128 KB B, 256 KB A) */
+    const uint32_t *obj_hd_was, *obj_hd_now;
+    uint32_t obj_pages_changed;
+    int other_changed; /* any input not above changed: a whole compose */
+} KhdaysDirty2dInput;
+
+/* DS dots, x1/y1 one past; empty when x1 <= x0 or y1 <= y0. Multiples of 8 (the dispatch's groups). */
+typedef struct KhdaysDirty2dRect {
+    int x0, y0, x1, y1;
+} KhdaysDirty2dRect;
+
+/* DIRTY2D_PART with *rect the dots that can change (possibly empty), or the reason the whole screen must */
+int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

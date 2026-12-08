@@ -22,6 +22,14 @@
 int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                             int32_t triangles);
 
+/* A registered mesh's model gone (a room preloaded and dropped over its cap, room_preload.cpp): its
+ * registry entry too, so a mesh later placed at the same address can never answer an old one's (the
+ * entry was only a key and the arena's bytes stay; a re-registered mesh takes a fresh place). The
+ * game thread, as register. */
+void khdays_skin_nx_forget(const void *mesh);
+/* The vertex arena's bytes not yet given out (khdays_host_gpu_skin_room). */
+uint32_t khdays_skin_nx_room(void);
+
 /* One mesh's skinning for the frame being drawn (models.cpp draw): its palette (16 floats a joint) and
  * the kernel's constants are copied; `reference` (KhdaysG3dClipVertex[vertices]) is the CPU's own
  * answer, copied when validating. `viewport` is finish_mod_polygon's placement (x1, y1, width, height:

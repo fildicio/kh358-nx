@@ -101,6 +101,13 @@ int khdays_host_gpu_skin_guard(void);
 int khdays_host_gpu_skin_chunks(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
+/* A model's meshes gone (a room preloaded and dropped over its cap, room_preload.cpp): their
+ * registrations with them, so a mesh later placed at the same address can never answer an old one's.
+ * The game thread, as register. */
+void khdays_host_gpu_skin_forget(const void *mesh);
+/* The bytes still free in the GPU skinning's vertex arena (never given back: room_preload.cpp stops building
+ * ahead when it runs low, so the game's own models still fit). UINT32_MAX where there is no such arena. */
+uint32_t khdays_host_gpu_skin_room(void);
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
                              const void *proj, const void *material, const void *lights, float side_x, float side_y,
                              float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,

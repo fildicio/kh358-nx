@@ -293,6 +293,30 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
     return 1;
 }
 
+void khdays_skin_nx_forget(const void *mesh)
+{
+    uint32_t i;
+    /* room_preload.cpp's dropped models: the entry is only a key (the arena's bytes stay, a
+     * re-registered mesh takes a fresh place), removed under the lock every reader of it holds */
+    lock();
+    for (i = 0; i < skin.nreg; ++i) {
+        if (skin.reg[i].mesh == mesh) {
+            skin.reg[i] = skin.reg[--skin.nreg];
+            break;
+        }
+    }
+    unlock();
+}
+
+uint32_t khdays_skin_nx_room(void)
+{
+    uint32_t left;
+    lock();
+    left = NEUTRAL_BYTES - skin.neutral_at;
+    unlock();
+    return left;
+}
+
 /* ---- rows written as nothing (a request never dispatched: the draw's corners are identical) ---- */
 
 static void degenerate_rows(uint32_t clip_at, uint32_t rows)

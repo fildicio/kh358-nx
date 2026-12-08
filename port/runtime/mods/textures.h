@@ -97,7 +97,8 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
 /* The .kbc beside a mod's model's PNG (`png_path` with its extension swapped: scripts/bc_encode.py's
  * BC1/BC3 blocks) instead of its texels while hd_bc is on; `alpha` how the material takes the PNG's
  * alpha (0 kept, 1 all opaque, 2 cut out at `least` 0-255), taken only where that is the blocks' own
- * alpha too. -1: no .kbc to take, and the caller registers the PNG's texels. */
+ * alpha too; `width`/`height` the PNG beside it, 0,0 when it was never opened (room_preload's defer:
+ * the .kbc's own size stands). -1: no .kbc to take, and the caller registers the PNG's texels. */
 int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least);
 
 /* Indices (one a pixel) as an indexed PNG at `path`, its directories made,

@@ -1092,6 +1092,9 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
 // game's model drawn. The game's thread's alone.
 bool load_ahead(const std::string &key, const std::string &name, const std::string &path, const char *file, u32 offset,
                 std::unique_ptr<Model> &out);
+// Whether a worker build is running for `key` (any build at all when `key` is null): the game's own load's or a
+// preload's. The game's thread's alone (as load_ahead).
+bool building(const char *key);
 
 // model_own_skeleton.cpp
 Mat compose(const Trs &x);
@@ -1130,9 +1133,17 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
 void play_face(Model &m);
 void hold_on_bone(Model &m, const Mat &root);
 void draw(Model &m);
-bool room_of_replaced_world(const std::string &name, const char *path);
 void read_playing(const void *render_obj);
 void forget_gone(u32 now);
+
+// room_preload.cpp (a world a mod replaces, its rooms built ahead of the game's asking; models.cpp's draw_begin
+// calls these on the game thread). The key is models' own "<file>@<offset>".
+bool room_of_replaced_world(const std::string &name, const char *path); // moved here from models.cpp: draw_begin asks it too
+void room_preload_begin(const std::string &name, const char *path, const std::string &own_key);
+void room_preload_poll(void);
+int room_preload_pending(void);
+void room_preload_found(const std::string &key, const Model &found);
+void room_preload_wanted(const std::string &key);
 
 // --- Small helpers ---
 

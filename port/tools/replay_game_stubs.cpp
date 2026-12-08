@@ -186,6 +186,9 @@ extern "C" int khdays_host_gpu_skin_mesh(const void *, const void *, int32_t, co
     return 0;
 }
 
+extern "C" void khdays_host_gpu_skin_forget(const void *) {} // a dropped preloaded room's meshes (host.h)
+extern "C" uint32_t khdays_host_gpu_skin_room(void) { return UINT32_MAX; }
+
 extern "C" int32_t khdays_host_gpu_skin(const void *, const void *, int32_t, const void *, const void *, const void *,
                                         const void *, float, float, float, float, float, float, int, int, int, int,
                                         const float *, const void *, int32_t, int32_t, const float *, uint32_t)

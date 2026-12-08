@@ -961,9 +961,10 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         if (const auto m = made.find(key + tag); m != made.end())
             return &m->second;
         auto &texture = *t->second;
-        // room_prefetch: import_gltf left this PNG unread beside its .kbc (its header's size kept): read it
-        // only where its texels are needed -- the .kbc not taken, or the material's alpha treatment asking
-        // what only the PNG's alphas say (a blend or unknown material's `partial`)
+        // room_preload: import_gltf left this PNG unread beside its .kbc, its size unknown too (gltf.cpp: the
+        // .kbc's own stands where it is taken): read it only where its texels are needed -- the .kbc not
+        // taken, or the material's alpha treatment asking what only the PNG's alphas say (a blend or unknown
+        // material's `partial`)
         const auto load_deferred = [&] {
             if (!texture.deferred)
                 return;
@@ -972,6 +973,8 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
                                            : (std::filesystem::path(loading.path).parent_path() / key).string();
             assets::DecodedTexture loaded = assets::read_image(source);
             texture.rgba = std::move(loaded.rgba);
+            texture.width = loaded.width;
+            texture.height = loaded.height;
             texture.deferred = false;
         };
         const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
@@ -996,8 +999,11 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
                         partial = partial || (texture.rgba[i] != 0 && texture.rgba[i] != 255);
                 }
                 m.replacement = bc;
-                m.w = texture.width;
-                m.h = texture.height;
+                // the size the drawn texture is: the .kbc's own (the PNG's was never opened, room_preload's
+                // defer; where it was -- room_prefetch alone -- the two were checked equal at add_kbc)
+                const KhdaysTextureReplacement *taken = khdays_textures_replacement(bc);
+                m.w = taken != nullptr ? taken->width : texture.width;
+                m.h = taken != nullptr ? taken->height : texture.height;
                 m.translucent = mode == AlphaMode::blend || (mode == AlphaMode::unknown && partial);
                 if ((khdays_textures_replacement(bc)->info & KHDAYS_REPLACEMENT_BC1) != 0)
                     ++loading.materials_bc1;
@@ -1737,6 +1743,15 @@ bool load_ahead(const std::string &key, const std::string &name, const std::stri
     if (out)
         gpu_skin_register(*out); /* the game's thread, as load()'s */
     return true;
+}
+
+bool building(const char *key)
+{
+    /* room_preload.cpp's question (the game's thread, as load_ahead's): whether a worker build is
+     * running -- its own, or any at all when it must not add one to the game's own */
+    if (key == nullptr)
+        return !builds.empty();
+    return builds.find(key) != builds.end();
 }
 
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)

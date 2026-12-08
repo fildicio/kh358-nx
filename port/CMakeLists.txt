@@ -731,6 +731,7 @@ add_executable(khdays-native
     runtime/mods/textures.c
     runtime/mods/installed.c
     runtime/mods/models.cpp
+    runtime/mods/room_preload.cpp       # a replaced world's other rooms built ahead of the game's asking
     runtime/mods/kh2_corridors.cpp      # Days's standing ovals as KH2's Dark Corridor
     runtime/mods/kh2_fx_draw.cpp        # ... KH2's effects drawn (the corridor's, the KH2 enemies')
     runtime/kh2_enemies/shell/tick.cpp        # KH2's enemies in Days's enemies' places: made, gone, ticked
@@ -1058,6 +1059,7 @@ add_executable(khdays-secondary-replay tools/secondary_replay.cpp ${KHDAYS_SECON
     ../assets/src/kh2_mdlx.cpp ../assets/src/kh2_map.cpp ../assets/src/kh2_bar.cpp ../assets/src/kh2_motion.cpp
     ../assets/src/dds.cpp ../assets/src/image.cpp
     runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/model_bones.cpp runtime/mods/model_kh2_motions.cpp
+    runtime/mods/room_preload.cpp
     runtime/mods/model_own_skeleton.cpp runtime/mods/model_hands.cpp runtime/mods/model_stance.cpp
     runtime/mods/face.cpp runtime/mods/room_animation.cpp runtime/core/split.c
     runtime/mods/secondary/model_link.cpp runtime/mods/secondary/days_environment.cpp

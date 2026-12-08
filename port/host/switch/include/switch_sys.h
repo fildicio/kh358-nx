@@ -231,6 +231,10 @@ typedef struct {
     int gpu_skin_chunks;  /* [graphics] gpu_skin_chunks: 1 (with gpu_skin_partial) a one-joint mesh's runs of
                              triangles whose box lies past a view side are left out before their corners are
                              placed (model_parts.h Mesh::chunks); 0: every corner placed */
+    int room_preload;     /* 1: a world a mod replaces entered, its other replaced rooms built on the worker one
+                             * at a time before the game asks for them (room_preload.cpp), and their PNGs beside
+                             * a .kbc not opened at import either (gltf.cpp: the .kbc's own size stands); 0: each
+                             * room built when the game first draws it, every PNG opened as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

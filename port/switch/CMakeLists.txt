@@ -531,6 +531,7 @@ add_executable(khdays_nro
     ../runtime/mods/textures.c
     ../runtime/mods/installed.c
     ../runtime/mods/models.cpp
+    ../runtime/mods/room_preload.cpp
     ../runtime/mods/model_load.cpp
     ../runtime/mods/model_lod.cpp       # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     ../runtime/mods/model_bones.cpp

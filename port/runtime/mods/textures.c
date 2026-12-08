@@ -540,8 +540,10 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
  * that treatment is the PNG's own alpha, so: kept takes either format (the blocks carry the PNG's alpha),
  * forced opaque takes BC1 alone (bc_encode.py writes it only for a PNG with no alpha, and never a clear
  * texel), and a cut-out takes BC1 or a BC3 whose alphas are already 0 or 255 (flags bit 0) at a least of
- * 1 or more. -1 when there is no .kbc to read, its size is not the PNG's, or the treatment would change
- * what is drawn: the caller registers the PNG's texels instead. */
+ * 1 or more. `width`/`height` are the PNG beside it -- 0,0 when it was never opened (room_preload's
+ * defer: the .kbc's own size stands, checked where the PNG is read after all). -1 when there is no .kbc
+ * to read, its size is a different PNG's (where one was given), or the treatment would change what is
+ * drawn: the caller registers the PNG's texels instead. */
 int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
 {
     char path[MAX_PATH];
@@ -563,7 +565,7 @@ int khdays_textures_add_kbc(const char *name, const char *png_path, int width, i
     if (words == NULL) {
         return -1;
     }
-    if (w != width || h != height) {
+    if ((width != 0 || height != 0) && (w != width || h != height)) {
         fprintf(stderr, "textures: %s is %dx%d, its PNG %dx%d: the PNG is drawn (staged again)\n", path, w, h, width,
                 height);
         free(words);

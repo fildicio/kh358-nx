@@ -739,6 +739,16 @@ int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t ver
     return khdays_skin_nx_register(mesh, neutral, vertices, indices, triangles);
 }
 
+void khdays_host_gpu_skin_forget(const void *mesh)
+{
+    khdays_skin_nx_forget(mesh);
+}
+
+uint32_t khdays_host_gpu_skin_room(void)
+{
+    return khdays_host_gpu_skinning() ? khdays_skin_nx_room() : UINT32_MAX;
+}
+
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
                              const void *proj, const void *material, const void *lights, float side_x, float side_y,
                              float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,

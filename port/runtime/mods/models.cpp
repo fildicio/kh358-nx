@@ -1724,23 +1724,6 @@ void draw(Model &m)
     }
 }
 
-// Whether `path` (a mod's model replacing `name`, `mi/wd/wd_<code>#<member>/mdl/<model>`)
-// is in the mod that also replaces the world's archive (`files/mi/wd/wd_<code>`).
-bool room_of_replaced_world(const std::string &name, const char *path)
-{
-    const auto hash = name.find('#');
-    if (name.rfind("mi/wd/wd_", 0) != 0 || hash == std::string::npos)
-        return false;
-    char archive[260];
-    if (!khdays_mods_find(("files/" + name.substr(0, hash)).c_str(), archive, sizeof(archive)))
-        return false;
-    // mods/<Mod>/files/mi/wd/wd_<code>: the mod is four folders up
-    const std::filesystem::path mod = u8(archive).parent_path().parent_path().parent_path().parent_path();
-    std::error_code ec;
-    return std::filesystem::equivalent(mod / "graphics" / (u8(name).string() + u8(path).extension().string()), u8(path),
-                                       ec);
-}
-
 // The joint animations `render_obj` plays: NNSG3dRenderObj anmJnt (+0x10), each NNSG3dAnmObj's
 // frame (+0, fx32), ratio (+4, fx32), resAnm (+8: its J0AC) and next (+0x10).
 void read_playing(const void *render_obj)
@@ -1821,6 +1804,8 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         drawn_lately[KHDAYS_REF(render_obj)] = khdays_events_vblank_count();
     if (depth == 0) {
         forget_gone(khdays_events_vblank_count());
+        room_preload_poll(); /* a world's rooms built ahead (room_preload.cpp): the one finished kept, the
+                                 next queued one started while the worker is otherwise idle */
         begun_object = render_obj;
         khdays_g3d_draw_begin(resource); /* the polygons' key */
         lit = khdays_kh2_enemies_light(light_room, light_objects) != 0;
@@ -1909,6 +1894,9 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     char key[160];
     std::snprintf(key, sizeof(key), "%s@%x", file, offset);
     auto it = models.find(key);
+    if (it != models.end() && it->second != nullptr) {
+        room_preload_found(key, *it->second); /* a room built ahead, hit (room_preload.cpp) */
+    }
     if (it == models.end()) {
         char name[160], relative[200], path[260];
         std::unique_ptr<Model> loaded;
@@ -1931,9 +1919,16 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
+                    const bool replaced_world_room = room_of_replaced_world(name, path);
+                    if (replaced_world_room) {
+                        /* this room's world replaced by the same mod: the game's own ask -- its other
+                         * rooms are built ahead from here (room_preload.cpp), once a world */
+                        room_preload_wanted(key);
+                        room_preload_begin(name, path, key);
+                    }
                     if (!load_ahead(key, name, path, file, offset, loaded)) {
 #ifdef KHDAYS_SWITCH
-                        if (khdays_switch_room_wait() && room_of_replaced_world(name, path)) {
+                        if (khdays_switch_room_wait() && replaced_world_room) {
                             // the replaced archive's own room is a stand-in (grey slabs, 8 Dec: TT's scenes
                             // opened on them for the 1.8-3.6 s a room takes): the game's time held meanwhile
                             const auto began = std::chrono::steady_clock::now();
@@ -1952,7 +1947,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                             break;
                         }
                     }
-                    if (loaded && room_of_replaced_world(name, path)) {
+                    if (loaded && replaced_world_room) {
                         loaded->room = true;
                         khdays_log(
                             "models: %s drawn from %s, its world replaced by the same mod (with HD graphics on or off)",

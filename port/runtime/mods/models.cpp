@@ -1473,14 +1473,25 @@ void draw(Model &m)
              * for bit skin_vertices') and the view sides it lies past -- the classification reads these.
              * The full rows come after, lazily: only the vertices the crossing triangles use
              * (full_row_one), so a room piece crossing the screen edge pays for its edge alone */
-            for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-                std::array<float, 3> p{}, nrm{};
-                skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
-                skin_clip(proj, p, clip[i]);
-                clip_past[i] = cull ? static_cast<unsigned char>(khdays_g3d_mod_past_sides(clip[i].x, clip[i].y,
-                                                                                          clip[i].w, side_x, side_y))
-                                    : 0;
-            }
+            const unsigned long long sk_at = khdays_phase_start();
+            // each vertex alone: split with the game's helper thread, as the CPU path's place
+            const auto slim_past = [&](std::size_t from, std::size_t to) {
+                for (std::size_t i = from; i < to; ++i) {
+                    std::array<float, 3> p{}, nrm{};
+                    skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
+                    skin_clip(proj, p, clip[i]);
+                    clip_past[i] = cull ? static_cast<unsigned char>(khdays_g3d_mod_past_sides(
+                                              clip[i].x, clip[i].y, clip[i].w, side_x, side_y))
+                                        : 0;
+                }
+            };
+            khdays_split(
+                [](void *ctx, int from, int to) {
+                    (*static_cast<decltype(slim_past) *>(ctx))(static_cast<std::size_t>(from),
+                                                               static_cast<std::size_t>(to));
+                },
+                const_cast<void *>(static_cast<const void *>(&slim_past)), static_cast<int>(mesh.vertices.size()),
+                256);
             static std::vector<std::uint32_t> tri_attrs; // triangle_attr's per triangle, 0 left out
             tri_attrs.resize(mesh.indices.size() / 3);
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
@@ -1496,6 +1507,7 @@ void draw(Model &m)
                                            static_cast<std::int32_t>(mesh.indices.size() / 3), gpu_rows, side_x,
                                            side_y, attr, tex, picture.replacement, translucent ? 1 : 0, mesh.sky,
                                            full_row_one, const_cast<FullRows *>(&full), &made);
+            khdays_phase_end(KHDAYS_PHASE_SK_PARTIAL, sk_at);
             ++gpu_gates.partial;
             gpu_gates.partial_rows += static_cast<unsigned>(made.rows);
             gpu_gates.partial_polygons += static_cast<unsigned>(made.polygons);
@@ -1521,16 +1533,26 @@ void draw(Model &m)
             // triangle_attr leaves out (a wanted mesh's vertices all lie inside the safe box, so none is
             // past a view side: no khdays_g3d_mod_skip breaks the ordinals but the backface rule's below)
             unsigned drawn = 0;
+            const unsigned long long sk_at = khdays_phase_start();
             if (keys_needed) {
                 /* the slim pass: the blend's position and the projection only -- skin_vertices does
                  * these and the normals, light, colours and texcoords besides. Bit for bit its rows'
                  * x/y/z/w (the same skin_blend and skin_clip), so a triangle's det and Y keys come out
                  * exactly as its CPU polygon's would (khdays_g3d_mod_skinned_keys shares the arithmetic) */
-                for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
-                    std::array<float, 3> p{}, nrm{};
-                    skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
-                    skin_clip(proj, p, clip[i]);
-                }
+                const auto slim = [&](std::size_t from, std::size_t to) {
+                    for (std::size_t i = from; i < to; ++i) {
+                        std::array<float, 3> p{}, nrm{};
+                        skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
+                        skin_clip(proj, p, clip[i]);
+                    }
+                };
+                khdays_split(
+                    [](void *ctx, int from, int to) {
+                        (*static_cast<decltype(slim) *>(ctx))(static_cast<std::size_t>(from),
+                                                              static_cast<std::size_t>(to));
+                    },
+                    const_cast<void *>(static_cast<const void *>(&slim)), static_cast<int>(mesh.vertices.size()),
+                    256);
             }
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
@@ -1553,6 +1575,7 @@ void draw(Model &m)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
                 drawn += rec > 0 ? 1u : 0u;
             }
+            khdays_phase_end(KHDAYS_PHASE_SK_RECORDS, sk_at);
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
                            sent_rows, drawn);
@@ -1560,6 +1583,7 @@ void draw(Model &m)
         }
         /* gpu_rows <= 0 here (the GPU path continued above): the CPU skins -- as always, or as the
          * reference validate sends to the kernel beside it */
+        const unsigned long long sk_cpu_at = khdays_phase_start();
         khdays_split(
             [](void *ctx, int from, int to) {
                 (*static_cast<decltype(place) *>(ctx))(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
@@ -1619,6 +1643,7 @@ void draw(Model &m)
         }
         if (past_view != 0)
             khdays_g3d_mod_skip(attr, past_view);
+        khdays_phase_end(KHDAYS_PHASE_SK_CPU, sk_cpu_at);
         if (gpu_mode != 0)
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, wants, sent_rows,

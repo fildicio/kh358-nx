@@ -169,6 +169,14 @@ uint layer3d_at(uint x, int row)
 // then each row's first 64 elements, two words a row (compose2d_deko3d.c)
 #define KD_ELEMENT_ROW(row, k) \
     (((part >> 26) & 1u) != 0u && (uint)(row) < 192u ? desc.Load((KD_ROWS_AT + 192u * 4u + (uint)(row) * 2u + (k)) * 4u) : 0xffffffffu)
+#ifdef KD_GPU2D_SCREEN_ROWS
+// gpu2d_screen_rows (compose2d_split_rows.hlsl, write_desc's masks): KD_ELEMENT_ROW's screen-side
+// twin -- after the row lists, each SCREEN row's first 64 elements, two words a row, keyed by the
+// place's own output row (its DS row * scale + the place's row in it). No `part` bit: only the
+// variant that reads them compiles this (the masks are written when that variant is picked).
+#define KD_SCREEN_ROW(row, k) \
+    (desc.Load((KD_ROWS_AT + 192u * 6u + ((uint)(row) * scale + g_fy) * 2u + (k)) * 4u))
+#endif
 #define KD_LOWEST_BIT(b) firstbitlow(b)
 
 // B2 (compose2d_deko3d.c): the elements that take a BG layer's slot drawn apart into per-slot band

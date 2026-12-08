@@ -183,6 +183,10 @@ typedef struct {
     int hd_pic_fast;      /* 1: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop)
                              where it needs it (onescreen.hlsl's ko_pixel_fast), not before the walk; 2: ab;
                              0: ko_pixel, the ground read before the walk. The same picture either way */
+    int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
+                              output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
+                              side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says
+                              which); off: every place walks every element */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

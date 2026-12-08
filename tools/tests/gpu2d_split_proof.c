@@ -1,14 +1,13 @@
 /* gpu2d_split's offline proof (Phase 2 step 4): the merged elements' fold (compose.h's
  * KD_GPU2D_SPLIT) composes every placed output pixel bit-identically to today's five walks.
  *
- * The same source is built twice and its outputs compared byte for byte:
+ * The same source is built four ways -- off / split / rows / both (KD_GPU2D_SPLIT and
+ * KD_GPU2D_SCREEN_ROWS in every combination) -- and every output compared byte for byte against
+ * the off build:
  *
- *     cc -O2 -ffp-contract=off -I port -I port/host/switch/gl2d \
- *        -o proof_old tools/tests/gpu2d_split_proof.c
- *     cc -O2 -ffp-contract=off -DKD_GPU2D_SPLIT -I port -I port/host/switch/gl2d \
- *        -o proof_new tools/tests/gpu2d_split_proof.c
- *     ./proof_old <dump-dir> <seq> <engine> > old.bin && ./proof_new <dump-dir> <seq> <engine> > new.bin
- *     cmp old.bin new.bin
+ *     cc -O2 -ffp-contract=off [-DKD_GPU2D_SPLIT] [-DKD_GPU2D_SCREEN_ROWS] \
+ *        -I port -I port/host/switch/gl2d -o proof tools/tests/gpu2d_split_proof.c
+ *     ./proof <dump-dir> <seq> <engine> > out.bin     # once a build and frame, then cmp the four
  *
  * Each run writes one 8-byte record per placed output pixel: the composed colour and the
  * KD_PLACE_USED marks (kd_hd / element samples -- the dots pass's verdicts read them, so they must
@@ -17,7 +16,8 @@
  * is bit-identical on all of them. What this cannot prove offline is listed in the report: the
  * shader's own place loop (compose2d.hlsl, reasoned -- it re-runs kd_pixel per place with the
  * place's g_fx/g_fy, the same the per-pixel thread does), the B2 band path (KD_ELEMENT_BAND is
- * shader-only, not modelled here) and uam's compilation of the new GLSL.
+ * shader-only, not modelled here), uam's compilation of the new GLSL and the GPU's rounding of the
+ * masks' fy (the fill below uses kd_element_texel's own expression, reasoned).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -69,6 +69,33 @@ static uint8_t *read_file(const char *path, size_t *bytes_out)
     fclose(f);
     *bytes_out = (size_t)size;
     return data;
+}
+
+/* write_desc's gpu2d_screen_rows masks (compose2d_deko3d.c): after the row lists, each output
+ * row's first 64 elements, two words a row (KD_SCREEN_ROW). The test is kd_element_texel's own
+ * place test on y -- fy = row + (row in the dot + 0.5) / scale, the same floats here and there --
+ * so a mask miss is exactly what the shader's test gives at the place. */
+static void fill_screen_rows(uint32_t *desc, uint32_t scale)
+{
+    const uint32_t at = KHDAYS_DESC_WORDS + 256u + desc[KD_ELEMENTS] * KE_WORDS +
+                        (desc[KD_LEFT_OUT] != 0u ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u) + 192u * 6u;
+    const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
+    const uint32_t *records = desc + KHDAYS_DESC_WORDS + 256u;
+    uint32_t *const el = desc + at;
+    uint32_t k, srow;
+    memset(el, 0, 192u * 2u * scale * 4u);
+    for (k = 0; k < listed; ++k) {
+        const uint32_t *r = records + k * KE_WORDS;
+        float ey, eh;
+        memcpy(&ey, &r[KE_Y], 4);
+        memcpy(&eh, &r[KE_H], 4);
+        for (srow = 0; srow < 192u * scale; ++srow) {
+            const float fy =
+                (float)(srow / scale) + ((float)(srow % scale) + 0.5f) / (float)scale;
+            if (!(fy < ey || fy >= ey + eh))
+                el[srow * 2u + (k >> 5)] |= 1u << (k & 31u);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -123,6 +150,7 @@ int main(int argc, char **argv)
     }
     scale = pp[0];
     wide = desc[KD_WIDE];
+    fill_screen_rows(desc, scale); /* the dumps predate gpu2d_screen_rows: the masks as write_desc's */
 
     /* every DS dot, every place of it: the colour the pixels pass writes there and the marks */
     for (row = 0; row < 192u; ++row) {

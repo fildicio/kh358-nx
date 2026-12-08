@@ -36,6 +36,8 @@
 #include "compose2d_plain_comp_dksh.h"
 #include "compose2d_split_comp_dksh.h"
 #include "compose2d_split_tex_comp_dksh.h"
+#include "compose2d_split_rows_comp_dksh.h"
+#include "compose2d_split_rows_tex_comp_dksh.h"
 #include "quads2d_fix_comp_dksh.h"
 #include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
@@ -110,6 +112,16 @@ static int gpu2d_split_on(void)
      * turns, today's per-pixel compose in the even ones (split_on's pattern), the gpu2d timeline
      * the measurement */
     const int setting = khdays_switch_settings()->gpu2d_split;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int screen_rows_on(void)
+{
+    /* gpu2d_screen_rows = ab: the split compose's elements visited by their screen rows in odd
+     * 300-frame turns, every element at every place in the even ones (gpu2d_split_on's pattern),
+     * the gpu2d timeline the measurement. With gpu2d_split = ab the two turn together -- the pair
+     * that measures the masks is gpu2d_split = on, gpu2d_screen_rows = ab (the gpu2d line tags
+     * each window's mode) */
+    const int setting = khdays_switch_settings()->gpu2d_screen_rows;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 static int gl_on(void)
@@ -524,9 +536,11 @@ static struct {
     DkShader compose_tex; /* hd_2d_texcache: compose2d_tex, the HD texels through the texture cache */
     DkShader compose_noel, compose_noel_tex, compose_plain; /* hd_2d_split's specialised ones */
     DkShader compose_split, compose_split_tex; /* gpu2d_split: compose2d_split, the pixels pass per DS dot */
+    DkShader compose_split_rows, compose_split_rows_tex; /* gpu2d_screen_rows: its screen-rows variant */
     int texcache;         /* compose_tex loaded */
     int split;             /* the specialised composes loaded */
     int psplit;            /* compose_split loaded */
+    int psplit_rows;       /* compose_split_rows loaded (gpu2d_screen_rows) */
     uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
     int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
@@ -802,6 +816,22 @@ static int open_nx(void)
                                               compose2d_split_tex_comp_dksh_size, &nx.compose_split_tex, &code_at) &&
                         nx.psplit;
         }
+        if (khdays_switch_settings()->gpu2d_screen_rows) { /* gpu2d_screen_rows: the split compose's
+                                                              screen-rows variant (compose2d_split_rows.hlsl) */
+            nx.psplit_rows = khdays_nx_load_shader(nx.code, compose2d_split_rows_comp_dksh,
+                                                   compose2d_split_rows_comp_dksh_size,
+                                                   &nx.compose_split_rows, &code_at);
+            if (khdays_switch_settings()->hd_2d_texcache) {
+                nx.psplit_rows = khdays_nx_load_shader(nx.code, compose2d_split_rows_tex_comp_dksh,
+                                                       compose2d_split_rows_tex_comp_dksh_size,
+                                                       &nx.compose_split_rows_tex, &code_at) &&
+                                 nx.psplit_rows;
+            }
+            log_present("gpu2d: gpu2d_screen_rows: the elements by their screen rows %s (%u / %u bytes)",
+                        nx.psplit_rows ? "loaded" : "would not load, every element at every place",
+                        compose2d_split_rows_comp_dksh_size,
+                        khdays_switch_settings()->hd_2d_texcache ? compose2d_split_rows_tex_comp_dksh_size : 0u);
+        }
         log_present("gpu2d: gpu2d_split: the pixels pass per DS dot, the elements' walks merged %s (%u / %u bytes)",
                     nx.psplit ? "loaded" : "would not load, today's per-pixel compose",
                     compose2d_split_comp_dksh_size,
@@ -909,10 +939,10 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
 {
     uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
-    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = rows_on();
+    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = rows_on(), scr = screen_rows_on();
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
     if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) +
-            (rows ? ROW_WORDS * 4u : 0u) >
+            (rows || scr ? (ROW_WORDS + (scr ? 192u * 2u * (uint32_t)scale : 0u)) * 4u : 0u) >
         (quads ? QUAD_AT * 4u : DESC_ROOM)) {
         return 0; /* with the quads on, what the compose reads must stay clear of their list as well */
     }
@@ -1207,43 +1237,72 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
         memcpy(out + n, p->left_out_obj[e], KE_LEFT_OBJ_WORDS * 4u);
         n += KE_LEFT_OBJ_WORDS * 4u;
     }
-    if (rows) {
+    if (rows || scr) {
         /* hd_2d_rows: each row's sprites (compose.h's KD_SPRITE_ROW), as kd_sprites' first test picks them,
          * so a pixel visits those, not all 128 */
-        uint32_t *mask = (uint32_t *)(out + n);
-        memset(mask, 0, ROW_WORDS * 4u);
-        for (uint32_t i = 0; i < 128u; ++i) {
-            const uint32_t base = KD_SPRITES + i * KD_SPRITE_WORDS, box = desc[base + KDS_BOX];
-            if (!(desc[base + KDS_SIZE] & KDS_SHOWN)) {
-                continue;
+        uint32_t *const mask = (uint32_t *)(out + n);
+        const uint32_t words = ROW_WORDS + (scr ? 192u * 2u * (uint32_t)scale : 0u);
+        memset(mask, 0, words * 4u);
+        if (rows) {
+            for (uint32_t i = 0; i < 128u; ++i) {
+                const uint32_t base = KD_SPRITES + i * KD_SPRITE_WORDS, box = desc[base + KDS_BOX];
+                if (!(desc[base + KDS_SIZE] & KDS_SHOWN)) {
+                    continue;
+                }
+                for (uint32_t d = 0; d < ((box >> 16) & 0xffu); ++d) {
+                    const uint32_t row = ((box & 0xffu) + d) & 0xffu;
+                    if (row < H) {
+                        mask[row * 4u + (i >> 5)] |= 1u << (i & 31u);
+                    }
+                }
             }
-            for (uint32_t d = 0; d < ((box >> 16) & 0xffu); ++d) {
-                const uint32_t row = ((box & 0xffu) + d) & 0xffu;
-                if (row < H) {
-                    mask[row * 4u + (i >> 5)] |= 1u << (i & 31u);
+            /* each row's elements (KD_ELEMENT_ROW), as kd_element_texel's first test picks them; one that never
+             * shows split (a one-screen picture) or without texels left out */
+            uint32_t *el = mask + 192u * 4u;
+            const uint32_t *records = (const uint32_t *)(out + KHDAYS_DESC_WORDS * 4u + 0x400);
+            const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
+            for (uint32_t k = 0; k < listed; ++k) {
+                const uint32_t *r = records + k * KE_WORDS;
+                float ey, eh;
+                memcpy(&ey, &r[KE_Y], 4);
+                memcpy(&eh, &r[KE_H], 4);
+                if ((r[KE_SLOT] & KES_PICTURE) || r[KE_IW] == 0u || r[KE_IH] == 0u) {
+                    continue;
+                }
+                for (uint32_t row = 0; row < 192u; ++row) {
+                    if (!((float)row + 1.0f <= ey || (float)row >= ey + eh)) {
+                        el[row * 2u + (k >> 5)] |= 1u << (k & 31u);
+                    }
                 }
             }
         }
-        /* each row's elements (KD_ELEMENT_ROW), as kd_element_texel's first test picks them; one that never
-         * shows split (a one-screen picture) or without texels left out */
-        uint32_t *el = mask + 192u * 4u;
-        const uint32_t *records = (const uint32_t *)(out + KHDAYS_DESC_WORDS * 4u + 0x400);
-        const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
-        for (uint32_t k = 0; k < listed; ++k) {
-            const uint32_t *r = records + k * KE_WORDS;
-            float ey, eh;
-            memcpy(&ey, &r[KE_Y], 4);
-            memcpy(&eh, &r[KE_H], 4);
-            if ((r[KE_SLOT] & KES_PICTURE) || r[KE_IW] == 0u || r[KE_IH] == 0u) {
-                continue;
-            }
-            for (uint32_t row = 0; row < 192u; ++row) {
-                if (!((float)row + 1.0f <= ey || (float)row >= ey + eh)) {
-                    el[row * 2u + (k >> 5)] |= 1u << (k & 31u);
+        if (scr) {
+            /* gpu2d_screen_rows: each SCREEN row's elements (compose.h's KD_SCREEN_ROW), the row lists'
+             * screen-side twin -- a place visits only the elements whose rows reach its output row. The
+             * test is kd_element_texel's own place test on y (fy = row + (row in the dot + 0.5) / scale,
+             * the same floats here and in the shader), evaluated per output row once here: a mask miss
+             * is exactly what that test gives at the place, so the skip keeps the mark and the zero, bit
+             * for bit (tools/tests/gpu2d_split_proof.c). Pictures and texel-less ones keep their bits:
+             * the tests that zero them run before this one in kd_element_texel, and with no KDF_SPLIT a
+             * picture draws for real. */
+            uint32_t *const el = mask + ROW_WORDS;
+            const uint32_t *const records = (const uint32_t *)(out + KHDAYS_DESC_WORDS * 4u + 0x400);
+            const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
+            for (uint32_t k = 0; k < listed; ++k) {
+                const uint32_t *r = records + k * KE_WORDS;
+                float ey, eh;
+                memcpy(&ey, &r[KE_Y], 4);
+                memcpy(&eh, &r[KE_H], 4);
+                for (uint32_t srow = 0; srow < 192u * (uint32_t)scale; ++srow) {
+                    const float fy = (float)(srow / (uint32_t)scale) +
+                                     ((float)(srow % (uint32_t)scale) + 0.5f) / (float)scale;
+                    if (!(fy < ey || fy >= ey + eh)) {
+                        el[srow * 2u + (k >> 5)] |= 1u << (k & 31u);
+                    }
                 }
             }
         }
-        n += ROW_WORDS * 4u;
+        n += words * 4u;
     }
     return n;
 }
@@ -1580,9 +1639,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* gpu2d_split: the one big compose as compose2d_split (its pixels pass one DS dot a thread,
          * today's per-pixel compose where the specialised ones take the frame instead) */
         const int dot = nx.psplit && gpu2d_split_on() && nx.dump == NULL && probe_kind() == 0u;
-        const DkShader *compose[] = {dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
-                                         : texels ? &nx.compose_tex
-                                                  : &nx.compose};
+        /* gpu2d_screen_rows: the split compose's screen-rows variant (its masks written whenever the
+         * lever is on -- write_desc -- so the variant never reads stale words) */
+        const int scr = dot && nx.psplit_rows && screen_rows_on();
+        const DkShader *compose[] = {scr ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
+                                        : dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
+                                              : texels ? &nx.compose_tex
+                                                       : &nx.compose};
         /* hd_2d_split: an engine whose frame has no element records -- so no bands and no quads either --
          * composed by the smaller specialised shader, the same picture (compose2d_noel.hlsl). The plain one
          * (no HD tiles either) needs element-free too, for an element's image is a replacement read from
@@ -2627,11 +2690,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
              * same boundary (lever_turn below, after this log), so every number above came from one
              * mode -- ab windows read "on" or "off" and can be compared pair by pair */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
-                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s",
+                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
-                        gpu2d_split_on() ? "on" : "off");
+                        gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off");
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
@@ -2640,7 +2703,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
-                khdays_switch_settings()->gpu2d_split == 2) {
+                khdays_switch_settings()->gpu2d_split == 2 ||
+                khdays_switch_settings()->gpu2d_screen_rows == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",

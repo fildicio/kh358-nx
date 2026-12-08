@@ -5,15 +5,13 @@
  * band branch (KD_ELEMENT_BAND: a synthetic kd_element_band_at stands in for the shader's, both
  * sides calling it identically), and hd_2d_bilinear / hd_2d_fast / rows / bands bits per seed.
  *
- * The same source is built twice and its outputs compared byte for byte (as
- * gpu2d_split_proof.c does on the real captures):
+ * The same source is built four ways -- off / split / rows / both (KD_GPU2D_SPLIT and
+ * KD_GPU2D_SCREEN_ROWS in every combination) -- and every output compared byte for byte against
+ * the off build (as gpu2d_split_proof.c does on the real captures):
  *
- *     cc -O2 -ffp-contract=off -I port -I port/host/switch/gl2d \
- *        -o fuzz_old tools/tests/gpu2d_split_fuzz.c
- *     cc -O2 -ffp-contract=off -DKD_GPU2D_SPLIT -I port -I port/host/switch/gl2d \
- *        -o fuzz_new tools/tests/gpu2d_split_fuzz.c
- *     ./fuzz_old <dump-dir> <seq> <engine> <seeds> > old.bin && ./fuzz_new ... > new.bin
- *     cmp old.bin new.bin
+ *     cc -O2 -ffp-contract=off [-DKD_GPU2D_SPLIT] [-DKD_GPU2D_SCREEN_ROWS] \
+ *        -I port -I port/host/switch/gl2d -o fuzz tools/tests/gpu2d_split_fuzz.c
+ *     ./fuzz <dump-dir> <seq> <engine> <seeds> > out.bin   # once a build, then cmp the four
  *
  * The fixture is a real capture's (its layers, images and geometry kept: what feeds addresses),
  * mutated where the values only colour the outcome: the elements' KE_SLOT words, the image
@@ -100,6 +98,34 @@ static uint8_t *read_file(const char *path, size_t *bytes_out)
     return data;
 }
 
+/* write_desc's gpu2d_screen_rows masks (compose2d_deko3d.c): after the row lists, each output
+ * row's first 64 elements, two words a row (KD_SCREEN_ROW). The test is kd_element_texel's own
+ * place test on y -- fy = row + (row in the dot + 0.5) / scale, the same floats here and there --
+ * so a mask miss is exactly what the shader's test gives at the place. Called per seed: the
+ * fuzzed KD_ELEMENTS count moves the masks' own place in the description. */
+static void fill_screen_rows(uint32_t *desc, uint32_t scale)
+{
+    const uint32_t at = KHDAYS_DESC_WORDS + 256u + desc[KD_ELEMENTS] * KE_WORDS +
+                        (desc[KD_LEFT_OUT] != 0u ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u) + 192u * 6u;
+    const uint32_t listed = desc[KD_ELEMENTS] < 64u ? desc[KD_ELEMENTS] : 64u;
+    const uint32_t *records = desc + KHDAYS_DESC_WORDS + 256u;
+    uint32_t *const el = desc + at;
+    uint32_t k, srow;
+    memset(el, 0, 192u * 2u * scale * 4u);
+    for (k = 0; k < listed; ++k) {
+        const uint32_t *r = records + k * KE_WORDS;
+        float ey, eh;
+        memcpy(&ey, &r[KE_Y], 4);
+        memcpy(&eh, &r[KE_H], 4);
+        for (srow = 0; srow < 192u * scale; ++srow) {
+            const float fy =
+                (float)(srow / scale) + ((float)(srow % scale) + 0.5f) / (float)scale;
+            if (!(fy < ey || fy >= ey + eh))
+                el[srow * 2u + (k >> 5)] |= 1u << (k & 31u);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     const char *dir = argc > 1 ? argv[1] : ".";
@@ -108,7 +134,7 @@ int main(int argc, char **argv)
     const uint32_t seeds = argc > 4 ? (uint32_t)atoi(argv[4]) : 40u;
     char path[512];
     uint8_t *hd_global, *params, *mem, *d3, *memg, *d3g;
-    size_t hd_global_bytes = 0, params_bytes, mem_bytes, d3_bytes, hd_words;
+    size_t hd_global_bytes = 0, params_bytes, mem_bytes, d3_bytes = 0, hd_words;
     uint32_t *desc, *desc_base, *hd_base, *hd_live;
     size_t desc_bytes = 0;
     uint32_t mem_bytes_g, d3_bytes_g;
@@ -143,7 +169,8 @@ int main(int argc, char **argv)
     memcpy(memg, mem, mem_bytes < mem_bytes_g ? mem_bytes : mem_bytes_g);
     d3_bytes_g = 192u * 256u * 4u + 0x10000u;
     d3g = (uint8_t *)calloc(d3_bytes_g, 1);
-    memcpy(d3g, d3, d3_bytes < d3_bytes_g ? d3_bytes : d3_bytes_g);
+    if (d3 != NULL) /* a capture without a 3d.bin keeps the zeroed guard (as before its read) */
+        memcpy(d3g, d3, d3_bytes < d3_bytes_g ? d3_bytes : d3_bytes_g);
     /* the HD buffers as a pristine base and the live copy the seeds fuzz */
     hd_words = hd_global_bytes / 4u;
     if (hd_words < 0x400000u)
@@ -183,6 +210,7 @@ int main(int argc, char **argv)
         for (i = 0u; i < count_base; ++i) {
             desc[KHDAYS_DESC_WORDS + 256u + i * KE_WORDS + KE_SLOT] = rnd();
         }
+        fill_screen_rows(desc, scale); /* the masks at the count's own place (KD_SCREEN_ROW) */
         /* the palettes, the layers' extended-palette slots */
         for (i = 0u; i < 256u; ++i) {
             desc[KHDAYS_DESC_WORDS + i] = rnd();

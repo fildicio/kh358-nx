@@ -98,6 +98,12 @@ static void ch_read3d_once(int x, int row)
     (((ch_part >> 26) & 1u) != 0u && (uint)(row) < 192u \
          ? ch_desc[KD_ROWS_AT + 192u * 4u + (uint)(row) * 2u + (k)] \
          : 0xffffffffu)
+#ifdef KD_GPU2D_SCREEN_ROWS
+/* gpu2d_screen_rows: KD_ELEMENT_ROW's screen-side twin (compose2d.hlsl's KD_SCREEN_ROW reads the
+ * same words) -- each output row's first 64 elements, keyed by the place's own output row */
+#define KD_SCREEN_ROW(row, k) \
+    (ch_desc[KD_ROWS_AT + 192u * 6u + ((uint)(row) * ch_scale + ch_fy) * 2u + (k)])
+#endif
 #define KD_LOWEST_BIT(b) ((uint)__builtin_ctz(b))
 #ifndef KD_HD_FAST
 #define KD_HD_FAST (((ch_part >> 31) & 1u) != 0u) /* hd_2d_fast: compose2d.hlsl's own test */

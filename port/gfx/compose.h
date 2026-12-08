@@ -1009,6 +1009,16 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
         return 0u;
     }
     KD_PLACE_USED();
+#ifdef KD_GPU2D_SCREEN_ROWS
+    /* gpu2d_screen_rows (compose2d_split_rows.hlsl): each output row's elements as a mask
+     * (KD_SCREEN_ROW, write_desc's screen-side twin of KD_ELEMENT_ROW). A miss is bit-identical
+     * to the place test below failing on y -- the same fy against the same ey..ey+eh -- so only
+     * the sample is skipped: the mark above stands whatever the mask says, and the fold sees the
+     * same 0 a transparent texel gives it (kd_fold_slot_step is a no-op on 0). */
+    if (e < 64u && (KD_SCREEN_ROW(row, e >> 5) & (1u << (e & 31u))) == 0u) {
+        return 0u;
+    }
+#endif
     fx = (float)x + KD_SUB_X;
     fy = (float)row + KD_SUB_Y;
     if (fx < ex || fy < ey || fx >= ex + ew || fy >= ey + eh) {

@@ -27,7 +27,7 @@ SHADERS = ["raster3d", "compose2d", "compose2d_tex", "native3d_pack", "native3d.
            "native3d_tex.frag", "native3d_tex_z.frag", "native3d_fast.frag", "native3d_fast_z.frag", "native3d_floor.frag", "native3d_floor_z.frag",
            "native3d_notex.frag", "native3d_notex_z.frag", "native3d_ds.frag", "native3d_ds_z.frag", "native3d_early_z.frag", "native3d_hd.vert", "native3d_hd.frag", "native3d_hd_early.frag", "native3d_hd_plain.frag", "native3d_hd_plain_early.frag", "native3d_ds_slim.frag", "native3d_ds_slim_early.frag", "native3d_ds_lean.frag", "native3d_ds_lean_early.frag", "native3d_ds_lean_rr.frag", "native3d_ds_lean_rr_early.frag", "native3d_ds_lean_cc.frag", "native3d_ds_lean_cc_early.frag", "native3d_ds_decode",
            "native3d_rear.vert", "native3d_rear.frag", "onescreen", "compose2d_noel", "compose2d_noel_tex", "compose2d_plain",
-           "compose2d_split", "compose2d_split_tex",
+           "compose2d_split", "compose2d_split_tex", "compose2d_split_rows", "compose2d_split_rows_tex",
            "gl2d_stack", "skin"]
 # a stage's generated header suffix and GLSL extension (a name without a stage is a compute shader)
 STAGES = {"comp": "cs", "vert": "vs", "frag": "ps"}

@@ -5,7 +5,7 @@
 // of code: few warps at once). Here a triangle's three positions are skinned first; the backface rule and the
 // view's sides then decide whether it can be drawn at all. Only a drawn triangle skins its normals, lights
 // its corners and reads its colours and texture coordinates. A triangle not drawn -- culled by the rule, or
-// wholly past one side of the view in front of the camera (the hardware clips it to nothing) -- is written
+// wholly past one side of the drawn (widened) view in front of the camera (the hardware clips it to nothing) -- is written
 // as three identical rows (no area), as skin.comp writes a culled one; its cull word is the rule's answer
 // alone, as before. The corners go through one loop, not three copies.
 // uam divides integers inexactly: every integer division here is a shift (powers of two only).
@@ -40,7 +40,7 @@ const uint CLIP_SIZE = 40u;
 const uint OFF_P_UNSKINNED = 0u, OFF_P_PROJ = 64u, OFF_P_ATTR = 128u, OFF_P_COLOR = 132u, OFF_P_DIFFUSE = 144u,
            OFF_P_AMBIENT = 156u, OFF_P_SPECULAR = 168u, OFF_P_EMISSION = 180u, OFF_P_LIGHT_VEC = 192u,
            OFF_P_HALF_VEC = 240u, OFF_P_LIGHT_COLOR = 288u, OFF_P_SHININESS = 336u, OFF_P_SHININESS_ON = 464u,
-           OFF_P_OFFSET = 476u, OFF_P_TEX_W = 484u, OFF_P_TEX_H = 488u, OFF_P_LIT = 492u, OFF_P_SKY = 500u,
+           OFF_P_SIDE = 468u, OFF_P_OFFSET = 476u, OFF_P_TEX_W = 484u, OFF_P_TEX_H = 488u, OFF_P_LIT = 492u, OFF_P_SKY = 500u,
            OFF_P_VERTEX_ALPHA_BLENDED = 504u, OFF_P_UNLIT_RGB = 508u, OFF_P_VIEWPORT = 528u,
            OFF_P_DRAW_ATTR = 544u;
 const uint TABLE_AT = 0u, TABLE_ENTRY = 32u, TABLE_FIRST = 32u;
@@ -151,13 +151,15 @@ vec3 skin_normal(uint base, uint palette_at, uint params_at, uint joint_count)
     return nrm;
 }
 
-// skin.comp.hlsl's g3d_light
+// skin.comp.hlsl's g3d_light. Its divisions by 31 and 255 are multiplies by the rounded reciprocals, as DXC
+// made them in the generated skin.comp.glsl: a true division can differ by an ulp, and the lit rows should be
+// the same bits whichever kernel ran
 vec3 g3d_light(vec3 n, uint pa)
 {
     uint attr = st(pa + OFF_P_ATTR);
     if ((attr & 0xfu) == 0u)
     {
-        return vec3(sti(pa + OFF_P_COLOR), sti(pa + OFF_P_COLOR + 4u), sti(pa + OFF_P_COLOR + 8u)) * 63.0 / 31.0;
+        return vec3(sti(pa + OFF_P_COLOR), sti(pa + OFF_P_COLOR + 4u), sti(pa + OFF_P_COLOR + 8u)) * 63.0 * vec3(0.0322580635547637939453125);
     }
     vec3 color = vec3(sti(pa + OFF_P_EMISSION), sti(pa + OFF_P_EMISSION + 4u), sti(pa + OFF_P_EMISSION + 8u));
     for (uint i = 0u; i < 4u; ++i)
@@ -197,7 +199,7 @@ vec3 g3d_light(vec3 n, uint pa)
                          lc / 32.0;
         }
     }
-    return min(color, vec3(31.0)) * 63.0 / 31.0;
+    return min(color, vec3(31.0)) * 63.0 * vec3(0.0322580635547637939453125);
 }
 
 // place_row's x, y, z, w (finish_mod_polygon's viewport and depth clamp)
@@ -264,12 +266,14 @@ void main()
     vec4 viewport = vec4(stf(pa + OFF_P_VIEWPORT), stf(pa + OFF_P_VIEWPORT + 4u), stf(pa + OFF_P_VIEWPORT + 8u),
                          stf(pa + OFF_P_VIEWPORT + 12u));
     uint rows_at = st(entry + E_OUT_ROWS) + tri * 120u;
-    // in front of the camera and wholly past one side of the view: the hardware clips it to nothing
-    bool ahead = clip[0].w > 0.0 && clip[1].w > 0.0 && clip[2].w > 0.0;
-    bool outside = ahead && ((clip[0].x < -clip[0].w && clip[1].x < -clip[1].w && clip[2].x < -clip[2].w) ||
-                             (clip[0].x > clip[0].w && clip[1].x > clip[1].w && clip[2].x > clip[2].w) ||
-                             (clip[0].y < -clip[0].w && clip[1].y < -clip[1].w && clip[2].y < -clip[2].w) ||
-                             (clip[0].y > clip[0].w && clip[1].y > clip[1].w && clip[2].y > clip[2].w));
+    // in front of the camera and wholly past one side of the drawn view (skin_needed.h): the hardware clips it
+    // to nothing. The sides are half the request's (x = +-widen * w: the one-screen 3D is drawn wider than +-w)
+    float kx = stf(pa + OFF_P_SIDE) * 0.5, ky = stf(pa + OFF_P_SIDE + 4u) * 0.5;
+    bool ahead = kx > 0.0 && ky > 0.0 && clip[0].w > 0.0 && clip[1].w > 0.0 && clip[2].w > 0.0;
+    bool outside = ahead && ((clip[0].x < -kx * clip[0].w && clip[1].x < -kx * clip[1].w && clip[2].x < -kx * clip[2].w) ||
+                             (clip[0].x > kx * clip[0].w && clip[1].x > kx * clip[1].w && clip[2].x > kx * clip[2].w) ||
+                             (clip[0].y < -ky * clip[0].w && clip[1].y < -ky * clip[1].w && clip[2].y < -ky * clip[2].w) ||
+                             (clip[0].y > ky * clip[0].w && clip[1].y > ky * clip[1].w && clip[2].y > ky * clip[2].w));
     if (culled != 0u || outside)
     {
         vec4 gone = place(clip[0], viewport);
@@ -295,11 +299,12 @@ void main()
             rgb = g3d_light(ln > 1e-6 ? nrm / ln : vec3(0.0), pa);
         }
         uint color = nt(b + OFF_N_COLOR);
-        vec3 rgb_out = vec3(rgb.x * float(color & 0xffu) / 255.0, rgb.y * float((color >> 8u) & 0xffu) / 255.0,
-                            rgb.z * float((color >> 16u) & 0xffu) / 255.0);
+        vec3 rgb_out = vec3(rgb.x * float(color & 0xffu) * 0.0039215688593685626983642578125,
+                            rgb.y * float((color >> 8u) & 0xffu) * 0.0039215688593685626983642578125,
+                            rgb.z * float((color >> 16u) & 0xffu) * 0.0039215688593685626983642578125);
         vec2 st_ = vec2((ntf(b + OFF_N_TEXCOORD) + offset.x) / tex_w * 1024.0 * 16.0,
                         (ntf(b + OFF_N_TEXCOORD + 4u) + offset.y) / tex_h * 1024.0 * 16.0);
-        float a = alpha_blended != 0u ? float(color >> 24u) / 255.0 : 1.0;
+        float a = alpha_blended != 0u ? float(color >> 24u) * 0.0039215688593685626983642578125 : 1.0;
         write_row(rows_at + k * CLIP_SIZE, place(clip[k], viewport), rgb_out, st_, a);
     }
 }

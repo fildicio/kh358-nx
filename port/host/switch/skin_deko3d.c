@@ -653,12 +653,14 @@ static void validate_batch(SkinBatch *b)
         const uint32_t *indices = (const uint32_t *)(skin.neutral_cpu + r->indices_at);
         float vp[4], raw_vp[4];
         uint32_t draw_attr;
+        float sides[2];
         if (r->ref_at == 0 || !r->dispatched)
             continue;
         ref = (const float *)(r->data + r->ref_at);
         memcpy(raw_vp, r->data + 528, sizeof(raw_vp));
         placed_viewport(raw_vp, vp, b->place); /* as the dispatch placed them */
         memcpy(&draw_attr, r->data + 544, 4);
+        memcpy(sides, r->data + 468, sizeof(sides)); /* the request's side_x, side_y (pack_params) */
         for (t = 0; t < (uint32_t)r->triangles; ++t) {
             const uint32_t *idx = indices + t * 3u;
             const uint32_t *out_cull = (const uint32_t *)(skin.out_cpu + r->out_cull_at);
@@ -672,7 +674,7 @@ static void validate_batch(SkinBatch *b)
             /* skin_lean.comp writes a triangle wholly past a view side as nothing (skin_needed.h): no rows to
              * compare, the hardware clipped it to nothing before too */
             if (!culled && !(b->lean && khdays_skin_outside(ref + idx[0] * 10u, ref + idx[1] * 10u,
-                                                            ref + idx[2] * 10u))) {
+                                                            ref + idx[2] * 10u, sides[0], sides[1]))) {
                 for (c = 0; c < 3; ++c) {
                     float want[10];
                     /* read where the draw reads: the row the request handed out, not its byte */

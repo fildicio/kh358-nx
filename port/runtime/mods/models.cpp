@@ -768,6 +768,14 @@ void draw(Model &m)
             node_results.erase(drawn_object);
     };
     if (first < 0) {
+        // no node of it was placed by the game's draw: nothing can be sent (the chest's case's other half)
+        if (tracing()) {
+            static std::string said;
+            if (said != m.name) {
+                said = m.name;
+                khdays_log("models: %s: the draw placed no node of it; nothing of it drawn", m.name.c_str());
+            }
+        }
         skipped();
         return;
     }
@@ -2229,7 +2237,17 @@ extern "C" void khdays_models_draw_end(void)
     // number moves with every effect's
     if (active != nullptr && shapes > 0) {
         draw(*active);
-    } else if (active == nullptr) {
+    } else if (active != nullptr) {
+        // a draw it claimed that sent no shape lists: the game's own is hidden, so nothing of it shows (the
+        // chest's case: a one-line trace names the models it happens to; the draw's path, not the model, is it)
+        if (tracing()) {
+            static std::string said;
+            if (said != active->name) {
+                said = active->name;
+                khdays_log("models: %s: claimed a draw that sent no shapes; nothing drawn", active->name.c_str());
+            }
+        }
+    } else {
         node_results.erase(begun_object); /* drawn as the game's: what is attached to it reads the game's nodes */
     }
     khdays_g3d_draw_end();

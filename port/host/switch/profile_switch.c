@@ -164,6 +164,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_skin_translucent: translucent meshes skin on the CPU until the flag is tried on the Switch */
     0,   /* mod_lod: a mod's meshes whole, as before, until the Switch measures the LOD */
     0,   /* gpu_skin_partial: meshes crossing the safe box skin on the CPU until the flag is tried on the Switch */
+    0,   /* room_prefetch: every PNG decoded at import, as before, until the Switch tries the .kbc-first build */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -182,6 +183,12 @@ int khdays_switch_empty_fallback(void)
 int khdays_switch_mod_lod(void)
 {
     return settings.mod_lod;
+}
+
+/* model_load.cpp's room_prefetch */
+int khdays_switch_room_prefetch(void)
+{
+    return settings.room_prefetch;
 }
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -252,6 +259,7 @@ static const char settings_default_file[] =
     "room_wait = off        # on: a room of a world a mod replaces (Twilight Town) is waited for, the game's time held, before it is drawn (no grey stand-in slabs as a scene starts); off: built on a worker, the stand-in drawn meanwhile\n"
     "empty_fallback = off   # on: a mod's model file with no meshes in it leaves the game's own model drawn; off: it replaces the game's with nothing (a world the same mod replaces draws its grey stand-in otherwise)\n"
     "mod_lod = off          # off: a mod's models as they are built; 75 or 50: each skinned mesh simplified to that percent of its triangles at load (less CPU skinning in heavy scenes; borders, seams and cuffs hold). Rooms' and static meshes are never simplified\n"
+    "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
     "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
@@ -652,6 +660,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_number(key, value, 1, 100, &settings.mod_lod); /* 75 or 50: the percent of triangles kept */
         }
+    } else if (strcasecmp(key, "room_prefetch") == 0) {
+        read_switch(key, value, &settings.room_prefetch);
     } else if (strcasecmp(key, "gpu2d_hoists") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_hoists = 2;

@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -315,11 +316,45 @@ std::array<float, 16> matrix_multiply(const float* a, const float* b) {
 
 constexpr std::array<float, 16> kIdentity{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 
+// The .kbc textures.c would take for this PNG (its extension swapped): there, so the PNG need not be read
+// ahead (import_gltf's defer_kbc_images).
+bool kbc_beside(const std::filesystem::path& png) {
+    auto kbc = png;
+    kbc.replace_extension(".kbc");
+    std::error_code ec;
+    return std::filesystem::is_regular_file(kbc, ec);
+}
+
+// A PNG's width and height from its header alone (8-byte signature, IHDR's 4-byte length and type, then the
+// width and height, both big-endian): what the .kbc's own header is checked against without reading the
+// image (textures.c khdays_textures_add_kbc). False: not a PNG whose IHDR can be read.
+bool png_header_size(const std::filesystem::path& png, int* width, int* height) {
+    std::FILE* file = std::fopen(png.string().c_str(), "rb");
+    if (file == nullptr) {
+        return false;
+    }
+    std::uint8_t head[24];
+    const std::size_t got = std::fread(head, 1, sizeof head, file);
+    std::fclose(file);
+    if (got != sizeof head || std::memcmp(head, "\x89PNG\r\n\x1a\n", 8) != 0 || std::memcmp(head + 12, "IHDR", 4) != 0) {
+        return false;
+    }
+    const auto be = [&](int at) {
+        return static_cast<int>((static_cast<std::uint32_t>(head[at]) << 24) |
+                                (static_cast<std::uint32_t>(head[at + 1]) << 16) |
+                                (static_cast<std::uint32_t>(head[at + 2]) << 8) |
+                                static_cast<std::uint32_t>(head[at + 3]));
+    };
+    *width = be(16);
+    *height = be(20);
+    return *width > 0 && *height > 0;
+}
+
 }  // namespace
 
 namespace khdays::assets {
 
-ImportedModel import_gltf(const std::filesystem::path& input_path) {
+ImportedModel import_gltf(const std::filesystem::path& input_path, bool defer_kbc_images) {
     cgltf_options options{};
     cgltf_data* data = nullptr;
     const auto path_string = input_path.string();
@@ -388,7 +423,14 @@ ImportedModel import_gltf(const std::filesystem::path& input_path) {
                 if (!file) {
                     throw std::runtime_error("not found");
                 }
-                texture = read_image(*file);
+                // room_prefetch: a .kbc beside it is what the model's materials take (textures.c), so the
+                // PNG is not read or decoded here -- its header gives the size the .kbc is checked against,
+                // and add_meshes reads the texels only where the .kbc is not taken
+                if (!(defer_kbc_images && kbc_beside(*file) && png_header_size(*file, &texture.width, &texture.height))) {
+                    texture = read_image(*file);
+                } else {
+                    texture.deferred = true;
+                }
                 texture.source = file->string();
             } else {
                 throw std::runtime_error("no data and no file");
@@ -480,7 +522,13 @@ ImportedModel import_gltf(const std::filesystem::path& input_path) {
             if (!file) {
                 throw std::runtime_error("not found");
             }
-            DecodedTexture texture = read_image(*file);
+            DecodedTexture texture;
+            if (!(defer_kbc_images && kbc_beside(*file) && png_header_size(*file, &texture.width, &texture.height))) {
+                texture = read_image(*file);
+            } else {
+                texture.deferred = true;
+                texture.source = file->string();
+            }
             texture.name = uri;
             loaded.emplace(uri, std::move(texture));
             return true;

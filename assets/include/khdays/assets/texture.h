@@ -17,6 +17,8 @@ struct DecodedTexture final {
     bool color_zero_transparent = false;
     std::vector<std::uint8_t> rgba;
     std::string source; // the file it was read from ("" when embedded): its .kbc beside it (textures.h)
+    bool deferred = false; // its PNG not read yet (room_prefetch): width/height from its header, rgba empty, read
+                           // by model_load.cpp's add_meshes only when the .kbc beside it is not taken
 };
 
 }  // namespace khdays::assets

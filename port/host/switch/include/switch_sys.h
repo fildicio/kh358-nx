@@ -218,6 +218,9 @@ typedef struct {
                              path alone (its vertices' full rows skinned lazily) and one wholly past a side of
                              the view is left out as before -- the same polygons, order, keys and ordinal places
                              as the CPU path; 0: such a mesh skins on the CPU whole, as always */
+    int room_prefetch;    /* 1: a mod model's PNG with a .kbc beside it is not decoded at import (its size from its
+                             header): model_load.cpp reads it only where the .kbc is not taken or a blend/unknown
+                             material needs its alphas; 0: every PNG read and decoded at import */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

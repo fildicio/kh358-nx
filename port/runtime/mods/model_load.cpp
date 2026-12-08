@@ -4,7 +4,9 @@
 #include "model_lod.h"
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_empty_fallback(void); /* profile_switch.c: settings.ini empty_fallback */
+extern "C" int khdays_switch_room_prefetch(void);  /* profile_switch.c: settings.ini room_prefetch */
 #endif
+#include "khdays/assets/image.h"
 #include "../core/phases.h"
 #include "../../gfx/mips.h"
 extern "C" {
@@ -232,8 +234,15 @@ void import_file(const std::string &path, khdays::assets::ImportedModel &mod, st
         mdlx.resize(static_cast<std::size_t>(in.gcount()));
         mod = assets::kh2::import_mdlx(mdlx.data(), mdlx.size(), file.stem().string(),
                                        file.parent_path() / file.stem());
-    } else
-        mod = assets::import_gltf(u8(path));
+    } else {
+        // room_prefetch: a PNG beside its .kbc is left unread here (its header's size kept) -- add_meshes
+        // reads it only where the .kbc is not taken (the room's pictures' biggest build cost)
+        bool defer = false;
+#ifdef KHDAYS_SWITCH
+        defer = khdays_switch_room_prefetch() != 0;
+#endif
+        mod = assets::import_gltf(u8(path), defer);
+    }
 }
 
 // A file read on a worker (imported()): the game's thread takes it once `done`.
@@ -910,8 +919,8 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
     auto &mod = loading.mod;
     const std::map<std::uint32_t, int> &joint_of_palette = loading.joint_of_palette;
     using AlphaMode = assets::NeutralMesh::AlphaMode;
-    std::map<std::string, const assets::DecodedTexture *> texture_of;
-    for (const auto &[key, texture] : mod.textures)
+    std::map<std::string, assets::DecodedTexture *> texture_of;
+    for (auto &[key, texture] : mod.textures)
         texture_of[key] = &texture;
     struct Made {
         int replacement = -1, w = 0, h = 0;
@@ -951,8 +960,20 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
                                                           : "";
         if (const auto m = made.find(key + tag); m != made.end())
             return &m->second;
-        const auto &texture = *t->second;
-        const std::size_t bytes = texture.rgba.size();
+        auto &texture = *t->second;
+        // room_prefetch: import_gltf left this PNG unread beside its .kbc (its header's size kept): read it
+        // only where its texels are needed -- the .kbc not taken, or the material's alpha treatment asking
+        // what only the PNG's alphas say (a blend or unknown material's `partial`)
+        const auto load_deferred = [&] {
+            if (!texture.deferred)
+                return;
+            const std::string source = !texture.source.empty()
+                                           ? texture.source
+                                           : (std::filesystem::path(loading.path).parent_path() / key).string();
+            assets::DecodedTexture loaded = assets::read_image(source);
+            texture.rgba = std::move(loaded.rgba);
+            texture.deferred = false;
+        };
         const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
         const int alpha = mode == AlphaMode::opaque ? 1 : mode == AlphaMode::mask ? 2 : 0;
         Made m;
@@ -966,9 +987,14 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             const int bc = khdays_textures_add_kbc((name + "/" + key + tag).c_str(), source.c_str(), texture.width,
                                                    texture.height, alpha, static_cast<int>(least));
             if (bc >= 0) {
+                // only a blend or unknown material reads `partial` (a blend one is translucent anyway): an
+                // opaque or masked one does not pay the whole picture's alpha walk
                 bool partial = false;
-                for (std::size_t i = 3; i < bytes; i += 4)
-                    partial = partial || (texture.rgba[i] != 0 && texture.rgba[i] != 255);
+                if (mode == AlphaMode::blend || mode == AlphaMode::unknown) {
+                    load_deferred();
+                    for (std::size_t i = 3; i < texture.rgba.size(); i += 4)
+                        partial = partial || (texture.rgba[i] != 0 && texture.rgba[i] != 255);
+                }
                 m.replacement = bc;
                 m.w = texture.width;
                 m.h = texture.height;
@@ -982,6 +1008,8 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         }
         // kept for as long as the port runs: the renderer reads it from any thread
         // room for the smaller copies after the texels (KHDAYS_REPLACEMENT_SMALLER): not made by the renderer
+        load_deferred();
+        const std::size_t bytes = texture.rgba.size();
         const std::size_t smaller = face_keys.count(key)
                                         ? 0
                                         : std::size_t{khdays_mips_words(static_cast<std::uint32_t>(texture.width),

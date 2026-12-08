@@ -74,6 +74,8 @@ int khdays_native3d_nx_draws(void);
 extern int khdays_native3d_nx_once;
 /* ... and its polygons drawn in two passes (opaque, then translucent pixels) before hd_3d_once. */
 extern int khdays_native3d_nx_runs;
+/* hd_layer_bias: the mod blend layers drawn nearer (KEY_LAYER), counted until raster3d_deko3d.c logs and clears them */
+extern unsigned khdays_native3d_nx_layers;
 extern int khdays_native3d_nx_fail_line; /* the line in native3d_deko3d.c of the last failed prepare */
 /* hd_3d_once: why two-pass polygons were drawn twice, counted until raster3d_deko3d.c logs and clears them */
 enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };

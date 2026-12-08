@@ -113,6 +113,13 @@ enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EF
 #define KEY_DS (1 << 18)     /* hd_3d_slim_ds: KEY_HD's kind of polygon without a replacement (native3d_ds_slim.hlsl) */
 #define KEY_WRAP_REPEAT (1 << 19) /* hd_3d_ds_wrap: a KEY_DS polygon repeating both ways, flipping neither */
 #define KEY_WRAP_CLAMP (1 << 20)  /* hd_3d_ds_wrap: a KEY_DS polygon clamped both ways */
+#define KEY_LAYER (1 << 21) /* hd_layer_bias: a mod's blend layer, drawn LAYER_UNITS nearer (bind_rasterizer) */
+/* hd_layer_bias's depth bias: 2^-24 depth units (Z24S8's step) and the polygon's depth slope's multiple, so a blend
+ * layer beats the floor it lies on wherever their two triangulations' depths differ by float noise; a few hundredths
+ * of a DS depth step at most, nothing a real surface in front would lose to */
+#define LAYER_UNITS 64.0f
+#define LAYER_SLOPE 2.0f
+unsigned khdays_native3d_nx_layers;
 #define CLEAR_MASKS (-1)
 #define CLEAR_TRANSLUCENT (-2)
 #define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
@@ -133,7 +140,7 @@ typedef struct State {
     DkColorWriteState write;
     uint8_t write_mask, compare_mask; /* the stencil's */
     int shaders;
-    int bias; /* hd_zcull: the "equal" test's 0x200 nearer as a depth bias, not the shader's depth */
+    int bias; /* 1 hd_zcull: the "equal" test's 0x200 nearer as a depth bias, not the shader's depth; 2 KEY_LAYER's */
 } State;
 
 static struct {
@@ -489,7 +496,7 @@ static void state_for(int key, int out, State *s)
                      : early ? SHADERS_EARLY
                      : z     ? SHADERS_POLYGON_Z
                              : SHADERS_POLYGON;
-        s->bias = z && compare == DEPTH_EQUAL;
+        s->bias = !z ? 0 : compare == DEPTH_EQUAL ? 1 : (key & KEY_LAYER) ? 2 : 0;
         s->depth.depthCompareOp = depth_ops[compare];
         s->depth.depthWriteEnable = write != 0;
         switch (rules) {
@@ -793,6 +800,25 @@ static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolyg
     return 1; /* the other formats' texels are clear or whole */
 }
 
+/* hd_layer_bias: whether mod polygon p is a blend layer -- its material's alpha below whole or a corner's vertex alpha
+ * (no_translucent_pixels' test): a layer laid over a floor, faded in by its corners as KH2's maps blend ground */
+static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uint32_t alpha)
+{
+    if ((p->flags & KHDAYS_G3D_MOD) == 0 || (p->flags & KHDAYS_G3D_EFFECT) != 0 || p->first < 0 ||
+        p->count < 1 || p->first > list->nverts - p->count) {
+        return 0;
+    }
+    if (alpha < 31u) {
+        return 1;
+    }
+    for (int k = 0; k < p->count; ++k) {
+        if (list->verts[p->first + k].a < 30.5f / 31.0f) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
 static int wrap_now;        /* hd_3d_ds_wrap this picture: KEY_DS polygons keyed by their wrap (frame->ds_wrap) */
@@ -984,6 +1010,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
 {
     const int zbuffer = (list->swap_params & 2u) == 0u;
     const int zcull = khdays_native3d_nx_zcull();
+    const int layer_bias = khdays_switch_settings()->hd_layer_bias;
     static int said;
     const int blending = (disp3dcnt & 8u) != 0;
     int shadows = 0, masks = 0, markers = 0, lines = 0;
@@ -1051,11 +1078,12 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                                                              : NX_SLIM_OTHER];
         }
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
-        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | lean;
+        const int layer = z && depth_test == DEPTH_LESS && layer_bias && !skinned && blend_layer(list, p, alpha) ? KEY_LAYER : 0;
+        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | lean | layer;
         const int translucent_key =
             KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
                 out, z) |
-            lean;
+            lean | layer;
         int ok;
         if (p->flags & hidden) {
             continue;
@@ -1068,6 +1096,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             ++lines;
             continue;
         }
+        khdays_native3d_nx_layers += layer != 0;
         if ((lean & KEY_DS) && textured && ds_decoding) {
             ds_slot[i] = ds_slot_for(p);
             ++khdays_native3d_nx_ds[ds_slot[i] != NO_SLOT ? NX_DS_DECODED : NX_DS_PIXELS];
@@ -1245,6 +1274,11 @@ static void bind_rasterizer(DkCmdBuf cmd, int bias)
     raster.provokingVertex = DkProvokingVertex_First;
     raster.depthBiasEnableMask = bias ? DkPolygonFlag_Fill : 0u;
     dkCmdBufBindRasterizerState(cmd, &raster);
+    if (bias == 2) {
+        dkCmdBufSetDepthBias(cmd, -LAYER_UNITS, 0.0f, -LAYER_SLOPE);
+    } else if (bias == 1) {
+        dkCmdBufSetDepthBias(cmd, -512.0f, 0.0f, 0.0f);
+    }
 }
 
 static void bind_state(DkCmdBuf cmd, const State *s, const State *was)

@@ -256,6 +256,10 @@ typedef struct {
     int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
                              * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
                              * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int hd_layer_bias;    /* [graphics] hd_layer_bias: 1 a mod polygon with vertex alpha (a blend layer laid on a
+                             floor, as KH2's maps fade grass into path) is drawn a hair nearer (a depth bias), so
+                             it wins over the coplanar layer under it at every pixel instead of a noisy few that
+                             change as the camera moves (z-fighting: a flickering floor); 0: no bias, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

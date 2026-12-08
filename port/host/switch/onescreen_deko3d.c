@@ -74,6 +74,7 @@ static struct {
     uint32_t pictures_timed;
     uint64_t split_tiles, split_lean_tiles; /* the timed pictures' tiles, and of them the plain ones */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
+    int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
     int said_bins;
 } nx = {.slot = -1};
 
@@ -261,15 +262,21 @@ int khdays_onescreen_nx_idle(void)
         nx.ticks += stamp[3] - stamp[1];
         if (++nx.pictures_timed == 300) {
             const int split = khdays_switch_settings()->hd_pic_split;
+            const int fast = khdays_switch_settings()->hd_pic_fast;
+            const char *const fast_mode = fast == 2 ? (nx.fast_turn ? "ab: on" : "ab: off") : fast ? "on" : "off";
             if (split == 0) {
-                log_present("hd: the GPU's own time for the picture %.2f ms each", nx.ticks / GPU_TICKS_PER_MS / 300.0);
+                log_present("hd: the GPU's own time for the picture %.2f ms each (hd_pic_fast %s)",
+                            nx.ticks / GPU_TICKS_PER_MS / 300.0, fast_mode);
             } else {
-                log_present("hd: the GPU's own time for the picture %.2f ms each (hd_pic_split %s, %.0f%% plain tiles)",
+                log_present("hd: the GPU's own time for the picture %.2f ms each (hd_pic_split %s, %.0f%% plain tiles,"
+                            " hd_pic_fast %s)",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0,
                             split == 2 ? (nx.split_turn ? "ab: on" : "ab: off") : "on",
-                            nx.split_tiles != 0 ? 100.0 * (double)nx.split_lean_tiles / (double)nx.split_tiles : 0.0);
+                            nx.split_tiles != 0 ? 100.0 * (double)nx.split_lean_tiles / (double)nx.split_tiles : 0.0,
+                            fast_mode);
             }
             nx.split_turn ^= 1;
+            nx.fast_turn ^= 1;
             nx.split_tiles = 0;
             nx.split_lean_tiles = 0;
             nx.ticks = 0;
@@ -543,6 +550,11 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         to->lists = only_shape_bytes / 4u;
         to->list_tiles_x = (uint32_t)tiles_x;
         to->text = (upper_text != NULL ? 1u : 0u) | (lower_text != NULL ? 2u : 0u);
+        {
+            /* hd_pic_fast: ko_pixel_fast's lazy ground (gfx/onescreen.h); ab: this turn's way */
+            const int fast = khdays_switch_settings()->hd_pic_fast;
+            to->fast = fast == 2 ? (uint32_t)nx.fast_turn : (uint32_t)(fast != 0);
+        }
         to->split_lean = split_words_n != 0 ? only_shape_bytes / 4u + bin_words : 0u;
         to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
         if (split_words_n != 0) {

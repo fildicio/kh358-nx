@@ -70,6 +70,8 @@ cbuffer Params : register(b0, space2) {
                           // `piece_walk`/`piece_rect` (animated_at) -- the same words, the same picture
     uint key_cache;       // 1 (key_cache): each tile shape's first TILE_KEYS colour keys read once into
                           // `key_words` (KO_KEY_AT) -- the same words, the same picture
+    uint fast;            // 1 (hd_pic_fast): ko_pixel_fast reads the texel's ground (x3d_at/backdrop_at)
+                          // where the walk needs it, not before it -- the same reads, the same picture
     uint unused7;
 };
 
@@ -407,6 +409,10 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
                    (KO_SHAPE(0u, KO_FLAGS) & ~KOF_LOWER) == 0u && KO_SHAPE(0u, KO_KEY_COUNT) == 0u &&
                    ko_float(0u, KO_SCALE_X) >= 1.0f && ko_float(0u, KO_SCALE_Y) >= 1.0f) {
             c = ko_pixel_lean(px, py, 0u, rule, masters, mid, a_upper, id.x, id.y);
+        } else if (fast != 0u) {
+            c = ko_pixel_fast(px, py, 1.0f / (float)scale, id.x, id.y,
+                              all_shapes ? shape_count : tile_shape_count, rule, masters, mid, a_upper,
+                              over2d != 0u ? 1u : 0u);
         } else {
             c = ko_pixel(px, py, 1.0f / (float)scale, x3d_at(id.xy), all_shapes ? shape_count : tile_shape_count,
                          rule, masters, backdrop_at(id.xy), mid, a_upper);

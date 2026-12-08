@@ -323,31 +323,48 @@ const KhdaysTextureReplacement *khdays_textures_replacement(int id)
  * format, flags, then the block words): read into one kept buffer, `info` given the format bit
  * (KHDAYS_REPLACEMENT_BC1/BC3) and `flags` the file's own (bit 0: every alpha is 0 or 255). NULL when
  * the file cannot be read, `error` saying why. */
+/* A .kbc's 20-byte header read: its size, format bit and flags, and how many block words follow. 0 when
+ * it is not one the renderer takes, `error` saying why. */
+static int kbc_head(const uint8_t *head, uint32_t *w, uint32_t *h, uint32_t *info, uint32_t *flags, uint32_t *words,
+                    const char **error)
+{
+    uint32_t fmt;
+    if (memcmp(head, "KBC1", 4) != 0) {
+        *error = "not a KBC1 file";
+        return 0;
+    }
+    *w = (uint32_t)head[4] | (uint32_t)head[5] << 8 | (uint32_t)head[6] << 16 | (uint32_t)head[7] << 24;
+    *h = (uint32_t)head[8] | (uint32_t)head[9] << 8 | (uint32_t)head[10] << 16 | (uint32_t)head[11] << 24;
+    fmt = (uint32_t)head[12] | (uint32_t)head[13] << 8 | (uint32_t)head[14] << 16 | (uint32_t)head[15] << 24;
+    *flags = (uint32_t)head[16] | (uint32_t)head[17] << 8 | (uint32_t)head[18] << 16 | (uint32_t)head[19] << 24;
+    if (*w == 0 || *w > 16384 || *h == 0 || *h > 16384 || (fmt != 1 && fmt != 3)) {
+        *error = "bad size or format";
+        return 0;
+    }
+    *words = khdays_bc_words(*w, *h, fmt == 1 ? 2u : 4u); /* every level's blocks (gfx/mips.h) */
+    *info = fmt == 1 ? KHDAYS_REPLACEMENT_BC1 : KHDAYS_REPLACEMENT_BC3;
+    return 1;
+}
+
 static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *info, uint32_t *flags,
                           const char **error)
 {
     FILE *f = fopen(path, "rb");
     uint8_t head[20];
-    uint32_t w, h, fmt, words, *out;
+    uint32_t w, h, words, *out;
     *error = "no file";
     if (f == NULL) {
         return NULL;
     }
-    if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "KBC1", 4) != 0) {
+    if (fread(head, 1, sizeof(head), f) != sizeof(head)) {
         fclose(f);
         *error = "not a KBC1 file";
         return NULL;
     }
-    w = (uint32_t)head[4] | (uint32_t)head[5] << 8 | (uint32_t)head[6] << 16 | (uint32_t)head[7] << 24;
-    h = (uint32_t)head[8] | (uint32_t)head[9] << 8 | (uint32_t)head[10] << 16 | (uint32_t)head[11] << 24;
-    fmt = (uint32_t)head[12] | (uint32_t)head[13] << 8 | (uint32_t)head[14] << 16 | (uint32_t)head[15] << 24;
-    *flags = (uint32_t)head[16] | (uint32_t)head[17] << 8 | (uint32_t)head[18] << 16 | (uint32_t)head[19] << 24;
-    if (w == 0 || w > 16384 || h == 0 || h > 16384 || (fmt != 1 && fmt != 3)) {
+    if (!kbc_head(head, &w, &h, info, flags, &words, error)) {
         fclose(f);
-        *error = "bad size or format";
         return NULL;
     }
-    words = khdays_bc_words(w, h, fmt == 1 ? 2u : 4u); /* every level's blocks (gfx/mips.h) */
     out = (uint32_t *)malloc((size_t)words * 4u);
     if (out == NULL) {
         fclose(f);
@@ -363,7 +380,33 @@ static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *i
     fclose(f);
     *width = (int)w;
     *height = (int)h;
-    *info = fmt == 1 ? KHDAYS_REPLACEMENT_BC1 : KHDAYS_REPLACEMENT_BC3;
+    return out;
+}
+
+/* The same from a .kbc file's bytes in memory (room_cache's .kmc), copied into one kept buffer. */
+static uint32_t *kbc_copy(const uint8_t *kbc, size_t size, int *width, int *height, uint32_t *info, uint32_t *flags,
+                          const char **error)
+{
+    uint32_t w, h, words, *out;
+    if (size < 20) {
+        *error = "not a KBC1 file";
+        return NULL;
+    }
+    if (!kbc_head(kbc, &w, &h, info, flags, &words, error)) {
+        return NULL;
+    }
+    if ((size - 20) / 4u < words) {
+        *error = "short blocks";
+        return NULL;
+    }
+    out = (uint32_t *)malloc((size_t)words * 4u);
+    if (out == NULL) {
+        *error = "no memory";
+        return NULL;
+    }
+    memcpy(out, kbc + 20, (size_t)words * 4u);
+    *width = (int)w;
+    *height = (int)h;
     return out;
 }
 
@@ -544,27 +587,11 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
  * defer: the .kbc's own size stands, checked where the PNG is read after all). -1 when there is no .kbc
  * to read, its size is a different PNG's (where one was given), or the treatment would change what is
  * drawn: the caller registers the PNG's texels instead. */
-int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
+/* add_kbc's checks and registration of the blocks read (`words`, kept or freed here). */
+static int take_kbc(const char *name, const char *path, uint32_t *words, int w, int h, uint32_t info, uint32_t flags,
+                    int width, int height, int alpha, int least)
 {
-    char path[MAX_PATH];
-    const char *error;
-    const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
-    uint32_t info, flags, *words;
-    int w, h, id;
-    size_t base;
-    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0 || dot == NULL || (slash != NULL && dot < slash)) {
-        return -1;
-    }
-    base = (size_t)(dot - png_path);
-    if (base + 5 > sizeof(path)) {
-        return -1;
-    }
-    memcpy(path, png_path, base);
-    memcpy(path + base, ".kbc", 5);
-    words = kbc_read(path, &w, &h, &info, &flags, &error);
-    if (words == NULL) {
-        return -1;
-    }
+    int id;
     if ((width != 0 || height != 0) && (w != width || h != height)) {
         fprintf(stderr, "textures: %s is %dx%d, its PNG %dx%d: the PNG is drawn (staged again)\n", path, w, h, width,
                 height);
@@ -589,6 +616,46 @@ int khdays_textures_add_kbc(const char *name, const char *png_path, int width, i
         free(words); /* the name was already registered */
     }
     return id;
+}
+
+int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
+{
+    char path[MAX_PATH];
+    const char *error;
+    const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
+    uint32_t info, flags, *words;
+    int w, h;
+    size_t base;
+    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0 || dot == NULL || (slash != NULL && dot < slash)) {
+        return -1;
+    }
+    base = (size_t)(dot - png_path);
+    if (base + 5 > sizeof(path)) {
+        return -1;
+    }
+    memcpy(path, png_path, base);
+    memcpy(path + base, ".kbc", 5);
+    words = kbc_read(path, &w, &h, &info, &flags, &error);
+    if (words == NULL) {
+        return -1;
+    }
+    return take_kbc(name, path, words, w, h, info, flags, width, height, alpha, least);
+}
+
+int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
+                                  int least)
+{
+    const char *error;
+    uint32_t info, flags, *words;
+    int w, h;
+    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0) {
+        return -1;
+    }
+    words = kbc_copy(kbc, size, &w, &h, &info, &flags, &error);
+    if (words == NULL) {
+        return -1;
+    }
+    return take_kbc(name, name, words, w, h, info, flags, width, height, alpha, least);
 }
 
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info)

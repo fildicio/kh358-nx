@@ -533,6 +533,7 @@ add_executable(khdays_nro
     ../runtime/mods/models.cpp
     ../runtime/mods/room_preload.cpp
     ../runtime/mods/model_load.cpp
+    ../runtime/mods/import_cache.cpp    # ... its file's import kept beside it (room_cache)
     ../runtime/mods/model_lod.cpp       # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     ../runtime/mods/model_bones.cpp
     ../runtime/mods/model_kh2_motions.cpp

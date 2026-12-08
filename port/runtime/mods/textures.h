@@ -8,6 +8,7 @@
 #include "../../gfx/g3d.h"
 #include "../../gpu/vram_map.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Whether anything wants the textures' names (then origin.c follows the
@@ -100,6 +101,11 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
  * alpha too; `width`/`height` the PNG beside it, 0,0 when it was never opened (room_preload's defer:
  * the .kbc's own size stands). -1: no .kbc to take, and the caller registers the PNG's texels. */
 int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least);
+
+/* The same from a .kbc file's bytes already in memory (`kbc`, `size`: room_cache's .kmc carries them,
+ * model_load.cpp), copied: the same checks, the same registration as khdays_textures_add_kbc. */
+int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
+                                  int least);
 
 /* Indices (one a pixel) as an indexed PNG at `path`, its directories made,
  * with `colours` RGB entries of `palette`, index 0 transparent; says why

@@ -246,6 +246,10 @@ typedef struct {
     int hd_2d_dirty;      /* [graphics] hd_2d_dirty: 1 an engine's 2D compose (with hd_2d_once) runs only over the
                              DS dots its changed inputs can reach (dirty2d.c's rectangle; engine A's 3D-only dots
                              pass over the rest), the other pixels kept from the compose before; 0: every dot */
+    int room_cache;       /* 1: a mod's glTF model's import kept beside it as <file>.kmc (with the .kbc blocks of its
+                             * pictures, hd_bc) the first time it is read, and read back in one go after while the
+                             * model file's size and time match (import_cache.h); a blend material's PNG not decoded
+                             * just for its alphas; 0: every model file parsed, every picture opened, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

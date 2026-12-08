@@ -130,13 +130,14 @@ static int screen_rows_on(void)
 }
 static int gpu2d_hoists_on(void)
 {
-    /* gpu2d_hoists = ab: the walks' per-dot plans captured once per dot in odd 300-frame turns,
-     * every place re-walking the dot in the even ones (gpu2d_split_on's pattern), the gpu2d
-     * timeline the measurement. With gpu2d_split = ab the two turn together -- the pair that
-     * measures the hoists is gpu2d_split = on, gpu2d_hoists = ab (the gpu2d line tags each
-     * window's mode) */
+    /* gpu2d_hoists = ab: the walks' per-dot plans captured once per dot in four 300-frame turns,
+     * every place re-walking the dot in the four after them -- its own bit of lever_turn (bit 2), so
+     * it never turns with gpu2d_screen_rows (bit 0) and the two are timed apart: with both = ab the
+     * eight windows cover all four combinations, each window's mode in the gpu2d line. (Bit 1 is
+     * hd_2d_texcache's, never ab alongside this.) The pair that measures the hoists is
+     * gpu2d_split = on, gpu2d_hoists = ab */
     const int setting = khdays_switch_settings()->gpu2d_hoists;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return setting == 2 ? (int)((lever_turn >> 2) & 1u) : setting;
 }
 static int gl_on(void)
 {

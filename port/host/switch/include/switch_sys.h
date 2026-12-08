@@ -193,8 +193,9 @@ typedef struct {
                              would have packed it); 0: the PNGs' RGBA8. Needs hd_graphics */
     int gpu2d_hoists;     /* gpu2d (with gpu2d_split): the layer walk, the OAM scan and the fold's plan capture
                              their per-dot work once per dot (compose2d_split_hoists's KD_HOIST_*), each place
-                             paying only what moves with it; ab: on and off in turn every 300 frames (the gpu2d
-                             line says which); off: every place re-walks the dot */
+                             paying only what moves with it; ab: four 300-frame turns on and four off, its own
+                             turn bit so it never turns with gpu2d_screen_rows (the gpu2d line says which);
+                             off: every place re-walks the dot */
     int lean_memory;      /* 1: the game's memory window maps only the regions the game uses, its heaps 64 + 128 MB
                              (memory_switch.c), about 800 MB more free; 0: one flat 1 GiB allocation */
     int room_wait;        /* 1: a room of a world a mod replaces (its archive and its rooms' models) is waited for,

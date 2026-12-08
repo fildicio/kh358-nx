@@ -47,9 +47,13 @@ static void ch_read3d_once(int x, int row)
                       : 0u;
 }
 
-/* compose2d.hlsl's layer3d_at (109-113): the value read3d_once read, the only place the
- * composition asks for. */
-#define KD_3D(x, row) ((uint)(x) == ch_3d_x && (row) == ch_3d_row ? ch_3d_value : 0u)
+/* compose2d.hlsl's layer3d_at (120-124): the value read3d_once read, the only place the
+ * composition asks for -- and its g_3d_used side effect, which cs_main's dot verdict reads
+ * (KD_3D_USED_MARK: the proofs' window into it, empty everywhere else). */
+#ifndef KD_3D_USED_MARK
+#define KD_3D_USED_MARK() ((void)0)
+#endif
+#define KD_3D(x, row) (KD_3D_USED_MARK(), (uint)(x) == ch_3d_x && (row) == ch_3d_row ? ch_3d_value : 0u)
 #define KD_3D_KNOWN (ch_source3d != 0u)
 
 /* The memories, exactly as the shader's macros read them (121-159). */

@@ -83,6 +83,10 @@ int khdays_host_graphics_flags(void);
 #define KHDAYS_HOST_SKIN_REFUSED_ARENA (-5)      /* the batch's part of the output arena is full */
 #define KHDAYS_HOST_SKIN_REFUSED_MEMORY (-6)     /* no memory for the request */
 int khdays_host_gpu_skinning(void);
+/* [graphics] gpu_skin_translucent (the Switch's, port/host/switch/profile_switch.c): 1 when a translucent
+ * mod mesh may be GPU-skinned too, its Y sort keys from the slim CPU pass (models.cpp,
+ * khdays_g3d_mod_skinned_keys). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_translucent(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,

@@ -198,7 +198,8 @@ static void pack_params(uint8_t *data, const void *palette, int32_t joints, cons
     put_f32(data + 532, viewport[1]);
     put_f32(data + 536, viewport[2]);
     put_f32(data + 540, viewport[3]);
-    put_u32(data + 544, draw_attr); /* the cull bits the backface rule reads (0x80 front, 0x40 back) */
+    put_u32(data + 544, draw_attr); /* the cull bits the backface rule reads (0x80 front, 0x40 back; 0x100:
+                                     * the CPU applies the rule itself, skin.comp must not cull) */
     put_u32(data + 548, (uint32_t)triangles);
     memcpy(data + SKIN_PARAMS_BYTES, palette, (size_t)joints * SKIN_PALETTE_JOINT);
 }
@@ -582,13 +583,18 @@ static void place_ref(const float *in, float *out, const float *vp)
 }
 
 /* finish_mod_polygon's backface rule (g3d_geometry.c's det of the three clip rows): 1 when the CPU's
- * finish would leave the triangle out. */
+ * finish would leave the triangle out. The trust bit (0x100: the CPU applies the rule at record time,
+ * models.cpp's key pass) leaves every triangle in -- the record set, not the rows, carries the rule. */
 static int ref_culled(const float *v0, const float *v1, const float *v2, uint32_t draw_attr)
 {
-    const double det = (double)v0[0] * ((double)v1[1] * v2[3] - (double)v2[1] * v1[3]) -
-                       (double)v1[0] * ((double)v0[1] * v2[3] - (double)v2[1] * v0[3]) +
-                       (double)v2[0] * ((double)v0[1] * v1[3] - (double)v1[1] * v0[3]);
-    const int front = det > 0;
+    double det;
+    int front;
+    if (draw_attr & 0x100u)
+        return 0;
+    det = (double)v0[0] * ((double)v1[1] * v2[3] - (double)v2[1] * v1[3]) -
+          (double)v1[0] * ((double)v0[1] * v2[3] - (double)v2[1] * v0[3]) +
+          (double)v2[0] * ((double)v0[1] * v1[3] - (double)v1[1] * v0[3]);
+    front = det > 0;
     return det != 0 && ((front && !(draw_attr & 0x80u)) || (!front && !(draw_attr & 0x40u)));
 }
 

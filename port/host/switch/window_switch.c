@@ -713,6 +713,11 @@ int khdays_host_gpu_skinning(void)
     return khdays_switch_settings()->gpu_skinning;
 }
 
+int khdays_host_gpu_skin_translucent(void)
+{
+    return khdays_switch_settings()->gpu_skin_translucent;
+}
+
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles)
 {

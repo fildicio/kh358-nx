@@ -161,6 +161,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* lean_memory: the flat 1 GiB window until the lean one is tried on the Switch */
     0,   /* room_wait: a replaced world's rooms built on a worker until the wait is tried on the Switch */
     0,   /* empty_fallback: an empty mod model draws nothing, as before, until the Switch tries it */
+    0,   /* gpu_skin_translucent: translucent meshes skin on the CPU until the flag is tried on the Switch */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -284,7 +285,8 @@ static const char settings_default_file[] =
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
-    "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n";
+    "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
+    "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -394,6 +396,8 @@ static void read_setting(const char *key, char *value)
         } else {
             log_present("settings: gpu_skinning: \"%s\" should be off, on or validate; the default is kept", value);
         }
+    } else if (strcasecmp(key, "gpu_skin_translucent") == 0) {
+        read_switch(key, value, &settings.gpu_skin_translucent);
     } else if (strcasecmp(key, "session_log") == 0) {
         read_switch(key, value, &settings.session_log);
     } else if (strcasecmp(key, "fast_clocks") == 0) {

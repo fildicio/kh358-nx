@@ -20,6 +20,9 @@ void khdays_shadow_volume_end(void);
 void khdays_shadow_sprite_begin(void);
 int khdays_shadow_sprite_active(void);
 int khdays_shadow_has_sprite(void);
+/* 1 while the frame's polygons are captured for the character shadows (the setting on, or a capture or
+ * volume scope open): the GPU skinning's translucent gate (models.cpp) keeps its meshes on the CPU then */
+int khdays_shadow_capturing(void);
 void khdays_shadow_record(const KhdaysG3dList *list);
 int khdays_shadow_finish(KhdaysG3dList *list);
 /* What a caster's replacement shadow came to in the last list that had one for it, for tracing why the game's own

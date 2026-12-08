@@ -125,7 +125,9 @@ struct Const {
     float3 unlit_rgb;            // the colour when unlit
     uint joint_count;            // palette length; jt >= this falls back to `unskinned`
     float4 viewport;             // x1, y1, vw, vh (finish_mod_polygon's map to the screen)
-    uint draw_attr;              // POLYGON_ATTR's cull bits: 0x80 draws front, 0x40 draws back
+    uint draw_attr;              // POLYGON_ATTR's cull bits: 0x80 draws front, 0x40 draws back; 0x100 says
+                                 // the CPU applies that rule itself (models.cpp's key pass) and no row
+                                 // may be degenerated for it
 };
 
 // ---- readers: the raw bytes -> the values above ----
@@ -319,9 +321,13 @@ ClipVertex place_row(ClipVertex v, Const c)
 }
 
 // finish_mod_polygon's backface rule (g3d_geometry.c:1027-1031), its `det` of the three clip rows in the
-// rows' own order. 1 when the CPU's finish would leave the triangle out.
+// rows' own order. 1 when the CPU's finish would leave the triangle out. With the trust bit (0x100) the
+// CPU applies the rule at record time (its double det is the authority, khdays_g3d_mod_skinned_keys):
+// never cull here, so every triangle's rows are real and a borderline sliver cannot disagree with it.
 uint backface_culled(ClipVertex v0, ClipVertex v1, ClipVertex v2, uint draw_attr)
 {
+    if ((draw_attr & 0x100u) != 0u)
+        return 0u;
     const float det = v0.x * (v1.y * v2.w - v2.y * v1.w) - v1.x * (v0.y * v2.w - v2.y * v0.w) +
                       v2.x * (v0.y * v1.w - v1.y * v0.w);
     const uint front = det > 0.0f ? 1u : 0u;

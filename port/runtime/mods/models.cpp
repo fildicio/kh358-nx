@@ -18,6 +18,7 @@
 #include "../kh2_enemies/shell.h"
 extern "C" {
 #include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
+#include "../../gfx/character_shadow.h" // khdays_shadow_capturing (models.cpp's gpu_skin_translucent gate)
 #include "../core/clock.h"
 }
 #ifdef KHDAYS_SWITCH
@@ -591,6 +592,54 @@ static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const
     hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
 }
 
+/* One neutral vertex's place after its joints: the weight blend of skin_vertices below, in one place. The
+ * translucent GPU-skinning key pass (draw() below) runs this alone for a mesh the kernel skins, and its
+ * rows must be bit for bit what the CPU's skin would write -- a triangle's backface rule (its det) and its
+ * Y sort keys are read from them, and the CPU's polygon's are read from skin_vertices' own. */
+static void skin_blend(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned,
+                       const khdays::assets::NeutralVertex &v, bool lit, std::array<float, 3> &p,
+                       std::array<float, 3> &nrm)
+{
+    p = {0, 0, 0};
+    nrm = {0, 0, 0};
+    float total = 0.0F;
+    for (int w = 0; w < 4; ++w) {
+        const float weight = v.weights[static_cast<std::size_t>(w)];
+        if (weight <= 0.0F)
+            continue;
+        const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
+        const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
+        // a sky stays around the camera: turned with the room, not moved
+        const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
+        for (int c = 0; c < 3; ++c)
+            p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
+        if (lit) {
+            const auto n = vec(s, v.normal);
+            for (int c = 0; c < 3; ++c)
+                nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
+        }
+        total += weight;
+    }
+    if (total <= 0.0F) {
+        p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
+        if (lit)
+            nrm = vec(unskinned, v.normal);
+    } else if (std::fabs(total - 1.0F) > 1e-4F) {
+        for (int c = 0; c < 3; ++c)
+            p[static_cast<std::size_t>(c)] /= total;
+    }
+}
+
+/* Its clip rows: the projection's four rows (models.cpp:489-492, skin.comp's own). Shared with the key
+ * pass for the same reason as skin_blend. */
+static void skin_clip(const Mat &proj, const std::array<float, 3> &p, KhdaysG3dClipVertex &o)
+{
+    o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+    o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+    o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+    o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+}
+
 /* The per-vertex skin, place and light of one mesh's vertices `from`..`to`: the contract the GPU skinning kernel
  * matches (docs/RENDERING.md, "GPU skinning") -- a neutral vertex and its skin matrices in, a clip-space vertex and
  * the view sides it lies past out. Split across the game's thread and its helper by khdays_split. Kept on the CPU as
@@ -604,37 +653,9 @@ static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const 
     for (std::size_t i = from; i < to; ++i) {
         const auto &v = mesh.vertices[i];
         std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
-        float total = 0.0F;
-        for (int w = 0; w < 4; ++w) {
-            const float weight = v.weights[static_cast<std::size_t>(w)];
-            if (weight <= 0.0F)
-                continue;
-            const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
-            const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
-            // a sky stays around the camera: turned with the room, not moved
-            const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
-            for (int c = 0; c < 3; ++c)
-                p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
-            if (lit) {
-                const auto n = vec(s, v.normal);
-                for (int c = 0; c < 3; ++c)
-                    nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
-            }
-            total += weight;
-        }
-        if (total <= 0.0F) {
-            p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
-            if (lit)
-                nrm = vec(unskinned, v.normal);
-        } else if (std::fabs(total - 1.0F) > 1e-4F) {
-            for (int c = 0; c < 3; ++c)
-                p[static_cast<std::size_t>(c)] /= total;
-        }
+        skin_blend(mesh, skin, unskinned, v, lit, p, nrm);
         KhdaysG3dClipVertex &o = clip[i];
-        o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
-        o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
-        o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
-        o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+        skin_clip(proj, p, o);
         clip_past[i] = cull ? static_cast<unsigned char>(past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
         float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
         if (lit) {
@@ -1362,13 +1383,28 @@ void draw(Model &m)
         // keeps no draw whose records name kernel rows -- they would outlive their batch), so the draw
         // reaches here all the same
         const bool translucent = picture.translucent || mesh.vertex_alpha == VertexAlpha::blended;
-        const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky);
+        // a translucent mesh skins here too while [graphics] gpu_skin_translucent is on: its Y sort keys
+        // come from the slim CPU pass below (khdays_g3d_mod_skinned_keys), everything else from the
+        // kernel. Not while the character shadows capture (character_shadow.c): a CPU polygon of theirs
+        // can be drawn on by a shadow and a skinned record cannot (it has no positions), so those meshes
+        // keep the CPU's records and their shadows whatever the flag says
+        const int translucent_ok = khdays_host_gpu_skin_translucent() && !khdays_shadow_capturing();
+        const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky, translucent_ok);
+        // the keys a translucent record sorts by must exist at record time (the sort runs at
+        // SwapBuffers, before the kernel has run): the slim pass computes them from the blend's position
+        // and the projection alone, exactly skin_vertices' arithmetic (skin_blend and skin_clip are its
+        // own steps)
+        const bool keys_needed = khdays_g3d_mod_translucent(attr, translucent ? 1 : 0);
         // gpu_safe_box is only asked when the mesh has a box (its one-joint box or its joint boxes) and
         // view sides (their meaning depends on both); gpu_wants folds the gates in gpu_gate_tally's order
         const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
         const bool safe =
             has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
         const bool gpu_wants = gpu_mode != 0 && safe;
+        // the kernel's draw_attr: the material's cull bits plus the trust bit (0x100) while the CPU
+        // applies the backface rule itself (keys_needed): the kernel then never degenerates rows, the
+        // record set is the CPU's det's alone (skin.comp's backface_culled)
+        const uint32_t draw_attr = attr | (keys_needed ? 0x100u : 0u);
         const auto send = [&](const void *reference) -> std::int32_t {
             KhdaysG3dLights lights;
             float viewport[4];
@@ -1379,7 +1415,7 @@ void draw(Model &m)
                                         lit ? 1 : 0, cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
                                         mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb, reference,
                                         static_cast<int32_t>(mesh.vertices.size()),
-                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, attr);
+                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, draw_attr);
         };
         std::int32_t gpu_rows = 0, sent_rows = 0;
         if (gpu_wants && !validate)
@@ -1398,16 +1434,39 @@ void draw(Model &m)
             // each drawn triangle its three rows at the request's base (3 a triangle), one record each --
             // the ordinals the CPU's khdays_g3d_mod_polygon would take, and none for the ones
             // triangle_attr leaves out (a wanted mesh's vertices all lie inside the safe box, so none is
-            // past a view side: no khdays_g3d_mod_skip breaks the ordinals either)
+            // past a view side: no khdays_g3d_mod_skip breaks the ordinals but the backface rule's below)
             unsigned drawn = 0;
+            if (keys_needed) {
+                /* the slim pass: the blend's position and the projection only -- skin_vertices does
+                 * these and the normals, light, colours and texcoords besides. Bit for bit its rows'
+                 * x/y/z/w (the same skin_blend and skin_clip), so a triangle's det and Y keys come out
+                 * exactly as its CPU polygon's would (khdays_g3d_mod_skinned_keys shares the arithmetic) */
+                for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+                    std::array<float, 3> p{}, nrm{};
+                    skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
+                    skin_clip(proj, p, clip[i]);
+                }
+            }
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
                 if (!triangle_attr(mesh, t, attr, tri_attr))
                     continue;
-                if (!khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
-                                            picture.replacement))
+                float ymin = 0.0f, ymax = 192.0f;
+                if (keys_needed) {
+                    const KhdaysG3dClipVertex corner[3] = {clip[mesh.indices[t]], clip[mesh.indices[t + 1]],
+                                                           clip[mesh.indices[t + 2]]};
+                    if (!khdays_g3d_mod_skinned_keys(corner, tri_attr, &ymin, &ymax)) {
+                        // the CPU's finish would leave it out (its backface rule): no record, but its
+                        // place in the ordinal stream kept, exactly as the CPU path would leave it
+                        khdays_g3d_mod_skip(tri_attr, 1);
+                        continue;
+                    }
+                }
+                const int rec = khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
+                                                       picture.replacement, translucent ? 1 : 0, ymin, ymax);
+                if (rec < 0)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
-                ++drawn;
+                drawn += rec > 0 ? 1u : 0u;
             }
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,

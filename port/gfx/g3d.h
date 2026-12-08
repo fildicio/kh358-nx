@@ -71,9 +71,11 @@ typedef struct KhdaysG3dPreInfo {
                                       * finished (the viewport placed, the backface rule applied) by the    \
                                       * kernel itself, so the native 3D draws them as ordinary rows. One    \
                                       * record a drawn triangle, as khdays_g3d_mod_polygon would make.     \
-                                      * Shadows, clip volumes, the sky and translucent meshes keep the      \
-                                      * CPU's records (their sort and positions need them). Only ever set   \
-                                      * while [graphics] gpu_skinning is on. */
+                                      * Shadows and clip volumes and the sky keep the CPU's records (their  \
+                                      * positions need them); a translucent mesh's triangles take this      \
+                                      * path too while [graphics] gpu_skin_translucent is on, their Y sort  \
+                                      * keys the slim CPU pass computes (khdays_g3d_mod_skinned_keys). Only \
+                                      * ever set while [graphics] gpu_skinning is on. */
 /* A KINGDOM HEARTS II effect's triangle (assets/kh2_effect.h, runtime/mods/kh2_corridors.h): after the translucent
  * polygons, before the markers, in the order sent, depth-tested; blended as the GS's ALPHA byte in its `pltt` says,
  * (A - B) * C / 128 + D, with A, B, D the source colour, the colour there or 0 and C the source alpha. Its own
@@ -365,15 +367,38 @@ void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons);
 /* One triangle of a mod's model skinned by the GPU (KHDAYS_G3D_SKINNED; skin.comp, host/switch/skin_deko3d.c)
  * instead of the CPU's skin_vertices. khdays_g3d_mod_skinned_ok asks whether the state being drawn with
  * allows it (nothing tinted, marked, clipped, skyward or translucent -- those need the CPU's rows or their
- * order), and khdays_g3d_mod_skinned records one triangle: `row` the triangle's three rows' first in the
- * skin output (khdays_skin_nx_request's row base + 3 a triangle before it), `attr` its polygon attributes
- * (triangle_attr's), `tex` and `replacement` as khdays_g3d_mod_polygon takes them. Each record takes the
- * triangle's place in the draw's ordinal stream exactly as khdays_g3d_mod_polygon would (a triangle
- * triangle_attr leaves out takes none: the caller does not call this for it). Returns 0 when not recorded
- * (the caller then skins on the CPU and makes its polygons as before -- but only while no record of the
- * mesh was made yet: once one is, the rest must follow). */
-int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent, int sky);
-int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement);
+ * order -- unless `translucent_ok`, [graphics] gpu_skin_translucent with no shadow that would miss the
+ * triangle's polygon, says a translucent mesh's keys may come from the slim pass instead), and
+ * khdays_g3d_mod_skinned records one triangle: `row` the triangle's three rows' first in the skin output
+ * (khdays_skin_nx_request's row base + 3 a triangle before it), `attr` its polygon attributes
+ * (triangle_attr's), `tex` and `replacement` as khdays_g3d_mod_polygon takes them, `translucent_` as that
+ * one's translucent argument (the record's translucent flag is its own OR of the attributes' alpha), and
+ * `ymin`/`ymax` the triangle's Y sort keys (khdays_g3d_mod_skinned_keys'; 0 and 192 for an opaque mesh,
+ * whose triangles are never sorted). Each record takes the triangle's place in the draw's ordinal stream
+ * exactly as khdays_g3d_mod_polygon would (a triangle triangle_attr leaves out takes none: the caller does
+ * not call this for it). Returns 1 recorded, 0 nothing recorded and no ordinal taken (a fade left nothing
+ * of the triangle, as khdays_g3d_mod_polygon would leave it out) and -1 no room for a record (the caller
+ * leaves the mesh's rest out, the CPU's own degradation -- but only while no record of the mesh was made
+ * yet: once one is, the rest must follow). */
+int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent, int sky, int translucent_ok);
+int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
+                           float ymin, float ymax);
+
+/* Whether a polygon of attributes `attr` drawn with the caller's `translucent` flag is translucent
+ * (what khdays_g3d_mod_polygon sets for its record): Y-sorted, so a GPU-skinned one's keys are needed.
+ * The one place the rule lives (models.cpp's key pass asks before it computes them). */
+int khdays_g3d_mod_translucent(uint32_t attr, int translucent_);
+
+/* The Y sort keys of one triangle a GPU-skinned mesh would record (khdays_g3d_mod_skinned): the backface
+ * rule and the keys of finish_mod_polygon (g3d_geometry.c), run at record time on the three clip rows the
+ * draw's slim pass computes (models.cpp), because the sort at SwapBuffers needs a translucent polygon's
+ * keys before the kernel has run. Returns 1 when the CPU's own path would draw the triangle (its keys in
+ * *ymin and *ymax), 0 when finish_mod_polygon would leave it out (the backface rule): the triangle then
+ * keeps its place in the draw's ordinal stream with khdays_g3d_mod_skip(attr, 1) and no record. Its
+ * arithmetic is finish_mod_polygon's own, so a triangle's keys here are exactly the ones its CPU polygon
+ * would carry. Only rows of a mesh within gpu_safe_box (models.cpp) belong here: the clip passes are
+ * identity for those, so the three rows' keys are the polygon's. */
+int khdays_g3d_mod_skinned_keys(const KhdaysG3dClipVertex corner[3], uint32_t attr, float *ymin, float *ymax);
 
 /* The viewport the finish places a mod's polygons with, as finish_mod_polygon reads it (g3d_geometry.c):
  * x1, y1, then the width and height (viewport[2] - [0] + 1, [3] - [1] + 1). The GPU skinning's kernel

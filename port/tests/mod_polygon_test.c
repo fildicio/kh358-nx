@@ -230,7 +230,7 @@ static void skinned_drawn(void)
     static const int resource = 0;
     khdays_g3d_reset();
     khdays_g3d_draw_begin(&resource);
-    CHECK(khdays_g3d_mod_skinned(40, BOTH_SIDES, 0, 3));
+    CHECK(khdays_g3d_mod_skinned(40, BOTH_SIDES, 0, 3, 0, 0, 192) == 1);
     khdays_g3d_draw_end();
     const uint32_t swap = 0;
     khdays_g3d_command(0x50, &swap);
@@ -246,6 +246,133 @@ static void skinned_drawn(void)
     CHECK(khdays_g3d_finish(l, NULL, &replay));
     CHECK(replay.npolys == 1 && memcmp(&replay.polys[0], p, sizeof(*p)) == 0);
     khdays_g3d_list_free(&replay);
+}
+
+/* A translucent mesh's triangles skinned by the GPU (khdays_g3d_mod_skinned_keys' slim pass and
+ * khdays_g3d_mod_skinned's records) draw exactly as the CPU path's khdays_g3d_mod_polygon would: the
+ * same polygons with their Y sort keys bit for bit, in the same order (ties as submitted -- the kernel
+ * rows' numbers mean nothing to each other across draws), the backface rule leaving the same triangle
+ * out with its place in the ordinal stream kept, and the same keys for what follows the mesh. */
+static void skinned_translucent(void)
+{
+    static const int resource = 0;
+    static const uint32_t front_only = (31u << 16) | 0x80u; /* front faces only: a back-facing one drops */
+    /* five translucent triangles (translucent_ = 1), one of them the backface rule leaves out. `tie1`
+     * and `tie2` have identical keys (the same y, any x) and only their replacement tells them apart.
+     * All corners sit well inside the view (|x| and |y| < w): a clipped polygon's keys are its clipped
+     * rows' and these records' are their own rows', which is not what this draws */
+    const KhdaysG3dClipVertex high[3] = {at(0, -5, 20), at(5, -5, 20), at(0, 0, 20)};
+    const KhdaysG3dClipVertex tie1[3] = {at(0, 2, 20), at(5, 2, 20), at(0, 7, 20)};
+    const KhdaysG3dClipVertex tie2[3] = {at(-8, 2, 20), at(-3, 2, 20), at(-8, 7, 20)};
+    const KhdaysG3dClipVertex back[3] = {at(0, 2, 20), at(0, 7, 20), at(5, 2, 20)}; /* tie1's, wound back */
+    const KhdaysG3dClipVertex low[3] = {at(-5, 8, 20), at(0, 8, 20), at(-5, 13, 20)};
+    KhdaysG3dList cpu = {0};
+    const uint32_t swap = 0;
+    float ymin, ymax;
+
+    /* the CPU's own path, in two draws as the skinned one's */
+    khdays_g3d_reset();
+    khdays_g3d_draw_begin(&resource);
+    khdays_g3d_mod_polygon(high, 3, BOTH_SIDES, 0, 0, 1, 0);
+    khdays_g3d_mod_polygon(tie1, 3, BOTH_SIDES, 0, 1, 1, 0);
+    khdays_g3d_draw_end();
+    khdays_g3d_draw_begin(&resource);
+    khdays_g3d_mod_polygon(tie2, 3, BOTH_SIDES, 0, 2, 1, 0);
+    khdays_g3d_mod_polygon(back, 3, front_only, 0, 3, 1, 0);
+    khdays_g3d_mod_polygon(low, 3, BOTH_SIDES, 0, 4, 1, 0);
+    khdays_g3d_draw_end();
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    CHECK(khdays_g3d_list_copy(&cpu, khdays_g3d_shown()));
+
+    /* the GPU's: the same triangles as the meshes it skins, their keys the slim pass's. The second
+     * draw's rows (50) start below the first's (300) though its triangles came later */
+    khdays_g3d_reset();
+    khdays_g3d_draw_begin(&resource);
+    CHECK(khdays_g3d_mod_skinned_keys(high, BOTH_SIDES, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(300, BOTH_SIDES, 0, 0, 1, ymin, ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned_keys(tie1, BOTH_SIDES, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(303, BOTH_SIDES, 0, 1, 1, ymin, ymax) == 1);
+    khdays_g3d_draw_end();
+    khdays_g3d_draw_begin(&resource);
+    CHECK(khdays_g3d_mod_skinned_keys(tie2, BOTH_SIDES, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(50, BOTH_SIDES, 0, 2, 1, ymin, ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned_keys(back, front_only, &ymin, &ymax) == 0); /* the CPU's finish drops it */
+    khdays_g3d_mod_skip(front_only, 1);                                      /* its place kept, no record */
+    CHECK(khdays_g3d_mod_skinned_keys(low, BOTH_SIDES, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(53, BOTH_SIDES, 0, 4, 1, ymin, ymax) == 1);
+    khdays_g3d_draw_end();
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *gpu = khdays_g3d_shown();
+
+    /* the drawn lists: the same polygons with the same keys bit for bit (only the SKINNED flag and
+     * `first` -- the kernel's rows -- may differ) */
+    CHECK(cpu.npolys == 4 && gpu->npolys == 4); /* the back-facing one is in neither */
+    CHECK(cpu.npolys == gpu->npolys);
+    for (int i = 0; i < cpu.npolys && i < gpu->npolys; ++i) {
+        const KhdaysG3dPolygon *a = &cpu.polys[i], *b = &gpu->polys[i];
+        CHECK((a->flags & ~KHDAYS_G3D_SKINNED) == (b->flags & ~KHDAYS_G3D_SKINNED));
+        CHECK(a->attr == b->attr && a->tex == b->tex && a->pltt == b->pltt);
+        CHECK(a->replacement == b->replacement && a->count == b->count && a->translucent == b->translucent);
+        CHECK(a->ymin == b->ymin && a->ymax == b->ymax);
+    }
+    /* the order: by ymin, ties as submitted (tie1 before tie2 whatever their rows' numbers are) */
+    if (cpu.npolys == 4 && gpu->npolys == 4) {
+        CHECK(cpu.polys[0].replacement == 4 && cpu.polys[1].replacement == 1 && cpu.polys[2].replacement == 2 &&
+              cpu.polys[3].replacement == 0);
+        CHECK(gpu->polys[0].replacement == 4 && gpu->polys[1].replacement == 1 && gpu->polys[2].replacement == 2 &&
+              gpu->polys[3].replacement == 0);
+    }
+    /* the keys what follows the mesh keeps its place by: the same in both paths (the dropped triangle
+     * took its ordinal on the CPU's side, the skip its own on the GPU's) */
+    CHECK(cpu.npre == 5 && gpu->npre == 4);
+    {
+        const int pairs[4][2] = {{0, 0}, {1, 1}, {2, 2}, {4, 3}}; /* (cpu, gpu): the dropped one is 3 */
+        for (int k = 0; k < 4; ++k) {
+            const KhdaysG3dPreInfo *a = &cpu.pre_info[pairs[k][0]], *b = &gpu->pre_info[pairs[k][1]];
+            CHECK(a->draw == b->draw && a->occurrence == b->occurrence && a->ordinal == b->ordinal);
+        }
+    }
+    khdays_g3d_list_free(&cpu);
+}
+
+/* A fade that leaves nothing of a triangle (khdays_g3d_set_fade) makes the CPU's polygon and the GPU's
+ * record alike: nothing recorded, and no ordinal taken -- what follows the mesh keeps its place. */
+static void skinned_faded(void)
+{
+    static const int resource = 0;
+    const KhdaysG3dClipVertex v[3] = {at(0, 2, 20), at(5, 2, 20), at(0, 7, 20)};
+    const uint32_t attr = (1u << 16) | 0xc0u; /* its alpha 1: the fade leaves nothing of it */
+    const uint32_t swap = 0;
+    float ymin, ymax;
+
+    khdays_g3d_reset();
+    khdays_g3d_set_fade(0.4f);
+    khdays_g3d_draw_begin(&resource);
+    khdays_g3d_mod_polygon(v, 3, attr, 0, -1, 1, 0);
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 1, 0);
+    khdays_g3d_draw_end();
+    khdays_g3d_set_fade(1.0f);
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *cpu = khdays_g3d_shown();
+    CHECK(cpu->npolys == 1 && cpu->pre_info[0].ordinal == 0); /* nothing for the first, no ordinal left
+                                                              * out of the second's place either */
+
+    khdays_g3d_reset();
+    khdays_g3d_set_fade(0.4f);
+    khdays_g3d_draw_begin(&resource);
+    CHECK(khdays_g3d_mod_skinned_keys(v, attr, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(10, attr, 0, -1, 1, ymin, ymax) == 0); /* a fade left nothing of it */
+    CHECK(khdays_g3d_mod_skinned_keys(v, BOTH_SIDES, &ymin, &ymax) == 1);
+    CHECK(khdays_g3d_mod_skinned(13, BOTH_SIDES, 0, -1, 1, ymin, ymax) == 1);
+    khdays_g3d_draw_end();
+    khdays_g3d_set_fade(1.0f);
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *gpu = khdays_g3d_shown();
+    CHECK(gpu->npolys == 1 && gpu->pre_info[0].ordinal == 0);
 }
 
 int main(void)
@@ -315,6 +442,8 @@ int main(void)
     banked_pltt();
     tinted();
     skinned_drawn();
+    skinned_translucent();
+    skinned_faded();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

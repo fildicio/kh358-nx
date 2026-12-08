@@ -203,6 +203,11 @@ typedef struct {
                              stand-ins (grey slabs); 0: built on a worker, the stand-in drawn meanwhile */
     int empty_fallback;   /* 1: a mod's model file with no meshes leaves the game's own model drawn (model_load.cpp);
                              0: it replaces the game's with nothing (a replaced world's own is a grey stand-in) */
+    int gpu_skin_translucent; /* [graphics] gpu_skin_translucent: 1 (with gpu_skinning) a translucent mod mesh's
+                             triangles are skinned by the GPU too, their Y sort keys computed by a slim CPU pass
+                             (khdays_g3d_mod_skinned_keys) so the sort at SwapBuffers is exactly the CPU path's;
+                             0: translucent meshes skin on the CPU as always. Never on while the character shadows
+                             capture (character_shadow.c) -- those need the CPU polygons' positions */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

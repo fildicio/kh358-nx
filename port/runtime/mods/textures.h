@@ -94,6 +94,12 @@ int khdays_textures_add(const char *name, int width, int height, const uint8_t *
 /* The same for texels of any kind, with what they are (`info`). */
 int khdays_textures_add_info(const char *name, int width, int height, const uint32_t *texels, uint32_t info);
 
+/* The .kbc beside a mod's model's PNG (`png_path` with its extension swapped: scripts/bc_encode.py's
+ * BC1/BC3 blocks) instead of its texels while hd_bc is on; `alpha` how the material takes the PNG's
+ * alpha (0 kept, 1 all opaque, 2 cut out at `least` 0-255), taken only where that is the blocks' own
+ * alpha too. -1: no .kbc to take, and the caller registers the PNG's texels. */
+int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least);
+
 /* Indices (one a pixel) as an indexed PNG at `path`, its directories made,
  * with `colours` RGB entries of `palette`, index 0 transparent; says why
  * not. */

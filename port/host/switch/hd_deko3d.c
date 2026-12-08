@@ -513,15 +513,24 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
         /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 8 BC1 and 9 BC3 blocks (hd_bc), 3-7 why RGBA8 */
         uint32_t on_card = 0, n[10] = {0}, od = 0, od_packed = 0, od_alpha = 0, od_bc = 0;
+        uint32_t od_registered = 0, od_drew = 0, od_held = 0;
         uint64_t w[10] = {0};
         for (uint32_t id = 0; id < entries; ++id) {
+            const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            const int wanted = r != NULL && (r->info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0;
+            if (wanted) { /* what drew this frame, and what of it is still not on the card (place_wanted) */
+                ++od_registered;
+                if (drawn[id] == hd.now) {
+                    ++od_drew;
+                    od_held += places[id] == NOWHERE;
+                }
+            }
             if (places[id] != NOWHERE) {
-                const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
                 const uint32_t f = fmts[id] != 0u && fmts[id] < 10u ? fmts[id] : 1u;
                 ++on_card;
                 ++n[f];
                 w[f] += r != NULL ? words_of(id, r) : 0u;
-                if (r != NULL && (r->info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0) {
+                if (wanted) {
                     ++od;
                     od_packed += f == 2u;
                     od_alpha += f == 3u;
@@ -537,11 +546,12 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
                     "(hd_rgb16 %s: %u packed RGB565 %.1f MB; hd_bc %s: %u BC1 %.1f MB, %u BC3 %.1f MB; "
                     "kept RGBA8: %u alpha %.1f MB, %u indexed %.1f MB, %u bitmap %.1f MB, %u changing %.1f MB, "
                     "%u past bit 28 %.1f MB, %u unchecked %.1f MB; 3D on-demand %u: %u packed, %u with alpha, "
-                    "%u BC)",
+                    "%u BC of %u registered: %u drew this frame, %u of those not on the card)",
                     (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card,
                     khdays_switch_settings()->hd_rgb16 ? "on" : "off", n[2], mb[2],
                     khdays_switch_settings()->hd_bc ? "on" : "off", n[8], mb[8], n[9], mb[9], n[3], mb[3], n[4],
-                    mb[4], n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha, od_bc);
+                    mb[4], n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha, od_bc,
+                    od_registered, od_drew, od_held);
     }
     return 1;
 }

@@ -16,6 +16,7 @@ struct DecodedTexture final {
     int height = 0;
     bool color_zero_transparent = false;
     std::vector<std::uint8_t> rgba;
+    std::string source; // the file it was read from ("" when embedded): its .kbc beside it (textures.h)
 };
 
 }  // namespace khdays::assets

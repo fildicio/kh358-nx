@@ -269,6 +269,7 @@ extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: t
 static struct {
     unsigned model_draws, considered, held, unboxed, weights, no_sides, translucent, blended, sky, state, unsafe;
     unsigned sent, drew, triangles, refused, ref_args, ref_closed, ref_unreg, ref_batch, ref_arena, ref_memory;
+    unsigned left; /* meshes left out whole, past a side of the view (their boxes) */
 } gpu_gates;
 
 static void gpu_gate_report(void)
@@ -278,9 +279,9 @@ static void gpu_gate_report(void)
     for (int twice = 0; twice < 2; ++twice) {
         void (*say)(const char *, ...) = twice == 0 ? khdays_log : log_present;
         say("models: gpu_skinning over %u model draws, %u mesh draws: held %u, no box %u, weights %u, "
-            "no view sides %u, translucent %u, blended %u, sky %u, draw state %u, safe box %u",
+            "no view sides %u, translucent %u, blended %u, sky %u, draw state %u, safe box %u, left out %u",
             t.model_draws, t.considered, t.held, t.unboxed, t.weights, t.no_sides, t.translucent, t.blended, t.sky,
-            t.state, t.unsafe);
+            t.state, t.unsafe, t.left);
         say("models: gpu_skinning sent %u (drew GPU rows: %u meshes, %u triangles), refused %u: args %u, closed %u, "
             "unregistered %u, no batch %u, arena %u, memory %u",
             t.sent, t.drew, t.triangles, t.refused, t.ref_args, t.ref_closed, t.ref_unreg, t.ref_batch, t.ref_arena,
@@ -1330,6 +1331,7 @@ void draw(Model &m)
             if (past != 0) {
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
+                ++gpu_gates.left;
                 continue;
             }
         }

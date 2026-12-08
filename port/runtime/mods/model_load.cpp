@@ -147,6 +147,9 @@ struct Loading {
     std::map<std::uint32_t, int> joint_of_palette; // a vertex's joint (its palette index) to Model::joints
     std::vector<std::uint8_t> mdlx;                // a KH2 model's file, read once (its motions read it too)
     khdays::secondary::ModelSecondaryPtr cooked;   // its secondary motion cooked ahead with the file, if it was
+    /* the model's materials as add_meshes took their textures (log_loaded's line): BC1/BC3 the .kbc's
+     * blocks (hd_bc), PNG the texels kept, none with no texture of its own */
+    int materials_bc1 = 0, materials_bc3 = 0, materials_png = 0, materials_none = 0;
 };
 
 // Whether joint `j` is `from` or under it.
@@ -911,6 +914,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         bool translucent = false;
     };
     std::map<std::string, Made> made;
+    std::set<std::string> none; /* the materials' keys with no texture of their own (the log's count) */
     std::set<std::string> face_keys;
     for (auto &a : mod.texture_animations) {
         if (a.sprites.empty() || a.scripts.empty())
@@ -934,16 +938,45 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
     std::vector<MipsJob> mips_jobs;
     auto texture_for = [&](const std::string &key, AlphaMode mode, float cutoff) -> const Made * {
         const auto t = texture_of.find(key);
-        if (t == texture_of.end())
+        if (t == texture_of.end()) {
+            none.insert(key);
             return nullptr;
+        }
         const std::string tag = mode == AlphaMode::opaque ? "@opaque"
                                 : mode == AlphaMode::mask ? "@mask" + std::to_string(cutoff)
                                                           : "";
         if (const auto m = made.find(key + tag); m != made.end())
             return &m->second;
         const auto &texture = *t->second;
-        // kept for as long as the port runs: the renderer reads it from any thread
         const std::size_t bytes = texture.rgba.size();
+        const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
+        const int alpha = mode == AlphaMode::opaque ? 1 : mode == AlphaMode::mask ? 2 : 0;
+        Made m;
+        if (!face_keys.count(key)) {
+            /* hd_bc: the .kbc beside the PNG (its `source`), taken when its blocks draw what this material's
+             * alpha treatment would (textures.h khdays_textures_add_kbc): then no texels are copied and no
+             * smaller copies made here, the blocks carry their own */
+            const std::string source = !texture.source.empty()
+                                          ? texture.source
+                                          : (std::filesystem::path(loading.path).parent_path() / key).string();
+            const int bc = khdays_textures_add_kbc((name + "/" + key + tag).c_str(), source.c_str(), texture.width,
+                                                   texture.height, alpha, static_cast<int>(least));
+            if (bc >= 0) {
+                bool partial = false;
+                for (std::size_t i = 3; i < bytes; i += 4)
+                    partial = partial || (texture.rgba[i] != 0 && texture.rgba[i] != 255);
+                m.replacement = bc;
+                m.w = texture.width;
+                m.h = texture.height;
+                m.translucent = mode == AlphaMode::blend || (mode == AlphaMode::unknown && partial);
+                if ((khdays_textures_replacement(bc)->info & KHDAYS_REPLACEMENT_BC1) != 0)
+                    ++loading.materials_bc1;
+                else
+                    ++loading.materials_bc3;
+                return &(made[key + tag] = m);
+            }
+        }
+        // kept for as long as the port runs: the renderer reads it from any thread
         // room for the smaller copies after the texels (KHDAYS_REPLACEMENT_SMALLER): not made by the renderer
         const std::size_t smaller = face_keys.count(key)
                                         ? 0
@@ -955,7 +988,6 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             return nullptr;
         std::memcpy(pixels, texture.rgba.data(), bytes);
         bool partial = false;
-        const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
         for (std::size_t i = 3; i < bytes; i += 4) {
             if (mode == AlphaMode::opaque)
                 pixels[i] = 255;
@@ -963,7 +995,6 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
                 pixels[i] = pixels[i] >= least ? 255 : 0;
             partial = partial || (pixels[i] != 0 && pixels[i] != 255);
         }
-        Made m;
         if (face_keys.count(key)) { // changing: the face's sprites patched in as they play
             FaceTexture f;
             f.key = key;
@@ -981,11 +1012,13 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             khdays_textures_change_end(f.replacement);
             m.replacement = f.replacement;
             model->face_textures.push_back(std::move(f));
+            ++loading.materials_png;
         } else {
             m.replacement = khdays_textures_add_info((name + "/" + key + tag).c_str(), texture.width, texture.height,
                                                      reinterpret_cast<const std::uint32_t *>(pixels),
                                                      KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_SMALLER);
             mips_jobs.push_back({pixels, texture.width, texture.height});
+            ++loading.materials_png;
         }
         m.w = texture.width;
         m.h = texture.height;
@@ -1095,6 +1128,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         for (std::thread &t : pool)
             t.join();
     }
+    loading.materials_none += (int)none.size();
     return {vertices, triangles};
 }
 
@@ -1404,6 +1438,14 @@ void log_loaded(const Model *model, const Loading &loading, std::size_t vertices
         model->cull == 1   ? ", back faces culled"
         : model->cull == 2 ? ", both sides drawn"
                            : "");
+    /* the world's materials in their formats (the report's line): BC1/BC3 the .kbc's blocks (hd_bc), PNG
+     * the texels kept when there is no .kbc to take or its alpha would draw differently */
+    std::fprintf(stderr, "models: %s: %d materials: %d BC1, %d BC3, %d PNG, %d with no texture\n", name.c_str(),
+                 loading.materials_bc1 + loading.materials_bc3 + loading.materials_png + loading.materials_none,
+                 loading.materials_bc1, loading.materials_bc3, loading.materials_png, loading.materials_none);
+    khdays_log("models: %s: %d materials: %d BC1, %d BC3, %d PNG, %d with no texture", name.c_str(),
+               loading.materials_bc1 + loading.materials_bc3 + loading.materials_png + loading.materials_none,
+               loading.materials_bc1, loading.materials_bc3, loading.materials_png, loading.materials_none);
     if (tracing() && khdays_log_on()) {
         khdays_log("models: %s drawn instead from %s (%zu joints, %zu game nodes, scale %.3f)", name.c_str(),
                    path.c_str(), model->joints.size(), rest.size(), static_cast<double>(k));
@@ -1478,6 +1520,16 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
 {
     const std::string &name = loading.name, &path = loading.path;
     read_settings(model.get(), loading);
+    /* A file that draws nothing of its own: no meshes, no animation and bones.txt's `keep` naming no game
+     * shape (a --dump-graphics export of a model the dump held no geometry in). Replacing the game's model
+     * with nothing leaves the world's pieces out, so the game's own is drawn instead, as when the file
+     * cannot be read: export the model again to replace it. */
+    if (loading.mod.model.meshes.empty() && loading.mod.animations.empty() &&
+        loading.mod.texture_animations.empty() && loading.bones.keep.empty()) {
+        std::fprintf(stderr, "models: %s has no meshes in it: export it again; the game's is drawn\n", path.c_str());
+        khdays_log("models: %s has no meshes in it: export it again; the game's is drawn", path.c_str());
+        return nullptr;
+    }
     add_joints(model.get(), loading);
     // its secondary motion, cooked against the file's skeleton and skinned mesh before the meshes are taken
     {
@@ -1644,7 +1696,8 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
         return nullptr;
     laps.lap("file");
     model = finish_load(std::move(model), loading, laps);
-    gpu_skin_register(*model);
+    if (model)
+        gpu_skin_register(*model);
     const double total = std::chrono::duration<double, std::milli>(Clock::now() - laps.began).count();
     if (total >= 100.0)
         khdays_log("models: %s loaded in %.0f ms:%s", name.c_str(), total, laps.steps.c_str());

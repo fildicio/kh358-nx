@@ -389,6 +389,7 @@ ImportedModel import_gltf(const std::filesystem::path& input_path) {
                     throw std::runtime_error("not found");
                 }
                 texture = read_image(*file);
+                texture.source = file->string();
             } else {
                 throw std::runtime_error("no data and no file");
             }

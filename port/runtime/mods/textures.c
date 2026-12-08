@@ -321,8 +321,10 @@ const KhdaysTextureReplacement *khdays_textures_replacement(int id)
 
 /* The .kbc a mod has beside `name`'s PNG (scripts/bc_encode.py's container: "KBC1", width, height,
  * format, flags, then the block words): read into one kept buffer, `info` given the format bit
- * (KHDAYS_REPLACEMENT_BC1/BC3). NULL when the file cannot be read, `error` saying why. */
-static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *info, const char **error)
+ * (KHDAYS_REPLACEMENT_BC1/BC3) and `flags` the file's own (bit 0: every alpha is 0 or 255). NULL when
+ * the file cannot be read, `error` saying why. */
+static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *info, uint32_t *flags,
+                          const char **error)
 {
     FILE *f = fopen(path, "rb");
     uint8_t head[20];
@@ -339,6 +341,7 @@ static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *i
     w = (uint32_t)head[4] | (uint32_t)head[5] << 8 | (uint32_t)head[6] << 16 | (uint32_t)head[7] << 24;
     h = (uint32_t)head[8] | (uint32_t)head[9] << 8 | (uint32_t)head[10] << 16 | (uint32_t)head[11] << 24;
     fmt = (uint32_t)head[12] | (uint32_t)head[13] << 8 | (uint32_t)head[14] << 16 | (uint32_t)head[15] << 24;
+    *flags = (uint32_t)head[16] | (uint32_t)head[17] << 8 | (uint32_t)head[18] << 16 | (uint32_t)head[19] << 24;
     if (w == 0 || w > 16384 || h == 0 || h > 16384 || (fmt != 1 && fmt != 3)) {
         fclose(f);
         *error = "bad size or format";
@@ -364,16 +367,20 @@ static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *i
     return out;
 }
 
+/* One adder at a time (a model built on a worker adds its textures while the game's thread may too):
+ * defined below with add_alone; every registration goes through it, so the entry count only ever
+ * grows (a stale count would leave entries above it unseen and unplaced). */
+static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing);
+
 /* The .kbc (hd_bc, KHDAYS_HOST_HD_BC) a mod has for `name`'s texture: graphics/<name>.kbc as the
  * PNG's own name, else the "<file>/tex/<texture>" one (as the PNG lookup below), registered at the
- * next index `n`. -1 when there is none or it cannot be read: the PNG is tried then. */
-static int blocks_for(const char *name, u32 param, int n)
+ * next index. -1 when there is none or it cannot be read: the PNG is tried then. */
+static int blocks_for(const char *name, u32 param)
 {
     char relative[200], path[MAX_PATH];
     const char *error;
-    int width, height, ow, oh;
-    uint32_t info, *words;
-    Replacement *e;
+    int width, height, ow, oh, id;
+    uint32_t info, flags, *words;
     snprintf(relative, sizeof(relative), "graphics/%s.kbc", name);
     if (!khdays_mods_find(relative, path, sizeof(path))) {
         const char *at = strrchr(name, '@');
@@ -385,7 +392,7 @@ static int blocks_for(const char *name, u32 param, int n)
             return -1;
         }
     }
-    words = kbc_read(path, &width, &height, &info, &error);
+    words = kbc_read(path, &width, &height, &info, &flags, &error);
     if (words == NULL) {
         fprintf(stderr, "textures: %s cannot be read (%s): the PNG is tried\n", path, error);
         return -1;
@@ -395,22 +402,18 @@ static int blocks_for(const char *name, u32 param, int n)
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path,
                 width, height, ow, oh);
     }
-    e = new_entry(n, name);
-    if (e == NULL) {
-        fprintf(stderr, "textures: no memory for %s: the game's own is drawn\n", path);
-        free(words);
+    id = add(name, width, height, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0);
+    if (id < 0) {
+        free(words); /* add_alone said why */
         return -1;
     }
-    e->texture.width = width;
-    e->texture.height = height;
-    e->texture.rgba = (const uint32_t *)words; /* the blocks' words, not texels (BC1/BC3) */
-    e->texture.info = info | KHDAYS_REPLACEMENT_ON_DEMAND;
-    InterlockedExchange(&nreplacements, n + 1);
-    if (trace) {
+    if (entry(id)->texture.rgba != words) {
+        free(words); /* the name was registered while this one was read */
+    } else if (trace) {
         fprintf(stderr, "textures: %s drawn instead from %s (%dx%d, %s)\n", name, path, width, height,
                 (info & KHDAYS_REPLACEMENT_BC1) != 0 ? "BC1" : "BC3");
     }
-    return n;
+    return id;
 }
 
 /* The replacement a mod has for `name` (mods/<Mod>/graphics/<name>.png),
@@ -421,12 +424,12 @@ static int replacement_for(const char *name, u32 param)
     const char *error = NULL;
     int width, height, ow, oh, n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     u8 *pixels;
-    Replacement *e;
+    int id;
     const int known = find_entry(name, n);
     if (known >= 0)
         return known;
     if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) != 0) {
-        const int bc = blocks_for(name, param, n);
+        const int bc = blocks_for(name, param);
         if (bc >= 0)
             return bc;
     }
@@ -456,21 +459,17 @@ static int replacement_for(const char *name, u32 param)
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path, width,
                 height, ow, oh);
     }
-    e = new_entry(n, name);
-    if (e == NULL) {
-        fprintf(stderr, "textures: no memory for %s: the game's own is drawn\n", path);
-        khdays_png_free(pixels);
+    id = add(name, width, height, (const uint32_t *)pixels, KHDAYS_REPLACEMENT_ON_DEMAND, 0);
+    if (id < 0) {
+        khdays_png_free(pixels); /* add_alone said why */
         return -1;
     }
-    e->texture.width = width;
-    e->texture.height = height;
-    e->texture.rgba = (const uint32_t *)pixels;     /* 8-bit RGBA, red first: little-endian words */
-    e->texture.info = KHDAYS_REPLACEMENT_ON_DEMAND; /* drawn by the 3D's polygons only */
-    InterlockedExchange(&nreplacements, n + 1);
-    if (trace) {
+    if (entry(id)->texture.rgba != (const uint32_t *)pixels) {
+        khdays_png_free(pixels); /* the name was registered while this one was read */
+    } else if (trace) {
         fprintf(stderr, "textures: %s drawn instead from %s (%dx%d)\n", name, path, width, height);
     }
-    return n;
+    return id;
 }
 
 int khdays_textures_mod_replacement(const char *name, uint32_t param)
@@ -532,6 +531,62 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
 int khdays_textures_add_info(const char *name, int width, int height, const uint32_t *texels, uint32_t info)
 {
     return add(name, width, height, texels, info, 0);
+}
+
+/* The .kbc beside a mod's model's PNG (the same name, the extension swapped), taken instead of the
+ * PNG's texels while hd_bc is on (KHDAYS_HOST_HD_BC): registered as BC1/BC3 blocks (KHDAYS_REPLACEMENT_*,
+ * ON_DEMAND). `alpha` is how the material takes the PNG's alpha (model_load.cpp's add_meshes): 0 kept as
+ * it is, 1 all opaque, 2 each texel drawn or not at `least` (0-255); the blocks draw the same only where
+ * that treatment is the PNG's own alpha, so: kept takes either format (the blocks carry the PNG's alpha),
+ * forced opaque takes BC1 alone (bc_encode.py writes it only for a PNG with no alpha, and never a clear
+ * texel), and a cut-out takes BC1 or a BC3 whose alphas are already 0 or 255 (flags bit 0) at a least of
+ * 1 or more. -1 when there is no .kbc to read, its size is not the PNG's, or the treatment would change
+ * what is drawn: the caller registers the PNG's texels instead. */
+int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
+{
+    char path[MAX_PATH];
+    const char *error;
+    const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
+    uint32_t info, flags, *words;
+    int w, h, id;
+    size_t base;
+    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0 || dot == NULL || (slash != NULL && dot < slash)) {
+        return -1;
+    }
+    base = (size_t)(dot - png_path);
+    if (base + 5 > sizeof(path)) {
+        return -1;
+    }
+    memcpy(path, png_path, base);
+    memcpy(path + base, ".kbc", 5);
+    words = kbc_read(path, &w, &h, &info, &flags, &error);
+    if (words == NULL) {
+        return -1;
+    }
+    if (w != width || h != height) {
+        fprintf(stderr, "textures: %s is %dx%d, its PNG %dx%d: the PNG is drawn (staged again)\n", path, w, h, width,
+                height);
+        free(words);
+        return -1;
+    }
+    if (alpha == 1 && (info & KHDAYS_REPLACEMENT_BC1) == 0) {
+        free(words); /* all opaque, but the blocks draw their own alpha */
+        return -1;
+    }
+    if (alpha == 2 && (info & KHDAYS_REPLACEMENT_BC1) == 0 &&
+        !((flags & 1u) != 0 && least >= 1 && least <= 255)) {
+        free(words); /* a cut-out's texels: the blocks' alphas are not 0 or 255, or all would draw */
+        return -1;
+    }
+    id = add(name, w, h, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0);
+    if (id < 0) {
+        free(words); /* add_alone said why */
+        return -1;
+    }
+    if (entry(id)->texture.rgba != words) {
+        free(words); /* the name was already registered */
+    }
+    return id;
 }
 
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info)

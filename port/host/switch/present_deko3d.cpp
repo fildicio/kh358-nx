@@ -185,7 +185,7 @@ static std::atomic<bool> log_dirty{false};
 namespace {
 
 constexpr unsigned kLogLines = 96;  /* lines that may wait; past these the oldest gives way */
-constexpr unsigned kLogBytes = 240; /* a line's room, its end mark included */
+constexpr unsigned kLogBytes = 512; /* a line's room, its end mark included (hd_deko3d.c's stats line is ~470) */
 constexpr uint64_t kCommitNs = 450000000ull; /* the card is told at most twice a second */
 char log_ring[kLogLines][kLogBytes];
 char log_take[kLogLines][kLogBytes]; /* the writer's copy of the waiting lines */

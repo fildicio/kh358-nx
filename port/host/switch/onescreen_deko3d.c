@@ -19,6 +19,7 @@
 #include "hd_deko3d.h"
 #include "onescreen_comp_dksh.h"
 #include "onescreen_lean_comp_dksh.h"
+#include "onescreen_walk_comp_dksh.h"
 #include "switch_sys.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
@@ -57,8 +58,9 @@ static struct {
     DkCmdBuf cmdbuf;
     DkMemBlock code, fixed, stamps, pictures, dummies, lists, backdrop_block, backdrop_staging;
     uint32_t lists_bytes, backdrop_bytes, staging_bytes;
-    DkShader shader, lean;
+    DkShader shader, lean, walk;
     int lean_ready; /* onescreen_lean.comp loaded (hd_pic_split) */
+    int walk_ready; /* onescreen_walk.comp loaded (hd_pic_walk) */
     DkImage picture[2], dummy_word, dummy_rgba, backdrop;
     int largest; /* the pictures' scale */
     DkFence made[2], shown[2];
@@ -73,6 +75,7 @@ static struct {
     uint64_t ticks;
     uint32_t pictures_timed;
     uint64_t split_tiles, split_lean_tiles; /* the timed pictures' tiles, and of them the plain ones */
+    uint64_t split_walk_tiles;              /* hd_pic_walk: and the walked ones */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
     int said_bins;
@@ -117,8 +120,10 @@ static int open_nx(int largest)
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
+    const int walk = khdays_switch_settings()->hd_pic_walk;
     nx.code = khdays_nx_make_block(nx.device,
-                                   onescreen_comp_dksh_size + onescreen_lean_comp_dksh_size + 2u * DK_SHADER_CODE_ALIGNMENT,
+                                   onescreen_comp_dksh_size + onescreen_lean_comp_dksh_size +
+                                       (walk ? onescreen_walk_comp_dksh_size : 0u) + 3u * DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
@@ -130,6 +135,12 @@ static int open_nx(int largest)
                                           &code_at);
     log_present("hd: the plain tiles' shader (onescreen_lean.comp, %u bytes) %s", onescreen_lean_comp_dksh_size,
                 nx.lean_ready ? "ready" : "would not load: no split");
+    if (walk) {
+        nx.walk_ready = khdays_nx_load_shader(nx.code, onescreen_walk_comp_dksh, onescreen_walk_comp_dksh_size, &nx.walk,
+                                              &code_at);
+        log_present("hd: hd_pic_walk's shader (onescreen_walk.comp, %u bytes) %s", onescreen_walk_comp_dksh_size,
+                    nx.walk_ready ? "ready" : "would not load: no walk");
+    }
     memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
     {
         DkSampler sampler;
@@ -269,16 +280,18 @@ int khdays_onescreen_nx_idle(void)
                             nx.ticks / GPU_TICKS_PER_MS / 300.0, fast_mode);
             } else {
                 log_present("hd: the GPU's own time for the picture %.2f ms each (hd_pic_split %s, %.0f%% plain tiles,"
-                            " hd_pic_fast %s, hd_pic_walk %s)",
+                            " hd_pic_fast %s, hd_pic_walk %s: %.0f%% walked tiles)",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0,
                             split == 2 ? (nx.split_turn ? "ab: on" : "ab: off") : "on",
                             nx.split_tiles != 0 ? 100.0 * (double)nx.split_lean_tiles / (double)nx.split_tiles : 0.0,
-                            fast_mode, khdays_switch_settings()->hd_pic_walk ? "on" : "off");
+                            fast_mode, nx.walk_ready ? "on" : "off",
+                            nx.split_tiles != 0 ? 100.0 * (double)nx.split_walk_tiles / (double)nx.split_tiles : 0.0);
             }
             nx.split_turn ^= 1;
             nx.fast_turn ^= 1;
             nx.split_tiles = 0;
             nx.split_lean_tiles = 0;
+            nx.split_walk_tiles = 0;
             nx.ticks = 0;
             nx.pictures_timed = 0;
         }
@@ -431,11 +444,12 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
     return need;
 }
 
-/* hd_pic_split: bin_tiles' tiles in two lists (x | y << 16 each), the plain ones first -- no shape, or one shape
- * of the lean class (onescreen.hlsl's test: no flag but KOF_LOWER, no keys, not shrunk; with over2d 0) -- for
+/* hd_pic_split: bin_tiles' tiles in lists (x | y << 16 each), the plain ones first -- no shape, or one shape of
+ * the lean class (onescreen.hlsl's test: no flag but KOF_LOWER, no keys, not shrunk; with over2d 0) -- for
  * onescreen_lean.comp, then the rest for onescreen.comp. Returns the words (tiles), *lean the plain ones.
- * `walk` (hd_pic_walk): a tile is plain too when every shape it lists is of KO_WALK_FLAGS' class -- the field
- * HUD's shrunk, keyed, faded shapes -- which the lean shader walks (ko_pixel_walk), not the full one. */
+ * `walk` (hd_pic_walk): between them the tiles whose every listed shape is of KO_WALK_FLAGS' class -- the field
+ * HUD's shrunk, keyed, faded shapes -- for onescreen_walk.comp (ko_pixel_walk), *walked of them; a plain tile
+ * stays the lean shader's. */
 #define KOF_LOWER 0x1u
 /* hd_pic_walk: gfx/onescreen.h's KO_WALK_FLAGS (lower, mirror x/y, force, weight, dim) */
 #define KO_WALK_FLAGS (0x1u | 0x4u | 0x8u | 0x100u | 0x800u | 0x4000u)
@@ -445,44 +459,50 @@ static uint32_t *split_words;
 static uint32_t split_room;
 
 static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x,
-                            int walk, uint32_t *lean)
+                            int walk, uint32_t *lean, uint32_t *walked)
 {
     const uint32_t tiles = (uint32_t)tiles_x * BIN_ROWS;
     const uint32_t *words = (const uint32_t *)one->shapes;
-    uint32_t front = 0, back = tiles;
-    if (tiles > split_room) {
-        uint32_t *grown = (uint32_t *)realloc(split_words, (size_t)tiles * sizeof(uint32_t));
+    uint32_t front = 0, back = tiles, middle = 0;
+    if (tiles * 2u > split_room) {
+        /* the walked tiles gathered past the lists' room, then moved between the plain ones and the rest */
+        uint32_t *grown = (uint32_t *)realloc(split_words, (size_t)tiles * 2u * sizeof(uint32_t));
         if (grown == NULL) {
             return 0;
         }
         split_words = grown;
-        split_room = tiles;
+        split_room = tiles * 2u;
     }
     for (uint32_t t = 0; t < tiles; ++t) {
         const uint32_t count = bins[t + 1u] - bins[t];
         const uint32_t place = (t % (uint32_t)tiles_x) | ((t / (uint32_t)tiles_x) << 16);
-        int plain = count == 0u;
-        if (walk && count != 0u && words != NULL) {
-            /* hd_pic_walk: any count of KO_WALK_FLAGS' shapes, keyed or shrunk, any over2d */
-            plain = 1;
-            for (uint32_t k = bins[t]; k < bins[t + 1u] && plain; ++k) {
-                plain = (words[(size_t)bins[k] * KO_WORDS + KO_FLAGS] & ~KO_WALK_FLAGS) == 0u;
-            }
-        } else if (count == 1u && params->over2d == 0u && words != NULL) {
+        int plain = count == 0u, walks = 0;
+        if (count == 1u && params->over2d == 0u && words != NULL) {
             const uint32_t *s = words + (size_t)bins[bins[t]] * KO_WORDS;
             float sx, sy;
             memcpy(&sx, s + KO_SCALE_X, 4);
             memcpy(&sy, s + KO_SCALE_X + 1, 4);
             plain = (s[KO_FLAGS] & ~KOF_LOWER) == 0u && s[KO_KEY_COUNT] == 0u && sx >= 1.0f && sy >= 1.0f;
         }
+        if (!plain && walk && count != 0u && words != NULL) {
+            /* hd_pic_walk: any count of KO_WALK_FLAGS' shapes, keyed or shrunk, any over2d */
+            walks = 1;
+            for (uint32_t k = bins[t]; k < bins[t + 1u] && walks; ++k) {
+                walks = (words[(size_t)bins[k] * KO_WORDS + KO_FLAGS] & ~KO_WALK_FLAGS) == 0u;
+            }
+        }
         /* the plain ones from the front, the rest from the back: the rest's order reversed, which no texel sees */
         if (plain) {
             split_words[front++] = place;
+        } else if (walks) {
+            split_words[tiles + middle++] = place;
         } else {
             split_words[--back] = place;
         }
     }
+    memcpy(split_words + front, split_words + tiles, middle * sizeof(uint32_t));
     *lean = front;
+    *walked = middle;
     return tiles;
 }
 
@@ -498,11 +518,11 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         params->cull == 2u && tiles_x >= 1 && tiles_x * BIN <= MAX_COLUMNS + BIN - 1 ? bin_tiles(params, one, tiles_x) : 0u;
     /* hd_pic_split: the plain tiles by their own small shader (the first picture, before it loads, unsplit) */
     const int split_mode = khdays_switch_settings()->hd_pic_split;
-    uint32_t split_lean = 0;
+    uint32_t split_lean = 0, split_walk = 0;
     const uint32_t split_words_n =
         nx.lean_ready && bin_words != 0u && (split_mode == 1 || (split_mode == 2 && nx.split_turn)) &&
                 !(params->backdrop_w != 0u && params->animated != 0u)
-            ? split_tiles(params, one, tiles_x, khdays_switch_settings()->hd_pic_walk, &split_lean)
+            ? split_tiles(params, one, tiles_x, nx.walk_ready, &split_lean, &split_walk)
             : 0u;
     const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
@@ -566,11 +586,12 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             to->fast = fast == 2 ? (uint32_t)nx.fast_turn : (uint32_t)(fast != 0);
         }
         to->split_lean = split_words_n != 0 ? only_shape_bytes / 4u + bin_words : 0u;
-        to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
-        to->walk = split_words_n != 0 && khdays_switch_settings()->hd_pic_walk ? 1u : 0u;
+        to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean + split_walk : 0u;
+        to->walk = split_walk != 0u ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
         if (split_words_n != 0) {
             nx.split_tiles += split_words_n;
             nx.split_lean_tiles += split_lean;
+            nx.split_walk_tiles += split_walk;
         }
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
@@ -637,9 +658,14 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, lean_shaders, 1);
                 dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_lean);
             }
-            if (split_words_n > split_lean) {
+            if (split_walk != 0) {
+                const DkShader *walk_shaders[] = {&nx.walk};
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, walk_shaders, 1);
+                dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_walk);
+            }
+            if (split_words_n > split_lean + split_walk) {
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, shaders, 1);
-                dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_words_n - split_lean);
+                dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_words_n - split_lean - split_walk);
             }
         } else {
             dkCmdBufDispatchCompute(nx.cmdbuf, (params->width + 7u) / 8u, (params->height + 7u) / 8u, 1);

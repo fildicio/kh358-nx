@@ -451,13 +451,13 @@ KO_FN uint ko_pixel_lean(float px, float py, uint i, uint rule, uint masters, fl
     return ko_rule(result, lower != 0u ? 1 : 0, rule, masters, px, half);
 }
 
-/* hd_pic_walk: the shapes onescreen_lean.comp's walk takes -- ko_pixel_at's steps for these flags alone (no
+/* hd_pic_walk: the shapes onescreen_walk.comp takes -- ko_pixel_at's steps for these flags alone (no
  * 3D, image, round, repeat or see-through effect), any count of them, keys, shrinking (the box filter's
- * taps) and over2d included. A tile whose every listed shape is of this class goes to the lean pass. */
+ * taps) and over2d included. A tile whose every listed shape is of this class goes to the walk pass. */
 #define KO_WALK_FLAGS (KOF_LOWER | KOF_MIRROR_X | KOF_MIRROR_Y | KOF_FORCE | KOF_WEIGHT | KOF_DIM)
 
 /* ko_pixel_fast for a tile whose shapes are all of KO_WALK_FLAGS' class: the same steps, in the same order,
- * with the branches those flags never take left out (onescreen_lean.comp.glsl's ko_pixel_walk is this,
+ * with the branches those flags never take left out (onescreen_walk.comp.glsl's ko_pixel_walk is this,
  * line for line; port/tests/onescreen_test.c checks it gives ko_pixel's texel). */
 KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, uint shape_count, uint rule,
                          uint masters, float half, uint a_upper, uint over2d)

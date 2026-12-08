@@ -11,12 +11,6 @@ layout(binding = 0, std430) readonly buffer type_ByteAddressBuffer
     uint _m0[];
 } shapes;
 
-// the colour keys (hd_pic_walk's shapes may have some), as onescreen.comp's `keys`
-layout(binding = 1, std430) readonly buffer keys
-{
-    uint _m0[];
-} keys_1;
-
 layout(binding = 0, std140) uniform type_Params
 {
     uint scale;
@@ -63,7 +57,6 @@ layout(binding = 0, std140) uniform type_Params
     uint unused7; // hd_2d_text: bit 1 the upper's text, bit 2 the lower's
     uint split_lean; // the lean tiles' list (x | y << 16 each), words in `shapes`
     uint split_full;
-    uint walk; // hd_pic_walk: the lean tiles may list any count of KO_WALK_FLAGS' shapes (ko_pixel_walk)
 } Params;
 
 layout(binding = 0, r32ui) uniform readonly uimage2D color3d;
@@ -441,227 +434,6 @@ uint ko_pixel_lean(float px, float py, uint i, float half_x, uvec2 id)
     return ko_rule(result, lower != 0u ? 1 : 0, px, half_x);
 }
 
-// --- hd_pic_walk: onescreen.h's ko_pixel_walk, line for line -----------------------------------------------
-uint ko_channel(uint c, uint n)
-{
-    return (c >> (8u * n)) & 255u;
-}
-
-uint ko_mix(uint c, uint d, float w)
-{
-    uint acc = 0u;
-    for (uint n = 0u; n < 3u; ++n)
-    {
-        float v = float(ko_channel(c, n)) * (1.0 - w) + float(ko_channel(d, n)) * w;
-        acc |= uint(v < 0.0 ? 0.0 : v > 255.0 ? 255.0 : v + 0.5) << (8u * n);
-    }
-    return acc;
-}
-
-uint ko_bgr555(uint c)
-{
-    return (ko_channel(c, 0u) >> 3u) | ((ko_channel(c, 1u) >> 3u) << 5u) | ((ko_channel(c, 2u) >> 3u) << 10u);
-}
-
-float ko_clamp01(float v)
-{
-    return v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
-}
-
-float ko_clampf(float v, float lo, float hi)
-{
-    return v < lo ? lo : v > hi ? hi : v;
-}
-
-float ko_weight(uint i, float px, float py)
-{
-    float weight = shape_float(i, 13u);
-    float f0 = shape_float(i, 9u), f1 = shape_float(i, 10u);
-    float f2 = shape_float(i, 11u), f3 = shape_float(i, 12u);
-    float left = f0 == 0.0 ? 1.0 : ko_clamp01((px - shape_float(i, 5u)) / f0);
-    float top = f1 == 0.0 ? 1.0 : ko_clamp01((py - shape_float(i, 6u)) / f1);
-    float right = f2 == 0.0 ? 1.0 : ko_clamp01((shape_float(i, 7u) - px) / f2);
-    float bottom = f3 == 0.0 ? 1.0 : ko_clamp01((shape_float(i, 8u) - py) / f3);
-    weight *= (left < right ? left : right) * (top < bottom ? top : bottom);
-    return weight;
-}
-
-uint ko_taps(float scale)
-{
-    return scale > 0.0 && scale < 1.0 ? uint(1.0 / scale + 0.999) : 1u;
-}
-
-// the tile's `count` shapes from `first` in its list (every one of KO_WALK_FLAGS' class: lower, mirror x/y,
-// force, weight, dim -- no 3D, image, round, repeat or see-through), its ground read lazily
-uint ko_pixel_walk(float px, float py, float texel, uint first, uint count, float half_x, uvec2 id)
-{
-    uint x3d = 0u, under_backdrop = 0u;
-    uint have_x3d = 0u, have_backdrop = 0u, have_under = 0u;
-    uint under = 0u, result = 0u, result_set = 0u;
-    int from = -1;
-    for (uint n = 0u; n < count; ++n)
-    {
-        uint i = shapes._m0[first + n];
-        uint flags = shape_word(i, 0u);
-        float x1 = shape_float(i, 5u), y1 = shape_float(i, 6u);
-        float x2 = shape_float(i, 7u), y2 = shape_float(i, 8u);
-        float sx = shape_float(i, 16u), sy = shape_float(i, 17u);
-        float w = shape_float(i, 3u), h = shape_float(i, 4u);
-        float fx, fy, ax, ay = 0.0, bx = 0.0, by;
-        uint colour;
-        if (!(px >= x1 && px <= x2 && py >= y1 && py <= y2))
-        {
-            continue;
-        }
-        fx = (px - x1) / sx;
-        fy = (py - y1) / sy;
-        ax = texel / sx;
-        by = texel / sy;
-        if ((flags & 0x4u) != 0u)
-        {
-            fx = w - fx;
-            ax = -ax;
-        }
-        if ((flags & 0x8u) != 0u)
-        {
-            fy = h - fy;
-            by = -by;
-        }
-        {
-            uint nx = ko_taps(sx), ny = ko_taps(sy);
-            uint lower = (flags & 1u) != 0u ? 1u : 0u;
-            uint from_a = (lower != 0u) == (Params.a_upper == 0u) ? 1u : 0u;
-            float src_x = shape_float(i, 1u), src_y = shape_float(i, 2u);
-            float sum0 = 0.0, sum1 = 0.0, sum2 = 0.0;
-            uint shown_count = 0u;
-            uint key_first = shape_word(i, 14u), key_count = shape_word(i, 15u);
-            for (uint j = 0u; j < nx; ++j)
-            {
-                for (uint m = 0u; m < ny; ++m)
-                {
-                    float u = (float(j) + 0.5) / float(nx) - 0.5, v = (float(m) + 0.5) / float(ny) - 0.5;
-                    float qx = fx + u * ax + v * bx, qy = fy + u * ay + v * by;
-                    uint got, shown, c;
-                    if (nx * ny > 1u)
-                    {
-                        qx = ko_clampf(qx, 0.0, w - 0.001);
-                        qy = ko_clampf(qy, 0.0, h - 0.001);
-                    }
-                    got = source_at(lower, src_x + qx, src_y + qy);
-                    shown = (flags & 0x100u) != 0u || (got >> 24u) != 0u ? 1u : 0u;
-                    for (uint k = 0u; k < key_count; ++k)
-                    {
-                        if (ko_bgr555(got) == keys_1._m0[key_first + k])
-                        {
-                            shown = 0u;
-                        }
-                    }
-                    if (shown != 0u)
-                    {
-                        if (from_a != 0u && (got >> 24u) != 0u)
-                        {
-                            if (have_x3d == 0u)
-                            {
-                                x3d = x3d_at(id);
-                                have_x3d = 1u;
-                            }
-                            c = ko_over3d(got, x3d);
-                        }
-                        else
-                        {
-                            c = got & 0xffffffu;
-                        }
-                        ++shown_count;
-                    }
-                    else
-                    {
-                        if (have_under == 0u)
-                        {
-                            if (have_x3d == 0u)
-                            {
-                                x3d = x3d_at(id);
-                                have_x3d = 1u;
-                            }
-                            if (have_backdrop == 0u)
-                            {
-                                under_backdrop = backdrop_at(id);
-                                have_backdrop = 1u;
-                            }
-                            under = ((x3d >> 24u) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
-                            have_under = 1u;
-                        }
-                        c = under;
-                    }
-                    sum0 += float(ko_channel(c, 0u));
-                    sum1 += float(ko_channel(c, 1u));
-                    sum2 += float(ko_channel(c, 2u));
-                }
-            }
-            if (shown_count == 0u)
-            {
-                continue;
-            }
-            {
-                float nn = float(nx * ny);
-                colour = uint(sum0 / nn + 0.5) | (uint(sum1 / nn + 0.5) << 8u) | (uint(sum2 / nn + 0.5) << 16u);
-            }
-        }
-        if ((flags & 0x4000u) != 0u)
-        {
-            colour = ko_mix(0u, colour, shape_float(i, 13u));
-        }
-        if ((flags & 0x800u) != 0u)
-        {
-            float weight = ko_weight(i, px, py);
-            if (have_under == 0u)
-            {
-                if (have_x3d == 0u)
-                {
-                    x3d = x3d_at(id);
-                    have_x3d = 1u;
-                }
-                if (have_backdrop == 0u)
-                {
-                    under_backdrop = backdrop_at(id);
-                    have_backdrop = 1u;
-                }
-                under = ((x3d >> 24u) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
-                have_under = 1u;
-            }
-            colour = ko_mix(under, colour, weight);
-        }
-        result = colour;
-        result_set = 1u;
-        from = (flags & 1u) != 0u ? 1 : 0;
-        if (Params.over2d != 0u)
-        {
-            if (have_x3d == 0u)
-            {
-                x3d = x3d_at(id);
-                have_x3d = 1u;
-            }
-            if (((x3d >> 25u) & 1u) != 0u)
-            {
-                result = ko_mix(result, x3d & 0xffffffu, float((x3d >> 26u) & 31u) / 31.0);
-            }
-        }
-        break;
-    }
-    if (result_set == 0u)
-    {
-        if (have_x3d == 0u)
-        {
-            x3d = x3d_at(id);
-        }
-        if (have_backdrop == 0u)
-        {
-            under_backdrop = backdrop_at(id);
-        }
-        result = ((x3d >> 24u) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
-    }
-    return ko_rule(result, from, px, half_x);
-}
-
 void main()
 {
     uint entry = shapes._m0[Params.split_lean + gl_WorkGroupID.z];
@@ -677,9 +449,7 @@ void main()
     uint count = Params.lists + shapes._m0[Params.lists + tile + 1u] - first;
     float px = (float(id.x) + 0.5) / float(Params.scale), py = (float(id.y) + 0.5) / float(Params.scale);
     float half_x = float(Params.width) / float(Params.scale) / 2.0;
-    uint c = count == 0u        ? ko_ground(px, half_x, id)
-             : Params.walk != 0u ? ko_pixel_walk(px, py, 1.0 / float(Params.scale), first, count, half_x, id)
-                                 : ko_pixel_lean(px, py, shapes._m0[first], half_x, id);
+    uint c = count == 0u ? ko_ground(px, half_x, id) : ko_pixel_lean(px, py, shapes._m0[first], half_x, id);
     imageStore(out_picture, ivec2(id), vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0,
                                              float((c >> 16u) & 255u) / 255.0, 1.0));
 }

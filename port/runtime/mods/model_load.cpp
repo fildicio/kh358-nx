@@ -1423,6 +1423,8 @@ void box_meshes(Model &model)
                 mesh.chunks.push_back(chunk);
             }
         }
+        if (khdays_host_cull_frustum() != 0)
+            build_cells(mesh);
         mesh.drawn_triangles = 0;
         for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
             uint32_t attr = 0;
@@ -1608,6 +1610,65 @@ void log_loaded(const Model *model, const Loading &loading, std::size_t vertices
     }
 }
 } // namespace
+
+void build_cells(Mesh &mesh)
+{
+    mesh.cells.clear();
+    mesh.cell_triangles.clear();
+    const std::uint32_t triangles = static_cast<std::uint32_t>(mesh.indices.size() / 3);
+    if (!mesh.boxed || triangles < 4 * Mesh::kChunkTriangles)
+        return;
+    // each triangle's centre, then the triangles split at the median of the longest side of their centres'
+    // box, again and again, until a run holds at most kChunkTriangles: cells of neighbouring triangles
+    std::vector<std::array<float, 3>> centre(triangles);
+    for (std::uint32_t t = 0; t < triangles; ++t)
+        for (std::size_t c = 0; c < 3; ++c)
+            centre[t][c] = (mesh.vertices[mesh.indices[t * 3]].position[c] +
+                            mesh.vertices[mesh.indices[t * 3 + 1]].position[c] +
+                            mesh.vertices[mesh.indices[t * 3 + 2]].position[c]) /
+                           3.0F;
+    mesh.cell_triangles.resize(triangles);
+    for (std::uint32_t t = 0; t < triangles; ++t)
+        mesh.cell_triangles[t] = t;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> todo{{0, triangles}};
+    while (!todo.empty()) {
+        const auto [first, count] = todo.back();
+        todo.pop_back();
+        auto *at = mesh.cell_triangles.data() + first;
+        if (count > Mesh::kChunkTriangles) {
+            std::array<float, 3> lo{1e30F, 1e30F, 1e30F}, hi{-1e30F, -1e30F, -1e30F};
+            for (std::uint32_t i = 0; i < count; ++i)
+                for (std::size_t c = 0; c < 3; ++c) {
+                    lo[c] = std::fmin(lo[c], centre[at[i]][c]);
+                    hi[c] = std::fmax(hi[c], centre[at[i]][c]);
+                }
+            std::size_t axis = 0;
+            for (std::size_t c = 1; c < 3; ++c)
+                if (hi[c] - lo[c] > hi[axis] - lo[axis])
+                    axis = c;
+            const std::uint32_t half = count / 2;
+            std::nth_element(at, at + half, at + count, [&](std::uint32_t a, std::uint32_t b) {
+                return centre[a][axis] < centre[b][axis] || (centre[a][axis] == centre[b][axis] && a < b);
+            });
+            todo.push_back({first, half});
+            todo.push_back({first + half, count - half});
+            continue;
+        }
+        Mesh::Chunk cell;
+        cell.first = first;
+        cell.count = count;
+        cell.low = cell.high = mesh.vertices[mesh.indices[at[0] * 3]].position;
+        for (std::uint32_t i = 0; i < count; ++i)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const auto &p = mesh.vertices[mesh.indices[at[i] * 3 + k]].position;
+                for (std::size_t c = 0; c < 3; ++c) {
+                    cell.low[c] = std::fmin(cell.low[c], p[c]);
+                    cell.high[c] = std::fmax(cell.high[c], p[c]);
+                }
+            }
+        mesh.cells.push_back(cell);
+    }
+}
 
 bool imported(const std::string &path, const std::string &name)
 {

@@ -99,6 +99,11 @@ int khdays_host_gpu_skin_guard(void);
  * leaves out its runs of triangles whose box lies wholly past a view side before placing their vertices on the
  * CPU (model_parts.h Mesh::chunks). 0 everywhere but the Switch's settings. */
 int khdays_host_gpu_skin_chunks(void);
+/* [graphics] cull_frustum (the Switch's): 1 when a mod's meshes, their place-grouped cells (model_parts.h
+ * Mesh::cells) and triangles are left out past the view's true planes plus a small margin (model_parts.h
+ * kFrustumMargin) and its near plane, instead of past twice the view's sides alone. 0 everywhere but the
+ * Switch's settings. */
+int khdays_host_cull_frustum(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
 /* A model's meshes gone (a room preloaded and dropped over its cap, room_preload.cpp): their

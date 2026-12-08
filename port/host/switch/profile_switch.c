@@ -168,6 +168,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_skin_static: a room's meshes skin on the CPU until the Switch tries the kernel on them */
     0,   /* gpu_skin_guard: triangles crossing the view's sides clipped on the CPU until the Switch tries it */
     0,   /* gpu_skin_chunks: every corner of a split mesh placed until the Switch tries the chunk boxes */
+    0,   /* cull_frustum: mod meshes left out past twice the view's sides until the Switch tries the true planes */
     0,   /* room_preload: each room built when the game first draws it, as before, until the Switch tries them ahead */
     0,   /* hd_pic_walk: the HUD's shrunk shapes take the full picture shader until the Switch times the lean walk */
     0,   /* gpu_skin_needed: skin.comp lights every corner, as before, until the Switch times skin_lean.comp */
@@ -290,8 +291,9 @@ static const char settings_default_file[] =
     "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
-    "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"    "gpu_skin_needed = off  # on (with gpu_skinning): the GPU skin kernel lights only the triangles that can be drawn (not facing away, not wholly off the screen), a smaller kernel; the same picture; off: every corner skinned and lit\n"
-
+    "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"
+    "cull_frustum = off     # on: a mod's room pieces, their parts grouped by place and their triangles are left out when wholly off the screen (its true sides plus 10%) or behind the camera, before the GPU skins or draws them (the same picture, fewer triangles); off: only what lies past twice the screen's width or height\n"
+    "gpu_skin_needed = off  # on (with gpu_skinning): the GPU skin kernel lights only the triangles that can be drawn (not facing away, not wholly off the screen), a smaller kernel; the same picture; off: every corner skinned and lit\n"
     "room_preload = off    # on: a world a mod replaces entered (Twilight Town), its other replaced rooms built on the worker one at a time before the game asks for them -- and, with room_prefetch, their PNGs beside a .kbc not opened at import either (the .kbc's own size stands; a re-staged PNG is no longer caught by the size check); off: each room built when the game first draws it\n"
     "room_cache = off      # on: a mod's glTF model (Twilight Town's rooms) kept beside it as <file>.kmc the first time it loads (its pictures' .kbc blocks and the texels of the few PNGs it decodes in it too; or made on the Mac: stage-switch-mods.py --room-cache) and read back in one read after, no picture opened -- the room built in a fraction of the time; a changed model file is noticed and read again (delete the .kmc files after re-staging only pictures); needs room_prefetch and hd_bc as the .kmc was made with; off: every model file parsed and every picture opened at each load\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
@@ -707,6 +709,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu_skin_guard);
     } else if (strcasecmp(key, "gpu_skin_chunks") == 0) {
         read_switch(key, value, &settings.gpu_skin_chunks);
+    } else if (strcasecmp(key, "cull_frustum") == 0) {
+        read_switch(key, value, &settings.cull_frustum);
     } else if (strcasecmp(key, "room_preload") == 0) {
         read_switch(key, value, &settings.room_preload);
     } else if (strcasecmp(key, "hd_pic_walk") == 0) {

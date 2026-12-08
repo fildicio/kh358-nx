@@ -262,6 +262,86 @@ unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side
     return left;
 }
 
+CullFrustum cull_frustum(float side_x, float side_y)
+{
+    // side_x = KHDAYS_G3D_CULL_MARGIN * widen, side_y = KHDAYS_G3D_CULL_MARGIN (khdays_g3d_mod_cull_sides)
+    const float grow = 1.0F + kFrustumMargin;
+    return {side_x / KHDAYS_G3D_CULL_MARGIN * grow, side_y / KHDAYS_G3D_CULL_MARGIN * grow, grow};
+}
+
+unsigned frustum_past(const CullFrustum &f, float x, float y, float z, float w)
+{
+    // each a linear half-space (homogeneous: no division by w), so a box or a triangle whose corners all lie
+    // past one lies wholly past it; none meets the clip volume, whatever the sign of w (kx >= widen, ky and
+    // kz >= 1: a point within the volume has w >= 0 and then lies inside each)
+    return (x > f.kx * w ? 1u : 0u) | (x < -f.kx * w ? 2u : 0u) | (y > f.ky * w ? 4u : 0u) |
+           (y < -f.ky * w ? 8u : 0u) | (z + f.kz * w < 0.0F ? 16u : 0u);
+}
+
+unsigned box_frustum_past(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                          const std::array<float, 3> &high, const CullFrustum &f)
+{
+    unsigned past = 0x1fu;
+    for (std::size_t c = 0; c < 8 && past != 0; ++c) {
+        const auto p = point(s, {(c & 1) != 0 ? high[0] : low[0], (c & 2) != 0 ? high[1] : low[1],
+                                 (c & 4) != 0 ? high[2] : low[2]});
+        past &= frustum_past(f, proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
+                             proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
+                             proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14],
+                             proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15]);
+    }
+    return past;
+}
+
+unsigned mark_cells(const Mesh &mesh, const Mat &s, const Mat &proj, const CullFrustum &f,
+                    std::vector<unsigned char> &need, std::vector<unsigned char> &past,
+                    std::vector<unsigned char> *cell_left)
+{
+    unsigned left = 0;
+    need.assign(mesh.vertices.size(), 0);
+    past.assign(mesh.vertices.size(), 0);
+    if (cell_left != nullptr)
+        cell_left->assign(mesh.cells.size(), 0);
+    for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
+        const Mesh::Chunk &cell = mesh.cells[c];
+        const unsigned planes = box_frustum_past(s, proj, cell.low, cell.high, f);
+        const std::uint32_t *t = mesh.cell_triangles.data() + cell.first;
+        left += planes != 0 ? 1u : 0u;
+        if (cell_left != nullptr)
+            (*cell_left)[c] = planes != 0 ? 1 : 0;
+        for (std::uint32_t i = 0; i < cell.count; ++i)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const std::uint32_t v = mesh.indices[static_cast<std::size_t>(t[i]) * 3 + k];
+                if (planes == 0)
+                    need[v] = 1;
+                else
+                    past[v] = static_cast<unsigned char>(past[v] | planes);
+            }
+    }
+    return left;
+}
+
+// cull_frustum: the planes a whole mesh lies past, under the joint boxes' skins as gpu_safe_box reads them (every
+// skinned vertex is a convex mix of points within its joints' transformed boxes, and a half-space is convex)
+static unsigned mesh_frustum_past(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned,
+                                  const Mat &proj, const CullFrustum &f)
+{
+    if (mesh.sky != 0)
+        return 0; // a sky's vertices are turned, not moved (skin_blend): its boxes say nothing of where it is
+    if (mesh.boxed)
+        return box_frustum_past(mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned, proj, mesh.box_low,
+                                mesh.box_high, f);
+    if (!mesh.weights_ok || mesh.joint_boxes.empty())
+        return 0;
+    unsigned past = 0x1fu;
+    for (const Mesh::JointBox &box : mesh.joint_boxes) {
+        past &= box_frustum_past(box.joint < skin.size() ? skin[box.joint] : unskinned, proj, box.low, box.high, f);
+        if (past == 0)
+            break;
+    }
+    return past;
+}
+
 static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
                          float side_x, float side_y, bool guard)
 {
@@ -690,7 +770,8 @@ static void skin_clip(const Mat &proj, const std::array<float, 3> &p, KhdaysG3dC
  * the reference the kernel is checked against and the fallback for shadows, clip volumes and [graphics] gpu3d off. */
 static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
                           std::vector<KhdaysG3dClipVertex> &clip, std::vector<unsigned char> &clip_past, bool cull,
-                          float side_x, float side_y, const KhdaysG3dMaterial &material, bool lit,
+                          float side_x, float side_y, const CullFrustum *frustum, const KhdaysG3dMaterial &material,
+                          bool lit,
                           const float unlit_rgb[3], const std::array<float, 2> &offset, float tex_w, float tex_h,
                           std::size_t from, std::size_t to)
 {
@@ -700,8 +781,10 @@ static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const 
         skin_blend(mesh, skin, unskinned, v, lit, p, nrm);
         KhdaysG3dClipVertex &o = clip[i];
         skin_clip(proj, p, o);
-        clip_past[i] =
-            cull ? static_cast<unsigned char>(khdays_g3d_mod_past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
+        clip_past[i] = !cull ? 0
+                       : frustum != nullptr
+                           ? static_cast<unsigned char>(frustum_past(*frustum, o.x, o.y, o.z, o.w))
+                           : static_cast<unsigned char>(khdays_g3d_mod_past_sides(o.x, o.y, o.w, side_x, side_y));
         float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
         if (lit) {
             const float ln = length(nrm);
@@ -736,6 +819,7 @@ struct FullRows {
     float tex_w, tex_h;
     bool cull;
     float side_x, side_y;
+    const CullFrustum *frustum; // cull_frustum's planes, nullptr off
 };
 static std::vector<std::uint8_t> full_row_done; // one byte a vertex: its full row is in `clip` already
 static void full_row_one(void *ctx, std::int32_t vertex)
@@ -745,8 +829,8 @@ static void full_row_one(void *ctx, std::int32_t vertex)
         return;
     full_row_done[i] = 1;
     const FullRows &f = *static_cast<const FullRows *>(ctx);
-    skin_vertices(*f.mesh, *f.skin, *f.unskinned, *f.proj, clip, clip_past, f.cull, f.side_x, f.side_y, material,
-                  f.lit, f.unlit_rgb, *f.offset, f.tex_w, f.tex_h, i, i + 1);
+    skin_vertices(*f.mesh, *f.skin, *f.unskinned, *f.proj, clip, clip_past, f.cull, f.side_x, f.side_y, f.frustum,
+                  material, f.lit, f.unlit_rgb, *f.offset, f.tex_w, f.tex_h, i, i + 1);
 }
 
 void draw(Model &m)
@@ -1398,6 +1482,9 @@ void draw(Model &m)
     float side_x = 0.0F, side_y = 0.0F;
     const int sides = khdays_g3d_mod_cull_sides(&side_x, &side_y);
     const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 && sides != 0;
+    // cull_frustum: the view's true sides (plus kFrustumMargin) and its near plane instead of twice the sides
+    const CullFrustum planes = cull_frustum(side_x, side_y);
+    const CullFrustum *planes_on = cull && khdays_host_cull_frustum() != 0 ? &planes : nullptr;
     std::size_t left_out = 0;
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
@@ -1418,9 +1505,10 @@ void draw(Model &m)
             attr = (attr & ~(31u << 16)) | (31u << 16);
         // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's
         // pieces behind and beside the camera)
-        if (cull && mesh.boxed) {
+        if (cull && (mesh.boxed || planes_on != nullptr)) {
             const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
-            if (box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x, side_y) != 0) {
+            if (planes_on != nullptr ? mesh_frustum_past(mesh, skin, unskinned, proj, planes) != 0
+                                     : box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x, side_y) != 0) {
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
@@ -1439,8 +1527,8 @@ void draw(Model &m)
         }
         // each vertex alone (its skin, place and light): the pieces split with the game's helper thread
         const auto place = [&](std::size_t from, std::size_t to) {
-            skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, material, lit, unlit_rgb,
-                          offset, tex_w, tex_h, from, to);
+            skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, planes_on, material, lit,
+                          unlit_rgb, offset, tex_w, tex_h, from, to);
         };
         // GPU skinning (host.h): a mesh whose state needs no CPU row (g3d.h khdays_g3d_mod_skinned_ok) and
         // whose every vertex's place is inside the safe box (gpu_safe_box: the kernel's finished rows are
@@ -1502,6 +1590,23 @@ void draw(Model &m)
                                         static_cast<int32_t>(mesh.vertices.size()),
                                         static_cast<int32_t>(mesh.indices.size() / 3), viewport, draw_attr);
         };
+        // cull_frustum: the mesh's place-grouped cells tested before the kernel is asked: every cell past a plane
+        // leaves the whole mesh out (no rows skinned, no triangle drawn), and a cell past one is not drawn from
+        // the kernel's rows (the whole mesh's records below) nor are its corners placed (the partial path's)
+        static std::vector<unsigned char> chunk_need, chunk_past, cell_left;
+        const bool celled = planes_on != nullptr && wants && !validate && !mesh.cells.empty();
+        if (celled) {
+            const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+            const unsigned cells_left = mark_cells(mesh, s, proj, planes, chunk_need, chunk_past, &cell_left);
+            gpu_gates.chunks_left += cells_left;
+            gpu_gates.chunks += static_cast<unsigned>(mesh.cells.size());
+            if (cells_left == mesh.cells.size()) {
+                khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
+                ++left_out;
+                ++gpu_gates.left;
+                continue;
+            }
+        }
         std::int32_t gpu_rows = 0, sent_rows = 0;
         if (wants && !validate)
             sent_rows = gpu_rows = send(nullptr);
@@ -1516,9 +1621,9 @@ void draw(Model &m)
             // corners are placed. A corner only such runs use takes the sides their boxes lie past (each is
             // a side it truly lies past: it is inside those boxes), so its triangles are still classified
             // wholly past a side, with the same skips and ordinal places, and its slim row is never read
-            const bool chunked = cull && mesh.boxed && !mesh.chunks.empty() && khdays_host_gpu_skin_chunks() != 0;
-            static std::vector<unsigned char> chunk_need, chunk_past;
-            if (chunked) {
+            const bool chunked =
+                celled || (cull && mesh.boxed && !mesh.chunks.empty() && khdays_host_gpu_skin_chunks() != 0);
+            if (chunked && !celled) {
                 const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
                 gpu_gates.chunks_left += mark_chunks(mesh, s, proj, side_x, side_y, chunk_need, chunk_past);
                 gpu_gates.chunks += static_cast<unsigned>(mesh.chunks.size());
@@ -1533,9 +1638,12 @@ void draw(Model &m)
                     std::array<float, 3> p{}, nrm{};
                     skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
                     skin_clip(proj, p, clip[i]);
-                    clip_past[i] = cull ? static_cast<unsigned char>(khdays_g3d_mod_past_sides(
-                                              clip[i].x, clip[i].y, clip[i].w, side_x, side_y))
-                                        : 0;
+                    clip_past[i] = !cull ? 0
+                                   : planes_on != nullptr
+                                       ? static_cast<unsigned char>(
+                                             frustum_past(planes, clip[i].x, clip[i].y, clip[i].z, clip[i].w))
+                                       : static_cast<unsigned char>(khdays_g3d_mod_past_sides(
+                                             clip[i].x, clip[i].y, clip[i].w, side_x, side_y));
                 }
             };
             khdays_split(
@@ -1554,7 +1662,7 @@ void draw(Model &m)
             full_row_done.assign(mesh.vertices.size(), 0);
             const FullRows full{&mesh,   &skin,    &unskinned, &proj,      lit,
                                 unlit_rgb, &offset, tex_w,     tex_h,      cull,
-                                side_x,   side_y};
+                                side_x,   side_y,  planes_on};
             KhdaysG3dModPartial made{};
             khdays_g3d_mod_skinned_partial(clip.data(), clip_past.data(), mesh.indices.data(), tri_attrs.data(),
                                            static_cast<std::int32_t>(mesh.indices.size() / 3), gpu_rows, side_x,
@@ -1607,10 +1715,27 @@ void draw(Model &m)
                     const_cast<void *>(static_cast<const void *>(&slim)), static_cast<int>(mesh.vertices.size()),
                     256);
             }
+            // cull_frustum: a triangle of a cell past a plane (its corners all past it, so the CPU's path would
+            // leave it out too) takes its place in the ordinal stream and no record
+            static std::vector<unsigned char> cell_out;
+            if (celled) {
+                cell_out.assign(mesh.indices.size() / 3, 0);
+                for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
+                    if (cell_left[c] == 0)
+                        continue;
+                    const std::uint32_t *tri = mesh.cell_triangles.data() + mesh.cells[c].first;
+                    for (std::uint32_t i = 0; i < mesh.cells[c].count; ++i)
+                        cell_out[tri[i]] = 1;
+                }
+            }
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
                 if (!triangle_attr(mesh, t, attr, tri_attr))
                     continue;
+                if (celled && cell_out[t / 3] != 0) {
+                    khdays_g3d_mod_skip(tri_attr, 1);
+                    continue;
+                }
                 float ymin = 0.0f, ymax = 192.0f;
                 if (keys_needed) {
                     const KhdaysG3dClipVertex corner[3] = {clip[mesh.indices[t]], clip[mesh.indices[t + 1]],

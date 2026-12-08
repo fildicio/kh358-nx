@@ -91,6 +91,11 @@ target_include_directories(khdays-lua PUBLIC "${lua_SOURCE_DIR}/src")
 # ufbx, as it is: third-party, not held to the port's warnings.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fetch_ufbx.cmake")
 add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
+# meshoptimizer, as it is: third-party, not held to the port's warnings (the mod models' LOD,
+# ../runtime/mods/model_lod.cpp; third_party/meshoptimizer/VENDOR.md).
+add_library(khdays-meshopt STATIC
+    ../../third_party/meshoptimizer/src/simplifier.cpp
+    ../../third_party/meshoptimizer/src/vfetchoptimizer.cpp)
 
 # --- The menu's font and the pads' button icons, embedded exactly as the PC build does ---
 # ImGui's archive for the menu font only (its own build is the settings menu's, not the Switch's).
@@ -527,6 +532,7 @@ add_executable(khdays_nro
     ../runtime/mods/installed.c
     ../runtime/mods/models.cpp
     ../runtime/mods/model_load.cpp
+    ../runtime/mods/model_lod.cpp       # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     ../runtime/mods/model_bones.cpp
     ../runtime/mods/model_kh2_motions.cpp
     ../runtime/mods/model_own_skeleton.cpp
@@ -744,7 +750,7 @@ endif()
 # (built --enable-gpl; THIRD_PARTY_NOTICES.md). Its whole static closure, in one linker group: the
 # pieces it was built with depend on each other both ways (freetype and harfbuzz)
 target_link_libraries(khdays_nro PRIVATE
-    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
+    khdays-ufbx khdays-meshopt khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
     -Wl,--start-group avformat avcodec swresample avutil dav1d ass fribidi harfbuzz freetype png16 z bz2 -Wl,--end-group
     m

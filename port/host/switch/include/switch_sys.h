@@ -208,6 +208,9 @@ typedef struct {
                              (khdays_g3d_mod_skinned_keys) so the sort at SwapBuffers is exactly the CPU path's;
                              0: translucent meshes skin on the CPU as always. Never on while the character shadows
                              capture (character_shadow.c) -- those need the CPU polygons' positions */
+    int mod_lod;          /* mod_lod: 0 off, else the percent of each skinned mod mesh's triangles kept when the
+                             model is built (model_lod.cpp, meshoptimizer): the skin loop costs per vertex;
+                             rooms' and static meshes are never simplified. settings.ini's 75 or 50 */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

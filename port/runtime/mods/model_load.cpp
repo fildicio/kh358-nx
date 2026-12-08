@@ -1,6 +1,7 @@
 // A mod's model loaded: its file's meshes, joints and textures, fitted to the game's skeleton.
 
 #include "model_parts.h"
+#include "model_lod.h"
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_empty_fallback(void); /* profile_switch.c: settings.ini empty_fallback */
 #endif
@@ -1572,6 +1573,12 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
         khdays_log("models: %s: bones.txt's `held %s` names no joint of the model, so the weapon stays where the game "
                    "draws it; name the joint the weapon's mesh follows",
                    name.c_str(), model->held_name.c_str());
+    /* mod_lod (settings.ini, default off): the skinned meshes simplified and the vertices no
+     * triangle keeps compacted out (model_lod.cpp) -- here, after every step that reads the meshes
+     * as authored (hide, cuffs, align, hands; they store positions, never a vertex number) and
+     * before box_meshes, whose boxes must cover what is drawn. On the worker with the rest. */
+    if (const int lod = mod_lod_percent(); lod > 0)
+        apply_mod_lod(*model, name, lod);
     box_meshes(*model); // last: the meshes as they are drawn
     laps.lap("boxes");
     return model;

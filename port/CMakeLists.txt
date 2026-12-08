@@ -76,6 +76,12 @@ FetchContent_MakeAvailable(cgltf)
 # assets/src/fbx.cpp.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../assets/fetch_ufbx.cmake")
 
+# meshoptimizer, as it is: third-party, not held to the port's warnings (the mod models' LOD,
+# runtime/mods/model_lod.cpp; third_party/meshoptimizer/VENDOR.md).
+add_library(khdays-meshopt STATIC
+    ../third_party/meshoptimizer/src/simplifier.cpp
+    ../third_party/meshoptimizer/src/vfetchoptimizer.cpp)
+
 # FLAC for the replaced sounds (mods/<Mod>/sounds): dr_flac, one header, at
 # the commit THIRD_PARTY_NOTICES.md records. Only its source is wanted
 # (SOURCE_SUBDIR names no directory, so nothing of it is built).
@@ -744,6 +750,7 @@ add_executable(khdays-native
     runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
     runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
+    runtime/mods/model_lod.cpp          # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt
     runtime/mods/model_kh2_motions.cpp  # ... a KH2 model's own motions
     runtime/mods/model_own_skeleton.cpp # ... a mod's character's own skeleton
@@ -906,7 +913,7 @@ target_compile_options(khdays-native PRIVATE
 # Media Foundation (host/movies/movie_hd_win.c): Windows' own libraries.
 # ufbx, as it is: third-party, not held to the port's warnings.
 add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
-target_link_libraries(khdays-native PRIVATE khdays-ufbx)
+target_link_libraries(khdays-native PRIVATE khdays-ufbx khdays-meshopt)
 target_link_libraries(khdays-native PRIVATE khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai)
 target_link_libraries(khdays-native PRIVATE khdays-gfx khdays-gpu khdays-sound khdays-host-input SDL3::SDL3 dbghelp winmm delayimp
                       mfplat mfreadwrite mfuuid ole32 ws2_32 iphlpapi advapi32 winhttp dwmapi)

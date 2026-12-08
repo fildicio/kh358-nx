@@ -158,6 +158,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_screen_rows: the elements by their screen rows (with gpu2d_split), off until the Switch tries it */
     0,   /* hd_bc: the mod textures' BC blocks off until the bench measures it (staged .kbc beside the PNGs) */
     0,   /* gpu2d_hoists: the walks' per-dot work once per dot (with gpu2d_split), off until the Switch times it */
+    0,   /* lean_memory: the flat 1 GiB window until the lean one is tried on the Switch */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -224,6 +225,7 @@ static const char settings_default_file[] =
     "gpu2d_split = off       # on: the 2D's pixels pass composed one DS dot a thread and the elements' five walks merged into one (the same picture bit for bit; test: faster?); ab: on and off in turn every 300 frames, each timed in the log; off: today's per-pixel compose\n"
     "gpu2d_screen_rows = off # on (with gpu2d_split): a place visits only the elements whose rows reach its output row (the row lists' screen side); ab: on and off in turn every 300 frames, each timed in the log's gpu2d line (with gpu2d_split = ab the two turn together -- gpu2d_split = on and this ab measures the masks); off: every place walks every element\n"
     "gpu2d_hoists = off      # on (with gpu2d_split): the layer walk, the OAM scan and the fold's plan capture their per-dot work once per dot, each place paying only what moves with it (the same picture bit for bit; the walks' per-place samples and marks unchanged); ab: on and off in turn every 300 frames, each timed in the log's gpu2d line; off: every place re-walks the dot\n"
+    "lean_memory = off      # on: the game's memory window holds only what the game uses (its heaps 64 + 128 MB): about 800 MB more free memory; off: one flat 1 GiB block\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
     "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
@@ -606,6 +608,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_screen_rows);
         }
+    } else if (strcasecmp(key, "lean_memory") == 0) {
+        read_switch(key, value, &settings.lean_memory);
     } else if (strcasecmp(key, "gpu2d_hoists") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_hoists = 2;

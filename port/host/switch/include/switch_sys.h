@@ -195,6 +195,8 @@ typedef struct {
                              their per-dot work once per dot (compose2d_split_hoists's KD_HOIST_*), each place
                              paying only what moves with it; ab: on and off in turn every 300 frames (the gpu2d
                              line says which); off: every place re-walks the dot */
+    int lean_memory;      /* 1: the game's memory window maps only the regions the game uses, its heaps 64 + 128 MB
+                             (memory_switch.c), about 800 MB more free; 0: one flat 1 GiB allocation */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

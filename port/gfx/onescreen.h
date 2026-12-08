@@ -451,4 +451,160 @@ KO_FN uint ko_pixel_lean(float px, float py, uint i, uint rule, uint masters, fl
     return ko_rule(result, lower != 0u ? 1 : 0, rule, masters, px, half);
 }
 
+/* hd_pic_walk: the shapes onescreen_lean.comp's walk takes -- ko_pixel_at's steps for these flags alone (no
+ * 3D, image, round, repeat or see-through effect), any count of them, keys, shrinking (the box filter's
+ * taps) and over2d included. A tile whose every listed shape is of this class goes to the lean pass. */
+#define KO_WALK_FLAGS (KOF_LOWER | KOF_MIRROR_X | KOF_MIRROR_Y | KOF_FORCE | KOF_WEIGHT | KOF_DIM)
+
+/* ko_pixel_fast for a tile whose shapes are all of KO_WALK_FLAGS' class: the same steps, in the same order,
+ * with the branches those flags never take left out (onescreen_lean.comp.glsl's ko_pixel_walk is this,
+ * line for line; port/tests/onescreen_test.c checks it gives ko_pixel's texel). */
+KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, uint shape_count, uint rule,
+                         uint masters, float half, uint a_upper, uint over2d)
+{
+    uint i;
+    uint x3d = 0u, under_backdrop = 0u;
+    uint have_x3d = 0u, have_backdrop = 0u, have_under = 0u;
+    uint under = 0u, result = 0u, result_set = 0u;
+    int from = -1;
+    for (i = 0u; i < shape_count; ++i) {
+        const uint flags = KO_SHAPE(i, KO_FLAGS);
+        const float x1 = ko_float(i, KO_DST_X1), y1 = ko_float(i, KO_DST_Y1);
+        const float x2 = ko_float(i, KO_DST_X2), y2 = ko_float(i, KO_DST_Y2);
+        const float sx = ko_float(i, KO_SCALE_X), sy = ko_float(i, KO_SCALE_Y);
+        const float w = ko_float(i, KO_SRC_W), h = ko_float(i, KO_SRC_H);
+        float fx, fy, ax, ay = 0.0f, bx = 0.0f, by;
+        uint colour;
+        if (!(px >= x1 && px <= x2 && py >= y1 && py <= y2)) {
+            continue;
+        }
+        fx = (px - x1) / sx;
+        fy = (py - y1) / sy;
+        ax = texel / sx;
+        by = texel / sy;
+#ifndef KO_WALK_SABOTAGE_MIRROR
+        if ((flags & KOF_MIRROR_X) != 0u) {
+            fx = w - fx;
+            ax = -ax;
+        }
+#endif
+        if ((flags & KOF_MIRROR_Y) != 0u) {
+            fy = h - fy;
+            by = -by;
+        }
+        {
+#ifndef KO_WALK_SABOTAGE_TAPS
+            const uint nx = ko_taps(sx), ny = ko_taps(sy);
+#else
+            const uint nx = 1u, ny = 1u;
+#endif
+            const uint lower = (flags & KOF_LOWER) != 0u ? 1u : 0u;
+            const uint from_a = (lower != 0u) == (a_upper == 0u) ? 1u : 0u;
+            const float src_x = ko_float(i, KO_SRC_X), src_y = ko_float(i, KO_SRC_Y);
+            float sum0 = 0.0f, sum1 = 0.0f, sum2 = 0.0f;
+            uint shown_count = 0u, j, m, k;
+            for (j = 0u; j < nx; ++j) {
+                for (m = 0u; m < ny; ++m) {
+                    const float u = ((float)j + 0.5f) / (float)nx - 0.5f, v = ((float)m + 0.5f) / (float)ny - 0.5f;
+                    float qx = fx + u * ax + v * bx, qy = fy + u * ay + v * by;
+                    uint got, shown, c;
+                    if (nx * ny > 1u) {
+                        qx = ko_clamp(qx, 0.0f, w - 0.001f);
+                        qy = ko_clamp(qy, 0.0f, h - 0.001f);
+                    }
+                    got = KO_SOURCE(lower, src_x + qx, src_y + qy);
+                    shown = (flags & KOF_FORCE) != 0u || (got >> 24) != 0u ? 1u : 0u;
+#ifndef KO_WALK_SABOTAGE_KEYS
+                    for (k = 0u; k < KO_SHAPE(i, KO_KEY_COUNT); ++k) {
+                        if (ko_bgr555(got) == KO_KEY_AT(i, k)) {
+                            shown = 0u;
+                        }
+                    }
+#else
+                    (void)k;
+#endif
+                    if (shown != 0u) {
+                        if (from_a != 0u && (got >> 24) != 0u) {
+                            if (have_x3d == 0u) {
+                                x3d = KO_X3D(at_x, at_y);
+                                have_x3d = 1u;
+                            }
+                            c = ko_over3d(got, x3d);
+                        } else {
+                            c = got & 0xffffffu;
+                        }
+                        ++shown_count;
+                    } else {
+                        if (have_under == 0u) {
+                            if (have_x3d == 0u) {
+                                x3d = KO_X3D(at_x, at_y);
+                                have_x3d = 1u;
+                            }
+                            if (have_backdrop == 0u) {
+                                under_backdrop = KO_BACKDROP(at_x, at_y);
+                                have_backdrop = 1u;
+                            }
+                            under = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
+                            have_under = 1u;
+                        }
+                        c = under;
+                    }
+                    sum0 += (float)ko_channel(c, 0u);
+                    sum1 += (float)ko_channel(c, 1u);
+                    sum2 += (float)ko_channel(c, 2u);
+                }
+            }
+            if (shown_count == 0u) {
+                continue;
+            }
+            {
+                const float n = (float)(nx * ny);
+                colour = (uint)(sum0 / n + 0.5f) | ((uint)(sum1 / n + 0.5f) << 8) | ((uint)(sum2 / n + 0.5f) << 16);
+            }
+        }
+        if ((flags & KOF_DIM) != 0u) {
+            colour = ko_mix(0u, colour, ko_float(i, KO_OPACITY));
+        }
+        if ((flags & KOF_WEIGHT) != 0u) {
+            const float weight = ko_weight(i, px, py);
+            if (have_under == 0u) {
+                if (have_x3d == 0u) {
+                    x3d = KO_X3D(at_x, at_y);
+                    have_x3d = 1u;
+                }
+                if (have_backdrop == 0u) {
+                    under_backdrop = KO_BACKDROP(at_x, at_y);
+                    have_backdrop = 1u;
+                }
+                under = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
+                have_under = 1u;
+            }
+            colour = ko_mix(under, colour, weight);
+        }
+        result = colour;
+        result_set = 1u;
+        from = (flags & KOF_LOWER) != 0u ? 1 : 0;
+        if (over2d != 0u) {
+            if (have_x3d == 0u) {
+                x3d = KO_X3D(at_x, at_y);
+                have_x3d = 1u;
+            }
+            if (((x3d >> 25) & 1u) != 0u) {
+                result = ko_mix(result, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+            }
+        }
+        break;
+    }
+    if (result_set == 0u) {
+        if (have_x3d == 0u) {
+            x3d = KO_X3D(at_x, at_y);
+        }
+        if (have_backdrop == 0u) {
+            under_backdrop = KO_BACKDROP(at_x, at_y);
+        }
+        result = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
+    }
+    return ko_rule(result, from, rule, masters, px, half);
+}
+
 #endif /* KO_STEPS */

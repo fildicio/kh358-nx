@@ -269,11 +269,11 @@ int khdays_onescreen_nx_idle(void)
                             nx.ticks / GPU_TICKS_PER_MS / 300.0, fast_mode);
             } else {
                 log_present("hd: the GPU's own time for the picture %.2f ms each (hd_pic_split %s, %.0f%% plain tiles,"
-                            " hd_pic_fast %s)",
+                            " hd_pic_fast %s, hd_pic_walk %s)",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0,
                             split == 2 ? (nx.split_turn ? "ab: on" : "ab: off") : "on",
                             nx.split_tiles != 0 ? 100.0 * (double)nx.split_lean_tiles / (double)nx.split_tiles : 0.0,
-                            fast_mode);
+                            fast_mode, khdays_switch_settings()->hd_pic_walk ? "on" : "off");
             }
             nx.split_turn ^= 1;
             nx.fast_turn ^= 1;
@@ -433,15 +433,19 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
 
 /* hd_pic_split: bin_tiles' tiles in two lists (x | y << 16 each), the plain ones first -- no shape, or one shape
  * of the lean class (onescreen.hlsl's test: no flag but KOF_LOWER, no keys, not shrunk; with over2d 0) -- for
- * onescreen_lean.comp, then the rest for onescreen.comp. Returns the words (tiles), *lean the plain ones. */
+ * onescreen_lean.comp, then the rest for onescreen.comp. Returns the words (tiles), *lean the plain ones.
+ * `walk` (hd_pic_walk): a tile is plain too when every shape it lists is of KO_WALK_FLAGS' class -- the field
+ * HUD's shrunk, keyed, faded shapes -- which the lean shader walks (ko_pixel_walk), not the full one. */
 #define KOF_LOWER 0x1u
+/* hd_pic_walk: gfx/onescreen.h's KO_WALK_FLAGS (lower, mirror x/y, force, weight, dim) */
+#define KO_WALK_FLAGS (0x1u | 0x4u | 0x8u | 0x100u | 0x800u | 0x4000u)
 #define KO_KEY_COUNT 15
 #define KO_SCALE_X 16
 static uint32_t *split_words;
 static uint32_t split_room;
 
 static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x,
-                            uint32_t *lean)
+                            int walk, uint32_t *lean)
 {
     const uint32_t tiles = (uint32_t)tiles_x * BIN_ROWS;
     const uint32_t *words = (const uint32_t *)one->shapes;
@@ -458,7 +462,13 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
         const uint32_t count = bins[t + 1u] - bins[t];
         const uint32_t place = (t % (uint32_t)tiles_x) | ((t / (uint32_t)tiles_x) << 16);
         int plain = count == 0u;
-        if (count == 1u && params->over2d == 0u && words != NULL) {
+        if (walk && count != 0u && words != NULL) {
+            /* hd_pic_walk: any count of KO_WALK_FLAGS' shapes, keyed or shrunk, any over2d */
+            plain = 1;
+            for (uint32_t k = bins[t]; k < bins[t + 1u] && plain; ++k) {
+                plain = (words[(size_t)bins[k] * KO_WORDS + KO_FLAGS] & ~KO_WALK_FLAGS) == 0u;
+            }
+        } else if (count == 1u && params->over2d == 0u && words != NULL) {
             const uint32_t *s = words + (size_t)bins[bins[t]] * KO_WORDS;
             float sx, sy;
             memcpy(&sx, s + KO_SCALE_X, 4);
@@ -492,7 +502,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     const uint32_t split_words_n =
         nx.lean_ready && bin_words != 0u && (split_mode == 1 || (split_mode == 2 && nx.split_turn)) &&
                 !(params->backdrop_w != 0u && params->animated != 0u)
-            ? split_tiles(params, one, tiles_x, &split_lean)
+            ? split_tiles(params, one, tiles_x, khdays_switch_settings()->hd_pic_walk, &split_lean)
             : 0u;
     const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
@@ -557,6 +567,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         }
         to->split_lean = split_words_n != 0 ? only_shape_bytes / 4u + bin_words : 0u;
         to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
+        to->walk = split_words_n != 0 && khdays_switch_settings()->hd_pic_walk ? 1u : 0u;
         if (split_words_n != 0) {
             nx.split_tiles += split_words_n;
             nx.split_lean_tiles += split_lean;

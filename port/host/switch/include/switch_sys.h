@@ -201,6 +201,8 @@ typedef struct {
     int room_wait;        /* 1: a room of a world a mod replaces (its archive and its rooms' models) is waited for,
                              the game's time held, before it is drawn (models.cpp): the archive's own rooms are
                              stand-ins (grey slabs); 0: built on a worker, the stand-in drawn meanwhile */
+    int empty_fallback;   /* 1: a mod's model file with no meshes leaves the game's own model drawn (model_load.cpp);
+                             0: it replaces the game's with nothing (a replaced world's own is a grey stand-in) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

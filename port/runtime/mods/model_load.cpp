@@ -1,6 +1,9 @@
 // A mod's model loaded: its file's meshes, joints and textures, fitted to the game's skeleton.
 
 #include "model_parts.h"
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_empty_fallback(void); /* profile_switch.c: settings.ini empty_fallback */
+#endif
 #include "../core/phases.h"
 #include "../../gfx/mips.h"
 extern "C" {
@@ -1524,12 +1527,14 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
      * shape (a --dump-graphics export of a model the dump held no geometry in). Replacing the game's model
      * with nothing leaves the world's pieces out, so the game's own is drawn instead, as when the file
      * cannot be read: export the model again to replace it. */
-    if (loading.mod.model.meshes.empty() && loading.mod.animations.empty() &&
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_empty_fallback() && loading.mod.model.meshes.empty() && loading.mod.animations.empty() &&
         loading.mod.texture_animations.empty() && loading.bones.keep.empty()) {
         std::fprintf(stderr, "models: %s has no meshes in it: export it again; the game's is drawn\n", path.c_str());
         khdays_log("models: %s has no meshes in it: export it again; the game's is drawn", path.c_str());
         return nullptr;
     }
+#endif
     add_joints(model.get(), loading);
     // its secondary motion, cooked against the file's skeleton and skinned mesh before the meshes are taken
     {

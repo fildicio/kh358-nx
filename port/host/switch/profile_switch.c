@@ -171,6 +171,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* room_preload: each room built when the game first draws it, as before, until the Switch tries them ahead */
     0,   /* hd_pic_walk: the HUD's shrunk shapes take the full picture shader until the Switch times the lean walk */
     0,   /* gpu_skin_needed: skin.comp lights every corner, as before, until the Switch times skin_lean.comp */
+    0,   /* hd_2d_dirty: every DS dot composed, as before, until the Switch shows the partial compose's picture */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -300,7 +301,8 @@ static const char settings_default_file[] =
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
     "hd_pic_fast = off      # on: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop) only where it needs it, not before the walk (the same picture); ab: on and off in turn every 300 pictures, timed; off: as before\n"
-    "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take the small lean shader instead of the full one (the same picture); off: as before\n"
+    "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take the small lean shader instead of the full one (the same picture); off: as before\n"    "hd_2d_dirty = off      # on: the 2D compose runs only over the part of the screen whose 2D changed since the last one (the rest kept, the same picture); off: the whole screen each time\n"
+
 
     "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
     "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
@@ -693,6 +695,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_pic_walk);
     } else if (strcasecmp(key, "gpu_skin_needed") == 0) {
         read_switch(key, value, &settings.gpu_skin_needed);
+    } else if (strcasecmp(key, "hd_2d_dirty") == 0) {
+        read_switch(key, value, &settings.hd_2d_dirty);
     } else if (strcasecmp(key, "gpu2d_hoists") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_hoists = 2;
@@ -909,7 +913,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -918,7 +922,7 @@ void khdays_switch_settings_load(void)
                     settings.frame_gen ? "on" : "off", settings.frame_gen_dump ? "on" : "off",
                     settings.frame_gen_lean ? "on" : "off",
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
-                    settings.gpu_skin_needed ? "on" : "off");
+                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off");
     }
     free(text);
 }

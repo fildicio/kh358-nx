@@ -243,6 +243,9 @@ typedef struct {
                              positions first, normals/lights/colours only for triangles that can be drawn (not
                              backface-culled, not wholly past a view side; skin_needed.h), fewer registers;
                              0: skin.comp skins and lights every corner, as before */
+    int hd_2d_dirty;      /* [graphics] hd_2d_dirty: 1 an engine's 2D compose (with hd_2d_once) runs only over the
+                             DS dots its changed inputs can reach (dirty2d.c's rectangle; engine A's 3D-only dots
+                             pass over the rest), the other pixels kept from the compose before; 0: every dot */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -240,7 +240,7 @@ typedef struct {
                              * room built when the game first draws it, every PNG opened as before */
     int hd_pic_walk;      /* [graphics] hd_pic_walk: 1 (with hd_pic_split) a picture tile whose every shape is of
                              gfx/onescreen.h's KO_WALK_FLAGS class (the field HUD's shrunk, keyed, faded ones) goes
-                             to the lean shader's ko_pixel_walk, not onescreen.comp (the same texels); 0: only
+                             to onescreen_walk.comp's ko_pixel_walk, not onescreen.comp (the same texels); 0: only
                              empty and one-plain-shape tiles are lean, as before */
     int gpu_skin_needed;  /* [graphics] gpu_skin_needed: 1 (with gpu_skinning) the skin kernel is skin_lean.comp:
                              positions first, normals/lights/colours only for triangles that can be drawn (not

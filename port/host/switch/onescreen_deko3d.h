@@ -39,9 +39,9 @@ typedef struct KhdaysOneScreenNxParams {
                     * bit 1 the upper's, bit 2 the lower's */
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
                                       * the rest's, word offsets in the shapes' buffer; split_full 0: no split */
-    uint32_t walk; /* hd_pic_walk (set by khdays_onescreen_nx_draw): the lean tiles may list any count of
-                    * KO_WALK_FLAGS' shapes (onescreen_lean.comp.glsl's ko_pixel_walk); the lean shader's
-                    * alone -- onescreen.comp's Params ends at split_full and ignores it */
+    uint32_t walk; /* hd_pic_walk (set by khdays_onescreen_nx_draw): the walked tiles' list, a word offset in the
+                    * shapes' buffer, 0 none (onescreen_walk.comp.glsl's ko_pixel_walk); onescreen.comp's and
+                    * onescreen_lean.comp's Params end at split_full and ignore it */
 } KhdaysOneScreenNxParams;
 
 #ifdef __cplusplus

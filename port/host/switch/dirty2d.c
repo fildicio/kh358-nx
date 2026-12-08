@@ -340,3 +340,24 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     }
     return DIRTY2D_PART;
 }
+
+uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part)
+{
+    const uint32_t flags = s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
+                                   run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
+                               ? 1u
+                               : 0u;
+    /* hd_2d_reuse's whole compose (its flag off while it is on) composes every dot: done in part, the
+     * dots it kept wrongly outside the rectangle would never be composed again */
+    const int reuse_whole = s->reuse && !flags;
+    *part = s->clean && s->dirty && !s->bands && !reuse_whole && run->part_ok && run->part_scale == s->scale &&
+            run->part_sig == s->sig && run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+    run->reuse_ok = s->clean;
+    run->reuse_scale = s->scale;
+    run->reuse_age = flags ? run->reuse_age + 1u : 0u;
+    run->part_ok = s->clean;
+    run->part_scale = s->scale;
+    run->part_sig = s->sig;
+    run->part_age = *part ? run->part_age + 1u : 0u;
+    return flags;
+}

@@ -54,6 +54,33 @@ typedef struct KhdaysDirty2dRect {
 /* DIRTY2D_PART with *rect the dots that can change (possibly empty), or the reason the whole screen must */
 int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect);
 
+/* hd_2d_reuse and hd_2d_dirty both keep the compose before's pixels; each KHDAYS_DIRTY2D_FULL_EVERY'th
+ * compose of an engine composes every dot again. hd_2d_reuse's kept dots are compared at their first
+ * place only, so that whole compose is what bounds a wrongly kept pixel: it must not be done in part. */
+#define KHDAYS_DIRTY2D_FULL_EVERY 8u
+
+/* One engine's run of composes (zeroed: nothing kept yet) */
+typedef struct KhdaysDirty2dRun {
+    int reuse_ok, reuse_scale; /* pre and out hold one compose's verdicts and pixels at reuse_scale */
+    uint32_t reuse_age;        /* composes in a row whose dots pass compared with the compose before */
+    int part_ok, part_scale;   /* the same for hd_2d_dirty, and the shader and pass bits it was made with */
+    uint32_t part_sig, part_age; /* composes in a row done in part */
+} KhdaysDirty2dRun;
+
+typedef struct KhdaysDirty2dStep {
+    int clean;     /* out written by this compose alone (no quads drawn into it, not the raster path's) */
+    int reuse;     /* hd_2d_reuse on */
+    int dirty;     /* hd_2d_dirty on */
+    int bands;     /* the bands' atlas used: no compose in part */
+    int scale;
+    uint32_t sig;  /* the shader and pass bits */
+    int why;       /* khdays_dirty2d_rect's answer */
+} KhdaysDirty2dStep;
+
+/* This compose's plan, the run brought up to it: the reuse flag (the dots pass's nx_flags bit 0) and,
+ * in *part, whether only the rectangle composes */
+uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part);
+
 #ifdef __cplusplus
 }
 #endif

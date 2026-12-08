@@ -22,6 +22,7 @@
 #include "compose2d_deko3d.h"
 #include "onescreen_deko3d.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
@@ -1391,10 +1392,20 @@ static void hd_settle(void)
  * against the 3D drawn after it, and the idle before the 2D. The 2D's and the 3D's queues run beside each
  * other unless hd_serial makes the 3D wait on the 2D's fence. */
 #define HD_GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer (compose2d's, raster3d's, onescreen's) */
+#define TALLY_GAPS 300
 static int tl_had_2d, tl_had_3d, tl_had_pic; /* the last frame's passes: its 2D dispatched, its 3D, its picture */
 static unsigned tl_samples;
 static double tl_2d_ms, tl_3d_ms, tl_pic_ms, tl_overlap_ms, tl_pic_3d_ms, tl_span_ms, tl_gap_ms;
-static uint64_t tl_prev_pic[2]; /* the sample before's picture, against the 3D drawn after it */
+static uint64_t tl_prev_pic[2]; /* the frame before's picture, against the 3D drawn after it */
+/* the window's frames (switch_frame's calls): the last picture's and the one before's, so the timeline compares only
+ * pictures of back-to-back frames (a skipped or CPU-made frame between them is not GPU idle) */
+static unsigned tl_window_frame, tl_pic_frame, tl_prev_pic_frame;
+static unsigned tl_gaps;
+static int tl_gap_samples;
+static double tl_gap_all_ms, tl_gap_sorted[TALLY_GAPS];
+/* the frame's 2D and 3D stamps, read once their fences are waited (hd_timeline_take: before they are sent again) */
+static int tl_taken, tl_taken_2d, tl_taken_reused;
+static uint64_t tl_d2[2], tl_d3[2];
 
 /* step 2's table: the frame's real GPU time per pass over 300 frames, grouped by whether reuse2d skipped a
  * wanted compose (its image reused) -- median and p95 in the log, not just a mean. The 2D's own time is 0 on
@@ -1451,9 +1462,9 @@ static void tally_log(int group)
                 m[0], m[1], m[2], m[3]);
 }
 
-static void tally(int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
+static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
 {
-    const int group = khdays_compose2d_nx_reused() ? 1 : 0;
+    const int group = reused ? 1 : 0;
     double *out;
     if (tl_tally_n[group] >= TALLY) {
         return;
@@ -1472,29 +1483,73 @@ static void tally(int had_2d, const uint64_t d2[2], const uint64_t d3[2], const 
     }
 }
 
+/* gpu_overlap's measure: the GPU idle from the picture before's end to this frame's first pass (its 2D, or its 3D
+ * when reuse2d skipped the 2D), back-to-back frames only -- what queuing the next frame's passes early removes */
+static void gap_note(int had_2d, const uint64_t d2[2], const uint64_t d3[2])
+{
+    const uint64_t first = had_2d && d2[0] < d3[0] ? d2[0] : d3[0];
+    double gap;
+    if (tl_prev_pic[1] == 0 || tl_prev_pic_frame + 1u != tl_pic_frame) {
+        return;
+    }
+    gap = first > tl_prev_pic[1] ? (double)(first - tl_prev_pic[1]) / HD_GPU_TICKS_PER_MS : 0.0;
+    tl_gap_all_ms += gap;
+    if (tl_gap_samples < TALLY_GAPS) {
+        tl_gap_sorted[tl_gap_samples++] = gap;
+    }
+    ++tl_gaps;
+}
+
+/* the frame's 2D and 3D stamps (their fences waited by hd_settle), before the next submits write them again */
+static void hd_timeline_take(void)
+{
+    const int had_all = tl_had_3d && tl_had_pic;
+    tl_taken = 0;
+    tl_taken_2d = tl_had_2d;
+    tl_taken_reused = khdays_compose2d_nx_reused(); /* the frame's own (gpu_overlap reads it after the next submit) */
+    tl_had_2d = tl_had_3d = tl_had_pic = 0;
+    if (!had_all) {
+        return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
+    }
+    khdays_raster3d_nx_stamp(&tl_d3[0], &tl_d3[1]);
+    if (tl_taken_2d) {
+        khdays_compose2d_nx_stamp(&tl_d2[0], &tl_d2[1]);
+    } else {
+        tl_d2[0] = tl_d2[1] = 0; /* nothing dispatched: its stamps an older frame's, not this one's */
+    }
+    tl_taken = 1;
+}
+
+/* hd_timeline_take's frame with its picture's stamps (its fence waited: idle) */
 static void hd_timeline(void)
 {
     uint64_t d2[2], d3[2], pic[2];
     double overlap;
-    const int had_2d = tl_had_2d;
-    if (!tl_had_3d || !tl_had_pic) {
-        return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
-    }
-    tl_had_2d = tl_had_3d = tl_had_pic = 0;
-    if (!khdays_onescreen_nx_stamp(&pic[0], &pic[1])) {
-        return; /* the picture's fence not waited since it was drawn: the stamps not one frame's */
-    }
-    khdays_raster3d_nx_stamp(&d3[0], &d3[1]);
-    if (had_2d) {
-        khdays_compose2d_nx_stamp(&d2[0], &d2[1]);
-    } else {
-        d2[0] = d2[1] = 0; /* nothing dispatched: its stamps an older frame's, not this one's */
-    }
-    if ((had_2d && (d2[0] == 0 || d2[1] < d2[0])) || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
+    const int had_2d = tl_taken_2d;
+    const int taken = tl_taken;
+    tl_taken = 0;
+    if (!taken) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
         return;
     }
-    tally(had_2d, d2, d3, pic);
+    if (!khdays_onescreen_nx_stamp(&pic[0], &pic[1])) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
+        return; /* the picture's fence not waited since it was drawn: the stamps not one frame's */
+    }
+    d2[0] = tl_d2[0];
+    d2[1] = tl_d2[1];
+    d3[0] = tl_d3[0];
+    d3[1] = tl_d3[1];
+    if ((had_2d && (d2[0] == 0 || d2[1] < d2[0])) || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
+        return;
+    }
+    tally(tl_taken_reused, had_2d, d2, d3, pic);
+    gap_note(had_2d, d2, d3);
     if (!had_2d) {
+        tl_prev_pic[0] = pic[0];
+        tl_prev_pic[1] = pic[1];
+        tl_prev_pic_frame = tl_pic_frame;
         return; /* below: the three passes' overlaps, the frames that ran all three alone */
     }
     ++tl_samples;
@@ -1503,8 +1558,8 @@ static void hd_timeline(void)
     tl_pic_ms += (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     overlap = (double)(d2[1] < d3[1] ? d2[1] : d3[1]) - (double)(d2[0] > d3[0] ? d2[0] : d3[0]);
     tl_overlap_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* the passes together */
-    if (tl_prev_pic[1] != 0) {
-        /* the picture before, against the 3D drawn after it */
+    if (tl_prev_pic[1] != 0 && tl_prev_pic_frame + 1u == tl_pic_frame) {
+        /* the frame before's picture, against the 3D drawn after it */
         overlap = (double)(tl_prev_pic[1] < d3[1] ? tl_prev_pic[1] : d3[1]) -
                   (double)(tl_prev_pic[0] > d3[0] ? tl_prev_pic[0] : d3[0]);
         tl_pic_3d_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0;
@@ -1519,6 +1574,40 @@ static void hd_timeline(void)
     khdays_bench_add(BENCH_SPAN, overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0);
     tl_prev_pic[0] = pic[0];
     tl_prev_pic[1] = pic[1];
+    tl_prev_pic_frame = tl_pic_frame;
+}
+
+/* gpu_overlap's log line, with the timeline's every 300 pictures: the GPU idle between frames, and how often the CPU
+ * still had to wait the picture before the HD sync's writes (an image it reads refilled, the block changed) */
+static double overlap_idle_ms;
+static unsigned overlap_idle_n;
+
+static void overlap_log(void)
+{
+    double med = 0.0;
+    int i, j;
+    for (i = 1; i < tl_gap_samples; ++i) { /* insertion sort: 300 once every 300 frames */
+        const double v = tl_gap_sorted[i];
+        for (j = i; j > 0 && tl_gap_sorted[j - 1] > v; --j) {
+            tl_gap_sorted[j] = tl_gap_sorted[j - 1];
+        }
+        tl_gap_sorted[j] = v;
+    }
+    if (tl_gap_samples > 0) {
+        med = (tl_gap_samples & 1) != 0 ? tl_gap_sorted[tl_gap_samples / 2]
+                                        : (tl_gap_sorted[tl_gap_samples / 2 - 1] + tl_gap_sorted[tl_gap_samples / 2]) / 2.0;
+    }
+    log_present("overlap: gpu_overlap %s: the GPU idle from a picture's end to the next frame's first pass mean %.2f "
+                "med %.2f p95 %.2f ms (%u back-to-back frames); the CPU waited the picture: in the HD sync %u, "
+                "before the picture %u (%.2f ms each)",
+                khdays_switch_settings()->gpu_overlap ? "on" : "off", tl_gaps != 0 ? tl_gap_all_ms / tl_gaps : 0.0,
+                med, tl_gap_samples > 0 ? tally_at(tl_gap_sorted, tl_gap_samples, 95) : 0.0, tl_gaps,
+                khdays_overlap_waits(), overlap_idle_n, overlap_idle_n != 0 ? overlap_idle_ms * 1000.0 / overlap_idle_n : 0.0);
+    tl_gaps = 0;
+    tl_gap_samples = 0;
+    tl_gap_all_ms = 0.0;
+    overlap_idle_ms = 0.0;
+    overlap_idle_n = 0;
 }
 
 /* hd_settle, its wait counted in the split (7); 1 */
@@ -1611,6 +1700,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
                                 !khdays_compose2d_nx_slow()
                             ? hd_scale2d()
                             : 1;
+    const int overlap = khdays_switch_settings()->gpu_overlap;
 
     double split = at;
     (void)settled;
@@ -1622,13 +1712,18 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     } while (0)
 
     drop_early_3d();
-    /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
-    if (!khdays_onescreen_nx_idle()) {
+    /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written. gpu_overlap:
+     * not waited here -- the 2D's and the 3D's queues wait it on the GPU, the HD sync on the CPU only before writing
+     * what it reads (overlap_switch.h); the CPU waits it below, before the picture's own buffers */
+    if (!overlap && !khdays_onescreen_nx_idle()) {
         return 0;
     }
     HD_SPLIT(0);
     khdays_bench_frame();
-    hd_timeline(); /* the frame before's three passes: their fences all waited now */
+    hd_timeline_take(); /* the frame before's 2D and 3D: their fences waited (hd_settle) */
+    if (!overlap) {
+        hd_timeline(); /* and its picture's */
+    }
     const int seq_gpu = khdays_sequence_nx_gpu_on();
     if (!seq_gpu) {
         khdays_sequence_nx_draw(p);
@@ -1662,6 +1757,23 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         return 0;
     }
     HD_SPLIT(4);
+    if (overlap) {
+        /* the last picture, its next frame's 2D and 3D already queued behind it: waited now (onescreen_nx_draw
+         * would), its stamps then read */
+        const double idle_at = seconds_now();
+        const int was = khdays_overlap_armed();
+        if (!khdays_onescreen_nx_idle()) {
+            hd_settle();
+            ++hd_fallbacks;
+            return 0;
+        }
+        if (was) {
+            overlap_idle_ms += seconds_now() - idle_at;
+            ++overlap_idle_n;
+        }
+        hd_timeline();
+        HD_SPLIT(0);
+    }
 
     memset(&op, 0, sizeof(op));
     op.scale = (uint32_t)scale;
@@ -1733,9 +1845,14 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         return 0;
     }
     HD_SPLIT(5);
+    if (overlap) {
+        khdays_overlap_arm(one->shapes, one->shapes != NULL ? one->shape_count : 0, made.ready,
+                           khdays_onescreen_nx_idle);
+    }
     tl_had_2d = khdays_compose2d_nx_fence() != NULL; /* this frame's 2D dispatched: its stamps then its */
     tl_had_3d = drawn != 0;
     tl_had_pic = 1;
+    tl_pic_frame = tl_window_frame;
     last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);
     last_npolys = p->list3d.npolys;
 
@@ -1780,6 +1897,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
             tl_samples = 0;
             tl_2d_ms = tl_3d_ms = tl_pic_ms = tl_overlap_ms = tl_pic_3d_ms = tl_span_ms = tl_gap_ms = 0.0;
         }
+        overlap_log();
         memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",
@@ -1808,6 +1926,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     int columns, staged = 0, submitted = 0;
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
+    ++tl_window_frame;
     frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
                            * (the HD picture path never stages a package, so this is the one place that sees
                            * every game frame) */

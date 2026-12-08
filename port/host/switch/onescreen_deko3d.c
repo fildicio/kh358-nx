@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "onescreen_comp_dksh.h"
 #include "onescreen_lean_comp_dksh.h"
 #include "onescreen_walk_comp_dksh.h"
@@ -270,6 +271,7 @@ int khdays_onescreen_nx_idle(void)
         const uint64_t *stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
         armDCacheFlush((void *)stamp, 32);
         nx.waited = 1; /* the stamps now the waited picture's own, until one is drawn again */
+        khdays_overlap_settled(); /* gpu_overlap: nothing in flight reads the HD buffer or the 2D's and 3D's images */
         nx.ticks += stamp[3] - stamp[1];
         if (++nx.pictures_timed == 300) {
             const int split = khdays_switch_settings()->hd_pic_split;

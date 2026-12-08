@@ -4751,3 +4751,27 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
   `scripts/stage-switch-mods.py --room-cache build/room_cache_build [--sd ...]`. Proof: `tools/tests/room_cache_test.cpp`.
 - Log lines: `models: <path> read from its .kmc in X ms (room_cache; N pictures' blocks, M pictures' texels)`,
   `... built on a worker in X ms: file ... meshes ... (kbc X, N png Y, mips Z)`, `waited for (room_wait)`, sound `starved`.
+
+## 8 Dec: `gpu_overlap` (branch wip-overlap) — the next frame's GPU work queued behind the picture
+- Read of the TT log (sd-1208-2253): the passes are NOT serialized by barriers or CPU waits inside a frame (2D,
+  3D, picture and sequence each have their own DkQueue; the picture waits the 2D/3D fences on the GPU). Maxwell
+  time-slices the queues, so more 2D/3D overlap gives no time back (hd_serial ab: identical). The serial part is
+  ACROSS frames: hd_frame waited the last picture on the CPU (`khdays_onescreen_nx_idle`) before the sequences,
+  the HD sync (~0.5 ms), the 2D submit (~0.6) and the 3D submit (~2.8): the GPU idled ~1.5-2 ms before every
+  frame's 2D, ~4-5 ms on reuse2d frames (3D first). The game thread does NOT wait on the window (3-slot
+  mailbox; its ~520 ms/s waiting is the DS VBlank cadence). The old "GPU idle before the 2D 38.4" compared
+  non-consecutive samples: now back-to-back frames only.
+- `settings.ini gpu_overlap = on` (default off): hd_frame no longer waits the picture first. compose2d's and
+  raster3d's queues `dkQueueWaitFence` the picture's fence (`khdays_overlap_fence`), the HD sync waits it on the
+  CPU only before writing an entry/texels of an id the picture's KOF_IMAGE shapes name, or the whole block
+  (forget_all, make_block; seq_gpu's pass too) — `port/host/switch/overlap_switch.{h,c}`. The CPU waits the
+  picture just before the next picture's own buffers. Same pixels: every write the picture could read waits it.
+- Proof: `tools/tests/overlap_test.c` (header has the commands): PASS 0 races over 20000 frames; each
+  `-DKHDAYS_OVERLAP_SABOTAGE=1..4` (id guard off, whole-block guard off, shapes after the first not read, no
+  queue fence) FAILS with races.
+- Expected: ~1.5-2 ms per frame (2D frames), up to ~4-5 ms on reuse2d frames; the ~33-34 ms GPU path back
+  under the 33.4 ms package period (fewer dropped packages, toward a steady 30).
+- Log lines (every 300 pictures): `overlap: gpu_overlap on|off: the GPU idle from a picture's end to the next
+  frame's first pass mean/med/p95 ms (N back-to-back frames); the CPU waited the picture: in the HD sync K, before
+  the picture M (X ms each)` — compare on vs off; K high = an image the picture reads is refilled each frame (the
+  gain lost there). Also `hd: the GPU's own timeline ... the GPU idle before the 2D` and `window: N frames composed`.

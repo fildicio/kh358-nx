@@ -685,6 +685,7 @@ add_executable(khdays_nro
     ../host/switch/gl2d/gl2d_state.c
     ../host/switch/gl2d/render2d.c
     ../host/switch/hd_deko3d.c
+    ../host/switch/overlap_switch.c     # gpu_overlap's rule: what the picture in flight reads
     ../host/switch/onescreen_switch.c
     ../host/switch/bench_switch.c
     ../host/switch/sequence_switch.c

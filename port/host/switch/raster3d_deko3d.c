@@ -29,6 +29,7 @@
 #include "raster3d_comp_dksh.h"
 #include "finish3d_comp_dksh.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "native3d_deko3d.h"
 #include "skin_deko3d.h"
 #include "switch_sys.h"
@@ -1155,6 +1156,13 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
         }
         after = NULL;
+    }
+    {
+        /* gpu_overlap: the last picture, still drawing, reads the images this writes -- the GPU waits it */
+        DkFence *const picture = (DkFence *)khdays_overlap_fence();
+        if (picture != NULL) {
+            dkQueueWaitFence(nx.queue, picture);
+        }
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);

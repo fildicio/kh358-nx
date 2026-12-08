@@ -48,6 +48,7 @@
 #include "quads2d_frag_dksh.h"
 #include "quads2d_vert_dksh.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 
@@ -2376,6 +2377,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
                               dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES + 16u);
+    }
+    {
+        /* gpu_overlap: the last picture, still drawing, reads the images this writes -- the GPU waits it */
+        DkFence *const picture = (DkFence *)khdays_overlap_fence();
+        if (picture != NULL) {
+            dkQueueWaitFence(nx.queue, picture);
+        }
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);

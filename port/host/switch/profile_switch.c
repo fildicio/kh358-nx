@@ -175,6 +175,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_dirty: every DS dot composed, as before, until the Switch shows the partial compose's picture */
     0,   /* room_cache: every model file parsed at each load, as before, until the Switch tries its .kmc */
     0,   /* mod_weld: a mod's meshes as the loader builds them (unwelded) until the Switch tries the weld */
+    0,   /* gpu_overlap: the CPU waits the last picture before the next frame's passes until the Switch times it */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -341,6 +342,7 @@ static const char settings_default_file[] =
     "hd_3d_split = off      # test: ab: the 3D real, HD plain, DS slim plain, the rest plain, no second draws, all plain in turn every 300 frames, each timed in the log; off: real\n"
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
+    "gpu_overlap = off      # on (with hd_pipeline): the next frame's 2D and 3D are sent to the GPU while the last picture still draws (no GPU idle gap between frames; the same picture); off: the CPU waits the picture first\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n";
@@ -699,6 +701,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_number(key, value, 1, 100, &settings.mod_lod); /* 75 or 50: the percent of triangles kept */
         }
+    } else if (strcasecmp(key, "gpu_overlap") == 0) {
+        read_switch(key, value, &settings.gpu_overlap);
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "room_prefetch") == 0) {
@@ -937,7 +941,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s gpu_overlap=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -946,7 +950,8 @@ void khdays_switch_settings_load(void)
                     settings.frame_gen ? "on" : "off", settings.frame_gen_dump ? "on" : "off",
                     settings.frame_gen_lean ? "on" : "off",
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
-                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off");
+                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
+                    settings.gpu_overlap ? "on" : "off");
     }
     free(text);
 }

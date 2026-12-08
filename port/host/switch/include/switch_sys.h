@@ -256,6 +256,9 @@ typedef struct {
     int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
                              * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
                              * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int gpu_overlap;      /* 1 (with hd_pipeline): the next frame's 2D and 3D are queued while the last picture still
+                             * draws (their queues wait its fence on the GPU; the HD sync waits it on the CPU only before
+                             * a write the picture reads: overlap_switch.h); 0: the CPU waits the picture first */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

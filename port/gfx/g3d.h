@@ -412,6 +412,15 @@ uint32_t khdays_g3d_mod_past_sides(float x, float y, float w, float kx, float ky
  * mesh's box with and khdays_g3d_mod_skinned_partial classifies each triangle with. */
 int khdays_g3d_mod_skinned_inside(float x, float y, float z, float w, float side_x, float side_y);
 
+/* [graphics] gpu_skin_guard: the guard band an opaque skinned triangle may reach past the view's sides
+ * and still take the kernel's rows -- in front of the camera (w > 0, z from -w to MOD_FAR * w), |x| and
+ * |y| within KHDAYS_G3D_SKIN_GUARD times the safe box's. The native 3D's hardware clips its pixels at the
+ * frame (a true clip-space position, the frame's scissor), so what is seen is the clipped polygon's; the
+ * record takes one place in the ordinal stream as the CPU's clipped polygon does. Translucent ones never:
+ * their sort keys are the clipped polygon's. */
+#define KHDAYS_G3D_SKIN_GUARD 8.0f
+int khdays_g3d_mod_skinned_guarded(float x, float y, float z, float w, float side_x, float side_y);
+
 /* One mesh of a GPU-skinned draw that fails only the safe box (models.cpp's [graphics] gpu_skin_partial):
  * its triangles classified one by one on the slim rows the draw's key pass computes (skin_blend +
  * skin_clip, models.cpp), and taken by whichever path each belongs to. A triangle whose three corners
@@ -425,7 +434,9 @@ int khdays_g3d_mod_skinned_inside(float x, float y, float z, float w, float side
  * no ordinal, as the CPU path's loop). The CPU's backface rule decides for every triangle here (the
  * request's trust bit says the kernel never degenerates rows), so the polygons, their order, their keys
  * and their places in the draw's ordinal stream are exactly the CPU path's. Returns 1 done, 0 when a
- * record would not fit and the mesh's rest was left out (the CPU's own degradation). */
+ * record would not fit and the mesh's rest was left out (the CPU's own degradation). `guard` (gpu_skin_guard):
+ * an opaque triangle crossing a side within the guard band (khdays_g3d_mod_skinned_guarded) takes the
+ * kernel's rows too. */
 typedef void (*KhdaysG3dModFullRow)(void *ctx, int32_t vertex);
 typedef struct KhdaysG3dModPartial {
     int32_t rows;     /* triangles recorded as the kernel's rows */
@@ -435,7 +446,7 @@ typedef struct KhdaysG3dModPartial {
 int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned char *past, const uint32_t *indices,
                                    const uint32_t *tri_attrs, int32_t triangles, int32_t row_base, float side_x,
                                    float side_y, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
-                                   int sky, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made);
+                                   int sky, int guard, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made);
 
 /* The viewport the finish places a mod's polygons with, as finish_mod_polygon reads it (g3d_geometry.c):
  * x1, y1, then the width and height (viewport[2] - [0] + 1, [3] - [1] + 1). The GPU skinning's kernel

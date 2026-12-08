@@ -166,6 +166,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_skin_partial: meshes crossing the safe box skin on the CPU until the flag is tried on the Switch */
     0,   /* room_prefetch: every PNG decoded at import, as before, until the Switch tries the .kbc-first build */
     0,   /* gpu_skin_static: a room's meshes skin on the CPU until the Switch tries the kernel on them */
+    0,   /* gpu_skin_guard: triangles crossing the view's sides clipped on the CPU until the Switch tries it */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -262,6 +263,7 @@ static const char settings_default_file[] =
     "mod_lod = off          # off: a mod's models as they are built; 75 or 50: each skinned mesh simplified to that percent of its triangles at load (less CPU skinning in heavy scenes; borders, seams and cuffs hold). Rooms' and static meshes are never simplified\n"
     "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
+    "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
     "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
@@ -666,6 +668,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.room_prefetch);
     } else if (strcasecmp(key, "gpu_skin_static") == 0) {
         read_switch(key, value, &settings.gpu_skin_static);
+    } else if (strcasecmp(key, "gpu_skin_guard") == 0) {
+        read_switch(key, value, &settings.gpu_skin_guard);
     } else if (strcasecmp(key, "gpu2d_hoists") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_hoists = 2;

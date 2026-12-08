@@ -220,8 +220,11 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
 // the depth clamp is its own) and no triangle can lie wholly past a view side. A boxed mesh's vertices
 // all follow one joint's matrix (model_load.cpp box_meshes), so its box under that one image covers
 // every vertex (convexity).
+// guard (gpu_skin_guard, an opaque mesh): the guard band's predicate instead (khdays_g3d_mod_skinned_guarded):
+// the hardware clips what reaches past the sides, a triangle wholly past one is recorded where the CPU would
+// skip it (both take its one place in the ordinal stream) and the hardware draws nothing of it.
 static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
-                         float side_x, float side_y)
+                         float side_x, float side_y, bool guard)
 {
     if (!(side_x > 0.0F) || !(side_y > 0.0F))
         return false;
@@ -237,7 +240,8 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
             const float z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
             const float w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
             // (a row behind the camera, w < 0: the inequalities cannot all hold there)
-            if (!khdays_g3d_mod_skinned_inside(x, y, z, w, side_x, side_y))
+            if (!(guard ? khdays_g3d_mod_skinned_guarded(x, y, z, w, side_x, side_y)
+                        : khdays_g3d_mod_skinned_inside(x, y, z, w, side_x, side_y)))
                 return false;
         }
         return true;
@@ -1433,8 +1437,10 @@ void draw(Model &m)
         // gpu_safe_box is only asked when the mesh has a box (its one-joint box or its joint boxes) and
         // view sides (their meaning depends on both); gpu_wants folds the gates in gpu_gate_tally's order
         const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
+        // gpu_skin_guard: an opaque mesh in front of the camera within the guard band goes whole
+        const bool guard = gpu_mode == 1 && khdays_host_gpu_skin_guard() != 0 && !keys_needed;
         const bool safe =
-            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard);
         const bool gpu_wants = gpu_mode != 0 && safe;
         // gpu_skin_partial (settings.ini): a mesh that fails only the safe box still goes to the kernel
         // (host.h khdays_host_gpu_skin_partial). Per triangle (khdays_g3d_mod_skinned_partial): one
@@ -1506,7 +1512,7 @@ void draw(Model &m)
             khdays_g3d_mod_skinned_partial(clip.data(), clip_past.data(), mesh.indices.data(), tri_attrs.data(),
                                            static_cast<std::int32_t>(mesh.indices.size() / 3), gpu_rows, side_x,
                                            side_y, attr, tex, picture.replacement, translucent ? 1 : 0, mesh.sky,
-                                           full_row_one, const_cast<FullRows *>(&full), &made);
+                                           guard ? 1 : 0, full_row_one, const_cast<FullRows *>(&full), &made);
             khdays_phase_end(KHDAYS_PHASE_SK_PARTIAL, sk_at);
             ++gpu_gates.partial;
             gpu_gates.partial_rows += static_cast<unsigned>(made.rows);

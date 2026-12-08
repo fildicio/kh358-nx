@@ -536,7 +536,7 @@ static void partial_matches_cpu(const PartialMesh *m, int32_t row_base)
         KhdaysG3dModPartial made = {0};
         CHECK(khdays_g3d_mod_skinned_partial(slim, past, m->indices, m->tri_attrs, (int32_t)m->triangles, row_base,
                                              side_x, side_y, m->attr, m->tex, m->replacement, m->translucent_,
-                                             m->sky, fetch_row, &fetch, &made) == 1);
+                                             m->sky, 0, fetch_row, &fetch, &made) == 1);
         /* the callback is asked for each crossing triangle's three corners, and skins each vertex once */
         CHECK(fetch.asked == expect_polygons * 3);
         CHECK(made.rows == (int32_t)expect_records && made.polygons == (int32_t)expect_polygons &&
@@ -627,6 +627,67 @@ static void partial_matches_cpu(const PartialMesh *m, int32_t row_base)
 }
 
 /* The two predicates the split is built on: the four sides and the box's boundaries. */
+/* gpu_skin_guard: one triangle through khdays_g3d_mod_skinned_partial with the guard on or off. Returns made. */
+static KhdaysG3dModPartial guard_one(const KhdaysG3dClipVertex full[3], int translucent_, int guard)
+{
+    static const int resource = 0;
+    static const uint32_t idx3[3] = {0, 1, 2};
+    static const uint32_t both = (31u << 16) | 0xc0u;
+    static const uint32_t attrs[1] = {both};
+    static const uint32_t tex = (7u << 26) | (7u << 23) | (7u << 20) | (1u << 17) | (1u << 16);
+    const PartialMesh m = {full, 3, idx3, attrs, 1, both, tex, 5, translucent_, 0};
+    KhdaysG3dClipVertex slim[3];
+    unsigned char past[3], done[3] = {0, 0, 0};
+    float side_x = 0.0f, side_y = 0.0f;
+    KhdaysG3dModPartial made = {0};
+    khdays_g3d_set_fade(1.0f);
+    khdays_g3d_reset();
+    khdays_g3d_draw_begin(&resource);
+    CHECK(khdays_g3d_mod_cull_sides(&side_x, &side_y) == 1);
+    for (int i = 0; i < 3; ++i) {
+        slim[i] = full[i];
+        past[i] = (unsigned char)khdays_g3d_mod_past_sides(full[i].x, full[i].y, full[i].w, side_x, side_y);
+    }
+    {
+        Fetch fetch = {&m, slim, done, 0};
+        CHECK(khdays_g3d_mod_skinned_partial(slim, past, idx3, attrs, 1, 300, side_x, side_y, both, tex, 5,
+                                             translucent_, 0, guard, fetch_row, &fetch, &made) == 1);
+    }
+    khdays_g3d_draw_end();
+    return made;
+}
+
+static void skin_guard(void)
+{
+    const KhdaysG3dClipVertex left[3] = {row(-12, 0, 5, 10), row(2, 0, 5, 10), row(0, 3, 5, 10)};
+    const KhdaysG3dClipVertex wide[3] = {row(-81, 0, 5, 10), row(2, 0, 5, 10), row(0, 3, 5, 10)};
+    const KhdaysG3dClipVertex near_[3] = {row(0, 0, -12, 10), row(2, 0, 5, 10), row(0, 3, 5, 10)};
+    const KhdaysG3dClipVertex far_[3] = {row(0, 0, 10.5f, 10), row(2, 0, 5, 10), row(0, 3, 5, 10)};
+    KhdaysG3dModPartial made;
+    /* the band: 8 times the safe box (|x| <= w at sides 2), in front of the camera, before MOD_FAR */
+    CHECK(khdays_g3d_mod_skinned_guarded(12.0f, 0.0f, 5.0f, 10.0f, 2.0f, 2.0f) == 1);
+    CHECK(khdays_g3d_mod_skinned_guarded(80.0f, -80.0f, 5.0f, 10.0f, 2.0f, 2.0f) == 1);
+    CHECK(khdays_g3d_mod_skinned_guarded(80.5f, 0.0f, 5.0f, 10.0f, 2.0f, 2.0f) == 0);
+    CHECK(khdays_g3d_mod_skinned_guarded(0.0f, 0.0f, -10.5f, 10.0f, 2.0f, 2.0f) == 0);
+    CHECK(khdays_g3d_mod_skinned_guarded(0.0f, 0.0f, 10.5f, 10.0f, 2.0f, 2.0f) == 0);
+    CHECK(khdays_g3d_mod_skinned_guarded(0.0f, 0.0f, 0.0f, -1.0f, 2.0f, 2.0f) == 0);
+    /* opaque, crossing a side: the kernel's rows with the guard, the CPU's polygon without */
+    made = guard_one(left, 0, 1);
+    CHECK(made.rows == 1 && made.polygons == 0);
+    made = guard_one(left, 0, 0);
+    CHECK(made.rows == 0 && made.polygons == 1);
+    /* translucent: its keys are the clipped polygon's, so the CPU's whatever the guard */
+    made = guard_one(left, 1, 1);
+    CHECK(made.rows == 0 && made.polygons == 1);
+    /* past the band, the near plane or MOD_FAR: still the CPU's */
+    made = guard_one(wide, 0, 1);
+    CHECK(made.rows == 0 && made.polygons == 1);
+    made = guard_one(near_, 0, 1);
+    CHECK(made.rows == 0 && made.polygons == 1);
+    made = guard_one(far_, 0, 1);
+    CHECK(made.rows == 0 && made.polygons == 1);
+}
+
 static void partial_predicates(void)
 {
     CHECK(khdays_g3d_mod_past_sides(0.0f, 0.0f, 10.0f, 2.0f, 2.0f) == 0);
@@ -800,6 +861,7 @@ int main(void)
     skinned_faded();
     partial_predicates();
     skin_partial();
+    skin_guard();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

@@ -1404,6 +1404,13 @@ int khdays_g3d_mod_skinned_inside(float x, float y, float z, float w, float side
            z >= -w && z <= MOD_FAR * w;
 }
 
+int khdays_g3d_mod_skinned_guarded(float x, float y, float z, float w, float side_x, float side_y)
+{
+    const float g = KHDAYS_G3D_SKIN_GUARD / 2.0f;
+    return side_x > 0.0f && side_y > 0.0f && w > 0.0f && fabsf(x) <= side_x * g * w && fabsf(y) <= side_y * g * w &&
+           z >= -w && z <= MOD_FAR * w;
+}
+
 /* One triangle of a mod's model, skinned by the GPU (g3d.h): one record for the draw instead of
  * khdays_g3d_mod_polygon's, its rows the kernel's (KHDAYS_G3D_SKINNED) instead of the list's. Each
  * record takes the triangle's place in the draw's ordinal stream exactly as record_pre would give a
@@ -1471,7 +1478,7 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
 int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned char *past, const uint32_t *indices,
                                    const uint32_t *tri_attrs, int32_t triangles, int32_t row_base, float side_x,
                                    float side_y, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
-                                   int sky, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made)
+                                   int sky, int guard, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made)
 {
     uint32_t past_view = 0;
     made->rows = 0;
@@ -1506,6 +1513,14 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
         inside = 1;
         for (c = 0; c < 3 && inside; ++c) {
             inside = khdays_g3d_mod_skinned_inside(corner[c].x, corner[c].y, corner[c].z, corner[c].w, side_x, side_y);
+        }
+        if (!inside && guard && !khdays_g3d_mod_translucent(tri_attr, translucent_)) {
+            /* gpu_skin_guard: an opaque one crossing a side, in front of the camera, within the guard band */
+            inside = 1;
+            for (c = 0; c < 3 && inside; ++c) {
+                inside = khdays_g3d_mod_skinned_guarded(corner[c].x, corner[c].y, corner[c].z, corner[c].w, side_x,
+                                                        side_y);
+            }
         }
         if (inside) {
             /* every corner within the safe box: the kernel's rows are the CPU's own (its clip passes

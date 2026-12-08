@@ -225,6 +225,9 @@ typedef struct {
                              goes to the skin kernel with an empty palette: every vertex takes `unskinned`, as
                              skin_vertices does (skin.comp's mat_at falls back past joint_count); 0: such a mesh
                              is refused (args) and skins on the CPU */
+    int gpu_skin_guard;   /* [graphics] gpu_skin_guard: 1 (with gpu_skinning) an opaque mod triangle crossing the
+                             view's sides, in front of the camera, takes the kernel's rows (the hardware clips it)
+                             instead of the CPU's clip; 0: the CPU clips it, as always */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

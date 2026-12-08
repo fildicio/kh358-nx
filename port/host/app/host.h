@@ -91,6 +91,10 @@ int khdays_host_gpu_skin_translucent(void);
  * fails only the safe box may be GPU-skinned per triangle (models.cpp,
  * khdays_g3d_mod_skinned_partial). 0 everywhere but the Switch's settings. */
 int khdays_host_gpu_skin_partial(void);
+/* [graphics] gpu_skin_guard (the Switch's): 1 when an opaque mod triangle crossing the view's sides (in front
+ * of the camera, within the guard band) may take the kernel's rows (g3d.h khdays_g3d_mod_skinned_guarded).
+ * 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_guard(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,

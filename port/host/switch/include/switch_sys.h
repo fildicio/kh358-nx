@@ -256,6 +256,10 @@ typedef struct {
     int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
                              * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
                              * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int gpu_front_to_back; /* native3d: 1 the picture's opaque draws sorted nearest-first (the depth test
+                            * settles those alone, so the picture cannot change -- native3d_sort.c) so the
+                            * GPU's early depth test rejects what the nearer ones already cover instead of
+                            * shading every overlapping room piece; 0: the list's order */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

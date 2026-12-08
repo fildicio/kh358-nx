@@ -42,7 +42,8 @@
 #include <vector>
 
 #ifdef KHDAYS_SWITCH
-extern "C" int khdays_switch_mod_lod(void); /* profile_switch.c: settings.ini mod_lod */
+extern "C" int khdays_switch_mod_lod(void);  /* profile_switch.c: settings.ini mod_lod */
+extern "C" int khdays_switch_mod_weld(void); /* profile_switch.c: settings.ini mod_weld */
 #endif
 
 namespace khdays::model_parts {
@@ -53,8 +54,24 @@ using Vertex = khdays::assets::NeutralVertex;
 static_assert(std::is_trivially_copyable<Vertex>::value, "the weld carries vertices by bytes");
 static_assert(sizeof(Vertex) == 68, "NeutralVertex: position, texcoord, colour, normal, joints, weights");
 
-// The harness's (tools/tests/mod_lod_test.cpp) override of the setting; 0: the setting alone says.
+// The harness's (tools/tests/mod_lod_test.cpp) overrides of the settings; 0: the setting alone says.
 int override_percent = 0;
+int override_weld = 0;
+
+// A vertex's 68 bytes as 17 words, hashed for the weld's table (equality is still the bytes' own).
+std::uint32_t vertex_hash(const Vertex &v)
+{
+    static_assert(sizeof(Vertex) % 4 == 0, "the weld hashes whole words");
+    std::uint32_t words[sizeof(Vertex) / 4];
+    std::memcpy(words, &v, sizeof(Vertex));
+    std::uint32_t h = 0x811c9dc5U;
+    for (const std::uint32_t w : words) {
+        h ^= w;
+        h *= 0x01000193U;
+        h ^= h >> 15;
+    }
+    return h;
+}
 
 // A mesh under this many triangles is left as it is: too small for its shape to survive the LOD,
 // and too small for its vertices to matter in the skin's cost.
@@ -133,6 +150,83 @@ int mod_lod_percent(void)
 void mod_lod_set(int percent)
 {
     override_percent = percent;
+}
+
+int mod_weld_on(void)
+{
+    if (override_weld != 0)
+        return override_weld > 0 ? 1 : 0;
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_mod_weld();
+#else
+    return 0; /* the setting is the Switch's; other builds weld nothing on their own */
+#endif
+}
+
+void mod_weld_set(int on)
+{
+    override_weld = on;
+}
+
+bool weld_vertices(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &indices, std::vector<std::uint32_t> *place)
+{
+    const std::size_t count = vertices.size();
+    if (count == 0 || indices.empty() || count >= 0xffffffffU)
+        return false;
+    for (const std::uint32_t index : indices)
+        if (index >= count)
+            return false; // a broken mesh is left exactly as it came
+    // open addressing over the welded vertices (their numbers, ~0u empty), at most half full
+    std::size_t size = 16;
+    while (size < count * 2)
+        size <<= 1;
+    std::vector<std::uint32_t> table(size, ~0u);
+    std::vector<std::uint32_t> remap(count, ~0u); // each source vertex's welded one
+    std::vector<std::uint32_t> kept;              // each welded vertex's first source vertex
+    kept.reserve(count);
+    for (const std::uint32_t index : indices) {
+        if (remap[index] != ~0u)
+            continue;
+        const Vertex &v = vertices[index];
+        std::size_t at = vertex_hash(v) & (size - 1);
+        while (table[at] != ~0u && std::memcmp(&vertices[kept[table[at]]], &v, sizeof(Vertex)) != 0)
+            at = (at + 1) & (size - 1);
+        if (table[at] == ~0u) {
+            table[at] = static_cast<std::uint32_t>(kept.size());
+            kept.push_back(index);
+        }
+        remap[index] = table[at];
+    }
+    if (kept.size() == count)
+        return false; // nothing merged, nothing dropped: already welded, left untouched
+    std::vector<Vertex> welded(kept.size());
+    for (std::size_t w = 0; w < kept.size(); ++w)
+        welded[w] = vertices[kept[w]];
+    for (std::uint32_t &index : indices)
+        index = remap[index];
+    vertices = std::move(welded);
+    if (place != nullptr)
+        *place = std::move(remap);
+    return true;
+}
+
+void apply_mod_weld(Model &model, const std::string &name, WeldReport *report)
+{
+    std::size_t before = 0, after = 0, welded = 0;
+    for (Mesh &mesh : model.meshes) {
+        WeldMesh done;
+        done.vertices_before = mesh.vertices.size();
+        // hide_mesh's emptied meshes (no triangles) keep their vertices, as hide_mesh leaves them
+        if (!mesh.indices.empty() && weld_vertices(mesh.vertices, mesh.indices, &done.place))
+            ++welded;
+        done.vertices_after = mesh.vertices.size();
+        before += done.vertices_before;
+        after += done.vertices_after;
+        if (report != nullptr)
+            report->meshes.push_back(std::move(done));
+    }
+    khdays_log("models: %s: mod_weld: %zu vertices -> %zu (%zu of %zu meshes welded; triangles as they were)",
+               name.c_str(), before, after, welded, model.meshes.size());
 }
 
 void apply_mod_lod(Model &model, const std::string &name, int percent, LodReport *report)

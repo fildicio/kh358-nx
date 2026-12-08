@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+namespace khdays::assets {
+struct NeutralVertex;
+}
+
 namespace khdays::model_parts {
 
 struct Model;
@@ -39,5 +43,30 @@ void mod_lod_set(int percent); // the harness's override (0: the setting alone s
 // shadow sprites. Runs after hide/cuff/align/hand fitting (they read the meshes as authored) and
 // before box_meshes (its boxes must cover what is drawn). Log: one "models: %s: mod_lod ..." line.
 void apply_mod_lod(Model &model, const std::string &name, int percent, LodReport *report = nullptr);
+
+// mod_weld (settings.ini, default off): each mesh's byte-equal vertices merged into one (identical in
+// every attribute -- position, texcoord, colour, normal, joints, weights -- so the same skinned result)
+// and the vertices no triangle names dropped; the kept ones in the order the triangles first name them.
+// Lossless: every triangle's corners are, in order, byte for byte what they were. The loader's meshes
+// are unwelded (one vertex per corner, ~3 a triangle): the per-vertex skin passes (models.cpp's
+// skin_vertices, the partial path's slim pass) and the GPU skin arena then hold ~3x fewer vertices.
+// A mesh with nothing to merge or drop (one welded offline) is left untouched: the pass is a no-op.
+struct WeldMesh {
+    std::size_t vertices_before = 0, vertices_after = 0;
+    // each source vertex's place in the new buffer, ~0u for one no triangle named; empty: left untouched
+    std::vector<std::uint32_t> place;
+};
+struct WeldReport {
+    std::vector<WeldMesh> meshes; // in the model's mesh order
+};
+int mod_weld_on(void);
+void mod_weld_set(int on); // the harness's override (0: the setting alone says)
+// One mesh's buffers welded in place; false (and nothing changed) when there is nothing to merge or
+// drop, or an index names no vertex. `place`, when given, receives WeldMesh::place.
+bool weld_vertices(std::vector<khdays::assets::NeutralVertex> &vertices, std::vector<std::uint32_t> &indices,
+                   std::vector<std::uint32_t> *place = nullptr);
+// Every mesh with triangles welded (hide_mesh's emptied ones keep their vertices). Runs where
+// apply_mod_lod does, before it (finish_load). Log: one "models: %s: mod_weld ..." line.
+void apply_mod_weld(Model &model, const std::string &name, WeldReport *report = nullptr);
 
 } // namespace khdays::model_parts

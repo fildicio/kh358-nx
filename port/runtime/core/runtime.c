@@ -141,6 +141,22 @@ static void trace_heap(u32 frame)
     if (trace < 0) {
         trace = getenv("KHDAYS_TRACE_HEAP") != NULL;
     }
+#ifdef KHDAYS_SWITCH
+    /* The Switch's heaps can be smaller (lean_memory): each heap's most use so far, logged at each
+     * new MB, on the game's thread (the walk reads the heap the game changes) */
+    if (frame % 300 == 0 && !khdays_game_heap_ds_memory()) {
+        static u32 peak_mb[2];
+        for (int k = 0; k < 2; ++k) {
+            KhdaysHeapFigures f;
+            if (khdays_game_heap_figures(*(const volatile u32 *)KHDAYS_W(heaps[k].handle), &f) &&
+                (f.end - f.start - f.free) >> 20 > peak_mb[k]) {
+                peak_mb[k] = (f.end - f.start - f.free) >> 20;
+                khdays_log("memory: the %s's most use so far %u MB of %u MB", heaps[k].name, peak_mb[k],
+                           (f.end - f.start) >> 20);
+            }
+        }
+    }
+#endif
     if (!trace || frame % 60 != 0) {
         return;
     }

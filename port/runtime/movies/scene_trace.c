@@ -225,6 +225,7 @@ const char *khdays_scene_current(void)
  * scene of a chain still plays. */
 #define SKIP_MARK 0x2484
 extern void GameState_SetField(int field, int bits, int value);
+void khdays_room_early_scene(const char *scene); /* runtime/mods/room_preload.cpp (settings.ini room_early) */
 static int map_skip; /* the scene running now was skipped as the scene map says (not by the player) */
 
 /* Game_ActionSetBranchTarget (prepare.py HOOKS): `state` the script machine's (a reference), the
@@ -257,7 +258,9 @@ void khdays_scene_target(unsigned int state, int operand)
             map_skip = 1;
             khdays_log("scene %s: skipped, as %s before it showed it", current, e->stems[0]);
         } else if (e != NULL && !e->off && !e->skip) {
-            khdays_movie_hd_scene(current, state, e->stems, e->from, e->until, e->stem_count);
+            if (khdays_movie_hd_scene(current, state, e->stems, e->from, e->until, e->stem_count)) {
+                khdays_room_early_scene(current); /* its HD video plays: the room it leads to built meanwhile */
+            }
         }
     }
     if (tracing_scenes()) {

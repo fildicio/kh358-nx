@@ -26,6 +26,19 @@
 // the game's own build of tt_06_1 runs, nor within the quiet time after it ended; one starts after.
 // Printed: the bytes read ahead of tt_08_1 (the next room the intro asks for), archive order vs ours.
 //
+// room_early (run with KHDAYS_ROOM_EARLY=1; KHDAYS_ROOM_EARLY_MAP names the learned file, default
+// ./room_early_test.txt, removed first): the test runs itself four times, each a fresh process as each
+// boot of the Switch is --
+// - learn: the triggers of a first viewing (scene EV_S#4, world mi/wd/wd_tt) start nothing; the game's
+//   ask for tt_06_1 then tt_08_1 records tt_06_1 (the FIRST room after them) for both in the file;
+// - scene: an unknown scene starts nothing; scene EV_S#4 starts tt_06_1's build at the hint itself (no
+//   draw between); polled while the video would play, it is kept; the game's ask finds it built (0 ms
+//   waited) and the world's other rooms are queued from that find (the game's load branch never runs);
+//   the early model is byte for byte the one built on demand;
+// - world: the world read (any thread) starts nothing until the game thread's poll, which starts
+//   tt_06_1; the game's ask during the build takes it (one model, not kept twice);
+// - off: the flag off, the learned file there: no trigger starts anything.
+//
 // What is printed per room: the room's name, its meshes, vertices, index bytes, its distinct texture
 // ids, and the byte totals compared; the totals at the end. Exit 0: every preloaded room is the
 // on-demand model, and every sabotage was caught.
@@ -596,6 +609,139 @@ static std::unique_ptr<Model> built_on_demand(const Room &r)
     return out;
 }
 
+extern "C" void khdays_room_early_scene(const char *scene);
+extern "C" void khdays_room_early_world(const char *world);
+
+static std::string slurp(const std::string &path)
+{
+    std::string text;
+    if (std::FILE *f = std::fopen(path.c_str(), "rb")) {
+        char buffer[4096];
+        std::size_t n;
+        while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0)
+            text.append(buffer, n);
+        std::fclose(f);
+    }
+    return text;
+}
+
+// One room_early phase (a fresh process each, as each boot); `intro` tt_06_1, `next` tt_08_1.
+static void early_phase(const std::string &phase, const Room &intro, const Room &next, const std::string &map)
+{
+    namespace mp = khdays::model_parts;
+    auto settle_build = [&](const Room &r) { // the worker's build collected before the process ends
+        std::unique_ptr<Model> out;
+        while (!mp::load_ahead(r.key, r.name, r.path, r.file.c_str(), r.offset, out))
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    };
+    if (phase == "learn") {
+        khdays_room_early_scene("EV_S#4");
+        khdays_room_early_world("mi/wd/wd_tt");
+        mp::room_preload_poll();
+        if (mp::building(nullptr) || !mp::models.empty()) {
+            failed(intro.name, "room_early: a trigger never learned started a build");
+        } else {
+            std::printf("learn: the first viewing's triggers start nothing\n");
+        }
+        // the game's ask, draw_begin's load branch with the flag on: its build first, the world's queue after
+        mp::room_preload_wanted(intro.key);
+        std::unique_ptr<Model> own;
+        mp::load_ahead(intro.key, intro.name, intro.path, intro.file.c_str(), intro.offset, own);
+        mp::room_preload_begin(intro.name, intro.path.c_str(), intro.key);
+        settle_build(intro);
+        // the next room the intro asks for: not the one the triggers led to
+        mp::room_preload_wanted(next.key);
+        mp::room_preload_begin(next.name, next.path.c_str(), next.key);
+        const std::string text = slurp(map);
+        const std::string want_scene = "scene EV_S#4\t" + intro.name + "\n";
+        const std::string want_world = "world mi/wd/wd_tt\t" + intro.name + "\n";
+        if (text.find(want_scene) == std::string::npos || text.find(want_world) == std::string::npos ||
+            text.find(next.name) != std::string::npos) {
+            failed(intro.name, "room_early: the learned file is not {scene EV_S#4, world mi/wd/wd_tt} -> " +
+                                   intro.name + ": [" + text + "]");
+        } else {
+            std::printf("learn: %s holds both triggers -> %s\n", map.c_str(), intro.name.c_str());
+        }
+    } else if (phase == "scene") {
+        khdays_room_early_scene("EV_S#9");
+        if (mp::building(nullptr)) {
+            failed(intro.name, "room_early: a scene never learned started a build");
+        }
+        const auto hinted = std::chrono::steady_clock::now();
+        khdays_room_early_scene("EV_S#4");
+        if (!mp::building(intro.key.c_str()) && mp::models.find(intro.key) == mp::models.end()) {
+            failed(intro.name, "room_early: scene EV_S#4 did not start " + intro.name + "'s build at the hint");
+            return;
+        }
+        std::printf("scene: EV_S#4's hint started %s's build at once\n", intro.name.c_str());
+        // the video plays: the game's draws poll (its fade) until the build is kept
+        while (mp::models.find(intro.key) == mp::models.end() &&
+               std::chrono::steady_clock::now() - hinted < std::chrono::seconds(60)) {
+            mp::room_preload_poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto found = mp::models.find(intro.key);
+        if (found == mp::models.end() || found->second == nullptr) {
+            failed(intro.name, "room_early: the early build was never kept");
+            return;
+        }
+        std::printf("scene: %s built and kept %.0f ms after the hint (the video still playing)\n", intro.name.c_str(),
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - hinted).count());
+        // the game's ask after the video: draw_begin's find hits (0 ms waited), and the world is entered from it
+        mp::room_preload_found(intro.key, *found->second);
+        const std::vector<std::string> queue = mp::room_preload_queue();
+        if (mp::room_preload_pending() == 0 || queue.empty()) {
+            failed(intro.name, "room_early: the early room found, but its world's other rooms were never queued");
+        } else {
+            std::printf("scene: the game's ask found it (0 ms waited); %zu other rooms queued from the find\n",
+                        queue.size());
+        }
+        if (slurp(map).find("EV_S#9") != std::string::npos) {
+            failed(intro.name, "room_early: scene EV_S#9, superseded by EV_S#4 before the room, was learned too");
+        }
+        std::unique_ptr<Model> demand = built_on_demand(intro);
+        if (demand == nullptr || snapshot(*found->second) != snapshot(*demand) || found->second->room != demand->room) {
+            failed(intro.name, "room_early: the early model is not the on-demand one");
+        } else {
+            std::printf("scene: the early %s is byte for byte the on-demand build\n", intro.name.c_str());
+        }
+    } else if (phase == "world") {
+        khdays_room_early_world("mi/wd/wd_tt");
+        if (mp::building(nullptr)) {
+            failed(intro.name, "room_early: the world read started a build off the game's thread");
+        }
+        mp::room_preload_poll();
+        if (!mp::building(intro.key.c_str())) {
+            failed(intro.name, "room_early: the poll after world mi/wd/wd_tt's read did not start " + intro.name);
+            return;
+        }
+        std::printf("world: the poll after the world's read started %s\n", intro.name.c_str());
+        // the game asks while it builds: its own load takes the same build
+        mp::room_preload_wanted(intro.key);
+        std::unique_ptr<Model> own;
+        while (!mp::load_ahead(intro.key, intro.name, intro.path, intro.file.c_str(), intro.offset, own)) {
+            mp::room_preload_poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        for (int i = 0; i < 20; ++i)
+            mp::room_preload_poll();
+        if (own == nullptr || mp::models.find(intro.key) != mp::models.end() || mp::building(intro.key.c_str())) {
+            failed(intro.name, "room_early: the game's ask during the early build did not take it alone");
+        } else {
+            std::printf("world: the game's ask took the early build (one model, nothing kept twice)\n");
+        }
+    } else if (phase == "off") {
+        khdays_room_early_scene("EV_S#4");
+        khdays_room_early_world("mi/wd/wd_tt");
+        mp::room_preload_poll();
+        if (mp::building(nullptr) || !mp::models.empty()) {
+            failed(intro.name, "room_early off: a trigger started a build");
+        } else {
+            std::printf("off: the learned file there, the flag off: nothing started\n");
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     const fs::path root = argc > 1 ? fs::path(argv[1]) : fs::path("build-switch/package/sdmc/switch/khdays/mods");
@@ -608,6 +754,41 @@ int main(int argc, char **argv)
         return 1;
     }
     setenv("KHDAYS_ROOM_PRELOAD", "1", 1); // the flag, as the Switch's settings.ini would
+    const char *early_phase_name = std::getenv("KHDAYS_ROOM_EARLY_PHASE");
+    const char *early_flag = std::getenv("KHDAYS_ROOM_EARLY");
+    if (early_phase_name != nullptr || (early_flag != nullptr && std::strcmp(early_flag, "1") == 0)) {
+        const std::vector<Room> all = world_rooms();
+        const Room *intro = nullptr, *next = nullptr;
+        for (const Room &r : all) {
+            if (r.name.size() >= 8 && r.name.compare(r.name.size() - 8, 8, "/tt_06_1") == 0)
+                intro = &r;
+            if (r.name.size() >= 8 && r.name.compare(r.name.size() - 8, 8, "/tt_08_1") == 0)
+                next = &r;
+        }
+        if (intro == nullptr || next == nullptr) {
+            std::printf("FAIL: tt_06_1 or tt_08_1 is not a replaced room\n");
+            return 1;
+        }
+        if (std::getenv("KHDAYS_ROOM_EARLY_MAP") == nullptr)
+            setenv("KHDAYS_ROOM_EARLY_MAP", "room_early_test.txt", 1);
+        const std::string map = std::getenv("KHDAYS_ROOM_EARLY_MAP");
+        if (early_phase_name != nullptr) {
+            early_phase(early_phase_name, *intro, *next, map);
+            std::printf("%s: %s\n", early_phase_name, failures == 0 ? "PASS" : "FAIL");
+            return failures == 0 ? 0 : 1;
+        }
+        std::remove(map.c_str());
+        int failed_phases = 0;
+        for (const char *phase : {"learn", "scene", "world", "off"}) {
+            const std::string command = std::string("KHDAYS_ROOM_EARLY_PHASE=") + phase +
+                                        " KHDAYS_ROOM_EARLY=" + (std::strcmp(phase, "off") == 0 ? "0" : "1") + " \"" +
+                                        argv[0] + "\" \"" + root.string() + "\"";
+            failed_phases += std::system(command.c_str()) != 0 ? 1 : 0;
+        }
+        std::remove(map.c_str());
+        std::printf("room_early: %s (%d of 4 phases failed)\n", failed_phases == 0 ? "PASS" : "FAIL", failed_phases);
+        return failed_phases == 0 ? 0 : 1;
+    }
 
     const std::vector<Room> rooms = world_rooms();
     std::printf("mi/wd/wd_tt: %zu models in its archive, the mod replaces the ones below\n", rooms.size());

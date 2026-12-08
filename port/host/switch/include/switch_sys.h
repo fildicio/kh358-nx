@@ -259,6 +259,9 @@ typedef struct {
     int room_preload_first; /* 1 (with room_preload): the entered room's siblings queued first, then the smallest
                              * read first, and none started until 1 s after the world's entry or the game's own
                              * build (room_preload.cpp); 0: the archive's order, started at once */
+    int room_early;       /* 1: the first room a scene's HD video or a world's read led to, learned once
+                             * (sdmc:/switch/khdays/room_early.txt), built from that moment on (room_preload.cpp);
+                             * 0: built when the game first draws it */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

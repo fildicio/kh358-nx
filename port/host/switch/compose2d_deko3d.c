@@ -182,11 +182,8 @@ static uint32_t bands_made[2];
  * written by nothing else (no quads drawn into it, not the raster path's, no dump echo), and how many
  * composes in a row kept pixels -- each REUSE_FULL_EVERY'th composes every dot, so a pixel wrongly kept
  * (only the first place's colour is compared) stays stale a few frames at most */
-#define REUSE_FULL_EVERY 8u
-static struct {
-    int ok, scale;
-    uint32_t age;
-} reuse_at[2];
+#define REUSE_FULL_EVERY KHDAYS_DIRTY2D_FULL_EVERY
+static KhdaysDirty2dRun runs[2]; /* and hd_2d_dirty's: dirty2d.h's khdays_dirty2d_step */
 static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */
 static int reuse2d_last; /* the last frame's: a wanted engine's compose skipped (onescreen_switch.c's tally) */
@@ -1482,8 +1479,6 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
  * follow made[e]'s page versions: a page whose version moved is copied after the rectangle is found. */
 static struct {
     int mem_ok;         /* bg/obj hold made[e]'s pages */
-    int ok, scale;      /* pre and out hold one compose's verdicts and pixels at `scale`, nothing else drawn in */
-    uint32_t sig, age;  /* the shader and pass bits it was composed with; composes in a row done in part */
     uint32_t entries;   /* khdays_hd_nx_entries() then: the HD tiles' words past it upload as none */
     uint8_t bg[0x80000u], obj[0x40000u];
     uint32_t bg_hd[0x80000u / 32u], obj_hd[0x40000u / 32u];
@@ -2086,36 +2081,26 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 continue; /* not composed: its pre and out stay as they were */
             }
             const int clean = once && !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
-            const uint32_t flags = clean && khdays_switch_settings()->hd_2d_reuse && reuse_at[e].ok &&
-                                           reuse_at[e].scale == scale && reuse_at[e].age + 1u < REUSE_FULL_EVERY
-                                       ? 1u
-                                       : 0u;
-            ((Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u))->nx_flags = flags;
-            reuse_at[e].ok = clean;
-            reuse_at[e].scale = scale;
-            reuse_at[e].age = flags ? reuse_at[e].age + 1u : 0u;
-            reuse_sum[e] += flags;
-            ++reuse_frames[e];
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
-             * before's, of the same 2D. A whole compose each REUSE_FULL_EVERY'th, as hd_2d_reuse's. */
+             * before's, of the same 2D. A whole compose each REUSE_FULL_EVERY'th, and hd_2d_reuse's own
+             * whole compose never done in part (khdays_dirty2d_step). */
             {
                 const int noel = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
                 const Compose2dParams *pix = (const Compose2dParams *)(fixed + AT_PARAMS + (size_t)e * 0x100u);
                 const uint32_t sig = (pix->part & 0xfc000000u) | (texels ? 1u : 0u) | (dot ? 2u : 0u) |
                                      (hoist ? 4u : 0u) | (scr ? 8u : 0u) | (noel ? 16u : 0u) |
                                      (hd_any[e] ? 32u : 0u) | (text ? 64u : 0u) | (quads_any ? 128u : 0u);
-                use_dirty[e] = clean && dirty_on() && !band_used[e] && snap[e].ok && snap[e].scale == scale &&
-                               snap[e].sig == sig && snap[e].age + 1u < REUSE_FULL_EVERY &&
-                               dirty_why[e] == DIRTY2D_PART;
+                const KhdaysDirty2dStep step = {clean, khdays_switch_settings()->hd_2d_reuse, dirty_on(),
+                                                band_used[e], scale, sig, dirty_why[e]};
+                const uint32_t flags = khdays_dirty2d_step(&runs[e], &step, &use_dirty[e]);
+                ((Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u))->nx_flags = flags;
+                reuse_sum[e] += flags;
+                ++reuse_frames[e];
                 if (dirty_on()) {
                     ++dirty_frames[e];
                     ++dirty_whys[e][dirty_why[e]];
                 }
-                snap[e].ok = clean;
-                snap[e].scale = scale;
-                snap[e].sig = sig;
-                snap[e].age = use_dirty[e] ? snap[e].age + 1u : 0u;
                 if (use_dirty[e]) {
                     const KhdaysDirty2dRect r = dirty_rect[e];
                     const int empty = r.x1 <= r.x0 || r.y1 <= r.y0;

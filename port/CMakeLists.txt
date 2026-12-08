@@ -689,6 +689,7 @@ add_executable(khdays-native
     host/app/files_win.c
     host/app/sound_output.c
     host/settings/settings_sample.cpp       # the settings menu's volume samples
+    host/settings/menu_cue_load.cpp         # ... and the menus' cues, read from the sound archive
     host/render/gpu_present.c
     host/render/two_screens.c             # the two screens' places: stacked or side by side
     host/render/gpu_raster3d.c

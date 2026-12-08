@@ -18,8 +18,12 @@ void khdays_settings_sample(const KhdaysSound *before, const KhdaysSound *now);
 /* The menu closed: stops the sample. */
 void khdays_settings_sample_stop(void);
 
-/* One of the menu sounds (KHDAYS_SETTINGS_CUE_*, settings_ui.h: the game's se_sys_click, kettei, open,
- * cancel) at the player's effects volume, for the port's own panels (the HD movies' pause). */
+/* The menu sounds: the cursor moving, a choice made, the menu opening, going back. */
+enum { KHDAYS_SETTINGS_CUE_CURSOR, KHDAYS_SETTINGS_CUE_ACCEPT, KHDAYS_SETTINGS_CUE_OPEN, KHDAYS_SETTINGS_CUE_BACK };
+
+/* One of the menu sounds (KHDAYS_SETTINGS_CUE_*: the game's se_sys_click, kettei, open, cancel) at the
+ * player's effects volume, for the port's own panels (the HD movies' pause). With the Menu Overhaul only.
+ * The PC's is settings_sample.cpp's; the Switch's, mixed into its sound thread, menu_cue_switch.cpp's. */
 void khdays_menu_cue(int which);
 
 /* Whether there is a movie sound to play as the sample of the movies volume. */

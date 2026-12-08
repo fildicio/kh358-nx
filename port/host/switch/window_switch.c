@@ -7,6 +7,7 @@
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
 #include "../movies/movie_hd.h"
+#include "../settings/settings_sample.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
@@ -274,6 +275,26 @@ static void poll_input(void)
     pthread_mutex_unlock(&input_lock);
 }
 
+/* The menu sounds of the HD movies' pause panel (settings_sample.h's cues, mixed by the sound thread:
+ * menu_cue_switch.cpp), as the PC's window.c: opening, the cursor moving, a choice made, backing out.
+ * Looked at once a pass of the loop. */
+static void pause_panel_sounds(void)
+{
+    static int was_open, was_row;
+    int row = 0, can_skip = 0;
+    const int open = khdays_movie_pause_menu(&row, &can_skip);
+    const int by_choice = khdays_movie_pause_closed_by_choice();
+    if (open && !was_open) {
+        khdays_menu_cue(KHDAYS_SETTINGS_CUE_OPEN);
+    } else if (!open && was_open) {
+        khdays_menu_cue(by_choice ? KHDAYS_SETTINGS_CUE_ACCEPT : KHDAYS_SETTINGS_CUE_BACK);
+    } else if (open && row != was_row) {
+        khdays_menu_cue(KHDAYS_SETTINGS_CUE_CURSOR);
+    }
+    was_open = open;
+    was_row = row;
+}
+
 /* The movie's presses (khdays_media_host_presses' `taps`): the buttons pressed since the last take,
  * even those let go again between two of its looks -- the pad is polled far less often than the
  * video's pause samples. */
@@ -424,6 +445,7 @@ static void *window_thread(void *unused)
             } else {
                 (void)take_movie_taps(); /* the presses kept only for a video: an old START must not pause the next */
             }
+            pause_panel_sounds();
             if (khdays_movie_hd_showing()) {
                 KhdaysHdPicture picture;
                 /* the newest picture due, or the kept one drawn again (its overlays on time) */

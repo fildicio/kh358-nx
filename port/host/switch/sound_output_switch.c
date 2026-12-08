@@ -11,6 +11,7 @@
 
 #include "switch_sys.h"
 #include "movie_hd_switch.h"
+#include "menu_cue_mix.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -282,6 +283,8 @@ static void *sound_thread(void *unused)
             /* the HD media's sound (movie_hd_switch.c): the video's and a monologue's voice, at the
              * device's own 48 kHz, added where the game's own mix is muted behind a video */
             khdays_hd_sound_mix(frames[next_buffer], OUT_SAMPLES, &movie, &voice);
+            /* the port's panels' cues (menu_cue_mix.h): mixed here, the game's mix is held under them */
+            khdays_cue_mix(frames[next_buffer], OUT_SAMPLES);
             /* the page's tail is padding: buffer_size names the whole page, and whatever the
              * service makes of it hears silence there, not the pass before */
             memset(frames[next_buffer] + OUT_SAMPLES * 2, 0,

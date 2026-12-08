@@ -680,6 +680,9 @@ add_executable(khdays_nro
     ../host/switch/bench_switch.c
     ../host/switch/sequence_switch.c
     ../host/switch/sound_output_switch.c
+    ../host/switch/menu_cue_mix.c
+    ../host/switch/menu_cue_switch.cpp
+    ../host/settings/menu_cue_load.cpp
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c
     ../host/switch/devices_switch.c

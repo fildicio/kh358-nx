@@ -6,6 +6,7 @@
 #define KHDAYS_SETTINGS_UI_H
 
 #include "../app/profile.h"
+#include "settings_sample.h"
 
 #include <SDL3/SDL.h>
 
@@ -48,7 +49,7 @@ void khdays_settings_tick(void);
 /* The menu's own sounds, the game's system effects (SE_SYS): the cursor moving, a choice made, the menu
  * opening, going back. The menu asks for them through `cue` (settings_sample.cpp registers it: with the Menu
  * Overhaul only; none in the tests), with the volumes being edited. */
-enum { KHDAYS_SETTINGS_CUE_CURSOR, KHDAYS_SETTINGS_CUE_ACCEPT, KHDAYS_SETTINGS_CUE_OPEN, KHDAYS_SETTINGS_CUE_BACK };
+/* (KHDAYS_SETTINGS_CUE_* are settings_sample.h's: the Switch, with no menu, plays them too.) */
 void khdays_settings_set_cue(void (*cue)(int which, const KhdaysSound *levels));
 
 int khdays_settings_changed(void);

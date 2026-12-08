@@ -38,6 +38,8 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
 uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 
 #include "skin_comp_dksh.h"
+#include "skin_lean_comp_dksh.h"
+#include "skin_needed.h"
 
 /* ---- the kernel's byte contract (skin.comp.hlsl's header), the one source of truth ---- */
 
@@ -105,6 +107,7 @@ typedef struct SkinBatch {
     uint32_t vertices; /* the vertices skinned (the log's V) */
     uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
+    int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
     SkinRequest **req;
 } SkinBatch;
 
@@ -112,6 +115,9 @@ static struct {
     int on; /* opened: the setting asked for it and the GPU took it */
     DkMemBlock code, neutral, stage, out;
     DkShader shader;
+    DkShader lean;  /* gpu_skin_needed: skin_lean.comp (the work only the drawn triangles need) */
+    int lean_ready; /* it loaded */
+    uint32_t window_lean;           /* the window's frames dispatched by skin_lean.comp */
     DkGpuAddr neutral_gpu, stage_gpu, out_gpu;
     uint8_t *neutral_cpu, *stage_cpu, *out_cpu;
     uint32_t neutral_at;
@@ -208,9 +214,13 @@ static void pack_params(uint8_t *data, const void *palette, int32_t joints, cons
 uint32_t khdays_skin_nx_scratch(void)
 {
     const uint32_t *header = (const uint32_t *)skin_comp_dksh;
+    const uint32_t *lean = (const uint32_t *)skin_lean_comp_dksh;
+    uint32_t need, lean_need;
     if (khdays_switch_settings()->gpu_skinning == 0)
         return 0;
-    return ((const uint32_t *)(skin_comp_dksh + header[4]))[5]; /* the program entry's 6th word */
+    need = ((const uint32_t *)(skin_comp_dksh + header[4]))[5]; /* the program entry's 6th word */
+    lean_need = ((const uint32_t *)(skin_lean_comp_dksh + lean[4]))[5];
+    return khdays_switch_settings()->gpu_skin_needed && lean_need > need ? lean_need : need;
 }
 
 /* ---- opening: the shader and the three arenas, once, the first mesh registered ---- */
@@ -224,7 +234,7 @@ static int open_locked(void)
     if (khdays_switch_settings()->gpu_skinning == 0)
         return 0;
     device = khdays_present_device();
-    skin.code = khdays_nx_make_block(device, skin_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT,
+    skin.code = khdays_nx_make_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + 2u * DK_SHADER_CODE_ALIGNMENT,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     skin.neutral = khdays_nx_make_block(device, NEUTRAL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     skin.stage = khdays_nx_make_block(device, STAGE_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -234,6 +244,13 @@ static int open_locked(void)
         log_present("gpu_skinning: the kernel or its buffers would not set up; the CPU skins as before");
         skin.neutral = skin.stage = skin.out = skin.code = NULL;
         return 0;
+    }
+    if (khdays_switch_settings()->gpu_skin_needed) {
+        skin.lean_ready =
+            khdays_nx_load_shader(skin.code, skin_lean_comp_dksh, skin_lean_comp_dksh_size, &skin.lean, &code_at);
+        log_present("gpu_skin_needed: the lean kernel (skin_lean.comp, %u bytes, skin.comp %u) %s",
+                    skin_lean_comp_dksh_size, skin_comp_dksh_size,
+                    skin.lean_ready ? "loaded: only drawn triangles lit" : "would not load; skin.comp as before");
     }
     skin.neutral_gpu = dkMemBlockGetGpuAddr(skin.neutral);
     skin.stage_gpu = dkMemBlockGetGpuAddr(skin.stage);
@@ -557,7 +574,8 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         /* the request-time rows written on the game thread's core, made visible before the dispatch */
         armDCacheFlush(skin.out_cpu + REGION_AT(slot), b->out_at - REGION_AT(slot));
         put_u32(skin.stage_cpu + TABLE_AT, count);
-        shaders[0] = &skin.shader;
+        shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
+        b->lean = skin.lean_ready;
         dkCmdBufBindShaders(cmd, DkStageFlag_Compute, shaders, 1);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp);
         bufs[0].addr = skin.neutral_gpu;
@@ -651,7 +669,10 @@ static void validate_batch(SkinBatch *b)
             }
             culled = ref_culled(ref + idx[0] * 10u, ref + idx[1] * 10u, ref + idx[2] * 10u, draw_attr);
             differs = (out_cull[t] != 0u) != (culled != 0);
-            if (!culled) {
+            /* skin_lean.comp writes a triangle wholly past a view side as nothing (skin_needed.h): no rows to
+             * compare, the hardware clipped it to nothing before too */
+            if (!culled && !(b->lean && khdays_skin_outside(ref + idx[0] * 10u, ref + idx[1] * 10u,
+                                                            ref + idx[2] * 10u))) {
                 for (c = 0; c < 3; ++c) {
                     float want[10];
                     /* read where the draw reads: the row the request handed out, not its byte */
@@ -702,14 +723,17 @@ void khdays_skin_nx_collect(double gpu_ms)
     skin.window_meshes += b->count;
     skin.window_vertices += b->vertices;
     skin.window_gpu_ms += gpu_ms;
+    skin.window_lean += b->lean ? 1u : 0u;
     ++skin.window_frames;
     if (skin.window_frames >= SKIN_WINDOW) {
         const double per_vertex = skin.saved_vertices > 0 ? skin.saved_ms / (double)skin.saved_vertices : 0.0;
-        log_present("gpu_skinning: %d meshes, %d vertices, GPU %.2f ms, CPU saved %.2f ms",
+        log_present("gpu_skinning: %d meshes, %d vertices, GPU %.2f ms, CPU saved %.2f ms (gpu_skin_needed: %u of %u"
+                    " frames by the lean kernel)",
                     (int)(skin.window_meshes / skin.window_frames),
                     (int)(skin.window_vertices / skin.window_frames),
                     skin.window_gpu_ms / (double)skin.window_frames,
-                    per_vertex * (double)skin.window_vertices / (double)skin.window_frames);
+                    per_vertex * (double)skin.window_vertices / (double)skin.window_frames, skin.window_lean,
+                    skin.window_frames);
         if (skin.window_compared > 0) { /* "0 of N" is the pass: silent would read as "not run" */
             log_present("gpu_skinning: validate: %u of %u vertices differed from the CPU (worst %.4f x tolerance)",
                         skin.window_differing, skin.window_compared, (double)skin.window_worst);
@@ -719,6 +743,7 @@ void khdays_skin_nx_collect(double gpu_ms)
                         skin.dispatch_dropped);
         }
         skin.window_frames = skin.window_meshes = skin.window_vertices = 0;
+        skin.window_lean = 0;
         skin.window_gpu_ms = 0.0;
         skin.window_differing = skin.window_compared = 0;
         skin.window_worst = 0.0f;

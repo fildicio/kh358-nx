@@ -239,6 +239,10 @@ typedef struct {
                              gfx/onescreen.h's KO_WALK_FLAGS class (the field HUD's shrunk, keyed, faded ones) goes
                              to the lean shader's ko_pixel_walk, not onescreen.comp (the same texels); 0: only
                              empty and one-plain-shape tiles are lean, as before */
+    int gpu_skin_needed;  /* [graphics] gpu_skin_needed: 1 (with gpu_skinning) the skin kernel is skin_lean.comp:
+                             positions first, normals/lights/colours only for triangles that can be drawn (not
+                             backface-culled, not wholly past a view side; skin_needed.h), fewer registers;
+                             0: skin.comp skins and lights every corner, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

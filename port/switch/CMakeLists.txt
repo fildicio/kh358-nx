@@ -284,7 +284,7 @@ set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.
     quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
     gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
     gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag
-    skin.comp)
+    skin.comp skin_lean.comp)
 set(KHDAYS_GPU_DKSH)
 foreach(shader ${KHDAYS_GPU_SHADERS})
     string(REPLACE "." ";" parts "${shader}")

@@ -1721,6 +1721,12 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
      * triangle keeps compacted out (model_lod.cpp) -- here, after every step that reads the meshes
      * as authored (hide, cuffs, align, hands; they store positions, never a vertex number) and
      * before box_meshes, whose boxes must cover what is drawn. On the worker with the rest. */
+    /* mod_weld (settings.ini, default off): byte-equal vertices merged first (lossless: every corner
+     * keeps its bytes), so the LOD below and every per-vertex pass after see the welded mesh */
+    if (mod_weld_on() != 0) {
+        apply_mod_weld(*model, name);
+        laps.lap("weld");
+    }
     if (const int lod = mod_lod_percent(); lod > 0)
         apply_mod_lod(*model, name, lod);
     box_meshes(*model); // last: the meshes as they are drawn

@@ -14,6 +14,12 @@
 //   produces (apply_mod_lod with the report captured);
 // - a sabotaged remap (an off-by-one) is caught by the same check: the check is not vacuous.
 //
+// mod_weld (model_lod.cpp apply_mod_weld) on the same models and on four Twilight Town rooms (tt_02,
+// tt_03, tt_06_1, tt_08_1): every triangle's corners, in order, byte for byte the unwelded build's;
+// no two vertices left byte-equal and none unnamed; the game's call site equal to the checked call;
+// a second pass a no-op (an offline-welded mod); the weld's time printed. Three sabotages (a corner
+// naming its neighbour, a dropped UV, the unwelded buffer itself) must be caught.
+//
 // What is simplified and what is skipped, and why, is printed per mesh (model_lod.cpp's rules: only
 // skinned meshes of 300 triangles or more; rooms' and other static meshes, sky meshes, shadow
 // sprites and tiny meshes stay as they are), with each model's and the totals' vertex and triangle
@@ -43,7 +49,7 @@
 //       port/runtime/mods/model_bones.cpp port/runtime/mods/model_kh2_motions.cpp \
 //       port/runtime/mods/model_own_skeleton.cpp port/runtime/mods/model_hands.cpp \
 //       port/runtime/mods/model_stance.cpp port/runtime/mods/face.cpp port/runtime/mods/models.cpp \
-//       port/runtime/mods/room_animation.cpp \
+//       port/runtime/mods/room_animation.cpp port/runtime/mods/room_preload.cpp \
 //       port/runtime/mods/secondary/config.cpp port/runtime/mods/secondary/rig.cpp \
 //       port/runtime/mods/secondary/collision.cpp port/runtime/mods/secondary/solver.cpp \
 //       port/runtime/mods/secondary/actor.cpp port/runtime/mods/secondary/days_environment.cpp \
@@ -57,8 +63,11 @@
 //       mips.o phases.o vram_map.o ufbx.o -o /tmp/mod_lod_test
 //   /tmp/mod_lod_test [mods-root] [model ...]
 // Exit 0: every check held (and the sabotage was caught). The default models are the HD PACK's
-// roxas_b_h.mdlx and the HD Keyblades' ro_w01100.gltf under the mods-root given (the game's data/mods).
+// roxas_b_h.mdlx, the HD Keyblades' ro_w01100.gltf and the Twilight Town rooms above under the
+// mods-root given (the game's data/mods, or a package's sdmc/switch/khdays/mods).
 
+#include <algorithm>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
@@ -142,6 +151,10 @@ int khdays_names_texture(const char *, u32, int, const char *, u32, char *, int)
 {
     return 0;
 }
+int khdays_names_world_models(const char *, void (*)(void *, const char *, const char *, u32), void *)
+{
+    return 0; // room_preload's enumeration: no ROM in the test
+}
 u32 khdays_origin_bank_changes(int)
 {
     return 0;
@@ -192,11 +205,41 @@ void khdays_g3d_lights(KhdaysG3dLights *out)
 {
     std::memset(out, 0, sizeof *out);
 }
-int khdays_g3d_mod_skinned_ok(uint32_t, int, int)
+int khdays_g3d_mod_skinned_ok(uint32_t, int, int, int)
 {
     return 0;
 }
-int khdays_g3d_mod_skinned(int32_t, uint32_t, uint32_t, int32_t)
+int khdays_g3d_mod_skinned(int32_t, uint32_t, uint32_t, int32_t, int, float, float)
+{
+    return 0;
+}
+int khdays_g3d_mod_translucent(uint32_t, int)
+{
+    return 0;
+}
+int khdays_g3d_mod_skinned_keys(const KhdaysG3dClipVertex *, uint32_t, float *, float *)
+{
+    return 0;
+}
+uint32_t khdays_g3d_mod_past_sides(float, float, float, float, float)
+{
+    return 0;
+}
+int khdays_g3d_mod_skinned_inside(float, float, float, float, float, float)
+{
+    return 0;
+}
+int khdays_g3d_mod_skinned_guarded(float, float, float, float, float, float)
+{
+    return 0;
+}
+int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *, const unsigned char *, const uint32_t *, const uint32_t *,
+                                   int32_t, int32_t, float, float, uint32_t, uint32_t, int32_t, int, int, int,
+                                   KhdaysG3dModFullRow, void *, KhdaysG3dModPartial *)
+{
+    return 0;
+}
+int khdays_shadow_capturing(void)
 {
     return 0;
 }
@@ -406,6 +449,122 @@ static void one(const std::string &name, const std::string &path, int percent)
                 triangles_before, vertices_after, triangles_after);
 }
 
+// mod_weld: a mesh's triangles, corner by corner, against the same mesh as the loader built it: each
+// corner's whole NeutralVertex byte for byte (position, texcoord, colour, normal, joints, weights) and
+// in the same triangle order. Returns the corners that differ (a count mismatch counts them all).
+static std::size_t check_corners(const Mesh &was, const Mesh &now)
+{
+    if (was.indices.size() != now.indices.size())
+        return std::max(was.indices.size(), now.indices.size());
+    std::size_t problems = 0;
+    for (std::size_t k = 0; k < now.indices.size(); ++k)
+        if (now.indices[k] >= now.vertices.size() || was.indices[k] >= was.vertices.size() ||
+            std::memcmp(&now.vertices[now.indices[k]], &was.vertices[was.indices[k]], sizeof(NeutralVertex)) != 0)
+            ++problems;
+    return problems;
+}
+
+// Whether the weld did its job: no two vertices byte-equal, none that no triangle names.
+static std::size_t check_welded(const Mesh &now)
+{
+    std::size_t problems = 0;
+    std::map<std::string, int> seen;
+    for (const NeutralVertex &v : now.vertices)
+        if (!seen.emplace(std::string(reinterpret_cast<const char *>(&v), sizeof v), 0).second)
+            ++problems;
+    std::vector<char> named(now.vertices.size(), 0);
+    for (const std::uint32_t index : now.indices)
+        if (index < named.size())
+            named[index] = 1;
+    for (const char n : named)
+        problems += n == 0 ? 1U : 0U;
+    return problems;
+}
+
+static double ms_since(std::chrono::steady_clock::time_point began)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+}
+
+// mod_weld on one model: the game's call site against the checked call, every mesh's corners against
+// the unwelded build, the weld's own result (distinct, all named), a second pass a no-op, and three
+// sabotages that must be caught.
+static void weld_one(const std::string &name, const std::string &path)
+{
+    const char *model = name.c_str();
+    khdays::model_parts::mod_lod_set(0);
+    khdays::model_parts::mod_weld_set(0);
+    std::unique_ptr<Model> was = khdays::model_parts::load(name, path, nullptr, 0); // as the loader builds it
+    khdays::model_parts::mod_weld_set(1);
+    std::unique_ptr<Model> gamed = khdays::model_parts::load(name, path, nullptr, 0); // finish_load welds
+    khdays::model_parts::mod_weld_set(0);
+    std::unique_ptr<Model> checked = khdays::model_parts::load(name, path, nullptr, 0);
+    if (!was || !gamed || !checked) {
+        failed(model, "the model did not build at all (weld)");
+        return;
+    }
+    khdays::model_parts::WeldReport report;
+    auto began = std::chrono::steady_clock::now();
+    khdays::model_parts::apply_mod_weld(*checked, name, &report);
+    const double first_ms = ms_since(began);
+    const std::vector<unsigned char> welded = snapshot(*checked);
+    if (welded != snapshot(*gamed))
+        failed(model, "weld: the game's call site and the checked call disagree");
+    if (report.meshes.size() != was->meshes.size() || checked->meshes.size() != was->meshes.size()) {
+        failed(model, "weld: the mesh count changed");
+        return;
+    }
+    std::size_t v_before = 0, v_after = 0, triangles = 0, meshes_welded = 0, sabotaged = 0;
+    for (std::size_t i = 0; i < was->meshes.size(); ++i) {
+        const Mesh &source = was->meshes[i], &now = checked->meshes[i];
+        v_before += source.vertices.size();
+        v_after += now.vertices.size();
+        triangles += now.indices.size() / 3U;
+        meshes_welded += report.meshes[i].place.empty() ? 0U : 1U;
+        if (const std::size_t wrong = check_corners(source, now); wrong != 0)
+            failed(model, "weld: mesh " + std::to_string(i) + ": " + std::to_string(wrong) + " corners changed");
+        if (!report.meshes[i].place.empty()) {
+            if (const std::size_t wrong = check_welded(now); wrong != 0)
+                failed(model, "weld: mesh " + std::to_string(i) + ": " + std::to_string(wrong) +
+                                  " vertices duplicated or unnamed");
+            if (const std::size_t wrong = check_remap(source, now, report.meshes[i].place); wrong != 0)
+                failed(model, "weld: mesh " + std::to_string(i) + ": the place map does not carry");
+        } else if (!same_bytes(source, now)) {
+            failed(model, "weld: mesh " + std::to_string(i) + ": an untouched mesh changed");
+        }
+        // the sabotages, on the first welded mesh with two vertices or more: each must be caught
+        if (sabotaged == 0 && !report.meshes[i].place.empty() && now.vertices.size() > 1) {
+            ++sabotaged;
+            Mesh broken = now; // a broken remap: one corner names its neighbour vertex
+            broken.indices[0] = (broken.indices[0] + 1U) % static_cast<std::uint32_t>(broken.vertices.size());
+            const std::size_t remap_caught = check_corners(source, broken);
+            broken = now; // a dropped UV: one vertex's texcoord lost
+            broken.vertices[broken.indices[0]].texcoord = {0.0F, 0.0F};
+            if (now.vertices[now.indices[0]].texcoord == broken.vertices[broken.indices[0]].texcoord)
+                broken.vertices[broken.indices[0]].texcoord[0] = 1.0F;
+            const std::size_t uv_caught = check_corners(source, broken);
+            const std::size_t unwelded_caught = check_welded(source); // the loader's own buffer: not welded
+            std::printf("  weld sabotage (mesh %zu): broken remap %zu corners caught, dropped UV %zu corners "
+                        "caught, unwelded buffer %zu duplicates caught\n",
+                        i, remap_caught, uv_caught, unwelded_caught);
+            if (remap_caught == 0 || uv_caught == 0 || unwelded_caught == 0)
+                failed(model, "weld: a sabotage was not caught");
+        }
+    }
+    // a second pass on welded meshes: nothing to merge, nothing touched (the offline-welded case)
+    began = std::chrono::steady_clock::now();
+    khdays::model_parts::WeldReport again;
+    khdays::model_parts::apply_mod_weld(*checked, name, &again);
+    const double second_ms = ms_since(began);
+    if (snapshot(*checked) != welded)
+        failed(model, "weld: a second pass changed a welded model");
+    for (const auto &mesh : again.meshes)
+        if (!mesh.place.empty())
+            failed(model, "weld: a second pass welded again");
+    std::printf("  mod_weld: %zu meshes (%zu welded), %zu triangles, %zu vertices -> %zu; %.2f ms, again %.2f ms\n",
+                was->meshes.size(), meshes_welded, triangles, v_before, v_after, first_ms, second_ms);
+}
+
 int main(int argc, char **argv)
 {
     fs::path root = argc > 1 ? fs::path(argv[1]) : fs::path("/Users/filippo/Desktop/khdays-port/data/mods");
@@ -415,6 +574,10 @@ int main(int argc, char **argv)
     if (models.empty()) {
         models.push_back(root / "HD PACK/graphics/ba/ch/ro/def_hb.p.z/mdl/roxas_b_h.mdlx");
         models.push_back(root / "HD Keyblades/graphics/ba/ch/ro/w_.p2#2/mdl/ro_w01100.gltf");
+        const fs::path tt = root / "Twilight Town/graphics/mi/wd";
+        for (const char *room : {"wd_tt#2/mdl/tt_02.gltf", "wd_tt#4/mdl/tt_03.gltf", "wd_tt#14/mdl/tt_06_1.gltf",
+                                 "wd_tt#21/mdl/tt_08_1.gltf"})
+            models.push_back(tt / room);
     }
 
     for (const fs::path &path : models) {
@@ -434,6 +597,7 @@ int main(int argc, char **argv)
             failed(name.c_str(), "mod_lod off is not a byte identity");
         else
             std::printf("  off: %zu meshes, byte-identical to a build with no LOD\n", first->meshes.size());
+        weld_one(name, path.string());
         for (const int percent : {75, 50}) {
             std::printf(" mod_lod %d\n", percent);
             one(name, path.string(), percent);

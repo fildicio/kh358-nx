@@ -20,6 +20,15 @@
 // a second pass a no-op (an offline-welded mod); the weld's time printed. Three sabotages (a corner
 // naming its neighbour, a dropped UV, the unwelded buffer itself) must be caught.
 //
+// mod_lod_rooms (model_lod.cpp apply_mod_lod_rooms) on the same models, each under its game name
+// (mi/wd/... for a room): the game's call site equal to the checked call; a model that is no room
+// untouched; for a room, every simplified mesh's kept vertices its sources' whole, its open-border
+// vertices all drawn, and the picture kept -- every source corner and triangle middle shown by a drawn
+// triangle within twice the error, 2 texels, 10 colour steps and 0.25 of a normal. The position-only
+// ceiling (the picture ignored) is printed beside it. Four sabotages (an off-by-one remap, a UV moved
+// 8 texels, a careless position-only simplify with free borders -- its picture and its borders) must
+// be caught.
+//
 // What is simplified and what is skipped, and why, is printed per mesh (model_lod.cpp's rules: only
 // skinned meshes of 300 triangles or more; rooms' and other static meshes, sky meshes, shadow
 // sprites and tiny meshes stay as they are), with each model's and the totals' vertex and triangle
@@ -67,6 +76,8 @@
 // mods-root given (the game's data/mods, or a package's sdmc/switch/khdays/mods).
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <chrono>
 #include <cinttypes>
 #include <cstdio>
@@ -107,10 +118,6 @@ extern "C" {
 int khdays_textures_add_kbc(const char *, const char *, int, int, int, int)
 {
     return -1; // no .kbc in the test (tools/tests/gltf_textures_test.cpp settles the textures)
-}
-int khdays_textures_add_kbc_bytes(const char *, const uint8_t *, size_t, int, int, int, int)
-{
-    return -1;
 }
 const KhdaysTextureReplacement *khdays_textures_replacement(int)
 {
@@ -565,6 +572,315 @@ static void weld_one(const std::string &name, const std::string &path)
                 was->meshes.size(), meshes_welded, triangles, v_before, v_after, first_ms, second_ms);
 }
 
+// --- mod_lod_rooms -------------------------------------------------------------------------------
+
+// What a point of the source surface shows: where it is and what it is painted with.
+struct Sample {
+    std::array<float, 3> at{};
+    std::array<float, 2> uv{};
+    std::array<float, 4> rgba{};
+    std::array<float, 3> normal{};
+};
+
+static std::array<float, 3> unit(const std::array<float, 3> &n)
+{
+    const float l = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+    return l > 0.0F ? std::array<float, 3>{n[0] / l, n[1] / l, n[2] / l} : std::array<float, 3>{0.0F, 0.0F, 0.0F};
+}
+
+// The point of a triangle's corners `a b c` blended by `w`.
+static Sample blend(const NeutralVertex &a, const NeutralVertex &b, const NeutralVertex &c, const std::array<float, 3> &w)
+{
+    Sample s;
+    for (std::size_t k = 0; k < 3; ++k)
+        s.at[k] = a.position[k] * w[0] + b.position[k] * w[1] + c.position[k] * w[2];
+    for (std::size_t k = 0; k < 2; ++k)
+        s.uv[k] = a.texcoord[k] * w[0] + b.texcoord[k] * w[1] + c.texcoord[k] * w[2];
+    for (std::size_t k = 0; k < 4; ++k)
+        s.rgba[k] = (a.color[k] * w[0] + b.color[k] * w[1] + c.color[k] * w[2]) / 255.0F;
+    const std::array<float, 3> na = unit(a.normal), nb = unit(b.normal), nc = unit(c.normal);
+    for (std::size_t k = 0; k < 3; ++k)
+        s.normal[k] = na[k] * w[0] + nb[k] * w[1] + nc[k] * w[2];
+    return s;
+}
+
+// The triangle's point closest to `p`, as the corners' weights (Ericson, Real-Time Collision Detection 5.1.5).
+static std::array<float, 3> closest(const std::array<float, 3> &p, const std::array<float, 3> &a,
+                                    const std::array<float, 3> &b, const std::array<float, 3> &c)
+{
+    const auto sub = [](const std::array<float, 3> &x, const std::array<float, 3> &y) {
+        return std::array<float, 3>{x[0] - y[0], x[1] - y[1], x[2] - y[2]};
+    };
+    const auto dot = [](const std::array<float, 3> &x, const std::array<float, 3> &y) {
+        return x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    };
+    const std::array<float, 3> ab = sub(b, a), ac = sub(c, a), ap = sub(p, a);
+    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0)
+        return {1, 0, 0};
+    const std::array<float, 3> bp = sub(p, b);
+    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3)
+        return {0, 1, 0};
+    const float vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+        const float v = d1 / (d1 - d3);
+        return {1 - v, v, 0};
+    }
+    const std::array<float, 3> cp = sub(p, c);
+    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6)
+        return {0, 0, 1};
+    const float vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+        const float w = d2 / (d2 - d6);
+        return {1 - w, 0, w};
+    }
+    const float va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return {0, 1 - w, w};
+    }
+    const float denom = 1 / (va + vb + vc);
+    const float v = vb * denom, w = vc * denom;
+    return {1 - v - w, v, w};
+}
+
+// The picture check's tolerances: a source point is kept when a drawn triangle passes within `distance`
+// of it and shows, there, its texcoord within `texels`, its colour within `colour` (a channel, 0..1) and
+// its normal within `normal` (the unit normals' difference). Looser than the simplifier's own bounds (its
+// error is a quadric's, summed over the planes a vertex lies on, not a point's distance) but tight enough
+// to see: half a millimetre in a room metres wide, two texels, ten colour steps.
+struct Tolerance {
+    float distance, texels, colour, normal;
+};
+
+// How many points of the source mesh (every corner and every triangle's middle) the drawn mesh does not
+// show within `tol`; `worst` the worst point's own measure (the least, over the triangles passing within
+// the distance, of its largest share of a tolerance: <= 1 kept), for the log.
+static std::size_t check_picture(const Mesh &was, const Mesh &now, const Tolerance &tol, float &worst)
+{
+    std::vector<Sample> points;
+    for (std::size_t t = 0; t + 2 < was.indices.size(); t += 3) {
+        const NeutralVertex &a = was.vertices[was.indices[t]], &b = was.vertices[was.indices[t + 1]],
+                            &c = was.vertices[was.indices[t + 2]];
+        points.push_back(blend(a, b, c, {1, 0, 0}));
+        points.push_back(blend(a, b, c, {0, 1, 0}));
+        points.push_back(blend(a, b, c, {0, 0, 1}));
+        points.push_back(blend(a, b, c, {1.0F / 3, 1.0F / 3, 1.0F / 3}));
+    }
+    std::size_t missing = 0;
+    worst = 0.0F;
+    for (const Sample &p : points) {
+        float best = 1e30F;
+        for (std::size_t t = 0; t + 2 < now.indices.size(); t += 3) {
+            const NeutralVertex &a = now.vertices[now.indices[t]], &b = now.vertices[now.indices[t + 1]],
+                                &c = now.vertices[now.indices[t + 2]];
+            const Sample q = blend(a, b, c, closest(p.at, a.position, b.position, c.position));
+            float d = 0.0F;
+            for (std::size_t k = 0; k < 3; ++k)
+                d += (q.at[k] - p.at[k]) * (q.at[k] - p.at[k]);
+            d = std::sqrt(d);
+            if (d > tol.distance)
+                continue;
+            float share = d / tol.distance;
+            for (std::size_t k = 0; k < 2; ++k)
+                share = std::max(share, std::fabs(q.uv[k] - p.uv[k]) / tol.texels);
+            for (std::size_t k = 0; k < 4; ++k)
+                share = std::max(share, std::fabs(q.rgba[k] - p.rgba[k]) / tol.colour);
+            float n = 0.0F;
+            for (std::size_t k = 0; k < 3; ++k)
+                n += (q.normal[k] - p.normal[k]) * (q.normal[k] - p.normal[k]);
+            share = std::max(share, std::sqrt(n) / tol.normal);
+            best = std::min(best, share);
+        }
+        worst = std::max(worst, best);
+        missing += best > 1.0F ? 1U : 0U;
+    }
+    return missing;
+}
+
+// The source mesh's open-border vertices (on an edge only one triangle has, the edge's ends taken by
+// position, as meshoptimizer takes them): where it meets the room's next mesh. Each must still be drawn:
+// how many are not.
+static std::size_t check_borders(const Mesh &was, const Mesh &now)
+{
+    std::map<std::array<float, 3>, std::uint32_t> at;
+    std::vector<std::uint32_t> spot(was.vertices.size());
+    for (std::size_t v = 0; v < was.vertices.size(); ++v)
+        spot[v] = at.emplace(was.vertices[v].position, static_cast<std::uint32_t>(at.size())).first->second;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> edges;
+    for (std::size_t t = 0; t + 2 < was.indices.size(); t += 3)
+        for (std::size_t e = 0; e < 3; ++e) {
+            const std::uint32_t a = spot[was.indices[t + e]], b = spot[was.indices[t + (e + 1) % 3]];
+            ++edges[{std::min(a, b), std::max(a, b)}];
+        }
+    std::vector<char> border(at.size(), 0);
+    for (const auto &[edge, count] : edges)
+        if (count == 1)
+            border[edge.first] = border[edge.second] = 1;
+    // the drawn vertices' positions
+    std::map<std::array<float, 3>, int> drawn;
+    for (const std::uint32_t index : now.indices)
+        drawn[now.vertices[index].position] = 1;
+    std::size_t lost = 0;
+    for (std::size_t v = 0; v < was.vertices.size(); ++v)
+        if (border[spot[v]] != 0 && drawn.count(was.vertices[v].position) == 0)
+            ++lost;
+    return lost;
+}
+
+// Whether a mesh's vertices name more than one joint (model_lod.cpp's own rule: such a mesh is mod_lod's).
+static bool skinned_mesh(const Mesh &mesh, std::size_t joints)
+{
+    std::uint32_t first = Mesh::kNoJoint;
+    for (const NeutralVertex &v : mesh.vertices)
+        for (std::size_t w = 0; w < 4; ++w) {
+            if (v.weights[w] <= 0.0F || v.joints[w] >= joints)
+                continue;
+            if (first == Mesh::kNoJoint)
+                first = v.joints[w];
+            else if (v.joints[w] != first)
+                return true;
+        }
+    return false;
+}
+
+// The game's name of a mod file: its path under graphics/, the extension off (mi/wd/wd_tt#14/mdl/tt_06_1).
+static std::string game_name(const fs::path &path)
+{
+    const std::string p = path.generic_string();
+    const std::size_t g = p.find("/graphics/");
+    if (g == std::string::npos)
+        return path.stem().string();
+    return (fs::path(p.substr(g + 10)).parent_path() / path.stem()).generic_string();
+}
+
+// mod_lod_rooms on one model: the game's call site against the checked call; for a room, every
+// simplified mesh's remap, borders and picture checked, and four sabotages that must be caught; for
+// another model, nothing touched.
+static void rooms_one(const fs::path &path)
+{
+    const std::string name = game_name(path);
+    const char *model = name.c_str();
+    khdays::model_parts::mod_lod_set(0);
+    khdays::model_parts::mod_weld_set(-1);
+    khdays::model_parts::mod_lod_rooms_set(-1);
+    std::unique_ptr<Model> was = khdays::model_parts::load(name, path.string(), nullptr, 0);
+    khdays::model_parts::mod_lod_rooms_set(1);
+    std::unique_ptr<Model> gamed = khdays::model_parts::load(name, path.string(), nullptr, 0);
+    khdays::model_parts::mod_lod_rooms_set(-1);
+    std::unique_ptr<Model> checked = khdays::model_parts::load(name, path.string(), nullptr, 0);
+    khdays::model_parts::mod_weld_set(0);
+    khdays::model_parts::mod_lod_rooms_set(0);
+    if (!was || !gamed || !checked) {
+        failed(model, "the model did not build at all (rooms)");
+        return;
+    }
+    LodReport report;
+    const auto began = std::chrono::steady_clock::now();
+    khdays::model_parts::apply_mod_lod_rooms(*checked, name, &report);
+    const double took = ms_since(began);
+    if (snapshot(*checked) != snapshot(*gamed))
+        failed(model, "rooms: the game's call site and the checked call disagree");
+    if (name.rfind("mi/wd/", 0) != 0) { // the test's own rule (a world's room), not the code's under test
+        if (snapshot(*checked) != snapshot(*was) || !report.meshes.empty())
+            failed(model, "rooms: a model that is no room was touched");
+        else
+            std::printf("  mod_lod_rooms: no room's name: left as it is\n");
+        return;
+    }
+    if (report.meshes.size() != was->meshes.size()) {
+        failed(model, "rooms: the report's mesh count is not the model's");
+        return;
+    }
+    const khdays::model_parts::RoomLodBounds bounds = khdays::model_parts::room_lod_bounds(*was);
+    const Tolerance tol{bounds.error * 2.0F, 2.0F, 10.0F / 255.0F, 0.25F};
+    std::size_t v_before = 0, v_after = 0, t_before = 0, t_after = 0, simplified = 0, ceiling = 0;
+    float worst = 0.0F;
+    bool sabotaged = false;
+    for (std::size_t i = 0; i < was->meshes.size(); ++i) {
+        const LodMesh &lod = report.meshes[i];
+        const Mesh &source = was->meshes[i], &now = checked->meshes[i];
+        v_before += source.vertices.size();
+        v_after += now.vertices.size();
+        t_before += source.indices.size() / 3U;
+        t_after += now.indices.size() / 3U;
+        const bool eligible = source.sky == 0 && !source.shadow_sprite && !source.translucent &&
+                              source.indices.size() / 3U >= khdays::model_parts::kRoomLeastTriangles;
+        // what any LOD could reach on it, the picture ignored: position only, borders locked, the same error
+        std::vector<NeutralVertex> vertices = source.vertices;
+        std::vector<std::uint32_t> indices = source.indices;
+        if (!indices.empty())
+            khdays::model_parts::weld_vertices(vertices, indices);
+        if (eligible) {
+            std::vector<std::uint32_t> less(indices.size());
+            ceiling += meshopt_simplify(less.data(), indices.data(), indices.size(), &vertices.front().position.front(),
+                                        vertices.size(), sizeof(NeutralVertex), 0, bounds.error,
+                                        meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute, nullptr) / 3U;
+        } else {
+            ceiling += source.indices.size() / 3U;
+        }
+        if (std::strcmp(lod.kept, "simplified") != 0) {
+            if (!same_bytes(source, now))
+                failed(model, "rooms: mesh " + std::to_string(i) + ": a skipped mesh changed");
+        } else {
+            ++simplified;
+            if (const std::size_t wrong = check_remap(source, now, lod.place); wrong != 0)
+                failed(model, "rooms: mesh " + std::to_string(i) + ": " + std::to_string(wrong) +
+                                  " remapped vertices or indices did not carry");
+            if (const std::size_t lost = check_borders(source, now); lost != 0)
+                failed(model, "rooms: mesh " + std::to_string(i) + ": " + std::to_string(lost) +
+                                  " border vertices lost");
+            float mesh_worst = 0.0F;
+            if (const std::size_t missing = check_picture(source, now, tol, mesh_worst); missing != 0)
+                failed(model, "rooms: mesh " + std::to_string(i) + ": " + std::to_string(missing) +
+                                  " points of the picture not kept (worst " + std::to_string(mesh_worst) + ")");
+            worst = std::max(worst, mesh_worst);
+        }
+        // the sabotages, on the first mesh the LOD may take (simplified or not): each must be caught
+        if (!sabotaged && eligible && !skinned_mesh(source, was->joints.size())) {
+            sabotaged = true;
+            std::vector<std::uint32_t> place = lod.place; // an off-by-one remap (identity when kept whole)
+            if (place.empty())
+                for (std::uint32_t v = 0; v < source.vertices.size(); ++v)
+                    place.push_back(v);
+            for (std::uint32_t &at : place)
+                if (at != ~0u)
+                    ++at;
+            const std::size_t remap_caught = check_remap(source, now, place);
+            Mesh uv = now; // a dropped UV: a drawn vertex's texcoord moved 8 texels
+            uv.vertices[uv.indices[0]].texcoord[0] += 8.0F;
+            float w = 0.0F;
+            const std::size_t uv_caught = check_picture(source, uv, tol, w);
+            // a careless simplifier: position only, 5% of the mesh, borders free
+            Mesh careless = source;
+            careless.vertices = vertices;
+            careless.indices.resize(indices.size());
+            careless.indices.resize(meshopt_simplify(careless.indices.data(), indices.data(), indices.size(),
+                                                     &vertices.front().position.front(), vertices.size(),
+                                                     sizeof(NeutralVertex), 0, 0.05F, 0, nullptr));
+            const std::size_t coarse_caught = check_picture(source, careless, tol, w);
+            const std::size_t border_caught = check_borders(source, careless);
+            std::printf("  rooms sabotage (mesh %zu): off-by-one remap %zu caught, a UV moved %zu points caught, a "
+                        "careless simplify (%zu -> %zu triangles) %zu points and %zu border vertices caught\n",
+                        i, remap_caught, uv_caught, source.indices.size() / 3U, careless.indices.size() / 3U,
+                        coarse_caught, border_caught);
+            if (remap_caught == 0 || uv_caught == 0 || coarse_caught == 0 || border_caught == 0)
+                failed(model, "rooms: a sabotage was not caught");
+        }
+    }
+    if (!sabotaged)
+        failed(model, "rooms: no mesh to sabotage");
+    std::printf("  mod_lod_rooms: %zu of %zu meshes simplified, %zu vertices %zu triangles -> %zu vertices %zu "
+                "triangles (%.1f%% of the triangles; position only, the picture ignored: %zu, %.1f%%); error %.4g "
+                "units; worst point %.2f of a tolerance; %.1f ms\n",
+                simplified, was->meshes.size(), v_before, t_before, v_after, t_after,
+                t_before != 0 ? 100.0 * static_cast<double>(t_after) / static_cast<double>(t_before) : 0.0, ceiling,
+                t_before != 0 ? 100.0 * static_cast<double>(ceiling) / static_cast<double>(t_before) : 0.0,
+                static_cast<double>(bounds.error), static_cast<double>(worst), took);
+}
+
 int main(int argc, char **argv)
 {
     fs::path root = argc > 1 ? fs::path(argv[1]) : fs::path("/Users/filippo/Desktop/khdays-port/data/mods");
@@ -602,6 +918,7 @@ int main(int argc, char **argv)
             std::printf(" mod_lod %d\n", percent);
             one(name, path.string(), percent);
         }
+        rooms_one(path);
     }
     if (failures == 0)
         std::printf("PASS: every check held and every sabotage was caught\n");

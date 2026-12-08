@@ -253,6 +253,9 @@ typedef struct {
     int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
                              * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
                              * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int mod_lod_rooms;    /* 1: a replaced room's static, opaque meshes simplified when it is built under bounds that
+                             * keep the picture (model_lod.cpp apply_mod_lod_rooms: borders and UV seams locked, the
+                             * texcoord, colour and normal weighed in): fewer triangles to skin and draw; 0: whole */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

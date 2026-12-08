@@ -174,6 +174,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_dirty: every DS dot composed, as before, until the Switch shows the partial compose's picture */
     0,   /* room_cache: every model file parsed at each load, as before, until the Switch tries its .kmc */
     0,   /* mod_weld: a mod's meshes as the loader builds them (unwelded) until the Switch tries the weld */
+    0,   /* mod_lod_rooms: a room's meshes whole until the Switch shows the simplified rooms' picture */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -198,6 +199,12 @@ int khdays_switch_mod_lod(void)
 int khdays_switch_mod_weld(void)
 {
     return settings.mod_weld;
+}
+
+/* model_load.cpp's mod_lod_rooms (model_lod.cpp) */
+int khdays_switch_mod_lod_rooms(void)
+{
+    return settings.mod_lod_rooms;
 }
 
 /* model_load.cpp's room_prefetch */
@@ -287,6 +294,7 @@ static const char settings_default_file[] =
     "empty_fallback = off   # on: a mod's model file with no meshes in it leaves the game's own model drawn; off: it replaces the game's with nothing (a world the same mod replaces draws its grey stand-in otherwise)\n"
     "mod_lod = off          # off: a mod's models as they are built; 75 or 50: each skinned mesh simplified to that percent of its triangles at load (less CPU skinning in heavy scenes; borders, seams and cuffs hold). Rooms' and static meshes are never simplified\n"
     "mod_weld = off         # on: each mod mesh's identical vertices merged into one when the model loads (lossless: every triangle draws exactly as before; ~3x fewer vertices to skin and keep in GPU memory, Twilight Town's rooms included); off: the meshes as the loader builds them\n"
+    "mod_lod_rooms = off    # on: a replaced room's (Twilight Town's) flat, evenly textured stretches drawn with fewer triangles (its open edges, UV seams, texture, vertex colours and shading kept: the picture as before); off: every room mesh whole\n"
     "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
@@ -699,6 +707,8 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
+    } else if (strcasecmp(key, "mod_lod_rooms") == 0) {
+        read_switch(key, value, &settings.mod_lod_rooms);
     } else if (strcasecmp(key, "room_prefetch") == 0) {
         read_switch(key, value, &settings.room_prefetch);
     } else if (strcasecmp(key, "gpu_skin_static") == 0) {

@@ -1727,6 +1727,12 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
         apply_mod_weld(*model, name);
         laps.lap("weld");
     }
+    /* mod_lod_rooms (settings.ini, default off): a room's static meshes simplified under bounds that keep the
+     * picture (model_lod.h); `name` is the game's (mi/wd/... for a world's room) */
+    if (mod_lod_rooms_on() != 0) {
+        apply_mod_lod_rooms(*model, name);
+        laps.lap("lod");
+    }
     if (const int lod = mod_lod_percent(); lod > 0)
         apply_mod_lod(*model, name, lod);
     box_meshes(*model); // last: the meshes as they are drawn

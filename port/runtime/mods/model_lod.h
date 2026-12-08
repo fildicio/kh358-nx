@@ -69,4 +69,32 @@ bool weld_vertices(std::vector<khdays::assets::NeutralVertex> &vertices, std::ve
 // apply_mod_lod does, before it (finish_load). Log: one "models: %s: mod_weld ..." line.
 void apply_mod_weld(Model &model, const std::string &name, WeldReport *report = nullptr);
 
+// mod_lod_rooms (settings.ini, default off): a replaced room's (a model the game names under mi/wd/)
+// static, opaque meshes simplified, the picture kept: meshoptimizer's attribute-aware simplifier with
+// every open border locked (the room's meshes meet edge to edge: no crack opens) and UV seams kept
+// (no collapse across one), the error bounded in the room's own units (RoomLodBounds) with the
+// texcoord (in texels: the loader scales UVs by the texture's size), the vertex colour and the normal
+// weighed in, so a collapse that would shift the texture, the baked light or the shading is refused.
+// No triangle count target: what goes is only what is flat and evenly textured enough to go. The
+// kept vertices are source vertices, whole (the remap's contract, as mod_lod's); the kept triangles
+// keep their order. Skinned meshes are mod_lod's; translucent ones, skies and shadow sprites stay.
+// Measured on Twilight Town's four HD rooms (tools/tests/mod_lod_test.cpp): their meshes are low-poly
+// with a texture or colour change at nearly every vertex, so the bounds keep them whole (0 triangles
+// of 75425 go); even position alone, the picture ignored, reaches only 65-87% of the triangles.
+struct RoomLodBounds {
+    float error = 0.0F;    // the most a surface may move, in the model's units (kRoomError of its extent)
+    float texels = 0.0F;   // the texcoord's weighed drift, in texels, worth `error`
+    float colour = 0.0F;   // the vertex colour's (0..1 a channel), worth `error`
+    float normal = 0.0F;   // the normal's (unit length), worth `error`
+};
+int mod_lod_rooms_on(void);
+void mod_lod_rooms_set(int on); // the harness's override (0: the setting alone says)
+bool lod_room_name(const std::string &name); // the game's name of a world's room: mi/wd/...
+RoomLodBounds room_lod_bounds(const Model &model);
+// Meshes under this many triangles are left: too few for a collapse past the locked borders.
+constexpr std::size_t kRoomLeastTriangles = 32;
+// Runs after apply_mod_weld and before apply_mod_lod (finish_load). Log: one "models: %s: mod_lod_rooms ..."
+// line. A model whose name is not a room's is left as it is.
+void apply_mod_lod_rooms(Model &model, const std::string &name, LodReport *report = nullptr);
+
 } // namespace khdays::model_parts

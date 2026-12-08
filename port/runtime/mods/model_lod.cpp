@@ -34,6 +34,7 @@
 #include "../../../third_party/meshoptimizer/src/meshoptimizer.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,7 @@
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_mod_lod(void);  /* profile_switch.c: settings.ini mod_lod */
 extern "C" int khdays_switch_mod_weld(void); /* profile_switch.c: settings.ini mod_weld */
+extern "C" int khdays_switch_mod_lod_rooms(void); /* profile_switch.c: settings.ini mod_lod_rooms */
 #endif
 
 namespace khdays::model_parts {
@@ -57,6 +59,7 @@ static_assert(sizeof(Vertex) == 68, "NeutralVertex: position, texcoord, colour, 
 // The harness's (tools/tests/mod_lod_test.cpp) overrides of the settings; 0: the setting alone says.
 int override_percent = 0;
 int override_weld = 0;
+int override_rooms = 0;
 
 // A vertex's 68 bytes as 17 words, hashed for the weld's table (equality is still the bytes' own).
 std::uint32_t vertex_hash(const Vertex &v)
@@ -132,6 +135,88 @@ Welded weld(const Mesh &mesh)
     for (const std::uint32_t index : mesh.indices)
         out.indices.push_back(out.of[index]);
     return out;
+}
+
+// mod_lod_rooms' bounds: the most a room's surface may move (a share of the room's extent), and what
+// a drift of each attribute is worth against it -- a collapse whose weighed error passes `error` is
+// refused, so these are the largest changes a collapse can make alone.
+constexpr float kRoomError = 0.0005F;      // of the room's extent
+constexpr float kRoomTexels = 0.5F;        // half a texel of the texture's own size
+constexpr float kRoomColour = 4.0F / 255;  // four steps of a vertex colour channel
+constexpr float kRoomNormal = 0.05F;       // a normal turned ~3 degrees
+// The attribute weights' factor over the whole-mesh rate above: the attribute error is area-weighted, so
+// a drift of `tolerance` across a triangle 1/1000 of the mesh is still worth `error`. Measured on Twilight
+// Town's rooms (tools/tests/mod_lod_test.cpp's picture check: every corner and triangle middle kept within
+// 2 texels, 10 colour steps, 0.25 of a normal): x1 let texels drift by ~250, x100 by ~120, x1000 none.
+constexpr float kRoomStrict = 1000.0F;
+
+// One static room mesh simplified under `bounds` (see apply_mod_lod_rooms); the kept vertices are
+// source vertices whole. `place`: each source vertex's place in the new buffer, ~0u dropped. Returns
+// LodMesh::kept.
+const char *simplify_room_mesh(Mesh &mesh, const RoomLodBounds &bounds, std::vector<std::uint32_t> &place)
+{
+    // welded first (byte-equal vertices only; see the file's head): a no-op when mod_weld ran
+    std::vector<Vertex> vertices = mesh.vertices;
+    std::vector<std::uint32_t> indices = mesh.indices, welded_of;
+    const bool welded = weld_vertices(vertices, indices, &welded_of);
+    const std::size_t count = vertices.size();
+    // meshoptimizer measures positions in the mesh's own extent (its rescalePositions) and attributes as
+    // they are, but weighs an attribute's error by the area it spans (quadricFromAttributes), unnormalised:
+    // (error / extent) / tolerance makes a drift of `tolerance` cost `error` only across the whole mesh,
+    // and a small triangle's drift ~1/size times more. kRoomStrict closes that gap (see its note).
+    std::array<float, 3> low = vertices.front().position, high = low;
+    for (const Vertex &v : vertices)
+        for (std::size_t a = 0; a < 3; ++a) {
+            low[a] = std::min(low[a], v.position[a]);
+            high[a] = std::max(high[a], v.position[a]);
+        }
+    const float extent = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]});
+    if (!(extent > 0.0F) || !(bounds.error > 0.0F))
+        return "no extent to measure an error in";
+    constexpr std::size_t kAttributes = 9; // u v (texels), r g b a (0..1), the unit normal
+    std::vector<float> attributes(count * kAttributes);
+    for (std::size_t i = 0; i < count; ++i) {
+        const Vertex &v = vertices[i];
+        float *a = &attributes[i * kAttributes];
+        a[0] = v.texcoord[0];
+        a[1] = v.texcoord[1];
+        for (std::size_t c = 0; c < 4; ++c)
+            a[2 + c] = static_cast<float>(v.color[c]) / 255.0F;
+        const float length = std::sqrt(v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2]);
+        for (std::size_t c = 0; c < 3; ++c)
+            a[6 + c] = length > 0.0F ? v.normal[c] / length : 0.0F;
+    }
+    const float unit = kRoomStrict * bounds.error / extent;
+    const float weights[kAttributes] = {unit / bounds.texels, unit / bounds.texels, unit / bounds.colour,
+                                        unit / bounds.colour, unit / bounds.colour, unit / bounds.colour,
+                                        unit / bounds.normal, unit / bounds.normal, unit / bounds.normal};
+    std::vector<std::uint32_t> less(indices.size());
+    const std::size_t got = meshopt_simplifyWithAttributes(
+        less.data(), indices.data(), indices.size(), &vertices.front().position.front(), count, sizeof(Vertex),
+        attributes.data(), kAttributes * sizeof(float), weights, kAttributes, nullptr, 0, bounds.error,
+        meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute, nullptr);
+    if (got >= indices.size())
+        return "the bounds kept it whole";
+    if (got < 3U)
+        return "simplifying it left nothing (kept whole)";
+    // compact as apply_mod_lod does: the dropped vertices out, the kept ones carried whole
+    std::vector<std::uint32_t> fetch(count, ~0u);
+    const std::size_t used = meshopt_optimizeVertexFetchRemap(fetch.data(), less.data(), got, count);
+    std::vector<Vertex> kept(used);
+    for (std::size_t w = 0; w < count; ++w)
+        if (fetch[w] != ~0u)
+            kept[fetch[w]] = vertices[w];
+    std::vector<std::uint32_t> drawn(got);
+    for (std::size_t k = 0; k < got; ++k)
+        drawn[k] = fetch[less[k]];
+    place.assign(mesh.vertices.size(), ~0u);
+    for (std::size_t v = 0; v < mesh.vertices.size(); ++v) {
+        const std::uint32_t at = welded ? welded_of[v] : static_cast<std::uint32_t>(v);
+        place[v] = at == ~0u ? ~0u : fetch[at];
+    }
+    mesh.vertices = std::move(kept);
+    mesh.indices = std::move(drawn);
+    return "simplified";
 }
 
 } // namespace
@@ -227,6 +312,92 @@ void apply_mod_weld(Model &model, const std::string &name, WeldReport *report)
     }
     khdays_log("models: %s: mod_weld: %zu vertices -> %zu (%zu of %zu meshes welded; triangles as they were)",
                name.c_str(), before, after, welded, model.meshes.size());
+}
+
+int mod_lod_rooms_on(void)
+{
+    if (override_rooms != 0)
+        return override_rooms > 0 ? 1 : 0;
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_mod_lod_rooms();
+#else
+    return 0; /* the setting is the Switch's; other builds simplify nothing on their own */
+#endif
+}
+
+void mod_lod_rooms_set(int on)
+{
+    override_rooms = on;
+}
+
+bool lod_room_name(const std::string &name)
+{
+    return name.rfind("mi/wd/", 0) == 0;
+}
+
+RoomLodBounds room_lod_bounds(const Model &model)
+{
+    std::array<float, 3> low{0.0F, 0.0F, 0.0F}, high{0.0F, 0.0F, 0.0F};
+    bool any = false;
+    for (const Mesh &mesh : model.meshes)
+        for (const Vertex &v : mesh.vertices)
+            for (std::size_t a = 0; a < 3; ++a) {
+                low[a] = any ? std::min(low[a], v.position[a]) : v.position[a];
+                high[a] = any ? std::max(high[a], v.position[a]) : v.position[a];
+                any = a == 2 ? true : any;
+            }
+    const float extent = std::max({high[0] - low[0], high[1] - low[1], high[2] - low[2]});
+    RoomLodBounds bounds;
+    bounds.error = extent * kRoomError;
+    bounds.texels = kRoomTexels;
+    bounds.colour = kRoomColour;
+    bounds.normal = kRoomNormal;
+    return bounds;
+}
+
+void apply_mod_lod_rooms(Model &model, const std::string &name, LodReport *report)
+{
+    if (!lod_room_name(name))
+        return;
+    const RoomLodBounds bounds = room_lod_bounds(model);
+    std::size_t vertices_before = 0, vertices_after = 0, triangles_before = 0, triangles_after = 0;
+    std::size_t simplified = 0, skipped = 0;
+    for (Mesh &mesh : model.meshes) {
+        LodMesh done;
+        done.vertices_before = mesh.vertices.size();
+        done.triangles_before = mesh.indices.size() / 3U;
+        done.kept = "simplified";
+        vertices_before += done.vertices_before;
+        triangles_before += done.triangles_before;
+        if (mesh.sky != 0)
+            done.kept = "a sky mesh: painted round the camera";
+        else if (mesh.shadow_sprite)
+            done.kept = "a shadow sprite: its shape is the shadow's";
+        else if (mesh.translucent)
+            done.kept = "translucent: what shows through it is its shape's";
+        else if (mesh.indices.empty() || mesh.vertices.empty())
+            done.kept = "no triangles (hide_mesh kept its vertices)";
+        else if (done.triangles_before < kRoomLeastTriangles)
+            done.kept = "under 32 triangles";
+        else if (skinned(mesh, model.joints.size()))
+            done.kept = "skinned (mod_lod's)";
+        else
+            done.kept = simplify_room_mesh(mesh, bounds, done.place);
+        done.vertices_after = mesh.vertices.size();
+        done.triangles_after = mesh.indices.size() / 3U;
+        vertices_after += done.vertices_after;
+        triangles_after += done.triangles_after;
+        if (std::strcmp(done.kept, "simplified") == 0)
+            ++simplified;
+        else
+            ++skipped;
+        if (report != nullptr)
+            report->meshes.push_back(std::move(done));
+    }
+    khdays_log("models: %s: mod_lod_rooms: %zu vertices %zu triangles -> %zu vertices %zu triangles "
+               "(%zu of %zu meshes simplified, %zu left as they are; error %.4g units, %.2g texels)",
+               name.c_str(), vertices_before, triangles_before, vertices_after, triangles_after, simplified,
+               model.meshes.size(), skipped, static_cast<double>(bounds.error), static_cast<double>(bounds.texels));
 }
 
 void apply_mod_lod(Model &model, const std::string &name, int percent, LodReport *report)

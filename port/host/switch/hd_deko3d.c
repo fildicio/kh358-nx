@@ -32,6 +32,10 @@ void log_present(const char *format, ...);
 #define FALLBACK_WORDS (16u << 20)
 #define MOST_WORDS ((1u << 28) - TABLE * 4u) /* and the most: 1 GB; word indices stay below 2^28,
                                                NX565's format bits are 28-29 */
+/* The largest block a buffer texture can hold (2^27 texels, the table included): hd_texcache's texture cache. A plain
+ * doubling from 256 MB made 512 MB + the table, just past it
+ * (8 Dec: from TT's mission on, the 3D read the HD textures without the cache). */
+#define TEXEL_WORDS ((1u << 27) - TABLE * 4u)
 #define NOWHERE 0xffffffffu
 #define WHITE 0xffffffffu
 #define SMALLER 0x8u
@@ -473,6 +477,9 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         uint32_t words = hd.words;
         while (words < MOST_WORDS && words < want + want / 4u) {
             words = words * 2u > MOST_WORDS ? MOST_WORDS : words * 2u;
+        }
+        if (hd.words < TEXEL_WORDS && words > TEXEL_WORDS && want <= TEXEL_WORDS) {
+            words = TEXEL_WORDS; /* what is wanted fits: the texture cache kept */
         }
         if (!make_block(words)) {
             break;

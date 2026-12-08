@@ -560,7 +560,7 @@ static uint32_t hd_made_for = 0xffffffffu;
 
 static int hd_texels(int wanted)
 {
-    static int ok, said;
+    static int ok, said = -1;
     const DkMemBlock block = khdays_hd_nx_block();
     if (!wanted || block == NULL) {
         return 0;
@@ -572,8 +572,8 @@ static int hd_texels(int wanted)
         if (ok) {
             describe_words(HD_TEXELS, block, 0, words);
         }
-        if (!said || !ok) {
-            said = 1;
+        if (said != ok) { /* once a change, not every new picture */
+            said = ok;
             log_present("gpu3d: hd_texcache: the replacements through the texture cache %s (%u words)",
                         ok ? "on" : "off, too many for a buffer texture", words);
         }

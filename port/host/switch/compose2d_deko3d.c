@@ -29,6 +29,7 @@
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
+#include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -491,6 +492,9 @@ static int once_on(void)
 #define AT_BAND 0x900u
 #define AT_BAND_RECT(e, s) (AT_BAND + ((e) * 4u + (s)) * 0x100u) /* eight used: e < 2 */
 #define AT_BAND_BASE(i) (AT_BAND + 0x1000u + (i) * 0x100u) /* past all sixteen rect pages, so never one */
+/* hd_2d_dirty: engine e's own uniforms in the eight unused rect pages (e >= 2): its dots pass over the
+ * whole screen for the 3D (part bit 27), its dots pass over the rectangle, its pixels pass over it */
+#define AT_DIRTY(e, k) (AT_BAND + 0x800u + ((e) * 3u + (k)) * 0x100u)
 #define WAIT_NS 100000000ll
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -1473,6 +1477,100 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
     return 1;
 }
 
+/* hd_2d_dirty: per engine, the BG and sprite memories (and their HD tiles' maps) as its last compose read
+ * them -- dirty2d.h's `was`, made[e].desc the description's -- and this frame's rectangle. The copies
+ * follow made[e]'s page versions: a page whose version moved is copied after the rectangle is found. */
+static struct {
+    int mem_ok;         /* bg/obj hold made[e]'s pages */
+    int ok, scale;      /* pre and out hold one compose's verdicts and pixels at `scale`, nothing else drawn in */
+    uint32_t sig, age;  /* the shader and pass bits it was composed with; composes in a row done in part */
+    uint32_t entries;   /* khdays_hd_nx_entries() then: the HD tiles' words past it upload as none */
+    uint8_t bg[0x80000u], obj[0x40000u];
+    uint32_t bg_hd[0x80000u / 32u], obj_hd[0x40000u / 32u];
+} snap[2];
+static int dirty_why[2];
+static KhdaysDirty2dRect dirty_rect[2];
+static uint32_t dirty_frames[2], dirty_parts[2], dirty_whys[2][DIRTY2D_WHYS];
+static uint64_t dirty_dots[2];
+
+static int dirty_on(void)
+{
+    return khdays_switch_settings()->hd_2d_dirty;
+}
+
+/* The rectangle of engine e's dots this compose can change from its last one (made[e], before it is
+ * overwritten), then the memories' copies brought up to this package. `bytes` is built's length. */
+static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
+{
+    const int bg_a = e ? BBG : ABG, obj_a = e ? BOBJ : AOBJ;
+    const uint32_t hd_words = KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    const uint32_t entries = khdays_hd_nx_entries();
+    uint32_t bg_pages = 0, obj_pages = 0;
+    int other = !made[e].valid || !snap[e].mem_ok || made[e].bytes != bytes || snap[e].entries != entries;
+    for (int n = 0; n < area[bg_a].pages; ++n) {
+        const int pg = area[bg_a].first + n;
+        if (made[e].pages[pg] != p->mem2d_version[pg] || made[e].hd_pages[pg] != p->hd2d_version[pg]) {
+            bg_pages |= 1u << n;
+        }
+    }
+    for (int n = 0; n < area[obj_a].pages; ++n) {
+        const int pg = area[obj_a].first + n;
+        if (made[e].pages[pg] != p->mem2d_version[pg] || made[e].hd_pages[pg] != p->hd2d_version[pg]) {
+            obj_pages |= 1u << n;
+        }
+    }
+    /* the extended palettes are not followed (the VRAM display is: dirty2d asks for a whole compose then) */
+    for (int k = 2; k < 4 && !other; ++k) {
+        const int a = engine_areas[e][k];
+        for (int n = 0; n < area[a].pages; ++n) {
+            other |= made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n];
+        }
+    }
+    /* the pictures moved, as engine_same tests it: an element's image or an HD tile's may read others */
+    other |= khdays_switch_settings()->hd_2d_precise
+                 ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
+                 : made[e].hd_changes != khdays_hd_nx_changes();
+    other |= made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
+             memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0;
+    dirty_rect[e].x0 = dirty_rect[e].y0 = dirty_rect[e].x1 = dirty_rect[e].y1 = 0;
+    if (other) {
+        dirty_why[e] = DIRTY2D_OTHER;
+    } else {
+        KhdaysDirty2dInput in;
+        memset(&in, 0, sizeof(in));
+        in.was = (const uint32_t *)made[e].desc;
+        in.now = (const uint32_t *)built;
+        in.words = bytes / 4u;
+        in.bg_was = snap[e].bg;
+        in.bg_now = p->mem2d + (size_t)area[bg_a].first * PAGE;
+        in.bg_hd_was = snap[e].bg_hd;
+        in.bg_hd_now = p->hd2d + (size_t)area[bg_a].first * hd_words;
+        in.bg_pages_changed = bg_pages;
+        in.obj_was = snap[e].obj;
+        in.obj_now = p->mem2d + (size_t)area[obj_a].first * PAGE;
+        in.obj_hd_was = snap[e].obj_hd;
+        in.obj_hd_now = p->hd2d + (size_t)area[obj_a].first * hd_words;
+        in.obj_pages_changed = obj_pages;
+        dirty_why[e] = khdays_dirty2d_rect(&in, &dirty_rect[e]);
+    }
+    /* the copies: every page the first time, else the moved ones */
+    for (int k = 0; k < 2; ++k) {
+        const int a = k ? obj_a : bg_a;
+        const uint32_t moved = snap[e].mem_ok ? (k ? obj_pages : bg_pages) : ~0u;
+        uint8_t *bytes_to = k ? snap[e].obj : snap[e].bg;
+        uint32_t *hd_to = k ? snap[e].obj_hd : snap[e].bg_hd;
+        for (int n = 0; n < area[a].pages; ++n) {
+            const int pg = area[a].first + n;
+            if ((moved >> n) & 1u) {
+                memcpy(bytes_to + (size_t)n * PAGE, p->mem2d + (size_t)pg * PAGE, PAGE);
+                memcpy(hd_to + (size_t)n * hd_words, p->hd2d + (size_t)pg * hd_words, hd_words * 4u);
+            }
+        }
+    }
+    snap[e].mem_ok = 1;
+    snap[e].entries = entries;
+}
+
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
@@ -1553,6 +1651,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             ++why_sum[e][why];
             dispatch |= 1u << e;
             *current |= 1u << e;
+            if (dirty_on()) {
+                dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
+            }
             made[e].valid = 1;
             made[e].scale = scale;
             made[e].bytes = desc_bytes[e];
@@ -1979,6 +2080,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         /* hd_2d_reuse: a PRE_EACH dot whose verdict, 3D bits and first colour match the compose before keeps
          * that compose's pixels (compose2d*.comp.glsl's dots pass sets bit 2, the pixels pass skips it) */
+        int use_dirty[2] = {0, 0}, whole3d[2] = {0, 0};
         for (int e = 0; e < 2; ++e) {
             if (!(dispatch & (1u << e))) {
                 continue; /* not composed: its pre and out stay as they were */
@@ -1994,6 +2096,44 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             reuse_at[e].age = flags ? reuse_at[e].age + 1u : 0u;
             reuse_sum[e] += flags;
             ++reuse_frames[e];
+            /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
+             * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
+             * before's, of the same 2D. A whole compose each REUSE_FULL_EVERY'th, as hd_2d_reuse's. */
+            {
+                const int noel = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
+                const Compose2dParams *pix = (const Compose2dParams *)(fixed + AT_PARAMS + (size_t)e * 0x100u);
+                const uint32_t sig = (pix->part & 0xfc000000u) | (texels ? 1u : 0u) | (dot ? 2u : 0u) |
+                                     (hoist ? 4u : 0u) | (scr ? 8u : 0u) | (noel ? 16u : 0u) |
+                                     (hd_any[e] ? 32u : 0u) | (text ? 64u : 0u) | (quads_any ? 128u : 0u);
+                use_dirty[e] = clean && dirty_on() && !band_used[e] && snap[e].ok && snap[e].scale == scale &&
+                               snap[e].sig == sig && snap[e].age + 1u < REUSE_FULL_EVERY &&
+                               dirty_why[e] == DIRTY2D_PART;
+                if (dirty_on()) {
+                    ++dirty_frames[e];
+                    ++dirty_whys[e][dirty_why[e]];
+                }
+                snap[e].ok = clean;
+                snap[e].scale = scale;
+                snap[e].sig = sig;
+                snap[e].age = use_dirty[e] ? snap[e].age + 1u : 0u;
+                if (use_dirty[e]) {
+                    const KhdaysDirty2dRect r = dirty_rect[e];
+                    const int empty = r.x1 <= r.x0 || r.y1 <= r.y0;
+                    const uint32_t origin = empty ? 0u : (uint32_t)(r.x0 / 8) | (uint32_t)(r.y0 / 8) << 12;
+                    Compose2dParams cp = *(const Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u);
+                    whole3d[e] = e == 0 && !layer3d_same;
+                    ++dirty_parts[e];
+                    dirty_dots[e] += empty ? 0u : (uint64_t)(r.x1 - r.x0) * (uint64_t)(r.y1 - r.y0);
+                    cp.part |= 1u << 27; /* the 3D-only form: the 2D is the compose before's outside r */
+                    memcpy(fixed + AT_DIRTY(e, 0), &cp, sizeof(cp));
+                    cp.part = (cp.part & ~(0xffffffu | 1u << 27)) | origin;
+                    cp.nx_flags = 0u; /* every dot in r composed again */
+                    memcpy(fixed + AT_DIRTY(e, 1), &cp, sizeof(cp));
+                    cp = *pix;
+                    cp.part = (cp.part & ~0xffffffu) | origin;
+                    memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                }
+            }
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
         for (int step = once ? 0 : 1; step < 2; ++step)
@@ -2051,7 +2191,27 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (texels) { /* compose2d_tex.comp.glsl's hd_texels, binding 7 */
                 dkCmdBufBindTexture(nx.cmdbuf, DkStage_Compute, 7, dkMakeTextureHandle(HD_TEXELS, 0));
             }
-            if (dots || (dot && !noel_pick)) { /* gpu2d_split: its thread is a DS dot (its places in the shader) */
+            if (use_dirty[e]) {
+                /* hd_2d_dirty: the rectangle alone (its origin in `part`), after the 3D-only dots pass */
+                const KhdaysDirty2dRect r = dirty_rect[e];
+                const uint32_t gw = r.x1 > r.x0 ? (uint32_t)(r.x1 - r.x0) / 8u : 0u;
+                const uint32_t gh = r.y1 > r.y0 ? (uint32_t)(r.y1 - r.y0) / 8u : 0u;
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                if (dots && whole3d[e]) {
+                    const DkBufExtents whole = {fixed_gpu + AT_DIRTY(e, 0), 0x100};
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &whole, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
+                    dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* r's dots after it */
+                }
+                if (!dots && whole3d[e]) {
+                    /* the 3D-only pass touched dots outside r: every dot's pixels read again (kept ones skip) */
+                    dkCmdBufDispatchCompute(nx.cmdbuf, n == 1u ? W / 8 : W * n / 8, n == 1u ? H / 8 : H * n / 8, 1);
+                } else if (gw != 0u && gh != 0u) {
+                    const DkBufExtents part_params = {fixed_gpu + AT_DIRTY(e, dots ? 1 : 2), 0x100};
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
+                }
+            } else if (dots || (dot && !noel_pick)) { /* gpu2d_split: its thread is a DS dot (its places in the shader) */
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
                 dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
@@ -2874,6 +3034,21 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                 'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
                 }
                 reuse_sum[e] = reuse_frames[e] = 0;
+                if (dirty_on() && dirty_frames[e] != 0u) {
+                    const uint32_t *w = dirty_whys[e];
+                    log_present("gpu2d: hd_2d_dirty: engine %c composed in part in %u of %u composes, %.0f%% of its "
+                                "dots each (whole because: shape %u, head %u, tail %u, BG palette %u, other %u, "
+                                "BG kind %u, place %u)",
+                                'A' + e, dirty_parts[e], dirty_frames[e],
+                                dirty_parts[e] != 0u ? 100.0 * (double)dirty_dots[e] / (double)dirty_parts[e] /
+                                                           (double)(W * H)
+                                                     : 0.0,
+                                w[DIRTY2D_SHAPE], w[DIRTY2D_HEAD], w[DIRTY2D_TAIL], w[DIRTY2D_BG_PALETTE],
+                                w[DIRTY2D_OTHER], w[DIRTY2D_BG_KIND], w[DIRTY2D_FLOAT]);
+                }
+                dirty_frames[e] = dirty_parts[e] = 0;
+                dirty_dots[e] = 0;
+                memset(dirty_whys[e], 0, sizeof(dirty_whys[e]));
             }
             memset(why_sum, 0, sizeof(why_sum));
             memset(census_sum, 0, sizeof(census_sum));

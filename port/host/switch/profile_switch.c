@@ -169,6 +169,9 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_skin_guard: triangles crossing the view's sides clipped on the CPU until the Switch tries it */
     0,   /* gpu_skin_chunks: every corner of a split mesh placed until the Switch tries the chunk boxes */
     0,   /* room_preload: each room built when the game first draws it, as before, until the Switch tries them ahead */
+    0,   /* hd_pic_walk: the HUD's shrunk shapes take the full picture shader until the Switch times the lean walk */
+    0,   /* gpu_skin_needed: skin.comp lights every corner, as before, until the Switch times skin_lean.comp */
+    0,   /* hd_2d_dirty: every DS dot composed, as before, until the Switch shows the partial compose's picture */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -272,7 +275,8 @@ static const char settings_default_file[] =
     "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
-    "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"
+    "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"    "gpu_skin_needed = off  # on (with gpu_skinning): the GPU skin kernel lights only the triangles that can be drawn (not facing away, not wholly off the screen), a smaller kernel; the same picture; off: every corner skinned and lit\n"
+
     "room_preload = off    # on: a world a mod replaces entered (Twilight Town), its other replaced rooms built on the worker one at a time before the game asks for them -- and, with room_prefetch, their PNGs beside a .kbc not opened at import either (the .kbc's own size stands; a re-staged PNG is no longer caught by the size check); off: each room built when the game first draws it\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
@@ -297,6 +301,9 @@ static const char settings_default_file[] =
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
     "hd_pic_fast = off      # on: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop) only where it needs it, not before the walk (the same picture); ab: on and off in turn every 300 pictures, timed; off: as before\n"
+    "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take the small lean shader instead of the full one (the same picture); off: as before\n"    "hd_2d_dirty = off      # on: the 2D compose runs only over the part of the screen whose 2D changed since the last one (the rest kept, the same picture); off: the whole screen each time\n"
+
+
     "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
     "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
     "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
@@ -684,6 +691,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu_skin_chunks);
     } else if (strcasecmp(key, "room_preload") == 0) {
         read_switch(key, value, &settings.room_preload);
+    } else if (strcasecmp(key, "hd_pic_walk") == 0) {
+        read_switch(key, value, &settings.hd_pic_walk);
+    } else if (strcasecmp(key, "gpu_skin_needed") == 0) {
+        read_switch(key, value, &settings.gpu_skin_needed);
+    } else if (strcasecmp(key, "hd_2d_dirty") == 0) {
+        read_switch(key, value, &settings.hd_2d_dirty);
     } else if (strcasecmp(key, "gpu2d_hoists") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_hoists = 2;
@@ -900,7 +913,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -908,7 +921,8 @@ void khdays_switch_settings_load(void)
                     settings.piece_cache ? "on" : "off", settings.key_cache ? "on" : "off",
                     settings.frame_gen ? "on" : "off", settings.frame_gen_dump ? "on" : "off",
                     settings.frame_gen_lean ? "on" : "off",
-                    settings.hd_bc ? "on" : "off");
+                    settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
+                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off");
     }
     free(text);
 }

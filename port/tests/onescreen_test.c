@@ -2174,6 +2174,78 @@ static void test_fast_ground(void)
     }
 }
 
+/* hd_pic_walk's ko_pixel_walk (gfx/onescreen.h): for shapes of KO_WALK_FLAGS' class alone -- shrunk ones
+ * (several taps), keyed, mirrored, faded, dimmed, forced, any count -- the same texel as ko_pixel, both with
+ * a 3D drawn over the 2D (over2d 1) and without (bit 25 clear, over2d 0). Built with
+ * -DKO_WALK_SABOTAGE_{TAPS,KEYS,MIRROR} the walk drops that step and this must fail. */
+static void test_walk(void)
+{
+    const uint32_t effect[] = {KOF_LOWER, KOF_MIRROR_X, KOF_MIRROR_Y, KOF_FORCE, KOF_WEIGHT, KOF_DIM};
+    int round, i, f, taps = 0, keyed = 0, mismatches = 0;
+    use_image_colours = 0;
+    /* sources with holes (alpha 0) and a few colours, so keys and taps across edges both matter */
+    for (i = 0; i < 192 * 256; ++i) {
+        const uint32_t c = (fuzz_word() % 6u) * 0x2a1b0cu & 0xf8f8f8u;
+        upper_src[i / 256][i % 256] = fuzz_word() % 4u == 0u ? c : c | (1u + fuzz_word() % 255u) << 24;
+        lower_src[i / 256][i % 256] = fuzz_word() % 4u == 0u ? c : c | (1u + fuzz_word() % 255u) << 24;
+    }
+    for (round = 0; round < 20000; ++round) {
+        const int n = 1 + (int)(fuzz_word() % 8u);
+        uint32_t x3d, backdrop, rule, masters, a_upper, want, got;
+        float px, py, texel;
+        for (i = 0; i < n; ++i) {
+            const float x1 = fuzz_float(-30, 300), y1 = fuzz_float(-30, 180);
+            float scale_x, scale_y;
+            memset(shape_words[i], 0, sizeof(shape_words[i]));
+            for (f = 0; f < (int)(sizeof(effect) / sizeof(effect[0])); ++f)
+                if (fuzz_word() % 4u == 0u)
+                    shape_words[i][KO_FLAGS] |= effect[f];
+            /* the field HUD's scales (0.5-0.9) most, some enlarged */
+            scale_x = fuzz_word() % 4u == 0u ? fuzz_float(1, 2) : fuzz_float(.3f, 1);
+            scale_y = fuzz_word() % 3u == 0u ? scale_x : fuzz_float(.3f, 1.5f);
+            put_float(shape_words[i], KO_SRC_X, fuzz_float(-8, 200));
+            put_float(shape_words[i], KO_SRC_Y, fuzz_float(-8, 150));
+            put_float(shape_words[i], KO_SRC_W, fuzz_float(1, 128));
+            put_float(shape_words[i], KO_SRC_H, fuzz_float(1, 128));
+            put_float(shape_words[i], KO_DST_X1, x1);
+            put_float(shape_words[i], KO_DST_Y1, y1);
+            put_float(shape_words[i], KO_DST_X2, x1 + fuzz_float(8, 200));
+            put_float(shape_words[i], KO_DST_Y2, y1 + fuzz_float(8, 150));
+            put_float(shape_words[i], KO_SCALE_X, scale_x);
+            put_float(shape_words[i], KO_SCALE_Y, scale_y);
+            put_float(shape_words[i], KO_OPACITY, fuzz_float(0, 1));
+            for (f = 0; f < 4; ++f)
+                put_float(shape_words[i], KO_FADE + f, fuzz_word() % 3u == 0u ? 0.0f : fuzz_float(0, 24));
+            shape_words[i][KO_KEYS] = fuzz_word() % 3u;
+            shape_words[i][KO_KEY_COUNT] = fuzz_word() % 3u;
+            taps += scale_x < 1.0f || scale_y < 1.0f;
+            keyed += shape_words[i][KO_KEY_COUNT] != 0u;
+        }
+        /* keys the sources hold: a key misses only by chance otherwise */
+        for (i = 0; i < 4; ++i)
+            key_words[i] = ko_bgr555(upper_src[fuzz_word() % 192u][fuzz_word() % 256u]);
+        x3d = (fuzz_word() & 0xff000000u) | (fuzz_word() & 0xffffffu);
+        backdrop = fuzz_word() & 0xffffffu;
+        rule = fuzz_word() % 5u;
+        masters = fuzz_word();
+        a_upper = fuzz_word() & 1u;
+        px = fuzz_float(0, 300);
+        py = fuzz_float(0, 192);
+        texel = 1.0f / (float)(2u + fuzz_word() % 3u);
+        ko_test_x3d = x3d;
+        ko_test_backdrop = backdrop;
+        want = ko_pixel(px, py, texel, x3d, (uint)n, rule, masters, backdrop, 171.0f, a_upper);
+        got = ko_pixel_walk(px, py, texel, 3u, 7u, (uint)n, rule, masters, 171.0f, a_upper, 1u);
+        mismatches += got != want;
+        if ((x3d & (1u << 25)) == 0u)
+            mismatches += ko_pixel_walk(px, py, texel, 3u, 7u, (uint)n, rule, masters, 171.0f, a_upper, 0u) != want;
+    }
+    CHECK(taps > 10000 && keyed > 10000);
+    CHECK(mismatches == 0);
+    if (mismatches != 0)
+        fprintf(stderr, "hd_pic_walk: %d of the walk's texels differ from ko_pixel's\n", mismatches);
+}
+
 int main(void)
 {
     test_places();
@@ -2206,6 +2278,7 @@ int main(void)
     test_swap_skips();
     test_event_run_skips();
     test_fast_ground();
+    test_walk();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

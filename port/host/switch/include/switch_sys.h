@@ -235,6 +235,17 @@ typedef struct {
                              * at a time before the game asks for them (room_preload.cpp), and their PNGs beside
                              * a .kbc not opened at import either (gltf.cpp: the .kbc's own size stands); 0: each
                              * room built when the game first draws it, every PNG opened as before */
+    int hd_pic_walk;      /* [graphics] hd_pic_walk: 1 (with hd_pic_split) a picture tile whose every shape is of
+                             gfx/onescreen.h's KO_WALK_FLAGS class (the field HUD's shrunk, keyed, faded ones) goes
+                             to the lean shader's ko_pixel_walk, not onescreen.comp (the same texels); 0: only
+                             empty and one-plain-shape tiles are lean, as before */
+    int gpu_skin_needed;  /* [graphics] gpu_skin_needed: 1 (with gpu_skinning) the skin kernel is skin_lean.comp:
+                             positions first, normals/lights/colours only for triangles that can be drawn (not
+                             backface-culled, not wholly past a view side; skin_needed.h), fewer registers;
+                             0: skin.comp skins and lights every corner, as before */
+    int hd_2d_dirty;      /* [graphics] hd_2d_dirty: 1 an engine's 2D compose (with hd_2d_once) runs only over the
+                             DS dots its changed inputs can reach (dirty2d.c's rectangle; engine A's 3D-only dots
+                             pass over the rest), the other pixels kept from the compose before; 0: every dot */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

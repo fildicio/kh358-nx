@@ -39,6 +39,9 @@ typedef struct KhdaysOneScreenNxParams {
                     * bit 1 the upper's, bit 2 the lower's */
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
                                       * the rest's, word offsets in the shapes' buffer; split_full 0: no split */
+    uint32_t walk; /* hd_pic_walk (set by khdays_onescreen_nx_draw): the lean tiles may list any count of
+                    * KO_WALK_FLAGS' shapes (onescreen_lean.comp.glsl's ko_pixel_walk); the lean shader's
+                    * alone -- onescreen.comp's Params ends at split_full and ignores it */
 } KhdaysOneScreenNxParams;
 
 #ifdef __cplusplus
@@ -47,7 +50,7 @@ typedef struct KhdaysOneScreenNxParams {
 #define KHDAYS_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
 #endif
 
-/* The struct is the cbuffer word for word: it is uploaded as 51 uint32s and the shader reads its own
+/* The struct is the cbuffer word for word: it is uploaded as 55 uint32s and the shader reads its own
  * order. A field reordered or inserted here silently corrupts another's value (shape_cache once sat
  * after `text` and turned the cache on from hd_2d_text's bits). So every field is pinned to its
  * cbuffer word: any drift fails the build instead. Update the numbers only together with the
@@ -78,7 +81,8 @@ KHDAYS_PARAM_WORD(over2d, 46);      KHDAYS_PARAM_WORD(shape_cache, 47);
 KHDAYS_PARAM_WORD(piece_cache, 48); KHDAYS_PARAM_WORD(key_cache, 49);
 KHDAYS_PARAM_WORD(fast, 50);        KHDAYS_PARAM_WORD(text, 51);
 KHDAYS_PARAM_WORD(split_lean, 52);  KHDAYS_PARAM_WORD(split_full, 53);
-_Static_assert(sizeof(KhdaysOneScreenNxParams) == 54 * 4u, "the cbuffer is 54 words");
+KHDAYS_PARAM_WORD(walk, 54);
+_Static_assert(sizeof(KhdaysOneScreenNxParams) == 55 * 4u, "the cbuffer is 55 words");
 #undef KHDAYS_PARAM_WORD
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the

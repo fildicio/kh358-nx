@@ -68,6 +68,7 @@ def convert(shader: str) -> None:
     glsl = re.sub(r"\bset = \d+, ", "", glsl)
     glsl = re.sub(r", set = \d+\)", ")", glsl)
     glsl = registers4(glsl)
+    glsl = plan_scalars(glsl)
     glsl = plan_arrays(glsl)
     if name == "onescreen":
         glsl = scale2d(glsl)
@@ -166,6 +167,105 @@ def plan_arrays(glsl: str) -> str:
         return f"uint {name}[{count}]; {stores}"
 
     return re.sub(r"\buint (g_[a-z_0-9]+)\[(\d+)\] = uint\[\]\(([0-9u]+(?:, [0-9u]+)*)\);", bare, glsl)
+
+
+# The hoists' plan arrays (compose.h's KD_HOIST_* captures) and their word counts.
+PLAN_SCALARS = {"g_lmode": 4, "g_la": 4, "g_lb": 4, "g_lc": 4, "g_ocand": 4, "g_fhere": 2}
+
+
+def plan_scalars(glsl: str) -> str:
+    """The plan arrays are written and read at the dot's loop counters, and uam keeps a
+    dynamically indexed local array in scratch memory at DRAM's speed: the hoists' shaders alone
+    carried 13312 bytes a warp of it against the split shaders' 2048 (the dksh headers) -- the
+    hoists' whole loss on hardware. Each plan array becomes scalars with constant selects, the
+    same trick as the _NNNN arrays (registers4) and as KdFoldSlot's four chains (compose.h:1238
+    names this hazard): a word is chosen at its index among the constants, so uam keeps every
+    word in a register. check_plan_scalars proves each rewritten access index-equivalent to the
+    array access it replaces -- a swapped arm would silently draw the wrong underlay where the
+    2D is translucent, the fault the hardware runs kept showing."""
+    out = glsl
+    serial = [0]
+    for name, count in PLAN_SCALARS.items():
+        decl = re.search(rf"uint {name}\[{count}\](?: = uint\[\]\(([^)]*)\))?;((?: {name}\[\d+\] = \w+;)*)", out)
+        if decl is None:
+            continue  # a shader without the hoists' plan (the split shaders) stays as it is
+        if len(re.findall(rf"\buint {name}\[", out)) != 1:
+            raise SystemExit(f"plan_scalars: {name}'s declaration found more than once")
+        if decl.group(1) is not None:
+            words = [(str(k), v.strip()) for k, v in enumerate(decl.group(1).split(","))]
+        else:
+            words = re.findall(rf"{name}\[(\d+)\] = (\w+);", decl.group(2))
+        out = out.replace(decl.group(0),
+                          "uint " + ", ".join(f"{name}_{k} = {v}" for k, v in words) + ";", 1)
+
+        def write(m):
+            indent, index, value = m.groups()
+            serial[0] += 1
+            temp = f"{name}_w{serial[0]}"
+            lines = [f"{indent}uint {temp} = {value};"]
+            lines += [f"{indent}{name}_{k} = int({index}) == {k} ? {temp} : {name}_{k};" for k in range(count)]
+            return "\n".join(lines)
+
+        out = re.sub(rf"^(\s*){name}\[(_\d+)\] = (.+);$", write, out, flags=re.M)
+        out = re.sub(rf"\b{name}\[(\d+)\]", rf"{name}_\1", out)
+
+        def read(m):
+            index = m.group(1)
+            choice = "".join(f"int({index}) == {k} ? {name}_{k} : " for k in range(count - 1))
+            return f"({choice}{name}_{count - 1})"
+
+        out = re.sub(rf"\b{name}\[(_\d+)\]", read, out)
+    check_plan_scalars(glsl, out)
+    return out
+
+
+def check_plan_scalars(before: str, after: str) -> None:
+    """Proves plan_scalars' rewrite index-equivalent to the arrays it replaces: a scatter's guard
+    must name the word it writes, a read's k-th arm must name the k-th word, and each value must
+    reach the same words the array write did. Runs on every generation; a violation stops it (the
+    sabotage test's swapped arms land here)."""
+    for name, count in PLAN_SCALARS.items():
+        if f"uint {name}[" not in before:
+            continue
+        if f"{name}[" in after:
+            raise SystemExit(f"check_plan_scalars: {name}[...] left in the rewrite")
+        decl = re.search(rf"^\s*uint ((?:{name}_\d+ = [^;]+)+);$", after, flags=re.M)
+        if decl is None or len(re.findall(rf"\buint [^;\n]*\b{name}_\d+ =", after)) != 1:
+            raise SystemExit(f"check_plan_scalars: {name}'s declaration wrong")
+        writes = re.findall(rf"^\s*{name}\[(_\d+)\] = (.+);$", before, flags=re.M)
+        temps = re.findall(rf"^\s*uint ({name}_w\d+) = (.+);$", after, flags=re.M)
+        if [v for _, v in writes] != [v for _, v in temps]:
+            raise SystemExit(f"check_plan_scalars: {name}'s write values not carried in order")
+        scat = re.findall(rf"^\s*{name}_(\d+) = int\((_?\w+)\) == \1 \? ({name}_w\d+) : {name}_\1;$", after, flags=re.M)
+        if len(scat) != len(writes) * count:
+            raise SystemExit(f"check_plan_scalars: {name}'s scatter not canonical ({len(scat)} lines)")
+        for j, (k, index, temp) in enumerate(scat):
+            if index != writes[j // count][0] or temp != temps[j // count][0] or int(k) != j % count:
+                raise SystemExit(f"check_plan_scalars: {name}'s scatter line {j} writes the wrong word")
+        # the declaration's init words must land in the words; later constant writes must carry
+        init_m = re.search(rf"uint {name}\[\d+\](?: = uint\[\]\(([^)]*)\))?;((?: {name}\[\d+\] = \w+;)*)", before)
+        init = ([(str(k), v.strip()) for k, v in enumerate(init_m.group(1).split(","))]
+                if init_m.group(1) is not None else re.findall(rf"{name}\[(\d+)\] = (\w+);", init_m.group(2)))
+        decl = re.search(rf"^\s*uint ((?:{name}_\d+ = [^;]+)+);$", after, flags=re.M)
+        words = re.findall(rf"{name}_(\d+) = (\w+)", decl.group(1))
+        if init != words:
+            raise SystemExit(f"check_plan_scalars: {name}'s declaration words not carried")
+        cw = re.findall(rf"^\s*{name}\[(\d+)\] = (.+);$", before, flags=re.M)
+        ca = [(k, v) for k, v in re.findall(rf"^\s*{name}_(\d+) = (.+);$", after, flags=re.M)
+              if not v.startswith(f"{name}_w") and not v.startswith("int(")]
+        if cw != ca:
+            raise SystemExit(f"check_plan_scalars: {name}'s constant writes not carried")
+        no_writes = re.sub(rf"\b{name}\[(_\d+)\] = [^;]+;", "", before)
+        reads = re.findall(rf"\b{name}\[(_\d+)\]", no_writes)
+        arms = "".join(f"int\\((_?\w+)\\) == {k} \\? {name}_{k} : " for k in range(count - 1))
+        got = []
+        for m in re.finditer(rf"\({arms}{name}_{count - 1}\)", after):
+            indices = set(m.groups())  # every arm must select on the same index
+            if len(indices) != 1:
+                raise SystemExit(f"check_plan_scalars: {name}'s select mixes indices {m.groups()}")
+            got.append(indices.pop())
+        if got != reads:
+            raise SystemExit(f"check_plan_scalars: {name}'s read selects not arm k = word k ({len(got)} of {len(reads)})")
 
 
 def scale2d(glsl: str) -> str:

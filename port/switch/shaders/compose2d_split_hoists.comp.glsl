@@ -98,12 +98,12 @@ layout(binding = 6, rgba8) uniform readonly image2D bands;
 
 void main()
 {
-    uint g_lmode[4]; g_lmode[0] = 0u; g_lmode[1] = 0u; g_lmode[2] = 0u; g_lmode[3] = 0u;
-    uint g_la[4]; g_la[0] = 0u; g_la[1] = 0u; g_la[2] = 0u; g_la[3] = 0u;
-    uint g_lb[4]; g_lb[0] = 0u; g_lb[1] = 0u; g_lb[2] = 0u; g_lb[3] = 0u;
-    uint g_lc[4]; g_lc[0] = 0u; g_lc[1] = 0u; g_lc[2] = 0u; g_lc[3] = 0u;
-    uint g_ocand[4]; g_ocand[0] = 0u; g_ocand[1] = 0u; g_ocand[2] = 0u; g_ocand[3] = 0u;
-    uint g_fhere[2]; g_fhere[0] = 0u; g_fhere[1] = 0u;
+    uint g_lmode_0 = 0u, g_lmode_1 = 0u, g_lmode_2 = 0u, g_lmode_3 = 0u;
+    uint g_la_0 = 0u, g_la_1 = 0u, g_la_2 = 0u, g_la_3 = 0u;
+    uint g_lb_0 = 0u, g_lb_1 = 0u, g_lb_2 = 0u, g_lb_3 = 0u;
+    uint g_lc_0 = 0u, g_lc_1 = 0u, g_lc_2 = 0u, g_lc_3 = 0u;
+    uint g_ocand_0 = 0u, g_ocand_1 = 0u, g_ocand_2 = 0u, g_ocand_3 = 0u;
+    uint g_fhere_0 = 0u, g_fhere_1 = 0u;
     do
     {
         uint _30160;
@@ -15374,19 +15374,43 @@ void main()
                                                 uint _3353 = _3345 * 12u;
                                                 uint _3356 = ((16u + _3353) * 4u) >> 2u;
                                                 uint _3359 = desc._m0[_3356] & 255u;
-                                                g_lmode[_3345] = 2u;
-                                                g_la[_3345] = 0u;
-                                                g_lb[_3345] = 0u;
-                                                g_lc[_3345] = 0u;
+                                                uint g_lmode_w1 = 2u;
+                                                g_lmode_0 = int(_3345) == 0 ? g_lmode_w1 : g_lmode_0;
+                                                g_lmode_1 = int(_3345) == 1 ? g_lmode_w1 : g_lmode_1;
+                                                g_lmode_2 = int(_3345) == 2 ? g_lmode_w1 : g_lmode_2;
+                                                g_lmode_3 = int(_3345) == 3 ? g_lmode_w1 : g_lmode_3;
+                                                uint g_la_w31 = 0u;
+                                                g_la_0 = int(_3345) == 0 ? g_la_w31 : g_la_0;
+                                                g_la_1 = int(_3345) == 1 ? g_la_w31 : g_la_1;
+                                                g_la_2 = int(_3345) == 2 ? g_la_w31 : g_la_2;
+                                                g_la_3 = int(_3345) == 3 ? g_la_w31 : g_la_3;
+                                                uint g_lb_w58 = 0u;
+                                                g_lb_0 = int(_3345) == 0 ? g_lb_w58 : g_lb_0;
+                                                g_lb_1 = int(_3345) == 1 ? g_lb_w58 : g_lb_1;
+                                                g_lb_2 = int(_3345) == 2 ? g_lb_w58 : g_lb_2;
+                                                g_lb_3 = int(_3345) == 3 ? g_lb_w58 : g_lb_3;
+                                                uint g_lc_w64 = 0u;
+                                                g_lc_0 = int(_3345) == 0 ? g_lc_w64 : g_lc_0;
+                                                g_lc_1 = int(_3345) == 1 ? g_lc_w64 : g_lc_1;
+                                                g_lc_2 = int(_3345) == 2 ? g_lc_w64 : g_lc_2;
+                                                g_lc_3 = int(_3345) == 3 ? g_lc_w64 : g_lc_3;
                                                 if (_3359 == 0u)
                                                 {
-                                                    g_lmode[_3345] = 0u;
+                                                    uint g_lmode_w2 = 0u;
+                                                    g_lmode_0 = int(_3345) == 0 ? g_lmode_w2 : g_lmode_0;
+                                                    g_lmode_1 = int(_3345) == 1 ? g_lmode_w2 : g_lmode_1;
+                                                    g_lmode_2 = int(_3345) == 2 ? g_lmode_w2 : g_lmode_2;
+                                                    g_lmode_3 = int(_3345) == 3 ? g_lmode_w2 : g_lmode_3;
                                                     break;
                                                 }
                                                 if (_3359 == 7u)
                                                 {
                                                     uint _3373 = (_375 + desc._m0[11u]) & 511u;
-                                                    g_lmode[_3345] = 0u;
+                                                    uint g_lmode_w3 = 0u;
+                                                    g_lmode_0 = int(_3345) == 0 ? g_lmode_w3 : g_lmode_0;
+                                                    g_lmode_1 = int(_3345) == 1 ? g_lmode_w3 : g_lmode_1;
+                                                    g_lmode_2 = int(_3345) == 2 ? g_lmode_w3 : g_lmode_2;
+                                                    g_lmode_3 = int(_3345) == 3 ? g_lmode_w3 : g_lmode_3;
                                                     if (_3373 >= 256u)
                                                     {
                                                         break;
@@ -15405,7 +15429,11 @@ void main()
                                                     {
                                                         break;
                                                     }
-                                                    g_la[_3345] = ((32768u | ((_3382 >> 1u) & 31u)) | (((_3382 >> 9u) & 31u) << 5u)) | (((_3382 >> 17u) & 31u) << 10u);
+                                                    uint g_la_w32 = ((32768u | ((_3382 >> 1u) & 31u)) | (((_3382 >> 9u) & 31u) << 5u)) | (((_3382 >> 17u) & 31u) << 10u);
+                                                    g_la_0 = int(_3345) == 0 ? g_la_w32 : g_la_0;
+                                                    g_la_1 = int(_3345) == 1 ? g_la_w32 : g_la_1;
+                                                    g_la_2 = int(_3345) == 2 ? g_la_w32 : g_la_2;
+                                                    g_la_3 = int(_3345) == 3 ? g_la_w32 : g_la_3;
                                                     break;
                                                 }
                                                 int _3414;
@@ -15492,15 +15520,35 @@ void main()
                                                     }
                                                     if (_3560 != 0u)
                                                     {
-                                                        g_lmode[_3345] = 0u;
+                                                        uint g_lmode_w4 = 0u;
+                                                        g_lmode_0 = int(_3345) == 0 ? g_lmode_w4 : g_lmode_0;
+                                                        g_lmode_1 = int(_3345) == 1 ? g_lmode_w4 : g_lmode_1;
+                                                        g_lmode_2 = int(_3345) == 2 ? g_lmode_w4 : g_lmode_2;
+                                                        g_lmode_3 = int(_3345) == 3 ? g_lmode_w4 : g_lmode_3;
                                                         break;
                                                     }
                                                     if (bg_mem_1._m0[_3533] != 0u)
                                                     {
-                                                        g_la[_3345] = bg_mem_1._m0[_3533];
-                                                        g_lb[_3345] = _3489;
-                                                        g_lc[_3345] = ((_3499 | (_3508 << 3u)) | (_3517 ? 64u : 0u)) | (_3510 << 7u);
-                                                        g_lmode[_3345] = 1u;
+                                                        uint g_la_w33 = bg_mem_1._m0[_3533];
+                                                        g_la_0 = int(_3345) == 0 ? g_la_w33 : g_la_0;
+                                                        g_la_1 = int(_3345) == 1 ? g_la_w33 : g_la_1;
+                                                        g_la_2 = int(_3345) == 2 ? g_la_w33 : g_la_2;
+                                                        g_la_3 = int(_3345) == 3 ? g_la_w33 : g_la_3;
+                                                        uint g_lb_w59 = _3489;
+                                                        g_lb_0 = int(_3345) == 0 ? g_lb_w59 : g_lb_0;
+                                                        g_lb_1 = int(_3345) == 1 ? g_lb_w59 : g_lb_1;
+                                                        g_lb_2 = int(_3345) == 2 ? g_lb_w59 : g_lb_2;
+                                                        g_lb_3 = int(_3345) == 3 ? g_lb_w59 : g_lb_3;
+                                                        uint g_lc_w65 = ((_3499 | (_3508 << 3u)) | (_3517 ? 64u : 0u)) | (_3510 << 7u);
+                                                        g_lc_0 = int(_3345) == 0 ? g_lc_w65 : g_lc_0;
+                                                        g_lc_1 = int(_3345) == 1 ? g_lc_w65 : g_lc_1;
+                                                        g_lc_2 = int(_3345) == 2 ? g_lc_w65 : g_lc_2;
+                                                        g_lc_3 = int(_3345) == 3 ? g_lc_w65 : g_lc_3;
+                                                        uint g_lmode_w5 = 1u;
+                                                        g_lmode_0 = int(_3345) == 0 ? g_lmode_w5 : g_lmode_0;
+                                                        g_lmode_1 = int(_3345) == 1 ? g_lmode_w5 : g_lmode_1;
+                                                        g_lmode_2 = int(_3345) == 2 ? g_lmode_w5 : g_lmode_2;
+                                                        g_lmode_3 = int(_3345) == 3 ? g_lmode_w5 : g_lmode_3;
                                                         break;
                                                     }
                                                     uint _3631;
@@ -15524,7 +15572,11 @@ void main()
                                                         }
                                                         _3631 = _3607;
                                                     }
-                                                    g_lmode[_3345] = 0u;
+                                                    uint g_lmode_w6 = 0u;
+                                                    g_lmode_0 = int(_3345) == 0 ? g_lmode_w6 : g_lmode_0;
+                                                    g_lmode_1 = int(_3345) == 1 ? g_lmode_w6 : g_lmode_1;
+                                                    g_lmode_2 = int(_3345) == 2 ? g_lmode_w6 : g_lmode_2;
+                                                    g_lmode_3 = int(_3345) == 3 ? g_lmode_w6 : g_lmode_3;
                                                     if (_3631 == 0u)
                                                     {
                                                         break;
@@ -15541,12 +15593,20 @@ void main()
                                                         {
                                                             _3687 = (desc._m0[((899u + (_3631 >> 1u)) * 4u) >> 2u] >> (((_3631 & 1u) * 16u) & 31u)) & 32767u;
                                                         }
-                                                        g_la[_3345] = 32768u | _3687;
+                                                        uint g_la_w34 = 32768u | _3687;
+                                                        g_la_0 = int(_3345) == 0 ? g_la_w34 : g_la_0;
+                                                        g_la_1 = int(_3345) == 1 ? g_la_w34 : g_la_1;
+                                                        g_la_2 = int(_3345) == 2 ? g_la_w34 : g_la_2;
+                                                        g_la_3 = int(_3345) == 3 ? g_la_w34 : g_la_3;
                                                     }
                                                     else
                                                     {
                                                         uint _3641 = ((_3489 >> 12u) * 16u) + (_3631 & 15u);
-                                                        g_la[_3345] = 32768u | ((desc._m0[((899u + (_3641 >> 1u)) * 4u) >> 2u] >> (((_3641 & 1u) * 16u) & 31u)) & 32767u);
+                                                        uint g_la_w35 = 32768u | ((desc._m0[((899u + (_3641 >> 1u)) * 4u) >> 2u] >> (((_3641 & 1u) * 16u) & 31u)) & 32767u);
+                                                        g_la_0 = int(_3345) == 0 ? g_la_w35 : g_la_0;
+                                                        g_la_1 = int(_3345) == 1 ? g_la_w35 : g_la_1;
+                                                        g_la_2 = int(_3345) == 2 ? g_la_w35 : g_la_2;
+                                                        g_la_3 = int(_3345) == 3 ? g_la_w35 : g_la_3;
                                                     }
                                                     break;
                                                 }
@@ -15595,7 +15655,11 @@ void main()
                                                     }
                                                     if (_3772)
                                                     {
-                                                        g_lmode[_3345] = 0u;
+                                                        uint g_lmode_w7 = 0u;
+                                                        g_lmode_0 = int(_3345) == 0 ? g_lmode_w7 : g_lmode_0;
+                                                        g_lmode_1 = int(_3345) == 1 ? g_lmode_w7 : g_lmode_1;
+                                                        g_lmode_2 = int(_3345) == 2 ? g_lmode_w7 : g_lmode_2;
+                                                        g_lmode_3 = int(_3345) == 3 ? g_lmode_w7 : g_lmode_3;
                                                         break;
                                                     }
                                                     _3779 = _3747;
@@ -15678,14 +15742,22 @@ void main()
                                                     uint _3916 = (_3895 + (_3883 * 8u)) + _3868;
                                                     uint _3935 = bg_mem_1._m0[(((_3916 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_3916 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                                     uint _3936 = _3935 & 255u;
-                                                    g_lmode[_3345] = 0u;
+                                                    uint g_lmode_w8 = 0u;
+                                                    g_lmode_0 = int(_3345) == 0 ? g_lmode_w8 : g_lmode_0;
+                                                    g_lmode_1 = int(_3345) == 1 ? g_lmode_w8 : g_lmode_1;
+                                                    g_lmode_2 = int(_3345) == 2 ? g_lmode_w8 : g_lmode_2;
+                                                    g_lmode_3 = int(_3345) == 3 ? g_lmode_w8 : g_lmode_3;
                                                     if (_3936 == 0u)
                                                     {
                                                         break;
                                                     }
                                                     if (_3793)
                                                     {
-                                                        g_la[_3345] = 32768u | ((desc._m0[((899u + (_3936 >> 1u)) * 4u) >> 2u] >> (((_3935 & 1u) * 16u) & 31u)) & 32767u);
+                                                        uint g_la_w36 = 32768u | ((desc._m0[((899u + (_3936 >> 1u)) * 4u) >> 2u] >> (((_3935 & 1u) * 16u) & 31u)) & 32767u);
+                                                        g_la_0 = int(_3345) == 0 ? g_la_w36 : g_la_0;
+                                                        g_la_1 = int(_3345) == 1 ? g_la_w36 : g_la_1;
+                                                        g_la_2 = int(_3345) == 2 ? g_la_w36 : g_la_2;
+                                                        g_la_3 = int(_3345) == 3 ? g_la_w36 : g_la_3;
                                                     }
                                                     else
                                                     {
@@ -15699,7 +15771,11 @@ void main()
                                                         {
                                                             _3976 = (desc._m0[((899u + (_3936 >> 1u)) * 4u) >> 2u] >> (((_3935 & 1u) * 16u) & 31u)) & 32767u;
                                                         }
-                                                        g_la[_3345] = 32768u | _3976;
+                                                        uint g_la_w37 = 32768u | _3976;
+                                                        g_la_0 = int(_3345) == 0 ? g_la_w37 : g_la_0;
+                                                        g_la_1 = int(_3345) == 1 ? g_la_w37 : g_la_1;
+                                                        g_la_2 = int(_3345) == 2 ? g_la_w37 : g_la_2;
+                                                        g_la_3 = int(_3345) == 3 ? g_la_w37 : g_la_3;
                                                     }
                                                     break;
                                                 }
@@ -15717,7 +15793,11 @@ void main()
                                                     uint _4005 = desc._m0[((_3353 + 27u) * 4u) >> 2u] + uint((_3780 * _3694) + _3779);
                                                     uint _4024 = bg_mem_1._m0[(((_4005 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_4005 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                                     uint _4025 = _4024 & 255u;
-                                                    g_lmode[_3345] = 0u;
+                                                    uint g_lmode_w9 = 0u;
+                                                    g_lmode_0 = int(_3345) == 0 ? g_lmode_w9 : g_lmode_0;
+                                                    g_lmode_1 = int(_3345) == 1 ? g_lmode_w9 : g_lmode_1;
+                                                    g_lmode_2 = int(_3345) == 2 ? g_lmode_w9 : g_lmode_2;
+                                                    g_lmode_3 = int(_3345) == 3 ? g_lmode_w9 : g_lmode_3;
                                                     uint _4042;
                                                     if (_4025 != 0u)
                                                     {
@@ -15727,7 +15807,11 @@ void main()
                                                     {
                                                         _4042 = 0u;
                                                     }
-                                                    g_la[_3345] = _4042;
+                                                    uint g_la_w38 = _4042;
+                                                    g_la_0 = int(_3345) == 0 ? g_la_w38 : g_la_0;
+                                                    g_la_1 = int(_3345) == 1 ? g_la_w38 : g_la_1;
+                                                    g_la_2 = int(_3345) == 2 ? g_la_w38 : g_la_2;
+                                                    g_la_3 = int(_3345) == 3 ? g_la_w38 : g_la_3;
                                                     break;
                                                 }
                                                 uint _4052 = desc._m0[((_3353 + 27u) * 4u) >> 2u] + (uint((_3780 * _3694) + _3779) * 2u);
@@ -15736,8 +15820,16 @@ void main()
                                                     break;
                                                 }
                                                 uint _4090 = bg_mem_1._m0[((((_4052 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 4294967294u) >> 2u) * 4u) >> 2u] >> ((((_4052 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 2u) * 8u) & 31u);
-                                                g_lmode[_3345] = 0u;
-                                                g_la[_3345] = ((_4090 & 32768u) != 0u) ? (_4090 & 65535u) : 0u;
+                                                uint g_lmode_w10 = 0u;
+                                                g_lmode_0 = int(_3345) == 0 ? g_lmode_w10 : g_lmode_0;
+                                                g_lmode_1 = int(_3345) == 1 ? g_lmode_w10 : g_lmode_1;
+                                                g_lmode_2 = int(_3345) == 2 ? g_lmode_w10 : g_lmode_2;
+                                                g_lmode_3 = int(_3345) == 3 ? g_lmode_w10 : g_lmode_3;
+                                                uint g_la_w39 = ((_4090 & 32768u) != 0u) ? (_4090 & 65535u) : 0u;
+                                                g_la_0 = int(_3345) == 0 ? g_la_w39 : g_la_0;
+                                                g_la_1 = int(_3345) == 1 ? g_la_w39 : g_la_1;
+                                                g_la_2 = int(_3345) == 2 ? g_la_w39 : g_la_2;
+                                                g_la_3 = int(_3345) == 3 ? g_la_w39 : g_la_3;
                                                 break;
                                             } while(false);
                                         }
@@ -15867,13 +15959,17 @@ void main()
                                                 }
                                                 _4131 = _4130 | (1u << (_4140 & 31u));
                                             }
-                                            g_ocand[_4096] = _4130;
+                                            uint g_ocand_w70 = _4130;
+                                            g_ocand_0 = int(_4096) == 0 ? g_ocand_w70 : g_ocand_0;
+                                            g_ocand_1 = int(_4096) == 1 ? g_ocand_w70 : g_ocand_1;
+                                            g_ocand_2 = int(_4096) == 2 ? g_ocand_w70 : g_ocand_2;
+                                            g_ocand_3 = int(_4096) == 3 ? g_ocand_w70 : g_ocand_3;
                                         }
                                         uint _4294;
                                         do
                                         {
-                                            g_fhere[0] = 0u;
-                                            g_fhere[1] = 0u;
+                                            g_fhere_0 = 0u;
+                                            g_fhere_1 = 0u;
                                             bool _4293 = desc._m0[897u] > 64u;
                                             _4294 = uint(_4293);
                                             bool _4295 = true;
@@ -16006,7 +16102,9 @@ void main()
                                                         }
                                                         _4350 = _4349 | (1u << (_4358 & 31u));
                                                     }
-                                                    g_fhere[_4300] = _4349;
+                                                    uint g_fhere_w73 = _4349;
+                                                    g_fhere_0 = int(_4300) == 0 ? g_fhere_w73 : g_fhere_0;
+                                                    g_fhere_1 = int(_4300) == 1 ? g_fhere_w73 : g_fhere_1;
                                                     _4300++;
                                                     continue;
                                                 }
@@ -16032,15 +16130,15 @@ void main()
                                             uint _8438;
                                             do
                                             {
-                                                if (g_lmode[_4453] == 0u)
+                                                if ((int(_4453) == 0 ? g_lmode_0 : int(_4453) == 1 ? g_lmode_1 : int(_4453) == 2 ? g_lmode_2 : g_lmode_3) == 0u)
                                                 {
-                                                    _8438 = g_la[_4453];
+                                                    _8438 = (int(_4453) == 0 ? g_la_0 : int(_4453) == 1 ? g_la_1 : int(_4453) == 2 ? g_la_2 : g_la_3);
                                                     break;
                                                 }
-                                                if (g_lmode[_4453] == 1u)
+                                                if ((int(_4453) == 0 ? g_lmode_0 : int(_4453) == 1 ? g_lmode_1 : int(_4453) == 2 ? g_lmode_2 : g_lmode_3) == 1u)
                                                 {
                                                     float _4499;
-                                                    if ((g_lb[_4453] & 1024u) != 0u)
+                                                    if (((int(_4453) == 0 ? g_lb_0 : int(_4453) == 1 ? g_lb_1 : int(_4453) == 2 ? g_lb_2 : g_lb_3) & 1024u) != 0u)
                                                     {
                                                         _4499 = 1.0 - ((float(_3197) + 0.5) / float(Params.scale));
                                                     }
@@ -16049,7 +16147,7 @@ void main()
                                                         _4499 = (float(_3197) + 0.5) / float(Params.scale);
                                                     }
                                                     float _4514;
-                                                    if ((g_lb[_4453] & 2048u) != 0u)
+                                                    if (((int(_4453) == 0 ? g_lb_0 : int(_4453) == 1 ? g_lb_1 : int(_4453) == 2 ? g_lb_2 : g_lb_3) & 2048u) != 0u)
                                                     {
                                                         _4514 = 1.0 - ((float(_3198) + 0.5) / float(Params.scale));
                                                     }
@@ -16057,14 +16155,14 @@ void main()
                                                     {
                                                         _4514 = (float(_3198) + 0.5) / float(Params.scale);
                                                     }
-                                                    float _4519 = float(g_lc[_4453] & 7u) + _4499;
-                                                    float _4523 = float((g_lc[_4453] >> 3u) & 7u) + _4514;
+                                                    float _4519 = float((int(_4453) == 0 ? g_lc_0 : int(_4453) == 1 ? g_lc_1 : int(_4453) == 2 ? g_lc_2 : g_lc_3) & 7u) + _4499;
+                                                    float _4523 = float(((int(_4453) == 0 ? g_lc_0 : int(_4453) == 1 ? g_lc_1 : int(_4453) == 2 ? g_lc_2 : g_lc_3) >> 3u) & 7u) + _4514;
                                                     float _4524 = float(Params.scale);
                                                     uint _5476;
                                                     do
                                                     {
-                                                        uint _4529 = (g_la[_4453] >> 20u) - 1u;
-                                                        uint _4530 = g_la[_4453] & 1048575u;
+                                                        uint _4529 = ((int(_4453) == 0 ? g_la_0 : int(_4453) == 1 ? g_la_1 : int(_4453) == 2 ? g_la_2 : g_la_3) >> 20u) - 1u;
+                                                        uint _4530 = (int(_4453) == 0 ? g_la_0 : int(_4453) == 1 ? g_la_1 : int(_4453) == 2 ? g_la_2 : g_la_3) & 1048575u;
                                                         uint _4531 = _4529 * 4u;
                                                         uint _4534 = ((_4531 + 3u) * 4u) >> 2u;
                                                         bool _4543;
@@ -17129,13 +17227,13 @@ void main()
                                                         _8438 = 0u;
                                                         break;
                                                     }
-                                                    if ((g_lc[_4453] & 64u) != 0u)
+                                                    if (((int(_4453) == 0 ? g_lc_0 : int(_4453) == 1 ? g_lc_1 : int(_4453) == 2 ? g_lc_2 : g_lc_3) & 64u) != 0u)
                                                     {
-                                                        uint _5490 = (g_lc[_4453] >> 7u) & 7u;
+                                                        uint _5490 = ((int(_4453) == 0 ? g_lc_0 : int(_4453) == 1 ? g_lc_1 : int(_4453) == 2 ? g_lc_2 : g_lc_3) >> 7u) & 7u;
                                                         uint _5524;
                                                         if (_5490 != 0u)
                                                         {
-                                                            uint _5512 = (((_5490 - 1u) * 8192u) + ((g_lb[_4453] >> 12u) * 512u)) + (_5481 * 2u);
+                                                            uint _5512 = (((_5490 - 1u) * 8192u) + (((int(_4453) == 0 ? g_lb_0 : int(_4453) == 1 ? g_lb_1 : int(_4453) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 512u)) + (_5481 * 2u);
                                                             _5524 = (bgext_mem_1._m0[(((_5512 & 32766u) >> 2u) * 4u) >> 2u] >> (((_5512 & 2u) * 8u) & 31u)) & 32767u;
                                                         }
                                                         else
@@ -17145,7 +17243,7 @@ void main()
                                                         _8438 = 32768u | _5524;
                                                         break;
                                                     }
-                                                    uint _5529 = ((g_lb[_4453] >> 12u) * 16u) + (_5476 & 15u);
+                                                    uint _5529 = (((int(_4453) == 0 ? g_lb_0 : int(_4453) == 1 ? g_lb_1 : int(_4453) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 16u) + (_5476 & 15u);
                                                     _8438 = 32768u | ((desc._m0[((899u + (_5529 >> 1u)) * 4u) >> 2u] >> (((_5529 & 1u) * 16u) & 31u)) & 32767u);
                                                     break;
                                                 }
@@ -19917,7 +20015,7 @@ void main()
                                             uint _8465;
                                             uint _8468;
                                             uint _8469;
-                                            for (uint _8466 = g_ocand[_8455]; _8466 != 0u; _8450 = _8463, _8447 = _8465, _8466 = _8467, _8452 = _8468, _8454 = _8469)
+                                            for (uint _8466 = (int(_8455) == 0 ? g_ocand_0 : int(_8455) == 1 ? g_ocand_1 : int(_8455) == 2 ? g_ocand_2 : g_ocand_3); _8466 != 0u; _8450 = _8463, _8447 = _8465, _8466 = _8467, _8452 = _8468, _8454 = _8469)
                                             {
                                                 uint _8475 = (_8455 * 32u) + uint(findLSB(_8466));
                                                 _8467 = _8466 & (_8466 - 1u);
@@ -23218,7 +23316,7 @@ void main()
                                                 }
                                                 else
                                                 {
-                                                    _11980 = g_fhere[_11919];
+                                                    _11980 = (int(_11919) == 0 ? g_fhere_0 : g_fhere_1);
                                                 }
                                                 _11862 = _11861;
                                                 _11864 = _11863;
@@ -46116,20 +46214,44 @@ void main()
                                     uint _62986 = _62976 * 12u;
                                     uint _62989 = ((16u + _62986) * 4u) >> 2u;
                                     uint _62992 = desc._m0[_62989] & 255u;
-                                    g_lmode[_62976] = 2u;
-                                    g_la[_62976] = 0u;
-                                    g_lb[_62976] = 0u;
-                                    g_lc[_62976] = 0u;
+                                    uint g_lmode_w11 = 2u;
+                                    g_lmode_0 = int(_62976) == 0 ? g_lmode_w11 : g_lmode_0;
+                                    g_lmode_1 = int(_62976) == 1 ? g_lmode_w11 : g_lmode_1;
+                                    g_lmode_2 = int(_62976) == 2 ? g_lmode_w11 : g_lmode_2;
+                                    g_lmode_3 = int(_62976) == 3 ? g_lmode_w11 : g_lmode_3;
+                                    uint g_la_w40 = 0u;
+                                    g_la_0 = int(_62976) == 0 ? g_la_w40 : g_la_0;
+                                    g_la_1 = int(_62976) == 1 ? g_la_w40 : g_la_1;
+                                    g_la_2 = int(_62976) == 2 ? g_la_w40 : g_la_2;
+                                    g_la_3 = int(_62976) == 3 ? g_la_w40 : g_la_3;
+                                    uint g_lb_w60 = 0u;
+                                    g_lb_0 = int(_62976) == 0 ? g_lb_w60 : g_lb_0;
+                                    g_lb_1 = int(_62976) == 1 ? g_lb_w60 : g_lb_1;
+                                    g_lb_2 = int(_62976) == 2 ? g_lb_w60 : g_lb_2;
+                                    g_lb_3 = int(_62976) == 3 ? g_lb_w60 : g_lb_3;
+                                    uint g_lc_w66 = 0u;
+                                    g_lc_0 = int(_62976) == 0 ? g_lc_w66 : g_lc_0;
+                                    g_lc_1 = int(_62976) == 1 ? g_lc_w66 : g_lc_1;
+                                    g_lc_2 = int(_62976) == 2 ? g_lc_w66 : g_lc_2;
+                                    g_lc_3 = int(_62976) == 3 ? g_lc_w66 : g_lc_3;
                                     if (_62992 == 0u)
                                     {
-                                        g_lmode[_62976] = 0u;
+                                        uint g_lmode_w12 = 0u;
+                                        g_lmode_0 = int(_62976) == 0 ? g_lmode_w12 : g_lmode_0;
+                                        g_lmode_1 = int(_62976) == 1 ? g_lmode_w12 : g_lmode_1;
+                                        g_lmode_2 = int(_62976) == 2 ? g_lmode_w12 : g_lmode_2;
+                                        g_lmode_3 = int(_62976) == 3 ? g_lmode_w12 : g_lmode_3;
                                         _62980 = _62979;
                                         break;
                                     }
                                     if (_62992 == 7u)
                                     {
                                         uint _63006 = (_30160 + desc._m0[11u]) & 511u;
-                                        g_lmode[_62976] = 0u;
+                                        uint g_lmode_w13 = 0u;
+                                        g_lmode_0 = int(_62976) == 0 ? g_lmode_w13 : g_lmode_0;
+                                        g_lmode_1 = int(_62976) == 1 ? g_lmode_w13 : g_lmode_1;
+                                        g_lmode_2 = int(_62976) == 2 ? g_lmode_w13 : g_lmode_2;
+                                        g_lmode_3 = int(_62976) == 3 ? g_lmode_w13 : g_lmode_3;
                                         if (_63006 >= 256u)
                                         {
                                             _62980 = _62979;
@@ -46150,7 +46272,11 @@ void main()
                                             _62980 = true;
                                             break;
                                         }
-                                        g_la[_62976] = ((32768u | ((_63015 >> 1u) & 31u)) | (((_63015 >> 9u) & 31u) << 5u)) | (((_63015 >> 17u) & 31u) << 10u);
+                                        uint g_la_w41 = ((32768u | ((_63015 >> 1u) & 31u)) | (((_63015 >> 9u) & 31u) << 5u)) | (((_63015 >> 17u) & 31u) << 10u);
+                                        g_la_0 = int(_62976) == 0 ? g_la_w41 : g_la_0;
+                                        g_la_1 = int(_62976) == 1 ? g_la_w41 : g_la_1;
+                                        g_la_2 = int(_62976) == 2 ? g_la_w41 : g_la_2;
+                                        g_la_3 = int(_62976) == 3 ? g_la_w41 : g_la_3;
                                         _62980 = true;
                                         break;
                                     }
@@ -46238,16 +46364,36 @@ void main()
                                         }
                                         if (_63193 != 0u)
                                         {
-                                            g_lmode[_62976] = 0u;
+                                            uint g_lmode_w14 = 0u;
+                                            g_lmode_0 = int(_62976) == 0 ? g_lmode_w14 : g_lmode_0;
+                                            g_lmode_1 = int(_62976) == 1 ? g_lmode_w14 : g_lmode_1;
+                                            g_lmode_2 = int(_62976) == 2 ? g_lmode_w14 : g_lmode_2;
+                                            g_lmode_3 = int(_62976) == 3 ? g_lmode_w14 : g_lmode_3;
                                             _62980 = _62979;
                                             break;
                                         }
                                         if (bg_mem_1._m0[_63166] != 0u)
                                         {
-                                            g_la[_62976] = bg_mem_1._m0[_63166];
-                                            g_lb[_62976] = _63122;
-                                            g_lc[_62976] = ((_63132 | (_63141 << 3u)) | (_63150 ? 64u : 0u)) | (_63143 << 7u);
-                                            g_lmode[_62976] = 1u;
+                                            uint g_la_w42 = bg_mem_1._m0[_63166];
+                                            g_la_0 = int(_62976) == 0 ? g_la_w42 : g_la_0;
+                                            g_la_1 = int(_62976) == 1 ? g_la_w42 : g_la_1;
+                                            g_la_2 = int(_62976) == 2 ? g_la_w42 : g_la_2;
+                                            g_la_3 = int(_62976) == 3 ? g_la_w42 : g_la_3;
+                                            uint g_lb_w61 = _63122;
+                                            g_lb_0 = int(_62976) == 0 ? g_lb_w61 : g_lb_0;
+                                            g_lb_1 = int(_62976) == 1 ? g_lb_w61 : g_lb_1;
+                                            g_lb_2 = int(_62976) == 2 ? g_lb_w61 : g_lb_2;
+                                            g_lb_3 = int(_62976) == 3 ? g_lb_w61 : g_lb_3;
+                                            uint g_lc_w67 = ((_63132 | (_63141 << 3u)) | (_63150 ? 64u : 0u)) | (_63143 << 7u);
+                                            g_lc_0 = int(_62976) == 0 ? g_lc_w67 : g_lc_0;
+                                            g_lc_1 = int(_62976) == 1 ? g_lc_w67 : g_lc_1;
+                                            g_lc_2 = int(_62976) == 2 ? g_lc_w67 : g_lc_2;
+                                            g_lc_3 = int(_62976) == 3 ? g_lc_w67 : g_lc_3;
+                                            uint g_lmode_w15 = 1u;
+                                            g_lmode_0 = int(_62976) == 0 ? g_lmode_w15 : g_lmode_0;
+                                            g_lmode_1 = int(_62976) == 1 ? g_lmode_w15 : g_lmode_1;
+                                            g_lmode_2 = int(_62976) == 2 ? g_lmode_w15 : g_lmode_2;
+                                            g_lmode_3 = int(_62976) == 3 ? g_lmode_w15 : g_lmode_3;
                                             _62980 = _62979;
                                             break;
                                         }
@@ -46272,7 +46418,11 @@ void main()
                                             }
                                             _63264 = _63240;
                                         }
-                                        g_lmode[_62976] = 0u;
+                                        uint g_lmode_w16 = 0u;
+                                        g_lmode_0 = int(_62976) == 0 ? g_lmode_w16 : g_lmode_0;
+                                        g_lmode_1 = int(_62976) == 1 ? g_lmode_w16 : g_lmode_1;
+                                        g_lmode_2 = int(_62976) == 2 ? g_lmode_w16 : g_lmode_2;
+                                        g_lmode_3 = int(_62976) == 3 ? g_lmode_w16 : g_lmode_3;
                                         if (_63264 == 0u)
                                         {
                                             _62980 = _62979;
@@ -46290,12 +46440,20 @@ void main()
                                             {
                                                 _63320 = (desc._m0[((899u + (_63264 >> 1u)) * 4u) >> 2u] >> (((_63264 & 1u) * 16u) & 31u)) & 32767u;
                                             }
-                                            g_la[_62976] = 32768u | _63320;
+                                            uint g_la_w43 = 32768u | _63320;
+                                            g_la_0 = int(_62976) == 0 ? g_la_w43 : g_la_0;
+                                            g_la_1 = int(_62976) == 1 ? g_la_w43 : g_la_1;
+                                            g_la_2 = int(_62976) == 2 ? g_la_w43 : g_la_2;
+                                            g_la_3 = int(_62976) == 3 ? g_la_w43 : g_la_3;
                                         }
                                         else
                                         {
                                             uint _63274 = ((_63122 >> 12u) * 16u) + (_63264 & 15u);
-                                            g_la[_62976] = 32768u | ((desc._m0[((899u + (_63274 >> 1u)) * 4u) >> 2u] >> (((_63274 & 1u) * 16u) & 31u)) & 32767u);
+                                            uint g_la_w44 = 32768u | ((desc._m0[((899u + (_63274 >> 1u)) * 4u) >> 2u] >> (((_63274 & 1u) * 16u) & 31u)) & 32767u);
+                                            g_la_0 = int(_62976) == 0 ? g_la_w44 : g_la_0;
+                                            g_la_1 = int(_62976) == 1 ? g_la_w44 : g_la_1;
+                                            g_la_2 = int(_62976) == 2 ? g_la_w44 : g_la_2;
+                                            g_la_3 = int(_62976) == 3 ? g_la_w44 : g_la_3;
                                         }
                                         _62980 = _62979;
                                         break;
@@ -46345,7 +46503,11 @@ void main()
                                         }
                                         if (_63405)
                                         {
-                                            g_lmode[_62976] = 0u;
+                                            uint g_lmode_w17 = 0u;
+                                            g_lmode_0 = int(_62976) == 0 ? g_lmode_w17 : g_lmode_0;
+                                            g_lmode_1 = int(_62976) == 1 ? g_lmode_w17 : g_lmode_1;
+                                            g_lmode_2 = int(_62976) == 2 ? g_lmode_w17 : g_lmode_2;
+                                            g_lmode_3 = int(_62976) == 3 ? g_lmode_w17 : g_lmode_3;
                                             _62980 = _62979;
                                             break;
                                         }
@@ -46430,7 +46592,11 @@ void main()
                                         uint _63549 = (_63528 + (_63516 * 8u)) + _63501;
                                         uint _63568 = bg_mem_1._m0[(((_63549 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_63549 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                         uint _63569 = _63568 & 255u;
-                                        g_lmode[_62976] = 0u;
+                                        uint g_lmode_w18 = 0u;
+                                        g_lmode_0 = int(_62976) == 0 ? g_lmode_w18 : g_lmode_0;
+                                        g_lmode_1 = int(_62976) == 1 ? g_lmode_w18 : g_lmode_1;
+                                        g_lmode_2 = int(_62976) == 2 ? g_lmode_w18 : g_lmode_2;
+                                        g_lmode_3 = int(_62976) == 3 ? g_lmode_w18 : g_lmode_3;
                                         if (_63569 == 0u)
                                         {
                                             _62980 = _62979;
@@ -46438,7 +46604,11 @@ void main()
                                         }
                                         if (_63426)
                                         {
-                                            g_la[_62976] = 32768u | ((desc._m0[((899u + (_63569 >> 1u)) * 4u) >> 2u] >> (((_63568 & 1u) * 16u) & 31u)) & 32767u);
+                                            uint g_la_w45 = 32768u | ((desc._m0[((899u + (_63569 >> 1u)) * 4u) >> 2u] >> (((_63568 & 1u) * 16u) & 31u)) & 32767u);
+                                            g_la_0 = int(_62976) == 0 ? g_la_w45 : g_la_0;
+                                            g_la_1 = int(_62976) == 1 ? g_la_w45 : g_la_1;
+                                            g_la_2 = int(_62976) == 2 ? g_la_w45 : g_la_2;
+                                            g_la_3 = int(_62976) == 3 ? g_la_w45 : g_la_3;
                                         }
                                         else
                                         {
@@ -46452,7 +46622,11 @@ void main()
                                             {
                                                 _63609 = (desc._m0[((899u + (_63569 >> 1u)) * 4u) >> 2u] >> (((_63568 & 1u) * 16u) & 31u)) & 32767u;
                                             }
-                                            g_la[_62976] = 32768u | _63609;
+                                            uint g_la_w46 = 32768u | _63609;
+                                            g_la_0 = int(_62976) == 0 ? g_la_w46 : g_la_0;
+                                            g_la_1 = int(_62976) == 1 ? g_la_w46 : g_la_1;
+                                            g_la_2 = int(_62976) == 2 ? g_la_w46 : g_la_2;
+                                            g_la_3 = int(_62976) == 3 ? g_la_w46 : g_la_3;
                                         }
                                         _62980 = _62979;
                                         break;
@@ -46471,7 +46645,11 @@ void main()
                                         uint _63638 = desc._m0[((_62986 + 27u) * 4u) >> 2u] + uint((_63413 * _63327) + _63412);
                                         uint _63657 = bg_mem_1._m0[(((_63638 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_63638 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                         uint _63658 = _63657 & 255u;
-                                        g_lmode[_62976] = 0u;
+                                        uint g_lmode_w19 = 0u;
+                                        g_lmode_0 = int(_62976) == 0 ? g_lmode_w19 : g_lmode_0;
+                                        g_lmode_1 = int(_62976) == 1 ? g_lmode_w19 : g_lmode_1;
+                                        g_lmode_2 = int(_62976) == 2 ? g_lmode_w19 : g_lmode_2;
+                                        g_lmode_3 = int(_62976) == 3 ? g_lmode_w19 : g_lmode_3;
                                         uint _63675;
                                         if (_63658 != 0u)
                                         {
@@ -46481,7 +46659,11 @@ void main()
                                         {
                                             _63675 = 0u;
                                         }
-                                        g_la[_62976] = _63675;
+                                        uint g_la_w47 = _63675;
+                                        g_la_0 = int(_62976) == 0 ? g_la_w47 : g_la_0;
+                                        g_la_1 = int(_62976) == 1 ? g_la_w47 : g_la_1;
+                                        g_la_2 = int(_62976) == 2 ? g_la_w47 : g_la_2;
+                                        g_la_3 = int(_62976) == 3 ? g_la_w47 : g_la_3;
                                         _62980 = _62979;
                                         break;
                                     }
@@ -46492,8 +46674,16 @@ void main()
                                         break;
                                     }
                                     uint _63723 = bg_mem_1._m0[((((_63685 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 4294967294u) >> 2u) * 4u) >> 2u] >> ((((_63685 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 2u) * 8u) & 31u);
-                                    g_lmode[_62976] = 0u;
-                                    g_la[_62976] = ((_63723 & 32768u) != 0u) ? (_63723 & 65535u) : 0u;
+                                    uint g_lmode_w20 = 0u;
+                                    g_lmode_0 = int(_62976) == 0 ? g_lmode_w20 : g_lmode_0;
+                                    g_lmode_1 = int(_62976) == 1 ? g_lmode_w20 : g_lmode_1;
+                                    g_lmode_2 = int(_62976) == 2 ? g_lmode_w20 : g_lmode_2;
+                                    g_lmode_3 = int(_62976) == 3 ? g_lmode_w20 : g_lmode_3;
+                                    uint g_la_w48 = ((_63723 & 32768u) != 0u) ? (_63723 & 65535u) : 0u;
+                                    g_la_0 = int(_62976) == 0 ? g_la_w48 : g_la_0;
+                                    g_la_1 = int(_62976) == 1 ? g_la_w48 : g_la_1;
+                                    g_la_2 = int(_62976) == 2 ? g_la_w48 : g_la_2;
+                                    g_la_3 = int(_62976) == 3 ? g_la_w48 : g_la_3;
                                     _62980 = _62979;
                                     break;
                                 } while(false);
@@ -46624,13 +46814,17 @@ void main()
                                     }
                                     _63764 = _63763 | (1u << (_63773 & 31u));
                                 }
-                                g_ocand[_63729] = _63763;
+                                uint g_ocand_w71 = _63763;
+                                g_ocand_0 = int(_63729) == 0 ? g_ocand_w71 : g_ocand_0;
+                                g_ocand_1 = int(_63729) == 1 ? g_ocand_w71 : g_ocand_1;
+                                g_ocand_2 = int(_63729) == 2 ? g_ocand_w71 : g_ocand_2;
+                                g_ocand_3 = int(_63729) == 3 ? g_ocand_w71 : g_ocand_3;
                             }
                             bool _63926;
                             do
                             {
-                                g_fhere[0] = 0u;
-                                g_fhere[1] = 0u;
+                                g_fhere_0 = 0u;
+                                g_fhere_1 = 0u;
                                 _63926 = desc._m0[897u] > 64u;
                                 bool _63928 = true;
                                 bool _63929 = false;
@@ -46762,7 +46956,9 @@ void main()
                                             }
                                             _63983 = _63982 | (1u << (_63991 & 31u));
                                         }
-                                        g_fhere[_63933] = _63982;
+                                        uint g_fhere_w74 = _63982;
+                                        g_fhere_0 = int(_63933) == 0 ? g_fhere_w74 : g_fhere_0;
+                                        g_fhere_1 = int(_63933) == 1 ? g_fhere_w74 : g_fhere_1;
                                         _63933++;
                                         continue;
                                     }
@@ -46791,17 +46987,17 @@ void main()
                                     uint _68054;
                                     do
                                     {
-                                        if (g_lmode[_64082] == 0u)
+                                        if ((int(_64082) == 0 ? g_lmode_0 : int(_64082) == 1 ? g_lmode_1 : int(_64082) == 2 ? g_lmode_2 : g_lmode_3) == 0u)
                                         {
                                             _68052 = _64085;
                                             _68053 = _64087;
-                                            _68054 = g_la[_64082];
+                                            _68054 = (int(_64082) == 0 ? g_la_0 : int(_64082) == 1 ? g_la_1 : int(_64082) == 2 ? g_la_2 : g_la_3);
                                             break;
                                         }
-                                        if (g_lmode[_64082] == 1u)
+                                        if ((int(_64082) == 0 ? g_lmode_0 : int(_64082) == 1 ? g_lmode_1 : int(_64082) == 2 ? g_lmode_2 : g_lmode_3) == 1u)
                                         {
                                             float _64128;
-                                            if ((g_lb[_64082] & 1024u) != 0u)
+                                            if (((int(_64082) == 0 ? g_lb_0 : int(_64082) == 1 ? g_lb_1 : int(_64082) == 2 ? g_lb_2 : g_lb_3) & 1024u) != 0u)
                                             {
                                                 _64128 = 1.0 - (0.5 / float(_30164));
                                             }
@@ -46810,7 +47006,7 @@ void main()
                                                 _64128 = 0.5 / float(_30164);
                                             }
                                             float _64139;
-                                            if ((g_lb[_64082] & 2048u) != 0u)
+                                            if (((int(_64082) == 0 ? g_lb_0 : int(_64082) == 1 ? g_lb_1 : int(_64082) == 2 ? g_lb_2 : g_lb_3) & 2048u) != 0u)
                                             {
                                                 _64139 = 1.0 - (0.5 / float(_30164));
                                             }
@@ -46818,14 +47014,14 @@ void main()
                                             {
                                                 _64139 = 0.5 / float(_30164);
                                             }
-                                            float _64144 = float(g_lc[_64082] & 7u) + _64128;
-                                            float _64148 = float((g_lc[_64082] >> 3u) & 7u) + _64139;
+                                            float _64144 = float((int(_64082) == 0 ? g_lc_0 : int(_64082) == 1 ? g_lc_1 : int(_64082) == 2 ? g_lc_2 : g_lc_3) & 7u) + _64128;
+                                            float _64148 = float(((int(_64082) == 0 ? g_lc_0 : int(_64082) == 1 ? g_lc_1 : int(_64082) == 2 ? g_lc_2 : g_lc_3) >> 3u) & 7u) + _64139;
                                             float _64149 = float(_30164);
                                             uint _65101;
                                             do
                                             {
-                                                uint _64154 = (g_la[_64082] >> 20u) - 1u;
-                                                uint _64155 = g_la[_64082] & 1048575u;
+                                                uint _64154 = ((int(_64082) == 0 ? g_la_0 : int(_64082) == 1 ? g_la_1 : int(_64082) == 2 ? g_la_2 : g_la_3) >> 20u) - 1u;
+                                                uint _64155 = (int(_64082) == 0 ? g_la_0 : int(_64082) == 1 ? g_la_1 : int(_64082) == 2 ? g_la_2 : g_la_3) & 1048575u;
                                                 uint _64156 = _64154 * 4u;
                                                 uint _64159 = ((_64156 + 3u) * 4u) >> 2u;
                                                 bool _64168;
@@ -47894,13 +48090,13 @@ void main()
                                                 _68054 = 0u;
                                                 break;
                                             }
-                                            if ((g_lc[_64082] & 64u) != 0u)
+                                            if (((int(_64082) == 0 ? g_lc_0 : int(_64082) == 1 ? g_lc_1 : int(_64082) == 2 ? g_lc_2 : g_lc_3) & 64u) != 0u)
                                             {
-                                                uint _65115 = (g_lc[_64082] >> 7u) & 7u;
+                                                uint _65115 = ((int(_64082) == 0 ? g_lc_0 : int(_64082) == 1 ? g_lc_1 : int(_64082) == 2 ? g_lc_2 : g_lc_3) >> 7u) & 7u;
                                                 uint _65149;
                                                 if (_65115 != 0u)
                                                 {
-                                                    uint _65137 = (((_65115 - 1u) * 8192u) + ((g_lb[_64082] >> 12u) * 512u)) + (_65106 * 2u);
+                                                    uint _65137 = (((_65115 - 1u) * 8192u) + (((int(_64082) == 0 ? g_lb_0 : int(_64082) == 1 ? g_lb_1 : int(_64082) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 512u)) + (_65106 * 2u);
                                                     _65149 = (bgext_mem_1._m0[(((_65137 & 32766u) >> 2u) * 4u) >> 2u] >> (((_65137 & 2u) * 8u) & 31u)) & 32767u;
                                                 }
                                                 else
@@ -47912,7 +48108,7 @@ void main()
                                                 _68054 = 32768u | _65149;
                                                 break;
                                             }
-                                            uint _65154 = ((g_lb[_64082] >> 12u) * 16u) + (_65101 & 15u);
+                                            uint _65154 = (((int(_64082) == 0 ? g_lb_0 : int(_64082) == 1 ? g_lb_1 : int(_64082) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 16u) + (_65101 & 15u);
                                             _68052 = _64085;
                                             _68053 = true;
                                             _68054 = 32768u | ((desc._m0[((899u + (_65154 >> 1u)) * 4u) >> 2u] >> (((_65154 & 1u) * 16u) & 31u)) & 32767u);
@@ -50730,7 +50926,7 @@ void main()
                                     uint _68086;
                                     uint _68087;
                                     bool _68088;
-                                    for (uint _68084 = g_ocand[_68071]; _68084 != 0u; _68066 = _68081, _68063 = _68083, _68084 = _68085, _68068 = _68086, _68070 = _68087, _68074 = _68088)
+                                    for (uint _68084 = (int(_68071) == 0 ? g_ocand_0 : int(_68071) == 1 ? g_ocand_1 : int(_68071) == 2 ? g_ocand_2 : g_ocand_3); _68084 != 0u; _68066 = _68081, _68063 = _68083, _68084 = _68085, _68068 = _68086, _68070 = _68087, _68074 = _68088)
                                     {
                                         uint _68094 = (_68071 * 32u) + uint(findLSB(_68084));
                                         _68085 = _68084 & (_68084 - 1u);
@@ -54681,7 +54877,7 @@ void main()
                                         }
                                         else
                                         {
-                                            _71950 = g_fhere[_71888];
+                                            _71950 = (int(_71888) == 0 ? g_fhere_0 : g_fhere_1);
                                         }
                                         _71831 = _71830;
                                         _71833 = _71832;
@@ -77502,20 +77698,44 @@ void main()
                                     uint _32972 = _32962 * 12u;
                                     uint _32975 = ((16u + _32972) * 4u) >> 2u;
                                     uint _32978 = desc._m0[_32975] & 255u;
-                                    g_lmode[_32962] = 2u;
-                                    g_la[_32962] = 0u;
-                                    g_lb[_32962] = 0u;
-                                    g_lc[_32962] = 0u;
+                                    uint g_lmode_w21 = 2u;
+                                    g_lmode_0 = int(_32962) == 0 ? g_lmode_w21 : g_lmode_0;
+                                    g_lmode_1 = int(_32962) == 1 ? g_lmode_w21 : g_lmode_1;
+                                    g_lmode_2 = int(_32962) == 2 ? g_lmode_w21 : g_lmode_2;
+                                    g_lmode_3 = int(_32962) == 3 ? g_lmode_w21 : g_lmode_3;
+                                    uint g_la_w49 = 0u;
+                                    g_la_0 = int(_32962) == 0 ? g_la_w49 : g_la_0;
+                                    g_la_1 = int(_32962) == 1 ? g_la_w49 : g_la_1;
+                                    g_la_2 = int(_32962) == 2 ? g_la_w49 : g_la_2;
+                                    g_la_3 = int(_32962) == 3 ? g_la_w49 : g_la_3;
+                                    uint g_lb_w62 = 0u;
+                                    g_lb_0 = int(_32962) == 0 ? g_lb_w62 : g_lb_0;
+                                    g_lb_1 = int(_32962) == 1 ? g_lb_w62 : g_lb_1;
+                                    g_lb_2 = int(_32962) == 2 ? g_lb_w62 : g_lb_2;
+                                    g_lb_3 = int(_32962) == 3 ? g_lb_w62 : g_lb_3;
+                                    uint g_lc_w68 = 0u;
+                                    g_lc_0 = int(_32962) == 0 ? g_lc_w68 : g_lc_0;
+                                    g_lc_1 = int(_32962) == 1 ? g_lc_w68 : g_lc_1;
+                                    g_lc_2 = int(_32962) == 2 ? g_lc_w68 : g_lc_2;
+                                    g_lc_3 = int(_32962) == 3 ? g_lc_w68 : g_lc_3;
                                     if (_32978 == 0u)
                                     {
-                                        g_lmode[_32962] = 0u;
+                                        uint g_lmode_w22 = 0u;
+                                        g_lmode_0 = int(_32962) == 0 ? g_lmode_w22 : g_lmode_0;
+                                        g_lmode_1 = int(_32962) == 1 ? g_lmode_w22 : g_lmode_1;
+                                        g_lmode_2 = int(_32962) == 2 ? g_lmode_w22 : g_lmode_2;
+                                        g_lmode_3 = int(_32962) == 3 ? g_lmode_w22 : g_lmode_3;
                                         _32966 = _32965;
                                         break;
                                     }
                                     if (_32978 == 7u)
                                     {
                                         uint _32992 = (_30160 + desc._m0[11u]) & 511u;
-                                        g_lmode[_32962] = 0u;
+                                        uint g_lmode_w23 = 0u;
+                                        g_lmode_0 = int(_32962) == 0 ? g_lmode_w23 : g_lmode_0;
+                                        g_lmode_1 = int(_32962) == 1 ? g_lmode_w23 : g_lmode_1;
+                                        g_lmode_2 = int(_32962) == 2 ? g_lmode_w23 : g_lmode_2;
+                                        g_lmode_3 = int(_32962) == 3 ? g_lmode_w23 : g_lmode_3;
                                         if (_32992 >= 256u)
                                         {
                                             _32966 = _32965;
@@ -77536,7 +77756,11 @@ void main()
                                             _32966 = true;
                                             break;
                                         }
-                                        g_la[_32962] = ((32768u | ((_33001 >> 1u) & 31u)) | (((_33001 >> 9u) & 31u) << 5u)) | (((_33001 >> 17u) & 31u) << 10u);
+                                        uint g_la_w50 = ((32768u | ((_33001 >> 1u) & 31u)) | (((_33001 >> 9u) & 31u) << 5u)) | (((_33001 >> 17u) & 31u) << 10u);
+                                        g_la_0 = int(_32962) == 0 ? g_la_w50 : g_la_0;
+                                        g_la_1 = int(_32962) == 1 ? g_la_w50 : g_la_1;
+                                        g_la_2 = int(_32962) == 2 ? g_la_w50 : g_la_2;
+                                        g_la_3 = int(_32962) == 3 ? g_la_w50 : g_la_3;
                                         _32966 = true;
                                         break;
                                     }
@@ -77624,16 +77848,36 @@ void main()
                                         }
                                         if (_33179 != 0u)
                                         {
-                                            g_lmode[_32962] = 0u;
+                                            uint g_lmode_w24 = 0u;
+                                            g_lmode_0 = int(_32962) == 0 ? g_lmode_w24 : g_lmode_0;
+                                            g_lmode_1 = int(_32962) == 1 ? g_lmode_w24 : g_lmode_1;
+                                            g_lmode_2 = int(_32962) == 2 ? g_lmode_w24 : g_lmode_2;
+                                            g_lmode_3 = int(_32962) == 3 ? g_lmode_w24 : g_lmode_3;
                                             _32966 = _32965;
                                             break;
                                         }
                                         if (bg_mem_1._m0[_33152] != 0u)
                                         {
-                                            g_la[_32962] = bg_mem_1._m0[_33152];
-                                            g_lb[_32962] = _33108;
-                                            g_lc[_32962] = ((_33118 | (_33127 << 3u)) | (_33136 ? 64u : 0u)) | (_33129 << 7u);
-                                            g_lmode[_32962] = 1u;
+                                            uint g_la_w51 = bg_mem_1._m0[_33152];
+                                            g_la_0 = int(_32962) == 0 ? g_la_w51 : g_la_0;
+                                            g_la_1 = int(_32962) == 1 ? g_la_w51 : g_la_1;
+                                            g_la_2 = int(_32962) == 2 ? g_la_w51 : g_la_2;
+                                            g_la_3 = int(_32962) == 3 ? g_la_w51 : g_la_3;
+                                            uint g_lb_w63 = _33108;
+                                            g_lb_0 = int(_32962) == 0 ? g_lb_w63 : g_lb_0;
+                                            g_lb_1 = int(_32962) == 1 ? g_lb_w63 : g_lb_1;
+                                            g_lb_2 = int(_32962) == 2 ? g_lb_w63 : g_lb_2;
+                                            g_lb_3 = int(_32962) == 3 ? g_lb_w63 : g_lb_3;
+                                            uint g_lc_w69 = ((_33118 | (_33127 << 3u)) | (_33136 ? 64u : 0u)) | (_33129 << 7u);
+                                            g_lc_0 = int(_32962) == 0 ? g_lc_w69 : g_lc_0;
+                                            g_lc_1 = int(_32962) == 1 ? g_lc_w69 : g_lc_1;
+                                            g_lc_2 = int(_32962) == 2 ? g_lc_w69 : g_lc_2;
+                                            g_lc_3 = int(_32962) == 3 ? g_lc_w69 : g_lc_3;
+                                            uint g_lmode_w25 = 1u;
+                                            g_lmode_0 = int(_32962) == 0 ? g_lmode_w25 : g_lmode_0;
+                                            g_lmode_1 = int(_32962) == 1 ? g_lmode_w25 : g_lmode_1;
+                                            g_lmode_2 = int(_32962) == 2 ? g_lmode_w25 : g_lmode_2;
+                                            g_lmode_3 = int(_32962) == 3 ? g_lmode_w25 : g_lmode_3;
                                             _32966 = _32965;
                                             break;
                                         }
@@ -77658,7 +77902,11 @@ void main()
                                             }
                                             _33250 = _33226;
                                         }
-                                        g_lmode[_32962] = 0u;
+                                        uint g_lmode_w26 = 0u;
+                                        g_lmode_0 = int(_32962) == 0 ? g_lmode_w26 : g_lmode_0;
+                                        g_lmode_1 = int(_32962) == 1 ? g_lmode_w26 : g_lmode_1;
+                                        g_lmode_2 = int(_32962) == 2 ? g_lmode_w26 : g_lmode_2;
+                                        g_lmode_3 = int(_32962) == 3 ? g_lmode_w26 : g_lmode_3;
                                         if (_33250 == 0u)
                                         {
                                             _32966 = _32965;
@@ -77676,12 +77924,20 @@ void main()
                                             {
                                                 _33306 = (desc._m0[((899u + (_33250 >> 1u)) * 4u) >> 2u] >> (((_33250 & 1u) * 16u) & 31u)) & 32767u;
                                             }
-                                            g_la[_32962] = 32768u | _33306;
+                                            uint g_la_w52 = 32768u | _33306;
+                                            g_la_0 = int(_32962) == 0 ? g_la_w52 : g_la_0;
+                                            g_la_1 = int(_32962) == 1 ? g_la_w52 : g_la_1;
+                                            g_la_2 = int(_32962) == 2 ? g_la_w52 : g_la_2;
+                                            g_la_3 = int(_32962) == 3 ? g_la_w52 : g_la_3;
                                         }
                                         else
                                         {
                                             uint _33260 = ((_33108 >> 12u) * 16u) + (_33250 & 15u);
-                                            g_la[_32962] = 32768u | ((desc._m0[((899u + (_33260 >> 1u)) * 4u) >> 2u] >> (((_33260 & 1u) * 16u) & 31u)) & 32767u);
+                                            uint g_la_w53 = 32768u | ((desc._m0[((899u + (_33260 >> 1u)) * 4u) >> 2u] >> (((_33260 & 1u) * 16u) & 31u)) & 32767u);
+                                            g_la_0 = int(_32962) == 0 ? g_la_w53 : g_la_0;
+                                            g_la_1 = int(_32962) == 1 ? g_la_w53 : g_la_1;
+                                            g_la_2 = int(_32962) == 2 ? g_la_w53 : g_la_2;
+                                            g_la_3 = int(_32962) == 3 ? g_la_w53 : g_la_3;
                                         }
                                         _32966 = _32965;
                                         break;
@@ -77731,7 +77987,11 @@ void main()
                                         }
                                         if (_33391)
                                         {
-                                            g_lmode[_32962] = 0u;
+                                            uint g_lmode_w27 = 0u;
+                                            g_lmode_0 = int(_32962) == 0 ? g_lmode_w27 : g_lmode_0;
+                                            g_lmode_1 = int(_32962) == 1 ? g_lmode_w27 : g_lmode_1;
+                                            g_lmode_2 = int(_32962) == 2 ? g_lmode_w27 : g_lmode_2;
+                                            g_lmode_3 = int(_32962) == 3 ? g_lmode_w27 : g_lmode_3;
                                             _32966 = _32965;
                                             break;
                                         }
@@ -77816,7 +78076,11 @@ void main()
                                         uint _33535 = (_33514 + (_33502 * 8u)) + _33487;
                                         uint _33554 = bg_mem_1._m0[(((_33535 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_33535 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                         uint _33555 = _33554 & 255u;
-                                        g_lmode[_32962] = 0u;
+                                        uint g_lmode_w28 = 0u;
+                                        g_lmode_0 = int(_32962) == 0 ? g_lmode_w28 : g_lmode_0;
+                                        g_lmode_1 = int(_32962) == 1 ? g_lmode_w28 : g_lmode_1;
+                                        g_lmode_2 = int(_32962) == 2 ? g_lmode_w28 : g_lmode_2;
+                                        g_lmode_3 = int(_32962) == 3 ? g_lmode_w28 : g_lmode_3;
                                         if (_33555 == 0u)
                                         {
                                             _32966 = _32965;
@@ -77824,7 +78088,11 @@ void main()
                                         }
                                         if (_33412)
                                         {
-                                            g_la[_32962] = 32768u | ((desc._m0[((899u + (_33555 >> 1u)) * 4u) >> 2u] >> (((_33554 & 1u) * 16u) & 31u)) & 32767u);
+                                            uint g_la_w54 = 32768u | ((desc._m0[((899u + (_33555 >> 1u)) * 4u) >> 2u] >> (((_33554 & 1u) * 16u) & 31u)) & 32767u);
+                                            g_la_0 = int(_32962) == 0 ? g_la_w54 : g_la_0;
+                                            g_la_1 = int(_32962) == 1 ? g_la_w54 : g_la_1;
+                                            g_la_2 = int(_32962) == 2 ? g_la_w54 : g_la_2;
+                                            g_la_3 = int(_32962) == 3 ? g_la_w54 : g_la_3;
                                         }
                                         else
                                         {
@@ -77838,7 +78106,11 @@ void main()
                                             {
                                                 _33595 = (desc._m0[((899u + (_33555 >> 1u)) * 4u) >> 2u] >> (((_33554 & 1u) * 16u) & 31u)) & 32767u;
                                             }
-                                            g_la[_32962] = 32768u | _33595;
+                                            uint g_la_w55 = 32768u | _33595;
+                                            g_la_0 = int(_32962) == 0 ? g_la_w55 : g_la_0;
+                                            g_la_1 = int(_32962) == 1 ? g_la_w55 : g_la_1;
+                                            g_la_2 = int(_32962) == 2 ? g_la_w55 : g_la_2;
+                                            g_la_3 = int(_32962) == 3 ? g_la_w55 : g_la_3;
                                         }
                                         _32966 = _32965;
                                         break;
@@ -77857,7 +78129,11 @@ void main()
                                         uint _33624 = desc._m0[((_32972 + 27u) * 4u) >> 2u] + uint((_33399 * _33313) + _33398);
                                         uint _33643 = bg_mem_1._m0[(((_33624 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) >> 2u) * 4u) >> 2u] >> ((((_33624 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 3u) * 8u) & 31u);
                                         uint _33644 = _33643 & 255u;
-                                        g_lmode[_32962] = 0u;
+                                        uint g_lmode_w29 = 0u;
+                                        g_lmode_0 = int(_32962) == 0 ? g_lmode_w29 : g_lmode_0;
+                                        g_lmode_1 = int(_32962) == 1 ? g_lmode_w29 : g_lmode_1;
+                                        g_lmode_2 = int(_32962) == 2 ? g_lmode_w29 : g_lmode_2;
+                                        g_lmode_3 = int(_32962) == 3 ? g_lmode_w29 : g_lmode_3;
                                         uint _33661;
                                         if (_33644 != 0u)
                                         {
@@ -77867,7 +78143,11 @@ void main()
                                         {
                                             _33661 = 0u;
                                         }
-                                        g_la[_32962] = _33661;
+                                        uint g_la_w56 = _33661;
+                                        g_la_0 = int(_32962) == 0 ? g_la_w56 : g_la_0;
+                                        g_la_1 = int(_32962) == 1 ? g_la_w56 : g_la_1;
+                                        g_la_2 = int(_32962) == 2 ? g_la_w56 : g_la_2;
+                                        g_la_3 = int(_32962) == 3 ? g_la_w56 : g_la_3;
                                         _32966 = _32965;
                                         break;
                                     }
@@ -77878,8 +78158,16 @@ void main()
                                         break;
                                     }
                                     uint _33709 = bg_mem_1._m0[((((_33671 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 4294967294u) >> 2u) * 4u) >> 2u] >> ((((_33671 & (((desc._m0[0u] & 65536u) != 0u) ? 131071u : 524287u)) & 2u) * 8u) & 31u);
-                                    g_lmode[_32962] = 0u;
-                                    g_la[_32962] = ((_33709 & 32768u) != 0u) ? (_33709 & 65535u) : 0u;
+                                    uint g_lmode_w30 = 0u;
+                                    g_lmode_0 = int(_32962) == 0 ? g_lmode_w30 : g_lmode_0;
+                                    g_lmode_1 = int(_32962) == 1 ? g_lmode_w30 : g_lmode_1;
+                                    g_lmode_2 = int(_32962) == 2 ? g_lmode_w30 : g_lmode_2;
+                                    g_lmode_3 = int(_32962) == 3 ? g_lmode_w30 : g_lmode_3;
+                                    uint g_la_w57 = ((_33709 & 32768u) != 0u) ? (_33709 & 65535u) : 0u;
+                                    g_la_0 = int(_32962) == 0 ? g_la_w57 : g_la_0;
+                                    g_la_1 = int(_32962) == 1 ? g_la_w57 : g_la_1;
+                                    g_la_2 = int(_32962) == 2 ? g_la_w57 : g_la_2;
+                                    g_la_3 = int(_32962) == 3 ? g_la_w57 : g_la_3;
                                     _32966 = _32965;
                                     break;
                                 } while(false);
@@ -78010,13 +78298,17 @@ void main()
                                     }
                                     _33750 = _33749 | (1u << (_33759 & 31u));
                                 }
-                                g_ocand[_33715] = _33749;
+                                uint g_ocand_w72 = _33749;
+                                g_ocand_0 = int(_33715) == 0 ? g_ocand_w72 : g_ocand_0;
+                                g_ocand_1 = int(_33715) == 1 ? g_ocand_w72 : g_ocand_1;
+                                g_ocand_2 = int(_33715) == 2 ? g_ocand_w72 : g_ocand_2;
+                                g_ocand_3 = int(_33715) == 3 ? g_ocand_w72 : g_ocand_3;
                             }
                             bool _33912;
                             do
                             {
-                                g_fhere[0] = 0u;
-                                g_fhere[1] = 0u;
+                                g_fhere_0 = 0u;
+                                g_fhere_1 = 0u;
                                 _33912 = desc._m0[897u] > 64u;
                                 bool _33914 = true;
                                 bool _33915 = false;
@@ -78148,7 +78440,9 @@ void main()
                                             }
                                             _33969 = _33968 | (1u << (_33977 & 31u));
                                         }
-                                        g_fhere[_33919] = _33968;
+                                        uint g_fhere_w75 = _33968;
+                                        g_fhere_0 = int(_33919) == 0 ? g_fhere_w75 : g_fhere_0;
+                                        g_fhere_1 = int(_33919) == 1 ? g_fhere_w75 : g_fhere_1;
                                         _33919++;
                                         continue;
                                     }
@@ -78177,17 +78471,17 @@ void main()
                                     uint _38040;
                                     do
                                     {
-                                        if (g_lmode[_34068] == 0u)
+                                        if ((int(_34068) == 0 ? g_lmode_0 : int(_34068) == 1 ? g_lmode_1 : int(_34068) == 2 ? g_lmode_2 : g_lmode_3) == 0u)
                                         {
                                             _38038 = _34071;
                                             _38039 = _34073;
-                                            _38040 = g_la[_34068];
+                                            _38040 = (int(_34068) == 0 ? g_la_0 : int(_34068) == 1 ? g_la_1 : int(_34068) == 2 ? g_la_2 : g_la_3);
                                             break;
                                         }
-                                        if (g_lmode[_34068] == 1u)
+                                        if ((int(_34068) == 0 ? g_lmode_0 : int(_34068) == 1 ? g_lmode_1 : int(_34068) == 2 ? g_lmode_2 : g_lmode_3) == 1u)
                                         {
                                             float _34114;
-                                            if ((g_lb[_34068] & 1024u) != 0u)
+                                            if (((int(_34068) == 0 ? g_lb_0 : int(_34068) == 1 ? g_lb_1 : int(_34068) == 2 ? g_lb_2 : g_lb_3) & 1024u) != 0u)
                                             {
                                                 _34114 = 1.0 - (0.5 / float(_30164));
                                             }
@@ -78196,7 +78490,7 @@ void main()
                                                 _34114 = 0.5 / float(_30164);
                                             }
                                             float _34125;
-                                            if ((g_lb[_34068] & 2048u) != 0u)
+                                            if (((int(_34068) == 0 ? g_lb_0 : int(_34068) == 1 ? g_lb_1 : int(_34068) == 2 ? g_lb_2 : g_lb_3) & 2048u) != 0u)
                                             {
                                                 _34125 = 1.0 - (0.5 / float(_30164));
                                             }
@@ -78204,14 +78498,14 @@ void main()
                                             {
                                                 _34125 = 0.5 / float(_30164);
                                             }
-                                            float _34130 = float(g_lc[_34068] & 7u) + _34114;
-                                            float _34134 = float((g_lc[_34068] >> 3u) & 7u) + _34125;
+                                            float _34130 = float((int(_34068) == 0 ? g_lc_0 : int(_34068) == 1 ? g_lc_1 : int(_34068) == 2 ? g_lc_2 : g_lc_3) & 7u) + _34114;
+                                            float _34134 = float(((int(_34068) == 0 ? g_lc_0 : int(_34068) == 1 ? g_lc_1 : int(_34068) == 2 ? g_lc_2 : g_lc_3) >> 3u) & 7u) + _34125;
                                             float _34135 = float(_30164);
                                             uint _35087;
                                             do
                                             {
-                                                uint _34140 = (g_la[_34068] >> 20u) - 1u;
-                                                uint _34141 = g_la[_34068] & 1048575u;
+                                                uint _34140 = ((int(_34068) == 0 ? g_la_0 : int(_34068) == 1 ? g_la_1 : int(_34068) == 2 ? g_la_2 : g_la_3) >> 20u) - 1u;
+                                                uint _34141 = (int(_34068) == 0 ? g_la_0 : int(_34068) == 1 ? g_la_1 : int(_34068) == 2 ? g_la_2 : g_la_3) & 1048575u;
                                                 uint _34142 = _34140 * 4u;
                                                 uint _34145 = ((_34142 + 3u) * 4u) >> 2u;
                                                 bool _34154;
@@ -79280,13 +79574,13 @@ void main()
                                                 _38040 = 0u;
                                                 break;
                                             }
-                                            if ((g_lc[_34068] & 64u) != 0u)
+                                            if (((int(_34068) == 0 ? g_lc_0 : int(_34068) == 1 ? g_lc_1 : int(_34068) == 2 ? g_lc_2 : g_lc_3) & 64u) != 0u)
                                             {
-                                                uint _35101 = (g_lc[_34068] >> 7u) & 7u;
+                                                uint _35101 = ((int(_34068) == 0 ? g_lc_0 : int(_34068) == 1 ? g_lc_1 : int(_34068) == 2 ? g_lc_2 : g_lc_3) >> 7u) & 7u;
                                                 uint _35135;
                                                 if (_35101 != 0u)
                                                 {
-                                                    uint _35123 = (((_35101 - 1u) * 8192u) + ((g_lb[_34068] >> 12u) * 512u)) + (_35092 * 2u);
+                                                    uint _35123 = (((_35101 - 1u) * 8192u) + (((int(_34068) == 0 ? g_lb_0 : int(_34068) == 1 ? g_lb_1 : int(_34068) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 512u)) + (_35092 * 2u);
                                                     _35135 = (bgext_mem_1._m0[(((_35123 & 32766u) >> 2u) * 4u) >> 2u] >> (((_35123 & 2u) * 8u) & 31u)) & 32767u;
                                                 }
                                                 else
@@ -79298,7 +79592,7 @@ void main()
                                                 _38040 = 32768u | _35135;
                                                 break;
                                             }
-                                            uint _35140 = ((g_lb[_34068] >> 12u) * 16u) + (_35087 & 15u);
+                                            uint _35140 = (((int(_34068) == 0 ? g_lb_0 : int(_34068) == 1 ? g_lb_1 : int(_34068) == 2 ? g_lb_2 : g_lb_3) >> 12u) * 16u) + (_35087 & 15u);
                                             _38038 = _34071;
                                             _38039 = true;
                                             _38040 = 32768u | ((desc._m0[((899u + (_35140 >> 1u)) * 4u) >> 2u] >> (((_35140 & 1u) * 16u) & 31u)) & 32767u);
@@ -82116,7 +82410,7 @@ void main()
                                     uint _38072;
                                     uint _38073;
                                     bool _38074;
-                                    for (uint _38070 = g_ocand[_38057]; _38070 != 0u; _38052 = _38067, _38049 = _38069, _38070 = _38071, _38054 = _38072, _38056 = _38073, _38060 = _38074)
+                                    for (uint _38070 = (int(_38057) == 0 ? g_ocand_0 : int(_38057) == 1 ? g_ocand_1 : int(_38057) == 2 ? g_ocand_2 : g_ocand_3); _38070 != 0u; _38052 = _38067, _38049 = _38069, _38070 = _38071, _38054 = _38072, _38056 = _38073, _38060 = _38074)
                                     {
                                         uint _38080 = (_38057 * 32u) + uint(findLSB(_38070));
                                         _38071 = _38070 & (_38070 - 1u);
@@ -86067,7 +86361,7 @@ void main()
                                         }
                                         else
                                         {
-                                            _41936 = g_fhere[_41874];
+                                            _41936 = (int(_41874) == 0 ? g_fhere_0 : g_fhere_1);
                                         }
                                         _41817 = _41816;
                                         _41819 = _41818;

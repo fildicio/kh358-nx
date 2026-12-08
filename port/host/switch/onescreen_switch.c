@@ -150,6 +150,11 @@ static uint image_at(uint image, float x, float y)
     return r->rgba[(uint)y * (uint)r->width + (uint)x];
 }
 
+/* ko_pixel_fast's ground (gfx/onescreen.h): the same reads pass_rows gives ko_pixel before its call, here
+ * for the walk to make on demand. Defined below `job`, the picture they read. */
+static uint ko_x3d(uint at_x, uint at_y);
+static uint ko_backdrop(uint at_x, uint at_y);
+
 #define KO_STEPS
 #define KO_FN static inline
 #define KO_SHAPE(i, w) pass_shapes[(i) * KO_WORDS + (w)]
@@ -159,6 +164,8 @@ static uint image_at(uint image, float x, float y)
 #define KO_ABS(i) ((i) < 0 ? -(i) : (i))
 #define KO_SOURCE(lower, x, y) source((lower), (x), (y))
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
+#define KO_X3D(at_x, at_y) ko_x3d((at_x), (at_y))
+#define KO_BACKDROP(at_x, at_y) ko_backdrop((at_x), (at_y))
 #include "../../gfx/onescreen.h"
 
 /* The frame colour beside the picture, what the frame screen shows where nothing is drawn: its 3D's clear
@@ -900,6 +907,16 @@ static struct {
     int upper; /* the package's p->upper: the pass reads no package, the game may refill it */
     uint32_t masters, frame_colour;
 } job;
+
+static uint ko_x3d(uint at_x, uint at_y)
+{
+    return x3d_at(job.has3d && job.one->hide3d_all == 0, raster3d, job.columns, (int)at_x, (int)at_y);
+}
+
+static uint ko_backdrop(uint at_x, uint at_y)
+{
+    return backdrop_at(job.one, job.frame_colour, job.columns, (int)at_x, (int)at_y);
+}
 
 static void compose_engine(int e)
 {

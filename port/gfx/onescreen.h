@@ -184,17 +184,35 @@ KO_FN uint ko_rule(uint result, int from, uint rule, uint masters, float px, flo
     return ko_bright(result, ((lower_master >> 14) & 3u) == 2u ? lower_master : upper_master);
 }
 
-/* The output texel at (px, py), DS dots of the picture (`texel` DS dots a side): the first shape that
- * gives it over the 3D's colour x3d, else the 3D or the backdrop, then the rule's brightness. A
- * shrinking shape averages its source's texels (a box filter); a 3D shown over all the 2D (bit 25,
- * alpha in 26-30) blends over the shape. `masters`: both screens' MASTER_BRIGHT; `backdrop`: the
- * frame's own; `half`: the middle column. The effects: docs/RENDERING.md, "One screen". */
-KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count, uint rule, uint masters, uint backdrop,
-                    float half, uint a_upper)
+/* The walk under ko_pixel and ko_pixel_fast below: the ground (the 3D's colour, the backdrop) is read
+ * where the walk or the blend first needs it (`given` says the caller read it already). */
+#define KO_ENSURE_X3D()                                                                                        \
+    do {                                                                                                       \
+        if (have_x3d == 0u) {                                                                                  \
+            x3d = KO_X3D(at_x, at_y);                                                                          \
+            have_x3d = 1u;                                                                                     \
+        }                                                                                                      \
+    } while (0)
+#define KO_ENSURE_UNDER()                                                                                      \
+    do {                                                                                                       \
+        if (have_under == 0u) {                                                                                \
+            KO_ENSURE_X3D();                                                                                   \
+            if (have_backdrop == 0u) {                                                                         \
+                under_backdrop = KO_BACKDROP(at_x, at_y);                                                      \
+                have_backdrop = 1u;                                                                            \
+            }                                                                                                  \
+            under = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;                               \
+            have_under = 1u;                                                                                   \
+        }                                                                                                      \
+    } while (0)
+
+KO_FN uint ko_pixel_at(float px, float py, float texel, uint at_x, uint at_y, uint shape_count, uint rule,
+                       uint masters, float half, uint a_upper, uint over2d, uint x3d0, uint backdrop0, uint given)
 {
     uint i;
-    uint under = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : backdrop;
-    uint result = under;
+    uint x3d = x3d0, under_backdrop = backdrop0;
+    uint have_x3d = given, have_backdrop = given, have_under = 0u;
+    uint under = 0u, result = 0u, result_set = 0u;
     float image_r = 0.0f, image_g = 0.0f, image_b = 0.0f, through = 1.0f;
     float group_r = 0.0f, group_g = 0.0f, group_b = 0.0f, group_through = 1.0f, group_alpha = 1.0f;
     uint group = 0xffffffffu;
@@ -207,8 +225,6 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
         const float sx = ko_float(i, KO_SCALE_X), sy = ko_float(i, KO_SCALE_Y);
         const float w = ko_float(i, KO_SRC_W), h = ko_float(i, KO_SRC_H);
         float fx, fy;
-        /* the output texel's two sides in the source's dots, turned over as the shape turns it */
-        float ax = texel / sx, ay = 0.0f, bx = 0.0f, by = texel / sy;
         uint colour;
         /* a repeated shape keeps its own rows (repeat x) or columns (repeat y) */
         if (!(((px >= x1 && px <= x2) || (flags & KOF_REPEAT_X) != 0u) &&
@@ -217,7 +233,9 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
         }
         if ((flags & KOF_3D) != 0u) {
             /* the picture's 3D itself where the shape is (a field behind a page, dimmed with `dim`) */
+            KO_ENSURE_UNDER();
             result = (flags & KOF_DIM) != 0u ? ko_mix(0u, under, ko_float(i, KO_OPACITY)) : under;
+            result_set = 1u;
             from = -1;
             break;
         }
@@ -247,6 +265,10 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
                 image_from = (flags & KOF_LOWER) != 0u ? 1 : 0;
             continue;
         }
+        /* the output texel's two sides in the source's dots, turned over as the shape turns it -- here,
+         * after the tests above: a shape that does not reach the texel, or is the 3D's or an image's,
+         * takes no source texel and needs none of it (the two divides were every candidate's before) */
+        float ax = texel / sx, ay = 0.0f, bx = 0.0f, by = texel / sy;
         if ((flags & KOF_ROUND) != 0u) {
             /* its corners: outside the quarter circle, what is under the shape */
             const float r = ko_float(i, KO_ROUND);
@@ -283,7 +305,7 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
                 for (m = 0u; m < ny; ++m) {
                     const float u = ((float)j + 0.5f) / (float)nx - 0.5f, v = ((float)m + 0.5f) / (float)ny - 0.5f;
                     float qx = fx + u * ax + v * bx, qy = fy + u * ay + v * by;
-                    uint got, shown, c = under;
+                    uint got, shown, c;
                     if (nx * ny > 1u) {
                         /* the footprint stays inside the source rectangle, not on its neighbours */
                         qx = ko_clamp(qx, 0.0f, w - 0.001f);
@@ -298,13 +320,22 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
                         }
                     }
                     if (shown != 0u) {
-                        c = from_a != 0u && (got >> 24) != 0u ? ko_over3d(got, x3d) : got & 0xffffffu;
+                        if (from_a != 0u && (got >> 24) != 0u) {
+                            KO_ENSURE_X3D();
+                            c = ko_over3d(got, x3d);
+                        } else {
+                            c = got & 0xffffffu;
+                        }
                         if ((flags & KOF_SEE_THROUGH) != 0u &&
                             ko_bgr555(got) == (KO_SHAPE(i, KO_SEE_THROUGH) & 0x7fffu)) {
                             /* that colour over what is under the shape, at its opacity */
+                            KO_ENSURE_UNDER();
                             c = ko_mix(under, c, (float)((KO_SHAPE(i, KO_SEE_THROUGH) >> 16) & 255u) / 255.0f);
                         }
                         ++shown_count;
+                    } else {
+                        KO_ENSURE_UNDER();
+                        c = under;
                     }
                     sum0 += (float)ko_channel(c, 0u);
                     sum1 += (float)ko_channel(c, 1u);
@@ -324,12 +355,17 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
         }
         if ((flags & KOF_WEIGHT) != 0u) {
             const float weight = ko_weight(i, px, py);
+            KO_ENSURE_UNDER();
             colour = ko_mix(under, colour, weight);
         }
         result = colour;
+        result_set = 1u;
         from = (flags & KOF_LOWER) != 0u ? 1 : 0;
-        if (((x3d >> 25) & 1u) != 0u) {
-            result = ko_mix(result, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+        if (over2d != 0u) {
+            KO_ENSURE_X3D();
+            if (((x3d >> 25) & 1u) != 0u) {
+                result = ko_mix(result, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+            }
         }
         break;
     }
@@ -337,6 +373,10 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
     image_g += through * group_alpha * group_g;
     image_b += through * group_alpha * group_b;
     through *= 1.0f - (1.0f - group_through) * group_alpha;
+    if (result_set == 0u) {
+        KO_ENSURE_UNDER();
+        result = under;
+    }
     if (through < 1.0f) {
         result = (uint)(image_r + through * (float)(result & 255u) + 0.5f) |
                  ((uint)(image_g + through * (float)((result >> 8) & 255u) + 0.5f) << 8) |
@@ -346,9 +386,35 @@ KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count,
     }
     return ko_rule(result, from, rule, masters, px, half);
 }
+#undef KO_ENSURE_X3D
+#undef KO_ENSURE_UNDER
 
-/* What is behind every shape at the texel: the 3D where it shows (KO_X3D, read only here), else the
- * frame's own backdrop (KO_BACKDROP) -- ko_pixel's `under` with none of its shapes at the texel. */
+/* The output texel at (px, py), DS dots of the picture (`texel` DS dots a side): the first shape that
+ * gives it over the 3D's colour x3d, else the 3D or the backdrop, then the rule's brightness. A
+ * shrinking shape averages its source's texels (a box filter); a 3D shown over all the 2D (bit 25,
+ * alpha in 26-30) blends over the shape. `masters`: both screens' MASTER_BRIGHT; `backdrop`: the
+ * frame's own; `half`: the middle column. The effects: docs/RENDERING.md, "One screen".
+ *
+ * ko_pixel takes the 3D's colour and the backdrop read already. ko_pixel_fast (hd_pic_fast) reads them
+ * at (at_x, at_y) only where the walk or the blend first needs them -- the same reads giving the same
+ * values, so the same picture: a texel an opaque shape gives without a key, a dim, a fade or a 3D over
+ * it never reads its ground. `over2d`: a 3D polygon is drawn over all the 2D this frame
+ * (KHDAYS_G3D_OVER_2D, so bit 25 may show and the end's blend reads the 3D); 0: none is, and the end's
+ * blend is skipped without the read. */
+KO_FN uint ko_pixel(float px, float py, float texel, uint x3d, uint shape_count, uint rule, uint masters, uint backdrop,
+                    float half, uint a_upper)
+{
+    return ko_pixel_at(px, py, texel, 0u, 0u, shape_count, rule, masters, half, a_upper, 1u, x3d, backdrop, 1u);
+}
+
+KO_FN uint ko_pixel_fast(float px, float py, float texel, uint at_x, uint at_y, uint shape_count, uint rule,
+                         uint masters, float half, uint a_upper, uint over2d)
+{
+    return ko_pixel_at(px, py, texel, at_x, at_y, shape_count, rule, masters, half, a_upper, over2d, 0u, 0u, 0u);
+}
+
+/* What is behind every shape at the texel: the 3D where it shows (KO_X3D), else the frame's own
+ * backdrop (KO_BACKDROP) -- ko_pixel's `under` with none of its shapes at the texel. */
 KO_FN uint ko_ground(uint rule, uint masters, float px, float half, uint at_x, uint at_y)
 {
     const uint x3d = KO_X3D(at_x, at_y);

@@ -1001,6 +1001,9 @@ static float as_float(uint32_t u)
     return f;
 }
 
+/* ko_pixel_fast's ground (gfx/onescreen.h): the walk's lazy reads, given by the fuzz below */
+static uint ko_test_x3d, ko_test_backdrop;
+
 #define KO_STEPS
 #define KO_FN static inline
 #define KO_SHAPE(i, w) shape_words[(i)][(w)]
@@ -1010,6 +1013,8 @@ static float as_float(uint32_t u)
 #define KO_ABS(i) abs(i)
 #define KO_SOURCE(lower, x, y) source((lower), (x), (y))
 #define KO_IMAGE(image, x, y) image_sample((image), (x), (y))
+#define KO_X3D(at_x, at_y) ko_test_x3d
+#define KO_BACKDROP(at_x, at_y) ko_test_backdrop
 #include "../gfx/onescreen.h"
 
 static void put_float(uint32_t *w, int at, float f)
@@ -2097,6 +2102,78 @@ static void test_minimap_image(void)
     free(p);
 }
 
+/* ko_pixel_fast's lazy ground (hd_pic_fast, gfx/onescreen.h): it must give the same texel as
+ * ko_pixel's, whose 3D colour and backdrop the caller reads before the walk. A deterministic fuzz
+ * over the shapes' every effect, both grounds' words and every rule. */
+static uint32_t fuzz_word(void)
+{
+    static uint32_t state = 0x9e3779b9u;
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
+
+static float fuzz_float(float lo, float hi)
+{
+    return lo + (hi - lo) * ((float)(fuzz_word() & 0xffffffu) / 16777216.0f);
+}
+
+static void test_fast_ground(void)
+{
+    const uint32_t effect[] = {KOF_LOWER,  KOF_MIRROR_X, KOF_MIRROR_Y, KOF_REPEAT_X, KOF_REPEAT_Y, KOF_FORCE,
+                               KOF_ROUND,  KOF_WEIGHT,   KOF_SEE_THROUGH, KOF_DIM,   KOF_3D,       KOF_IMAGE,
+                               KOF_NATIVE_FADE};
+    int round, i, f;
+    use_image_colours = 0;
+    image_colour = 0x8f3c2010u;
+    for (round = 0; round < 2000; ++round) {
+        const int n = (int)(fuzz_word() % 9u);
+        uint32_t x3d, backdrop, rule, masters, a_upper, want;
+        float px, py, texel;
+        for (i = 0; i < n; ++i) {
+            const float x1 = fuzz_float(-30, 342), y1 = fuzz_float(-30, 384);
+            memset(shape_words[i], 0, sizeof(shape_words[i]));
+            for (f = 0; f < (int)(sizeof(effect) / sizeof(effect[0])); ++f)
+                if (fuzz_word() % 5u == 0u)
+                    shape_words[i][KO_FLAGS] |= effect[f];
+            put_float(shape_words[i], KO_SRC_X, fuzz_float(-8, 264));
+            put_float(shape_words[i], KO_SRC_Y, fuzz_float(-8, 200));
+            put_float(shape_words[i], KO_SRC_W, fuzz_float(1, 128));
+            put_float(shape_words[i], KO_SRC_H, fuzz_float(1, 128));
+            put_float(shape_words[i], KO_DST_X1, x1);
+            put_float(shape_words[i], KO_DST_Y1, y1);
+            put_float(shape_words[i], KO_DST_X2, x1 + fuzz_float(8, 320));
+            put_float(shape_words[i], KO_DST_Y2, y1 + fuzz_float(8, 320));
+            put_float(shape_words[i], KO_SCALE_X, fuzz_float(.5f, 2));
+            put_float(shape_words[i], KO_SCALE_Y, fuzz_float(.5f, 2));
+            put_float(shape_words[i], KO_OPACITY, fuzz_float(0, 1));
+            for (f = 0; f < 4; ++f)
+                put_float(shape_words[i], KO_FADE + f, fuzz_word() % 3u == 0u ? 0.0f : fuzz_float(0, 24));
+            put_float(shape_words[i], KO_ROUND, fuzz_float(0, 12));
+            shape_words[i][KO_KEYS] = fuzz_word() % 3u;
+            shape_words[i][KO_KEY_COUNT] = fuzz_word() % 3u;
+            shape_words[i][KO_SEE_THROUGH] = (fuzz_word() & 0x7fffu) | ((fuzz_word() & 255u) << 16);
+        }
+        for (i = 0; i < 4; ++i)
+            key_words[i] = fuzz_word() & 0x7fffu;
+        x3d = (fuzz_word() & 0xff000000u) | (fuzz_word() & 0xffffffu);
+        backdrop = fuzz_word() & 0xffffffu;
+        rule = fuzz_word() % 5u;
+        masters = fuzz_word();
+        a_upper = fuzz_word() & 1u;
+        px = fuzz_float(0, 342);
+        py = fuzz_float(0, 384);
+        texel = (float)((fuzz_word() % 3u) + 1u) * 0.5f;
+        ko_test_x3d = x3d;
+        ko_test_backdrop = backdrop;
+        want = ko_pixel(px, py, texel, x3d, (uint)n, rule, masters, backdrop, 171.0f, a_upper);
+        CHECK(ko_pixel_fast(px, py, texel, 3u, 7u, (uint)n, rule, masters, 171.0f, a_upper, 1u) == want);
+        if ((x3d & (1u << 25)) == 0u)
+            CHECK(ko_pixel_fast(px, py, texel, 3u, 7u, (uint)n, rule, masters, 171.0f, a_upper, 0u) == want);
+    }
+}
+
 int main(void)
 {
     test_places();
@@ -2128,6 +2205,7 @@ int main(void)
     test_split_under_3d();
     test_swap_skips();
     test_event_run_skips();
+    test_fast_ground();
     if (failures != 0) {
         fprintf(stderr, "%d checks failed\n", failures);
         return 1;

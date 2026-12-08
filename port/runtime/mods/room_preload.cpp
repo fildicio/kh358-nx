@@ -17,6 +17,15 @@
 // draw_begin), and the drop runs inside draw_begin -- the game's thread, between draws -- so what is
 // being drawn is never under the drop either. All the state here is the game thread's alone, as
 // models' and load_ahead's.
+//
+// room_preload_first (settings.ini, default off): the queue in the archive's order started Twilight
+// Town's biggest room (tt_02, a 60 MB .kmc read in 1081 ms) in the very frame the scene began -- the
+// session log of 8 Dec 22:44 -- so for its first 1.3 s the card and the import core were the preload's
+// while the game read its own (tt_06_2's 33 ms read against ~7 ms alone; 217 of 300 VBlanks repeated,
+// a 343 ms stall) and the room the game asked for next (tt_08_1) waited behind 135 MB of others. With
+// the flag: the entered room's own siblings first (tt_06_1 -> tt_06_2), then the rest smallest file
+// first (the biggest last), and no build starts until kSettle has passed since the world was entered or
+// the game's own build last ran (the scene's start and every room it asks for keep the card to themselves).
 #include "model_parts.h"
 
 #include "../core/session_log.h"
@@ -36,7 +45,8 @@ extern "C" {
 #include <vector>
 
 #ifdef KHDAYS_SWITCH
-extern "C" int khdays_switch_room_preload(void); /* profile_switch.c: settings.ini room_preload */
+extern "C" int khdays_switch_room_preload(void);       /* profile_switch.c: settings.ini room_preload */
+extern "C" int khdays_switch_room_preload_first(void); /* profile_switch.c: settings.ini room_preload_first */
 #endif
 
 namespace khdays::model_parts {
@@ -61,12 +71,41 @@ bool preload_on()
 #endif
 }
 
+// room_preload_first: the Switch's settings.ini; the proof harness's KHDAYS_ROOM_PRELOAD_FIRST=1.
+bool first_on()
+{
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_room_preload_first() != 0;
+#else
+    static int on = -1;
+    if (on < 0) {
+        const char *v = std::getenv("KHDAYS_ROOM_PRELOAD_FIRST");
+        on = v != nullptr && std::strcmp(v, "1") == 0 ? 1 : 0;
+    }
+    return on != 0;
+#endif
+}
+
+// room_preload_first's quiet time: no build of ours starts until this long after the world was entered or
+// the game's own build was last seen running (a scene's first second: its own reads, its music's stream).
+// The proof harness shortens it (KHDAYS_ROOM_PRELOAD_SETTLE_MS).
+std::chrono::milliseconds settle()
+{
+    long ms = 1000;
+#ifndef KHDAYS_SWITCH
+    if (const char *v = std::getenv("KHDAYS_ROOM_PRELOAD_SETTLE_MS"))
+        ms = std::strtol(v, nullptr, 10);
+#endif
+    return std::chrono::milliseconds(ms);
+}
+
 // One room of the queue: everything load_ahead asks of the game's model, as draw_begin's own load
 // branch names it (the key models are kept by, the room's name, the mod's file, the game's file and
 // the model's offset in it).
 struct Room {
     std::string key, name, path, file;
     u32 offset = 0;
+    std::uint64_t bytes = 0; // room_preload_first: what its build reads (its .kmc, else its model file)
 };
 
 // A built room the game has not drawn yet (kept under the cap): what it cost and when it was built.
@@ -75,7 +114,7 @@ struct Kept {
     Clock::time_point built = Clock::now();
 };
 
-std::vector<Room> queued;         // to build, the archive's own member order
+std::vector<Room> queued;         // to build, the archive's own member order (room_preload_first: its own)
 std::size_t queued_at = 0;         // the next one to start
 std::string in_flight;            // the key of the room building now ("" none)
 Room building_room;                // its own arguments, to poll load_ahead with
@@ -85,6 +124,7 @@ std::uint64_t kept_bytes = 0;
 std::set<std::string> worlds;      // worlds already enumerated ("mi/wd/wd_tt")
 std::set<std::string> mine;        // every key this queue ever held (queued or building)
 std::set<std::string> wanted;      // of those, the keys the game asked for itself: never kept
+Clock::time_point quiet_since;     // room_preload_first: the world's entry or the game's own build last seen
 
 // The never-drawn rooms' byte cap: the models' own meshes and joints, what the preload holds that the
 // game would not (a room of Twilight Town's is ~5.5 MB; the whole world's ~25). The application's
@@ -102,6 +142,51 @@ std::uint64_t model_bytes(const Model &m)
     for (const Mesh &mesh : m.meshes)
         bytes += mesh.vertices.size() * sizeof(khdays::assets::NeutralVertex) + mesh.indices.size() * 4;
     return bytes;
+}
+
+// What a room's build reads from the card: its .kmc (room_cache) when there, else its model file and a
+// glTF's .bin beside it.
+std::uint64_t file_bytes(const std::string &path)
+{
+    std::error_code ec;
+    const std::filesystem::path model = u8(path);
+    const std::filesystem::path kmc = u8(path + ".kmc");
+    if (std::filesystem::exists(kmc, ec))
+        return std::filesystem::file_size(kmc, ec);
+    std::uint64_t bytes = std::filesystem::file_size(model, ec);
+    if (ec)
+        bytes = 0;
+    std::filesystem::path bin = model;
+    bin.replace_extension(".bin");
+    if (std::filesystem::exists(bin, ec))
+        bytes += std::filesystem::file_size(bin, ec);
+    return bytes;
+}
+
+// A room's place in its world: its model's name up to the second underscore ("tt_06_1", "tt_06_2" and
+// "tt_06_gateopen" are tt_06's), the rooms one scene draws together.
+std::string place_of(const std::string &name)
+{
+    const std::size_t slash = name.rfind('/');
+    const std::string model = slash == std::string::npos ? name : name.substr(slash + 1);
+    const std::size_t one = model.find('_');
+    const std::size_t two = one == std::string::npos ? one : model.find('_', one + 1);
+    return two == std::string::npos ? model : model.substr(0, two);
+}
+
+// room_preload_first's order: the entered room's siblings first, then the smallest read first (equal
+// sizes keep the archive's order).
+void order_first(std::vector<Room> &rooms, const std::string &entered)
+{
+    const std::string place = place_of(entered);
+    for (Room &r : rooms)
+        r.bytes = file_bytes(r.path);
+    std::stable_sort(rooms.begin(), rooms.end(), [&](const Room &a, const Room &b) {
+        const bool sa = place_of(a.name) == place, sb = place_of(b.name) == place;
+        if (sa != sb)
+            return sa;
+        return a.bytes < b.bytes;
+    });
 }
 
 // models' key of a game model: draw_begin's own writing of it (models.cpp "<file>@<offset>").
@@ -229,6 +314,10 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
             found->rooms.push_back(std::move(r));
         },
         &found);
+    if (first_on()) {
+        order_first(found.rooms, name);
+        quiet_since = Clock::now();
+    }
     // the ones the game has built already (or is building) are not ours to build
     unsigned queued_now = 0;
     for (Room &r : found.rooms) {
@@ -241,6 +330,14 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
     }
     khdays_log("models: %s entered: %d models in its archive, %u other rooms replaced, built ahead (room_preload)",
                world.c_str(), named, queued_now);
+    if (first_on() && queued_now > 0) {
+        const Room &first = queued[queued.size() - queued_now], &last = queued.back();
+        khdays_log("models: room_preload_first: %s's own rooms first, then the smallest read first: %s %.1f MB "
+                   "first, %s %.1f MB last; none starts until %lld ms after the game's own builds",
+                   place_of(name).c_str(), first.name.c_str(),
+                   static_cast<double>(first.bytes) / 1048576.0, last.name.c_str(),
+                   static_cast<double>(last.bytes) / 1048576.0, static_cast<long long>(settle().count()));
+    }
 }
 
 // The game thread's poll, once every model draw (models.cpp draw_begin): the room whose build finished
@@ -271,8 +368,11 @@ void room_preload_poll()
             drop_over_cap();
         }
     }
+    if (first_on() && in_flight.empty() && building(nullptr)) {
+        quiet_since = Clock::now(); // the game's own build runs: the card is its own until it settles
+    }
     if (in_flight.empty() && queued_at < queued.size() && !building(nullptr) &&
-        khdays_host_gpu_skin_room() >= kSkinRoomFloor) {
+        khdays_host_gpu_skin_room() >= kSkinRoomFloor && (!first_on() || Clock::now() - quiet_since >= settle())) {
         const Room &r = queued[queued_at++];
         if (models.find(r.key) != models.end() || wanted.count(r.key) != 0) {
             return; // the game's own ask built it while it sat in the queue
@@ -318,6 +418,9 @@ void room_preload_wanted(const std::string &key)
         return; // not one of ours (every model load asks: the common case, one or two set looks)
     }
     wanted.insert(key);
+    if (first_on()) {
+        quiet_since = Clock::now();
+    }
     const auto it = kept.find(key);
     if (it != kept.end()) { // the game's find came before its load branch, so a kept room was found and
                             // leaves there; if the order ever changes, the room is the game's now too
@@ -334,6 +437,20 @@ int room_preload_pending()
         return 0;
     }
 return !in_flight.empty() || queued_at < queued.size();
+}
+
+// The proof harness's view of the queue: the rooms in the order they start, and how many have started.
+std::vector<std::string> room_preload_queue()
+{
+    std::vector<std::string> names;
+    for (const Room &r : queued)
+        names.push_back(r.name);
+    return names;
+}
+
+std::size_t room_preload_started()
+{
+    return queued_at;
 }
 
 } // namespace khdays::model_parts

@@ -18,6 +18,14 @@
 //   room built from another room's mod file (both models build fine: only the comparison catches
 //   it). The checks are not vacuous.
 //
+// room_preload_first (run with KHDAYS_ROOM_PRELOAD_FIRST=1; KHDAYS_ROOM_PRELOAD_SETTLE_MS shortens its
+// quiet time, 300 ms here unless given): the game's first ask is Twilight Town's intro room (tt_06_1)
+// and the queue must hold tt_06's own rooms first, then every other in ascending read size (its .kmc,
+// else its model file and .bin: computed here on its own) -- the archive's order must FAIL the same
+// check (it is not vacuous); no build of ours may start inside the quiet time after the entry, nor while
+// the game's own build of tt_06_1 runs, nor within the quiet time after it ended; one starts after.
+// Printed: the bytes read ahead of tt_08_1 (the next room the intro asks for), archive order vs ours.
+//
 // What is printed per room: the room's name, its meshes, vertices, index bytes, its distinct texture
 // ids, and the byte totals compared; the totals at the end. Exit 0: every preloaded room is the
 // on-demand model, and every sabotage was caught.
@@ -55,6 +63,7 @@
 #include <cinttypes>
 #include <cstdarg>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -520,6 +529,59 @@ static std::vector<Room> world_rooms()
 
 // A model built on demand, as the game's own draw_begin asks for it: the same (key, name, path, file,
 // offset), load_ahead's worker built to the end. Null when the game's model cannot be read there.
+// room_preload_first's read size, worked out here on its own: the .kmc beside the model, else the
+// model file and a glTF's .bin
+static std::uint64_t read_bytes(const std::string &path)
+{
+    std::error_code ec;
+    if (fs::exists(path + ".kmc", ec)) {
+        return fs::file_size(path + ".kmc", ec);
+    }
+    fs::path bin = path;
+    bin.replace_extension(".bin");
+    return fs::file_size(path, ec) + (fs::exists(bin, ec) ? fs::file_size(bin, ec) : 0);
+}
+
+static std::string place_of(const std::string &name)
+{
+    const std::string model = name.substr(name.rfind('/') + 1);
+    const std::size_t one = model.find('_');
+    return model.substr(0, one == std::string::npos ? one : model.find('_', one + 1));
+}
+
+// The entered room's place's rooms first, then the read sizes never decreasing; why not, or "".
+static std::string order_broken(const std::vector<std::string> &names, const std::string &entered,
+                                const std::vector<Room> &rooms)
+{
+    auto path_of = [&](const std::string &name) {
+        for (const Room &r : rooms) {
+            if (r.name == name) {
+                return r.path;
+            }
+        }
+        return std::string();
+    };
+    bool siblings = true;
+    std::uint64_t last = 0;
+    for (const std::string &n : names) {
+        const bool sibling = place_of(n) == place_of(entered);
+        if (sibling && !siblings) {
+            return n + " (" + place_of(entered) + "'s) comes after another place's room";
+        }
+        if (!sibling) {
+            const std::uint64_t bytes = read_bytes(path_of(n));
+            if (siblings) {
+                siblings = false;
+            } else if (bytes < last) {
+                return n + " (" + std::to_string(bytes) + " bytes) comes after a bigger read (" +
+                       std::to_string(last) + ")";
+            }
+            last = bytes;
+        }
+    }
+    return "";
+}
+
 static std::unique_ptr<Model> built_on_demand(const Room &r)
 {
     std::unique_ptr<Model> out;
@@ -557,8 +619,22 @@ int main(int argc, char **argv)
         std::printf("  %s <- %s\n", r.name.c_str(), r.path.c_str());
     }
 
-    // the game's first ask, as draw_begin makes it: the first replaced room, its own key
-    const Room first = rooms.front();
+    // the game's first ask, as draw_begin makes it: the first replaced room, its own key (room_preload_first:
+    // the intro's tt_06_1, the room the hardware's session entered Twilight Town with)
+    const char *first_flag = std::getenv("KHDAYS_ROOM_PRELOAD_FIRST");
+    const bool first_mode = first_flag != nullptr && std::strcmp(first_flag, "1") == 0;
+    if (first_mode && std::getenv("KHDAYS_ROOM_PRELOAD_SETTLE_MS") == nullptr) {
+        setenv("KHDAYS_ROOM_PRELOAD_SETTLE_MS", "300", 1);
+    }
+    const long settle_ms = first_mode ? std::strtol(std::getenv("KHDAYS_ROOM_PRELOAD_SETTLE_MS"), nullptr, 10) : 0;
+    Room first = rooms.front();
+    for (const Room &r : rooms) {
+        if (first_mode && place_of(r.name) == "tt_06" && r.name.size() >= 8 &&
+            r.name.compare(r.name.size() - 8, 8, "/tt_06_1") == 0) {
+            first = r;
+        }
+    }
+    const auto entered_at = std::chrono::steady_clock::now();
     khdays::model_parts::room_preload_begin(first.name, first.path.c_str(), first.key);
     if (khdays::model_parts::room_preload_pending() == 0) {
         failed(first.name, "nothing was queued (the flag off?)");
@@ -576,6 +652,100 @@ int main(int argc, char **argv)
         std::printf("the skin arena nearly full: %d rooms wait, none built\n", waiting);
     }
     skin_room_left = UINT32_MAX;
+    if (first_mode) {
+        using khdays::model_parts::room_preload_started;
+        const std::vector<std::string> ours = khdays::model_parts::room_preload_queue();
+        std::vector<std::string> archive;
+        for (const Room &r : rooms) {
+            if (r.key != first.key) {
+                archive.push_back(r.name);
+            }
+        }
+        std::printf("room_preload_first, entered with %s:\n", first.name.c_str());
+        for (const std::string &n : ours) {
+            std::printf("  %s\n", n.c_str());
+        }
+        const std::string broken = order_broken(ours, first.name, rooms);
+        if (!broken.empty()) {
+            failed(first.name, "room_preload_first's order: " + broken);
+        } else {
+            std::printf("  the order holds: %s's own rooms first, then the read sizes never decreasing\n",
+                        place_of(first.name).c_str());
+        }
+        const std::string old_broken = order_broken(archive, first.name, rooms);
+        if (old_broken.empty()) {
+            failed(first.name, "the archive's order passes the order check too (the check is vacuous)");
+        } else {
+            std::printf("  the archive's order fails the same check: %s: caught\n", old_broken.c_str());
+        }
+        // the bytes read ahead of the next room the intro asks for (tt_08_1), archive order vs ours
+        auto ahead = [&](const std::vector<std::string> &names) {
+            std::uint64_t bytes = 0;
+            for (const std::string &n : names) {
+                if (n.size() >= 8 && n.compare(n.size() - 8, 8, "/tt_08_1") == 0) {
+                    return bytes;
+                }
+                for (const Room &r : rooms) {
+                    bytes += r.name == n ? read_bytes(r.path) : 0;
+                }
+            }
+            return bytes;
+        };
+        std::printf("  read ahead of tt_08_1: %.1f MB in the archive's order, %.1f MB in ours\n",
+                    static_cast<double>(ahead(archive)) / 1048576.0, static_cast<double>(ahead(ours)) / 1048576.0);
+
+        // the quiet time: nothing of ours starts right after the entry (the 50 polls above already ran
+        // with the skin arena full: these with it free)
+        for (int i = 0; i < 50; ++i) {
+            khdays::model_parts::room_preload_poll();
+        }
+        const auto since_entry = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - entered_at)
+                                     .count();
+        if (since_entry < settle_ms && (room_preload_started() != 0 || khdays::model_parts::building(nullptr))) {
+            failed(first.name, "a room started inside the quiet time after the entry");
+        } else {
+            std::printf("  %lld ms after the entry: no room of ours started\n", static_cast<long long>(since_entry));
+        }
+        // the game's own build of tt_06_1 (draw_begin's ask, the room_wait loop polling as it waits): no
+        // room of ours starts while it runs
+        std::unique_ptr<Model> own;
+        bool started_during = false;
+        while (!khdays::model_parts::load_ahead(first.key, first.name, first.path, first.file.c_str(), first.offset,
+                                                 own)) {
+            khdays::model_parts::room_preload_poll();
+            started_during = started_during || room_preload_started() != 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        const auto own_done = std::chrono::steady_clock::now();
+        if (own == nullptr || started_during) {
+            failed(first.name, own == nullptr ? "the game's own build could not be read"
+                                              : "a room of ours started while the game's own build ran");
+        } else {
+            std::printf("  the game's own %s build: no room of ours started while it ran\n", first.name.c_str());
+        }
+        // and none within the quiet time after it ended; one once it has passed
+        long long first_start_ms = -1;
+        while (std::chrono::steady_clock::now() - own_done < std::chrono::milliseconds(settle_ms * 3)) {
+            khdays::model_parts::room_preload_poll();
+            if (room_preload_started() != 0) {
+                first_start_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - own_done)
+                                     .count();
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (first_start_ms < 0) {
+            failed(first.name, "no room of ours started after the quiet time");
+        } else if (first_start_ms < settle_ms - 20) { // the last poll that saw the build ran up to a few ms earlier
+            failed(first.name, "a room of ours started " + std::to_string(first_start_ms) +
+                                   " ms after the game's own build, inside the quiet time");
+        } else {
+            std::printf("  the first of ours (%s) started %lld ms after the game's own build (quiet time %ld ms)\n",
+                        ours.front().c_str(), first_start_ms, settle_ms);
+        }
+    }
     while (khdays::model_parts::room_preload_pending() != 0) {
         khdays::model_parts::room_preload_poll();
     }
@@ -584,8 +754,11 @@ int main(int argc, char **argv)
     // every OTHER room: what the preload kept, against the same room built on demand
     unsigned long long vertex_bytes = 0, index_bytes = 0;
     std::size_t compared = 0;
-    for (std::size_t i = 1; i < rooms.size(); ++i) {
+    for (std::size_t i = 0; i < rooms.size(); ++i) {
         const Room &r = rooms[i];
+        if (r.key == first.key) {
+            continue; // the game's own ask, never ours
+        }
         const auto preloaded = khdays::model_parts::models.find(r.key);
         if (preloaded == khdays::model_parts::models.end() || preloaded->second == nullptr) {
             failed(r.name, "not preloaded (the poll should have built it)");
@@ -646,7 +819,7 @@ int main(int argc, char **argv)
     {
         // S1: the game model's offset shifted past the model: nothing starts there -- the game's
         // namer says no and the game's own model cannot be read, both sides of the ask fail
-        const Room &r = rooms.size() > 1 ? rooms[1] : rooms[0];
+        const Room &r = rooms[1].key != first.key ? rooms[1] : rooms[0];
         Room wrong = r;
         wrong.offset += 4;
         wrong.key = key_of(wrong.file, wrong.offset);

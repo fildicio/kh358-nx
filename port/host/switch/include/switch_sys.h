@@ -256,6 +256,9 @@ typedef struct {
     int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
                              * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
                              * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int room_preload_first; /* 1 (with room_preload): the entered room's siblings queued first, then the smallest
+                             * read first, and none started until 1 s after the world's entry or the game's own
+                             * build (room_preload.cpp); 0: the archive's order, started at once */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

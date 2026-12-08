@@ -1150,6 +1150,8 @@ void room_preload_poll(void);
 int room_preload_pending(void);
 void room_preload_found(const std::string &key, const Model &found);
 void room_preload_wanted(const std::string &key);
+std::vector<std::string> room_preload_queue(void); // the proof harness's: the queue's rooms in start order
+std::size_t room_preload_started(void);            // and how many of them have started
 
 // --- Small helpers ---
 

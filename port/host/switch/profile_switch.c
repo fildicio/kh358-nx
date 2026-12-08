@@ -175,6 +175,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_2d_dirty: every DS dot composed, as before, until the Switch shows the partial compose's picture */
     0,   /* room_cache: every model file parsed at each load, as before, until the Switch tries its .kmc */
     0,   /* mod_weld: a mod's meshes as the loader builds them (unwelded) until the Switch tries the weld */
+    0,   /* room_preload_first: the archive's order, started at once, until the Switch tries the settled order */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -211,6 +212,12 @@ int khdays_switch_room_prefetch(void)
 int khdays_switch_room_preload(void)
 {
     return settings.room_preload;
+}
+
+/* room_preload.cpp's room_preload_first */
+int khdays_switch_room_preload_first(void)
+{
+    return settings.room_preload_first;
 }
 
 /* model_load.cpp's room_cache (import_cache.h) */
@@ -295,6 +302,7 @@ static const char settings_default_file[] =
     "cull_frustum = off     # on: a mod's room pieces, their parts grouped by place and their triangles are left out when wholly off the screen (its true sides plus 10%) or behind the camera, before the GPU skins or draws them (the same picture, fewer triangles); off: only what lies past twice the screen's width or height\n"
     "gpu_skin_needed = off  # on (with gpu_skinning): the GPU skin kernel lights only the triangles that can be drawn (not facing away, not wholly off the screen), a smaller kernel; the same picture; off: every corner skinned and lit\n"
     "room_preload = off    # on: a world a mod replaces entered (Twilight Town), its other replaced rooms built on the worker one at a time before the game asks for them -- and, with room_prefetch, their PNGs beside a .kbc not opened at import either (the .kbc's own size stands; a re-staged PNG is no longer caught by the size check); off: each room built when the game first draws it\n"
+    "room_preload_first = off # on (with room_preload): the entered room's own siblings built ahead first (tt_06_1 -> tt_06_2), then the smallest file first (Twilight Town's 60 MB tt_02 last), and none started until 1 s after the scene began or the game's own room build ran -- the scene's first second (its rooms, its music, the clock tower intro) keeps the SD card to itself; off: the archive's order, the first started at once\n"
     "room_cache = off      # on: a mod's glTF model (Twilight Town's rooms) kept beside it as <file>.kmc the first time it loads (its pictures' .kbc blocks and the texels of the few PNGs it decodes in it too; or made on the Mac: stage-switch-mods.py --room-cache) and read back in one read after, no picture opened -- the room built in a fraction of the time; a changed model file is noticed and read again (delete the .kmc files after re-staging only pictures); needs room_prefetch and hd_bc as the .kmc was made with; off: every model file parsed and every picture opened at each load\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
@@ -713,6 +721,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.cull_frustum);
     } else if (strcasecmp(key, "room_preload") == 0) {
         read_switch(key, value, &settings.room_preload);
+    } else if (strcasecmp(key, "room_preload_first") == 0) {
+        read_switch(key, value, &settings.room_preload_first);
     } else if (strcasecmp(key, "hd_pic_walk") == 0) {
         read_switch(key, value, &settings.hd_pic_walk);
     } else if (strcasecmp(key, "gpu_skin_needed") == 0) {

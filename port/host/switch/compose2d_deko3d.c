@@ -2623,11 +2623,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             ++dotted;
         }
         if (++composed == 300) {
+            /* which gpu2d_split mode this 300-compose window ran: the ab levers turn only at this
+             * same boundary (lever_turn below, after this log), so every number above came from one
+             * mode -- ab windows read "on" or "off" and can be compared pair by pair */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
-                        "pass %.2f, its pixels pass the rest (%u timed)",
+                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
-                        nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted);
+                        nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
+                        gpu2d_split_on() ? "on" : "off");
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],

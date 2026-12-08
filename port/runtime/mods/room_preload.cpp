@@ -26,6 +26,16 @@
 // the flag: the entered room's own siblings first (tt_06_1 -> tt_06_2), then the rest smallest file
 // first (the biggest last), and no build starts until kSettle has passed since the world was entered or
 // the game's own build last ran (the scene's start and every room it asks for keep the card to themselves).
+//
+// room_early (settings.ini, default off): Twilight Town's intro (8 Dec 23:22) plays the HD video of EV_S#4
+// for ~50 s with the game held, and only when it ends does the game read the world and ask for tt_06_1
+// (the clock tower's room): its 413 ms .kmc read was waited for (room_wait, 494 ms) after the video, the
+// card idle all along. The first replaced room a trigger led to -- a scene's HD video starting (scene
+// EV_S#4), a world's archive read (world mi/wd/wd_tt) -- is learned (room_early.txt beside settings.ini,
+// one "<trigger>\t<room>" a line) and, the next time the trigger comes, built from that moment on: the
+// game's ask then finds it built (or building, the wait shorter). A trigger never seen before starts
+// nothing (the first viewing waits as before); a wrong guess costs one build kept under the cap. With
+// it on, draw_begin also queues the world's other rooms after its own build has started, not before.
 #include "model_parts.h"
 
 #include "../core/session_log.h"
@@ -39,7 +49,9 @@ extern "C" {
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -47,6 +59,7 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_room_preload(void);       /* profile_switch.c: settings.ini room_preload */
 extern "C" int khdays_switch_room_preload_first(void); /* profile_switch.c: settings.ini room_preload_first */
+extern "C" int khdays_switch_room_early(void);         /* profile_switch.c: settings.ini room_early */
 #endif
 
 namespace khdays::model_parts {
@@ -83,6 +96,32 @@ bool first_on()
         on = v != nullptr && std::strcmp(v, "1") == 0 ? 1 : 0;
     }
     return on != 0;
+#endif
+}
+
+// room_early: the Switch's settings.ini; the proof harness's KHDAYS_ROOM_EARLY=1.
+bool early_on()
+{
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_room_early() != 0;
+#else
+    static int on = -1;
+    if (on < 0) {
+        const char *v = std::getenv("KHDAYS_ROOM_EARLY");
+        on = v != nullptr && std::strcmp(v, "1") == 0 ? 1 : 0;
+    }
+    return on != 0;
+#endif
+}
+
+// room_early's learned triggers, beside settings.ini; the proof harness names its own (none: kept in memory).
+std::string early_map_path()
+{
+#ifdef KHDAYS_SWITCH
+    return "sdmc:/switch/khdays/room_early.txt";
+#else
+    const char *v = std::getenv("KHDAYS_ROOM_EARLY_MAP");
+    return v != nullptr ? v : "";
 #endif
 }
 
@@ -125,6 +164,25 @@ std::set<std::string> worlds;      // worlds already enumerated ("mi/wd/wd_tt")
 std::set<std::string> mine;        // every key this queue ever held (queued or building)
 std::set<std::string> wanted;      // of those, the keys the game asked for itself: never kept
 Clock::time_point quiet_since;     // room_preload_first: the world's entry or the game's own build last seen
+
+// room_early: a trigger seen, not yet followed by a replaced room's ask
+struct Trigger {
+    std::string what; // "scene EV_S#4", "world mi/wd/wd_tt"
+    Clock::time_point at;
+};
+std::map<std::string, std::string> learned; // trigger -> the first replaced room it led to
+bool learned_read = false;
+std::vector<Trigger> triggers;              // seen since the last replaced room's ask
+struct Early {
+    Room room;
+    Clock::time_point began;
+};
+std::map<std::string, Early> early;         // by key: started by a trigger, its build not yet collected
+std::map<std::string, Room> early_rooms;    // by key: every room a trigger started (its world queued when found)
+std::mutex world_hint_lock;                 // the card's read may come on another thread: only this crosses it
+std::string world_hint;                     // a world read, taken by the next poll ("" none)
+// a trigger is followed by its room within this (a scene's HD videos run up to a few minutes)
+constexpr std::chrono::seconds kLearnWindow{300};
 
 // The never-drawn rooms' byte cap: the models' own meshes and joints, what the preload holds that the
 // game would not (a room of Twilight Town's is ~5.5 MB; the whole world's ~25). The application's
@@ -265,39 +323,33 @@ bool room_of_replaced_world(const std::string &name, const char *path)
                                        ec);
 }
 
-// The game's draw begins the build of a replaced world's room (models.cpp draw_begin): queue the
-// world's OTHER replaced rooms, once a world. `name` the room's ("mi/wd/wd_tt#14/mdl/tt_06_1"), `path`
-// its mod file, `own_key` the key the game's own load builds it under.
-void room_preload_begin(const std::string &name, const char *path, const std::string &own_key)
+namespace {
+
+// Every model the world's (replaced) archive holds, with the file and offset that name it in the game's
+// own terms; the ones the mod ships graphics for are the replaced rooms. `skip_key` (the room the game is
+// loading right now) is left out, `only` (room_early's one room) keeps that name alone; `named` the count.
+std::vector<Room> replaced_rooms(const std::string &world, const std::string &skip_key, const char *only, int &named)
 {
-    if (!preload_on() || name.rfind("mi/wd/wd_", 0) != 0) {
-        return;
-    }
-    const auto hash = name.find('#');
-    if (hash == std::string::npos) {
-        return;
-    }
-    const std::string world = name.substr(0, hash);
-    if (!worlds.insert(world).second) {
-        return; // already queued (draw_begin asks again every redraw while its own room builds)
-    }
-    // every model the world's (replaced) archive holds, with the file and offset that name it in the
-    // game's own terms; the ones the mod ships graphics for are the replaced rooms
     struct Found {
         std::vector<Room> rooms;
-        const std::string *own;
+        const std::string *skip;
+        const char *only;
     } found;
-    found.own = &own_key;
-    const int named = khdays_names_world_models(
+    found.skip = &skip_key;
+    found.only = only;
+    named = khdays_names_world_models(
         world.c_str(),
         [](void *ctx, const char *room, const char *file, u32 offset) {
             Found *found = static_cast<Found *>(ctx);
+            if (found->only != nullptr && std::strcmp(room, found->only) != 0) {
+                return;
+            }
             Room r;
             r.name = room;
             r.file = file;
             r.offset = offset;
             r.key = key_of(r.file, offset);
-            if (r.key == *found->own) {
+            if (r.key == *found->skip) {
                 return; // the room the game is loading right now
             }
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
@@ -314,13 +366,182 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
             found->rooms.push_back(std::move(r));
         },
         &found);
+    return std::move(found.rooms);
+}
+
+// room_early's learned triggers, read once from the card (or the harness's file).
+void read_learned()
+{
+    if (learned_read) {
+        return;
+    }
+    learned_read = true;
+    const std::string path = early_map_path();
+    if (path.empty()) {
+        return;
+    }
+    std::ifstream in(path);
+    std::string line;
+    while (std::getline(in, line)) {
+        const auto tab = line.find('\t');
+        if (tab != std::string::npos && tab > 0 && tab + 1 < line.size()) {
+            learned[line.substr(0, tab)] = line.substr(tab + 1);
+        }
+    }
+    if (!learned.empty()) {
+        khdays_log("models: room_early: %zu triggers learned before (%s)", learned.size(), path.c_str());
+    }
+}
+
+void write_learned()
+{
+    const std::string path = early_map_path();
+    if (path.empty()) {
+        return;
+    }
+    std::ofstream out(path, std::ios::trunc);
+    for (const auto &[trigger, room] : learned)
+        out << trigger << '\t' << room << '\n';
+}
+
+// A replaced room asked for (draw_begin's load branch, or a room a trigger built found): the triggers
+// seen since the last such ask led to it -- the first room after them, the one to build early next time.
+// A world's read leads only to its own world's rooms.
+void learn(const std::string &name)
+{
+    if (triggers.empty()) {
+        return;
+    }
+    read_learned();
+    bool changed = false;
+    const auto now = Clock::now();
+    for (const Trigger &t : triggers) {
+        if (now - t.at > kLearnWindow) {
+            continue;
+        }
+        if (t.what.rfind("world ", 0) == 0 && name.rfind(t.what.substr(6) + "#", 0) != 0) {
+            continue;
+        }
+        auto &room = learned[t.what];
+        if (room != name) {
+            room = name;
+            changed = true;
+            khdays_log("models: room_early: %s led to %s: learned, built from it on next time", t.what.c_str(),
+                       name.c_str());
+        }
+    }
+    triggers.clear();
+    if (changed) {
+        write_learned();
+    }
+}
+
+// A trigger came (the game's thread): its learned room's build starts now, on the worker as a preload's.
+void start_early(const std::string &trigger)
+{
+    read_learned();
+    // a later trigger of the same kind supersedes the earlier (two scenes in a row: the second led to the room)
+    const std::string kind = trigger.substr(0, trigger.find(' ') + 1);
+    triggers.erase(std::remove_if(triggers.begin(), triggers.end(),
+                                  [&](const Trigger &t) { return t.what.rfind(kind, 0) == 0; }),
+                   triggers.end());
+    triggers.push_back(Trigger{trigger, Clock::now()});
+    const auto it = learned.find(trigger);
+    if (it == learned.end()) {
+        khdays_log("models: room_early: %s seen, nothing learned for it yet", trigger.c_str());
+        return;
+    }
+    const std::string &name = it->second;
+    const auto hash = name.find('#');
+    if (hash == std::string::npos) {
+        return;
+    }
+    int named = 0;
+    std::vector<Room> found = replaced_rooms(name.substr(0, hash), std::string(), name.c_str(), named);
+    if (found.empty()) {
+        khdays_log("models: room_early: %s's room %s is not a replaced room now", trigger.c_str(), name.c_str());
+        return;
+    }
+    Room &r = found.front();
+    if (models.find(r.key) != models.end() || building(r.key.c_str()) || early.count(r.key) != 0) {
+        return; // built or building already
+    }
+    if (khdays_host_gpu_skin_room() < kSkinRoomFloor) {
+        return; // the GPU skin arena nearly full: the game's own ask builds it, as without the flag
+    }
+    mine.insert(r.key);
+    early_rooms[r.key] = r;
+    const Clock::time_point began = Clock::now();
+    std::unique_ptr<Model> built;
+    if (!load_ahead(r.key, r.name, r.path, r.file.c_str(), r.offset, built)) {
+        khdays_log("models: room_early: %s: %s built from now on", trigger.c_str(), r.name.c_str());
+        early.emplace(r.key, Early{r, began});
+        return;
+    }
+    if (keep_built(r.key, std::move(built), began)) { // no worker: built at once
+        drop_over_cap();
+    }
+}
+
+// The game's thread, every poll: the world read hinted meanwhile, and the early builds that finished.
+void poll_early()
+{
+    std::string world;
+    {
+        std::lock_guard<std::mutex> hold(world_hint_lock);
+        world.swap(world_hint);
+    }
+    if (!world.empty()) {
+        start_early("world " + world);
+    }
+    for (auto it = early.begin(); it != early.end();) {
+        const Room &r = it->second.room;
+        if (wanted.count(r.key) != 0) {
+            it = early.erase(it); // the game's own ask took its build (draw_begin's load_ahead collects it)
+            continue;
+        }
+        std::unique_ptr<Model> built;
+        if (!load_ahead(r.key, r.name, r.path, r.file.c_str(), r.offset, built)) {
+            ++it;
+            continue;
+        }
+        if (keep_built(r.key, std::move(built), it->second.began)) {
+            drop_over_cap();
+        }
+        it = early.erase(it);
+    }
+}
+
+} // namespace
+
+// The game's draw begins the build of a replaced world's room (models.cpp draw_begin): queue the
+// world's OTHER replaced rooms, once a world. `name` the room's ("mi/wd/wd_tt#14/mdl/tt_06_1"), `path`
+// its mod file, `own_key` the key the game's own load builds it under.
+void room_preload_begin(const std::string &name, const char *path, const std::string &own_key)
+{
+    if (early_on()) {
+        learn(name);
+    }
+    if (!preload_on() || name.rfind("mi/wd/wd_", 0) != 0) {
+        return;
+    }
+    const auto hash = name.find('#');
+    if (hash == std::string::npos) {
+        return;
+    }
+    const std::string world = name.substr(0, hash);
+    if (!worlds.insert(world).second) {
+        return; // already queued (draw_begin asks again every redraw while its own room builds)
+    }
+    int named = 0;
+    std::vector<Room> rooms = replaced_rooms(world, own_key, nullptr, named);
     if (first_on()) {
-        order_first(found.rooms, name);
+        order_first(rooms, name);
         quiet_since = Clock::now();
     }
     // the ones the game has built already (or is building) are not ours to build
     unsigned queued_now = 0;
-    for (Room &r : found.rooms) {
+    for (Room &r : rooms) {
         if (models.find(r.key) != models.end() || building(r.key.c_str())) {
             continue;
         }
@@ -346,6 +567,9 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
 // a next build would only compete with it for the worker).
 void room_preload_poll()
 {
+    if (early_on()) {
+        poll_early();
+    }
     if (!preload_on()) {
         return;
     }
@@ -401,6 +625,13 @@ void room_preload_poll()
 // `kept` -- the game has drawn it now, and what is drawn is never dropped.
 void room_preload_found(const std::string &key, const Model &found)
 {
+    if (const auto e = early_rooms.find(key); e != early_rooms.end()) {
+        // a room a trigger built, found: the game's ask never reached the load branch, so its world's
+        // other rooms are queued here, as that branch's room_preload_begin would have
+        const Room r = e->second;
+        early_rooms.erase(e);
+        room_preload_begin(r.name, r.path.c_str(), key);
+    }
     const auto it = kept.find(key);
     if (it == kept.end()) {
         return;
@@ -452,5 +683,33 @@ std::size_t room_preload_started()
 {
     return queued_at;
 }
+
+bool room_early_on()
+{
+    return early_on();
+}
+
+} // namespace khdays::model_parts
+
+// room_early's triggers (scene_trace.c: a scene's HD video started, the game's thread; saveworld.c: a world's
+// archive read, the card's reader -- taken by the game thread's next poll).
+extern "C" void khdays_room_early_scene(const char *scene)
+{
+    using namespace khdays::model_parts;
+    if (scene != nullptr && scene[0] != '\0' && early_on()) {
+        start_early(std::string("scene ") + scene);
+    }
+}
+
+extern "C" void khdays_room_early_world(const char *world)
+{
+    using namespace khdays::model_parts;
+    if (world != nullptr && world[0] != '\0' && early_on()) {
+        std::lock_guard<std::mutex> hold(world_hint_lock);
+        world_hint = world;
+    }
+}
+
+namespace khdays::model_parts {
 
 } // namespace khdays::model_parts

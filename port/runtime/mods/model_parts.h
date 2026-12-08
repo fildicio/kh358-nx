@@ -1152,6 +1152,7 @@ void room_preload_found(const std::string &key, const Model &found);
 void room_preload_wanted(const std::string &key);
 std::vector<std::string> room_preload_queue(void); // the proof harness's: the queue's rooms in start order
 std::size_t room_preload_started(void);            // and how many of them have started
+bool room_early_on(void); // settings.ini room_early: draw_begin queues the world's rooms after its own build starts
 
 // --- Small helpers ---
 

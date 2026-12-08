@@ -267,6 +267,9 @@ typedef struct {
                              floor, as KH2's maps fade grass into path) is drawn a hair nearer (a depth bias), so
                              it wins over the coplanar layer under it at every pixel instead of a noisy few that
                              change as the camera moves (z-fighting: a flickering floor); 0: no bias, as before */
+    int room_early;       /* 1: the first room a scene's HD video or a world's read led to, learned once
+                             * (sdmc:/switch/khdays/room_early.txt), built from that moment on (room_preload.cpp);
+                             * 0: built when the game first draws it */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

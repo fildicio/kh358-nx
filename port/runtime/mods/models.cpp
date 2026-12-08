@@ -2045,13 +2045,20 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
                     const bool replaced_world_room = room_of_replaced_world(name, path);
+                    /* room_early: the world's enumeration (a few file checks a room) after the game's own
+                     * build has started, not ahead of it */
+                    const bool begin_after = room_early_on();
                     if (replaced_world_room) {
                         /* this room's world replaced by the same mod: the game's own ask -- its other
                          * rooms are built ahead from here (room_preload.cpp), once a world */
                         room_preload_wanted(key);
-                        room_preload_begin(name, path, key);
+                        if (!begin_after)
+                            room_preload_begin(name, path, key);
                     }
-                    if (!load_ahead(key, name, path, file, offset, loaded)) {
+                    const bool ready = load_ahead(key, name, path, file, offset, loaded);
+                    if (replaced_world_room && begin_after)
+                        room_preload_begin(name, path, key);
+                    if (!ready) {
 #ifdef KHDAYS_SWITCH
                         if (khdays_switch_room_wait() && replaced_world_room) {
                             // the replaced archive's own room is a stand-in (grey slabs, 8 Dec: TT's scenes

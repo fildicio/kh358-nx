@@ -1013,7 +1013,8 @@ inline std::vector<Mat> node_move, joint_place,
 inline u32 drawn_animation; // the render object's joint animation (an NNSG3dAnmObj), 0 none
 inline u32 next_animation;  // the one khdays_models_draw_animation gave, for the draw that follows
 inline std::vector<KhdaysG3dClipVertex> clip;
-inline std::vector<unsigned char> clip_past; // each of `clip`'s vertices: the view's sides it lies past (past_sides)
+inline std::vector<unsigned char> clip_past; // each of `clip`'s vertices: the view's sides it lies past
+                                             // (khdays_g3d_mod_past_sides)
 inline std::vector<std::array<khdays::secondary::Vec3, 3>> clip_triangles; // `clip_world`'s volumes this draw
 
 // The game's joint animation `anm` (an NNSG3dAnmObj: its frame in 20.12 at +0, its NNSG3dResJntAnm at +8, whose

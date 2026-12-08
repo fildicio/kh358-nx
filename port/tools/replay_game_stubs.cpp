@@ -166,6 +166,11 @@ extern "C" int khdays_host_gpu_skin_translucent(void) // ditto
     return 0;
 }
 
+extern "C" int khdays_host_gpu_skin_partial(void) // ditto
+{
+    return 0;
+}
+
 extern "C" int khdays_host_gpu_skin_mesh(const void *, const void *, int32_t, const void *, int32_t)
 {
     return 0;

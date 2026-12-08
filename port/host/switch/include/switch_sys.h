@@ -211,6 +211,13 @@ typedef struct {
     int mod_lod;          /* mod_lod: 0 off, else the percent of each skinned mod mesh's triangles kept when the
                              model is built (model_lod.cpp, meshoptimizer): the skin loop costs per vertex;
                              rooms' and static meshes are never simplified. settings.ini's 75 or 50 */
+    int gpu_skin_partial;   /* [graphics] gpu_skin_partial: 1 (with gpu_skinning) a mesh whose box crosses the
+                             safe box (gpu_safe_box) is skinned by the GPU in part
+                             (khdays_g3d_mod_skinned_partial): a triangle wholly within the safe box takes the
+                             kernel's rows, one crossing a side, the near plane or MOD_FAR takes the CPU's own
+                             path alone (its vertices' full rows skinned lazily) and one wholly past a side of
+                             the view is left out as before -- the same polygons, order, keys and ordinal places
+                             as the CPU path; 0: such a mesh skins on the CPU whole, as always */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

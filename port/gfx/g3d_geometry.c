@@ -1356,6 +1356,14 @@ int khdays_g3d_mod_cull_sides(float *kx, float *ky)
     return 1;
 }
 
+/* The view's sides a clip row lies past, a bit each (g3d.h): x past kx * w or -kx * w, y past ky * w or
+ * -ky * w. A piece or triangle whose corners all lie past one side is not seen (models.cpp's mesh cull
+ * and skin_vertices' per-vertex answer, khdays_g3d_mod_skinned_partial's whole-triangle one). */
+uint32_t khdays_g3d_mod_past_sides(float x, float y, float w, float kx, float ky)
+{
+    return (x > kx * w ? 1u : 0u) | (x < -kx * w ? 2u : 0u) | (y > ky * w ? 4u : 0u) | (y < -ky * w ? 8u : 0u);
+}
+
 void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons)
 {
     if (g.draw != 0 && faded(&attr)) {
@@ -1383,6 +1391,17 @@ int khdays_g3d_mod_skinned_keys(const KhdaysG3dClipVertex corner[3], uint32_t at
     *ymin = lo;
     *ymax = hi;
     return 1;
+}
+
+/* Whether one skinned vertex's clip row lands inside the box finish_mod_polygon would leave untouched
+ * (g3d.h): |x| and |y| by half the cull sides' margin of w, z between -w and MOD_FAR * w. The same four
+ * inequalities models.cpp's gpu_safe_box proves a whole mesh's box with (its corners' rows are these
+ * numbers), so a triangle classified here and a mesh accepted there cannot disagree about the box. A
+ * row behind the camera (w < 0) is outside: the inequalities cannot all hold there. */
+int khdays_g3d_mod_skinned_inside(float x, float y, float z, float w, float side_x, float side_y)
+{
+    return side_x > 0.0f && side_y > 0.0f && fabsf(x) <= side_x / 2.0f * w && fabsf(y) <= side_y / 2.0f * w &&
+           z >= -w && z <= MOD_FAR * w;
 }
 
 /* One triangle of a mod's model, skinned by the GPU (g3d.h): one record for the draw instead of
@@ -1439,6 +1458,87 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     {
         Polygon *p = &building->polys[building->npolys++];
         *p = what;
+    }
+    return 1;
+}
+
+/* One mesh of a GPU-skinned draw that fails only the safe box (g3d.h, models.cpp's gpu_skin_partial):
+ * its triangles classified on their three slim rows each and taken by the path each belongs to. The
+ * stream mirrors the CPU path's loop (models.cpp) triangle for triangle -- the same skip batching of
+ * the ones wholly past a side, the same backface rule and the same records -- so what the draw leaves
+ * behind is bit for bit what the CPU's own would have: the same polygons in the same order with the
+ * same keys, and the same places in the draw's ordinal stream. */
+int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned char *past, const uint32_t *indices,
+                                   const uint32_t *tri_attrs, int32_t triangles, int32_t row_base, float side_x,
+                                   float side_y, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
+                                   int sky, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made)
+{
+    uint32_t past_view = 0;
+    made->rows = 0;
+    made->polygons = 0;
+    made->left = 0;
+    for (int32_t t = 0; t < triangles; ++t) {
+        const uint32_t tri_attr = tri_attrs[t];
+        uint32_t i0, i1, i2;
+        KhdaysG3dClipVertex corner[3], tri[3];
+        float ymin, ymax;
+        int inside, c;
+        if (tri_attr == 0) {
+            continue; /* triangle_attr left it out: no record and no ordinal, as the CPU path's loop */
+        }
+        i0 = indices[t * 3];
+        i1 = indices[t * 3 + 1];
+        i2 = indices[t * 3 + 2];
+        corner[0] = rows[i0];
+        corner[1] = rows[i1];
+        corner[2] = rows[i2];
+        /* wholly past one side of the view: counted, not made (the CPU path batches the skips and
+         * flushes them at the next drawn triangle, with that triangle's attributes) */
+        if (((uint32_t)past[i0] & (uint32_t)past[i1] & (uint32_t)past[i2]) != 0) {
+            ++past_view;
+            continue;
+        }
+        if (past_view != 0) {
+            khdays_g3d_mod_skip(tri_attr, past_view);
+            made->left += (int32_t)past_view;
+            past_view = 0;
+        }
+        inside = 1;
+        for (c = 0; c < 3 && inside; ++c) {
+            inside = khdays_g3d_mod_skinned_inside(corner[c].x, corner[c].y, corner[c].z, corner[c].w, side_x, side_y);
+        }
+        if (inside) {
+            /* every corner within the safe box: the kernel's rows are the CPU's own (its clip passes
+             * are identity), one record for the triangle. The CPU's backface rule decides here whatever
+             * the mesh's opacity (the request's trust bit keeps the kernel from degenerating rows), so
+             * the record set is the CPU path's exactly */
+            int rec;
+            if (!khdays_g3d_mod_skinned_keys(corner, tri_attr, &ymin, &ymax)) {
+                khdays_g3d_mod_skip(tri_attr, 1); /* its place kept, no record, as the CPU path's drop */
+                continue;
+            }
+            rec = khdays_g3d_mod_skinned(row_base + t * 3, tri_attr, tex, replacement, translucent_, ymin, ymax);
+            if (rec < 0) {
+                return 0; /* no room for a record: the mesh's rest is left out (the CPU's degradation) */
+            }
+            made->rows += rec > 0 ? 1 : 0; /* 0: a fade left nothing of it (no record, no ordinal) */
+            continue;
+        }
+        /* crossing a side, the near plane or MOD_FAR: the CPU's own path for this triangle alone. Its
+         * full rows first -- the caller's lazy skin_vertices for the corners, once each -- then
+         * finish_mod_polygon clips and records it exactly as before */
+        full_row(full_ctx, (int32_t)i0);
+        full_row(full_ctx, (int32_t)i1);
+        full_row(full_ctx, (int32_t)i2);
+        tri[0] = rows[i0];
+        tri[1] = rows[i1];
+        tri[2] = rows[i2];
+        khdays_g3d_mod_polygon(tri, 3, tri_attr, tex, replacement, translucent_, sky);
+        ++made->polygons;
+    }
+    if (past_view != 0) {
+        khdays_g3d_mod_skip(attr, past_view);
+        made->left += (int32_t)past_view;
     }
     return 1;
 }

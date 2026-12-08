@@ -49,6 +49,31 @@ the KH2 prizes, the Menu Overhaul), with the readers they share. The
 installer runs them and hashes the folder (`installer/mod_inputs.txt`): a
 change there makes every player's copy remake those mods.
 
+## Lossless mod model prep (Switch)
+
+`mod_prep/` is an offline host tool (C++20, meshoptimizer) that writes optimised
+copies of the staged mod glTFs: per primitive it welds bit-identical vertices
+(every attribute), writes an index buffer, reorders for the vertex cache (not
+BLEND materials, whose triangle order is their draw order) and vertex fetch, and
+moves the data to a `.bin` beside the `.gltf`. Everything else (materials,
+images, nodes, skins, animations, extras) is kept as written. Twilight Town's
+rooms keep about half their vertices and bytes and import 2-4x faster.
+
+```
+tools/mod_prep/build.sh --test          # build/mod_prep/mod_prep (+ mod_prep_test; KHDAYS_DEPS = cgltf/stb dir)
+build/mod_prep/mod_prep                 # staged package mods -> out-mods/ (gitignored)
+build/mod_prep/mod_prep_test build-switch/package/sdmc/switch/khdays/mods out-mods
+scripts/stage-switch-mods.py --mods-dir out-mods   # use the copies that are still current
+```
+
+`mod_prep_test` imports both through `assets/src/gltf.cpp` and checks each mesh's
+triangles (every corner's position, normal, UV, colour, joints, weights) are the
+same multiset. `--merge` (off by default; proven with `tests/mod_prep_split.py`
+and `mod_prep_test --merged`) joins static primitives of the same material,
+format, transform chain and grid cell; the real mods give every primitive its
+own material, so it changes nothing on them today. `--simplify RATIO` is lossy
+and off by default.
+
 ## Research
 
 `research/` reads the games' files to study them, for the formats in

@@ -35,7 +35,14 @@ the HD Keyblades are also simplified (meshoptimizer, KEYBLADE_SIMPLIFY) to about
 Left out until they are drawn: the prizes above. The KH2 prizes' days-mods marker and models stay
 in the pack's folder untouched.
 
-Usage: scripts/stage-switch-mods.py [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
+Welded models (optional, --mods-dir DIR): tools/mod_prep (build: tools/mod_prep/build.sh) writes lossless
+optimised copies of the staged glTFs (vertices welded, an index buffer, vertex cache/fetch order, a .bin beside
+each), about half the vertices and bytes and 2-4x faster to import. Run it on the staged package, then stage again
+with --mods-dir: each staged .gltf whose bytes still match DIR/mod_prep.json's source hash is replaced by DIR's
+copy and its .bin; a changed one is kept and reported as stale (run mod_prep again).
+    scripts/stage-switch-mods.py && build/mod_prep/mod_prep && scripts/stage-switch-mods.py --mods-dir out-mods
+
+Usage: scripts/stage-switch-mods.py [--mods-dir DIR] [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
 Needs `flac` and `7zz` (or `7z`) on PATH."""
 import argparse
 import base64
@@ -393,8 +400,35 @@ def stage_hd_pack():
         print(f"HD PACK: {prize.relative_to(dest)} left out (the prizes)")
 
 
+def fnv1a64(data: bytes) -> int:
+    h = 0xCBF29CE484222325
+    for c in data:
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def overlay_prepped(prepped: Path):
+    """Puts tools/mod_prep's copies (its mod_prep.json) over the staged glTFs they were made from."""
+    manifest = json.loads((prepped / "mod_prep.json").read_text())
+    used = stale = 0
+    for rel, entry in manifest["files"].items():
+        staged = OUT / rel
+        if not staged.is_file():
+            continue
+        if f"{fnv1a64(staged.read_bytes()):016x}" != entry["source_fnv1a64"]:
+            print(f"stale, kept the staged copy (run mod_prep again): {rel}")
+            stale += 1
+            continue
+        if entry.get("bin"):
+            shutil.copyfile(prepped / Path(rel).parent / entry["bin"], staged.parent / entry["bin"])
+        shutil.copyfile(prepped / rel, staged)
+        used += 1
+    print(f"mod_prep copies: {used} used, {stale} stale")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--mods-dir", type=Path, help="tools/mod_prep's output: use its welded glTFs where still current")
     p.add_argument("--sd", type=Path, help="the SD card's root: copy the staged mods to switch/khdays/mods")
     args = p.parse_args()
     if shutil.which("flac") is None:
@@ -408,6 +442,8 @@ def main():
     compact_models(OUT / "HD PACK", "HD PACK")
     compress_model_textures(OUT / "HD PACK", "HD PACK")
     stage_keyblades()
+    if args.mods_dir:
+        overlay_prepped(args.mods_dir)
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

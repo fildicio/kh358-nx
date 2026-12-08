@@ -108,3 +108,7 @@ port/yacctab.py
 /crash-reports-*/
 /dump000-*.png
 /dump000-*.bin
+
+# mod_prep output (tools/mod_prep): optimised copies of the mods, game data -- never commit
+/out-mods/
+/.scratch/

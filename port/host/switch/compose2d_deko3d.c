@@ -1486,6 +1486,7 @@ static struct {
 static int dirty_why[2];
 static KhdaysDirty2dRect dirty_rect[2];
 static uint32_t dirty_frames[2], dirty_parts[2], dirty_whys[2][DIRTY2D_WHYS];
+static uint32_t refreshes[2], idles[2]; /* the true whole composes owed: in place of bit 27's, at a still picture */
 static uint64_t dirty_dots[2];
 
 static int dirty_on(void)
@@ -1574,6 +1575,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     unsigned dispatch = 0;
     int layer3d_same;
     int two_d_same = 0; /* engine A's: its 2D alone still as its image was composed from */
+    int idle[2] = {0, 0}; /* composed only because a true whole compose is owed (khdays_dirty2d_owed) */
     int frame_reused = 0; /* reuse2d: a wanted engine's compose skipped this frame (its image reused) */
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
@@ -1626,7 +1628,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
-        const int skip = engine_same(p, e, desc_bytes[e], layer3d_same, scale) && khdays_switch_settings()->reuse2d;
+        const int same = engine_same(p, e, desc_bytes[e], layer3d_same, scale);
+        /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
+         * whole (khdays_dirty2d_owed) */
+        idle[e] = same && khdays_dirty2d_owed(&runs[e]);
+        const int skip = same && khdays_switch_settings()->reuse2d && !idle[e];
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
@@ -2091,10 +2097,20 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const uint32_t sig = (pix->part & 0xfc000000u) | (texels ? 1u : 0u) | (dot ? 2u : 0u) |
                                      (hoist ? 4u : 0u) | (scr ? 8u : 0u) | (noel ? 16u : 0u) |
                                      (hd_any[e] ? 32u : 0u) | (text ? 64u : 0u) | (quads_any ? 128u : 0u);
-                const KhdaysDirty2dStep step = {clean, khdays_switch_settings()->hd_2d_reuse, dirty_on(),
-                                                band_used[e], scale, sig, dirty_why[e]};
-                const uint32_t flags = khdays_dirty2d_step(&runs[e], &step, &use_dirty[e]);
-                ((Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u))->nx_flags = flags;
+                Compose2dParams *dp = (Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u);
+                const KhdaysDirty2dStep step = {clean,        khdays_switch_settings()->hd_2d_reuse,
+                                                dirty_on(),   band_used[e],
+                                                scale,        sig,
+                                                dirty_why[e], (dp->part & 1u << 27) != 0u,
+                                                idle[e]};
+                int keep3d;
+                const uint32_t flags = khdays_dirty2d_step(&runs[e], &step, &use_dirty[e], &keep3d);
+                dp->nx_flags = flags;
+                if (!keep3d) {
+                    dp->part &= ~(1u << 27); /* the true whole compose owed: every dot composed */
+                }
+                refreshes[e] += step.keep3d && !keep3d;
+                idles[e] += idle[e];
                 reuse_sum[e] += flags;
                 ++reuse_frames[e];
                 if (dirty_on()) {
@@ -3018,6 +3034,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                 "%u composes (each %uth composes every dot; census 'kept' = dots kept)",
                                 'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
                 }
+                if ((khdays_switch_settings()->hd_2d_reuse || dirty_on()) && reuse_frames[e] != 0u) {
+                    log_present("gpu2d: kept pixels' whole compose: engine %c %u in place of the 3D-only form, "
+                                "%u at a still picture (of %u composes)",
+                                'A' + e, refreshes[e], idles[e], reuse_frames[e]);
+                }
+                refreshes[e] = idles[e] = 0;
                 reuse_sum[e] = reuse_frames[e] = 0;
                 if (dirty_on() && dirty_frames[e] != 0u) {
                     const uint32_t *w = dirty_whys[e];

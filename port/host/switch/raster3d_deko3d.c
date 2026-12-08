@@ -1359,6 +1359,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
             memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));
         }
+        if (khdays_switch_settings()->hd_layer_bias) {
+            log_present("gpu3d: hd_layer_bias: %u mod blend-layer polygons a frame drawn a hair nearer (no z-fighting "
+                        "with the floor under them)", khdays_native3d_nx_layers / 300u);
+            khdays_native3d_nx_layers = 0u;
+        }
         if (khdays_native3d_nx_ds[NX_DS_DECODED] + khdays_native3d_nx_ds[NX_DS_PIXELS] > 0u) {
             const unsigned *d = khdays_native3d_nx_ds;
             log_present("gpu3d: hd_3d_ds_decode (per frame): %u DS polygons read decoded texels, %u decode their own "

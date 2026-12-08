@@ -14,7 +14,8 @@ int khdays_native3d_draw_sortable(const Draw *d)
     }
 #endif
     return d->key >= 0 && !d->skinned && (d->key & 3) == DEPTH_LESS && ((d->key >> 2) & 1) != 0 &&
-           ((d->key >> 3) & 7) == STENCIL_OPAQUE && ((d->key >> 12) & 15) == EFFECT_NONE;
+           ((d->key >> 3) & 7) == STENCIL_OPAQUE && ((d->key >> 12) & 15) == EFFECT_NONE &&
+           (d->key & KEY_BLENDS) == 0;
 }
 
 int khdays_native3d_sort_front_to_back(Draw *list, int count)

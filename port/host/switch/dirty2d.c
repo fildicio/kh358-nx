@@ -341,17 +341,22 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     return DIRTY2D_PART;
 }
 
-uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part)
+uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d)
 {
-    const uint32_t flags = s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
+    /* the true whole compose owed: due by age, or now that nothing changes (a still picture would keep
+     * a wrong pixel until something moved) */
+    const int refresh = run->owed && (s->idle || run->owed_age + 1u >= KHDAYS_DIRTY2D_FULL_EVERY);
+    const uint32_t flags = !refresh && s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
                                    run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
                                ? 1u
                                : 0u;
     /* hd_2d_reuse's whole compose (its flag off while it is on) composes every dot: done in part, the
      * dots it kept wrongly outside the rectangle would never be composed again */
     const int reuse_whole = s->reuse && !flags;
-    *part = s->clean && s->dirty && !s->bands && !reuse_whole && run->part_ok && run->part_scale == s->scale &&
-            run->part_sig == s->sig && run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+    *part = !refresh && s->clean && s->dirty && !s->bands && !reuse_whole && run->part_ok &&
+            run->part_scale == s->scale && run->part_sig == s->sig &&
+            run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+    *keep3d = s->keep3d && !refresh;
     run->reuse_ok = s->clean;
     run->reuse_scale = s->scale;
     run->reuse_age = flags ? run->reuse_age + 1u : 0u;
@@ -359,5 +364,19 @@ uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, 
     run->part_scale = s->scale;
     run->part_sig = s->sig;
     run->part_age = *part ? run->part_age + 1u : 0u;
+    if (flags || *part) {
+        run->owed_age = run->owed ? run->owed_age + 1u : 0u;
+        run->owed = 1;
+    } else if (!*keep3d) {
+        run->owed = 0; /* every dot composed: nothing kept */
+        run->owed_age = 0u;
+    } else if (run->owed) {
+        ++run->owed_age;
+    }
     return flags;
+}
+
+int khdays_dirty2d_owed(const KhdaysDirty2dRun *run)
+{
+    return run->owed;
 }

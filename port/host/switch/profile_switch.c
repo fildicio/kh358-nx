@@ -177,6 +177,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* mod_weld: a mod's meshes as the loader builds them (unwelded) until the Switch tries the weld */
     0,   /* room_preload_first: the archive's order, started at once, until the Switch tries the settled order */
     0,   /* gpu_front_to_back: the opaque draws in the list's order until the Switch tries them nearest-first */
+    0,   /* hd_layer_bias: no depth bias, as before, until the Switch shows the floor steady with it */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -296,6 +297,7 @@ static const char settings_default_file[] =
     "empty_fallback = off   # on: a mod's model file with no meshes in it leaves the game's own model drawn; off: it replaces the game's with nothing (a world the same mod replaces draws its grey stand-in otherwise)\n"
     "mod_lod = off          # off: a mod's models as they are built; 75 or 50: each skinned mesh simplified to that percent of its triangles at load (less CPU skinning in heavy scenes; borders, seams and cuffs hold). Rooms' and static meshes are never simplified\n"
     "mod_weld = off         # on: each mod mesh's identical vertices merged into one when the model loads (lossless: every triangle draws exactly as before; ~3x fewer vertices to skin and keep in GPU memory, Twilight Town's rooms included); off: the meshes as the loader builds them\n"
+    "hd_layer_bias = off    # on: a mod's blend layers (vertex alpha, laid on a floor) drawn a hair nearer, so they stop z-fighting the floor under them (test: floor steady, no flicker?); off: as before\n"
     "room_prefetch = off    # on: a mod model's PNG with a .kbc beside it is not decoded when the model loads (only where the .kbc is not taken): rooms build faster; off: every PNG decoded\n"
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
@@ -711,6 +713,8 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
+    } else if (strcasecmp(key, "hd_layer_bias") == 0) {
+        read_switch(key, value, &settings.hd_layer_bias);
     } else if (strcasecmp(key, "room_prefetch") == 0) {
         read_switch(key, value, &settings.room_prefetch);
     } else if (strcasecmp(key, "gpu_skin_static") == 0) {
@@ -952,7 +956,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -961,7 +965,8 @@ void khdays_switch_settings_load(void)
                     settings.frame_gen ? "on" : "off", settings.frame_gen_dump ? "on" : "off",
                     settings.frame_gen_lean ? "on" : "off",
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
-                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off");
+                    settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
+                    settings.hd_layer_bias ? "on" : "off");
     }
     free(text);
 }

@@ -5,14 +5,19 @@
  *     colour match the compose before's is kept (bit 2), its other places not compared;
  *   - hd_2d_dirty: the 3D-only dots pass over the screen (the 3D changed), then the rectangle's dots pass
  *     (reuse off), then the pixels pass over the rectangle (or the screen, after the 3D-only pass).
- * Every frame changes the 2D in a small rectangle (a dialogue's text and fades), some a place other than
- * the first (reuse's blind spot), some the 3D's bits too. The claim: a pixel left wrong is right again
- * within KHDAYS_DIRTY2D_FULL_EVERY composes -- hd_2d_reuse's bound.
+ *   - engine A's 2D unchanged: the 3D-only form (part bit 27) over the screen, then the pixels pass;
+ *   - nothing changed: no compose at all (engine_same), unless a true whole compose is owed.
+ * Busy stretches change the 2D in a small rectangle (a dialogue's text and fades), some a place other than
+ * the first (reuse's blind spot), some the 3D's bits too; still stretches (the player standing) change only
+ * the 3D's bits, or nothing. The claim: a pixel left wrong is right again within
+ * KHDAYS_DIRTY2D_FULL_EVERY composes -- hd_2d_reuse's bound -- and at the latest the frame after the
+ * picture goes still.
  *
  *     cc -O2 -std=c11 -I port/host/switch -o dirty2d_run_test tools/tests/dirty2d_run_test.c \
  *        port/host/switch/dirty2d.c -lm
  *     ./dirty2d_run_test            # PASS
- *     ./dirty2d_run_test sabotage   # the plan before the fix (reuse's whole compose done in part): caught
+ *     ./dirty2d_run_test sabotage   # reuse's whole compose done in part (the runs apart): caught
+ *     ./dirty2d_run_test sabotage2  # bit 27 kept through the whole compose, a still picture skipped: caught
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -40,9 +45,11 @@ static uint32_t t_verdict[DH][DW], t_bits[DH][DW], t_place[DH][DW][PLACES];
 static uint32_t pre_v[DH][DW], pre_c6[DH][DW], out[DH][DW][PLACES];
 static int wrong_for[DH][DW];
 
-/* the plan before the fix, compose2d_deko3d.c as it was: the two runs apart */
-static uint32_t old_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part)
+/* the first plan, compose2d_deko3d.c as it was: the two runs apart */
+static uint32_t old_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d)
 {
+    *keep3d = s->keep3d;
+    run->owed = 0;
     const uint32_t flags = s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
                                    run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
                                ? 1u
@@ -52,6 +59,28 @@ static uint32_t old_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int 
     run->reuse_age = flags ? run->reuse_age + 1u : 0u;
     *part = s->clean && s->dirty && !s->bands && run->part_ok && run->part_scale == s->scale &&
             run->part_sig == s->sig && run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+    run->part_ok = s->clean;
+    run->part_scale = s->scale;
+    run->part_sig = s->sig;
+    run->part_age = *part ? run->part_age + 1u : 0u;
+    return flags;
+}
+
+/* the second (e197940d): reuse's whole compose never in part, but bit 27 left on and a still picture skipped */
+static uint32_t old_step2(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d)
+{
+    const uint32_t flags = s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
+                                   run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
+                               ? 1u
+                               : 0u;
+    *part = s->clean && s->dirty && !s->bands && !(s->reuse && !flags) && run->part_ok &&
+            run->part_scale == s->scale && run->part_sig == s->sig &&
+            run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+    *keep3d = s->keep3d;
+    run->owed = 0;
+    run->reuse_ok = s->clean;
+    run->reuse_scale = s->scale;
+    run->reuse_age = flags ? run->reuse_age + 1u : 0u;
     run->part_ok = s->clean;
     run->part_scale = s->scale;
     run->part_sig = s->sig;
@@ -92,7 +121,7 @@ static void pixel_pass(int x, int y)
 static int run(int sabotage, int frames, int verbose)
 {
     KhdaysDirty2dRun r;
-    int worst = 0, parts = 0, wholes = 0;
+    int worst = 0, parts = 0, wholes = 0, still3d = 0, skipped = 0;
     memset(&r, 0, sizeof(r));
     rnd_state = 7u;
     for (int y = 0; y < DH; ++y) {
@@ -109,11 +138,13 @@ static int run(int sabotage, int frames, int verbose)
         }
     }
     for (int f = 0; f < frames; ++f) {
+        /* 40 frames busy, then 40 still: of those, the first half the 3D moving, the rest nothing */
+        const int phase = f % 80, still = phase >= 40, only3d = still && phase < 60;
         /* the 2D changes in a rectangle: some dots' first place, some only another place */
         const int x0 = (int)rn(DW / 8) * 8, y0 = (int)rn(DH / 8) * 8, wide = 8 + (int)rn(2) * 8;
         const int x1 = x0 + wide > DW ? DW : x0 + wide;
         const int y1 = y0 + 8;
-        for (int c = 0; c < 6; ++c) {
+        for (int c = 0; c < (still ? 0 : 6); ++c) {
             const int x = x0 + (int)rn((uint32_t)(x1 - x0)), y = y0 + (int)rn((uint32_t)(y1 - y0));
             if (t_verdict[y][x] == PRE_EACH) {
                 t_place[y][x][rn(2) ? 0 : 1 + rn(PLACES - 1)] = 1u + rn(1000);
@@ -125,15 +156,23 @@ static int run(int sabotage, int frames, int verbose)
             }
         }
         /* now and then the 3D's bits move under some dots too */
-        const int moved3d = rn(4) == 0;
+        const int moved3d = only3d || (!still && rn(4) == 0);
         if (moved3d) {
             for (int c = 0; c < 20; ++c) {
                 t_bits[rn(DH)][rn(DW)] = rn(64);
             }
         }
-        const KhdaysDirty2dStep s = {1, 1, 1, 0, N, 0x40u, rn(10) == 0 ? DIRTY2D_HEAD : DIRTY2D_PART};
-        int part;
-        const uint32_t flags = sabotage ? old_step(&r, &s, &part) : khdays_dirty2d_step(&r, &s, &part);
+        /* nothing changed: engine_same skips the compose, unless one is owed (compose2d_deko3d.c's idle) */
+        const int idle = still && !only3d;
+        if (idle && (sabotage || !khdays_dirty2d_owed(&r))) {
+            ++skipped;
+        } else {
+        const KhdaysDirty2dStep s = {1, 1, 1, 0, N, 0x40u, rn(10) == 0 ? DIRTY2D_HEAD : DIRTY2D_PART,
+                                     still, idle};
+        int part, keep3d;
+        const uint32_t flags = sabotage == 1   ? old_step(&r, &s, &part, &keep3d)
+                               : sabotage == 2 ? old_step2(&r, &s, &part, &keep3d)
+                                               : khdays_dirty2d_step(&r, &s, &part, &keep3d);
         if (part) {
             ++parts;
             for (int y = 0; y < DH; ++y) {
@@ -155,9 +194,14 @@ static int run(int sabotage, int frames, int verbose)
             }
         } else {
             ++wholes;
+            still3d += keep3d;
             for (int y = 0; y < DH; ++y) {
                 for (int x = 0; x < DW; ++x) {
-                    dot_pass(x, y, flags);
+                    if (keep3d) {
+                        dot_pass_3d_only(x, y); /* the 2D the compose before's: bit 27 */
+                    } else {
+                        dot_pass(x, y, flags);
+                    }
                 }
             }
             for (int y = 0; y < DH; ++y) {
@@ -165,6 +209,7 @@ static int run(int sabotage, int frames, int verbose)
                     pixel_pass(x, y);
                 }
             }
+        }
         }
         for (int y = 0; y < DH; ++y) {
             for (int x = 0; x < DW; ++x) {
@@ -177,18 +222,18 @@ static int run(int sabotage, int frames, int verbose)
         }
     }
     if (verbose) {
-        printf("%s: %d frames (%d in part, %d whole): a pixel wrong for at most %d composes in a row "
-               "(bound %u)\n",
-               sabotage ? "the plan before the fix" : "khdays_dirty2d_step", frames, parts, wholes, worst,
-               KHDAYS_DIRTY2D_FULL_EVERY);
+        printf("%s: %d frames (%d in part, %d whole of which %d by bit 27, %d skipped): a pixel wrong for "
+               "at most %d frames in a row (bound %u)\n",
+               sabotage == 1 ? "the first plan" : sabotage == 2 ? "e197940d's plan" : "khdays_dirty2d_step",
+               frames, parts, wholes, still3d, skipped, worst, KHDAYS_DIRTY2D_FULL_EVERY);
     }
     return worst > (int)KHDAYS_DIRTY2D_FULL_EVERY;
 }
 
 int main(int argc, char **argv)
 {
-    if (argc > 1 && strcmp(argv[1], "sabotage") == 0) {
-        const int failed = run(1, 2000, 1);
+    if (argc > 1 && (strcmp(argv[1], "sabotage") == 0 || strcmp(argv[1], "sabotage2") == 0)) {
+        const int failed = run(strcmp(argv[1], "sabotage") == 0 ? 1 : 2, 2000, 1);
         printf("%s\n", failed ? "SABOTAGE CAUGHT" : "SABOTAGE MISSED");
         return failed ? 0 : 1;
     }

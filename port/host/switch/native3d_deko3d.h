@@ -72,6 +72,8 @@ int khdays_native3d_nx_draws(void);
 
 /* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
 extern int khdays_native3d_nx_once;
+/* ... and its draws gpu_front_to_back sorted to a nearer place (the timing line: how many the sort moved). */
+extern int khdays_native3d_nx_sorted;
 /* ... and its polygons drawn in two passes (opaque, then translucent pixels) before hd_3d_once. */
 extern int khdays_native3d_nx_runs;
 extern int khdays_native3d_nx_fail_line; /* the line in native3d_deko3d.c of the last failed prepare */

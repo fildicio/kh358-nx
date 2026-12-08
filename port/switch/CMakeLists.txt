@@ -678,6 +678,7 @@ add_executable(khdays_nro
     ../host/switch/raster3d_deko3d.c
     ../host/switch/onescreen_deko3d.c
     ../host/switch/native3d_deko3d.c
+    ../host/switch/native3d_sort.c
     ../host/switch/skin_deko3d.c
     ../host/switch/compose2d_deko3d.c
     ../host/switch/dirty2d.c

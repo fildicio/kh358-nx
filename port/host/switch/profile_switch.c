@@ -176,6 +176,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* room_cache: every model file parsed at each load, as before, until the Switch tries its .kmc */
     0,   /* mod_weld: a mod's meshes as the loader builds them (unwelded) until the Switch tries the weld */
     0,   /* room_preload_first: the archive's order, started at once, until the Switch tries the settled order */
+    0,   /* gpu_front_to_back: the opaque draws in the list's order until the Switch tries them nearest-first */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -351,7 +352,8 @@ static const char settings_default_file[] =
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
-    "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n";
+    "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
+    "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -787,6 +789,8 @@ static void read_setting(const char *key, char *value)
             log_present("settings: upscale \"%s\" is not fsr or linear; kept %s", value,
                         settings.upscale ? "fsr" : "linear");
         }
+    } else if (strcasecmp(key, "gpu_front_to_back") == 0) {
+        read_switch(key, value, &settings.gpu_front_to_back);
     } else {
         log_present("settings: \"%s\" is not understood by this version; kept as it is", key);
     }
@@ -901,9 +905,10 @@ void khdays_switch_settings_load(void)
                     settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
                     settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
                     settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
-        log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s native3d=%s fast_clocks=%s session_log=%s",
+        log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s native3d=%s gpu_front_to_back=%s fast_clocks=%s session_log=%s",
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
-                    settings.native3d ? "on" : "off", settings.fast_clocks ? "on" : "off",
+                    settings.native3d ? "on" : "off", settings.gpu_front_to_back ? "on" : "off",
+                    settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
         log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s hd_rgb16=%s gpu2d_split=%s gpu2d_screen_rows=%s gpu2d_hoists=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",

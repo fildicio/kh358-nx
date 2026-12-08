@@ -259,6 +259,10 @@ typedef struct {
     int room_preload_first; /* 1 (with room_preload): the entered room's siblings queued first, then the smallest
                              * read first, and none started until 1 s after the world's entry or the game's own
                              * build (room_preload.cpp); 0: the archive's order, started at once */
+    int gpu_front_to_back; /* native3d: 1 the picture's opaque draws sorted nearest-first (the depth test
+                            * settles those alone, so the picture cannot change -- native3d_sort.c) so the
+                            * GPU's early depth test rejects what the nearer ones already cover instead of
+                            * shading every overlapping room piece; 0: the list's order */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

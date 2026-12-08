@@ -477,6 +477,7 @@ static void give_up(const char *why)
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
+    uint64_t sorted_draws; /* gpu_front_to_back: the draws the sort moved to a nearer place */
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
     uint64_t skip_frames; /* hd_3d_clip_tiles = skip: frames whose clip volumes were left out */
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
@@ -953,6 +954,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.native_polys += (uint64_t)(drawn_natively - late_polys);
     timing.late_polys += (uint64_t)late_polys;
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
+    timing.sorted_draws += native ? (uint64_t)khdays_native3d_nx_sorted : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
     timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
     verts_at = ALIGN(poly_bytes, 0x100u);
@@ -1304,10 +1306,13 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
         log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
-                    "in %llu draws, %llu of %llu two-pass drawn once, %llu sequences after it), %llu tile entries",
+                    "in %llu draws, gpu_front_to_back %llu sorted nearest-first, %llu of %llu two-pass drawn once, "
+                    "%llu sequences after it), %llu tile entries",
                     ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.overlap), ms_each(timing.gpu),
                     ms_each(timing.back), timing.polys, (unsigned long long)(timing.native_polys / 300u),
-                    (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.once_polys / 300u),
+                    (unsigned long long)(timing.native_draws / 300u),
+                    (unsigned long long)(timing.sorted_draws / 300u),
+                    (unsigned long long)(timing.once_polys / 300u),
                     (unsigned long long)(timing.run_polys / 300u),
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));

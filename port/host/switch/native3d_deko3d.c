@@ -24,6 +24,7 @@
                        * shaders decode them; no HD_WORD, so hd_bc_word stays out) */
 #include "../../shaders/bc_decode.hlsli"
 #undef uint
+#include "native3d_sort.h"
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
@@ -87,36 +88,6 @@ typedef struct Params {
     uint32_t toon[16];
 } Params;
 
-/* gpu_native3d.c's keys, outputs and draws (it says what each is). */
-enum { DEPTH_LESS, DEPTH_EQUAL, DEPTH_ALWAYS };
-enum {
-    STENCIL_OPAQUE,
-    STENCIL_SAME_ID,
-    STENCIL_ANY_ID,
-    STENCIL_MASK,
-    STENCIL_SHADOW_PRE,
-    STENCIL_SHADOW,
-    STENCIL_EFFECT,
-    STENCIL_SECOND /* STENCIL_SAME_ID's, a two-pass polygon's translucent draw (hd_3d_early's) */
-};
-enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EFFECT_REPLACE, EFFECT_DEPTH_ONLY };
-#define OUT_FIRST 1
-#define OUT_FOG 2
-#define OUT_IDS 4
-#define OUT_DEPTH 8
-#define OUTPUTS 16
-#define KEY(depth, write, stencil, blending, outputs, z)                                                               \
-    ((depth) | (write) << 2 | (stencil) << 3 | (blending) << 6 | (outputs) << 7 | (z) << 11)
-#define EFFECT_KEY(key, effect) ((key) | (effect) << 12)
-#define KEY_HD (1 << 16)     /* hd_3d_slim: a polygon native3d_hd.hlsl draws as native3d.hlsl would */
-#define KEY_SECOND (1 << 17) /* a mod's two-pass polygon's translucent draw (STENCIL_ANY_ID): hd_3d_early's too */
-#define KEY_DS (1 << 18)     /* hd_3d_slim_ds: KEY_HD's kind of polygon without a replacement (native3d_ds_slim.hlsl) */
-#define KEY_WRAP_REPEAT (1 << 19) /* hd_3d_ds_wrap: a KEY_DS polygon repeating both ways, flipping neither */
-#define KEY_WRAP_CLAMP (1 << 20)  /* hd_3d_ds_wrap: a KEY_DS polygon clamped both ways */
-#define CLEAR_MASKS (-1)
-#define CLEAR_TRANSLUCENT (-2)
-#define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
-
 static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
                                                DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
                                                DkImageFormat_RGBA8_Unorm, DkImageFormat_R32_Float};
@@ -156,14 +127,6 @@ static struct {
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
 } n3;
 
-typedef struct Draw {
-    uint32_t first, count; /* corners */
-    int key;               /* the polygon state's, or CLEAR_* */
-    uint8_t reference;     /* the stencil's */
-    uint8_t alone;         /* no other polygon joins it */
-    uint8_t skinned;       /* KHDAYS_G3D_SKINNED's polygons: their rows are the skin output's (its arena
-                            * bound as the vertices while they draw, record below), not the list's */
-} Draw;
 static uint32_t *corners;
 static uint32_t corner_count, corner_room;
 static Draw *draws;
@@ -570,12 +533,14 @@ static Draw *new_draw(int key, uint8_t reference, int alone, int skinned)
     d->reference = reference;
     d->alone = (uint8_t)alone;
     d->skinned = (uint8_t)skinned;
+    d->zmin = 1e30f; /* gpu_front_to_back: the first polygon added sets it (a clear's stays: never sorted) */
     return d;
 }
 
 enum { PIXELS_ALL, PIXELS_OPAQUE, PIXELS_TRANSLUCENT };
 
-static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key, uint8_t reference, int alone)
+static int add_polygon(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int index, int pixels, int key,
+                       uint8_t reference, int alone)
 {
     const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
     const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
@@ -587,6 +552,16 @@ static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key
         d = new_draw(key, reference, alone, skinned);
         if (d == NULL) {
             return fail_here(__LINE__);
+        }
+    }
+    if (!skinned) {
+        /* gpu_front_to_back: the draw's nearest corner (z / w, the GPU's depth of it before the test);
+         * a skinned draw's rows are the kernel's, not read here, so it is never sorted */
+        for (int k = 0; k < p->count; ++k) {
+            const float z = list->verts[p->first + k].z;
+            if (z < d->zmin) {
+                d->zmin = z;
+            }
         }
     }
     for (int k = 1; k + 1 < p->count; ++k) {
@@ -618,6 +593,7 @@ static int opaque_room;
 static int said_not; /* the not-opaque replacements logged */
 static int rescans;  /* changed replacements looked at again */
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
+int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
 
 static int opaque_replacement(int32_t id)
 {
@@ -803,7 +779,8 @@ static int flush_run(const KhdaysG3dList *list)
     khdays_native3d_nx_runs += run_count;
     for (int k = 0; k < run_count; ++k) {
         const int index = run[k] & ~RUN_ONCE;
-        if (!add_polygon(&list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
+        if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference,
+                         0)) {
             return fail_here(__LINE__);
         }
     }
@@ -812,7 +789,7 @@ static int flush_run(const KhdaysG3dList *list)
             ++khdays_native3d_nx_once;
             continue;
         }
-        if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
+        if (!add_polygon(list, &list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
                          run_translucent_reference, 0)) {
             return fail_here(__LINE__);
         }
@@ -992,6 +969,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     run_count = 0;
     khdays_native3d_nx_once = 0;
     khdays_native3d_nx_runs = 0;
+    khdays_native3d_nx_sorted = 0;
     /* the ds slots' words a polygon each (native3d_hd.hlsl reads them by the polygon's index): room for
      * every polygon, the ones past `count`'s split included (a KHDAYS_G3D_SKINNED one draws natively
      * wherever the sort left it) */
@@ -1079,7 +1057,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             if (run_count > 0 && !flush_run(list)) {
                 return fail_here(__LINE__);
             }
-            if (!add_polygon(p, i, PIXELS_ALL,
+            if (!add_polygon(list, p, i, PIXELS_ALL,
                              EFFECT_KEY(KEY(effect_depth, effect_write, STENCIL_EFFECT, blending, out, zbuffer),
                                         effect_blend(p)),
                              0, 0)) {
@@ -1111,7 +1089,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                 return fail_here(__LINE__);
             }
             masks = 1;
-            if (!add_polygon(p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80, 0)) {
+            if (!add_polygon(list, p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80,
+                            0)) {
                 return fail_here(__LINE__);
             }
             continue;
@@ -1124,14 +1103,14 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             markers = 1;
         }
         if (mode == 3u) {
-            ok = add_polygon(p, i, PIXELS_ALL, KEY(DEPTH_ALWAYS, 0, STENCIL_SHADOW_PRE, blending, out, z),
+            ok = add_polygon(list, p, i, PIXELS_ALL, KEY(DEPTH_ALWAYS, 0, STENCIL_SHADOW_PRE, blending, out, z),
                              (uint8_t)(0x80u | id), 1) &&
-                 add_polygon(p, i, PIXELS_ALL, KEY(depth_test, write_translucent, STENCIL_SHADOW, blending, out, z),
+                 add_polygon(list, p, i, PIXELS_ALL, KEY(depth_test, write_translucent, STENCIL_SHADOW, blending, out, z),
                              (uint8_t)(0xc0u | id), 1);
         } else if (alpha > 0u && alpha < 31u) {
-            ok = add_polygon(p, i, PIXELS_ALL, translucent_key, (uint8_t)(0x40u | id), 0);
+            ok = add_polygon(list, p, i, PIXELS_ALL, translucent_key, (uint8_t)(0x40u | id), 0);
         } else {
-            ok = add_polygon(p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
+            ok = add_polygon(list, p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
         }
         if (!ok) {
             return fail_here(__LINE__);
@@ -1139,6 +1118,12 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     }
     if (run_count > 0 && !flush_run(list)) {
         return fail_here(__LINE__);
+    }
+    /* gpu_front_to_back: the picture's opaque draws nearest-first (native3d_sort.c: the same pixels, the
+     * depth test settles them alone; the nearer ones drawn first, the GPU's early test then rejects what
+     * they cover instead of shading every overlapping room piece) */
+    if (khdays_switch_settings()->gpu_front_to_back) {
+        khdays_native3d_nx_sorted += khdays_native3d_sort_front_to_back(draws, draw_count);
     }
     if (lines > 0 && !said) {
         said = 1;

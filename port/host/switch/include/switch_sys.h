@@ -270,6 +270,9 @@ typedef struct {
     int room_early;       /* 1: the first room a scene's HD video or a world's read led to, learned once
                              * (sdmc:/switch/khdays/room_early.txt), built from that moment on (room_preload.cpp);
                              * 0: built when the game first draws it */
+    int gpu_overlap;      /* 1 (with hd_pipeline): the next frame's 2D and 3D are queued while the last picture still
+                             * draws (their queues wait its fence on the GPU; the HD sync waits it on the CPU only before
+                             * a write the picture reads: overlap_switch.h); 0: the CPU waits the picture first */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

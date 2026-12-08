@@ -19,6 +19,7 @@ int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "kh2_sequence_comp_dksh.h"
 
 #include <switch.h>
@@ -1506,6 +1507,7 @@ void khdays_sequence_nx_gpu(const KhdaysFramePackage *p)
             dkCmdBufDispatchCompute(gq.cmdbuf, (gq.w[k] + 7u) >> 3, (gq.h[k] + 7u) >> 3, 1);
         }
         dkCmdBufBarrier(gq.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
+        khdays_overlap_guard_all(); /* gpu_overlap: the last picture may read the HD places drawn here */
         dkQueueSubmitCommands(gq.queue, dkCmdBufFinishList(gq.cmdbuf));
         dkQueueWaitIdle(gq.queue); /* the 2D's and the 3D's queues read the pictures next */
         gpu_drawn += gq.n;

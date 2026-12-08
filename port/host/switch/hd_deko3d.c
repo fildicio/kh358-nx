@@ -9,6 +9,7 @@
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 
 #include <switch.h>
 
@@ -161,6 +162,7 @@ static void write_entry(uint32_t id)
     const int p = !out && fmts[id] == 2;
     const uint32_t bc = !out && fmts[id] >= 8 ? (fmts[id] == 8 ? 2u : 3u) : 0u;
     uint32_t *entry = table() + id * 4u;
+    khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read this entry */
     /* hd_rgb16: a packed picture's entry holds the first texel's SLOTS (its word * 2), the format
      * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0), and
      * a BC one's (hd_bc) its first block's word with the format 2 (BC1) or 3 (BC3) there
@@ -207,6 +209,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     const uint32_t bytes = w * h * 4u;
     const uint32_t smaller = slots_of(id, r) * 4u - bytes; /* the smaller copies' RGBA8 bytes */
     const int p = fmts[id] == 2;
+    khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
     ++hd.changes;
     ++fills[id];
     khdays_textures_read_begin((int)id);
@@ -322,6 +325,7 @@ static uint64_t place_wanted(uint32_t entries)
 /* Every picture off the GPU (a block made again, or emptied). */
 static void forget_all(uint32_t entries)
 {
+    khdays_overlap_guard_all(); /* gpu_overlap: every entry and the white word rewritten */
     ++hd.changes;
     ++hd.layout;
     for (uint32_t id = 0; id < entries; ++id) {
@@ -341,6 +345,7 @@ static int make_block(uint32_t words)
         return 0;
     }
     if (hd.block != NULL) {
+        khdays_overlap_guard_all(); /* gpu_overlap: the picture still drawing reads the old block */
         dkMemBlockDestroy(hd.block);
     }
     hd.block = block;

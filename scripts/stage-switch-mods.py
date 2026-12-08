@@ -164,9 +164,15 @@ def stage_twilight_town():
             shutil.copytree(src / folder, dest / folder, dirs_exist_ok=True,
                             ignore=shutil.ignore_patterns(".DS_Store", "._*"))
     print(f"{name}: files/ + graphics/ copied (studio/ left out)")
-    pngs = sorted(p for p in (dest / "graphics").rglob("*.png") if p.parent.name == "mdl")
+    compress_model_textures(dest, name)
+
+
+def compress_model_textures(dest: Path, name: str):
+    """A mod's 3D model textures (every **/mdl/*.png, the glTF models' own) as .kbc beside their PNGs:
+    model_load.cpp takes a .kbc for any model material when hd_bc is on (the 2D pictures have no BC path)."""
+    pngs = sorted(p for p in dest.rglob("*.png") if p.parent.name == "mdl")
     if not pngs:
-        print(f"{name}: no graphics/**/mdl/*.png to compress")
+        print(f"{name}: no **/mdl/*.png to compress")
         return
     from concurrent.futures import ProcessPoolExecutor
 
@@ -362,6 +368,7 @@ def stage_keyblades():
     print("HD Keyblades: copied")
     compact_models(dest, "HD Keyblades", KEYBLADE_SIMPLIFY)
     shrink_textures(dest, "HD Keyblades", KEYBLADE_TEXTURE)
+    compress_model_textures(dest, "HD Keyblades")
 
 
 def stage_hd_pack():
@@ -399,6 +406,7 @@ def main():
     stage_twilight_town()
     stage_hd_pack()
     compact_models(OUT / "HD PACK", "HD PACK")
+    compress_model_textures(OUT / "HD PACK", "HD PACK")
     stage_keyblades()
     print(f"Staged in {OUT}")
     if args.sd:

@@ -228,6 +228,9 @@ typedef struct {
     int gpu_skin_guard;   /* [graphics] gpu_skin_guard: 1 (with gpu_skinning) an opaque mod triangle crossing the
                              view's sides, in front of the camera, takes the kernel's rows (the hardware clips it)
                              instead of the CPU's clip; 0: the CPU clips it, as always */
+    int gpu_skin_chunks;  /* [graphics] gpu_skin_chunks: 1 (with gpu_skin_partial) a one-joint mesh's runs of
+                             triangles whose box lies past a view side are left out before their corners are
+                             placed (model_parts.h Mesh::chunks); 0: every corner placed */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

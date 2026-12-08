@@ -219,6 +219,15 @@ struct Mesh {
     std::vector<JointBox> joint_boxes;
     bool weights_ok = true;
     std::uint32_t drawn_triangles = 0;
+    // a boxed mesh's triangles in runs of kChunkTriangles in drawing order (box_meshes, big meshes only), each
+    // with the box round its corners in box_joint's space: gpu_skin_chunks leaves a run whose box lies wholly
+    // past a view side out before its corners are placed (models.cpp's partial path)
+    static constexpr std::uint32_t kChunkTriangles = 64;
+    struct Chunk {
+        std::uint32_t first = 0, count = 0; /* its triangles */
+        std::array<float, 3> low{0.0F, 0.0F, 0.0F}, high{0.0F, 0.0F, 0.0F};
+    };
+    std::vector<Chunk> chunks;
 };
 
 // A mod's character with a skeleton of its own (runtime/characters): each node's translation, rotation (x y z w)
@@ -1523,5 +1532,11 @@ template <typename Pose> void bend_spine(const Model &m, const Pose &pose)
     }
     repose();
 }
+
+// gpu_skin_chunks (models.cpp): each of a boxed mesh's chunks tested against the view under its joint's
+// matrix s and proj; need[v] 1 for a vertex a chunk reaching into the view uses, past[v] the sides of the
+// chunks wholly past one that use it (OR'd). Returns how many chunks were left out.
+unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side_x, float side_y,
+                     std::vector<unsigned char> &need, std::vector<unsigned char> &past);
 
 } // namespace khdays::model_parts

@@ -1314,6 +1314,24 @@ void box_meshes(Model &model)
                 }
             }
         }
+        mesh.chunks.clear();
+        if (mesh.boxed && mesh.indices.size() / 3 >= 4 * Mesh::kChunkTriangles) {
+            const std::uint32_t triangles = static_cast<std::uint32_t>(mesh.indices.size() / 3);
+            for (std::uint32_t first = 0; first < triangles; first += Mesh::kChunkTriangles) {
+                Mesh::Chunk chunk;
+                chunk.first = first;
+                chunk.count = std::min(Mesh::kChunkTriangles, triangles - first);
+                chunk.low = chunk.high = mesh.vertices[mesh.indices[first * 3]].position;
+                for (std::uint32_t i = first * 3; i < (first + chunk.count) * 3; ++i) {
+                    const auto &p = mesh.vertices[mesh.indices[i]].position;
+                    for (std::size_t c = 0; c < 3; ++c) {
+                        chunk.low[c] = std::fmin(chunk.low[c], p[c]);
+                        chunk.high[c] = std::fmax(chunk.high[c], p[c]);
+                    }
+                }
+                mesh.chunks.push_back(chunk);
+            }
+        }
         mesh.drawn_triangles = 0;
         for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
             uint32_t attr = 0;

@@ -223,6 +223,45 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
 // guard (gpu_skin_guard, an opaque mesh): the guard band's predicate instead (khdays_g3d_mod_skinned_guarded):
 // the hardware clips what reaches past the sides, a triangle wholly past one is recorded where the CPU would
 // skip it (both take its one place in the ordinal stream) and the hardware draws nothing of it.
+// The view sides a box (low..high under s, then proj) lies wholly past, a bit each (khdays_g3d_mod_past_sides);
+// 0 when it reaches into the view. Every point of the box is a convex mix of its corners, so a side all eight
+// corners lie past is a side every vertex inside lies past.
+static unsigned box_past_sides(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                               const std::array<float, 3> &high, float side_x, float side_y)
+{
+    unsigned past = 0xfu;
+    for (std::size_t c = 0; c < 8 && past != 0; ++c) {
+        const auto p = point(s, {(c & 1) != 0 ? high[0] : low[0], (c & 2) != 0 ? high[1] : low[1],
+                                 (c & 4) != 0 ? high[2] : low[2]});
+        past &= khdays_g3d_mod_past_sides(proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
+                                          proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
+                                          proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15], side_x, side_y);
+    }
+    return past;
+}
+
+unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side_x, float side_y,
+                     std::vector<unsigned char> &need, std::vector<unsigned char> &past)
+{
+    unsigned left = 0;
+    need.assign(mesh.vertices.size(), 0);
+    past.assign(mesh.vertices.size(), 0);
+    for (const Mesh::Chunk &chunk : mesh.chunks) {
+        const unsigned sides = box_past_sides(s, proj, chunk.low, chunk.high, side_x, side_y);
+        const std::uint32_t *at = mesh.indices.data() + static_cast<std::size_t>(chunk.first) * 3;
+        const std::uint32_t *end = at + static_cast<std::size_t>(chunk.count) * 3;
+        if (sides == 0) {
+            for (; at < end; ++at)
+                need[*at] = 1;
+        } else {
+            for (; at < end; ++at)
+                past[*at] = static_cast<unsigned char>(past[*at] | sides);
+            ++left;
+        }
+    }
+    return left;
+}
+
 static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
                          float side_x, float side_y, bool guard)
 {
@@ -272,6 +311,7 @@ static struct {
     unsigned partial, partial_rows, partial_polygons, partial_left; /* gpu_skin_partial's meshes and their
                                                                      * triangles' split (kernel rows, CPU
                                                                      * polygons, left out) */
+    unsigned chunks, chunks_left; /* gpu_skin_chunks: the split meshes' runs looked at, and left out by their boxes */
 } gpu_gates;
 
 static void gpu_gate_report(void)
@@ -288,8 +328,9 @@ static void gpu_gate_report(void)
             "unregistered %u, no batch %u, arena %u, memory %u",
             t.sent, t.drew, t.triangles, t.refused, t.ref_args, t.ref_closed, t.ref_unreg, t.ref_batch, t.ref_arena,
             t.ref_memory);
-        say("models: gpu_skin_partial took %u mesh draws: %u triangles kernel rows, %u CPU polygons, %u left out",
-            t.partial, t.partial_rows, t.partial_polygons, t.partial_left);
+        say("models: gpu_skin_partial took %u mesh draws: %u triangles kernel rows, %u CPU polygons, %u left out; "
+            "chunks %u, %u left out by their boxes",
+            t.partial, t.partial_rows, t.partial_polygons, t.partial_left, t.chunks, t.chunks_left);
     }
     gpu_gates = {};
 }
@@ -1379,16 +1420,7 @@ void draw(Model &m)
         // pieces behind and beside the camera)
         if (cull && mesh.boxed) {
             const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
-            unsigned past = 0xfu;
-            for (std::size_t c = 0; c < 8 && past != 0; ++c) {
-                const auto p = point(s, {(c & 1) != 0 ? mesh.box_high[0] : mesh.box_low[0],
-                                         (c & 2) != 0 ? mesh.box_high[1] : mesh.box_low[1],
-                                         (c & 4) != 0 ? mesh.box_high[2] : mesh.box_low[2]});
-                past &= khdays_g3d_mod_past_sides(proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
-                                   proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
-                                   proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15], side_x, side_y);
-            }
-            if (past != 0) {
+            if (box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x, side_y) != 0) {
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
@@ -1480,9 +1512,24 @@ void draw(Model &m)
              * The full rows come after, lazily: only the vertices the crossing triangles use
              * (full_row_one), so a room piece crossing the screen edge pays for its edge alone */
             const unsigned long long sk_at = khdays_phase_start();
+            // gpu_skin_chunks: a run of triangles whose box lies wholly past a side is left out before its
+            // corners are placed. A corner only such runs use takes the sides their boxes lie past (each is
+            // a side it truly lies past: it is inside those boxes), so its triangles are still classified
+            // wholly past a side, with the same skips and ordinal places, and its slim row is never read
+            const bool chunked = cull && mesh.boxed && !mesh.chunks.empty() && khdays_host_gpu_skin_chunks() != 0;
+            static std::vector<unsigned char> chunk_need, chunk_past;
+            if (chunked) {
+                const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+                gpu_gates.chunks_left += mark_chunks(mesh, s, proj, side_x, side_y, chunk_need, chunk_past);
+                gpu_gates.chunks += static_cast<unsigned>(mesh.chunks.size());
+            }
             // each vertex alone: split with the game's helper thread, as the CPU path's place
             const auto slim_past = [&](std::size_t from, std::size_t to) {
                 for (std::size_t i = from; i < to; ++i) {
+                    if (chunked && chunk_need[i] == 0) {
+                        clip_past[i] = chunk_past[i];
+                        continue;
+                    }
                     std::array<float, 3> p{}, nrm{};
                     skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
                     skin_clip(proj, p, clip[i]);

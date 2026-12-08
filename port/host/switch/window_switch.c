@@ -728,6 +728,11 @@ int khdays_host_gpu_skin_guard(void)
     return khdays_switch_settings()->gpu_skin_guard;
 }
 
+int khdays_host_gpu_skin_chunks(void)
+{
+    return khdays_switch_settings()->gpu_skin_chunks;
+}
+
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles)
 {

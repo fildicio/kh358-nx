@@ -95,6 +95,10 @@ int khdays_host_gpu_skin_partial(void);
  * of the camera, within the guard band) may take the kernel's rows (g3d.h khdays_g3d_mod_skinned_guarded).
  * 0 everywhere but the Switch's settings. */
 int khdays_host_gpu_skin_guard(void);
+/* [graphics] gpu_skin_chunks (the Switch's): 1 when a one-joint mod mesh split per triangle (gpu_skin_partial)
+ * leaves out its runs of triangles whose box lies wholly past a view side before placing their vertices on the
+ * CPU (model_parts.h Mesh::chunks). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_chunks(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,

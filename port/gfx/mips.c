@@ -14,6 +14,19 @@ uint32_t khdays_mips_words(uint32_t w, uint32_t h)
     return words;
 }
 
+uint32_t khdays_bc_words(uint32_t w, uint32_t h, uint32_t per)
+{
+    uint32_t words = 0;
+    for (;;) { /* each level's blocks (4x4, partial at the edges) of `per` words: the base first */
+        words += ((w + 3u) / 4u) * ((h + 3u) / 4u) * per;
+        if (w <= 1 && h <= 1) {
+            return words;
+        }
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+}
+
 void khdays_mips_make(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t *out)
 {
     const uint8_t *from = rgba;

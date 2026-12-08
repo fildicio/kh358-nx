@@ -23,8 +23,8 @@ compile_commands.json
 *.suo
 *.swp
 
-# Local game data — never commit
-/data/
+# Local game data — never commit (/data without the slash: the symlink to another checkout too)
+/data
 /roms/
 /assets-extracted/
 /generated/

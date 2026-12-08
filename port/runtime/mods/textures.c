@@ -4,6 +4,7 @@
 #include "textures.h"
 #include "../core/phases.h"
 #include "../../gfx/character_shadow.h"
+#include "../../gfx/mips.h" /* khdays_bc_words: a .kbc's blocks' words */
 #include "names.h"
 #include "../core/origin.h"
 #include "../core/rom.h"
@@ -318,6 +319,100 @@ const KhdaysTextureReplacement *khdays_textures_replacement(int id)
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) ? &entry(id)->texture : NULL;
 }
 
+/* The .kbc a mod has beside `name`'s PNG (scripts/bc_encode.py's container: "KBC1", width, height,
+ * format, flags, then the block words): read into one kept buffer, `info` given the format bit
+ * (KHDAYS_REPLACEMENT_BC1/BC3). NULL when the file cannot be read, `error` saying why. */
+static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *info, const char **error)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t head[20];
+    uint32_t w, h, fmt, words, *out;
+    *error = "no file";
+    if (f == NULL) {
+        return NULL;
+    }
+    if (fread(head, 1, sizeof(head), f) != sizeof(head) || memcmp(head, "KBC1", 4) != 0) {
+        fclose(f);
+        *error = "not a KBC1 file";
+        return NULL;
+    }
+    w = (uint32_t)head[4] | (uint32_t)head[5] << 8 | (uint32_t)head[6] << 16 | (uint32_t)head[7] << 24;
+    h = (uint32_t)head[8] | (uint32_t)head[9] << 8 | (uint32_t)head[10] << 16 | (uint32_t)head[11] << 24;
+    fmt = (uint32_t)head[12] | (uint32_t)head[13] << 8 | (uint32_t)head[14] << 16 | (uint32_t)head[15] << 24;
+    if (w == 0 || w > 16384 || h == 0 || h > 16384 || (fmt != 1 && fmt != 3)) {
+        fclose(f);
+        *error = "bad size or format";
+        return NULL;
+    }
+    words = khdays_bc_words(w, h, fmt == 1 ? 2u : 4u); /* every level's blocks (gfx/mips.h) */
+    out = (uint32_t *)malloc((size_t)words * 4u);
+    if (out == NULL) {
+        fclose(f);
+        *error = "no memory";
+        return NULL;
+    }
+    if (fread(out, 4, words, f) != words) {
+        free(out);
+        fclose(f);
+        *error = "short blocks";
+        return NULL;
+    }
+    fclose(f);
+    *width = (int)w;
+    *height = (int)h;
+    *info = fmt == 1 ? KHDAYS_REPLACEMENT_BC1 : KHDAYS_REPLACEMENT_BC3;
+    return out;
+}
+
+/* The .kbc (hd_bc, KHDAYS_HOST_HD_BC) a mod has for `name`'s texture: graphics/<name>.kbc as the
+ * PNG's own name, else the "<file>/tex/<texture>" one (as the PNG lookup below), registered at the
+ * next index `n`. -1 when there is none or it cannot be read: the PNG is tried then. */
+static int blocks_for(const char *name, u32 param, int n)
+{
+    char relative[200], path[MAX_PATH];
+    const char *error;
+    int width, height, ow, oh;
+    uint32_t info, *words;
+    Replacement *e;
+    snprintf(relative, sizeof(relative), "graphics/%s.kbc", name);
+    if (!khdays_mods_find(relative, path, sizeof(path))) {
+        const char *at = strrchr(name, '@');
+        if (at == NULL || strstr(name, "/tex/") == NULL) {
+            return -1;
+        }
+        snprintf(relative, sizeof(relative), "graphics/%.*s.kbc", (int)(at - name), name);
+        if (!khdays_mods_find(relative, path, sizeof(path))) {
+            return -1;
+        }
+    }
+    words = kbc_read(path, &width, &height, &info, &error);
+    if (words == NULL) {
+        fprintf(stderr, "textures: %s cannot be read (%s): the PNG is tried\n", path, error);
+        return -1;
+    }
+    khdays_tex_size(param, &ow, &oh);
+    if (width % ow != 0 || height % oh != 0 || width / ow != height / oh) {
+        fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path,
+                width, height, ow, oh);
+    }
+    e = new_entry(n, name);
+    if (e == NULL) {
+        fprintf(stderr, "textures: no memory for %s: the game's own is drawn\n", path);
+        free(words);
+        return -1;
+    }
+    e->texture.width = width;
+    e->texture.height = height;
+    e->texture.rgba = (const uint32_t *)words; /* the blocks' words, not texels (BC1/BC3) */
+    e->texture.info = info | KHDAYS_REPLACEMENT_ON_DEMAND;
+    InterlockedExchange(&nreplacements, n + 1);
+    if (trace) {
+        fprintf(stderr, "textures: %s drawn instead from %s (%dx%d, %s)\n", name, path, width, height,
+                (info & KHDAYS_REPLACEMENT_BC1) != 0 ? "BC1" : "BC3");
+    }
+    return n;
+}
+
 /* The replacement a mod has for `name` (mods/<Mod>/graphics/<name>.png),
  * read once. -1 if there is none, or it cannot be read. */
 static int replacement_for(const char *name, u32 param)
@@ -330,6 +425,11 @@ static int replacement_for(const char *name, u32 param)
     const int known = find_entry(name, n);
     if (known >= 0)
         return known;
+    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) != 0) {
+        const int bc = blocks_for(name, param, n);
+        if (bc >= 0)
+            return bc;
+    }
     snprintf(relative, sizeof(relative), "graphics/%s.png", name);
     if (!khdays_mods_find(relative, path, sizeof(path))) {
         /* one for the texture whatever its palette: <file>/tex/<texture>.png */

@@ -8,6 +8,8 @@ RWByteAddressBuffer mask : register(u0, space1);
 cbuffer Params : register(b0, space2) { uint groups, npolys, nverts, entries; };
 #include "g3d_list.hlsli"
 #include "g3d_texels.hlsli"
+#define HD_WORD(byte) hd.Load(byte)
+#include "bc_decode.hlsli"  // a BC replacement's texel decoded (the entry's format bits)
 float edge(float2 a,float2 b,float2 p) { return (b.x-a.x)*(p.y-a.y)-(b.y-a.y)*(p.x-a.x); }
 [numthreads(8,8,1)]
 void cs_main(uint3 id : SV_DispatchThreadID) {
@@ -37,7 +39,8 @@ void cs_main(uint3 id : SV_DispatchThreadID) {
                     const int sw=8<<((p.tex>>20)&7u), sh=8<<((p.tex>>23)&7u);
                     const int x=wrap((int)floor(uv.x*(float)e.y/(float)sw),(int)e.y,p.tex&0x10000u,p.tex&0x40000u);
                     const int y=wrap((int)floor(uv.y*(float)e.z/(float)sh),(int)e.z,p.tex&0x20000u,p.tex&0x80000u);
-                    alpha*=(float)(hd.Load((e.x+(uint)y*e.y+(uint)x)*4u)>>24)/255.0f;
+                    alpha*=(float)(((e.x>>28)>=2u ? hd_bc_word(e.x,e.y,x,y)
+                                                  : hd.Load((e.x+(uint)y*e.y+(uint)x)*4u))>>24)/255.0f;
                 } else alpha*=(float)((texel(p.tex,p.pltt,(int)floor(uv.x),(int)floor(uv.y))>>16)&31u)/31.0f;
             }
             coverage=max(coverage,alpha);

@@ -60,6 +60,8 @@ int khdays_host_frame_scale(void);
 #define KHDAYS_HOST_MOVIES_HD 0x8   /* [video] movies = hd: the player's HD videos */
 #define KHDAYS_HOST_ONE_SCREEN 0x10 /* [video] screens = one */
 #define KHDAYS_HOST_NO_CULLING 0x20 /* [video] culling = off: a mod's models drawn whole */
+#define KHDAYS_HOST_HD_BC 0x40      /* hd_bc: a mod's 3D textures kept as BC1/BC3 blocks (.kbc beside their
+                                     * PNGs), the shaders decoding them (textures.c, bc_decode.hlsli) */
 int khdays_host_graphics_flags(void);
 
 /* GPU skinning (the Switch's [graphics] gpu_skinning, port/host/switch/skin_deko3d.c): a mod model's

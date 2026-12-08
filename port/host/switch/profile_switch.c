@@ -156,6 +156,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* frame_gen_lean: the whole flow on every real picture (off until its hardware test) */
     0,   /* hd_pic_fast: off until its hardware test (on: the picture's walk reads its ground lazily; ab: timed) */
     0,   /* gpu2d_screen_rows: the elements by their screen rows (with gpu2d_split), off until the Switch tries it */
+    0,   /* hd_bc: the mod textures' BC blocks off until the bench measures it (staged .kbc beside the PNGs) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -188,6 +189,7 @@ static const char settings_default_file[] =
     "fast_clocks = off      # off: stock clocks (default). on: CPU 1785, GPU 384, memory 1600 MHz (overclock)\n"
     "hd_graphics = on       # on: the mods' models and textures (KH2 Roxas...); needs gpu3d\n"
     "hd_rgb16 = off         # on: an opaque replacement picture's texels packed two RGB565 per word (half the memory, half its reading); a picture with any transparency stays RGBA8; needs hd_graphics\n"
+    "hd_bc = off            # on: a mod's 3D textures kept compressed as BC1/BC3 blocks (.kbc beside their PNGs) and decoded by the shaders (about a quarter of the memory and reading; needs hd_graphics; without a .kbc the PNG is drawn as before)\n"
     "native3d = on          # on: the GPU's own triangles draw the 3D (faster); off: its compute shader; needs gpu3d\n"
     "hd_picture = off       # on: the GPU draws the picture at 720p handheld, 1080p docked; needs gpu2d and gpu3d\n"
     "hd_scale = 0           # the HD picture's sharpness: 0 the display's (4 handheld, 5 docked), 1..6 your own\n"
@@ -380,6 +382,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_graphics);
     } else if (strcasecmp(key, "hd_rgb16") == 0) {
         read_switch(key, value, &settings.hd_rgb16);
+    } else if (strcasecmp(key, "hd_bc") == 0) {
+        read_switch(key, value, &settings.hd_bc);
     } else if (strcasecmp(key, "hd_picture") == 0) {
         read_switch(key, value, &settings.hd_picture);
     } else if (strcasecmp(key, "hd_scale") == 0) {
@@ -809,14 +813,15 @@ void khdays_switch_settings_load(void)
                     settings.hd_rgb16 ? "on" : "off",
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
                     settings.present60 ? "on" : "off", settings.shape_cache ? "on" : "off",
                     settings.piece_cache ? "on" : "off", settings.key_cache ? "on" : "off",
                     settings.frame_gen ? "on" : "off", settings.frame_gen_dump ? "on" : "off",
-                    settings.frame_gen_lean ? "on" : "off");
+                    settings.frame_gen_lean ? "on" : "off",
+                    settings.hd_bc ? "on" : "off");
     }
     free(text);
 }

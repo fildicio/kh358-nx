@@ -50,6 +50,13 @@ typedef struct KhdaysTextureReplacement {
  * renderer copies them instead of making them as it uploads it. */
 #define KHDAYS_REPLACEMENT_SMALLER 0x40u
 
+/* A 3D texture's texels kept as BC1 (opaque) / BC3 (alpha) blocks' words (scripts/bc_encode.py's .kbc,
+ * stage-switch-mods.py): the base level's blocks then each smaller copy's, 2 or 4 words a block
+ * (gfx/mips.h khdays_bc_words). Read instead of the PNG while hd_bc is on (KHDAYS_HOST_HD_BC), decoded
+ * by the shaders (port/shaders/bc_decode.hlsli) -- the words at `rgba` are the blocks', not RGBA8. */
+#define KHDAYS_REPLACEMENT_BC1 0x80u
+#define KHDAYS_REPLACEMENT_BC3 0x100u
+
 /* A texture from a file's data, as the port draws it, into `rgba` (width x
  * height x 4 bytes, the sizes of `param`): `param` its TEXIMAGE_PARAM (the
  * place is ignored), `texels` its data, `index4x4` a 4x4 texture's palette

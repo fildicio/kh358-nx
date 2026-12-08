@@ -20,6 +20,10 @@
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
 #include "skin_deko3d.h" /* KHDAYS_G3D_SKINNED draws read the kernel's rows (khdays_skin_nx_arena) */
+#define uint uint32_t /* the shader source compiled as C (hd_3d_once's BC scan reads the blocks as the
+                       * shaders decode them; no HD_WORD, so hd_bc_word stays out) */
+#include "../../shaders/bc_decode.hlsli"
+#undef uint
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
@@ -664,7 +668,28 @@ static int opaque_replacement(int32_t id)
         const size_t n = (size_t)r->width * (size_t)r->height;
         size_t clear = 0, between = 0;
         unsigned lowest = 255u;
-        for (size_t k = 0; k < n; ++k) {
+        if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0u) {
+            /* hd_bc: the words are the .kbc's blocks, not texels: each texel's alpha decoded here with the
+             * shaders' own decode (bc_decode.hlsli), the base level as the RGBA8 scan below */
+            const uint32_t *words = r->rgba;
+            const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+            const uint32_t per = (r->info & KHDAYS_REPLACEMENT_BC1) != 0u ? 2u : 4u;
+            const uint32_t across = (w + 3u) / 4u;
+            for (uint32_t by = 0; by < (h + 3u) / 4u; ++by) {
+                for (uint32_t bx = 0; bx < across; ++bx) {
+                    const uint32_t *block = words + ((size_t)by * across + bx) * per;
+                    for (uint32_t ly = 0; ly < 4u && by * 4u + ly < h; ++ly) {
+                        for (uint32_t lx = 0; lx < 4u && bx * 4u + lx < w; ++lx) {
+                            const unsigned a = per == 2u ? bc1_texel(block[0], block[1], lx, ly) >> 24
+                                                         : bc3_alpha(block[0], block[1], lx, ly);
+                            clear += a < 8u;
+                            between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
+                            lowest = a < lowest ? a : lowest;
+                        }
+                    }
+                }
+            }
+        } else for (size_t k = 0; k < n; ++k) {
             const unsigned a = r->rgba[k] >> 24;
             clear += a < 8u;
             between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */

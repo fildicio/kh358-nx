@@ -11,6 +11,10 @@
   skeletons, so it needs no GPU drawing.
 - Roxas Portrait, HUD (data/mods/<name>): graphics mods the Switch draws today -- the KH2 animated HUD
   portraits (docs/KH2_PORTRAITS.md) and the HD 2D sheets (tiles2d.c) -- copied as they are.
+- Twilight Town (data/mods/Twilight Town): its files/ and graphics/ (never studio/, the editor's own).
+  Every 3D model texture (graphics/**/mdl/*.png) is also written as BC1/BC3 blocks beside its PNG
+  (<name>.kbc, bc_encode.py), which hd_bc reads instead of the PNG: about a quarter of the RGBA8
+  texels' bytes in the HD buffer, decoded by the shaders (port/shaders/bc_decode.hlsli).
 - The HD PACK itself (data/mods/HD PACK): its layouts/ (the HD menus), fonts/ (the NFTR replacements)
   and graphics/ (the KH2 models and textures) now that the Switch draws the port's overlay screens on
   deko3d (screens_deko3d.cpp) and the 2D/3D paths are HD. The PRIZES are left out on purpose
@@ -36,11 +40,15 @@ Needs `flac` and `7zz` (or `7z`) on PATH."""
 import argparse
 import base64
 import json
+import os
 import shutil
 import struct
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bc_encode  # the .kbc writer (same folder): the 3D textures' BC1/BC3 blocks
 
 ROOT = Path(__file__).resolve().parent.parent
 MUSIC = ROOT / "data/mods/HD Music"
@@ -128,6 +136,53 @@ def stage_copy_mods():
         shutil.copytree(src, OUT / name, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".DS_Store"))
         print(f"{name}: copied")
+
+
+def _kbc_one(path_str):
+    """One PNG's BC blocks (a staging worker): (path, size, format, flags, words kept). Deterministic:
+    bc_encode's search has no randomness, so the same PNG always gives the same .kbc."""
+    path = Path(path_str)
+    w, h, rgba = bc_encode.read_png_rgba(path)
+    fmt, flags, blocks = bc_encode.encode_rgba(bytes(rgba), w, h)
+    return path_str, w, h, fmt, flags, blocks
+
+
+def stage_twilight_town():
+    """Twilight Town (data/mods/Twilight Town): its files/ and graphics/, never studio/ (the editor's own).
+    Every graphics/**/mdl/*.png is a 3D model texture (the hd_at path): its BC1 (opaque) / BC3 (alpha)
+    blocks are written beside the PNG as <name>.kbc (bc_encode.py), the PNG kept as hd_bc's fallback.
+    The .kbc keeps about a quarter of the RGBA8 texels' bytes in the HD buffer and a quarter of their
+    reading, the shaders decoding the blocks (port/shaders/bc_decode.hlsli). Needs numpy."""
+    name = "Twilight Town"
+    src = ROOT / "data/mods" / name
+    if not src.is_dir():
+        print(f"skip {name}: {src} not found")
+        return
+    dest = OUT / name
+    for folder in ("files", "graphics"):
+        if (src / folder).is_dir():
+            shutil.copytree(src / folder, dest / folder, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".DS_Store", "._*"))
+    print(f"{name}: files/ + graphics/ copied (studio/ left out)")
+    pngs = sorted(p for p in (dest / "graphics").rglob("*.png") if p.parent.name == "mdl")
+    if not pngs:
+        print(f"{name}: no graphics/**/mdl/*.png to compress")
+        return
+    from concurrent.futures import ProcessPoolExecutor
+
+    kbc = rgba = 0
+    kinds = {bc_encode.BC1: 0, bc_encode.BC3: 0}
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        done = pool.map(_kbc_one, (str(p) for p in pngs), chunksize=8)
+        for i, (path_str, w, h, fmt, flags, blocks) in enumerate(done):
+            bc_encode.write_kbc(Path(path_str).with_suffix(".kbc"), w, h, fmt, flags, blocks)
+            kbc += len(blocks) + 20  # the blocks and the .kbc header
+            rgba += sum(lw * lh for lw, lh in bc_encode.levels_of(w, h)) * 4  # the texels and their smaller copies
+            kinds[fmt] += 1
+            if (i + 1) % 128 == 0:
+                print(f"{name}: {i + 1}/{len(pngs)} textures compressed")
+    print(f"{name}: {len(pngs)} 3D textures as .kbc ({kinds[bc_encode.BC1]} BC1, {kinds[bc_encode.BC3]} BC3): "
+          f"{kbc / 1048576:.1f} MB against the RGBA8 texels' {rgba / 1048576:.1f} MB")
 
 
 COMPONENT = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
@@ -341,6 +396,7 @@ def main():
     stage_sound_packs()
     stage_walk()
     stage_copy_mods()
+    stage_twilight_town()
     stage_hd_pack()
     compact_models(OUT / "HD PACK", "HD PACK")
     stage_keyblades()

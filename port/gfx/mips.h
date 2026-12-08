@@ -13,6 +13,11 @@ extern "C" {
 /* The 32-bit texels the smaller copies of a w x h picture take together. */
 uint32_t khdays_mips_words(uint32_t w, uint32_t h);
 
+/* The block words a w x h picture takes as BC1/BC3 blocks (per 2 or 4 words a block): the base level
+ * and its smaller copies, level by level (scripts/bc_encode.py's words_of, the .kbc's layout;
+ * bc_decode.hlsli's hd_next_first walks the same levels). */
+uint32_t khdays_bc_words(uint32_t w, uint32_t h, uint32_t per);
+
 /* The smaller copies of `rgba` (w x h, 8-bit RGBA, red first) into `out` (khdays_mips_words texels): each
  * texel the four under it, their colours weighted by their alpha (a clear texel does not darken its
  * neighbours). */

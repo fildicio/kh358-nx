@@ -53,8 +53,8 @@ static struct {
 } hd;
 
 static uint32_t *places, *versions, *drawn, *fills, room;
-static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16),
-                         3 RGBA8 for its alpha (some < 255: counted in the log), 0 not placed yet */
+static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16), 8 BC1 and
+                         9 BC3 blocks (hd_bc), 3-7 why it stays RGBA8 (the log's line), 0 not placed yet */
 
 static uint32_t *table(void)
 {
@@ -142,6 +142,10 @@ static uint32_t slots_of(uint32_t id, const KhdaysTextureReplacement *r)
 
 static uint32_t words_of(uint32_t id, const KhdaysTextureReplacement *r)
 {
+    const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+    if (fmts[id] >= 8) { /* hd_bc: the blocks' words, every level's level by level (the .kbc's own) */
+        return khdays_bc_words(w, h, fmts[id] == 8 ? 2u : 4u);
+    }
     const uint32_t slots = slots_of(id, r);
     return fmts[id] == 2 ? (slots + 1u) >> 1 : slots; /* hd_rgb16: two texels per word */
 }
@@ -151,15 +155,21 @@ static void write_entry(uint32_t id)
     const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
     const int out = places[id] == NOWHERE || r == NULL;
     const int p = !out && fmts[id] == 2;
+    const uint32_t bc = !out && fmts[id] >= 8 ? (fmts[id] == 8 ? 2u : 3u) : 0u;
     uint32_t *entry = table() + id * 4u;
     /* hd_rgb16: a packed picture's entry holds the first texel's SLOTS (its word * 2), the format
-     * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0) */
+     * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0), and
+     * a BC one's (hd_bc) its first block's word with the format 2 (BC1) or 3 (BC3) there
+     * (bc_decode.hlsli) */
     entry[0] = out ? TABLE * 4u
-                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT : TABLE * 4u + places[id];
+                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT
+                       : bc != 0u ? (TABLE * 4u + places[id]) | (bc << 28) : TABLE * 4u + places[id];
     entry[1] = out ? 1u : (uint32_t)r->width;
     entry[2] = out ? 1u : (uint32_t)r->height;
-    entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u) |
-                              (p ? NX565 : 0u); /* the format bit's mirror in the info word */
+    /* the BC bits name the CPU's blocks (textures.h); the GPU learns the format from entry[0] */
+    entry[3] = out ? 0u
+                   : (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) |
+                         (has_smaller(id, r) ? SMALLER : 0u) | (p ? NX565 : 0u); /* the format bit's mirror */
 }
 
 /* hd_3d_cutout: whether a picture's texels are each clear or solid (alpha 0 or 31 in the shader's 5 bits, as
@@ -197,6 +207,15 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     ++fills[id];
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    if (fmts[id] >= 8) {
+        /* hd_bc: the .kbc's blocks copied whole (every level's, level by level: words_of's walk).
+         * hd_3d_cutout's rounding of a cut-out's smaller copies is RGBA8's (round_alpha below): the
+         * blocks' alpha stays as bc_encode encoded it (its mip chain's average) */
+        memcpy(out, r->rgba, (size_t)words_of(id, r) * 4u);
+        hd.filled += (uint64_t)words_of(id, r) * 4u;
+        khdays_textures_read_end((int)id);
+        return;
+    }
     if (p) {
         pack_level((uint16_t *)out, (const uint32_t *)r->rgba, w, h);
     } else {
@@ -254,16 +273,19 @@ static uint64_t place_wanted(uint32_t entries)
     for (uint32_t id = 0; id < entries; ++id) {
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
-            /* hd_rgb16: a picture with no palette and no bitmap that never changes (a movie's frame or a
-             * face's texture is written again) is packed when every texel is opaque and all its words stay
-             * below bit 28 (NX565_SLOT's format bits); else the RGBA8 stream it has always had. An
-             * on-demand one (a 3D texture, uploaded when its polygons draw it) is packed too: only WHEN it
-             * is filled changes, not how. A tile sheet packs too: every shader reads it as the entry's
-             * first slot plus an offset through nx_texel, as a plain picture. An indexed one's texels are
-             * palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture stays
-             * RGBA8 for the log's line. */
+            /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
+             * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never
+             * changes (a movie's frame or a face's texture is written again) is packed when every texel is
+             * opaque and all its words stay below bit 28 (NX565_SLOT's format bits); else the RGBA8 stream it
+             * has always had. An on-demand one (a 3D texture, uploaded when its polygons draw it) is packed
+             * too: only WHEN it is filled changes, not how. A tile sheet packs too: every shader reads it as
+             * the entry's first slot plus an offset through nx_texel, as a plain picture. An indexed one's
+             * texels are palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture
+             * stays RGBA8 for the log's line. */
             fmts[id] = 1;
-            if (!khdays_switch_settings()->hd_rgb16) {
+            if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0) {
+                fmts[id] = (r->info & KHDAYS_REPLACEMENT_BC1) != 0 ? 8 : 9;
+            } else if (!khdays_switch_settings()->hd_rgb16) {
                 /* off: no scan of its texels */
             } else if (r->info & KHDAYS_REPLACEMENT_INDEXED) {
                 fmts[id] = 4;
@@ -339,8 +361,8 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
         for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
             const uint32_t *rec = records + k * KE_WORDS;
             const uint32_t id = rec[KE_IMAGE];
-            if (id >= entries || places[id] == NOWHERE) {
-                continue;
+            if (id >= entries || places[id] == NOWHERE || fmts[id] >= 8) {
+                continue; /* a BC picture's words are blocks, not the texels to compare */
             }
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
             if (r == NULL || r->rgba == NULL || r->width * r->height < 64 * 64) {
@@ -482,13 +504,13 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
     check_elements(p, entries);
     if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
-        /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 3 alpha, 4 indexed, 5 bitmap, 6 changing, 7 past bit 28 */
-        uint32_t on_card = 0, n[8] = {0}, od = 0, od_packed = 0, od_alpha = 0;
-        uint64_t w[8] = {0};
+        /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 8 BC1 and 9 BC3 blocks (hd_bc), 3-7 why RGBA8 */
+        uint32_t on_card = 0, n[10] = {0}, od = 0, od_packed = 0, od_alpha = 0, od_bc = 0;
+        uint64_t w[10] = {0};
         for (uint32_t id = 0; id < entries; ++id) {
             if (places[id] != NOWHERE) {
                 const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
-                const uint32_t f = fmts[id] < 8u && fmts[id] != 0u ? fmts[id] : 1u;
+                const uint32_t f = fmts[id] != 0u && fmts[id] < 10u ? fmts[id] : 1u;
                 ++on_card;
                 ++n[f];
                 w[f] += r != NULL ? words_of(id, r) : 0u;
@@ -496,20 +518,23 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
                     ++od;
                     od_packed += f == 2u;
                     od_alpha += f == 3u;
+                    od_bc += f >= 8u;
                 }
             }
         }
-        double mb[8];
-        for (int f = 0; f < 8; ++f) {
+        double mb[10];
+        for (int f = 0; f < 10; ++f) {
             mb[f] = (double)w[f] * 4.0 / 1048576.0;
         }
         log_present("hd: the GPU's replacement graphics %.1f MB used of %.1f MB, %u pictures on the card "
-                    "(hd_rgb16 %s: %u packed RGB565 %.1f MB; kept RGBA8: %u alpha %.1f MB, %u indexed %.1f MB, "
-                    "%u bitmap %.1f MB, %u changing %.1f MB, %u past bit 28 %.1f MB, %u unchecked %.1f MB; "
-                    "3D on-demand %u: %u packed, %u with alpha)",
+                    "(hd_rgb16 %s: %u packed RGB565 %.1f MB; hd_bc %s: %u BC1 %.1f MB, %u BC3 %.1f MB; "
+                    "kept RGBA8: %u alpha %.1f MB, %u indexed %.1f MB, %u bitmap %.1f MB, %u changing %.1f MB, "
+                    "%u past bit 28 %.1f MB, %u unchecked %.1f MB; 3D on-demand %u: %u packed, %u with alpha, "
+                    "%u BC)",
                     (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card,
-                    khdays_switch_settings()->hd_rgb16 ? "on" : "off", n[2], mb[2], n[3], mb[3], n[4], mb[4],
-                    n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha);
+                    khdays_switch_settings()->hd_rgb16 ? "on" : "off", n[2], mb[2],
+                    khdays_switch_settings()->hd_bc ? "on" : "off", n[8], mb[8], n[9], mb[9], n[3], mb[3], n[4],
+                    mb[4], n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha, od_bc);
     }
     return 1;
 }

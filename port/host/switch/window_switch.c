@@ -734,6 +734,11 @@ int khdays_host_graphics_flags(void)
     if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
         flags |= KHDAYS_HOST_HD_GRAPHICS;
     }
+    /* hd_bc: the mod textures' BC blocks (.kbc) read instead of their PNGs (textures.c): only the GPU's
+     * replacement path decodes them, so only while HD graphics are in */
+    if ((flags & KHDAYS_HOST_HD_GRAPHICS) != 0 && settings->hd_bc) {
+        flags |= KHDAYS_HOST_HD_BC;
+    }
     return flags;
 }
 

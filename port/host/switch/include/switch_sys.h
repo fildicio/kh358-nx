@@ -187,6 +187,10 @@ typedef struct {
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says
                               which); off: every place walks every element */
+    int hd_bc;            /* hd_bc: a mod's 3D textures kept as BC1 (opaque) / BC3 (alpha) blocks in the HD
+                             buffer (.kbc beside their PNGs, stage-switch-mods.py), the shaders decoding them
+                             (bc_decode.hlsli): a quarter of the RGBA8 texels' memory (an eighth when hd_rgb16
+                             would have packed it); 0: the PNGs' RGBA8. Needs hd_graphics */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

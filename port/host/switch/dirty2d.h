@@ -55,7 +55,7 @@ typedef struct KhdaysDirty2dRect {
 int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect);
 
 /* hd_2d_reuse and hd_2d_dirty both keep the compose before's pixels; each KHDAYS_DIRTY2D_FULL_EVERY'th
- * compose of an engine composes every dot again. hd_2d_reuse's kept dots are compared at their first
+ * compose of an engine composes every dot again (khdays_dirty2d_step's true whole compose). hd_2d_reuse's kept dots are compared at their first
  * place only, so that whole compose is what bounds a wrongly kept pixel: it must not be done in part. */
 #define KHDAYS_DIRTY2D_FULL_EVERY 8u
 
@@ -65,6 +65,8 @@ typedef struct KhdaysDirty2dRun {
     uint32_t reuse_age;        /* composes in a row whose dots pass compared with the compose before */
     int part_ok, part_scale;   /* the same for hd_2d_dirty, and the shader and pass bits it was made with */
     uint32_t part_sig, part_age; /* composes in a row done in part */
+    int owed;          /* a compose since the last true whole one kept pixels (reuse's flag, or in part) */
+    uint32_t owed_age; /* composes since it began to be owed */
 } KhdaysDirty2dRun;
 
 typedef struct KhdaysDirty2dStep {
@@ -75,11 +77,20 @@ typedef struct KhdaysDirty2dStep {
     int scale;
     uint32_t sig;  /* the shader and pass bits */
     int why;       /* khdays_dirty2d_rect's answer */
+    int keep3d;    /* the 3D-only form asked for (engine A's 2D unchanged, part bit 27) */
+    int idle;      /* nothing changed: composed only because a true whole compose is owed */
 } KhdaysDirty2dStep;
 
-/* This compose's plan, the run brought up to it: the reuse flag (the dots pass's nx_flags bit 0) and,
- * in *part, whether only the rectangle composes */
-uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part);
+/* This compose's plan, the run brought up to it: the reuse flag (the dots pass's nx_flags bit 0), in
+ * *part whether only the rectangle composes, in *keep3d whether the 3D-only form (bit 27) may keep dots.
+ * Kept pixels are owed a true whole compose (every dot composed, nothing kept, not even by bit 27): it
+ * comes at the latest KHDAYS_DIRTY2D_FULL_EVERY composes on, and at once when the picture goes still
+ * (idle). Bit 27 alone keeps only what its 2D and 3D say is unchanged: it neither owes nor repays. */
+uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d);
+
+/* Whether the engine's image is owed a true whole compose: then a compose that would be skipped (its
+ * inputs the same) runs anyway, as step's idle */
+int khdays_dirty2d_owed(const KhdaysDirty2dRun *run);
 
 #ifdef __cplusplus
 }

@@ -180,6 +180,9 @@ typedef struct {
                              generation to sdmc:/switch/khdays/logs/fg-*.rgba (a debug look, once a run) */
     int frame_gen_lean;   /* 1: a real picture whose generated frame will not be shown runs only the flow's
                              prepass (its history), not the generation (tools/tests/fg_prepass_split.cpp) */
+    int hd_pic_fast;      /* 1: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop)
+                             where it needs it (onescreen.hlsl's ko_pixel_fast), not before the walk; 2: ab;
+                             0: ko_pixel, the ground read before the walk. The same picture either way */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

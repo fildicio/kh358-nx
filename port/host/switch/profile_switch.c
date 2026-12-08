@@ -154,6 +154,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* frame_gen: one frame generated between two real ones (needs the lsfg cache on the SD; off until its hardware test) */
     0,   /* frame_gen_dump: no fg-*.rgba dump */
     0,   /* frame_gen_lean: the whole flow on every real picture (off until its hardware test) */
+    0,   /* hd_pic_fast: off until its hardware test (on: the picture's walk reads its ground lazily; ab: timed) */
 };
 
 const KhdaysSwitchSettings *khdays_switch_settings(void)
@@ -239,6 +240,7 @@ static const char settings_default_file[] =
     "seq_3d = on            # on: the HUD's 3D sequences (the examine triangle/\"?\") drawn once on the CPU at half resolution, the GPU reads one texel; off: every quad on the GPU (slow)\n"
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
+    "hd_pic_fast = off      # on: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop) only where it needs it, not before the walk (the same picture); ab: on and off in turn every 300 pictures, timed; off: as before\n"
     "movies = hd            # hd: the HD videos (data/cutscenes/cinematics/hd<id>.mp4) play in the movies' places; ds: the game's own pictures\n"
     "hd_movie_hw = off      # on: the HD video decodes on the console's own NVDEC block (fast, untested); off: software\n"
     "hd_movie_threads = 2   # the HD video's software decoder threads, 1..4 (more: faster decode, more CPU)\n"
@@ -483,6 +485,12 @@ static void read_setting(const char *key, char *value)
             settings.hd_pic_split = 2;
         } else {
             read_switch(key, value, &settings.hd_pic_split);
+        }
+    } else if (strcasecmp(key, "hd_pic_fast") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_pic_fast = 2;
+        } else {
+            read_switch(key, value, &settings.hd_pic_fast);
         }
     } else if (strcasecmp(key, "movies") == 0) {
         if (strcasecmp(value, "hd") == 0) {
@@ -792,8 +800,9 @@ void khdays_switch_settings_load(void)
                     settings.probe_log ? "on" : "off", settings.hd_2d_reuse ? "on" : "off",
                     settings.hd_rgb16 ? "on" : "off",
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off");
-        log_present("settings: hd_pic_split=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
+                    settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
                     settings.present60 ? "on" : "off", settings.shape_cache ? "on" : "off",
                     settings.piece_cache ? "on" : "off", settings.key_cache ? "on" : "off",

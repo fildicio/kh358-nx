@@ -201,7 +201,8 @@ static void pack_params(uint8_t *data, const void *palette, int32_t joints, cons
     put_u32(data + 544, draw_attr); /* the cull bits the backface rule reads (0x80 front, 0x40 back; 0x100:
                                      * the CPU applies the rule itself, skin.comp must not cull) */
     put_u32(data + 548, (uint32_t)triangles);
-    memcpy(data + SKIN_PARAMS_BYTES, palette, (size_t)joints * SKIN_PALETTE_JOINT);
+    if (joints > 0)
+        memcpy(data + SKIN_PARAMS_BYTES, palette, (size_t)joints * SKIN_PALETTE_JOINT);
 }
 
 uint32_t khdays_skin_nx_scratch(void)
@@ -321,7 +322,8 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     SkinBatch *b;
     SkinMesh *m;
     uint32_t i;
-    if (vertices <= 0 || joints <= 0 || triangles <= 0)
+    /* no joints (a room's mesh): every vertex takes `unskinned` (skin.comp mat_at), only with gpu_skin_static */
+    if (vertices <= 0 || triangles <= 0 || joints < 0 || (joints == 0 && !khdays_switch_settings()->gpu_skin_static))
         return KHDAYS_HOST_SKIN_REFUSED_ARGS;
     lock();
     if (!skin.on) {

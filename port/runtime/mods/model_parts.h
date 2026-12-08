@@ -228,6 +228,12 @@ struct Mesh {
         std::array<float, 3> low{0.0F, 0.0F, 0.0F}, high{0.0F, 0.0F, 0.0F};
     };
     std::vector<Chunk> chunks;
+    // cull_frustum (settings.ini): the same triangles grouped by place instead of drawing order (build_cells:
+    // split at the median of the longest side until at most kChunkTriangles are left), so a cell's box is
+    // as small as the mesh's shape allows; a cell's first/count index cell_triangles (triangle numbers, any
+    // order: the draw still walks the triangles in drawing order and only reads which cells are left out)
+    std::vector<Chunk> cells;
+    std::vector<std::uint32_t> cell_triangles;
 };
 
 // A mod's character with a skeleton of its own (runtime/characters): each node's translation, rotation (x y z w)
@@ -1549,5 +1555,30 @@ template <typename Pose> void bend_spine(const Model &m, const Pose &pose)
 // chunks wholly past one that use it (OR'd). Returns how many chunks were left out.
 unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side_x, float side_y,
                      std::vector<unsigned char> &need, std::vector<unsigned char> &past);
+
+// cull_frustum (models.cpp): the view's planes a box, a triangle or a vertex must lie wholly past to be left
+// out, in clip space -- x past +-kx * w, y past +-ky * w (bits 1, 2, 4, 8 as khdays_g3d_mod_past_sides) and
+// the near plane, z + kz * w < 0 (bit 16). Each is a half-space finish_mod_polygon's clip volume
+// (|x| <= widen * w, |y| <= w, z >= -w) does not reach, kFrustumMargin farther out than the volume's own
+// side, so a polygon whose corners all lie past one of them is clipped away whole. The far plane is not
+// one: a mod's polygon past it is drawn at its depth.
+static constexpr float kFrustumMargin = 0.1F;
+struct CullFrustum {
+    float kx = 0.0F, ky = 0.0F, kz = 0.0F;
+};
+// the planes for khdays_g3d_mod_cull_sides' margins (side_x = KHDAYS_G3D_CULL_MARGIN * widen)
+CullFrustum cull_frustum(float side_x, float side_y);
+unsigned frustum_past(const CullFrustum &f, float x, float y, float z, float w);
+// the planes a box (low..high under s, then proj) lies wholly past: all eight corners past the same plane
+unsigned box_frustum_past(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                          const std::array<float, 3> &high, const CullFrustum &f);
+// mark_chunks for Mesh::cells under the frustum's planes: need[v] 1 for a vertex a cell reaching into the
+// view uses, past[v] the planes of the left-out cells that use it (OR'd), (*cell_left)[c] 1 for a left-out
+// cell when asked. Returns how many were left out.
+unsigned mark_cells(const Mesh &mesh, const Mat &s, const Mat &proj, const CullFrustum &f,
+                    std::vector<unsigned char> &need, std::vector<unsigned char> &past,
+                    std::vector<unsigned char> *cell_left = nullptr);
+// Mesh::cells for a boxed mesh of at least 4 * kChunkTriangles triangles (model_load.cpp, cull_frustum)
+void build_cells(Mesh &mesh);
 
 } // namespace khdays::model_parts

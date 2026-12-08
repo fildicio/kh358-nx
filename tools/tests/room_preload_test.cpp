@@ -32,7 +32,7 @@
 //       -I port/runtime/mods -I port/runtime/mods/secondary -I $DEPS -include khdays_gcc.h \
 //       tools/tests/room_preload_test.cpp \
 //       port/runtime/mods/room_preload.cpp port/runtime/mods/names.cpp \
-//       port/runtime/mods/model_load.cpp port/runtime/mods/model_lod.cpp \
+//       port/runtime/mods/model_load.cpp port/runtime/mods/model_lod.cpp port/runtime/mods/import_cache.cpp \
 //       port/runtime/mods/model_bones.cpp port/runtime/mods/model_kh2_motions.cpp \
 //       port/runtime/mods/model_own_skeleton.cpp port/runtime/mods/model_hands.cpp \
 //       port/runtime/mods/model_stance.cpp port/runtime/mods/face.cpp port/runtime/mods/room_animation.cpp \

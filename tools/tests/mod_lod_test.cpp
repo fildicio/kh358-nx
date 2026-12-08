@@ -39,7 +39,7 @@
 //       -I port/runtime/mods -I port/runtime/mods/secondary -I build/port/gen-nx -I $DEPS \
 //       -include khdays_gcc.h \
 //       tools/tests/mod_lod_test.cpp \
-//       port/runtime/mods/model_load.cpp port/runtime/mods/model_lod.cpp \
+//       port/runtime/mods/model_load.cpp port/runtime/mods/model_lod.cpp port/runtime/mods/import_cache.cpp \
 //       port/runtime/mods/model_bones.cpp port/runtime/mods/model_kh2_motions.cpp \
 //       port/runtime/mods/model_own_skeleton.cpp port/runtime/mods/model_hands.cpp \
 //       port/runtime/mods/model_stance.cpp port/runtime/mods/face.cpp port/runtime/mods/models.cpp \
@@ -98,6 +98,10 @@ extern "C" {
 int khdays_textures_add_kbc(const char *, const char *, int, int, int, int)
 {
     return -1; // no .kbc in the test (tools/tests/gltf_textures_test.cpp settles the textures)
+}
+int khdays_textures_add_kbc_bytes(const char *, const uint8_t *, size_t, int, int, int, int)
+{
+    return -1;
 }
 const KhdaysTextureReplacement *khdays_textures_replacement(int)
 {

@@ -396,6 +396,9 @@ def stage_hd_pack():
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--sd", type=Path, help="the SD card's root: copy the staged mods to switch/khdays/mods")
+    p.add_argument("--room-cache", type=Path, metavar="TOOL",
+                   help="tools/room_cache_build.cpp built: make the glTF models' .kmc (settings.ini room_cache) "
+                        "beside them, so a room's first visit reads one file too")
     args = p.parse_args()
     if shutil.which("flac") is None:
         sys.exit("error: flac not found (brew install flac)")
@@ -408,6 +411,9 @@ def main():
     compact_models(OUT / "HD PACK", "HD PACK")
     compress_model_textures(OUT / "HD PACK", "HD PACK")
     stage_keyblades()
+    if args.room_cache:
+        mods = [str(OUT / name) for name in ("Twilight Town", "HD PACK") if (OUT / name).is_dir()]
+        subprocess.run([str(args.room_cache), *mods], check=True)
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

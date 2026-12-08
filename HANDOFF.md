@@ -4737,3 +4737,17 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
   vs the CPU's; (2) `gpu_skinning = on`: no visual change (the CPU still draws), the GPU ms number in
   the `gpu_skinning:` line, no dispatch drops; (3) mod-model-heavy scenes (HD Keyblades installed) for
   the arena sizes (96 MB neutral / 24 MB out) and the `no room` logs.
+
+## 8 Dec: `room_cache` (branch wip-room-cache) — a replaced room read from one file
+- The 3-5 s room builds (tt_06_1 file 2613 + meshes 2318 ms) are the card's per-picture work: ~1000 stats/opens
+  (import_gltf's find_texture/kbc_beside/png_header_size, add_meshes' .kbc reads) plus the PNGs decoded where
+  the .kbc is refused (a BC3 for an opaque or soft cut-out material).
+- `settings.ini room_cache = on` (default off): `port/runtime/mods/import_cache.{h,cpp}` keeps the import as
+  `<model>.gltf.kmc`: the ImportedModel, every picture's .kbc bytes, the texels of the PNGs add_meshes would decode.
+  A hit = one stat + one read, no picture opened. Valid while the model file's name+size+mtime match (or its
+  bytes' checksum, the mtime then re-stamped: a staged or Mac-made .kmc). Pictures re-staged beside an unchanged
+  .gltf are NOT noticed: rerun the prebuild or delete the .kmc. A blend material's PNG is no longer decoded.
+- Prebuild on the Mac: build `tools/room_cache_build.cpp` (header has the command), then
+  `scripts/stage-switch-mods.py --room-cache build/room_cache_build [--sd ...]`. Proof: `tools/tests/room_cache_test.cpp`.
+- Log lines: `models: <path> read from its .kmc in X ms (room_cache; N pictures' blocks, M pictures' texels)`,
+  `... built on a worker in X ms: file ... meshes ... (kbc X, N png Y, mips Z)`, `waited for (room_wait)`, sound `starved`.

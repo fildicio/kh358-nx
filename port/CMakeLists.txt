@@ -751,6 +751,7 @@ add_executable(khdays-native
     runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
     runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
+    runtime/mods/import_cache.cpp       # ... its file's import kept beside it (room_cache, the Switch's)
     runtime/mods/model_lod.cpp          # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt
     runtime/mods/model_kh2_motions.cpp  # ... a KH2 model's own motions
@@ -1058,7 +1059,8 @@ add_test(NAME khdays-secondary-motion COMMAND khdays-secondary-motion-test)
 add_executable(khdays-secondary-replay tools/secondary_replay.cpp ${KHDAYS_SECONDARY_SOURCES}
     ../assets/src/kh2_mdlx.cpp ../assets/src/kh2_map.cpp ../assets/src/kh2_bar.cpp ../assets/src/kh2_motion.cpp
     ../assets/src/dds.cpp ../assets/src/image.cpp
-    runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/model_bones.cpp runtime/mods/model_kh2_motions.cpp
+    runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/import_cache.cpp runtime/mods/model_bones.cpp
+    runtime/mods/model_kh2_motions.cpp
     runtime/mods/room_preload.cpp
     runtime/mods/model_own_skeleton.cpp runtime/mods/model_hands.cpp runtime/mods/model_stance.cpp
     runtime/mods/face.cpp runtime/mods/room_animation.cpp runtime/core/split.c

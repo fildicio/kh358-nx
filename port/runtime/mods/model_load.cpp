@@ -5,7 +5,9 @@
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_empty_fallback(void); /* profile_switch.c: settings.ini empty_fallback */
 extern "C" int khdays_switch_room_prefetch(void);  /* profile_switch.c: settings.ini room_prefetch */
+extern "C" int khdays_switch_room_cache(void);     /* profile_switch.c: settings.ini room_cache */
 #endif
+#include "import_cache.h"
 #include "khdays/assets/image.h"
 #include "../core/phases.h"
 #include "../../gfx/mips.h"
@@ -153,6 +155,10 @@ struct Loading {
     std::map<std::uint32_t, int> joint_of_palette; // a vertex's joint (its palette index) to Model::joints
     std::vector<std::uint8_t> mdlx;                // a KH2 model's file, read once (its motions read it too)
     khdays::secondary::ModelSecondaryPtr cooked;   // its secondary motion cooked ahead with the file, if it was
+    khdays::import_cache::Blocks blocks;           // room_cache: its pictures' .kbc files' bytes, by the PNG's path
+    /* room_cache's timing of add_meshes (the build line's "meshes" split): the .kbc blocks taken, the PNGs decoded */
+    double kbc_ms = 0.0, png_ms = 0.0, mips_ms = 0.0;
+    int pngs_decoded = 0;
     /* the model's materials as add_meshes took their textures (log_loaded's line): BC1/BC3 the .kbc's
      * blocks (hd_bc), PNG the texels kept, none with no texture of its own */
     int materials_bc1 = 0, materials_bc3 = 0, materials_png = 0, materials_none = 0;
@@ -214,9 +220,65 @@ bool read_game_model(Model *model, Loading &loading, const char *file, u32 offse
     return true;
 }
 
+// room_cache (settings.ini, default off): whether a glTF's import is kept beside it (import_cache.h).
+bool room_cache_on()
+{
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_room_cache() != 0;
+#else
+    return false;
+#endif
+}
+
+// room_cache: the glTF's import read back from its .kmc when that is the file's as it is now; else imported as
+// before, and the .kmc written (with its pictures' .kbc bytes while hd_bc is on) for the next time. On a worker.
+void import_cached(const std::string &path, bool defer, khdays::assets::ImportedModel &mod,
+                   khdays::import_cache::Blocks &blocks)
+{
+    namespace cache = khdays::import_cache;
+    const bool bc = (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) != 0;
+    const std::uint32_t options = (defer ? cache::kDeferred : 0U) | (bc ? cache::kBlocks : 0U);
+    const std::string kmc = cache::cache_path(path);
+    const auto began = std::chrono::steady_clock::now();
+    const auto ms = [](std::chrono::steady_clock::time_point from) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    };
+    std::string why;
+    if (cache::read(kmc, path, options, mod, blocks, &why)) {
+        int texels = 0;
+        for (const auto &[key, texture] : mod.textures)
+            texels += texture.deferred ? 0 : 1;
+        khdays_log("models: %s read from its .kmc in %.0f ms (room_cache; %zu pictures' blocks, %d pictures' "
+                   "texels%s%s)",
+                   path.c_str(), ms(began), blocks.size(), texels, why.empty() ? "" : "; ", why.c_str());
+        return;
+    }
+    mod = khdays::assets::import_gltf(u8(path), defer);
+    const double imported = ms(began);
+    const auto writing = std::chrono::steady_clock::now();
+    std::string failed;
+    bool written = false;
+    try { // the import stands whatever becomes of its cache
+        if (bc)
+            blocks = cache::read_blocks(mod);
+        cache::prepare(mod, blocks, path); // the texels add_meshes would decode, carried too
+        written = cache::write(kmc, path, options, mod, blocks, &failed);
+    } catch (const std::exception &e) {
+        failed = e.what();
+    }
+    if (written)
+        khdays_log("models: %s imported in %.0f ms (its .kmc: %s), the .kmc written in %.0f ms (room_cache)",
+                   path.c_str(), imported, why.c_str(), ms(writing));
+    else
+        khdays_log("models: %s imported in %.0f ms (its .kmc: %s), the .kmc not written: %s (room_cache)",
+                   path.c_str(), imported, why.c_str(), failed.c_str());
+}
+
 // The mod's model file read: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form; a KH2 model's file
-// itself into `mdlx`. Touches nothing else, so a worker can run it. Throws when it cannot be read.
-void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx)
+// itself into `mdlx`; room_cache's .kbc bytes into `blocks`. Touches nothing else, so a worker can run it. Throws
+// when it cannot be read.
+void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx,
+                 khdays::import_cache::Blocks &blocks)
 {
     namespace assets = khdays::assets;
     const auto extension = u8(path).extension();
@@ -241,6 +303,10 @@ void import_file(const std::string &path, khdays::assets::ImportedModel &mod, st
 #ifdef KHDAYS_SWITCH
         defer = khdays_switch_room_prefetch() != 0;
 #endif
+        if (room_cache_on()) {
+            import_cached(path, defer, mod, blocks);
+            return;
+        }
         mod = assets::import_gltf(u8(path), defer);
     }
 }
@@ -251,6 +317,7 @@ struct Import {
     khdays::secondary::ModelSecondaryPtr cooked; // its secondary motion's slow part, done on the worker too
     khdays::assets::ImportedModel mod;
     std::vector<std::uint8_t> mdlx;
+    khdays::import_cache::Blocks blocks;
     std::string error; // empty: read
     std::atomic<bool> done{false};
 };
@@ -259,7 +326,7 @@ std::map<std::string, std::shared_ptr<Import>> imports; // the game's thread's a
 void run_import(Import &job)
 {
     try {
-        import_file(job.path, job.mod, job.mdlx);
+        import_file(job.path, job.mod, job.mdlx, job.blocks);
         job.cooked = khdays::secondary::cook_model_secondary(job.path, job.name, job.mod);
     } catch (const std::exception &e) {
         job.error = e.what();
@@ -294,9 +361,10 @@ bool read_mod_model(Loading &loading)
                 throw std::runtime_error(job->error);
             mod = std::move(job->mod);
             loading.mdlx = std::move(job->mdlx);
+            loading.blocks = std::move(job->blocks);
             loading.cooked = std::move(job->cooked);
         } else
-            import_file(path, mod, loading.mdlx);
+            import_file(path, mod, loading.mdlx, loading.blocks);
     } catch (const std::exception &e) {
         std::fprintf(stderr, "models: %s cannot be read (%s): export it again; the game's is drawn\n", path.c_str(),
                      e.what());
@@ -968,6 +1036,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         const auto load_deferred = [&] {
             if (!texture.deferred)
                 return;
+            const auto decoding = std::chrono::steady_clock::now();
             const std::string source = !texture.source.empty()
                                            ? texture.source
                                            : (std::filesystem::path(loading.path).parent_path() / key).string();
@@ -976,6 +1045,9 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             texture.width = loaded.width;
             texture.height = loaded.height;
             texture.deferred = false;
+            loading.png_ms +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decoding).count();
+            ++loading.pngs_decoded;
         };
         const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
         const int alpha = mode == AlphaMode::opaque ? 1 : mode == AlphaMode::mask ? 2 : 0;
@@ -987,13 +1059,24 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             const std::string source = !texture.source.empty()
                                           ? texture.source
                                           : (std::filesystem::path(loading.path).parent_path() / key).string();
-            const int bc = khdays_textures_add_kbc((name + "/" + key + tag).c_str(), source.c_str(), texture.width,
-                                                   texture.height, alpha, static_cast<int>(least));
+            // room_cache: the .kbc's bytes came with the .kmc (one read for the whole room), not opened here
+            const auto taking = std::chrono::steady_clock::now();
+            const auto kept = loading.blocks.find(source);
+            const int bc = kept != loading.blocks.end()
+                               ? khdays_textures_add_kbc_bytes((name + "/" + key + tag).c_str(), kept->second.data(),
+                                                               kept->second.size(), texture.width, texture.height,
+                                                               alpha, static_cast<int>(least))
+                               : khdays_textures_add_kbc((name + "/" + key + tag).c_str(), source.c_str(),
+                                                         texture.width, texture.height, alpha,
+                                                         static_cast<int>(least));
+            loading.kbc_ms +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - taking).count();
             if (bc >= 0) {
-                // only a blend or unknown material reads `partial` (a blend one is translucent anyway): an
-                // opaque or masked one does not pay the whole picture's alpha walk
+                // only an unknown material reads `partial`: a blend one is translucent anyway (room_cache: its
+                // PNG not decoded for it; before, it was, and the result was thrown away), an opaque or masked
+                // one does not pay the whole picture's alpha walk
                 bool partial = false;
-                if (mode == AlphaMode::blend || mode == AlphaMode::unknown) {
+                if (mode == AlphaMode::unknown || (mode == AlphaMode::blend && !room_cache_on())) {
                     load_deferred();
                     for (std::size_t i = 3; i < texture.rgba.size(); i += 4)
                         partial = partial || (texture.rgba[i] != 0 && texture.rgba[i] != 255);
@@ -1148,6 +1231,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
     // the still textures' smaller copies, several at once (the renderer made them as it uploaded each, on the
     // picture's thread, as the model first showed)
     if (!mips_jobs.empty()) {
+        const auto making = std::chrono::steady_clock::now();
         std::atomic<std::size_t> next{0};
         const auto work = [&] {
             for (std::size_t j = next++; j < mips_jobs.size(); j = next++) {
@@ -1165,6 +1249,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         work();
         for (std::thread &t : pool)
             t.join();
+        loading.mips_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - making).count();
     }
     loading.materials_none += (int)none.size();
     return {vertices, triangles};
@@ -1611,6 +1696,13 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
     laps.lap("joints");
     const auto [vertices, triangles] = add_meshes(model.get(), loading);
     laps.lap("meshes");
+    khdays::import_cache::Blocks().swap(loading.blocks); // registered: the bytes are copied, these not needed
+    if (room_cache_on()) {
+        char split[128];
+        std::snprintf(split, sizeof(split), " (kbc %.1f, %d png %.1f, mips %.1f)", loading.kbc_ms,
+                      loading.pngs_decoded, loading.png_ms, loading.mips_ms);
+        laps.steps += split;
+    }
     hide_vertices(model.get(), loading);
     order_sky_layers(*model);
     take_own_animation(model.get(), loading);
@@ -1670,7 +1762,7 @@ void run_build(Build &b)
 {
     Laps laps;
     try {
-        import_file(b.path, b.loading->mod, b.loading->mdlx);
+        import_file(b.path, b.loading->mod, b.loading->mdlx, b.loading->blocks);
         b.loading->cooked = khdays::secondary::cook_model_secondary(b.path, b.name, b.loading->mod);
         laps.lap("file");
         b.model = finish_load(std::move(b.model), *b.loading, laps);

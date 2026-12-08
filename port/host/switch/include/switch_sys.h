@@ -235,6 +235,10 @@ typedef struct {
                              * at a time before the game asks for them (room_preload.cpp), and their PNGs beside
                              * a .kbc not opened at import either (gltf.cpp: the .kbc's own size stands); 0: each
                              * room built when the game first draws it, every PNG opened as before */
+    int room_cache;       /* 1: a mod's glTF model's import kept beside it as <file>.kmc (with the .kbc blocks of its
+                             * pictures, hd_bc) the first time it is read, and read back in one go after while the
+                             * model file's size and time match (import_cache.h); a blend material's PNG not decoded
+                             * just for its alphas; 0: every model file parsed, every picture opened, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

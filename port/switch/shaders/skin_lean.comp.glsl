@@ -40,7 +40,8 @@ const uint CLIP_SIZE = 40u;
 const uint OFF_P_UNSKINNED = 0u, OFF_P_PROJ = 64u, OFF_P_ATTR = 128u, OFF_P_COLOR = 132u, OFF_P_DIFFUSE = 144u,
            OFF_P_AMBIENT = 156u, OFF_P_SPECULAR = 168u, OFF_P_EMISSION = 180u, OFF_P_LIGHT_VEC = 192u,
            OFF_P_HALF_VEC = 240u, OFF_P_LIGHT_COLOR = 288u, OFF_P_SHININESS = 336u, OFF_P_SHININESS_ON = 464u,
-           OFF_P_OFFSET = 476u, OFF_P_TEX_W = 484u, OFF_P_TEX_H = 488u, OFF_P_LIT = 492u, OFF_P_SKY = 500u,
+           OFF_P_SIDE_X = 468u, OFF_P_SIDE_Y = 472u, OFF_P_OFFSET = 476u, OFF_P_TEX_W = 484u, OFF_P_TEX_H = 488u,
+           OFF_P_LIT = 492u, OFF_P_SKY = 500u,
            OFF_P_VERTEX_ALPHA_BLENDED = 504u, OFF_P_UNLIT_RGB = 508u, OFF_P_VIEWPORT = 528u,
            OFF_P_DRAW_ATTR = 544u;
 const uint TABLE_AT = 0u, TABLE_ENTRY = 32u, TABLE_FIRST = 32u;
@@ -264,12 +265,14 @@ void main()
     vec4 viewport = vec4(stf(pa + OFF_P_VIEWPORT), stf(pa + OFF_P_VIEWPORT + 4u), stf(pa + OFF_P_VIEWPORT + 8u),
                          stf(pa + OFF_P_VIEWPORT + 12u));
     uint rows_at = st(entry + E_OUT_ROWS) + tri * 120u;
-    // in front of the camera and wholly past one side of the view: the hardware clips it to nothing
-    bool ahead = clip[0].w > 0.0 && clip[1].w > 0.0 && clip[2].w > 0.0;
-    bool outside = ahead && ((clip[0].x < -clip[0].w && clip[1].x < -clip[1].w && clip[2].x < -clip[2].w) ||
-                             (clip[0].x > clip[0].w && clip[1].x > clip[1].w && clip[2].x > clip[2].w) ||
-                             (clip[0].y < -clip[0].w && clip[1].y < -clip[1].w && clip[2].y < -clip[2].w) ||
-                             (clip[0].y > clip[0].w && clip[1].y > clip[1].w && clip[2].y > clip[2].w));
+    // in front of the camera and wholly past one side of the view (skin_needed.h): the hardware clips it to
+    // nothing. The sides are the request's cull sides halved, x widened (342/256 in the one-screen 16:9)
+    float kx = stf(pa + OFF_P_SIDE_X) * 0.5, ky = stf(pa + OFF_P_SIDE_Y) * 0.5;
+    bool ahead = kx > 0.0 && ky > 0.0 && clip[0].w > 0.0 && clip[1].w > 0.0 && clip[2].w > 0.0;
+    bool outside = ahead && ((clip[0].x < -kx * clip[0].w && clip[1].x < -kx * clip[1].w && clip[2].x < -kx * clip[2].w) ||
+                             (clip[0].x > kx * clip[0].w && clip[1].x > kx * clip[1].w && clip[2].x > kx * clip[2].w) ||
+                             (clip[0].y < -ky * clip[0].w && clip[1].y < -ky * clip[1].w && clip[2].y < -ky * clip[2].w) ||
+                             (clip[0].y > ky * clip[0].w && clip[1].y > ky * clip[1].w && clip[2].y > ky * clip[2].w));
     if (culled != 0u || outside)
     {
         vec4 gone = place(clip[0], viewport);

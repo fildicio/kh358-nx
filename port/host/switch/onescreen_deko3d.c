@@ -21,6 +21,8 @@
 #include "onescreen_comp_dksh.h"
 #include "onescreen_lean_comp_dksh.h"
 #include "onescreen_walk_comp_dksh.h"
+#include "onescreen_rest_comp_dksh.h"
+#include "pic_fast.h"
 #include "switch_sys.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
@@ -37,6 +39,8 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 #define DUMMY_BYTES 0x100u
 #define WAIT_NS 100000000ll
 #define GPU_TICKS_PER_MS 614400.0
+/* pic_fast ab's turns flip where idle below counts 300 pictures (KHDAYS_PIC_TURN): keep them together */
+_Static_assert(KHDAYS_PIC_TURN == 300, "idle turns at 300 pictures; pic_fast.h's KHDAYS_PIC_TURN must match");
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
 
@@ -59,9 +63,10 @@ static struct {
     DkCmdBuf cmdbuf;
     DkMemBlock code, fixed, stamps, pictures, dummies, lists, backdrop_block, backdrop_staging;
     uint32_t lists_bytes, backdrop_bytes, staging_bytes;
-    DkShader shader, lean, walk;
+    DkShader shader, lean, walk, rest;
     int lean_ready; /* onescreen_lean.comp loaded (hd_pic_split) */
     int walk_ready; /* onescreen_walk.comp loaded (hd_pic_walk) */
+    int rest_ready; /* onescreen_rest.comp loaded (pic_fast) */
     DkImage picture[2], dummy_word, dummy_rgba, backdrop;
     int largest; /* the pictures' scale */
     DkFence made[2], shown[2];
@@ -80,6 +85,12 @@ static struct {
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
     int said_bins;
+    /* pic_fast / pic_probe: this turn's way (ab), the timed pictures' rest tiles, the probe's parts (ticks) */
+    int pic_turn;
+    int drawn_probe; /* it has pic_probe's stamps */
+    uint64_t pic_rest_tiles;
+    uint64_t probe_ticks[4];
+    uint32_t probe_timed;
 } nx = {.slot = -1};
 
 static void give_up(const char *why)
@@ -122,9 +133,11 @@ static int open_nx(int largest)
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
     const int walk = khdays_switch_settings()->hd_pic_walk;
+    const int pic_fast = khdays_switch_settings()->pic_fast;
     nx.code = khdays_nx_make_block(nx.device,
                                    onescreen_comp_dksh_size + onescreen_lean_comp_dksh_size +
-                                       (walk ? onescreen_walk_comp_dksh_size : 0u) + 3u * DK_SHADER_CODE_ALIGNMENT,
+                                       (walk ? onescreen_walk_comp_dksh_size : 0u) + 3u * DK_SHADER_CODE_ALIGNMENT +
+                                       (pic_fast ? onescreen_rest_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT : 0u),
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
@@ -141,6 +154,12 @@ static int open_nx(int largest)
                                               &code_at);
         log_present("hd: hd_pic_walk's shader (onescreen_walk.comp, %u bytes) %s", onescreen_walk_comp_dksh_size,
                     nx.walk_ready ? "ready" : "would not load: no walk");
+    }
+    if (pic_fast) {
+        nx.rest_ready = khdays_nx_load_shader(nx.code, onescreen_rest_comp_dksh, onescreen_rest_comp_dksh_size, &nx.rest,
+                                              &code_at);
+        log_present("hd: pic_fast's shader (onescreen_rest.comp, %u bytes) %s", onescreen_rest_comp_dksh_size,
+                    nx.rest_ready ? "ready" : "would not load: onescreen.comp draws the full tiles");
     }
     memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
     {
@@ -269,11 +288,40 @@ int khdays_onescreen_nx_idle(void)
     {
         /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks) */
         const uint64_t *stamp = (const uint64_t *)dkMemBlockGetCpuAddr(nx.stamps);
-        armDCacheFlush((void *)stamp, 32);
+        armDCacheFlush((void *)stamp, nx.drawn_probe ? KHDAYS_PIC_STAMP_BYTES : 32);
         nx.waited = 1; /* the stamps now the waited picture's own, until one is drawn again */
         khdays_overlap_settled(); /* gpu_overlap: nothing in flight reads the HD buffer or the 2D's and 3D's images */
         nx.ticks += stamp[3] - stamp[1];
+        if (nx.drawn_probe) {
+            uint64_t parts[4];
+            if (khdays_pic_probe_parts(stamp, parts)) {
+                for (int k = 0; k < 4; ++k) {
+                    nx.probe_ticks[k] += parts[k];
+                }
+                ++nx.probe_timed;
+            }
+        }
         if (++nx.pictures_timed == 300) {
+            const int pic_fast = khdays_switch_settings()->pic_fast;
+            if (pic_fast != 0 || khdays_switch_settings()->pic_probe != 0) {
+                char probe[160] = "";
+                if (nx.probe_timed != 0) {
+                    const double each = GPU_TICKS_PER_MS * (double)nx.probe_timed;
+                    snprintf(probe, sizeof(probe), "; probe (%u pictures): lean %.2f, walk %.2f, rest %.2f, end %.2f ms",
+                             nx.probe_timed, nx.probe_ticks[0] / each, nx.probe_ticks[1] / each,
+                             nx.probe_ticks[2] / each, nx.probe_ticks[3] / each);
+                }
+                log_present("pic: the GPU's own time for the picture %.2f ms each (pic_fast %s%s, %.0f%% rest tiles)%s",
+                            nx.ticks / GPU_TICKS_PER_MS / 300.0,
+                            pic_fast == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : pic_fast ? "on" : "off",
+                            pic_fast != 0 && !nx.rest_ready ? " (its shader would not load)" : "",
+                            nx.split_tiles != 0 ? 100.0 * (double)nx.pic_rest_tiles / (double)nx.split_tiles : 0.0,
+                            probe);
+            }
+            nx.pic_turn = khdays_pic_next_turn(nx.pic_turn, nx.pictures_timed);
+            nx.pic_rest_tiles = 0;
+            memset(nx.probe_ticks, 0, sizeof(nx.probe_ticks));
+            nx.probe_timed = 0;
             const int split = khdays_switch_settings()->hd_pic_split;
             const int fast = khdays_switch_settings()->hd_pic_fast;
             const char *const fast_mode = fast == 2 ? (nx.fast_turn ? "ab: on" : "ab: off") : fast ? "on" : "off";
@@ -594,6 +642,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             nx.split_tiles += split_words_n;
             nx.split_lean_tiles += split_lean;
             nx.split_walk_tiles += split_walk;
+            nx.pic_rest_tiles += split_words_n - split_lean - split_walk;
         }
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
@@ -653,6 +702,9 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                                                      dkMakeTextureHandle(DESCRIPTORS + 1, 0)};
             dkCmdBufBindTextures(nx.cmdbuf, DkStage_Compute, 0, text, TEXT_TEXTURES);
         }
+        const int probe = khdays_switch_settings()->pic_probe != 0;
+        const int fast = khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready);
+        nx.drawn_probe = probe && split_words_n != 0;
         if (split_words_n != 0) {
             /* each tile 8N x 8N texels, (N, N) groups of 8 x 8; both write their own tiles, so no barrier between */
             const DkShader *lean_shaders[] = {&nx.lean};
@@ -660,14 +712,28 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, lean_shaders, 1);
                 dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_lean);
             }
+            if (probe) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, 0);
+                dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + KHDAYS_PIC_AT_LEAN);
+            }
             if (split_walk != 0) {
                 const DkShader *walk_shaders[] = {&nx.walk};
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, walk_shaders, 1);
                 dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_walk);
             }
+            if (probe) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, 0);
+                dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + KHDAYS_PIC_AT_WALK);
+            }
             if (split_words_n > split_lean + split_walk) {
-                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, shaders, 1);
+                /* pic_fast: onescreen_rest.comp, the same texels without onescreen.comp's shared memory */
+                const DkShader *rest_shaders[] = {&nx.rest};
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, fast ? rest_shaders : shaders, 1);
                 dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_words_n - split_lean - split_walk);
+            }
+            if (probe) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, 0);
+                dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + KHDAYS_PIC_AT_REST);
             }
         } else {
             dkCmdBufDispatchCompute(nx.cmdbuf, (params->width + 7u) / 8u, (params->height + 7u) / 8u, 1);
@@ -686,8 +752,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         dkQueueWaitFence(nx.queue, after3d);
     }
     nx.waited = 0;
-    memset(dkMemBlockGetCpuAddr(nx.stamps), 0, 32);
-    armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), 32);
+    memset(dkMemBlockGetCpuAddr(nx.stamps), 0, nx.drawn_probe ? KHDAYS_PIC_STAMP_BYTES : 32);
+    armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), nx.drawn_probe ? KHDAYS_PIC_STAMP_BYTES : 32);
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.made[slot], true);
     dkQueueFlush(nx.queue);

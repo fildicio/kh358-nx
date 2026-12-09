@@ -301,6 +301,11 @@ typedef struct {
                              logged once with why (`textures: RGBA8`); 0: hd_bc's own rules */
     int load_boost;       /* 1: Nintendo's CPU boost (FastLoad: CPU 1785, GPU 76.8 MHz) only while the game's
                              thread is held up by a load (load_boost.h); never with fast_clocks; 0: off */
+    int pic_fast;         /* 1: the picture's "full" tiles (see-through, images, 3D, round, repeat) drawn by the
+                             slim onescreen_rest.comp instead of the generated onescreen.comp (pic_fast.h);
+                             2 (ab): on and off in turn every 300 pictures; 0: as before */
+    int pic_probe;        /* 1: the picture's lean / walk / rest dispatches each timed on the GPU (a barrier and a
+                             timestamp after each), logged every 300 pictures; 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

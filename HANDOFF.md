@@ -16,9 +16,10 @@ by the slim onescreen_rest.comp instead of the generated onescreen.comp; the sha
 against gfx/onescreen.h over 200 000 fuzzed texels (pic_rest_test.cpp; its sabotage: 121+78 texels differ).
 Host tests PASS, sabotages fail as they must; build PASS (tls-check, dksh-check 81 modules). If the rest shader
 would not load, the generated one draws the full tiles and the pic: line says so.
-**Next play, in the log:** `pic: ... (pic_fast ab: off|on, N% rest tiles)` pairs every 300 pictures, with
-pic_probe splitting lean/walk/rest. If "on" is faster and the HUD/map look right by eye, set `pic_fast = on`
-and `pic_probe = off`. Target: the picture 11 -> ~2-3 ms.
+**Verdict (14:5x play session, logs/sd-1209-*.log): pic_fast WON.** Rest dispatch 3.4-7.6 -> 1.0-1.5 ms;
+picture 11 -> 5 ms at the same workload (the pairs were 10.96 off vs 4.82 on at ~19-20% rest tiles). Picture
+looked right by eye. The SD now has `pic_fast = on`, `pic_probe = off`. Leftover: lean+walk still ~2.5-3 ms
+(hd_pic_split/hd_pic_walk's own cost).
 
 **The 2D (MiMo, ~/Desktop/khdays-port-hwtex):** its runner died with the previous session at 13:49
 ("interrupted"); the same session (ses_da4f5263effeqT2TroimVyQD86) was resumed detached (nohup, log

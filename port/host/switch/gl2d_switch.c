@@ -913,7 +913,7 @@ static void release_frame_objects(void)
     }
 }
 
-int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
+int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture)
 {
     /* Kept elements back on the RASTER path (4 Dec): the safety ban of 3 Dec 20:43 is lifted now the
        replay is guarded. Two fixes landed for element-bearing frames: (1) the VAO/buffer lookups
@@ -922,10 +922,11 @@ int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
        sprite/element draw now skips and logs rather than bind a zero address (the `spr_index == 0`
        window pass and any name that resolves to none). The rule itself (quads2d_plan.h, shared
        with tools/tests/quads2d_test.c) is the plan's own test cap: the stream's 128
-       (render2d.c's static). If a field run still faults, `hd_2d_dump = on` names the draw -- the
-       address-0 READ was never in the binds (every declared slot is bound, every area has its
-       size), so a residual fault is a NEW signature to chase, not this one. */
-    return khdays_quads2d_can(desc, elements, scale);
+       (render2d.c's static), and no one-screen KES_PICTURE HUD picture (the 9 Dec corruption).
+       If a field run still faults, `hd_2d_dump = on` names the draw -- the address-0 READ was
+       never in the binds (every declared slot is bound, every area has its size), so a residual
+       fault is a NEW signature to chase, not this one. */
+    return khdays_quads2d_can(desc, elements, scale, picture);
 }
 
 int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_inputs *cpu,

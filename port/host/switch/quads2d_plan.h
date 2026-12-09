@@ -42,19 +42,35 @@ static inline int khdays_quads2d_next_turn(int turn, uint32_t composes)
 
 /* Whether the quads path (khdays_gl2d_compose) can take this engine's frame: every layer's kind
  * one the programs draw (NONE, TEXT, the affine and bitmap ones, the 3D -- the stack reads the
- * 3D's own image), at most 128 elements (render2d.c's stream room) and 2D at 4x or less (the
- * targets' memory). 0: the frame stays on the per-pixel compose -- the same picture, more work. */
-static inline int khdays_quads2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
+ * 3D's own image), at most 128 elements (render2d.c's stream room), 2D at 4x or less (the
+ * targets' memory), and no one-screen KES_PICTURE HUD picture. 0: the frame stays on the per-pixel
+ * compose -- the same picture, more work.
+ *
+ * `picture`: some element carries KES_PICTURE (gfx/elements.h) -- the one-screen HUD pictures
+ * (minimap, mission panel, portraits, labels: ui/minimap.cpp, kh2_mission_panel.cpp, kh2_*_hud.cpp),
+ * which the per-pixel compose routes to the picture pass (compose.h's kd_element_texel returns 0
+ * for them under KDF_SPLIT). On the raster path these frames turn out wrong on hardware (the 9 Dec
+ * corruption: white/striped panels, a wrong-scale map sprite, labels at the wrong place) -- the
+ * raster path is the project's unproven one (QUADS2D_REPORT.md Risk 1 owes its hardware proof) and
+ * this was its first field run. Keep these frames on the per-pixel compose until that is fixed and
+ * proven -- the fallback is complete, the same picture (the compute path renders them correctly). */
+static inline int khdays_quads2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale,
+                                     int picture)
 {
 #ifdef QUADS2D_SABOTAGE
-    /* sabotage 2: a layer kind the programs do not draw is let through (the coverage fuzz must
-     * catch it: compose2d would hand the raster path a frame it cannot compose) */
+    /* sabotage 2: a layer kind the programs do not draw is let through, and the one-screen
+     * picture's frame is let through too (the coverage fuzz + the picture cases must catch both:
+     * compose2d would hand the raster path a frame it cannot compose) */
     if (elements > 128u || scale > 4u) {
         return 0;
     }
     (void)desc;
+    (void)picture;
     return 1;
 #else
+    if (picture) {
+        return 0; /* a one-screen HUD picture mis-renders on the raster path: per-pixel instead */
+    }
     if (elements > 128u) {
         return 0;
     }

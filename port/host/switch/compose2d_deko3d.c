@@ -2167,10 +2167,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 gl2d_dump_due = 1; /* hd_2d_dump: the raster's own targets go to the card at the wait */
             }
             if (gl_done[0] || gl_done[1]) {
-                /* the raster path bound its own 8-image set: the compose's handles below index ours */
-                dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
-                if (texels) {
-                    dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                /* the raster path bound its own 8-image set: the compose's handles below index ours
+                 * (hd_hw_tex2d: the images' set -- no copies left to record, the ask's recorded above --
+                 * and the variant's own sampler set again, the raster path bound its own pair) */
+                if (hwtex) {
+                    khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, IMAGES + 1u);
+                    dkCmdBufBindSamplerDescriptorSet(
+                        nx.cmdbuf, fixed_gpu + AT_SAMPLERS + DK_SAMPLER_DESCRIPTOR_ALIGNMENT, 1);
+                } else {
+                    dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
+                    if (texels) {
+                        dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                    }
                 }
             }
         }

@@ -304,6 +304,11 @@ typedef struct {
     int hd_hw_tex;        /* 1 (with hd_3d_slim): the native 3D's HD polygons read their texel by the texture unit
                              from each picture's own image (hd_deko3d.c's khdays_hd_nx_image, native3d_hd_hw.frag),
                              not by the software walk and BC decode; ab: on in odd 300-frame turns; 0: off */
+    int pic_fast;         /* 1: the picture's "full" tiles (see-through, images, 3D, round, repeat) drawn by the
+                             slim onescreen_rest.comp instead of the generated onescreen.comp (pic_fast.h);
+                             2 (ab): on and off in turn every 300 pictures; 0: as before */
+    int pic_probe;        /* 1: the picture's lean / walk / rest dispatches each timed on the GPU (a barrier and a
+                             timestamp after each), logged every 300 pictures; 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

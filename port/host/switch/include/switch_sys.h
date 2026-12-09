@@ -313,6 +313,12 @@ typedef struct {
                              2 (ab): on and off in turn every 300 pictures; 0: as before */
     int pic_probe;        /* 1: the picture's lean / walk / rest dispatches each timed on the GPU (a barrier and a
                              timestamp after each), logged every 300 pictures; 0: off */
+    int pic_fold;         /* 1 (with pic_fast): hd_pic_walk's walked tiles join the rest tiles' dispatch -- the
+                             slim onescreen_rest.comp draws them (the same picture, pic_rest_test's proof), one
+                             bind and dispatch less; 2 (ab): in turn every 300 pictures; 0: as before */
+    int pic_buckets;      /* 1: the pic: line's per-bucket numbers: each dispatch's tiles, the pictures the split
+                             left out with why, and (with pic_probe) each dispatch's us a tile; 2 (ab): the
+                             numbers in turn every 300 pictures; 0: as before */
     int hd_hw_tex2d;      /* 1 (with gpu2d_split and gpu2d_empty): the 2D's HD tiles sampled by the texture unit from
                              hd_hw_tex's own images (compose2d_split_empty_hw, compose2d_hwtex.c's asks), one
                              textureLod in place of kd_hd_colour's SSBO walk; a picture with no image keeps the walk;

@@ -22,6 +22,7 @@
 #include "onescreen_lean_comp_dksh.h"
 #include "onescreen_walk_comp_dksh.h"
 #include "onescreen_rest_comp_dksh.h"
+#include "pic_buckets.h"
 #include "pic_fast.h"
 #include "switch_sys.h"
 
@@ -91,6 +92,10 @@ static struct {
     uint64_t pic_rest_tiles;
     uint64_t probe_ticks[4];
     uint32_t probe_timed;
+    /* pic_buckets: the dispatches' tiles (0 lean, 1 walk, 2 rest), the pictures the split drew or left out with
+     * why, and the probed pictures' own tiles (with probe_ticks: each dispatch's us a tile) */
+    uint64_t bucket_tiles[3], probe_tiles[3], why[KHDAYS_PIC_WHY_COUNT];
+    uint32_t drawn_tiles[3]; /* the drawn probed picture's, read with its stamps */
 } nx = {.slot = -1};
 
 static void give_up(const char *why)
@@ -298,30 +303,60 @@ int khdays_onescreen_nx_idle(void)
                 for (int k = 0; k < 4; ++k) {
                     nx.probe_ticks[k] += parts[k];
                 }
+                for (int k = 0; k < 3; ++k) {
+                    nx.probe_tiles[k] += nx.drawn_tiles[k];
+                }
                 ++nx.probe_timed;
             }
         }
         if (++nx.pictures_timed == 300) {
             const int pic_fast = khdays_switch_settings()->pic_fast;
-            if (pic_fast != 0 || khdays_switch_settings()->pic_probe != 0) {
-                char probe[160] = "";
+            const int pic_fold = khdays_switch_settings()->pic_fold;
+            const int pic_buckets = khdays_switch_settings()->pic_buckets;
+            if (pic_fast != 0 || khdays_switch_settings()->pic_probe != 0 || pic_buckets != 0) {
+                char probe[160] = "", fold_s[24] = "", buckets[320] = "";
                 if (nx.probe_timed != 0) {
                     const double each = GPU_TICKS_PER_MS * (double)nx.probe_timed;
                     snprintf(probe, sizeof(probe), "; probe (%u pictures): lean %.2f, walk %.2f, rest %.2f, end %.2f ms",
                              nx.probe_timed, nx.probe_ticks[0] / each, nx.probe_ticks[1] / each,
                              nx.probe_ticks[2] / each, nx.probe_ticks[3] / each);
                 }
-                log_present("pic: the GPU's own time for the picture %.2f ms each (pic_fast %s%s, %.0f%% rest tiles)%s",
+                if (pic_fold != 0) {
+                    snprintf(fold_s, sizeof(fold_s), ", pic_fold %s",
+                             pic_fold == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : "on");
+                }
+                if (khdays_pic_buckets_active(pic_buckets, nx.pic_turn)) {
+                    char rates[96] = "";
+                    if (nx.probe_timed != 0) {
+                        double each_tile[3];
+                        khdays_pic_bucket_rates(nx.probe_ticks, nx.probe_tiles, each_tile);
+                        snprintf(rates, sizeof(rates), "; rates: lean %.1f, walk %.1f, rest %.1f us a tile",
+                                 each_tile[0], each_tile[1], each_tile[2]);
+                    }
+                    snprintf(buckets, sizeof(buckets),
+                             "; buckets: lean %.0f walk %.0f rest %.0f tiles a picture, %llu split,"
+                             " %llu unsplit (off %llu, no lean %llu, no lists %llu, animated %llu)%s",
+                             (double)nx.bucket_tiles[0] / 300.0, (double)nx.bucket_tiles[1] / 300.0,
+                             (double)nx.bucket_tiles[2] / 300.0, (unsigned long long)nx.why[KHDAYS_PIC_WHY_SPLIT],
+                             (unsigned long long)(nx.why[KHDAYS_PIC_WHY_OFF] + nx.why[KHDAYS_PIC_WHY_NO_LEAN] +
+                                                  nx.why[KHDAYS_PIC_WHY_NO_LISTS] + nx.why[KHDAYS_PIC_WHY_ANIMATED]),
+                             (unsigned long long)nx.why[KHDAYS_PIC_WHY_OFF],
+                             (unsigned long long)nx.why[KHDAYS_PIC_WHY_NO_LEAN],
+                             (unsigned long long)nx.why[KHDAYS_PIC_WHY_NO_LISTS],
+                             (unsigned long long)nx.why[KHDAYS_PIC_WHY_ANIMATED], rates);
+                }
+                log_present("pic: the GPU's own time for the picture %.2f ms each (pic_fast %s%s%s, %.0f%% rest tiles)%s%s",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0,
                             pic_fast == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : pic_fast ? "on" : "off",
-                            pic_fast != 0 && !nx.rest_ready ? " (its shader would not load)" : "",
+                            pic_fast != 0 && !nx.rest_ready ? " (its shader would not load)" : "", fold_s,
                             nx.split_tiles != 0 ? 100.0 * (double)nx.pic_rest_tiles / (double)nx.split_tiles : 0.0,
-                            probe);
+                            probe, buckets);
             }
             nx.pic_turn = khdays_pic_next_turn(nx.pic_turn, nx.pictures_timed);
             nx.pic_rest_tiles = 0;
             memset(nx.probe_ticks, 0, sizeof(nx.probe_ticks));
             nx.probe_timed = 0;
+            memset(nx.probe_tiles, 0, sizeof(nx.probe_tiles));
             const int split = khdays_switch_settings()->hd_pic_split;
             const int fast = khdays_switch_settings()->hd_pic_fast;
             const char *const fast_mode = fast == 2 ? (nx.fast_turn ? "ab: on" : "ab: off") : fast ? "on" : "off";
@@ -342,6 +377,8 @@ int khdays_onescreen_nx_idle(void)
             nx.split_tiles = 0;
             nx.split_lean_tiles = 0;
             nx.split_walk_tiles = 0;
+            memset(nx.bucket_tiles, 0, sizeof(nx.bucket_tiles));
+            memset(nx.why, 0, sizeof(nx.why));
             nx.ticks = 0;
             nx.pictures_timed = 0;
         }
@@ -566,13 +603,19 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     /* hd_cull cpu: the tile lists after the shapes, in their buffer */
     const uint32_t bin_words =
         params->cull == 2u && tiles_x >= 1 && tiles_x * BIN <= MAX_COLUMNS + BIN - 1 ? bin_tiles(params, one, tiles_x) : 0u;
-    /* hd_pic_split: the plain tiles by their own small shader (the first picture, before it loads, unsplit) */
+    /* hd_pic_split: the plain tiles by their own small shader (the first picture, before it loads, unsplit);
+     * the why pieces apart for pic_buckets' counts */
     const int split_mode = khdays_switch_settings()->hd_pic_split;
+    const int split_on = split_mode == 1 || (split_mode == 2 && nx.split_turn);
+    const int split_animated = params->backdrop_w != 0u && params->animated != 0u;
+    /* pic_fast / pic_fold: the rest tiles' slim shader this picture (ab: this turn's way), and whether the
+     * walked tiles join its dispatch (one less; only where that shader draws them) */
+    const int fast = khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready);
+    const int fold = khdays_pic_fold_active(khdays_switch_settings()->pic_fold, nx.pic_turn, fast);
     uint32_t split_lean = 0, split_walk = 0;
     const uint32_t split_words_n =
-        nx.lean_ready && bin_words != 0u && (split_mode == 1 || (split_mode == 2 && nx.split_turn)) &&
-                !(params->backdrop_w != 0u && params->animated != 0u)
-            ? split_tiles(params, one, tiles_x, nx.walk_ready, &split_lean, &split_walk)
+        nx.lean_ready && bin_words != 0u && split_on && !split_animated
+            ? split_tiles(params, one, tiles_x, nx.walk_ready && !fold, &split_lean, &split_walk)
             : 0u;
     const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
@@ -643,6 +686,12 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             nx.split_lean_tiles += split_lean;
             nx.split_walk_tiles += split_walk;
             nx.pic_rest_tiles += split_words_n - split_lean - split_walk;
+            nx.why[KHDAYS_PIC_WHY_SPLIT]++;
+            nx.bucket_tiles[0] += split_lean;
+            nx.bucket_tiles[1] += split_walk;
+            nx.bucket_tiles[2] += split_words_n - split_lean - split_walk;
+        } else {
+            nx.why[khdays_pic_split_why(nx.lean_ready, bin_words != 0u, split_on, split_animated)]++;
         }
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
@@ -703,8 +752,12 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             dkCmdBufBindTextures(nx.cmdbuf, DkStage_Compute, 0, text, TEXT_TEXTURES);
         }
         const int probe = khdays_switch_settings()->pic_probe != 0;
-        const int fast = khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready);
         nx.drawn_probe = probe && split_words_n != 0;
+        if (nx.drawn_probe) {
+            nx.drawn_tiles[0] = split_lean;
+            nx.drawn_tiles[1] = split_walk;
+            nx.drawn_tiles[2] = split_words_n - split_lean - split_walk;
+        }
         if (split_words_n != 0) {
             /* each tile 8N x 8N texels, (N, N) groups of 8 x 8; both write their own tiles, so no barrier between */
             const DkShader *lean_shaders[] = {&nx.lean};

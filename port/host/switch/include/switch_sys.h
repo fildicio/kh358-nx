@@ -299,6 +299,8 @@ typedef struct {
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */
 int khdays_switch_sys_fast_clocks(void);
+/* logs the clocks running now (read only: an overclock tool's per-game profile shows here) */
+void khdays_switch_sys_log_clocks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

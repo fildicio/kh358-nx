@@ -2974,6 +2974,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             ++dotted;
         }
         if (++composed == 300) {
+            khdays_switch_sys_log_clocks();
             /* which gpu2d_split mode this 300-compose window ran: the ab levers turn only at this
              * same boundary (lever_turn below, after this log), so every number above came from one
              * mode -- ab windows read "on" or "off" and can be compared pair by pair */

@@ -78,6 +78,23 @@ int khdays_switch_sys_fast_clocks(void)
     return 1;
 }
 
+void khdays_switch_sys_log_clocks(void)
+{
+    static int open; /* 1 open, -1 the service refused */
+    if (open == 0) {
+        open = fast_raised || R_SUCCEEDED(hosversionAtLeast(8, 0, 0) ? clkrstInitialize() : pcvInitialize()) ? 1 : -1;
+    }
+    if (open < 0) {
+        return;
+    }
+    u32 hz[3] = {0};
+    for (int i = 0; i < 3; ++i) {
+        clock_rate(i, &hz[i], 0);
+    }
+    log_present("clocks: now cpu %u gpu %u memory %u MHz", (unsigned)(hz[0] / 1000000u),
+                (unsigned)(hz[1] / 1000000u), (unsigned)(hz[2] / 1000000u));
+}
+
 int khdays_switch_sys_pad_init(void)
 {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);

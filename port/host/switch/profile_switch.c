@@ -992,7 +992,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_fsr=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_fsr=%s mod_lod_rooms=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -1003,7 +1003,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
                     settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
-                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off");
+                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off",
+                    settings.mod_lod_rooms ? "on" : "off");
     }
     free(text);
 }

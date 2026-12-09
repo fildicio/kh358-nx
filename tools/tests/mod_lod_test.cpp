@@ -25,9 +25,11 @@
 // untouched; for a room, every simplified mesh's kept vertices its sources' whole, its open-border
 // vertices all drawn, and the picture kept -- every source corner and triangle middle shown by a drawn
 // triangle within twice the error, 2 texels, 10 colour steps and 0.25 of a normal. The position-only
-// ceiling (the picture ignored) is printed beside it. Four sabotages (an off-by-one remap, a UV moved
-// 8 texels, a careless position-only simplify with free borders -- its picture and its borders) must
-// be caught.
+// ceiling (the picture ignored) is printed beside it, and what a distance LOD's far level could reach (half
+// the triangles asked, 10x and 400x the error, borders locked: 72-87% of Twilight Town's rooms are left, so
+// no far level was built -- the rooms are many small meshes whose open borders hold most vertices). Four
+// sabotages (an off-by-one remap, a UV moved 8 texels, a careless position-only simplify with free borders --
+// its picture and its borders) must be caught.
 //
 // What is simplified and what is skipped, and why, is printed per mesh (model_lod.cpp's rules: only
 // skinned meshes of 300 triangles or more; rooms' and other static meshes, sky meshes, shadow
@@ -798,6 +800,7 @@ static void rooms_one(const fs::path &path)
     const Tolerance tol{bounds.error * 2.0F, 2.0F, 10.0F / 255.0F, 0.25F};
     std::size_t v_before = 0, v_after = 0, t_before = 0, t_after = 0, simplified = 0, ceiling = 0;
     float worst = 0.0F;
+    std::size_t far[2] = {0, 0}; // a far level's reach at 10x and 400x the error (the picture ignored)
     bool sabotaged = false;
     for (std::size_t i = 0; i < was->meshes.size(); ++i) {
         const LodMesh &lod = report.meshes[i];
@@ -818,8 +821,19 @@ static void rooms_one(const fs::path &path)
             ceiling += meshopt_simplify(less.data(), indices.data(), indices.size(), &vertices.front().position.front(),
                                         vertices.size(), sizeof(NeutralVertex), 0, bounds.error,
                                         meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute, nullptr) / 3U;
+            // a distance LOD's far level (a building small on the screen): half the triangles asked, 10x and
+            // 400x the error, the picture ignored -- the borders stay locked (the room's meshes meet edge to
+            // edge: freed, cracks open)
+            for (std::size_t k = 0; k < 2; ++k)
+                far[k] += meshopt_simplify(less.data(), indices.data(), indices.size(),
+                                           &vertices.front().position.front(), vertices.size(), sizeof(NeutralVertex),
+                                           indices.size() / 6U * 3U, bounds.error * (k == 0 ? 10.0F : 400.0F),
+                                           meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute, nullptr) /
+                          3U;
         } else {
             ceiling += source.indices.size() / 3U;
+            far[0] += source.indices.size() / 3U;
+            far[1] += source.indices.size() / 3U;
         }
         if (std::strcmp(lod.kept, "simplified") != 0) {
             if (!same_bytes(source, now))
@@ -870,6 +884,10 @@ static void rooms_one(const fs::path &path)
                 failed(model, "rooms: a sabotage was not caught");
         }
     }
+    std::printf("  a distance LOD's far level could reach (position only, borders locked, half asked): %zu (%.1f%%) at "
+                "10x the error, %zu (%.1f%%) at 400x\n",
+                far[0], t_before != 0 ? 100.0 * static_cast<double>(far[0]) / static_cast<double>(t_before) : 0.0,
+                far[1], t_before != 0 ? 100.0 * static_cast<double>(far[1]) / static_cast<double>(t_before) : 0.0);
     if (!sabotaged)
         failed(model, "rooms: no mesh to sabotage");
     std::printf("  mod_lod_rooms: %zu of %zu meshes simplified, %zu vertices %zu triangles -> %zu vertices %zu "

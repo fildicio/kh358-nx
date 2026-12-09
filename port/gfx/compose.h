@@ -253,8 +253,35 @@ KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv
 
 /* Replaced tile `entry` (a KD_HD_BG or KD_HD_OBJ word) at (u, v) inside its 8x8 tile, in DS pixels,
  * for an output pixel `ru` x `rv` DS pixels wide. Bitmaps are read by kd_hd_bitmap. */
+#ifdef KD_EMPTY_MAP
+/* gpu2d_empty (compose2d_split_empty.hlsl): the includer's KD_EMPTY_SUM(id) is picture id's summary's
+ * first word (0: none) and KD_EMPTY_WORD(i) a word of it (host/switch/hd_empty.h's layout). */
+KD_FN uint kd_empty_bit(uint at, uint bit)
+{
+    return (KD_EMPTY_WORD(at + 1u + (bit >> 5)) >> (bit & 31u)) & 1u;
+}
+
+/* Whether tile `tile` of sheet `id` is clear at every size kd_hd reads: then kd_hd gives 0 at every place,
+ * so it is returned without marking the dot. */
+KD_FN uint kd_empty_tile(uint id, uint tile)
+{
+    const uint at = KD_EMPTY_SUM(id);
+    uint head;
+    if (at == 0u) {
+        return 0u;
+    }
+    head = KD_EMPTY_WORD(at);
+    return (head >> 28) == 1u && tile < (head & 0xfffffffu) && kd_empty_bit(at, tile) == 0u ? 1u : 0u;
+}
+#endif
+
 KD_FN uint kd_hd(uint entry, float u, float v, float ru, float rv)
 {
+#ifdef KD_EMPTY_MAP
+    if (kd_empty_tile((entry >> 20) - 1u, entry & 0xfffffu) != 0u) {
+        return 0u;
+    }
+#endif
     KD_PLACE_USED();
     const uint id = (entry >> 20) - 1u;
     const uint tile = entry & 0xfffffu;
@@ -990,6 +1017,61 @@ KD_FN uint kd_split(uint color[4], KdSprite spr, uint mask, int x, int row)
 
 /* --- The port's elements (gfx/elements.h) -------------------------------- */
 
+#ifdef KD_EMPTY_MAP
+/* gpu2d_empty: whether every texel element `base`'s image can give anywhere in DS pixel (x, row) is clear
+ * (its image's 8x8 blocks under the pixel, one texel more each side than the places' u and v can reach:
+ * the shaders' rounding of kd_element_texel's divisions stays far inside it). */
+KD_FN uint kd_empty_element(uint base, int x, int row, float ex, float ey, float ew, float eh, uint iw, uint ih)
+{
+    const uint image = KD_ELEMENT(base + KE_IMAGE);
+    const uint at = KD_EMPTY_SUM(image);
+    uint head, bw, off, bx, by, bx0, bx1, by0, by1;
+    int u0, u1, v0, v1;
+    float su, sv;
+    if (at == 0u || !(ew > 0.0f) || !(eh > 0.0f)) {
+        return 0u;
+    }
+    head = KD_EMPTY_WORD(at);
+    if ((head >> 28) != 2u || KD_HD_WIDTH(image) != iw || KD_HD_HEIGHT(image) < ih) {
+        return 0u;
+    }
+    su = (float)iw / ew;
+    sv = (float)ih / eh;
+    if (!(su <= 16.0f) || !(sv <= 16.0f)) {
+        return 0u; /* drawn much smaller than its texels: read as today */
+    }
+#if defined(KHDAYS_EMPTY_SABOTAGE) && KHDAYS_EMPTY_SABOTAGE == 1
+    /* the test's sabotage: only the pixel's left half, no margin */
+    u0 = (int)kd_floorf(((float)x - ex) * su);
+    u1 = (int)kd_floorf(((float)x + 0.5f - ex) * su);
+    v0 = (int)kd_floorf(((float)row - ey) * sv);
+    v1 = (int)kd_floorf(((float)row + 1.0f - ey) * sv);
+#else
+    u0 = (int)kd_floorf(((float)x - ex) * su) - 1;
+    u1 = (int)kd_floorf(((float)x + 1.0f - ex) * su) + 1;
+    v0 = (int)kd_floorf(((float)row - ey) * sv) - 1;
+    v1 = (int)kd_floorf(((float)row + 1.0f - ey) * sv) + 1;
+#endif
+    bx0 = (uint)kd_clampi(u0, 0, (int)iw - 1) >> 3;
+    bx1 = (uint)kd_clampi(u1, 0, (int)iw - 1) >> 3;
+    by0 = (uint)kd_clampi(v0, 0, (int)ih - 1) >> 3;
+    by1 = (uint)kd_clampi(v1, 0, (int)ih - 1) >> 3;
+    if (bx1 - bx0 > 3u || by1 - by0 > 3u) {
+        return 0u;
+    }
+    bw = (iw + 7u) >> 3;
+    off = (KD_ELEMENT(base + KE_SLOT) & KES_DIRECT) != 0u ? 0u : (head & 0xfffffffu) * 32u;
+    for (by = by0; by <= by1; ++by) {
+        for (bx = bx0; bx <= bx1; ++bx) {
+            if (kd_empty_bit(at, off + by * bw + bx) != 0u) {
+                return 0u;
+            }
+        }
+    }
+    return 1u;
+}
+#endif
+
 /* Element e's texel at the output pixel (x, row), or 0 when the pixel is
  * outside the element or the element is transparent there (a direct
  * element's texel with its alpha, any above 0). */
@@ -1008,6 +1090,11 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
         ih == 0u) {
         return 0u;
     }
+#ifdef KD_EMPTY_MAP
+    if (kd_empty_element(base, x, row, ex, ey, ew, eh, iw, ih) != 0u) {
+        return 0u;
+    }
+#endif
     KD_PLACE_USED();
 #ifdef KD_GPU2D_SCREEN_ROWS
     /* gpu2d_screen_rows (compose2d_split_rows.hlsl): each output row's elements as a mask

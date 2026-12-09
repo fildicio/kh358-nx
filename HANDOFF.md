@@ -4796,3 +4796,27 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
 - With dyn_res off: the old pack and every old shader are untouched (same .dksh), the frame's dyn fields zero.
 - Log every 5 s: `dyn_res: scale mean/min/max (now), N changes; 3D GPU ms mean p95, draws, pack (fsr); span mean
   p95 (target); shrunk K of F frames, full-only M`. Look for 150 frames/5 s in TT, few changes, crisp 2D.
+
+## 9 Dec: `gpu2d_empty` (branch wip-2dpass) — a DS dot reading only clear HD texels composed once, not per place
+- Why: in busy Twilight Town compose2d's pixels pass is most of the 2D's 16-19 ms at hd_2d_scale 2. Offline
+  stats on captured frames (dumps-1201/1203) showed engine A's dots 100% PRE_EACH (composed at each of their
+  4/9 places), yet ~95% of them come out the same at every place: `kd_hd` and `kd_element_texel` mark the dot
+  "place used" even when every texel they read is clear (full-screen, mostly clear HUD-frame elements; the empty
+  tiles of big HD tile sheets).
+- `settings.ini gpu2d_empty = on|off|ab` (default off; needs gpu2d_split = on; used only without hd_2d_texcache,
+  gpu2d_hoists and gpu2d_screen_rows). ab: on/off every 300 frames; the `gpu2d: the GPU's own time` line ends
+  with `gpu2d_empty on|off` — compare its `pixels pass` between windows.
+- How: `port/host/switch/hd_empty.h` builds, at each RGBA8, still, not-on-demand picture's fill
+  (hd_deko3d.c), a summary after its texels: a tile sheet gets a bit per tile (set when any texel of that tile at
+  any size the shader can read shows), other pictures two 8x8-block bitmaps (alpha≠0 / indexed bit 0x100). A
+  word per id after the entries' table (`TABLE*4+1+id`) points to it (0: none). The new variant
+  `compose2d_split_empty` (compose.h under `KD_EMPTY_MAP`) skips the place mark when the tile/blocks under the
+  dot (with a one-texel margin) are all clear — the result is then 0 at every place, so the output is identical.
+  With the flag off the HD layout and every old shader are unchanged (compose.h preprocesses identically).
+- Proof: `tools/tests/gpu2d_empty_proof.sh <dump dirs>` (real captures plus moved/scaled/sprinkled trials,
+  engines A and B, scales 2 and 3): `map: 240 frames, 0 differ`; sabotages (no margin; mips left out of the
+  summaries) differ in 126 / 76 frames -> PASS. On the real captures engine A's PRE_EACH dots drop 61% (~91% in
+  field frames), engine B's 5%.
+- Costs/risks: a new uam binary (not yet run on hardware); HD buffer +128 KB (the id table) plus under 1/1000 of each
+  picture's bytes; a CPU scan of each picture at fill. A picture whose texels change later (version ≠ 0) gets no
+  summary.

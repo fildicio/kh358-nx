@@ -9,6 +9,7 @@
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
 #include "hd_deko3d.h"
+#include "hd_empty.h"
 #include "overlap_switch.h"
 
 #include <switch.h>
@@ -64,6 +65,19 @@ static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB5
 static uint32_t *table(void)
 {
     return (uint32_t *)dkMemBlockGetCpuAddr(hd.block);
+}
+
+/* gpu2d_empty: each picture's summary (hd_empty.h) after its texels, and a word per replacement right after the
+ * white one -- word TABLE * 4 + 1 + id, compose2d_split_empty.hlsl's KD_EMPTY_SUM -- naming the summary's first
+ * word (0: none, every texel read as if it could show). Off: the layout as before. */
+#define EMPTY_SUMS (TABLE * 4u + 1u)
+static int empty_on(void)
+{
+    return khdays_switch_settings()->gpu2d_empty != 0;
+}
+static uint32_t first_end(void)
+{
+    return empty_on() ? 1u + TABLE : 1u; /* the texels' first free word: past WHITE (and the summaries' words) */
 }
 
 static int on_demand(const KhdaysTextureReplacement *r)
@@ -170,6 +184,9 @@ static void write_entry(uint32_t id)
     entry[0] = out ? TABLE * 4u
                    : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT
                        : bc != 0u ? (TABLE * 4u + places[id]) | (bc << 28) : TABLE * 4u + places[id];
+    if (out && empty_on()) {
+        table()[EMPTY_SUMS + id] = 0u;
+    }
     entry[1] = out ? 1u : (uint32_t)r->width;
     entry[2] = out ? 1u : (uint32_t)r->height;
     /* the BC bits name the CPU's blocks (textures.h); the GPU learns the format from entry[0] */
@@ -200,6 +217,43 @@ static void round_alpha(uint8_t *rgba, uint32_t n)
     }
 }
 
+/* gpu2d_empty: the words of picture `id`'s summary after its texels -- only for a still RGBA8 picture the 2D
+ * can read (hd_empty.h), placed with `fmts[id]` already chosen; 0 for any other (and with gpu2d_empty off). */
+static uint32_t summary_words(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t info = (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) |
+                          (has_smaller(id, r) ? SMALLER : 0u); /* write_entry's info word for an RGBA8 one */
+    if (!empty_on() || on_demand(r) || khdays_textures_version((int)id) != 0 || fmts[id] == 2 || fmts[id] >= 8) {
+        return 0u;
+    }
+    return khdays_empty_words((uint32_t)r->width, (uint32_t)r->height, info);
+}
+
+/* gpu2d_empty: picture `id`'s summary from its texels just filled (`mips` its smaller copies as written, NULL:
+ * none) and its word in the summaries' table; 0 there when it has none. */
+static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint8_t *mips)
+{
+    const uint32_t n = summary_words(id, r);
+    uint32_t at = 0u;
+    if (!empty_on()) {
+        return;
+    }
+    if (n != 0u) {
+        uint32_t *built = (uint32_t *)malloc((size_t)n * 4u); /* made in cached memory: the block is uncached */
+        if (built != NULL) {
+            const uint32_t info = (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 |
+                                               KHDAYS_REPLACEMENT_BC3)) |
+                                  (has_smaller(id, r) ? SMALLER : 0u);
+            at = TABLE * 4u + places[id] + words_of(id, r);
+            khdays_empty_build(built, (const uint32_t *)r->rgba, (const uint32_t *)mips, (uint32_t)r->width,
+                               (uint32_t)r->height, info);
+            memcpy(table() + at, built, (size_t)n * 4u);
+            free(built);
+        }
+    }
+    table()[EMPTY_SUMS + id] = at;
+}
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
@@ -220,6 +274,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
          * blocks' alpha stays as bc_encode encoded it (its mip chain's average) */
         memcpy(out, r->rgba, (size_t)words_of(id, r) * 4u);
         hd.filled += (uint64_t)words_of(id, r) * 4u;
+        summarize(id, r, NULL); /* gpu2d_empty: none for BC blocks */
         khdays_textures_read_end((int)id);
         return;
     }
@@ -237,6 +292,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
         } else {
             memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
         }
+        summarize(id, r, (const uint8_t *)r->rgba + bytes);
     } else if (smaller > 0) {
         /* made in cached memory: the block is uncached, slow to read back */
         uint8_t *copies = (uint8_t *)malloc(smaller);
@@ -254,10 +310,14 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
             } else {
                 memcpy(out + bytes, copies, smaller);
             }
+            summarize(id, r, copies);
             free(copies);
         } else {
             memset(p ? out + bytes / 2u : out + bytes, 0, p ? smaller / 2u : smaller);
+            summarize(id, r, NULL); /* the copies all clear: the base's bits cover them */
         }
+    } else {
+        summarize(id, r, NULL);
     }
     khdays_textures_read_end((int)id);
 }
@@ -307,7 +367,7 @@ static uint64_t place_wanted(uint32_t entries)
             } else {
                 fmts[id] = 7;
             }
-            const uint32_t n = words_of(id, r);
+            const uint32_t n = words_of(id, r) + summary_words(id, r); /* gpu2d_empty: its summary after it */
             if ((uint64_t)hd.end + n > hd.words) {
                 left += n;
                 continue;
@@ -332,8 +392,11 @@ static void forget_all(uint32_t entries)
         places[id] = NOWHERE;
         write_entry(id);
     }
-    hd.end = 1;
+    hd.end = first_end();
     table()[TABLE * 4u] = WHITE;
+    if (empty_on()) {
+        memset(table() + EMPTY_SUMS, 0, TABLE * 4u); /* every id's, past the replacements known too */
+    }
 }
 
 static int make_block(uint32_t words)
@@ -423,7 +486,10 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         }
         hd.state = 1;
         table()[TABLE * 4u] = WHITE;
-        hd.end = 1;
+        hd.end = first_end();
+        if (empty_on()) {
+            memset(table() + EMPTY_SUMS, 0, TABLE * 4u);
+        }
     }
     if ((uint32_t)count > TABLE && !hd.table_said) {
         hd.table_said = 1;

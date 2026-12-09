@@ -29,6 +29,7 @@ SHADERS = ["raster3d", "compose2d", "compose2d_tex", "native3d_pack", "native3d.
            "native3d_rear.vert", "native3d_rear.frag", "onescreen", "compose2d_noel", "compose2d_noel_tex", "compose2d_plain",
            "compose2d_split", "compose2d_split_tex", "compose2d_split_rows", "compose2d_split_rows_tex",
            "compose2d_split_hoists", "compose2d_split_hoists_tex", "compose2d_split_hoists_rows", "compose2d_split_hoists_rows_tex",
+           "compose2d_split_empty",
            "gl2d_stack", "skin"]
 # a stage's generated header suffix and GLSL extension (a name without a stage is a compute shader)
 STAGES = {"comp": "cs", "vert": "vs", "frag": "ps"}

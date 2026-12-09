@@ -189,6 +189,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* probe_skip_skinned */
     0,   /* probe_skip_rooms */
     0,   /* probe_skip_ds */
+    0,   /* gpu2d_empty: every dot reading an HD tile or an element composed at each place, until the Switch times it */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -380,6 +381,7 @@ static const char settings_default_file[] =
     "probe_skip_skinned = off # with gpu3d_probe, diagnostic: on: the skinned mod characters not drawn\n"
     "probe_skip_rooms = off # with gpu3d_probe, diagnostic: on: the mods' static meshes (rooms, props) not drawn\n"
     "probe_skip_ds = off    # with gpu3d_probe, diagnostic: on: the game's own opaque DS polygons not drawn\n"
+    "gpu2d_empty = off      # on (with gpu2d_split): a DS dot whose HD tiles and element images are clear under it is composed once, not at each of its places (the HUD's mostly clear full-screen frames made nearly every dot compose 4-9 times); the same picture; ab: on and off in turn every 300 frames (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -759,6 +761,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.probe_skip_rooms);
     } else if (strcasecmp(key, "probe_skip_ds") == 0) {
         read_switch(key, value, &settings.probe_skip_ds);
+    } else if (strcasecmp(key, "gpu2d_empty") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_empty = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_empty);
+        }
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "hd_layer_bias") == 0) {
@@ -1006,7 +1014,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_fsr=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_fsr=%s gpu2d_empty=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -1017,7 +1025,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
                     settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
-                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off");
+                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off",
+                    settings.gpu2d_empty == 2 ? "ab" : settings.gpu2d_empty ? "on" : "off");
         log_present("settings: gpu3d_probe=%s probe_tiny_viewport=%s probe_flat_tex=%s probe_skip_skinned=%s "
                     "probe_skip_rooms=%s probe_skip_ds=%s",
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",

@@ -2,6 +2,38 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 9 Dec (night): QUADS FAILED ITS SECOND HARDWARE TEST -- raster path broadly unproven; all four agent branches merged (read first)
+
+**Second hardware test (22:30-22:47, sd-1209-2245.log) broke the quarantine theory.** FIXHUD's
+KES_PICTURE gate fixed the first class, but the raster path ALSO mis-renders non-picture content:
+labels at wrong places (overlapping text in the tutorial menu), gray/white/black panel bars (pause
+menu), tutorial popups missing during play and stuck once opened, a stray line in the world.
+Screenshots: SD Album 2026/12/09/202612092244-46*. `gpu2d_quads = OFF` on the SD (22:50) -- the
+whole raster path is unproven until wip-raster-pics proves and fixes every class. NOTE the log's
+speed: raster halves SLOWER than compute in UI-mix frames (33.4 el -> 18.55 ms on vs 50.7 el ->
+13.51 ms off) -- the quads strategy may only win on simple frames; PICS_REPORT must answer this.
+
+**Merged tonight (all reviewed personally -- tests and sabotages re-run on the architect machine):**
+- wip-hud-fix (4cc5da68, FIXHUD_REPORT.md): the KES_PICTURE quarantine in khdays_quads2d_can.
+  Root cause proven: the raster path's first hardware run ever (QUADS2D_REPORT Risk 1's owed proof).
+  KEEP, but it is necessary-not-sufficient (see above).
+- wip-pic-lw (PICLW_REPORT.md): the picture's 4.63 ms is within ~5% of the content floor -- STOP
+  chasing it without new shaders. pic_fold (walked tiles join the slim rest dispatch) and
+  pic_buckets (the split's fate counted; `animated` pictures unsplit cost ~14.6 ms on the first
+  window -- the one picture lever left, needs a new shader). Both default off.
+- wip-hitch (HITCH_REPORT.md): hitch_probe (stall split GPU/GAP/MIXED) + applet-focus context.
+  19 runs, one hit each, always the run's last 10-35 lines -- the focus line answers cause vs effect.
+- wip-idle-gaps (IDLE_REPORT.md): the `step:`/`gaps:`/`overlap split:` ledgers. HEADLINE: the busy
+  game step is 32.56 ms of OUR work -- skin 14.37 + capture 14.42 + pose 3.31 + cloth 0.46 -- and
+  slips to the 3-vblank cadence (the 20 FPS pacing hole). Next targets: skin and capture. Gap 2
+  (4.1 ms "overlap") is a one-GPC accounting artifact. wake_first (default off) is the one lever.
+
+**The morning state:** final merged build on the SD with `gpu2d_quads = off` (safe, proven path),
+diagnostics ON (`pic_buckets = on`, `wake_first = ab`), `hd_bc_align = off`, `hd_hw_tex2d = off`,
+`gpu_skinning = on` (already was). Play generates `step:`/`gaps:`/`hitch:` data even on the safe
+path. The 30 FPS plan now: (1) wip-raster-pics must re-prove or kill the quads path, (2) skin ->
+gpu_skinning verdict + capture slimming are the CPU-side pacing fix (the step must fit 33.3 ms).
+
 ## 9 Dec (17:2x): all three branches merged and deployed; quads' ab is the headline test (read first)
 
 **3D risks closed** (wip-3d-risks, RISKS3D_REPORT.md, merged 7a677b0b): hd_copy_plan.h + hd_copy_test

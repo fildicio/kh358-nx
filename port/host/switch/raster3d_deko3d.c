@@ -35,6 +35,7 @@
 #include "switch_sys.h"
 #include "bench_switch.h"
 #include "dynres.h"
+#include "raster3d_work.h"
 #include "sequence_switch.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
@@ -339,46 +340,6 @@ static int seq_tile(double m[3][3], uint32_t program, int tx, int ty)
 /* hd_3d_clip_tiles: the tiles a clip volume touches, redrawn whole by raster3d.hlsl (resume 2) */
 static uint8_t fresh[MAX_TILES];
 
-/* lock-on reticle bisect (9 Dec): a 3D sequence polygon's tile rows, those seq_tiles keeps, its uv box and whether
- * the last native draws were shrunk (dyn_res), logged when they change (at most SEQ_TRACE_MAX lines) */
-#define SEQ_TRACE_MAX 200
-static void seq_trace(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uint32_t program, int seq,
-                      double m[3][3], int tx0, int tx1, int ty0, int ty1)
-{
-    static int lines;
-    static int last[KSI_3D_PROGRAMS][6];
-    if (lines >= SEQ_TRACE_MAX || program >= KSI_3D_PROGRAMS) {
-        return;
-    }
-    int kept0 = TILES_Y, kept1 = -1;
-    for (int ty = ty0; ty <= ty1; ++ty) {
-        for (int tx = tx0; tx <= tx1; ++tx) {
-            if (!seq || seq_tile(m, program, tx, ty)) {
-                kept0 = ty < kept0 ? ty : kept0;
-                kept1 = ty;
-                break;
-            }
-        }
-    }
-    const int dyn = khdays_native3d_nx_dyn_drawn();
-    const int now[6] = {ty0, ty1, kept0, kept1, seq, dyn};
-    if (memcmp(last[program], now, sizeof(now)) == 0) {
-        return;
-    }
-    memcpy(last[program], now, sizeof(now));
-    ++lines;
-    float vy0 = 1e9f, vy1 = -1e9f;
-    for (int k = 0; k < p->count; ++k) {
-        const float y = list->verts[p->first + k].y;
-        vy0 = y < vy0 ? y : vy0;
-        vy1 = y > vy1 ? y : vy1;
-    }
-    log_present("seqtrace: program %u rows %.1f..%.1f (verts %.1f..%.1f) tiles x %d..%d y %d..%d, kept y %d..%d, "
-                "seq_tiles %d uv %.3f,%.3f-%.3f,%.3f, attr %08x, last native shrunk %d",
-                program, p->ymin, p->ymax, vy0, vy1, tx0, tx1, ty0, ty1, kept0, kept1, seq, seq_uv[program][0],
-                seq_uv[program][1], seq_uv[program][2], seq_uv[program][3], (unsigned)p->attr, dyn);
-}
-
 /* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
  * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list; with
  * `clipped`, every polygon also over the tiles a clip volume touches (fresh). Returns its words (the starts,
@@ -432,9 +393,6 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
         const int seq = (p->flags & KHDAYS_G3D_SEQUENCE) && program < KSI_3D_PROGRAMS && seq_uv_on[program] &&
                         seq_map(list, p, m);
         box[i][4] = (uint8_t)seq;
-        if (p->flags & KHDAYS_G3D_SEQUENCE) {
-            seq_trace(list, p, program, seq, m, tx0, tx1, ty0, ty1);
-        }
         for (int ty = ty0; ty <= ty1; ++ty) {
             for (int tx = tx0; tx <= tx1; ++tx) {
                 count[ty * tiles_x + tx] += (everywhere || fresh[ty * tiles_x + tx]) && (!seq || seq_tile(m, program, tx, ty));
@@ -980,28 +938,18 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
     }
     /* resumed (the native 3D drew the rest), raster3d.comp's empty tiles return at once, yet each of their
-     * upscaled pixels is a thread (~2 ms at 3x): the dispatch covers only the box of the tiles with work */
-    int work_x0 = 0, work_y0 = 0, work_x1 = tiles_x - 1, work_y1 = TILES_Y - 1, work_none = 0;
+     * upscaled pixels is a thread (~2 ms at 3x): the dispatch stops past the last tile with work, from group 0
+     * (raster3d_work.h: the shader takes no first pixel) */
+    const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
+    const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
+    KhdaysRaster3dWork work = {0u, 0u, groups_x, groups_y};
     if (rest) {
         entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
             return 0;
         }
         if (native && khdays_switch_settings()->seq_tiles) {
-            work_x0 = tiles_x;
-            work_y0 = TILES_Y;
-            work_x1 = work_y1 = -1;
-            for (int ty = 0; ty < TILES_Y; ++ty) {
-                for (int tx = 0; tx < tiles_x; ++tx) {
-                    if (count[ty * tiles_x + tx] != 0) {
-                        work_x0 = tx < work_x0 ? tx : work_x0;
-                        work_x1 = tx > work_x1 ? tx : work_x1;
-                        work_y0 = ty < work_y0 ? ty : work_y0;
-                        work_y1 = ty;
-                    }
-                }
-            }
-            work_none = work_x1 < 0;
+            work = khdays_raster3d_work(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y);
         }
     }
     timing.tiles += ticks_since(&at);
@@ -1102,8 +1050,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         r.nverts = (uint32_t)list->nverts;
         r.entries = entries;
         r.resume = clipped ? 2u : (uint32_t)native;
-        r.unused0 = work_none ? 0u : (uint32_t)(work_x0 * TILE * scale); /* the dispatch's first pixel */
-        r.unused1 = work_none ? 0u : (uint32_t)(work_y0 * TILE * scale);
+        r.unused0 = work.gx0 * 8u; /* the dispatch's first pixel (0: the shader does not read it) */
+        r.unused1 = work.gy0 * 8u;
         for (int i = 0; i < 16; ++i) {
             r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
         }
@@ -1146,8 +1094,6 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};
         const DkBufExtents finish_params = {fixed_gpu + AT_FINISH_PARAMS, 0x100};
         const DkBufExtents result = {dkMemBlockGetGpuAddr(nx.finished), (uint32_t)columns * H * 4u};
-        const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
-        const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
@@ -1218,16 +1164,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
-            if (!work_none) {
-                /* the box of the tiles with work, in 8x8 groups (a tile is 8 * scale pixels: whole groups);
-                 * the last tile row or column takes the target's rest (raster3d.comp clamps to the last tile) */
-                const uint32_t gx0 = (uint32_t)(work_x0 * TILE * scale) / 8u;
-                const uint32_t gy0 = (uint32_t)(work_y0 * TILE * scale) / 8u;
-                const uint32_t gx1 = work_x1 == tiles_x - 1 ? groups_x : (uint32_t)((work_x1 + 1) * TILE * scale) / 8u;
-                const uint32_t gy1 = work_y1 == TILES_Y - 1 ? groups_y : (uint32_t)((work_y1 + 1) * TILE * scale) / 8u;
-                dkCmdBufDispatchCompute(nx.cmdbuf, (gx1 < groups_x ? gx1 : groups_x) - gx0,
-                                        (gy1 < groups_y ? gy1 : groups_y) - gy0, 1);
-                timing.work_groups += (uint64_t)((gx1 - gx0) * (gy1 - gy0));
+            if (work.gx != 0u && work.gy != 0u) {
+                /* the groups up to the last tile with work (raster3d_work.h) */
+                dkCmdBufDispatchCompute(nx.cmdbuf, work.gx, work.gy, 1);
+                timing.work_groups += (uint64_t)(work.gx * work.gy);
             }
             timing.all_groups += (uint64_t)(groups_x * groups_y);
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);

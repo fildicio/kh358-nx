@@ -4820,3 +4820,12 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
 - Costs/risks: a new uam binary (not yet run on hardware); HD buffer +128 KB (the id table) plus under 1/1000 of each
   picture's bytes; a CPU scan of each picture at fill. A picture whose texels change later (version ≠ 0) gets no
   summary.
+
+## 9 Dec: lock-on reticle cut at a tile row (seq_tiles' dispatch box)
+- Hardware: with `seq_tiles = off` the KH2 reticle drew whole; on, it stopped at DS row 48. Cause: 886b1feb
+  regenerated raster3d.comp.glsl and dropped 22d55676's/de9dc3dc's `_gid` hand edit, so the shader draws each
+  thread at gl_GlobalInvocationID while the CPU still dispatched the work box from its first group: only a
+  box-sized area from pixel (0, 0) was redrawn, cutting late polygons (the reticle) below/right of it.
+- Fix (no shader change, test-tex's .dksh kept): `raster3d_work.h` dispatches from group 0 up to the last tile
+  with work. The examine mark (high on screen) keeps most of the gain. Test: tools/tests/raster3d_work_test.c
+  (+ `-DKHDAYS_WORK_SABOTAGE`, the old origin, fails). Restoring the full box needs a separate shader variant.

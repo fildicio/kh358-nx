@@ -2,6 +2,31 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 9 Dec (night, the push): four agents in parallel toward the morning; acceptance criteria inside (read first)
+
+**The night objectives (user's order: everything ready and functional by morning, no bugs):**
+1. **raster-pics** (khdays-port-picfix, wip-raster-pics): prove and fix the raster 2D path's every
+   defect class (labels, panel strips, popups/drops, stale-frame question) or prove the approach
+   dead. `gpu2d_quads = off` on the card UNTIL it is fully proven -- two hardware tests failed.
+2. **step-skin** (khdays-port-stskin, wip-step-skin): the step's skin 14.37 ms + pose + cloth.
+   Puzzle: gpu_skinning = on was set yet skin still costs 14.37 -- resolve the contradiction.
+3. **step-capture** (khdays-port-capture, wip-step-capture): the step's capture 14.42 ms. Picture
+   shown must stay pixel-identical (staleness safety is paramount -- stuck-overlay history).
+4. **qa** (khdays-port-qa, wip-qa): the second pair of eyes -- merge integrations, settings parser,
+   always-on drift, log formats, all host tests + sabotages on the merged tree. Ruthless.
+
+**Morning acceptance criteria:** the tree builds (tls-check, dksh-check, Built); qa's verdict says
+safe; the SD carries the newest build with SAFE flags (gpu2d_quads = off, hd_bc_align = off,
+hd_hw_tex2d = off, pic_fast = on, pic_buckets = on, wake_first = ab, gpu_skinning = on); HANDOFF
+carries the morning summary; each landed flag has its A/B instructions. The user then plays once:
+HUD/tutorials/pause must be perfect (regression), and the step:/gaps:/hitch:/pic: lines measure
+everything else automatically.
+
+**File ownership (merge order hint: qa last):** raster-pics owns gl2d/* + quads2d_plan.h +
+compose2d_deko3d.c; step-skin owns skinning/animation; step-capture owns the capture path
+(onescreen_switch.c/window_switch.c/onescreen_deko3d.c); qa adds only tools/tests additions and
+flagged minimal fixes.
+
 ## 9 Dec (night): QUADS FAILED ITS SECOND HARDWARE TEST -- raster path broadly unproven; all four agent branches merged (read first)
 
 **Second hardware test (22:30-22:47, sd-1209-2245.log) broke the quarantine theory.** FIXHUD's

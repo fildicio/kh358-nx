@@ -2,7 +2,30 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
-## 9 Dec (13:25): status, the 30 FPS plan, running agents (read first)
+## 9 Dec (14:15): pic_fast deployed at ab; the re-copy fix proven; the 2D resumed (read first)
+
+**Proven on hardware** (logs/sd-1209-1359.log, 460 MHz): the re-copy fix (e3244cab). `copies` per 300 frames
+138 -> 44 -> 0 -> 2 with "2 changing pictures left to the software shader". Whole-frame samples 14.9-29.8 ms
+(median 17.5) vs ~48-50 that morning. The costs now: 2D 8.9-21.2 ms (top), picture 10.96 ms, native 3D 19.2
+(drops 16). One "the picture took over 100 ms (the GPU slow, not hung)" hitch seen once: watch the next log for
+a pattern before chasing it.
+
+**Merged and deployed** (test-tex 18782144, on the SD, pushed): `pic_fast`/`pic_probe` from wip-pic
+(PIC_REPORT.md, merged clean apart from union-kept settings/CMake entries). The picture's full tiles are drawn
+by the slim onescreen_rest.comp instead of the generated onescreen.comp; the shader is proved texel-for-texel
+against gfx/onescreen.h over 200 000 fuzzed texels (pic_rest_test.cpp; its sabotage: 121+78 texels differ).
+Host tests PASS, sabotages fail as they must; build PASS (tls-check, dksh-check 81 modules). If the rest shader
+would not load, the generated one draws the full tiles and the pic: line says so.
+**Next play, in the log:** `pic: ... (pic_fast ab: off|on, N% rest tiles)` pairs every 300 pictures, with
+pic_probe splitting lean/walk/rest. If "on" is faster and the HUD/map look right by eye, set `pic_fast = on`
+and `pic_probe = off`. Target: the picture 11 -> ~2-3 ms.
+
+**The 2D (MiMo, ~/Desktop/khdays-port-hwtex):** its runner died with the previous session at 13:49
+("interrupted"); the same session (ses_da4f5263effeqT2TroimVyQD86) was resumed detached (nohup, log
+files/hwtex2d-mimo.log). It committed the hardware-sampling work plus tools/tests/hwtex2d_test.c and is
+measuring first (hd_2d_probe) to decide quads vs sampling. Expect HWTEX2D_REPORT.md.
+
+## 9 Dec (13:25): status, the 30 FPS plan, running agents
 
 **Deployed** (test-tex f82576db, on the SD and pushed): lock-on fix (raster3d_work.h, confirmed on hardware), clock log
 (`clocks: now cpu X gpu Y memory Z MHz`), `hd_bc_more = on`, `load_boost = on` (FastLoad CPU boost only during loads;

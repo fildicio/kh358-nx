@@ -279,6 +279,9 @@ typedef struct {
     int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
     int dyn_res_fsr;      /* 1 (with dyn_res): the shrunk 3D grown back by FSR 1's EASU (the 3D alone, never the 2D);
                              * 0: bilinear */
+    int mod_lod_rooms;    /* 1: a replaced room's static, opaque meshes simplified when it is built under bounds that
+                             * keep the picture (model_lod.cpp apply_mod_lod_rooms: borders and UV seams locked, the
+                             * texcoord, colour and normal weighed in): fewer triangles to skin and draw; 0: whole */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

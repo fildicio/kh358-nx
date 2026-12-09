@@ -617,6 +617,9 @@ static int cache_on(void)
 static int serial_on(void)
 {
     const int setting = khdays_switch_settings()->hd_serial;
+    if (khdays_switch_settings()->gpu3d_probe) {
+        return 1; /* gpu3d_probe: the 3D's timestamps its own time, not the 2D's turns on the GPU too */
+    }
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
@@ -1126,7 +1129,14 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
             /* the polygons, the vertices, the texture and palette pages, the replacements */
-            const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            if (khdays_switch_settings()->gpu3d_probe && khdays_switch_settings()->probe_flat_tex &&
+                hd.size != 0) {
+                const DkBufExtents flat = khdays_hd_nx_flat(); /* each replacement one white texel */
+                if (flat.size != 0) {
+                    drawn_from[3] = flat;
+                }
+            }
             const int dyn_on = khdays_switch_settings()->dyn_res != 0 && scale > 1;
             if (dyn_on && !dyn_ready) {
                 khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target);
@@ -1395,6 +1405,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                 log_present("gpu3d: the 3D back at %dx (1x took %.2f ms, %.1f predicted, %d quiet frames)", slow_scale,
                             total_ms, predicted_ms, quiet_frames);
             }
+        }
+        if (inflight_native && khdays_switch_settings()->gpu3d_probe) {
+            khdays_native3d_nx_probe_collect(
+                stamp[13] != 0 && stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0,
+                compute_ms, (double)(stamp[7] - stamp[5]) / GPU_TICKS_PER_MS);
         }
         /* the skinning kernel's own span (its 7th and 8th stamps) and its validate (skin_deko3d.c) */
         if (khdays_switch_settings()->gpu_skinning != 0) {

@@ -52,6 +52,14 @@ uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y);
  * (sequence_switch.c) is gone when this moves. */
 uint32_t khdays_hd_nx_fills(uint32_t id);
 
+/* gpu3d_probe: replacement `id`'s format as placed (1 RGBA8, 2 RGB565, 8 BC1, 9 BC3, 3-7 RGBA8 kept; 0 not on
+ * the GPU), its bytes there (every level's) and its largest level's size. */
+int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32_t *height);
+
+/* probe_flat_tex: a table like the buffer's whose every entry reads one white texel (the texel at the same
+ * word as the buffer's own white one), made the first call; {0, 0} when it cannot be. */
+DkBufExtents khdays_hd_nx_flat(void);
+
 #ifdef __cplusplus
 }
 #endif

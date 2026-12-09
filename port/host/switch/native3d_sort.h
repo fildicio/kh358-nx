@@ -48,6 +48,8 @@ typedef struct Draw {
     uint8_t alone;         /* no other polygon joins it */
     uint8_t skinned;       /* KHDAYS_G3D_SKINNED's polygons: their rows are the skin output's (its arena
                             * bound as the vertices while they draw, record below), not the list's */
+    uint8_t mod;           /* gpu3d_probe: its polygons a mod's (KHDAYS_G3D_MOD); only with the probe on does a
+                            * change of it start a new draw */
     float zmin;            /* gpu_front_to_back: its polygons' nearest z / w (the GPU's own depth of it);
                             * 1e30f: none read (a clear's, or a skinned draw's -- never sorted) */
 } Draw;

@@ -183,6 +183,12 @@ static KhdaysSwitchSettings settings = {
     0,   /* dyn_res: the 3D always at hd_scale until the Switch shows the shrunk 3D right */
     31,  /* dyn_res_target: ms, under the 33.3 of 30 fps with room for the GPU's jitter */
     0,   /* dyn_res_fsr: the shrunk 3D grown back bilinear */
+    0,   /* gpu3d_probe: a diagnostic, off in play */
+    0,   /* probe_tiny_viewport */
+    0,   /* probe_flat_tex */
+    0,   /* probe_skip_skinned */
+    0,   /* probe_skip_rooms */
+    0,   /* probe_skip_ds */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -368,6 +374,12 @@ static const char settings_default_file[] =
     "dyn_res = off          # on (with hd_3d): dynamic resolution for the 3D only: while the GPU's frame runs over dyn_res_target ms the 3D draws at 2.75x then 2.5x (never under 2.5x; hd_scale 3's 3x), back at hd_scale in calm places; the 2D (HUD, menus, text) always at hd_scale; off: the 3D always at hd_scale\n"
     "dyn_res_target = 31    # with dyn_res: the GPU's frame time aimed under, ms (33 is 30 fps)\n"
     "dyn_res_fsr = off      # with dyn_res: on: the shrunk 3D grown back with FSR 1 (EASU, sharper edges; the 3D only, never the 2D); off: bilinear\n"
+    "gpu3d_probe = off      # diagnostic: on: every 5 s the log's gpu3d_probe lines: the 3D's GPU ms by draw group (rooms, skinned, DS, translucent, shadows, effects, pack) with their triangles, vertices and HD textures read; the 3D then waits the 2D (true timings), a little slower\n"
+    "probe_tiny_viewport = off # with gpu3d_probe, diagnostic: on: the 3D draws into a 1x1 scissor (no pixels: what is left is the vertex/triangle cost; the picture breaks)\n"
+    "probe_flat_tex = off   # with gpu3d_probe, diagnostic: on: the 3D reads each HD texture as one white texel (no texture traffic; the picture breaks)\n"
+    "probe_skip_skinned = off # with gpu3d_probe, diagnostic: on: the skinned mod characters not drawn\n"
+    "probe_skip_rooms = off # with gpu3d_probe, diagnostic: on: the mods' static meshes (rooms, props) not drawn\n"
+    "probe_skip_ds = off    # with gpu3d_probe, diagnostic: on: the game's own opaque DS polygons not drawn\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -735,6 +747,18 @@ static void read_setting(const char *key, char *value)
         read_number(key, value, 16, 60, &settings.dyn_res_target);
     } else if (strcasecmp(key, "dyn_res_fsr") == 0) {
         read_switch(key, value, &settings.dyn_res_fsr);
+    } else if (strcasecmp(key, "gpu3d_probe") == 0) {
+        read_switch(key, value, &settings.gpu3d_probe);
+    } else if (strcasecmp(key, "probe_tiny_viewport") == 0) {
+        read_switch(key, value, &settings.probe_tiny_viewport);
+    } else if (strcasecmp(key, "probe_flat_tex") == 0) {
+        read_switch(key, value, &settings.probe_flat_tex);
+    } else if (strcasecmp(key, "probe_skip_skinned") == 0) {
+        read_switch(key, value, &settings.probe_skip_skinned);
+    } else if (strcasecmp(key, "probe_skip_rooms") == 0) {
+        read_switch(key, value, &settings.probe_skip_rooms);
+    } else if (strcasecmp(key, "probe_skip_ds") == 0) {
+        read_switch(key, value, &settings.probe_skip_ds);
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "hd_layer_bias") == 0) {
@@ -994,6 +1018,11 @@ void khdays_switch_settings_load(void)
                     settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
                     settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off");
+        log_present("settings: gpu3d_probe=%s probe_tiny_viewport=%s probe_flat_tex=%s probe_skip_skinned=%s "
+                    "probe_skip_rooms=%s probe_skip_ds=%s",
+                    settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",
+                    settings.probe_flat_tex ? "on" : "off", settings.probe_skip_skinned ? "on" : "off",
+                    settings.probe_skip_rooms ? "on" : "off", settings.probe_skip_ds ? "on" : "off");
     }
     free(text);
 }

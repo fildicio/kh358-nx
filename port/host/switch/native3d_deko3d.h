@@ -75,6 +75,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
  * target (edge marking, a wireframe or the clear image: their shaders read the pixel's place at N) */
 int khdays_native3d_nx_dyn_drawn(void);
 int khdays_native3d_nx_full_only(void);
+/* gpu3d_probe: the recorded picture's group times and counts read back (call once its GPU work is done, with
+ * the pass's other spans in ms); every 5 s the log's `gpu3d_probe:` lines. Nothing when the probe is off. */
+void khdays_native3d_nx_probe_collect(double skin_ms, double raster_ms, double finish_ms);
 
 /* The prepared picture's draws (said in raster3d_deko3d.c's timing line). */
 int khdays_native3d_nx_draws(void);

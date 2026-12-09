@@ -279,6 +279,18 @@ typedef struct {
     int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
     int dyn_res_fsr;      /* 1 (with dyn_res): the shrunk 3D grown back by FSR 1's EASU (the 3D alone, never the 2D);
                              * 0: bilinear */
+    int gpu3d_probe;      /* 1 (diagnostic): the native 3D's GPU time by draw group (rooms, skinned, DS, translucent,
+                             * shadows, effects; a timestamp after a fragment barrier at each change), with triangle,
+                             * vertex and HD texture counts: the log's `gpu3d_probe:` lines every 5 s
+                             * (gpu3d_probe.h); also makes the 3D wait the 2D (hd_serial's), so its time is its own.
+                             * The probe_* toggles below act only with it; 0: nothing of it */
+    int probe_tiny_viewport; /* 1 (with gpu3d_probe): the draws' scissor 1x1 (no pixels: what is left is the vertex,
+                                * triangle and fixed cost); breaks the picture */
+    int probe_flat_tex;   /* 1 (with gpu3d_probe): every HD replacement read by the native 3D as one white texel
+                             * (no texture memory traffic, no BC decode); breaks the picture */
+    int probe_skip_skinned; /* 1 (with gpu3d_probe): the skinned mod meshes' draws left out (the kernel still runs) */
+    int probe_skip_rooms; /* 1 (with gpu3d_probe): the mods' static opaque meshes' draws left out */
+    int probe_skip_ds;    /* 1 (with gpu3d_probe): the game's own (DS) opaque polygons' draws left out */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

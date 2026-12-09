@@ -1749,7 +1749,9 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
-        khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial ? khdays_compose2d_nx_fence() : NULL);
+        khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial || khdays_switch_settings()->gpu3d_probe
+                                     ? khdays_compose2d_nx_fence()
+                                     : NULL);
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
                                           columns > W ? (columns - W) / 2 : 0, scale3d);
         khdays_raster3d_nx_unfinished(0);

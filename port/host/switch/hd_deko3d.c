@@ -613,6 +613,47 @@ uint32_t khdays_hd_nx_first(uint32_t id)
     return table()[id * 4u];
 }
 
+int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32_t *height)
+{
+    const KhdaysTextureReplacement *r;
+    if (hd.state <= 0 || id >= hd.known || places[id] == NOWHERE ||
+        (r = khdays_textures_replacement((int)id)) == NULL) {
+        return 0;
+    }
+    *bytes = words_of(id, r) * 4u;
+    *width = (uint32_t)r->width;
+    *height = (uint32_t)r->height;
+    return fmts[id];
+}
+
+DkBufExtents khdays_hd_nx_flat(void)
+{
+    static DkMemBlock flat;
+    static int tried;
+    const DkBufExtents none = {0, 0};
+    if (!tried) {
+        tried = 1;
+        flat = khdays_present_device() != NULL
+                   ? khdays_nx_make_block(khdays_present_device(), (TABLE * 4u + 1u) * 4u,
+                                          DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
+                   : NULL;
+        if (flat != NULL) {
+            uint32_t *words = (uint32_t *)dkMemBlockGetCpuAddr(flat);
+            for (uint32_t id = 0; id < TABLE; ++id) { /* a picture not on the GPU's entry (write_entry's) */
+                words[id * 4u] = TABLE * 4u;
+                words[id * 4u + 1u] = 1u;
+                words[id * 4u + 2u] = 1u;
+                words[id * 4u + 3u] = 0u;
+            }
+            words[TABLE * 4u] = WHITE;
+        }
+    }
+    if (flat == NULL) {
+        return none;
+    }
+    return (DkBufExtents){dkMemBlockGetGpuAddr(flat), (TABLE * 4u + 1u) * 4u};
+}
+
 uint32_t khdays_hd_nx_layout(void)
 {
     return hd.layout;

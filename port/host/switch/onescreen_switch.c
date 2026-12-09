@@ -670,8 +670,8 @@ static int place_all(const KhdaysG3dList *list, int origin_x)
  * is untouched and the list is drawn as it came). */
 static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out)
 {
-    int *const hud = hud_index, *const group = hud_group;
-    float *const x0 = hud_x0, *const x1 = hud_x1, *const y0 = hud_y0, *const y1 = hud_y1;
+    const int *hud, *group;
+    const float *x0, *x1, *y0, *y1;
     int any = 0, n;
     if (hud_shape_count == 0 || list->npolys <= 0) {
         return 0;
@@ -703,6 +703,13 @@ static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out
     } else {
         n = 0; /* the pieces the last frame with shapes found, at this frame's origin */
     }
+    /* read the arrays only now: hud_pieces_for may have moved them (realloc), and the old ones are freed */
+    hud = hud_index;
+    group = hud_group;
+    x0 = hud_x0;
+    x1 = hud_x1;
+    y0 = hud_y0;
+    y1 = hud_y1;
     for (int g = 0; g < n; ++g) {
         /* one piece: find its box and the first shape that holds it whole, then place its polygons */
         float gx0 = 1e9f, gx1 = -1e9f, gy0 = 1e9f, gy1 = -1e9f;

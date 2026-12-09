@@ -339,6 +339,46 @@ static int seq_tile(double m[3][3], uint32_t program, int tx, int ty)
 /* hd_3d_clip_tiles: the tiles a clip volume touches, redrawn whole by raster3d.hlsl (resume 2) */
 static uint8_t fresh[MAX_TILES];
 
+/* lock-on reticle bisect (9 Dec): a 3D sequence polygon's tile rows, those seq_tiles keeps, its uv box and whether
+ * the last native draws were shrunk (dyn_res), logged when they change (at most SEQ_TRACE_MAX lines) */
+#define SEQ_TRACE_MAX 200
+static void seq_trace(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uint32_t program, int seq,
+                      double m[3][3], int tx0, int tx1, int ty0, int ty1)
+{
+    static int lines;
+    static int last[KSI_3D_PROGRAMS][6];
+    if (lines >= SEQ_TRACE_MAX || program >= KSI_3D_PROGRAMS) {
+        return;
+    }
+    int kept0 = TILES_Y, kept1 = -1;
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            if (!seq || seq_tile(m, program, tx, ty)) {
+                kept0 = ty < kept0 ? ty : kept0;
+                kept1 = ty;
+                break;
+            }
+        }
+    }
+    const int dyn = khdays_native3d_nx_dyn_drawn();
+    const int now[6] = {ty0, ty1, kept0, kept1, seq, dyn};
+    if (memcmp(last[program], now, sizeof(now)) == 0) {
+        return;
+    }
+    memcpy(last[program], now, sizeof(now));
+    ++lines;
+    float vy0 = 1e9f, vy1 = -1e9f;
+    for (int k = 0; k < p->count; ++k) {
+        const float y = list->verts[p->first + k].y;
+        vy0 = y < vy0 ? y : vy0;
+        vy1 = y > vy1 ? y : vy1;
+    }
+    log_present("seqtrace: program %u rows %.1f..%.1f (verts %.1f..%.1f) tiles x %d..%d y %d..%d, kept y %d..%d, "
+                "seq_tiles %d uv %.3f,%.3f-%.3f,%.3f, attr %08x, last native shrunk %d",
+                program, p->ymin, p->ymax, vy0, vy1, tx0, tx1, ty0, ty1, kept0, kept1, seq, seq_uv[program][0],
+                seq_uv[program][1], seq_uv[program][2], seq_uv[program][3], (unsigned)p->attr, dyn);
+}
+
 /* gpu_raster3d.c's build_tiles, the vertices already in the target's columns: for each 8x8 tile the
  * polygons over it from `first` on (those before it the native 3D's), in order, into tile_list; with
  * `clipped`, every polygon also over the tiles a clip volume touches (fresh). Returns its words (the starts,
@@ -392,6 +432,9 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
         const int seq = (p->flags & KHDAYS_G3D_SEQUENCE) && program < KSI_3D_PROGRAMS && seq_uv_on[program] &&
                         seq_map(list, p, m);
         box[i][4] = (uint8_t)seq;
+        if (p->flags & KHDAYS_G3D_SEQUENCE) {
+            seq_trace(list, p, program, seq, m, tx0, tx1, ty0, ty1);
+        }
         for (int ty = ty0; ty <= ty1; ++ty) {
             for (int tx = tx0; tx <= tx1; ++tx) {
                 count[ty * tiles_x + tx] += (everywhere || fresh[ty * tiles_x + tx]) && (!seq || seq_tile(m, program, tx, ty));

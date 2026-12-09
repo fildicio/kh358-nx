@@ -6,6 +6,7 @@
 
 /* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card. */
 void log_present(const char *format, ...);
+int khdays_present_log_commit(int force); /* 1: put the buffered lines on the card at once */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,6 +212,60 @@ void khdays_switch_load_boost_leave(void)
     khdays_load_boost_leave(&boost);
     boost_step(khdays_events_game_busy_ms()); /* back to normal now, not at the window's next loop */
     mutexUnlock(&boost_lock);
+}
+
+/* The hitch probe's world (onescreen_deko3d.c's slow fence wait): is the boost on right now (FastLoad
+ * puts the GPU at 76.8 MHz -- a picture's own time x6, so a hitch inside a boost needs no other cause) */
+int khdays_switch_sys_load_boost_on(void)
+{
+    int on;
+    if (!boost_ready) {
+        return 0;
+    }
+    mutexLock(&boost_lock);
+    on = boost.boosted;
+    mutexUnlock(&boost_lock);
+    return on;
+}
+
+/* What the console is doing with the game (libnx's appletGetFocusState, kept by appletMainLoop's pump --
+ * khdays_switch_sys_running on the window's thread). The poll logs each change, so the log says when the
+ * HOME menu or a sleep took the screen: every `the picture took over 100 ms` so far is its run's last
+ * word but one, and this says whether the end came with the hitch or the hitch with the end. */
+static int focus_was; /* the last polled state; 0 until the first poll */
+
+static const char *focus_name(int state)
+{
+    switch (state) {
+        case AppletFocusState_InFocus:
+            return "the applet in focus";
+        case AppletFocusState_OutOfFocus:
+            return "a library applet open over the game";
+        case AppletFocusState_Background:
+            return "the HOME menu open or the console sleeping";
+        default:
+            return "the applet's focus unknown";
+    }
+}
+
+const char *khdays_switch_sys_focus(void)
+{
+    return focus_name(focus_was);
+}
+
+void khdays_switch_sys_focus_poll(void)
+{
+    const int state = (int)appletGetFocusState();
+    if (focus_was == 0) {
+        focus_was = state; /* the first reading, not a change */
+        return;
+    }
+    if (state != focus_was) {
+        log_present("window: the applet's focus went to %s at %.3f s (was %s)", focus_name(state),
+                    (double)armTicksToNs(armGetSystemTick()) / 1.0e9, focus_name(focus_was));
+        khdays_present_log_commit(1); /* a freeze follows within the second: this line too goes to the card */
+        focus_was = state;
+    }
 }
 
 int khdays_switch_sys_pad_init(void)

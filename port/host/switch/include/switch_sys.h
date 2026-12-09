@@ -330,6 +330,13 @@ void khdays_switch_sys_log_clocks(void);
  * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
 void khdays_switch_sys_load_boost_init(void);
 void khdays_switch_sys_load_boost_poll(void);
+/* The hitch probe's world: load_boost's boost on right now (1: FastLoad, the GPU down to 76.8 MHz), and
+ * what the console is doing with the game (libnx's appletGetFocusState: in focus, a library applet over
+ * it, or the HOME menu / a sleep -- the end every logged hitch has sat beside). The window's thread polls
+ * each loop; each change is logged (`window: the applet's focus went to ...`) and put on the card at once. */
+int khdays_switch_sys_load_boost_on(void);
+const char *khdays_switch_sys_focus(void);
+void khdays_switch_sys_focus_poll(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

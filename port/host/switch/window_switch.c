@@ -420,6 +420,7 @@ static void *window_thread(void *unused)
             composed_ms = composed_worst = 0.0;
         }
         khdays_switch_sys_load_boost_poll(); /* load_boost: nothing unless settings.ini asks */
+        khdays_switch_sys_focus_poll(); /* the applet's focus: each change logged (the HOME menu, a sleep) */
         if (khdays_switch_sys_diagnostics()) {
             khdays_events_stall(now);
             hang_trap(now);

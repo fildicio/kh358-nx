@@ -110,6 +110,19 @@ KD_FN float kd_cubic(float d)
  * KD_HD | the colour, how much shows through in bits 24-30 (KD_SEE_THROUGH); 0 where clear. */
 KD_FN uint kd_hd_colour(uint id, uint tile, float u, float v, float ru, float rv)
 {
+#ifdef KD_HD_HW
+    /* hd_hw_tex2d (compose2d_split_empty_hw.hlsl): the picture's image first -- one hardware
+     * textureLod (its mip chain, a bilinear tap at the level the walk below would pick) against
+     * the walk's every tap; a picture with no image answers the miss and the walk below runs
+     * exactly as before. nx_hd_sample's body is the GLSL patch's marker (gen-switch-compute.py
+     * rewrites its inlined loads into the sample). */
+    {
+        const uint s = nx_hd_sample(id, tile, u, v, ru, rv);
+        if (s != KHDAYS_HD_MISS) {
+            return s;
+        }
+    }
+#endif
     const uint info = KD_HD_INFO(id);
     const uint scale = (info >> 8) & 0xffu, columns = info >> 16;
     uint side = 8u * scale; /* a tile's texels across, in the copy read */

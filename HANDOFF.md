@@ -2,7 +2,25 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
-## 9 Dec (16:3x): gpu2d_quads deployed at ab (the make-or-break); hd_hw_tex2d merged, off (read first)
+## 9 Dec (17:2x): all three branches merged and deployed; quads' ab is the headline test (read first)
+
+**3D risks closed** (wip-3d-risks, RISKS3D_REPORT.md, merged 7a677b0b): hd_copy_plan.h + hd_copy_test
+(1188 cases / 3796 copies PASS; sabotage 42 checks FAIL) prove every copy's word alignment and
+block-gap-freeness. REAL FINDING fixed behind `hd_bc_align` (default off): the placer could put a BC
+picture's data at a mid-block base (odd word counts are routine); on pads to whole blocks. The SD has
+`hd_bc_align = ab`. The narrower GPU wait was deliberately NOT coded: WFI is a 3D-engine method and may
+not order the copy engine -- its design is in the report for a card A/B later.
+**Also:** the pre-push hook blocked MiMo's 55 MB compose2d_split_empty_hw_cs.h (generated SPIR-V);
+untracked + gitignored (compose2d_noel_cs.h's treatment; the committed .comp.glsl is the build artifact).
+Never bypass the hook.
+
+**The SD now (test-tex 7a677b0b, built and compared):** `gpu2d_quads = ab`, `hd_bc_align = ab`,
+`hd_hw_tex2d = off`, `pic_fast = on`, `pic_probe = off`, `hd_hw_tex = on`. Next play session reads:
+the `gpu2d: ... gpu2d_quads on|off` pairs (the make-or-break), `hd_bc_align`'s turns, and the eye check
+of the 2D on the quads halves (Gate-5 owed). After the quads verdict: `hd_hw_tex2d = ab` (settings.ini
+only) -- never both 2D ab flags at once (same 300-compose turn boundary).
+
+## 9 Dec (16:3x): gpu2d_quads deployed at ab (the make-or-break); hd_hw_tex2d merged, off
 
 **Merged and deployed** (test-tex d13688b7 on 4f1e205b, on the SD, pushed): `gpu2d_quads` (wip-quads2d,
 QUADS2D_REPORT.md) and `hd_hw_tex2d` (wip-hwtex2d, HWTEX2D_REPORT.md). Build PASS (tls-check, dksh-check

@@ -19,6 +19,7 @@
 
 #include "gl2d_switch.h"
 
+#include "quads2d_plan.h" /* gpu2d_quads: the coverage rule, shared with the host test */
 #include "switch_sys.h" /* khdays_switch_settings: the hd_2d_gl lever and its bisect modes */
 
 #include "gl2d_affine_frag_dksh.h"
@@ -914,33 +915,17 @@ static void release_frame_objects(void)
 
 int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale)
 {
-    int b;
     /* Kept elements back on the RASTER path (4 Dec): the safety ban of 3 Dec 20:43 is lifted now the
        replay is guarded. Two fixes landed for element-bearing frames: (1) the VAO/buffer lookups
        were 1-based names indexed raw (off by one) -- a draw whose VAO was the last used read the
        NEXT, unused slot and resolved its buffers to nothing (the Saix box never drew); (2) every
        sprite/element draw now skips and logs rather than bind a zero address (the `spr_index == 0`
-       window pass and any name that resolves to none). The rule below is the plan's own test cap:
-       the stream's 128 (render2d.c's static). If a field run still faults, `hd_2d_dump = on` names
-       the draw -- the address-0 READ was never in the binds (every declared slot is bound, every
-       area has its size), so a residual fault is a NEW signature to chase, not this one. */
-    if (elements > 128u) {
-        return 0; /* over the raster stream's cap (render2d.c's static 128) -> compute. Within the
-                     cap the elements draw on the raster path again (4 Dec): the sprite-slot palette
-                     fix (60fa254d) makes the panels composite correctly (the 12:09 white boxes were
-                     the sprite palette read as the BG one). The mission panel frame is under the cap
-                     (it rastered in that shot), so this is the perf-win rule the plan wanted. */
-    }
-    if (scale > 4u) {
-        return 0; /* the targets' and the fold atlas's memory above 4x */
-    }
-    for (b = 0; b < 4; ++b) {
-        const uint32_t kind = desc[KD_LAYERS + (uint32_t)b * KD_LAYER_WORDS + KDL_KIND] & 0xffu;
-        if (kind > KDK_3D) {
-            return 0; /* a kind the programs do not draw (KDK_3D itself is the stack's own read) */
-        }
-    }
-    return 1;
+       window pass and any name that resolves to none). The rule itself (quads2d_plan.h, shared
+       with tools/tests/quads2d_test.c) is the plan's own test cap: the stream's 128
+       (render2d.c's static). If a field run still faults, `hd_2d_dump = on` names the draw -- the
+       address-0 READ was never in the binds (every declared slot is bound, every area has its
+       size), so a residual fault is a NEW signature to chase, not this one. */
+    return khdays_quads2d_can(desc, elements, scale);
 }
 
 int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_inputs *cpu,

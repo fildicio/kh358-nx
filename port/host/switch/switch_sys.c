@@ -94,6 +94,8 @@ void khdays_switch_sys_log_clocks(void)
     }
     log_present("clocks: now cpu %u gpu %u memory %u MHz", (unsigned)(hz[0] / 1000000u),
                 (unsigned)(hz[1] / 1000000u), (unsigned)(hz[2] / 1000000u));
+}
+
 /* load_boost (load_boost.h): the decision there, the console's boost here. Both threads ask under the lock. */
 static KhdaysLoadBoost boost;
 static Mutex boost_lock;

@@ -4829,3 +4829,35 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
 - Fix (no shader change, test-tex's .dksh kept): `raster3d_work.h` dispatches from group 0 up to the last tile
   with work. The examine mark (high on screen) keeps most of the gain. Test: tools/tests/raster3d_work_test.c
   (+ `-DKHDAYS_WORK_SABOTAGE`, the old origin, fails). Restoring the full box needs a separate shader variant.
+
+## 9 Dec: `hd_hw_tex` (branch wip-hwtex2) — the native 3D's HD pictures read by the texture unit
+- Why: a flat-white probe cut the native draws ~14 -> 9.3 ms, and more BC changed nothing, so the cost is
+  native3d_hd.frag's per-pixel software fetch chain (table, mip walk, address, BC decode by hand), not bandwidth.
+- `settings.ini` `hd_hw_tex = off|on|ab` (default off; off records nothing new). Needs the HD draws on the
+  native path: `hd_3d_slim = on` plus `hd_texcache = on` (or `hd_3d_cache = on`); never with `gpu3d_probe`.
+  `ab` alternates every 300 frames (cache_turn) and labels `gpu3d: the GPU's own time (hd_hw_tex ab: on|off)`.
+- hd_deko3d.c (end of file): each picture a native HD polygon draws becomes a tiled DkImage (RGBA8, BC1, BC3, all
+  its mips) in one 256 MB image block (falls back to 192/128/64), copied by `dkCmdBufCopyBufferToImage` from
+  the HD buffer (which stays as is for the 2D and the software shaders). Its own descriptor set: raster3d's 12
+  descriptors copied to slots 0-15, the pictures' from 16. Re-copied in place when the picture's fills/entry
+  change; a full block restarts empty (at most every 60 frames). API for the 2D: `khdays_hd_nx_image(id, &h)`,
+  `khdays_hd_nx_images_record(cmd, descs, n)`. Log: `hd_hw_tex: N images, X of 256 MB, copies, HD polys by the
+  texture unit / by the software shader`.
+- native3d: `KEY_HW` (bit 23) on a KEY_HD polygon with an image -> native3d_hd_hw.vert (handle from an SSBO at
+  binding 5, indexed by replacement id, in TEXCOORD2.x) + native3d_hd_hw(_early).frag:
+  `texelFetch(sampler2D(uvec2(handle, 0)), xy, lod)` (GL_ARB_bindless_texture; uam uses the low 32 bits =
+  dkMakeTextureHandle). Same lod and DS wrap/clamp maths as the software shader. A polygon without an image
+  (hd_rgb16 565 pictures, no room) keeps KEY_HD = the software shader. raster3d rebinds its own sets after.
+- Look differences: BC1/BC3 colours interpolated by the hardware's rounding, not the shader's exact /3 /7 /5
+  (±1 level). Everything else (texel choice, wrap, mips, filtering done after the fetch) is the same.
+  texelFetch ignores the sampler, so one default sampler is enough (not one per wrap combination).
+- Proof: tools/tests/hd_hw_tex_test.c (the plan vs native3d_hd.frag's walk, texel by texel; sabotage fails).
+  Not yet run on hardware: bindless handles, copy-engine source alignment (BC1 levels are 4-byte aligned).
+
+### Design note (not implemented): the same in compose2d (2D)
+- compose2d.hlsl reads `KD_EL_TEXEL` from the HD buffer per pixel. Give each element desc a handle word filled
+  from `khdays_hd_nx_image(id, &h)` (0 = keep the buffer read), call `khdays_hd_nx_images_record` in
+  compose2d_deko3d.c's command buffer before the dispatch (with its own descriptors copied to slots 0-15),
+  rebind its sets after. In a new compose2d_hw.comp (never edit the proven one), `texelFetch(sampler2D(
+  uvec2(h, 0)), xy, 0)` for RGBA8/BC elements; mips only if the 2D uses them. Same images as the 3D, so the
+  copies are shared; it must run while the image block is not being reset (same window thread).

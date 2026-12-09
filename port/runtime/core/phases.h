@@ -55,7 +55,10 @@ unsigned long long khdays_phase_start(void);
 void khdays_phase_end(KhdaysPhase phase, unsigned long long started);
 void khdays_phase_more(KhdaysPhase phase, unsigned long long started);
 /* Writes each phase's milliseconds and runs since the last call, and starts again (events.c, each second). */
-void khdays_phases_second(void);
+/* Once a second (profile_wait's, right after the `wait:` line): the phases' own report, and the
+ * game step's decomposition (the `step:` line) -- one wait-interval's run (`run_ms`) as its named
+ * top-level slices, over the second's `waits` intervals. */
+void khdays_phases_second(double run_ms, unsigned long long waits);
 /* Milliseconds in a span of the counter khdays_phase_start reads. */
 double khdays_phase_ms(unsigned long long ticks);
 

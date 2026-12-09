@@ -1544,6 +1544,21 @@ void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end)
     *end = stamp[7];
 }
 
+/* The 3D waited last's own five stamps (its start, the native draws' end, the native pack's end,
+ * the compute's end, the pass's end; 614.4 MHz ticks, 0: not reached), read as its two are -- before
+ * the next submit clears them (onescreen_switch.c's gap-2 split: which of the 3D's parts ran inside
+ * the 2D's tail). */
+void khdays_raster3d_nx_spans(uint64_t out[5])
+{
+    const uint64_t *stamp = (const uint64_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.finished) + STAMPS_AT);
+    armDCacheFlush((void *)stamp, STAMPS * 16u);
+    out[0] = stamp[1];
+    out[1] = stamp[9];
+    out[2] = stamp[3];
+    out[3] = stamp[5];
+    out[4] = stamp[7];
+}
+
 DkFence *khdays_raster3d_nx_fence(void)
 {
     return inflight_columns != 0 ? &nx.fence : NULL;

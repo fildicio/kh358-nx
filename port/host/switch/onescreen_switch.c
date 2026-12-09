@@ -28,6 +28,7 @@
 #include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
+#include "gap_split.h"
 
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
@@ -1378,19 +1379,61 @@ static double hd_split_ms[10];
 /* The settle's own waits (said with its split): the 2D's fence, the 3D's fence */
 static double hd_wait_2d_ms, hd_wait_3d_ms;
 
+/* The GPU's idle gap's ledger (gap_split.h's math, the `gaps:` line): one frame's marks on the GPU
+ * timestamp counter (the stamps' own counter -- khdays_gap_mark, deko3d's dkDeviceGetCurrentTimestamp),
+ * split into the parts the log names. The marks fill as the frame runs (the wake pair from
+ * window_switch.c, the settle/sync/record below) and the frame is ledgered a frame later, when its
+ * stamps (the picture before's end, its own 2D's start) are read in gap_note. */
+#define HD_GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer (compose2d's, raster3d's, onescreen's) */
+static KhdaysGapLedger gap_ledger;
+static KhdaysGapMarks gap_marks; /* the framing frame's (its wake pair, then its own calls' spans) */
+static unsigned gap_marks_frame;
+static struct {
+    KhdaysGapMarks marks;
+    unsigned frame;
+    int valid;
+} gap_ring[2]; /* two frames deep: the one being framed and the last (gap_note is a frame behind) */
+
+DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
+
+uint64_t khdays_gap_mark(void)
+{
+    return dkDeviceGetCurrentTimestamp(khdays_present_device());
+}
+
+void khdays_gap_wake(uint64_t publish_ticks, uint64_t take_ticks)
+{
+    gap_marks.publish_ms = (double)publish_ticks / HD_GPU_TICKS_PER_MS;
+    gap_marks.take_ms = (double)take_ticks / HD_GPU_TICKS_PER_MS;
+}
+
 static void hd_settle(void)
 {
     if (hd_unsettled_2d) {
         const double at = seconds_now();
+        /* the fence polled first (a wait of 0 ns): is this wait the GPU's, or work beside it? The
+         * poll's answer is counted for the settle anomaly (the `gaps+:` line), never waited on */
+        DkFence *const fence = (DkFence *)khdays_compose2d_nx_fence();
+        const int signalled = fence != NULL && dkFenceWait(fence, 0) == DkResult_Success;
+        double span;
         hd_unsettled_2d = 0;
         khdays_compose2d_nx_wait(NULL, NULL);
-        hd_wait_2d_ms += seconds_now() - at;
+        span = seconds_now() - at;
+        hd_wait_2d_ms += span;
+        gap_marks.settle_2d_ms += span;
+        khdays_gap_settle(&gap_ledger, 1, signalled, 1);
     }
     if (hd_unsettled_3d) {
         const double at = seconds_now();
+        DkFence *const fence = (DkFence *)khdays_raster3d_nx_fence();
+        const int signalled = fence != NULL && dkFenceWait(fence, 0) == DkResult_Success;
+        double span;
         hd_unsettled_3d = 0;
         khdays_raster3d_nx_collect(NULL);
-        hd_wait_3d_ms += seconds_now() - at;
+        span = seconds_now() - at;
+        hd_wait_3d_ms += span;
+        gap_marks.settle_3d_ms += span;
+        khdays_gap_settle(&gap_ledger, 0, signalled, 1);
     }
 }
 
@@ -1398,7 +1441,6 @@ static void hd_settle(void)
  * (hd_settle's above, idle's in hd_frame): their spans, the 2D's and the 3D's overlap, the picture's
  * against the 3D drawn after it, and the idle before the 2D. The 2D's and the 3D's queues run beside each
  * other unless hd_serial makes the 3D wait on the 2D's fence. */
-#define HD_GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer (compose2d's, raster3d's, onescreen's) */
 #define TALLY_GAPS 300
 static int tl_had_2d, tl_had_3d, tl_had_pic; /* the last frame's passes: its 2D dispatched, its 3D, its picture */
 static unsigned tl_samples;
@@ -1413,6 +1455,48 @@ static double tl_gap_all_ms, tl_gap_sorted[TALLY_GAPS];
 /* the frame's 2D and 3D stamps, read once their fences are waited (hd_timeline_take: before they are sent again) */
 static int tl_taken, tl_taken_2d, tl_taken_reused;
 static uint64_t tl_d2[2], tl_d3[2];
+static uint64_t tl_d3spans[5]; /* its own five (raster3d's), the gap-2 split's segments of its range */
+/* gap 2's split: the 2D's and the 3D's ranges overlapping in wall time -- which of the 3D's parts
+ * sat inside the 2D's tail, and how much of the sum of the three ranges is counted twice (one GPU
+ * taking turns, its stamps' ranges each counting the turns the other pass took) */
+static double tl_ov_ms, tl_ov_draws_ms, tl_ov_pack_ms, tl_ov_compute_ms, tl_ov_finish_ms;
+static double tl_ranges_ms, tl_union_ms;
+
+/* hd_frame's first call: the wake pair window_switch.c just took is this frame's, the settle/sync/
+ * record spans its own (the fallbacks' frames never reach gap_ring_push, so they never ledger). */
+static void gap_frame_begin(void)
+{
+    gap_marks.settle_2d_ms = gap_marks.settle_3d_ms = gap_marks.sync_ms = gap_marks.record_2d_ms = 0.0;
+    gap_marks_frame = tl_window_frame; /* switch_frame has counted this frame */
+}
+
+static void gap_ring_push(void)
+{
+    gap_ring[0] = gap_ring[1];
+    gap_ring[1].marks = gap_marks;
+    gap_ring[1].frame = gap_marks_frame;
+    gap_ring[1].valid = 1;
+}
+
+/* gap_note's ledger: the frame's gap (the stamps' own difference) split into the marks' parts, the
+ * queue's own latency the residue. The frame's marks were pushed at its hd_frame's end, a frame ago. */
+static void gap_ledger_add(uint64_t first)
+{
+    KhdaysGapMarks m;
+    double parts[KHDAYS_GAP_PARTS];
+    double gap;
+    for (int i = 1; i >= 0; --i) {
+        if (gap_ring[i].valid && gap_ring[i].frame == tl_pic_frame) {
+            m = gap_ring[i].marks;
+            gap_ring[i].valid = 0;
+            m.pic_end_ms = (double)tl_prev_pic[1] / HD_GPU_TICKS_PER_MS;
+            m.first_start_ms = (double)first / HD_GPU_TICKS_PER_MS;
+            gap = khdays_gap_parts(&m, parts);
+            khdays_gap_add(&gap_ledger, parts, gap);
+            return;
+        }
+    }
+}
 
 /* step 2's table: the frame's real GPU time per pass over 300 frames, grouped by whether reuse2d skipped a
  * wanted compose (its image reused) -- median and p95 in the log, not just a mean. The 2D's own time is 0 on
@@ -1505,6 +1589,7 @@ static void gap_note(int had_2d, const uint64_t d2[2], const uint64_t d3[2])
         tl_gap_sorted[tl_gap_samples++] = gap;
     }
     ++tl_gaps;
+    gap_ledger_add(first); /* the same gap's named parts (the `gaps:` line) */
 }
 
 /* the frame's 2D and 3D stamps (their fences waited by hd_settle), before the next submits write them again */
@@ -1519,6 +1604,7 @@ static void hd_timeline_take(void)
         return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
     }
     khdays_raster3d_nx_stamp(&tl_d3[0], &tl_d3[1]);
+    khdays_raster3d_nx_spans(tl_d3spans); /* the gap-2 split's own five, before the next submit clears */
     if (tl_taken_2d) {
         khdays_compose2d_nx_stamp(&tl_d2[0], &tl_d2[1]);
     } else {
@@ -1569,6 +1655,32 @@ static void hd_timeline(void)
     tl_pic_ms += (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     overlap = (double)(d2[1] < d3[1] ? d2[1] : d3[1]) - (double)(d2[0] > d3[0] ? d2[0] : d3[0]);
     tl_overlap_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* the passes together */
+    if (overlap > 0.0) {
+        /* gap 2's split: which of the 3D's own parts sat inside the 2D's tail (the window's ends are
+         * the overlap's own, the segments raster3d's five stamps cut its range into) */
+        const double lo = (double)(d2[0] > d3[0] ? d2[0] : d3[0]), hi = (double)(d2[1] < d3[1] ? d2[1] : d3[1]);
+        const double s0 = (double)tl_d3spans[0], s1 = (double)tl_d3spans[1], s2 = (double)tl_d3spans[2];
+        const double s3 = (double)tl_d3spans[3], s4 = (double)tl_d3spans[4];
+        tl_ov_ms += overlap / HD_GPU_TICKS_PER_MS;
+        tl_ov_draws_ms += khdays_gap_inside(lo, hi, s0, s1) / HD_GPU_TICKS_PER_MS;
+        tl_ov_pack_ms += khdays_gap_inside(lo, hi, s1, s2) / HD_GPU_TICKS_PER_MS;
+        tl_ov_compute_ms += khdays_gap_inside(lo, hi, s2, s3) / HD_GPU_TICKS_PER_MS;
+        tl_ov_finish_ms += khdays_gap_inside(lo, hi, s3, s4) / HD_GPU_TICKS_PER_MS;
+    }
+    { /* the ranges' closure: summed over the union they span, the difference is one GPU's turns
+       * counted once per pass (the overlap's accounting, not extra GPU time) */
+        double ends = (double)(d2[1] > d3[1] ? d2[1] : d3[1]);
+        double start = (double)(d2[0] < d3[0] ? d2[0] : d3[0]);
+        if ((double)pic[1] > ends) {
+            ends = (double)pic[1];
+        }
+        if ((double)pic[0] < start) {
+            start = (double)pic[0];
+        }
+        tl_ranges_ms += ((double)(d2[1] - d2[0]) + (double)(d3[1] - d3[0]) + (double)(pic[1] - pic[0])) /
+                        HD_GPU_TICKS_PER_MS;
+        tl_union_ms += (ends > start ? ends - start : 0.0) / HD_GPU_TICKS_PER_MS;
+    }
     if (tl_prev_pic[1] != 0 && tl_prev_pic_frame + 1u == tl_pic_frame) {
         /* the frame before's picture, against the 3D drawn after it */
         overlap = (double)(tl_prev_pic[1] < d3[1] ? tl_prev_pic[1] : d3[1]) -
@@ -1619,6 +1731,48 @@ static void overlap_log(void)
     tl_gap_all_ms = 0.0;
     overlap_idle_ms = 0.0;
     overlap_idle_n = 0;
+}
+
+/* The gap's ledger, said with the same beats: where the GPU idle between the picture before's end
+ * and this frame's 2D's start went (gap_split.h's parts, the queue's own latency the residue), and
+ * the settle anomaly's answer -- how often each settle's fence was signalled before its wait (then
+ * the wait's own time was the work beside it: compose2d's census and readback, not the GPU). */
+static void gap_log(void)
+{
+    const unsigned n = gap_ledger.n;
+    if (n == 0) {
+        return;
+    }
+    log_present("gaps: the GPU idle from the picture's end to the 2D's start: %.2f ms each of %u (med %.2f "
+                "p95 %.2f): after the picture %.2f (to the game's publish), wake %.2f (to the window's take), "
+                "settle 2D %.2f, settle 3D %.2f, HD sync %.2f, 2D record %.2f, the queue %.2f",
+                gap_ledger.gap_sum / n, n, khdays_gap_median(gap_ledger.gap_sorted, gap_ledger.gap_sorted_n),
+                khdays_gap_percentile(gap_ledger.gap_sorted, gap_ledger.gap_sorted_n, 95),
+                gap_ledger.sum[KHDAYS_GAP_AFTER_PIC] / n, gap_ledger.sum[KHDAYS_GAP_WAKE] / n,
+                gap_ledger.sum[KHDAYS_GAP_SETTLE_2D] / n, gap_ledger.sum[KHDAYS_GAP_SETTLE_3D] / n,
+                gap_ledger.sum[KHDAYS_GAP_SYNC] / n, gap_ledger.sum[KHDAYS_GAP_RECORD2D] / n,
+                gap_ledger.sum[KHDAYS_GAP_QUEUE] / n);
+    log_present("gaps+: the 2D's fence was already signalled in %u of %u settles (the wait's own time then "
+                "work beside it, not the GPU), the 3D's in %u of %u",
+                gap_ledger.settle_2d_fence, gap_ledger.settle_2d_waits, gap_ledger.settle_3d_fence,
+                gap_ledger.settle_3d_waits);
+    memset(&gap_ledger, 0, sizeof(gap_ledger));
+}
+
+/* gap 2's stamp split, with the timeline's own beats: the 2D's and the 3D's stamp ranges overlapping
+ * in wall time is one GPU taking turns (an accounting overlap), not two passes at work -- the 3D's
+ * own parts inside the 2D's tail say where, and the ranges' sum over their union is the double
+ * count itself. */
+static void overlap_split_log(void)
+{
+    log_present("overlap split: the 2D's and the 3D's stamps overlap %.2f ms each of %u (the 3D's part in it: "
+                "native draws %.2f, pack %.2f, compute %.2f, finish %.2f); the three passes' stamps sum %.2f "
+                "over their union %.2f (%.2f counted twice)",
+                tl_ov_ms / tl_samples, tl_samples, tl_ov_draws_ms / tl_samples, tl_ov_pack_ms / tl_samples,
+                tl_ov_compute_ms / tl_samples, tl_ov_finish_ms / tl_samples, tl_ranges_ms / tl_samples,
+                tl_union_ms / tl_samples, (tl_ranges_ms - tl_union_ms) / tl_samples);
+    tl_ov_ms = tl_ov_draws_ms = tl_ov_pack_ms = tl_ov_compute_ms = tl_ov_finish_ms = 0.0;
+    tl_ranges_ms = tl_union_ms = 0.0;
 }
 
 /* hd_settle, its wait counted in the split (7); 1 */
@@ -1692,6 +1846,7 @@ static uint32_t word_at(const uint8_t *io, unsigned at)
  * parameters as it fills them. 0: not made (the CPU's pass makes this one). */
 static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
 {
+    gap_frame_begin(); /* the gap ledger's marks: the wake pair's, and this frame's own below */
     const int settled = hd_settle_timed(); /* hd_pipeline's: deferred past prepare to here */
     const int upper = p->upper;
     const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
@@ -1740,16 +1895,25 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         khdays_sequence_nx_draw(p);
     }
     HD_SPLIT(1);
-    khdays_hd_nx_sync(p);
+    {
+        const double sync_at = seconds_now();
+        khdays_hd_nx_sync(p);
+        gap_marks.sync_ms += seconds_now() - sync_at;
+    }
     HD_SPLIT(2);
     if (seq_gpu) {
         khdays_sequence_nx_gpu(p); /* into the places the sync just made, the GPU idle */
         HD_SPLIT(1);
     }
     khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
-    if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
-        ++hd_fallbacks;
-        return 0;
+    {
+        const double record_at = seconds_now();
+        const int submitted = khdays_compose2d_nx_submit(p, need, &current, scale2d);
+        gap_marks.record_2d_ms += seconds_now() - record_at;
+        if (!submitted) {
+            ++hd_fallbacks;
+            return 0;
+        }
     }
     hd_unsettled_2d = 1;
     HD_SPLIT(3);
@@ -1907,10 +2071,12 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
                         tl_pic_ms / (double)tl_samples, tl_overlap_ms / (double)tl_samples,
                         tl_pic_3d_ms / (double)tl_samples, tl_span_ms / (double)tl_samples,
                         tl_gap_ms / (double)tl_samples);
+            overlap_split_log(); /* gap 2's, the same frames' stamps */
             tl_samples = 0;
             tl_2d_ms = tl_3d_ms = tl_pic_ms = tl_overlap_ms = tl_pic_3d_ms = tl_span_ms = tl_gap_ms = 0.0;
         }
         overlap_log();
+        gap_log();
         memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",
@@ -1919,6 +2085,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         hd_ms = 0.0;
         hd_fallbacks = 0;
     }
+    gap_ring_push(); /* the marks complete: the next frame's gap_note ledgers them */
     return 1;
 }
 

@@ -326,6 +326,10 @@ typedef struct {
     int hd_bc_align;      /* 1: a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16
                              BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base;
                              ab: on in odd 300-frame turns; 0: the next free word, as before */
+    int wake_first;       /* 1: the window thread answers a fresh package before its own housekeeping (the beat's
+                             log lines, the input polls), so the GPU's idle gap before the 2D (the `gaps:` line's
+                             wake part) does not wait on them; ab: on in odd 300-frame turns; 0: the housekeeping
+                             first, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

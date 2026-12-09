@@ -680,6 +680,7 @@ add_executable(khdays_nro
     ../host/switch/native3d_deko3d.c
     ../host/switch/native3d_sort.c
     ../host/switch/dynres.c
+    ../host/switch/load_boost.c
     ../host/switch/gpu3d_probe.c
     ../host/switch/skin_deko3d.c
     ../host/switch/compose2d_deko3d.c

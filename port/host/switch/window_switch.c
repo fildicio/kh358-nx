@@ -419,6 +419,7 @@ static void *window_thread(void *unused)
             composed = 0;
             composed_ms = composed_worst = 0.0;
         }
+        khdays_switch_sys_load_boost_poll(); /* load_boost: nothing unless settings.ini asks */
         if (khdays_switch_sys_diagnostics()) {
             khdays_events_stall(now);
             hang_trap(now);
@@ -549,6 +550,7 @@ int khdays_host_start(void)
     if (khdays_switch_settings()->fast_clocks) {
         khdays_switch_sys_fast_clocks();
     }
+    khdays_switch_sys_load_boost_init(); /* settings.ini load_boost (never with fast_clocks) */
     if (khdays_switch_settings()->session_log) {
         khdays_log_want(1);
         /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in

@@ -22,12 +22,14 @@
 #include "onescreen_lean_comp_dksh.h"
 #include "onescreen_walk_comp_dksh.h"
 #include "onescreen_rest_comp_dksh.h"
+#include "hitch_probe.h"
 #include "pic_buckets.h"
 #include "pic_fast.h"
 #include "switch_sys.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
+int khdays_present_log_commit(int force); /* present_deko3d.cpp's: 1 puts the lines on the card at once */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -75,6 +77,8 @@ static struct {
     int slot;               /* the last picture's; -1 none in flight */
     int next;               /* the slot the next picture goes to */
     int waited;             /* idle waited the last picture's fence: the stamps then one frame's own */
+    double given_at;        /* mono_seconds when the picture was given to the queue (the hitch probe's start) */
+    unsigned hitches;       /* the slow pictures seen (the hitch probe's # in its line) */
     /* the backdrop on the GPU: the picture it was made from, sampled as gfx_render.c's backdrop_on_card */
     const uint8_t *backdrop_of;
     int backdrop_w, backdrop_h;
@@ -272,13 +276,23 @@ static void describe(int index, const DkImage *image)
         &view, index < DESCRIPTORS, false); /* the images loaded and stored; past them, textures */
 }
 
+/* The hitch probe's clock: the same monotonic tick switch_sys.c's focus poll stamps its lines with, so the
+ * two lines of one hitch line up across logs. */
+static double mono_seconds(void)
+{
+    return (double)armTicksToNs(armGetSystemTick()) / 1.0e9;
+}
+
 int khdays_onescreen_nx_idle(void)
 {
     const int slot = nx.slot;
+    double at_wait;
+    int slow = 0;
     if (nx.state <= 0 || slot < 0) {
         return nx.state >= 0;
     }
     nx.slot = -1;
+    at_wait = mono_seconds();
     if (dkFenceWait(&nx.made[slot], WAIT_NS) != DkResult_Success) {
         /* slow (the 3D before it at N) ends in the grace; a GPU that hung does not */
         if (dkFenceWait(&nx.made[slot], 2000000000ll) != DkResult_Success) {
@@ -288,6 +302,7 @@ int khdays_onescreen_nx_idle(void)
             give_up("the GPU did not make the picture in 2 seconds (hung)");
             return 0;
         }
+        slow = 1;
         log_present("hd: the picture took over 100 ms (the GPU slow, not hung)");
     }
     {
@@ -308,6 +323,26 @@ int khdays_onescreen_nx_idle(void)
                 }
                 ++nx.probe_timed;
             }
+        }
+        if (slow) {
+            /* The hitch probe (hitch_probe.h): the stall split into the picture's own GPU time (its stamps)
+             * and the gap around it, with the world it happened in. Committed to the card at once: every
+             * `the picture took over 100 ms` in the logs so far is its run's last line but one -- a session
+             * ending within the second (the HOME menu, a sleep) would take an uncommitted line with it. */
+            const double now = mono_seconds();
+            const double waited_ms = (now - at_wait) * 1000.0;
+            const double given_ms = (now - nx.given_at) * 1000.0;
+            const KhdaysHitch h = khdays_hitch_split(given_ms, (double)(stamp[3] - stamp[1]) / GPU_TICKS_PER_MS);
+            ++nx.hitches;
+            log_present("hitch: #%u at %.3f s, the picture's fence %.1f ms after the picture was given:"
+                        " its own GPU %.2f ms, the gap %.1f ms, the CPU's give-then-wait lag %.1f ms,"
+                        " the wait itself %.1f ms",
+                        nx.hitches, now, given_ms, h.gpu_ms, h.gap_ms, given_ms - waited_ms, waited_ms);
+            log_present("hitch: #%u's cause: %s; load_boost %s, %s", nx.hitches, khdays_hitch_kind_name(h.kind),
+                        khdays_switch_sys_load_boost_on() ? "on (the GPU down to 76.8 MHz)" : "off",
+                        khdays_switch_sys_focus());
+            khdays_switch_sys_log_clocks();
+            khdays_present_log_commit(1);
         }
         if (++nx.pictures_timed == 300) {
             const int pic_fast = khdays_switch_settings()->pic_fast;
@@ -807,6 +842,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     nx.waited = 0;
     memset(dkMemBlockGetCpuAddr(nx.stamps), 0, nx.drawn_probe ? KHDAYS_PIC_STAMP_BYTES : 32);
     armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), nx.drawn_probe ? KHDAYS_PIC_STAMP_BYTES : 32);
+    nx.given_at = mono_seconds(); /* the hitch probe: the picture's give, against its fence's come */
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.made[slot], true);
     dkQueueFlush(nx.queue);

@@ -279,6 +279,10 @@ typedef struct {
     int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
     int dyn_res_fsr;      /* 1 (with dyn_res): the shrunk 3D grown back by FSR 1's EASU (the 3D alone, never the 2D);
                              * 0: bilinear */
+    int gpu2d_empty;      /* gpu2d (with gpu2d_split): a dot reading only clear texels (an HD tile clear at every
+                             size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
+                             at each picture's fill) is composed once, not at every place (compose2d_split_empty);
+                             the same picture; ab: on in odd 300-frame turns; 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

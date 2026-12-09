@@ -150,6 +150,12 @@ uint layer3d_at(uint x, int row)
 #define KD_HD_HEIGHT(id) HD_WORD((id) * 4u + 2u)
 #define KD_HD_INFO(id) HD_WORD((id) * 4u + 3u)
 #define KD_HD_TEXEL(i) HD_WORD(i)
+#ifdef KD_EMPTY_MAP
+// gpu2d_empty (compose2d_split_empty.hlsl): hd_deko3d.c's summaries' table, a word per replacement after the
+// table of entries (32768 of them, four words each) and the white texel -- host/switch/hd_empty.h's layout
+#define KD_EMPTY_SUM(id) ((id) < 32768u ? HD_WORD(131073u + (id)) : 0u)
+#define KD_EMPTY_WORD(i) HD_WORD(i)
+#endif
 #define KD_SUB_X (((float)g_fx + 0.5f) / (float)scale)
 #define KD_SUB_Y (((float)g_fy + 0.5f) / (float)scale)
 #define KD_PIXEL (1.0f / (float)scale) // an output pixel's size, in DS pixels

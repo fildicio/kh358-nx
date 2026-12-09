@@ -2,6 +2,35 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 9 Dec (13:25): status, the 30 FPS plan, running agents (read first)
+
+**Deployed** (test-tex f82576db, on the SD and pushed): lock-on fix (raster3d_work.h, confirmed on hardware), clock log
+(`clocks: now cpu X gpu Y memory Z MHz`), `hd_bc_more = on`, `load_boost = on` (FastLoad CPU boost only during loads;
+first run: 3 `game_stall` boosts of 53-605 ms, gain not judged yet).
+
+**Clocks:** the user's horizon-oc profile sets the GPU; the earlier fast runs were at ~614 MHz. The user allows at most
+**460 MHz** from now on. At 460 in busy Twilight Town (logs/sd-1209-1311): GPU 2D 24-25 ms, 3D 27-29, picture 11,
+overlap 14-15, frame ~48-50 ms (~20 FPS). Target 33.3 ms.
+
+**Why:** the 3D decodes every HD texel in software from an SSBO (flat-white probe: models' time halved; BC bytes
+19 -> 8 MB changed nothing, so it's the fetch chain, not bandwidth). The 2D emulates the DS 2D engine per screen pixel
+(24 ms where a normal HUD costs 1-3). The picture pass costs ~11 ms where ~1-3 is normal. frame_gen is off.
+
+**Plan (estimate at 460):** 3D hardware sampling 28 -> ~17, 2D 24 -> ~4, picture 11 -> ~2-3: ~23-25 ms a frame.
+
+**Agents running** (each behind a default-off flag with `ab` A/B mode; merge into test-tex, build, deploy in `ab`):
+| Part | Worktree / branch | Flag | State |
+|---|---|---|---|
+| 3D hardware sampling (Copilot hwtex2) | ~/Desktop/khdays-port-hwtex2, wip-hwtex2 | `hd_hw_tex` | 3 commits (images, bindless shaders, flag); finishing |
+| 2D (GLM 5.3, opencode, log files/hwtex2d-glm53.log) | ~/Desktop/khdays-port-hwtex, wip-hwtex2d | `hd_hw_tex2d` | measuring first; if the per-pixel emulation dominates, replace it with quads + hardware sampling (`gpu2d_quads`) |
+| Picture pass (Copilot picpass) | ~/Desktop/khdays-port-pic, wip-pic | `pic_fast` | measuring |
+Reports land as HWTEX_REPORT.md / HWTEX2D_REPORT.md / PIC_REPORT.md in each worktree. If GLM runs out of credit,
+finish the 2D by hand. uam: bindless works (`GL_ARB_bindless_texture`, `sampler2D(uvec2(dkMakeTextureHandle(img, smp), 0))`).
+
+**Next:** merge each part when its report and tests pass; deploy with the flag at `ab`; read the A/B lines at 460 MHz;
+then switch the winners to `on`. Copying build-switch/ or gen-nx to a new worktree needs its absolute paths rewritten,
+or every shader rebuilds (and uam output changes).
+
 ## Loop
 
 1. Build: `scripts/build-switch.sh` (Docker `devkitpro/devkita64`, Release `-O3`).

@@ -2120,10 +2120,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 const int b = e != 0;
                 gl2d_render2d_inputs in;
                 KhdaysGl2dGpu gpu;
+                int picture = 0; /* a one-screen KES_PICTURE HUD picture: the per-pixel compose's
+                                  * own split (kd_element_texel's), the raster path's coverage rule */
+                const uint32_t nke = p->elements[e].records != NULL ? p->elements[e].count : 0u;
+                for (uint32_t k = 0; k < nke; ++k) {
+                    if ((p->elements[e].records[k * KE_WORDS + KE_SLOT] & KES_PICTURE) != 0u) {
+                        picture = 1;
+                        break;
+                    }
+                }
                 if (!(dispatch & (1u << e)) || (e == 0 && whole_a) || /* whole: the compose's form, not the raster path's */
                     !khdays_gl2d_can(p->desc2d[e],
                                      ((const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM))[KD_ELEMENTS],
-                                     (uint32_t)scale)) {
+                                     (uint32_t)scale, picture)) {
                     continue;
                 }
                 memset(&in, 0, sizeof(in));

@@ -6,7 +6,8 @@
  *   1. the lever -- off / on / ab's turns of KHDAYS_QUADS_TURN composes, and never without the
  *      backend ready (khdays_quads2d_active, khdays_quads2d_next_turn);
  *   2. the coverage rule -- the fuzzed descs' layer kinds, the element count cap (the stream's
- *      128) and the scale cap (4) against the rule written out here (khdays_quads2d_can);
+ *      128), the scale cap (4), and the one-screen KES_PICTURE HUD picture's gate against the
+ *      rule written out here (khdays_quads2d_can);
  *   3. the element fallback -- an element whose image is not in the HD buffer (the writer zeroes
  *      its iw/ih) is drawn transparent, never another's texels (khdays_quads2d_element_shown);
  *   4. the folds -- fuzzed frames (elements over layer and sprite slots: direct alpha
@@ -27,8 +28,9 @@
  *      && /tmp/quads2d_test
  * Sabotage (must print FAIL and exit 1): the same with -DQUADS2D_SABOTAGE. Four deliberate
  * bugs then live in the path, each a part's own to catch: (1) ab never leaves the quads path
- * (part 1's turns), (2) a layer kind the programs do not draw is let through (part 2's fuzz),
- * (3) the element fallback rule inverted -- the unheld kept, the shown dropped (part 3's fuzz
+ * (part 1's turns), (2) a layer kind the programs do not draw -- and a one-screen picture's
+ * frame -- is let through (part 2's fuzz and picture cases), (3) the element fallback rule
+ * inverted -- the unheld kept, the shown dropped (part 3's fuzz
  * and part 4's quads count), (4) the element stream's image and width words swapped -- the
  * box-vs-image encoding bug class (part 4's pixel-exact folds).
  * Exit 0: every part exact; 1: any mismatch.
@@ -118,8 +120,11 @@ static void test_lever(void)
 /* ---- part 2: the coverage rule ------------------------------------------------------------ */
 
 /* the rule written out here, the spec the header is judged against */
-static int can_spec(const uint32_t *desc, uint32_t elements, uint32_t scale)
+static int can_spec(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture)
 {
+    if (picture) {
+        return 0; /* a one-screen KES_PICTURE HUD picture: the per-pixel compose's own split */
+    }
     if (elements > 128u || scale > 4u) {
         return 0;
     }
@@ -136,29 +141,36 @@ static void test_can(void)
     static uint32_t desc[KD_LAYERS + 4 * KD_LAYER_WORDS];
 
     /* the fixed cases: the stream's 128 and the 4x cap's edges, a kind the programs do not
-     * draw (KDK_3D itself is the stack's own read: allowed) */
+     * draw (KDK_3D itself is the stack's own read: allowed), and the one-screen picture's gate */
     memset(desc, 0, sizeof(desc));
-    CHECK(khdays_quads2d_can(desc, 0u, 1u));
-    CHECK(khdays_quads2d_can(desc, 128u, 4u));
-    CHECK(!khdays_quads2d_can(desc, 129u, 4u));
-    CHECK(!khdays_quads2d_can(desc, 128u, 5u));
+    CHECK(khdays_quads2d_can(desc, 0u, 1u, 0));
+    CHECK(khdays_quads2d_can(desc, 128u, 4u, 0));
+    CHECK(!khdays_quads2d_can(desc, 129u, 4u, 0));
+    CHECK(!khdays_quads2d_can(desc, 128u, 5u, 0));
     desc[KD_LAYERS + 2 * KD_LAYER_WORDS + KDL_KIND] = KDK_3D;
-    CHECK(khdays_quads2d_can(desc, 128u, 4u));
+    CHECK(khdays_quads2d_can(desc, 128u, 4u, 0));
     desc[KD_LAYERS + 2 * KD_LAYER_WORDS + KDL_KIND] = KDK_3D + 1u;
-    CHECK(!khdays_quads2d_can(desc, 128u, 4u));
+    CHECK(!khdays_quads2d_can(desc, 128u, 4u, 0));
     desc[KD_LAYERS + 2 * KD_LAYER_WORDS + KDL_KIND] = KDK_TEXT | (2u << KDL_EXT_SLOT_SHIFT);
-    CHECK(khdays_quads2d_can(desc, 128u, 4u)); /* a kind's flags are not the kind */
+    CHECK(khdays_quads2d_can(desc, 128u, 4u, 0)); /* a kind's flags are not the kind */
+    /* the one-screen KES_PICTURE HUD picture: the frame stays on the per-pixel compose (the 9 Dec
+     * corruption -- the raster path mis-renders these), whatever else about it is drawable */
+    desc[KD_LAYERS + 2 * KD_LAYER_WORDS + KDL_KIND] = KDK_3D;
+    CHECK(!khdays_quads2d_can(desc, 128u, 4u, 1));
+    CHECK(!khdays_quads2d_can(desc, 0u, 1u, 1));
 
     /* the fuzz: 4000 descs against the rule written out above */
     {
         int off = 0;
         for (int trial = 0; trial < 4000; ++trial) {
             uint32_t elements = rng() % 200u, scale = 1u + rng() % 6u;
+            int picture = (int)(rng() & 1u);
             for (int b = 0; b < 4; ++b) {
                 desc[KD_LAYERS + (uint32_t)b * KD_LAYER_WORDS + KDL_KIND] =
                     (rng() & 1u) != 0u ? (rng() & 0xffu) : (rng() & 0x3fu);
             }
-            off += khdays_quads2d_can(desc, elements, scale) != can_spec(desc, elements, scale);
+            off += khdays_quads2d_can(desc, elements, scale, picture) !=
+                   can_spec(desc, elements, scale, picture);
         }
         CHECK(off == 0); /* every fuzzed desc's coverage decision */
     }

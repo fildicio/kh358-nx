@@ -136,6 +136,10 @@ typedef struct {
     int hd_2d_gl;       /* hd_2d: the raster 2D backend (the SwitchGL migration's gl2d) takes the frames its
                              coverage rule allows -- quads and the elements' fold atlas, one lean stack pass;
                              ab: the two ways in turn, timed; off: the per-pixel compute emulation */
+    int gpu2d_quads;  /* gpu2d_quads (the contract's own lever, quads2d_plan.h): the 2D as textured quads through
+                             the GPU rasterizer (the same raster backend) every frame its coverage allows;
+                             ab: the quads and the per-pixel compose in turn every 300 frames, each timed;
+                             off: the per-pixel compute emulation (the fallback, the same picture) */
     int hd_3d_ds_wrap;  /* native 3D: hd_3d_ds_lean's polygons that repeat (or clamp) both ways drawn by a variant
                            without the per-pixel wrap choice; ab: on and off in turn, timed */
     int hd_2d_drop;       /* hd_2d: the 2D at N too slow for the GPU composed at 1x until the scene is light */

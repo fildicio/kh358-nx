@@ -5,6 +5,7 @@
 
 #include "render2d.h"
 
+#include "../quads2d_plan.h"
 #include "gfx/frame.h"
 #include "gfx/elements.h"
 
@@ -390,9 +391,10 @@ int gl2d_render2d_elements(gl2d_ctx *ctx, const gl2d_render2d_inputs *in)
         memcpy(&ey, &ke[KE_Y], 4u);
         memcpy(&ew, &ke[KE_W], 4u);
         memcpy(&eh, &ke[KE_H], 4u);
-        if (!(ew > 0.0f) || !(eh > 0.0f)) {
-            continue; /* a place with no size never shows: not the stream's (and its corner
-                       * uv would be a division by zero for the .dksh) */
+        if (!khdays_quads2d_element_shown(iw, ih, ew, eh)) {
+            continue; /* never shown: a place with no size (its corner uv would divide by zero),
+                       * or an element whose image is not in the HD buffer (write_desc zeroes its
+                       * iw/ih) -- transparent in the per-pixel walk too, never another's texels */
         }
 
         v = verts + (size_t)kept * 4u * GL2D_EV_WORDS;
@@ -418,6 +420,17 @@ int gl2d_render2d_elements(gl2d_ctx *ctx, const gl2d_render2d_inputs *in)
             v[k * GL2D_EV_WORDS + GL2D_EV_IMAGE] = image;
             v[k * GL2D_EV_WORDS + GL2D_EV_IW] = iw;
             v[k * GL2D_EV_WORDS + GL2D_EV_IH] = ih;
+#ifdef QUADS2D_SABOTAGE
+            /* the test's sabotage (tools/tests/quads2d_test.c's part 4 must catch it): the image
+             * and its width words swapped -- the encoding bug class the plan names (box vs image).
+             * The pair chosen keeps every index in the HD buffer's stand-in: a corrupted image
+             * index would fault the offline model outright, not fail its diff */
+            {
+                uint32_t swap = v[k * GL2D_EV_WORDS + GL2D_EV_IMAGE];
+                v[k * GL2D_EV_WORDS + GL2D_EV_IMAGE] = v[k * GL2D_EV_WORDS + GL2D_EV_IW];
+                v[k * GL2D_EV_WORDS + GL2D_EV_IW] = swap;
+            }
+#endif
         }
         {
             uint16_t *ix = indices + kept * 6u;

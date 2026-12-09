@@ -29,6 +29,7 @@
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
+#include "quads2d_plan.h" /* gpu2d_quads: the lever's and the coverage rule's pure decisions */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
@@ -158,7 +159,15 @@ static int gl_on(void)
      * elements draw twice over otherwise). = 8: the fault's own diagnosis -- the bisect ladder below
      * cycles itself and the log names the stage it died in */
     const int setting = khdays_switch_settings()->hd_2d_gl;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    if (setting != 0) {
+        return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    }
+    /* gpu2d_quads (the contract's own lever, quads2d_plan.h): the same raster take -- a frame's
+     * backgrounds, sprites and elements as textured quads -- under the plan's flag. off: the
+     * per-pixel compute compose (the fallback, the same picture); on: the quads path every frame
+     * khdays_gl2d_can's coverage allows; ab: the two in turn every 300 composes (lever_turn),
+     * each timed in the gpu2d: line */
+    return khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1);
 }
 static uint32_t probe_kind(void)
 {
@@ -2094,7 +2103,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
             if ((gl_done[0] || gl_done[1]) && !said) {
                 said = 1;
-                log_present("gpu2d: hd_2d_gl: an engine composed by the raster path (said once)");
+                log_present("gpu2d: an engine composed by the raster path -- quads instead of the per-pixel "
+                            "walk (hd_2d_gl or gpu2d_quads; said once)");
             }
             /* what this submit handed the raster path: a fault's summary reads it (queue_died) */
             last_gl = (unsigned)((gl_done[0] ? 1u : 0u) | (gl_done[1] ? 2u : 0u));
@@ -2980,12 +2990,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
              * mode -- ab windows read "on" or "off" and can be compared pair by pair */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
                         "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s, "
-                        "gpu2d_hoists %s, gpu2d_empty %s",
+                        "gpu2d_hoists %s, gpu2d_empty %s, gpu2d_quads %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
                         gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off",
-                        gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off");
+                        gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off",
+                        khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1)
+                            ? "on"
+                            : "off");
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
@@ -2994,6 +3007,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
+                khdays_switch_settings()->gpu2d_quads == 2 ||
                 khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
                 khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {

@@ -196,6 +196,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
     0,   /* pic_fast: the generated onescreen.comp draws the full tiles, until the Switch shows the slim one right */
     0,   /* pic_probe: a diagnostic, off in play */
+    0,   /* pic_fold: the walked tiles by their own dispatch, until the Switch times the fold */
+    0,   /* pic_buckets: the pic: line's per-bucket numbers, off in play */
     0,   /* hd_hw_tex2d: the SSBO walk until the Switch has run the texture unit's on the 2D */
     0,   /* hd_bc_align: the BC pictures' places unpadded until the Switch has run the texture unit's copies with whole blocks */
 };
@@ -396,6 +398,8 @@ static const char settings_default_file[] =
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
     "pic_fast = off         # on (with hd_pic_split): the picture's full tiles (see-through map and panels, KH2 HUD images, 3D, round and repeated shapes) drawn by a slim shader (no shared memory, no spills) instead of the generated one; the same picture; ab: on and off in turn every 300 pictures, each timed in the log's pic line; off: as before\n"
     "pic_probe = off        # diagnostic: on: the picture's lean, walk and rest dispatches each timed on the GPU (a wait between them makes the picture a little slower), in the log's pic line every 300 pictures; off: as before\n"
+    "pic_fold = off         # on (with pic_fast): the picture's walked tiles (hd_pic_walk's class) drawn by the slim rest shader's dispatch with the rest tiles (the same picture -- that shader is proven the same over every effect), one bind and dispatch less a picture; ab: on and off in turn every 300 pictures, each timed in the log's pic line (set pic_fast = on for the pair, never ab both); off: their own dispatch, as before\n"
+    "pic_buckets = off      # diagnostic: on: the log's pic line gains the tiles each picture's dispatches drew, the pictures hd_pic_split left out with why, and (with pic_probe) each dispatch's own us a tile; ab: the numbers in turn every 300 pictures; off: as before\n"
     "hd_hw_tex2d = off      # on (with gpu2d_split = on and gpu2d_empty = on): the 2D's HD tiles read by the texture unit from hd_hw_tex's own images (one textureLod in place of the SSBO walk's level loop and its scattered texel reads; a picture with no image keeps the walk); ab: on and off in turn every 300 frames, each timed in the log's gpu2d line; off: the walk\n"
     "hd_bc_align = off      # on (with hd_bc): a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16 BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base (the copy engine only needs whole words; this closes the question of blocks); ab: on in odd 300-frame turns; off: the next free word, as before\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
@@ -806,6 +810,16 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.pic_fast);
     } else if (strcasecmp(key, "pic_probe") == 0) {
         read_switch(key, value, &settings.pic_probe);
+    } else if (strcasecmp(key, "pic_fold") == 0) {
+        if (strcasecmp(value, "ab") == 0)
+            settings.pic_fold = 2;
+        else
+            read_switch(key, value, &settings.pic_fold);
+    } else if (strcasecmp(key, "pic_buckets") == 0) {
+        if (strcasecmp(value, "ab") == 0)
+            settings.pic_buckets = 2;
+        else
+            read_switch(key, value, &settings.pic_buckets);
     } else if (strcasecmp(key, "hd_bc_align") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_bc_align = 2;
@@ -1090,9 +1104,11 @@ void khdays_switch_settings_load(void)
                     settings.hd_bc_align == 2 ? "ab" : settings.hd_bc_align ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
-        log_present("settings: pic_fast=%s pic_probe=%s",
+        log_present("settings: pic_fast=%s pic_probe=%s pic_fold=%s pic_buckets=%s",
                     settings.pic_fast == 2 ? "ab" : settings.pic_fast ? "on" : "off",
-                    settings.pic_probe ? "on" : "off");
+                    settings.pic_probe ? "on" : "off",
+                    settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
+                    settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");
     }
     free(text);
 }

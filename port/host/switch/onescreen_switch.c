@@ -1544,6 +1544,10 @@ static void hd_timeline(void)
         tl_prev_pic[0] = tl_prev_pic[1] = 0;
         return;
     }
+    { /* dyn_res: the frame's GPU span, its first pass's start to its picture's end */
+        const uint64_t start = had_2d && d2[0] < d3[0] ? d2[0] : d3[0];
+        khdays_raster3d_nx_dyn_step(pic[1] > start ? (double)(pic[1] - start) / HD_GPU_TICKS_PER_MS : 0.0);
+    }
     tally(tl_taken_reused, had_2d, d2, d3, pic);
     gap_note(had_2d, d2, d3);
     if (!had_2d) {

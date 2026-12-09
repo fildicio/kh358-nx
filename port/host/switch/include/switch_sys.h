@@ -273,6 +273,12 @@ typedef struct {
     int gpu_overlap;      /* 1 (with hd_pipeline): the next frame's 2D and 3D are queued while the last picture still
                              * draws (their queues wait its fence on the GPU; the HD sync waits it on the CPU only before
                              * a write the picture reads: overlap_switch.h); 0: the CPU waits the picture first */
+    int dyn_res;          /* 1: the 3D's hardware draws at fewer pixels (2.75x, 2.5x at hd_scale 3, never under 2.5x)
+                             * while the GPU's frame runs over dyn_res_target ms, back at hd_scale when calm
+                             * (dynres.h); the 2D always at hd_scale; 0: always hd_scale */
+    int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
+    int dyn_res_fsr;      /* 1 (with dyn_res): the shrunk 3D grown back by FSR 1's EASU (the 3D alone, never the 2D);
+                             * 0: bilinear */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -52,6 +52,11 @@ DkFence *khdays_raster3d_nx_fence(void);
  * onescreen_switch.c's timeline once khdays_raster3d_nx_collect has returned 1. */
 void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end);
 
+/* dyn_res (dynres.h): one frame's GPU span (its first pass's start to its picture's end, onescreen_switch.c's
+ * timeline) for the controller, with the last collected 3D's draws; logs `dyn_res:` every 5 s. Nothing without
+ * dyn_res. */
+void khdays_raster3d_nx_dyn_step(double span_ms);
+
 #ifdef __cplusplus
 }
 #endif

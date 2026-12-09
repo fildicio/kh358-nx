@@ -34,6 +34,7 @@
 #include "skin_deko3d.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
+#include "dynres.h"
 #include "sequence_switch.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
@@ -520,6 +521,21 @@ static struct { /* hd_bench's scene markers: the frame in flight's own counts (s
     uint32_t entries;
 } inflight_scene;
 static uint64_t inflight_at;
+
+/* dyn_res (dynres.h): the controller, the level the frame in flight drew at (-1: no shrinkable native draws), the
+ * last collected frame's (-2: told to the controller already), its draws' and pack's GPU ms, and the 5 s log's tally */
+static KhdaysDynRes dyn;
+static int dyn_ready, dyn_scale = 1, inflight_dyn = -1, collected_dyn = -2, inflight_dyn_shrunk;
+static double collected_draws_ms, collected_pack_ms;
+#define DYN_SAMPLES 512
+static struct {
+    uint64_t at;
+    unsigned frames, applied, full_only, shrunk, pack_n, changes_at;
+    double scale_sum, draws_sum, pack_sum, total_sum, span_sum;
+    int scale_min, scale_max;
+    unsigned total_n, span_n;
+    float total[DYN_SAMPLES], span[DYN_SAMPLES];
+} dyn_tally;
 /* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 until its 1x time,
  * times N squared (the pixels; an overestimate, the polygon work does not grow), stays under RECOVER_MS for
  * quiet_needed frames running. Each trip doubles quiet_needed (up to 16x), so a scene on the edge cannot flap. */
@@ -1098,6 +1114,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         if (khdays_switch_settings()->gpu_skinning != 0) {
             khdays_skin_nx_record(nx.cmdbuf, p->list3d_serial, stamps_gpu + 96u);
         }
+        inflight_dyn = -1;
+        inflight_dyn_shrunk = 0;
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
@@ -1109,7 +1127,37 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                                                                                : 0u;
             /* the polygons, the vertices, the texture and palette pages, the replacements */
             const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            const int dyn_on = khdays_switch_settings()->dyn_res != 0 && scale > 1;
+            if (dyn_on && !dyn_ready) {
+                khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target);
+                dyn_ready = 1;
+            }
+            if (dyn_on) {
+                dyn_scale = scale;
+                frame.dyn_width = khdays_dynres_size(frame.width, columns, scale, dyn.level);
+                frame.dyn_height = khdays_dynres_size(frame.height, H, scale, dyn.level);
+                frame.dyn_fsr = khdays_switch_settings()->dyn_res_fsr ? 1u : 0u;
+            }
             khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);
+            inflight_dyn_shrunk = khdays_native3d_nx_dyn_drawn();
+            if (dyn_on) {
+                ++dyn_tally.frames;
+                dyn_tally.full_only += khdays_native3d_nx_full_only() != 0;
+                /* a frame the controller can judge: its draws at the level asked, and a level 1 that shrinks them */
+                inflight_dyn = !khdays_native3d_nx_full_only() &&
+                                       khdays_dynres_size(frame.width, columns, scale, 1) < frame.width &&
+                                       (dyn.level == 0 || inflight_dyn_shrunk)
+                                   ? dyn.level
+                                   : -1;
+                {
+                    const int x100 = inflight_dyn_shrunk ? khdays_dynres_scale_x100(scale, dyn.level) : scale * 100;
+                    dyn_tally.scale_sum += x100;
+                    dyn_tally.scale_min = dyn_tally.scale_min == 0 || x100 < dyn_tally.scale_min ? x100
+                                                                                                  : dyn_tally.scale_min;
+                    dyn_tally.scale_max = x100 > dyn_tally.scale_max ? x100 : dyn_tally.scale_max;
+                    dyn_tally.applied += inflight_dyn_shrunk != 0;
+                }
+            }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);
         if (rest) {
@@ -1180,6 +1228,62 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     return 1;
 }
 
+static int dyn_less(const void *a, const void *b)
+{
+    const float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double dyn_p95(float *v, unsigned n)
+{
+    n = n < DYN_SAMPLES ? n : DYN_SAMPLES;
+    if (n == 0u) {
+        return 0.0;
+    }
+    qsort(v, n, sizeof(float), dyn_less);
+    return v[(n * 95u) / 100u < n ? (n * 95u) / 100u : n - 1u];
+}
+
+void khdays_raster3d_nx_dyn_step(double span_ms)
+{
+    const uint64_t now = armGetSystemTick();
+    if (!dyn_ready || !khdays_switch_settings()->dyn_res) {
+        return;
+    }
+    if (dyn_tally.at == 0) {
+        dyn_tally.at = now;
+    }
+    if (span_ms > 0.0) {
+        dyn_tally.span_sum += span_ms;
+        if (dyn_tally.span_n < DYN_SAMPLES) {
+            dyn_tally.span[dyn_tally.span_n] = (float)span_ms;
+        }
+        ++dyn_tally.span_n;
+        /* the last collected 3D is this span's frame's (collected before its picture's stamps are read) */
+        khdays_dynres_step(&dyn, span_ms, collected_draws_ms, collected_dyn == -2 ? -1 : collected_dyn);
+        collected_dyn = -2;
+    }
+    if (armTicksToNs(now - dyn_tally.at) >= 5000000000ull && dyn_tally.frames != 0u) {
+        const double n = (double)dyn_tally.frames;
+        const unsigned tn = dyn_tally.total_n != 0u ? dyn_tally.total_n : 1u, sn = dyn_tally.span_n != 0u ? dyn_tally.span_n : 1u;
+        log_present("dyn_res: scale mean %.2f min %.2f max %.2f (now %.2f), %u changes; 3D GPU ms mean %.1f p95 %.1f, "
+                    "draws %.1f, pack %.2f%s; span mean %.1f p95 %.1f (target %.0f); shrunk %u of %u frames, "
+                    "full-only %u",
+                    dyn_tally.scale_sum / n / 100.0, dyn_tally.scale_min / 100.0, dyn_tally.scale_max / 100.0,
+                    khdays_dynres_scale_x100(dyn_scale, dyn.level) / 100.0,
+                    dyn.changes - dyn_tally.changes_at, dyn_tally.total_sum / tn,
+                    dyn_p95(dyn_tally.total, dyn_tally.total_n), dyn_tally.draws_sum / tn,
+                    dyn_tally.pack_n ? dyn_tally.pack_sum / dyn_tally.pack_n : 0.0,
+                    khdays_switch_settings()->dyn_res_fsr ? " (fsr)" : "", dyn_tally.span_sum / sn,
+                    dyn_p95(dyn_tally.span, dyn_tally.span_n), dyn.target_ms, dyn_tally.applied, dyn_tally.frames,
+                    dyn_tally.full_only);
+        const unsigned changes = dyn.changes;
+        memset(&dyn_tally, 0, sizeof(dyn_tally));
+        dyn_tally.at = now;
+        dyn_tally.changes_at = changes;
+    }
+}
+
 int khdays_raster3d_nx_collect(uint32_t *out)
 {
     const int columns = inflight_columns;
@@ -1230,6 +1334,26 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         const double compute_ms = (double)(stamp[5] - stamp[3]) / GPU_TICKS_PER_MS;
         const double total_ms = (double)(stamp[7] - stamp[1]) / GPU_TICKS_PER_MS;
         timing.native_ticks += stamp[3] - stamp[1];
+        collected_dyn = inflight_native ? inflight_dyn : -1;
+        collected_draws_ms = collected_pack_ms = 0.0;
+        if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
+            collected_draws_ms = (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS;
+            collected_pack_ms = (double)(stamp[3] - stamp[9]) / GPU_TICKS_PER_MS;
+        } else {
+            collected_dyn = -1; /* no draws' time: nothing to judge by */
+        }
+        if (dyn_ready && khdays_switch_settings()->dyn_res) {
+            dyn_tally.draws_sum += collected_draws_ms;
+            if (inflight_dyn_shrunk) {
+                dyn_tally.pack_sum += collected_pack_ms; /* the pack growing the draws back (FSR EASU's with dyn_res_fsr) */
+                ++dyn_tally.pack_n;
+            }
+            dyn_tally.total_sum += total_ms;
+            if (dyn_tally.total_n < DYN_SAMPLES) {
+                dyn_tally.total[dyn_tally.total_n] = (float)total_ms;
+            }
+            ++dyn_tally.total_n;
+        }
         if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
             timing.draw_ticks += stamp[9] - stamp[1]; /* native's draws; the rest its pack into raster3d's */
             khdays_bench_add(BENCH_DRAWS, (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS);

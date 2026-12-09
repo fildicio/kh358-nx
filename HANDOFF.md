@@ -4775,3 +4775,24 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
   frame's first pass mean/med/p95 ms (N back-to-back frames); the CPU waited the picture: in the HD sync K, before
   the picture M (X ms each)` — compare on vs off; K high = an image the picture reads is refilled each frame (the
   gain lost there). Also `hd: the GPU's own timeline ... the GPU idle before the 2D` and `window: N frames composed`.
+
+## 9 Dec: `dyn_res` (branch wip-dynres) — the 3D's hardware draws at 2.75x/2.5x while the GPU frame runs long
+- Why: busy Twilight Town spots (sd-1209-0832) are GPU fill bound (span ~38 ms over the 33.3 budget, native draws
+  16-21 ms); fewer 3D pixels is the lever. The 2D stays at full hd_scale (crisp HUD/text).
+- `settings.ini dyn_res = on` (default off), `dyn_res_target = 31` (ms of GPU span aimed under, 16-60),
+  `dyn_res_fsr = on|off` (default off; FSR EASU instead of bilinear for the grown-back colour, 3D only).
+- How: only native3d's draws shrink (smaller viewport/scissor, same clip space) to hd_scale x 11/12 or 10/12 of
+  each side, never under 2.5x the DS (hard floor). A separate pack, `native3d_pack_dyn(_easu).comp.glsl`, grows
+  them back into raster3d's full-size targets: alpha/flags/depth/IDs/fog from the nearest drawn pixel, colour
+  bilinear (or EASU) where all four neighbours were drawn. raster3d's resume, finish3d, compose2d and the
+  picture pass are unchanged. Pictures with edge marking, the clear image or a wireframe polygon draw full
+  (their shaders read gl_FragCoord at N): counted as `full-only`.
+- Controller (`port/host/switch/dynres.c`): step down after 4 frames over the target when the step is predicted
+  to save >= 1 ms; step up after 30 frames whose next-level-up prediction is >= 2 ms under; at most one change per
+  15 frames; a step up undone within 90 frames doubles the wait (up to 450).
+- Proof: `tools/tests/dynres_test.c` (sizes, the 2.5x floor, mapping, controller vs a GPU model):
+  `cc -std=c11 -O2 -Wall -Wextra -I port/host/switch -o build/dynres_test tools/tests/dynres_test.c port/host/switch/dynres.c -lm && build/dynres_test`
+  PASS; with `-DKHDAYS_DYNRES_SABOTAGE` (a 2.25x level, no floor) it FAILS.
+- With dyn_res off: the old pack and every old shader are untouched (same .dksh), the frame's dyn fields zero.
+- Log every 5 s: `dyn_res: scale mean/min/max (now), N changes; 3D GPU ms mean p95, draws, pack (fsr); span mean
+  p95 (target); shrunk K of F frames, full-only M`. Look for 150 frames/5 s in TT, few changes, crisp 2D.

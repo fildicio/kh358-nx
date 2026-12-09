@@ -45,6 +45,10 @@ typedef struct KhdaysNative3dNxFrame {
     uint32_t vram_serial_now;
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
+    /* dyn_res (dynres.h): the draws' pixels, fewer than width x height (the pack grows them back, by FSR EASU with
+     * dyn_fsr); 0: the whole target, as without dyn_res */
+    int dyn_width, dyn_height;
+    uint32_t dyn_fsr;
 } KhdaysNative3dNxFrame;
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six
@@ -66,6 +70,11 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
  * The handles are the bound descriptor set's; `targets` the first of the six open's descriptors. */
 void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame, const DkBufExtents buffers[4],
                                uint32_t targets, uint32_t out_color, uint32_t out_attr);
+
+/* dyn_res: whether the recorded picture's draws were shrunk; whether the prepared picture's must cover the whole
+ * target (edge marking, a wireframe or the clear image: their shaders read the pixel's place at N) */
+int khdays_native3d_nx_dyn_drawn(void);
+int khdays_native3d_nx_full_only(void);
 
 /* The prepared picture's draws (said in raster3d_deko3d.c's timing line). */
 int khdays_native3d_nx_draws(void);

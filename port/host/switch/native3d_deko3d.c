@@ -27,6 +27,8 @@
 #include "native3d_sort.h"
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
+#include "native3d_pack_dyn_comp_dksh.h"
+#include "native3d_pack_dyn_easu_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
 #include "native3d_rear_vert_dksh.h"
 #include "native3d_vert_dksh.h"
@@ -86,6 +88,9 @@ typedef struct Params {
     uint32_t fine, outputs;
     float to_clip[4];
     uint32_t toon[16];
+    /* dyn_res (native3d_pack_dyn.comp.glsl's only): drawn pixels per target pixel across and down, the drawn width
+     * and height; zero when the draws cover the whole target */
+    float dyn[4];
 } Params;
 
 /* hd_layer_bias (native3d_sort.h holds KEY_LAYER): 2^-24 depth units (Z24S8's step) and the polygon's depth slope's
@@ -120,6 +125,10 @@ static struct {
     uint32_t corners_bytes;
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
+    DkShader pack_dyn[2]; /* dyn_res: the pack growing the shrunk draws back, bilinear and FSR EASU */
+    int pack_dyn_ok;      /* both loaded */
+    int full_only;        /* the prepared picture's draws need the whole target (dyn_res: edges, a wireframe, the clear image) */
+    int dyn_drawn;        /* the recorded picture's draws shrunk (dyn_res) */
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
@@ -190,7 +199,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_ds_lean_frag_dksh_size + native3d_ds_lean_early_frag_dksh_size +
                                 native3d_ds_lean_rr_frag_dksh_size + native3d_ds_lean_rr_early_frag_dksh_size +
                                 native3d_ds_lean_cc_frag_dksh_size + native3d_ds_lean_cc_early_frag_dksh_size +
-                                native3d_ds_decode_comp_dksh_size + 31u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_ds_decode_comp_dksh_size + native3d_pack_dyn_comp_dksh_size +
+                                native3d_pack_dyn_easu_comp_dksh_size + 33u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -260,6 +270,11 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
         close_nx();
         return 0;
     }
+    /* dyn_res's packs, after every other (their place moves none): without them the draws always cover the target */
+    n3.pack_dyn_ok = khdays_nx_load_shader(n3.code, native3d_pack_dyn_comp_dksh, native3d_pack_dyn_comp_dksh_size,
+                                           &n3.pack_dyn[0], &code_at) &&
+                     khdays_nx_load_shader(n3.code, native3d_pack_dyn_easu_comp_dksh,
+                                           native3d_pack_dyn_easu_comp_dksh_size, &n3.pack_dyn[1], &code_at);
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
@@ -317,6 +332,16 @@ int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden, int32_t 
 
 DkGpuAddr khdays_native3d_nx_stamp;
 DkGpuAddr khdays_native3d_nx_decode_stamp;
+
+int khdays_native3d_nx_dyn_drawn(void)
+{
+    return n3.dyn_drawn;
+}
+
+int khdays_native3d_nx_full_only(void)
+{
+    return n3.full_only;
+}
 
 int khdays_native3d_nx_draws(void)
 {
@@ -1010,6 +1035,9 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         ds_slot_room = list->npolys * 2;
     }
     memset(ds_slot, 0xff, (size_t)list->npolys * sizeof(uint32_t)); /* NO_SLOT */
+    /* native3d.hlsl's edge_at and native3d_rear.hlsl's clear image read the pixel's place at N: such a picture's
+     * draws cover the whole target (dyn_res) */
+    n3.full_only = (disp3dcnt & 0x4020u) != 0u;
     ds_jobs = 0u;
     ds_total = 0u;
     ds_misses = 0u;
@@ -1079,6 +1107,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             ++lines;
             continue;
         }
+        n3.full_only |= alpha == 0u; /* a wireframe: drawn by its edges (edge_at) */
         khdays_native3d_nx_layers += layer != 0;
         if ((lean & KEY_DS) && textured && ds_decoding) {
             ds_slot[i] = ds_slot_for(p);
@@ -1333,8 +1362,15 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     const State *was = NULL;
     int bound_key = 0x7fffffff, reference = -1;
     int skinned_bound = 0; /* the vertices' slot: the list's rows, or the skin output's (skinned draws) */
+    /* dyn_res: the draws over the target's upper-left drawn_w x drawn_h (the same clip space: only the viewport
+     * shrinks), the pack growing them back into raster3d's full-size targets */
+    const int dyn = n3.pack_dyn_ok && !n3.full_only && frame->dyn_width > 0 && frame->dyn_height > 0 &&
+                    frame->dyn_width <= frame->width && frame->dyn_height <= frame->height &&
+                    (frame->dyn_width < frame->width || frame->dyn_height < frame->height);
+    const int drawn_w = dyn ? frame->dyn_width : frame->width, drawn_h = dyn ? frame->dyn_height : frame->height;
     Params pr;
     memset(&pr, 0, sizeof(pr));
+    n3.dyn_drawn = dyn;
     pr.scale = (uint32_t)frame->scale;
     pr.width = (uint32_t)frame->width;
     pr.height = (uint32_t)frame->height;
@@ -1355,6 +1391,12 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     pr.to_clip[2] = -2.0f * (float)frame->scale / (float)frame->height;
     pr.to_clip[3] = 1.0f;
     memcpy(pr.toon, frame->toon, sizeof(pr.toon));
+    if (dyn) {
+        pr.dyn[0] = (float)drawn_w / (float)frame->width;
+        pr.dyn[1] = (float)drawn_h / (float)frame->height;
+        pr.dyn[2] = (float)drawn_w;
+        pr.dyn[3] = (float)drawn_h;
+    }
     memcpy(dkMemBlockGetCpuAddr(n3.params), &pr, sizeof(pr));
 
     for (int i = 0; i < TARGETS; ++i) {
@@ -1362,8 +1404,8 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     dkCmdBufBindRenderTargets(cmd, views, TARGETS, &n3.depth_view);
     {
-        const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)frame->height, 0.0f, 1.0f};
-        const DkScissor scissor = {0, 0, (uint32_t)frame->width, (uint32_t)frame->height};
+        const DkViewport viewport = {0.0f, 0.0f, (float)drawn_w, (float)drawn_h, 0.0f, 1.0f};
+        const DkScissor scissor = {0, 0, (uint32_t)drawn_w, (uint32_t)drawn_h};
         DkVtxAttribState attrib;
         const DkVtxBufferState stride = {2u * sizeof(uint32_t), 0};
         dkCmdBufSetViewports(cmd, 0, &viewport, 1);
@@ -1507,7 +1549,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, khdays_native3d_nx_stamp); /* the draws done */
     }
     {
-        const DkShader *pack[] = {&n3.pack};
+        const DkShader *pack[] = {!dyn ? &n3.pack : &n3.pack_dyn[frame->dyn_fsr != 0u ? 1 : 0]};
         DkResHandle images[TARGETS + 2];
         for (int i = 0; i < TARGETS; ++i) {
             images[i] = dkMakeImageHandle(targets + (uint32_t)i);

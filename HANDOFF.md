@@ -2,7 +2,32 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
-## 9 Dec (14:15): pic_fast deployed at ab; the re-copy fix proven; the 2D resumed (read first)
+## 9 Dec (16:3x): gpu2d_quads deployed at ab (the make-or-break); hd_hw_tex2d merged, off (read first)
+
+**Merged and deployed** (test-tex d13688b7 on 4f1e205b, on the SD, pushed): `gpu2d_quads` (wip-quads2d,
+QUADS2D_REPORT.md) and `hd_hw_tex2d` (wip-hwtex2d, HWTEX2D_REPORT.md). Build PASS (tls-check, dksh-check
+82 modules). The SD has `gpu2d_quads = ab`, `hd_hw_tex2d = off`.
+**Never run both 2D ab flags at once:** they turn on the same 300-compose boundary (compose2d_deko3d.c's
+lever_turn), so together they only measure {on,on} vs {off,off}. Sequence: quads' ab first, then set
+`hd_hw_tex2d = ab` in settings.ini alone (no redeploy).
+
+**gpu2d_quads** (the 2D's make-or-break): elements and BGs as textured quads through the dormant gl2d
+raster path (quads2d_plan.h; host test: 224 fuzzed frames pixel-exact at 1x/2x/3x vs the per-pixel fold;
+sabotage 312 mismatches). Measurement: elements 7-10 ms of the 2D's 17-21. **Gate-5 hardware proof owed**
+(3 Dec fault history; that A/B was never read back): watch the quads halves by eye -- a wrong-looking 2D
+on those halves only = the raster path, and `gpu2d_quads = off` is the answer. Read the `gpu2d: ... 
+gpu2d_quads on|off` pairs every 300 composes in present.log.
+
+**hd_hw_tex2d** (merged, off): kd_hd_colour's SSBO walk as one bindless textureLod of hd_hw_tex's images
+(host test PASS, sabotage 11 failures; compose.h regeneration byte-identical). NOTE the two agents'
+measurements disagree -- quads2d_report: "HD reads free"; HWTEX2D_REPORT STEP 0: the HD walk is the
+biggest slice (probe ablation -38 ms of 68.5 at 3x). The quads ab verdict first, then `hd_hw_tex2d = ab`
+settles it. Look differences when on: ±1 channel at hard edges, faint 1-texel tile seams zoomed in.
+
+**Still in flight:** wip-3d-risks (BC1 copy alignment proof + optional narrower GPU wait; its build
+rebuilt after an include-order fix) -- merge when its report and build land.
+
+## 9 Dec (14:15): pic_fast deployed at ab; the re-copy fix proven; the 2D resumed
 
 **Proven on hardware** (logs/sd-1209-1359.log, 460 MHz): the re-copy fix (e3244cab). `copies` per 300 frames
 138 -> 44 -> 0 -> 2 with "2 changing pictures left to the software shader". Whole-frame samples 14.9-29.8 ms

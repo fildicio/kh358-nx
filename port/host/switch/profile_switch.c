@@ -198,6 +198,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* pic_probe: a diagnostic, off in play */
     0,   /* hd_hw_tex2d: the SSBO walk until the Switch has run the texture unit's on the 2D */
     0,   /* hd_bc_align: the BC pictures' places unpadded until the Switch has run the texture unit's copies with whole blocks */
+    0,   /* wake_first: the housekeeping first, as it has always run, until the Switch times the other order */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -381,6 +382,7 @@ static const char settings_default_file[] =
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
     "gpu_overlap = off      # on (with hd_pipeline): the next frame's 2D and 3D are sent to the GPU while the last picture still draws (no GPU idle gap between frames; the same picture); off: the CPU waits the picture first\n"
+    "wake_first = off       # on: the window thread answers a fresh package before its own housekeeping (the beat's log lines, the input polls), so the GPU's idle gap before the 2D (the `gaps:` line's wake part) does not wait on them; ab: on in odd 300-frame turns; off: the housekeeping first\n"
     "dyn_res = off          # on (with hd_3d): dynamic resolution for the 3D only: while the GPU's frame runs over dyn_res_target ms the 3D draws at 2.75x then 2.5x (never under 2.5x; hd_scale 3's 3x), back at hd_scale in calm places; the 2D (HUD, menus, text) always at hd_scale; off: the 3D always at hd_scale\n"
     "dyn_res_target = 31    # with dyn_res: the GPU's frame time aimed under, ms (33 is 30 fps)\n"
     "dyn_res_fsr = off      # with dyn_res: on: the shrunk 3D grown back with FSR 1 (EASU, sharper edges; the 3D only, never the 2D); off: bilinear\n"
@@ -759,6 +761,12 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "gpu_overlap") == 0) {
         read_switch(key, value, &settings.gpu_overlap);
+    } else if (strcasecmp(key, "wake_first") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.wake_first = 2;
+        } else {
+            read_switch(key, value, &settings.wake_first);
+        }
     } else if (strcasecmp(key, "dyn_res") == 0) {
         read_switch(key, value, &settings.dyn_res);
     } else if (strcasecmp(key, "dyn_res_target") == 0) {
@@ -1084,10 +1092,12 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",
                     settings.probe_flat_tex ? "on" : "off", settings.probe_skip_skinned ? "on" : "off",
                     settings.probe_skip_rooms ? "on" : "off", settings.probe_skip_ds ? "on" : "off");
-        log_present("settings: hd_bc_more=%s hd_hw_tex=%s hd_hw_tex2d=%s hd_bc_align=%s", settings.hd_bc_more ? "on" : "off",
+        log_present("settings: hd_bc_more=%s hd_hw_tex=%s hd_hw_tex2d=%s hd_bc_align=%s wake_first=%s",
+                    settings.hd_bc_more ? "on" : "off",
                     settings.hd_hw_tex == 2 ? "ab" : settings.hd_hw_tex ? "on" : "off",
                     settings.hd_hw_tex2d == 2 ? "ab" : settings.hd_hw_tex2d ? "on" : "off",
-                    settings.hd_bc_align == 2 ? "ab" : settings.hd_bc_align ? "on" : "off");
+                    settings.hd_bc_align == 2 ? "ab" : settings.hd_bc_align ? "on" : "off",
+                    settings.wake_first == 2 ? "ab" : settings.wake_first ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
         log_present("settings: pic_fast=%s pic_probe=%s",

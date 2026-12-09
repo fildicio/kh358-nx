@@ -12,6 +12,8 @@
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
 #include "switch_sys.h"
+#include "gap_split.h"
+#include "wake_first.h"
 #include "../../runtime/input/input.h"
 #include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
@@ -74,6 +76,9 @@ static int package_game;           /* the game thread's */
 static int package_host = 1;       /* the window thread's */
 static atomic_int package_mailbox; /* = 2 at the start */
 static atomic_int host_started;    /* the host is up, and not closed */
+/* the game thread's publish moment per package slot (the GPU timestamp counter's ticks,
+ * khdays_gap_mark): the window's take reads its own slot's, so the pair never mixes frames */
+static uint64_t publish_mark[3];
 
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
@@ -385,22 +390,77 @@ static void hang_trap(double now)
     }
 }
 
+/* What one composed frame costs the window's thread (said with the beat), and the packages' pace:
+ * file-scope, so compose_fresh (below) is one block the loop can call first or last. */
+static double composed_ms, composed_worst; /* each composed frame's cost, this beat's */
+static unsigned composed, presents;
+static double package_at; /* the last package's, or the last flush's */
+/* wake_first's ab turns (wake_first.h): counted on composed frames, flipped every KHDAYS_WAKE_TURN,
+ * so the `gaps:` beats compare whole 300-frame windows of one order against the other */
+static int wake_turn = 1;
+static unsigned wake_frames;
+
+/* The fresh package taken and composed (the window thread's one-screen frame: onescreen_switch.c),
+ * its publish/take pair handed to the gap ledger (gap_split.h); 1 when there was one to take. */
+static int compose_fresh(void)
+{
+    const KhdaysFramePackage *package;
+    double at, cost;
+    if (!(atomic_load(&package_mailbox) & PACKAGE_FRESH)) {
+        return 0;
+    }
+    /* the newest finished package: the swap hands the one the window held back to the
+     * game, which fills it next (a package the window never got to is dropped) */
+    package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+    package = frame_packages[package_host];
+    package_at = seconds_now();
+    khdays_gap_wake(publish_mark[package_host], khdays_gap_mark());
+    at = seconds_now();
+    khdays_onescreen_switch_frame(package);
+    cost = (seconds_now() - at) * 1000.0;
+    ++composed;
+    composed_ms += cost;
+    if (cost > composed_worst) {
+        composed_worst = cost;
+    }
+    /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
+    if (!khdays_switch_settings()->present60 || khdays_present_again()) {
+        ++presents;
+    }
+    if (++wake_frames == KHDAYS_WAKE_TURN) {
+        wake_turn = khdays_wake_next_turn(wake_turn, wake_frames);
+        wake_frames = 0;
+    }
+    return 1;
+}
+
 static void *window_thread(void *unused)
 {
-    unsigned waits = 0, presents = 0;
+    unsigned waits = 0;
     double beat_at = seconds_now();
-    double composed_ms = 0.0, composed_worst = 0.0; /* each composed frame's cost, this beat's */
-    unsigned composed = 0;
-    double package_at = seconds_now(); /* the last package's, or the last flush's */
     (void)unused;
+    package_at = seconds_now();
     khdays_switch_sys_pin(1, "the window thread"); /* the game's thread keeps core 0 */
     for (;;) {
         double now;
+        int framed = 0;
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
         if (!khdays_switch_sys_running()) {
             leave_when_asked();
+        }
+        /* wake_first: a fresh package's frame before the housekeeping below (the beat's log lines,
+         * the input polls and the cine list's reads), so the GPU's idle gap before the 2D (the
+         * `gaps:` line's wake part) does not wait on them -- they run on the next pass. The movie
+         * answers keep their place below (their packages drop there, not composed), so nothing
+         * frames over a movie's picture. */
+        if (khdays_wake_first_active(khdays_switch_settings()->wake_first, wake_turn) &&
+            !khdays_movie_hd_running() && !khdays_monologue_running() && !khdays_movie_hd_showing()) {
+            framed = compose_fresh();
+        }
+        if (framed) {
+            continue;
         }
         now = seconds_now();
         if (now - beat_at >= 5.0) {
@@ -468,28 +528,7 @@ static void *window_thread(void *unused)
             }
         }
         if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
-            /* the newest finished package: the swap hands the one the window held back to the
-             * game, which fills it next (a package the window never got to is dropped) */
-            const KhdaysFramePackage *package;
-            package_host = atomic_exchange(&package_mailbox, package_host) & 3;
-            package = frame_packages[package_host];
-            package_at = seconds_now();
-            {
-                /* what one composed frame costs the window's thread: said with the beat */
-                const double at = seconds_now();
-                double cost;
-                khdays_onescreen_switch_frame(package);
-                cost = (seconds_now() - at) * 1000.0;
-                ++composed;
-                composed_ms += cost;
-                if (cost > composed_worst) {
-                    composed_worst = cost;
-                }
-            }
-            /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
-            if (!khdays_switch_settings()->present60 || khdays_present_again()) {
-                ++presents;
-            }
+            compose_fresh(); /* the newest finished package (wake_first is off: this pass's turn) */
         } else if (atomic_exchange(&frame_new, 0)) {
             static uint32_t shown[2 * W * H]; /* the window thread's own, never the game's */
             pthread_mutex_lock(&frame_lock);
@@ -822,6 +861,7 @@ void khdays_host_frame_publish(KhdaysFramePackage *package)
     if (package != frame_packages[package_game]) {
         return;
     }
+    publish_mark[package_game] = khdays_gap_mark(); /* the gap ledger's: before the window can take it */
     package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
     khdays_switch_sys_event_set(frame_ready);
 }

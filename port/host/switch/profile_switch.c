@@ -195,6 +195,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
     0,   /* pic_fast: the generated onescreen.comp draws the full tiles, until the Switch shows the slim one right */
     0,   /* pic_probe: a diagnostic, off in play */
+    0,   /* hd_bc_align: the BC pictures' places unpadded until the Switch has run the texture unit's copies with whole blocks */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -392,6 +393,7 @@ static const char settings_default_file[] =
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
     "pic_fast = off         # on (with hd_pic_split): the picture's full tiles (see-through map and panels, KH2 HUD images, 3D, round and repeated shapes) drawn by a slim shader (no shared memory, no spills) instead of the generated one; the same picture; ab: on and off in turn every 300 pictures, each timed in the log's pic line; off: as before\n"
     "pic_probe = off        # diagnostic: on: the picture's lean, walk and rest dispatches each timed on the GPU (a wait between them makes the picture a little slower), in the log's pic line every 300 pictures; off: as before\n"
+    "hd_bc_align = off      # on (with hd_bc): a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16 BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base (the copy engine only needs whole words; this closes the question of blocks); ab: on in odd 300-frame turns; off: the next free word, as before\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -794,6 +796,12 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.pic_fast);
     } else if (strcasecmp(key, "pic_probe") == 0) {
         read_switch(key, value, &settings.pic_probe);
+    } else if (strcasecmp(key, "hd_bc_align") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_bc_align = 2;
+        } else {
+            read_switch(key, value, &settings.hd_bc_align);
+        }
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "hd_layer_bias") == 0) {
@@ -1059,8 +1067,9 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",
                     settings.probe_flat_tex ? "on" : "off", settings.probe_skip_skinned ? "on" : "off",
                     settings.probe_skip_rooms ? "on" : "off", settings.probe_skip_ds ? "on" : "off");
-        log_present("settings: hd_bc_more=%s hd_hw_tex=%s", settings.hd_bc_more ? "on" : "off",
-                    settings.hd_hw_tex == 2 ? "ab" : settings.hd_hw_tex ? "on" : "off");
+        log_present("settings: hd_bc_more=%s hd_hw_tex=%s hd_bc_align=%s", settings.hd_bc_more ? "on" : "off",
+                    settings.hd_hw_tex == 2 ? "ab" : settings.hd_hw_tex ? "on" : "off",
+                    settings.hd_bc_align == 2 ? "ab" : settings.hd_bc_align ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
         log_present("settings: pic_fast=%s pic_probe=%s",

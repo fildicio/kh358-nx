@@ -309,6 +309,9 @@ typedef struct {
                              2 (ab): on and off in turn every 300 pictures; 0: as before */
     int pic_probe;        /* 1: the picture's lean / walk / rest dispatches each timed on the GPU (a barrier and a
                              timestamp after each), logged every 300 pictures; 0: off */
+    int hd_bc_align;      /* 1: a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16
+                             BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base;
+                             ab: on in odd 300-frame turns; 0: the next free word, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

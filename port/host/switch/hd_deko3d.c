@@ -21,6 +21,7 @@
 #include "../../gfx/mips.h"
 #include "switch_sys.h"
 #include "../../runtime/mods/textures.h"
+#include "hd_copy_plan.h" /* its own hd_image_plan.h: the copy math's helpers used above the plan below */
 
 DkDevice khdays_present_device(void);                                            /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
@@ -333,6 +334,13 @@ static int missing(uint32_t id, uint32_t entries)
     return r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0 && (!on_demand(r) || drawn[id] == hd.now);
 }
 
+/* hd_bc_align this placement (ab: odd 300-frame turns, like hd_hw_tex's) */
+static int bc_align_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_bc_align;
+    return setting == 2 ? (hd.now / 300u & 1u) != 0u : setting != 0;
+}
+
 /* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
 static uint64_t place_wanted(uint32_t entries)
 {
@@ -368,12 +376,16 @@ static uint64_t place_wanted(uint32_t entries)
                 fmts[id] = 7;
             }
             const uint32_t n = words_of(id, r) + summary_words(id, r); /* gpu2d_empty: its summary after it */
-            if ((uint64_t)hd.end + n > hd.words) {
+            /* hd_bc_align: a BC picture's place in whole blocks of its format (hd_copy_plan.h), so its
+             * copies' source offsets are whole blocks from the buffer's base too */
+            const uint32_t at = fmts[id] >= 8 ? hd_copy_align_words(hd.end, fmts[id] == 8 ? 2u : 4u, bc_align_on())
+                                              : hd.end;
+            if ((uint64_t)at + n > hd.words) {
                 left += n;
                 continue;
             }
-            places[id] = hd.end;
-            hd.end += n;
+            places[id] = at;
+            hd.end = at + n;
             ++hd.layout;
             fill(id, r);
             write_entry(id);
@@ -940,7 +952,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             hw_layout(&plan, &layout);
             bytes = dkImageLayoutGetSize(&layout);
             align = dkImageLayoutGetAlignment(&layout);
-            at = (hw.used + align - 1u) & ~(align - 1u);
+            at = hd_copy_place(hw.used, align); /* a multiple of dkImageLayoutGetAlignment (hd_copy_plan.h) */
             if ((uint64_t)at + bytes > hw.memory_size) {
                 hw.full = 1;
                 return 0;
@@ -996,8 +1008,10 @@ void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t 
         hd_image_plan(im->entry, TABLE * 4u, TABLE * 4u + hd.words, &plan);
         for (uint32_t l = 0; l < plan.levels; ++l) {
             DkImageView view;
-            const DkCopyBuf src = {from + (DkGpuAddr)plan.level_word[l] * 4u, 0u, 0u};
-            const DkImageRect rect = {0u, 0u, 0u, plan.level_width[l], plan.level_height[l], 1u};
+            HdCopyLevel copy;
+            hd_copy_level(&plan, l, &copy); /* the copy's words and rect (hd_copy_plan.h) */
+            const DkCopyBuf src = {from + (DkGpuAddr)copy.src_bytes, 0u, 0u};
+            const DkImageRect rect = {0u, 0u, 0u, copy.width, copy.height, 1u};
             dkImageViewDefaults(&view, &im->image);
             view.mipLevelOffset = l;
             view.mipLevelCount = 1u;

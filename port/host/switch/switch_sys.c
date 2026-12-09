@@ -2,6 +2,7 @@
  * that include <switch.h> (see that header for why). */
 #include "include/switch_sys.h"
 #include "include/windows.h"
+#include "load_boost.h"
 
 /* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card. */
 void log_present(const char *format, ...);
@@ -93,6 +94,121 @@ void khdays_switch_sys_log_clocks(void)
     }
     log_present("clocks: now cpu %u gpu %u memory %u MHz", (unsigned)(hz[0] / 1000000u),
                 (unsigned)(hz[1] / 1000000u), (unsigned)(hz[2] / 1000000u));
+/* load_boost (load_boost.h): the decision there, the console's boost here. Both threads ask under the lock. */
+static KhdaysLoadBoost boost;
+static Mutex boost_lock;
+static int boost_ready; /* set once at start, before the threads that ask */
+
+static uint64_t boost_now_ms(void)
+{
+    return armTicksToNs(armGetSystemTick()) / 1000000u;
+}
+
+static void boost_apply(int action)
+{
+    const Result rc =
+        appletSetCpuBoostMode(action == KHDAYS_LOAD_BOOST_ON ? ApmCpuBoostMode_FastLoad : ApmCpuBoostMode_Normal);
+    if (R_FAILED(rc)) {
+        log_present("load_boost: appletSetCpuBoostMode failed (0x%x); load_boost off from now on", (unsigned)rc);
+        boost.enabled = 0;
+        if (action == KHDAYS_LOAD_BOOST_ON) {
+            boost.boosted = 0;
+        }
+        return;
+    }
+    if (action == KHDAYS_LOAD_BOOST_ON) {
+        if (khdays_load_boost_say_on(&boost)) {
+            log_present("load_boost: on (%s)", boost.reason);
+        }
+        return;
+    }
+    if (action == KHDAYS_LOAD_BOOST_TIMEOUT) {
+        log_present("load_boost: off after %llu ms (%s): boosted too long, normal until this load ends",
+                    (unsigned long long)boost.last_ms, boost.reason);
+    } else if (khdays_load_boost_say_off(&boost, boost.last_ms)) {
+        log_present("load_boost: off after %llu ms (%s)", (unsigned long long)boost.last_ms, boost.reason);
+    }
+    if (khdays_load_boost_say_summary(&boost)) {
+        log_present("load_boost: %u boosts, %llu ms boosted in all", boost.count,
+                    (unsigned long long)boost.total_ms);
+    }
+}
+
+/* events.c: how long the game's thread has run without a wait (0 while it waits) */
+double khdays_events_game_busy_ms(void);
+
+static void boost_step(double busy_ms)
+{
+    const int action = khdays_load_boost_step(&boost, boost_now_ms(), busy_ms);
+    if (action != KHDAYS_LOAD_BOOST_KEEP) {
+        boost_apply(action);
+    }
+}
+
+static void load_boost_back(void)
+{
+    if (!boost_ready) {
+        return;
+    }
+    mutexLock(&boost_lock);
+    boost.enabled = 0;
+    if (boost.boosted) {
+        boost.boosted = 0;
+        log_present("load_boost: off at exit");
+    }
+    appletSetCpuBoostMode(ApmCpuBoostMode_Normal); /* always: never leave the GPU at 76.8 MHz */
+    mutexUnlock(&boost_lock);
+}
+
+void khdays_switch_sys_load_boost_init(void)
+{
+    const KhdaysSwitchSettings *s = khdays_switch_settings();
+    if (!s->load_boost || s->fast_clocks) {
+        return;
+    }
+    mutexInit(&boost_lock);
+    khdays_load_boost_init(&boost, 1);
+    boost_ready = 1;
+    atexit(load_boost_back);
+    log_present("load_boost: armed (a room waited for %u ms, the game's thread %.0f ms without a frame; at most %u ms)",
+                KHDAYS_LOAD_BOOST_SCOPE_MS, KHDAYS_LOAD_BOOST_STALL_MS, KHDAYS_LOAD_BOOST_LIMIT_MS);
+}
+
+void khdays_switch_sys_load_boost_poll(void)
+{
+    if (!boost_ready) {
+        return;
+    }
+    mutexLock(&boost_lock);
+    boost_step(khdays_events_game_busy_ms());
+    mutexUnlock(&boost_lock);
+}
+
+/* models.cpp's room_wait (the runtime does not include switch_sys.h): a blocking load on the game's thread */
+void khdays_switch_load_boost_enter(const char *reason)
+{
+    if (!boost_ready) {
+        return;
+    }
+    mutexLock(&boost_lock);
+    khdays_load_boost_enter(&boost, boost_now_ms(), reason);
+    mutexUnlock(&boost_lock);
+}
+
+void khdays_switch_load_boost_poll(void)
+{
+    khdays_switch_sys_load_boost_poll();
+}
+
+void khdays_switch_load_boost_leave(void)
+{
+    if (!boost_ready) {
+        return;
+    }
+    mutexLock(&boost_lock);
+    khdays_load_boost_leave(&boost);
+    boost_step(khdays_events_game_busy_ms()); /* back to normal now, not at the window's next loop */
+    mutexUnlock(&boost_lock);
 }
 
 int khdays_switch_sys_pad_init(void)

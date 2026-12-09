@@ -24,6 +24,9 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
+extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
+extern "C" void khdays_switch_load_boost_poll(void);
+extern "C" void khdays_switch_load_boost_leave(void);
 #endif
 
 namespace khdays::model_parts {
@@ -2065,8 +2068,12 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                             // opened on them for the 1.8-3.6 s a room takes): the game's time held meanwhile
                             const auto began = std::chrono::steady_clock::now();
                             khdays_clock_hold(KHDAYS_HOLD_MODEL, 1);
-                            while (!load_ahead(key, name, path, file, offset, loaded))
+                            khdays_switch_load_boost_enter("room_wait"); /* the frame waits on this build */
+                            while (!load_ahead(key, name, path, file, offset, loaded)) {
                                 usleep(2000);
+                                khdays_switch_load_boost_poll();
+                            }
+                            khdays_switch_load_boost_leave();
                             khdays_clock_hold(KHDAYS_HOLD_MODEL, 0);
                             khdays_log("models: %s waited for (room_wait), %.0f ms", name,
                                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -

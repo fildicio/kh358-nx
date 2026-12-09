@@ -747,6 +747,9 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
 #define HW_HANDLES_AT (HW_SAMPLERS_AT + 0x100u)
 #define HW_SET_BYTES (HW_HANDLES_AT + TABLE * 4u)
 #define HW_RESET_FRAMES 60u /* a full block starts again empty at most this often */
+#define HW_RECOPY_LIMIT 3u  /* a picture the game keeps changing (an animated texture): after this many copies
+                               again it stays on the software shader, which reads the store itself (no copy,
+                               no full GPU wait) */
 
 typedef struct HwImage {
     DkImage image;
@@ -754,6 +757,7 @@ typedef struct HwImage {
     uint32_t entry[4], fills; /* what it was copied from: changed, copied again */
     uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
     uint8_t pending;
+    uint8_t recopies;         /* copied again in place (its picture changed) */
 } HwImage;
 
 static struct {
@@ -766,9 +770,10 @@ static struct {
     uint32_t *image_of;  /* per replacement: its image + 1, 0 none */
     uint32_t *seen;      /* per replacement: the frame it was last asked for */
     uint8_t *answer;     /* and the answer then */
+    uint8_t *soft;       /* per replacement: 1 = changes too often, left to the software shader */
     uint32_t pending[HW_IMAGES], npending;
     uint64_t copied_bytes, copies;
-    uint32_t drawn_hw, drawn_soft, resets;
+    uint32_t drawn_hw, drawn_soft, resets, softs;
 } hw;
 
 static int hw_open(void)
@@ -786,8 +791,9 @@ static int hw_open(void)
     hw.image_of = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
     hw.seen = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
     hw.answer = (uint8_t *)calloc(TABLE, 1);
+    hw.soft = (uint8_t *)calloc(TABLE, 1);
     hw.set = khdays_nx_make_block(device, HW_SET_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.set == NULL) {
+    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.soft == NULL || hw.set == NULL) {
         log_present("hd_hw_tex: no memory for the image table: off");
         return 0;
     }
@@ -897,6 +903,9 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             hw.answer[id] = 1;
             return 1;
         }
+        if (hw.soft[id]) {
+            return 0;
+        }
         im = hw.image_of[id] != 0u ? &hw.images[hw.image_of[id] - 1u] : NULL;
         if (im != NULL && !hw_same(im, copy, fills[id])) {
             /* the same size and format: copied again in place; else a new image (this one's room lost until
@@ -906,6 +915,10 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
                 was[2] != copy[2] || (was[3] & HD_IMAGE_SMALLER) != (copy[3] & HD_IMAGE_SMALLER)) {
                 hw.image_of[id] = 0u;
                 im = NULL;
+            } else if (++im->recopies >= HW_RECOPY_LIMIT) {
+                hw.soft[id] = 1;
+                ++hw.softs;
+                return 0;
             } else if (!im->pending) {
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
@@ -1016,9 +1029,10 @@ void khdays_hd_nx_images_log(void)
         return;
     }
     log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB) in 300 frames; HD polys %u by the "
-                "texture unit, %u by the software shader (no image); %u restarts so far",
+                "texture unit, %u by the software shader (no image); %u restarts so far; %u changing pictures left to "
+                "the software shader",
                 hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
-                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets);
+                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets, hw.softs);
     hw.copies = 0u;
     hw.copied_bytes = 0u;
     hw.drawn_hw = 0u;

@@ -49,6 +49,10 @@ typedef struct KhdaysNative3dNxFrame {
      * dyn_fsr); 0: the whole target, as without dyn_res */
     int dyn_width, dyn_height;
     uint32_t dyn_fsr;
+    /* hd_hw_tex: the HD polygons whose picture has an image (hd_deko3d.c's khdays_hd_nx_image) by native3d_hd_hw.frag,
+     * set before prepare; the caller records khdays_hd_nx_images_record before the draws and binds its own
+     * descriptor sets again after them */
+    uint32_t hw_tex;
 } KhdaysNative3dNxFrame;
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six

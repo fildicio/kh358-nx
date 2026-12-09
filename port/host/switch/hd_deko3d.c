@@ -729,3 +729,298 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
 {
     return hd.state > 0 && id < hd.known ? fills[id] : 0u;
 }
+
+/* ---- hd_hw_tex: the 3D's replacements as images the texture unit reads (hd_image_plan.h) ----
+ *
+ * Each picture a native 3D polygon draws gets a deko3d image (RGBA8, BC1 or BC3, every level the buffer
+ * holds) in one image block, its texels copied by the GPU from the buffer above (the same words
+ * native3d_hd.frag reads, tiled by the copy), its descriptor in a set of our own: raster3d's descriptors at
+ * 0-15, the pictures' from HW_FIRST_SLOT. The buffer stays as it is: the 2D, the software shaders and the
+ * pictures without an image read it. An image is kept while its picture's entry and fills are unchanged;
+ * when the block or the set is full the pictures left over draw by the software shader, and the next frame
+ * starts both again empty. Window thread only, with the 3D's GPU idle (raster3d_deko3d.c's submit). */
+#include "hd_image_plan.h"
+
+#define HW_FIRST_SLOT 16u
+#define HW_IMAGES 4096u
+#define HW_SAMPLERS_AT ((HW_FIRST_SLOT + HW_IMAGES) * DK_IMAGE_DESCRIPTOR_ALIGNMENT)
+#define HW_HANDLES_AT (HW_SAMPLERS_AT + 0x100u)
+#define HW_SET_BYTES (HW_HANDLES_AT + TABLE * 4u)
+#define HW_RESET_FRAMES 60u /* a full block starts again empty at most this often */
+
+typedef struct HwImage {
+    DkImage image;
+    uint32_t id, offset, bytes;
+    uint32_t entry[4], fills; /* what it was copied from: changed, copied again */
+    uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
+    uint8_t pending;
+} HwImage;
+
+static struct {
+    int state; /* 0 not made, 1 ready, -1 given up */
+    DkMemBlock memory, set;
+    uint32_t memory_size, used, count;
+    uint32_t frame, reset_at;
+    int full;            /* a picture found no room this frame: the next starts empty */
+    HwImage *images;     /* HW_IMAGES */
+    uint32_t *image_of;  /* per replacement: its image + 1, 0 none */
+    uint32_t *seen;      /* per replacement: the frame it was last asked for */
+    uint8_t *answer;     /* and the answer then */
+    uint32_t pending[HW_IMAGES], npending;
+    uint64_t copied_bytes, copies;
+    uint32_t drawn_hw, drawn_soft, resets;
+} hw;
+
+static int hw_open(void)
+{
+    static const uint32_t sizes_mb[] = {256u, 192u, 128u, 64u};
+    DkDevice device = khdays_present_device();
+    if (device == NULL) {
+        return 0;
+    }
+    if (hd_image_handle(5u, 3u) != dkMakeTextureHandle(5u, 3u)) {
+        log_present("hd_hw_tex: hd_image_plan.h's handle is not deko3d's: off");
+        return 0;
+    }
+    hw.images = (HwImage *)calloc(HW_IMAGES, sizeof(HwImage));
+    hw.image_of = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
+    hw.seen = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
+    hw.answer = (uint8_t *)calloc(TABLE, 1);
+    hw.set = khdays_nx_make_block(device, HW_SET_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.set == NULL) {
+        log_present("hd_hw_tex: no memory for the image table: off");
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(sizes_mb) / sizeof(sizes_mb[0]) && hw.memory == NULL; ++i) {
+        hw.memory_size = sizes_mb[i] << 20;
+        hw.memory = khdays_nx_make_block(device, hw.memory_size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    }
+    if (hw.memory == NULL) {
+        log_present("hd_hw_tex: no block for the images: off");
+        return 0;
+    }
+    {
+        DkSampler sampler; /* texelFetch ignores it: the shader keeps the DS's wrap and the nearest texel */
+        dkSamplerDefaults(&sampler);
+        dkSamplerDescriptorInitialize(
+            (DkSamplerDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_SAMPLERS_AT), &sampler);
+    }
+    memset((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT, 0, TABLE * 4u);
+    log_present("hd_hw_tex: the 3D's replacements as images: %u MB for them, up to %u", hw.memory_size >> 20,
+                HW_IMAGES);
+    return 1;
+}
+
+static void hw_empty(void)
+{
+    for (uint32_t i = 0; i < hw.count; ++i) {
+        hw.image_of[hw.images[i].id] = 0u;
+    }
+    hw.count = 0u;
+    hw.used = 0u;
+    hw.npending = 0u;
+    hw.full = 0;
+    hw.reset_at = hw.frame;
+    ++hw.resets;
+}
+
+int khdays_hd_nx_images_frame(void)
+{
+    if (hw.state == 0) {
+        hw.state = hw_open() ? 1 : -1;
+    }
+    if (hw.state < 0) {
+        return 0;
+    }
+    ++hw.frame;
+    /* asked but never recorded (the native 3D gave the frame up after its build): copied when next asked */
+    for (uint32_t k = 0; k < hw.npending; ++k) {
+        HwImage *im = &hw.images[hw.pending[k]];
+        im->pending = 0;
+        im->fills = ~im->fills; /* never equal: copied again */
+    }
+    hw.npending = 0u;
+    if (hw.full && hw.frame - hw.reset_at >= HW_RESET_FRAMES) {
+        hw_empty();
+    }
+    return 1;
+}
+
+static int hw_same(const HwImage *im, const uint32_t entry[4], uint32_t fills_now)
+{
+    return im->fills == fills_now && memcmp(im->entry, entry, sizeof(im->entry)) == 0;
+}
+
+static void hw_layout(const HdImagePlan *plan, DkImageLayout *layout)
+{
+    DkImageLayoutMaker maker;
+    dkImageLayoutMakerDefaults(&maker, khdays_present_device());
+    maker.type = DkImageType_2D;
+    maker.format = plan->kind == HD_IMAGE_BC1   ? DkImageFormat_RGBA_BC1
+                   : plan->kind == HD_IMAGE_BC3 ? DkImageFormat_RGBA_BC3
+                                                : DkImageFormat_RGBA8_Unorm;
+    maker.dimensions[0] = plan->width;
+    maker.dimensions[1] = plan->height;
+    maker.mipLevels = plan->levels;
+    dkImageLayoutInitialize(layout, &maker);
+}
+
+/* `id`'s image for this frame: 1 and its handle (0: the WHITE texel), or 0 when the software shader must
+ * draw it (no image: hd_rgb16's packed pictures, no room, not on the GPU's table) */
+int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
+{
+    uint32_t *handles;
+    const uint32_t *entry;
+    HdImagePlan plan;
+    HwImage *im;
+    if (hw.state <= 0 || hd.state <= 0 || id >= hd.known || id >= TABLE) {
+        return 0;
+    }
+    handles = (uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT);
+    if (hw.seen[id] == hw.frame) {
+        *handle = handles[id];
+        return hw.answer[id];
+    }
+    hw.seen[id] = hw.frame;
+    hw.answer[id] = 0;
+    entry = table() + id * 4u;
+    {
+        uint32_t copy[4];
+        memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
+        hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        if (plan.kind == HD_IMAGE_NONE) {
+            return 0;
+        }
+        if (plan.kind == HD_IMAGE_WHITE) {
+            handles[id] = 0u;
+            *handle = 0u;
+            hw.answer[id] = 1;
+            return 1;
+        }
+        im = hw.image_of[id] != 0u ? &hw.images[hw.image_of[id] - 1u] : NULL;
+        if (im != NULL && !hw_same(im, copy, fills[id])) {
+            /* the same size and format: copied again in place; else a new image (this one's room lost until
+             * the block starts again) */
+            const uint32_t *was = im->entry;
+            if ((was[0] >> HD_IMAGE_FORMAT_SHIFT) != (copy[0] >> HD_IMAGE_FORMAT_SHIFT) || was[1] != copy[1] ||
+                was[2] != copy[2] || (was[3] & HD_IMAGE_SMALLER) != (copy[3] & HD_IMAGE_SMALLER)) {
+                hw.image_of[id] = 0u;
+                im = NULL;
+            } else if (!im->pending) {
+                memcpy(im->entry, copy, sizeof(copy));
+                im->fills = fills[id];
+                im->pending = 1;
+                hw.pending[hw.npending++] = (uint32_t)(im - hw.images);
+            } else {
+                memcpy(im->entry, copy, sizeof(copy));
+                im->fills = fills[id];
+            }
+        }
+        if (im == NULL) {
+            DkImageLayout layout;
+            uint32_t align, at;
+            uint64_t bytes;
+            if (hw.count >= HW_IMAGES) {
+                hw.full = 1;
+                return 0;
+            }
+            hw_layout(&plan, &layout);
+            bytes = dkImageLayoutGetSize(&layout);
+            align = dkImageLayoutGetAlignment(&layout);
+            at = (hw.used + align - 1u) & ~(align - 1u);
+            if ((uint64_t)at + bytes > hw.memory_size) {
+                hw.full = 1;
+                return 0;
+            }
+            im = &hw.images[hw.count];
+            memset(im, 0, sizeof(*im));
+            dkImageInitialize(&im->image, &layout, hw.memory, at);
+            {
+                DkImageView view;
+                dkImageViewDefaults(&view, &im->image);
+                dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) +
+                                                                  (HW_FIRST_SLOT + hw.count) *
+                                                                      DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                            &view, false, false);
+            }
+            im->id = id;
+            im->offset = at;
+            im->bytes = (uint32_t)bytes;
+            memcpy(im->entry, copy, sizeof(copy));
+            im->fills = fills[id];
+            im->pending = 1;
+            hw.pending[hw.npending++] = hw.count;
+            hw.used = at + (uint32_t)bytes;
+            hw.image_of[id] = ++hw.count;
+        }
+    }
+    handles[id] = hd_image_handle(HW_FIRST_SLOT + hw.image_of[id] - 1u, 0u);
+    *handle = handles[id];
+    hw.answer[id] = 1;
+    return 1;
+}
+
+DkBufExtents khdays_hd_nx_image_handles(void)
+{
+    const DkBufExtents none = {0, 0};
+    return hw.state > 0 ? (DkBufExtents){dkMemBlockGetGpuAddr(hw.set) + HW_HANDLES_AT, TABLE * 4u} : none;
+}
+
+void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t count)
+{
+    uint8_t *set;
+    DkGpuAddr from;
+    if (hw.state <= 0 || hd.state <= 0 || count > HW_FIRST_SLOT) {
+        return;
+    }
+    set = (uint8_t *)dkMemBlockGetCpuAddr(hw.set);
+    memcpy(set, descriptors, (size_t)count * DK_IMAGE_DESCRIPTOR_ALIGNMENT);
+    from = dkMemBlockGetGpuAddr(hd.block);
+    const int copying = hw.npending > 0u;
+    for (uint32_t k = 0; k < hw.npending; ++k) {
+        HwImage *im = &hw.images[hw.pending[k]];
+        HdImagePlan plan;
+        hd_image_plan(im->entry, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        for (uint32_t l = 0; l < plan.levels; ++l) {
+            DkImageView view;
+            const DkCopyBuf src = {from + (DkGpuAddr)plan.level_word[l] * 4u, 0u, 0u};
+            const DkImageRect rect = {0u, 0u, 0u, plan.level_width[l], plan.level_height[l], 1u};
+            dkImageViewDefaults(&view, &im->image);
+            view.mipLevelOffset = l;
+            view.mipLevelCount = 1u;
+            dkCmdBufCopyBufferToImage(cmd, &src, &view, &rect, 0);
+        }
+        im->pending = 0;
+        hw.copied_bytes += (uint64_t)plan.words * 4u;
+        ++hw.copies;
+    }
+    hw.npending = 0u;
+    /* the copies done (the copy engine's too), the texture cache's and the descriptors' old copies dropped;
+     * no copy: only the set's and the handles' new words seen (no wait for the work before) */
+    dkCmdBufBarrier(cmd, copying ? DkBarrier_Full : DkBarrier_None,
+                    copying ? DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Descriptors
+                            : DkInvalidateFlags_L2Cache | DkInvalidateFlags_Descriptors);
+    dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(hw.set), HW_FIRST_SLOT + hw.count);
+    dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(hw.set) + HW_SAMPLERS_AT, 1);
+}
+
+void khdays_hd_nx_images_drawn(uint32_t hw_polys, uint32_t soft_polys)
+{
+    hw.drawn_hw += hw_polys;
+    hw.drawn_soft += soft_polys;
+}
+
+void khdays_hd_nx_images_log(void)
+{
+    if (hw.state <= 0) {
+        return;
+    }
+    log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB) in 300 frames; HD polys %u by the "
+                "texture unit, %u by the software shader (no image); %u restarts so far",
+                hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
+                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets);
+    hw.copies = 0u;
+    hw.copied_bytes = 0u;
+    hw.drawn_hw = 0u;
+    hw.drawn_soft = 0u;
+}

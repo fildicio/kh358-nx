@@ -649,6 +649,16 @@ static int slim_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+/* hd_hw_tex this frame (ab: odd turns, cache_turn's); never with gpu3d_probe (probe_flat_tex swaps the table) */
+static int hw_tex_on(void)
+{
+    if (small_list || khdays_switch_settings()->gpu3d_probe) {
+        return 0;
+    }
+    const int setting = khdays_switch_settings()->hd_hw_tex;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
 /* hd_3d_slim_ds this frame (ab: odd turns, cache_turn's) */
 static int slim_ds_on(void)
 {
@@ -897,6 +907,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         for (int i = 0; late && i < drawn_natively; ++i) {
             late_polys += (list->polys[i].flags & late) != 0;
         }
+        frame.hw_tex = hw_tex_on() ? 1u : 0u;
         native = khdays_native3d_nx_prepare(list, drawn_natively,
                                             hidden | (late_polys ? late : 0) | (clipped || skipped ? KHDAYS_G3D_CLIP : 0),
                                             drawn_natively < list->npolys || late_polys > 0 || clipped, &frame);
@@ -1137,7 +1148,16 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                 frame.dyn_height = khdays_dynres_size(frame.height, H, scale, dyn.level);
                 frame.dyn_fsr = khdays_switch_settings()->dyn_res_fsr ? 1u : 0u;
             }
+            if (frame.hw_tex) {
+                /* hd_hw_tex: the pictures' copies into their images, and their set (ours copied first) bound */
+                khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, DESCRIPTORS);
+            }
             khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);
+            if (frame.hw_tex) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None, DkInvalidateFlags_Descriptors);
+                dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+                dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+            }
             inflight_dyn_shrunk = khdays_native3d_nx_dyn_drawn();
             if (dyn_on) {
                 ++dyn_tally.frames;
@@ -1406,7 +1426,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
-                    khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
+                    khdays_switch_settings()->hd_hw_tex == 2 && !khdays_switch_settings()->gpu3d_probe
+                        ? (hw_tex_on() ? " (hd_hw_tex ab: on)" : " (hd_hw_tex ab: off)")
+                    : khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
                                                                             : " (hd_serial ab: the 3D beside the 2D)")
                     : khdays_switch_settings()->hd_3d_split == 2 ? (split_kind() == 1u   ? " (hd_3d_split ab: HD plain)"
                                                                   : split_kind() == 2u ? " (hd_3d_split ab: DS slim plain)"
@@ -1488,6 +1510,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         s[NX_SLIM_DECAL] / 300u, s[NX_SLIM_TOON] / 300u, s[NX_SLIM_SHADOW] / 300u, s[NX_SLIM_WIRE] / 300u,
                         s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
             memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));
+        }
+        if (khdays_switch_settings()->hd_hw_tex) {
+            khdays_hd_nx_images_log();
         }
         if (khdays_switch_settings()->hd_layer_bias) {
             log_present("gpu3d: hd_layer_bias: %u mod blend-layer polygons a frame drawn a hair nearer (no z-fighting "

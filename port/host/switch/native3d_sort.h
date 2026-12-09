@@ -35,6 +35,7 @@ enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EF
 #define KEY_WRAP_CLAMP (1 << 20)  /* hd_3d_ds_wrap: a KEY_DS polygon clamped both ways */
 #define KEY_LAYER (1 << 21) /* hd_layer_bias: a mod's blend layer, drawn LAYER_UNITS nearer (bind_rasterizer) */
 #define KEY_BLENDS (1 << 22) /* a mod polygon whose alpha blends over what lies under it: never sorted */
+#define KEY_HW (1 << 23)     /* hd_hw_tex: a KEY_HD polygon whose picture has an image (native3d_hd_hw.frag) */
 #define CLEAR_MASKS (-1)
 #define CLEAR_TRANSLUCENT (-2)
 #define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */

@@ -317,6 +317,9 @@ typedef struct {
                              hd_hw_tex's own images (compose2d_split_empty_hw, compose2d_hwtex.c's asks), one
                              textureLod in place of kd_hd_colour's SSBO walk; a picture with no image keeps the walk;
                              ab: on in odd 300-frame turns; 0: off */
+    int hd_bc_align;      /* 1: a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16
+                             BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base;
+                             ab: on in odd 300-frame turns; 0: the next free word, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

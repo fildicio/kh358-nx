@@ -304,6 +304,10 @@ typedef struct {
     int hd_hw_tex;        /* 1 (with hd_3d_slim): the native 3D's HD polygons read their texel by the texture unit
                              from each picture's own image (hd_deko3d.c's khdays_hd_nx_image, native3d_hd_hw.frag),
                              not by the software walk and BC decode; ab: on in odd 300-frame turns; 0: off */
+    int hd_hw_tex2d;      /* 1 (with gpu2d_split and gpu2d_empty): the 2D's HD tiles sampled by the texture unit from
+                             hd_hw_tex's own images (compose2d_split_empty_hw, compose2d_hwtex.c's asks), one
+                             textureLod in place of kd_hd_colour's SSBO walk; a picture with no image keeps the walk;
+                             ab: on in odd 300-frame turns; 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

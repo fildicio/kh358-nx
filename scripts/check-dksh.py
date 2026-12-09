@@ -91,6 +91,10 @@ def main():
         "native3d_fast.frag", "native3d_fast_z.frag", "native3d_hd.frag",
         "native3d_hd_early.frag", "native3d_tex.frag", "native3d_tex_z.frag",
         "finish3d.comp",
+        # hd_hw_tex: native3d_hd(_early).frag with the texel read by the texture unit -- the same
+        # 16-byte cb1 as their proven parents (code otherwise theirs), the same family on the same native3d queue.
+        # Not yet run on hardware: hd_hw_tex defaults to off.
+        "native3d_hd_hw.frag", "native3d_hd_hw_early.frag",
     ], help="modules PROVEN on hardware to run with a driver constbuf-1")
     args = ap.parse_args()
 

@@ -190,6 +190,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* probe_skip_rooms */
     0,   /* probe_skip_ds */
     0,   /* gpu2d_empty: every dot reading an HD tile or an element composed at each place, until the Switch times it */
+    0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -382,6 +383,7 @@ static const char settings_default_file[] =
     "probe_skip_rooms = off # with gpu3d_probe, diagnostic: on: the mods' static meshes (rooms, props) not drawn\n"
     "probe_skip_ds = off    # with gpu3d_probe, diagnostic: on: the game's own opaque DS polygons not drawn\n"
     "gpu2d_empty = off      # on (with gpu2d_split): a DS dot whose HD tiles and element images are clear under it is composed once, not at each of its places (the HUD's mostly clear full-screen frames made nearly every dot compose 4-9 times); the same picture; ab: on and off in turn every 300 frames (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
+    "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -767,6 +769,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_empty);
         }
+    } else if (strcasecmp(key, "load_boost") == 0) {
+        read_switch(key, value, &settings.load_boost);
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "hd_layer_bias") == 0) {
@@ -1032,6 +1036,8 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",
                     settings.probe_flat_tex ? "on" : "off", settings.probe_skip_skinned ? "on" : "off",
                     settings.probe_skip_rooms ? "on" : "off", settings.probe_skip_ds ? "on" : "off");
+        log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
+                    settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
     }
     free(text);
 }

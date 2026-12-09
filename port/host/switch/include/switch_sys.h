@@ -295,10 +295,16 @@ typedef struct {
                              size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
                              at each picture's fill) is composed once, not at every place (compose2d_split_empty);
                              the same picture; ab: on in odd 300-frame turns; 0: off */
+    int load_boost;       /* 1: Nintendo's CPU boost (FastLoad: CPU 1785, GPU 76.8 MHz) only while the game's
+                             thread is held up by a load (load_boost.h); never with fast_clocks; 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */
 int khdays_switch_sys_fast_clocks(void);
+/* load_boost (load_boost.h): set up once at start when settings.ini asks (Normal put back at exit); the
+ * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
+void khdays_switch_sys_load_boost_init(void);
+void khdays_switch_sys_load_boost_poll(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

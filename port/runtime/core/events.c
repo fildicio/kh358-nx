@@ -569,6 +569,15 @@ int khdays_events_stall(double now)
     return 0;
 }
 
+/* load_boost (switch_sys.c, the window's thread): how long the game's thread has run without a wait, 0 while it
+ * waits. The game's time: it stands while held (room_wait, the settings, a movie), so a hold never counts. */
+double khdays_events_game_busy_ms(void)
+{
+    const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
+    const u64 now = since != 0 ? khdays_clock_cycles() : 0;
+    return since == 0 || now < since ? 0.0 : (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ;
+}
+
 /* The hitch sampler, the window's thread's each loop: the game's thread over 30 ms in a frame without a wait (its
  * frames take ~20) is paused where it stands and that printed as a stall's sample (scripts/decode-stall.py names
  * it), up to four times 10 ms apart in one long frame, 120 a run. */

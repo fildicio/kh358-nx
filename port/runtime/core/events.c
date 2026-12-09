@@ -286,10 +286,10 @@ static void profile_wait(u64 enter)
 #endif
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
+        khdays_phases_second(waits ? (double)busy * 1000.0 / KHDAYS_CLOCK_HZ / (double)waits : 0.0, waits);
         busy = waited = waits = longest = 0;
         khdays_files_second();  /* the file reads of that second */
         khdays_video_second();  /* the movie frames of that second */
-        khdays_phases_second(); /* the frame's phases in that second */
 #ifdef KHDAYS_SWITCH
         {
             char parts[200];

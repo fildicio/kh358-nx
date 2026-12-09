@@ -51,6 +51,9 @@ DkFence *khdays_raster3d_nx_fence(void);
 /* The 3D waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not drawn), for
  * onescreen_switch.c's timeline once khdays_raster3d_nx_collect has returned 1. */
 void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end);
+/* Its five own stamps (start, the native draws' end, the pack's end, the compute's end, the end),
+ * the same wait's read: the gap-2 split's segments of its range. */
+void khdays_raster3d_nx_spans(uint64_t out[5]);
 
 /* dyn_res (dynres.h): one frame's GPU span (its first pass's start to its picture's end, onescreen_switch.c's
  * timeline) for the controller, with the last collected 3D's draws; logs `dyn_res:` every 5 s. Nothing without

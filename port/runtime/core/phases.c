@@ -1,6 +1,8 @@
 /* The frame's phases timed (phases.h). */
 #include "phases.h"
 
+#include "../../host/switch/gap_split.h"
+
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,9 +73,10 @@ void khdays_phase_more(KhdaysPhase phase, unsigned long long started)
     InterlockedAdd64(&ticks[phase], now.QuadPart - (LONGLONG)started);
 }
 
-void khdays_phases_second(void)
+void khdays_phases_second(double run_ms, unsigned long long waits)
 {
     char line[2048];
+    double step[KHDAYS_PHASE_COUNT];
     int at = 0;
     if (!khdays_phases_on()) {
         return;
@@ -81,6 +84,7 @@ void khdays_phases_second(void)
     at += snprintf(line + at, sizeof line - (size_t)at, "phases:");
     for (int p = 0; p < KHDAYS_PHASE_COUNT; ++p) {
         const LONGLONG t = InterlockedExchange64(&ticks[p], 0), n = InterlockedExchange64(&runs[p], 0);
+        step[p] = waits > 0 ? (double)t * 1000.0 / (double)frequency / (double)waits : 0.0;
         if (n == 0 || at >= (int)sizeof line - 64) {
             continue;
         }
@@ -98,4 +102,35 @@ void khdays_phases_second(void)
 #else
     fprintf(stderr, "%s\n", line);
 #endif
+
+    /* the game step's own decomposition (the `step:` line): one step's run as the top-level slices
+     * its tree holds -- the leaves only (the window's P_DECIDE tree is the window thread's, and the
+     * SK_ and CAP_ children sit inside their parents), each per step (a phase's second's total over
+     * the second's waits). gap_split.h takes the step's own (the run minus the slices, the sign
+     * kept) and writes the line; it goes out in pieces as the phases line does. */
+    {
+        double top[12];
+        char sl[512];
+        int len;
+        top[0] = step[KHDAYS_PHASE_MODEL_SKIN];
+        top[1] = step[KHDAYS_PHASE_CAPTURE];
+        top[2] = step[KHDAYS_PHASE_MODEL_POSE];
+        top[3] = step[KHDAYS_PHASE_MODEL_CLOTH];
+        top[4] = step[KHDAYS_PHASE_MODEL_LOAD];
+        top[5] = step[KHDAYS_PHASE_HD_DECODE];
+        top[6] = step[KHDAYS_PHASE_SHADOW_RECORD] + step[KHDAYS_PHASE_SHADOW_FINISH];
+        top[7] = step[KHDAYS_PHASE_G3D_FINISH];
+        top[8] = step[KHDAYS_PHASE_INTERP];
+        top[9] = step[KHDAYS_PHASE_RENDER_PREP];
+        top[10] = step[KHDAYS_PHASE_RENDER_SUBMIT];
+        top[11] = step[KHDAYS_PHASE_CAP_SAME];
+        len = khdays_step_line(sl, sizeof sl, run_ms, top, khdays_step_own(run_ms, top, 12), waits);
+#ifdef KHDAYS_SWITCH
+        for (int from = 0; from < len; from += 200) {
+            log_present("%s%.200s", from == 0 ? "" : "step+: ", sl + from);
+        }
+#else
+        fprintf(stderr, "%s\n", sl);
+#endif
+    }
 }

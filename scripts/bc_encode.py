@@ -592,6 +592,7 @@ def _mip_chain(rgba: bytes, width: int, height: int) -> list[tuple[bytes, int, i
         if h & 1:
             pad = np.concatenate([pad, pad[-1:, :, :]], axis=0)
         nxt = ((pad[0::2, 0::2] + pad[0::2, 1::2] + pad[1::2, 0::2] + pad[1::2, 1::2] + 2) // 4).astype(np.uint8)
+        nxt = np.ascontiguousarray(nxt[:nh, :nw])  # an odd side over 1 drops its last texel (mips.c: w / 2)
         chain.append((nxt.tobytes(), nw, nh))
         w, h = nw, nh
     return chain
@@ -618,6 +619,101 @@ def encode_rgba(rgba: bytes, width: int, height: int) -> tuple[int, int, bytes]:
             else:
                 words += struct.pack("<4I", int(aws[i, 0]), int(aws[i, 1]), int(ws[i, 0]), int(ws[i, 1]))
     return fmt, flags, bytes(words)
+
+
+# ---- KH2 models' HD pictures (-<n>.dds): hd_bc_more's .kbc ---------------------
+
+def bc3_to_bc1(blocks: bytes) -> bytes:
+    """BC3 blocks' colour halves as BC1, exactly (kbc_adapt.h's khdays_kbc_bc3_to_bc1): BC3's colour block
+    always takes the four colours, BC1 only when c0 > c1, so c0 < c1 swaps the endpoints and flips each
+    index's low bit, and c0 == c1 (one colour) sends every index to 0. For blocks whose alphas are all 255."""
+    w = np.frombuffer(blocks, dtype="<u4").reshape(-1, 4)
+    cw0, cw1 = w[:, 2].copy(), w[:, 3].copy()
+    c0, c1 = cw0 & 0xFFFF, cw0 >> 16
+    swap, same = c0 < c1, c0 == c1
+    cw0[swap] = c1[swap] | (c0[swap] << 16)
+    cw1[swap] ^= 0x55555555
+    cw1[same] = 0
+    return np.stack([cw0, cw1], axis=1).astype("<u4").tobytes()
+
+
+def _dds_565(c):
+    """dds.cpp's own 565 expansion (c * 255 / max, truncated): (N, 3) int64."""
+    return np.stack([((c >> 11) & 31) * 255 // 31, ((c >> 5) & 63) * 255 // 63, (c & 31) * 255 // 31], axis=-1)
+
+
+def decode_dxt5_dds(body: bytes, width: int, height: int) -> bytes:
+    """A DXT5 DDS's blocks to RGBA8 as assets/src/dds.cpp's decode_bc3 does (its own 565 expansion), so the
+    .kbc's smaller copies start from the texels the runtime's RGBA8 path had."""
+    bx, by = (width + 3) // 4, (height + 3) // 4
+    b = np.frombuffer(body[: bx * by * 16], dtype=np.uint8).reshape(-1, 16).astype(np.int64)
+    a0, a1 = b[:, 0], b[:, 1]
+    i = np.arange(1, 7)
+    eight = np.concatenate([a0[:, None], a1[:, None], ((7 - i) * a0[:, None] + i * a1[:, None]) // 7], axis=1)
+    j = np.arange(1, 5)
+    six = np.concatenate([a0[:, None], a1[:, None], ((5 - j) * a0[:, None] + j * a1[:, None]) // 5,
+                          np.zeros((len(b), 1), np.int64), np.full((len(b), 1), 255, np.int64)], axis=1)
+    apal = np.where((a0 > a1)[:, None], eight, six)
+    abits = sum(b[:, 2 + k] << (8 * k) for k in range(6))
+    aidx = (abits[:, None] >> (3 * np.arange(16))) & 7
+    alpha = np.take_along_axis(apal, aidx, axis=1)
+    p0, p1 = _dds_565(b[:, 8] | (b[:, 9] << 8)), _dds_565(b[:, 10] | (b[:, 11] << 8))
+    cpal = np.stack([p0, p1, (2 * p0 + p1) // 3, (p0 + 2 * p1) // 3], axis=1)  # (N, 4, 3)
+    cbits = b[:, 12] | (b[:, 13] << 8) | (b[:, 14] << 16) | (b[:, 15] << 24)
+    cidx = (cbits[:, None] >> (2 * np.arange(16))) & 3
+    rgb = np.take_along_axis(cpal, cidx[:, :, None].repeat(3, axis=2), axis=1)
+    texels = np.concatenate([rgb, alpha[:, :, None]], axis=2).astype(np.uint8)  # (N, 16, 4)
+    img = texels.reshape(by, bx, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(by * 4, bx * 4, 4)
+    return np.ascontiguousarray(img[:height, :width]).tobytes()
+
+
+def read_dds(path: Path) -> tuple[int, int, bytes, bytes | None]:
+    """(width, height, RGBA8, the DXT5 blocks or None) of a DXT5 or plain 32-bit DDS, decoded as dds.cpp."""
+    data = path.read_bytes()
+    if len(data) < 128 or data[:4] != b"DDS ":
+        raise ValueError(f"{path}: not a DDS picture")
+    height, width = struct.unpack_from("<II", data, 12)
+    fourcc, bits = data[84:88], struct.unpack_from("<I", data, 88)[0]
+    body = data[128:]
+    if fourcc == b"DXT5":
+        need = ((width + 3) // 4) * ((height + 3) // 4) * 16
+        if len(body) < need:
+            raise ValueError(f"{path}: DDS picture cut short")
+        return width, height, decode_dxt5_dds(body, width, height), bytes(body[:need])
+    if fourcc == b"\0\0\0\0" and bits == 32:
+        if len(body) < width * height * 4:
+            raise ValueError(f"{path}: DDS picture cut short")
+        px = np.frombuffer(body[: width * height * 4], dtype="<u4").astype(np.int64)
+        out = np.zeros((width * height, 4), np.uint8)
+        for c, mask in enumerate(struct.unpack_from("<4I", data, 92)):
+            if mask == 0:
+                out[:, c] = 255 if c == 3 else 0
+                continue
+            shift = (mask & -mask).bit_length() - 1
+            top = mask >> shift
+            out[:, c] = ((px & mask) >> shift) * 255 // top
+        return width, height, out.tobytes(), None
+    raise ValueError(f"{path}: DDS kind {fourcc!r} not read (DXT5 and plain 32-bit only)")
+
+
+def encode_dds(path: Path) -> tuple[int, int, int, int, bytes]:
+    """A KH2 model's HD picture as a .kbc's (width, height, format, flags, blocks). A DXT5's own base blocks
+    are kept (no second loss), its smaller copies encoded from its decode; an all-opaque one is kept as BC1
+    (bc3_to_bc1, exact). A 32-bit one is encoded as a PNG's would be."""
+    width, height, rgba, dxt5 = read_dds(path)
+    if dxt5 is None:
+        fmt, flags, blocks = encode_rgba(rgba, width, height)
+        return width, height, fmt, flags, blocks
+    alpha = np.frombuffer(rgba, dtype=np.uint8).reshape(-1, 4)[:, 3]
+    flags = FLAG_BINARY_ALPHA if bool(np.all((alpha == 0) | (alpha == 255))) else 0
+    words = bytearray(dxt5)
+    for level, lw, lh in _mip_chain(rgba, width, height)[1:]:
+        rgb, a = _blocks_of(level, lw, lh)
+        ws, aws = _np_encode_rgb(rgb, ROUNDS), _np_encode_alpha(a, ROUNDS)
+        words += np.stack([aws[:, 0], aws[:, 1], ws[:, 0], ws[:, 1]], axis=1).astype("<u4").tobytes()
+    if bool(np.all(alpha == 255)):
+        return width, height, BC1, flags, bc3_to_bc1(bytes(words))
+    return width, height, BC3, flags, bytes(words)
 
 
 if __name__ == "__main__":

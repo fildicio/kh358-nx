@@ -62,6 +62,9 @@ int khdays_host_frame_scale(void);
 #define KHDAYS_HOST_NO_CULLING 0x20 /* [video] culling = off: a mod's models drawn whole */
 #define KHDAYS_HOST_HD_BC 0x40      /* hd_bc: a mod's 3D textures kept as BC1/BC3 blocks (.kbc beside their
                                      * PNGs), the shaders decoding them (textures.c, bc_decode.hlsli) */
+#define KHDAYS_HOST_HD_BC_MORE 0x80 /* hd_bc_more (with hd_bc): a .kbc an opaque or cut-out material would refuse
+                                     * adapted instead (kbc_adapt.h), a KH2 model's HD pictures' .kbc taken, and
+                                     * each texture left RGBA8 logged once with why (model_load.cpp) */
 int khdays_host_graphics_flags(void);
 
 /* GPU skinning (the Switch's [graphics] gpu_skinning, port/host/switch/skin_deko3d.c): a mod model's

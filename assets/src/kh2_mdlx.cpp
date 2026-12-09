@@ -118,7 +118,10 @@ std::optional<DecodedTexture> read_hd_picture(const std::filesystem::path& folde
             continue;
         }
         try {
-            return std::string(extension) == ".png" ? read_image(path) : read_dds(path);
+            // its file kept as the texture's `source`: model_load.cpp takes the .kbc beside it (hd_bc_more)
+            DecodedTexture picture = std::string(extension) == ".png" ? read_image(path) : read_dds(path);
+            picture.source = path.string();
+            return picture;
         } catch (const std::exception& e) {
             notes.push_back(path.filename().string() + " cannot be read (" + e.what() +
                             "), so it is left out; save it again as a PNG or a DXT5 or plain 32-bit DDS");

@@ -70,6 +70,9 @@ int khdays_hd_nx_images_frame(void);
 int khdays_hd_nx_image(uint32_t id, DkResHandle *handle);
 /* A uint per replacement, its handle (the vertex shader's binding); {0, 0} when off. */
 DkBufExtents khdays_hd_nx_image_handles(void);
+/* The images' bytes used of the block's (the logs' MB). */
+uint64_t khdays_hd_nx_images_used(void);
+uint32_t khdays_hd_nx_images_room(void);
 /* Records the frame's copies into the images, then binds the images' descriptor set -- `count` (at most 16)
  * descriptors of the caller's set copied to its first slots, so the caller's handles stay valid -- and a
  * sampler set (sampler 0: dkSamplerDefaults). The caller binds its own sets again after its draws. */

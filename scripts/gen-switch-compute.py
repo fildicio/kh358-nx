@@ -29,7 +29,7 @@ SHADERS = ["raster3d", "compose2d", "compose2d_tex", "native3d_pack", "native3d.
            "native3d_rear.vert", "native3d_rear.frag", "onescreen", "compose2d_noel", "compose2d_noel_tex", "compose2d_plain",
            "compose2d_split", "compose2d_split_tex", "compose2d_split_rows", "compose2d_split_rows_tex",
            "compose2d_split_hoists", "compose2d_split_hoists_tex", "compose2d_split_hoists_rows", "compose2d_split_hoists_rows_tex",
-           "compose2d_split_empty",
+           "compose2d_split_empty", "compose2d_split_empty_hw",
            "gl2d_stack", "skin"]
 # a stage's generated header suffix and GLSL extension (a name without a stage is a compute shader)
 STAGES = {"comp": "cs", "vert": "vs", "frag": "ps"}
@@ -81,6 +81,8 @@ def convert(shader: str) -> None:
                           "layout(binding = 1, std430) buffer type_RWByteAddressBuffer", glsl)
         if n != 1:
             raise SystemExit("kh2_sequence: the hd buffer's binding not found")
+    if name == "compose2d_split_empty_hw":
+        glsl = hw_patch(glsl)
     glsl = nx_patch(glsl)
     out = os.path.join(OUT_DIR, f"{name}.{stage}.glsl")
     with open(out, "w", encoding="utf-8", newline="\n") as f:
@@ -484,6 +486,192 @@ def nx_patch(glsl: str) -> str:
     if where is None:
         raise SystemExit("nx_patch: the HD buffer's declaration not found")
     return glsl[:where.end()] + "\n" + body + glsl[where.end():]
+
+
+HW_MISS = "2147483646u"  # compose2d_split_empty_hw.hlsl's KHDAYS_HD_MISS
+
+
+def hw_patch(glsl: str) -> str:
+    """hd_hw_tex2d (compose2d_split_empty_hw.hlsl): the marker loads of nx_hd_sample -- six reads of the
+    handle table, one a parameter (id, u, v, ru, rv, tile; the +4u..+20u offsets keep them apart), the
+    whole cluster ending in the miss magic -- are rewritten into one call of nx_hw_sample, the hardware
+    texture sample (its definition, with the exact kd_udiv/kd_umod, is inserted after the buffers).
+    dxc's inlining leaves the parameters' SSA names inside the load addresses; LLVM may fold a
+    parameter's term into a precomputed temporary (ru == rv share one), which the defs lookup undoes.
+    Every cluster must decode or the generation refuses -- a wrong rewrite never ships."""
+    if "nx_hw_sample" in glsl:
+        return glsl
+
+    defs = {}
+    for m in re.finditer(r"\buint (_\d+) = ([^;]+);", glsl):
+        defs.setdefault(m.group(1), m.group(2).strip())
+
+    def load_indexes(line: str) -> list:
+        out, at = [], 0
+        while True:
+            m = re.compile(r"hw\._m0\[").search(line, at)
+            if m is None:
+                return out
+            close = nx_balanced(line, m.end() - 1)
+            out.append(line[m.end():close - 1].strip())
+            at = close
+
+    def float_of(index: str, id4: str, which: str) -> str:
+        """The value one marker load names: its address is id*4 + <the parameter's term> + K. A float
+        parameter's term is uint(p * 65536) * 16 (p a float -- LLVM may reassociate p * 65536 into
+        another float expression); tile's is tile * 16. LLVM may also fold a term into a precomputed
+        temporary (ru == rv share one), whose definition still names the same id and the term."""
+        if which == "tile":
+            t = re.fullmatch(rf"\(\({id4} \+ \((.+) \* 16u\)\) \+ 20u\) >> 2u", index)
+            if t is not None:
+                return t.group(1)
+        else:
+            m = re.fullmatch(rf"\(\({id4} \+ \(uint\((.*)\) \* 16u\)\) \+ (4|8|12|16)u\) >> 2u", index)
+            if m is not None:
+                return f"({m.group(1)}) / 65536.0"
+            f = re.fullmatch(r"\((_\d+) \+ (12|16)u\) >> 2u", index)
+            if f is not None and which in ("ru", "rv"):
+                d = defs.get(f.group(1), "")
+                m = re.fullmatch(rf"{id4} \+ \(uint\((.*)\) \* 16u\)", d)
+                if m is not None:
+                    return f"({m.group(1)}) / 65536.0"
+        raise SystemExit(f"hw_patch: {which}'s marker load not decoded: {index}")
+
+    sites = list(re.finditer(rf"^( *)uint (_\d+) = (.*)\| {HW_MISS};$", glsl, re.M))
+    replaced = []
+    for site in sites:
+        indent, out, chain = site.group(1), site.group(2), site.group(3)
+        loads = load_indexes(chain)
+        if len(loads) != 6:
+            raise SystemExit(f"hw_patch: a cluster with {len(loads)} loads (six expected)")
+        s = re.fullmatch(r"(_\d+) >> 2u", loads[0])
+        if s is None:
+            raise SystemExit(f"hw_patch: the id load not decoded: {loads[0]}")
+        id4 = s.group(1)
+        which = ["u", "v", "ru", "rv", "tile"]
+        args = [float_of(loads[1 + k], id4, which[k]) for k in range(5)]
+        replaced.append((site.span(0),
+                         f"{indent}uint {out} = nx_hw_sample({id4} >> 2u, {args[0]}, {args[1]}, "
+                         f"{args[2]}, {args[3]}, {args[4]});"))
+    if not replaced:
+        raise SystemExit("hw_patch: no marker clusters found")
+    for (a, b), text in reversed(replaced):
+        glsl = glsl[:a] + text + glsl[b:]
+    if len(replaced) != len(sites):
+        raise SystemExit("hw_patch: a cluster left unpatched")
+
+    ext = "#version 460\n"
+    if glsl.count(ext) != 1:
+        raise SystemExit("hw_patch: the version line not found")
+    glsl = glsl.replace(ext, ext + "#extension GL_ARB_bindless_texture : require\n", 1)
+    body = """
+/* hd_hw_tex2d (compose2d_split_empty_hw.hlsl, gen-switch-compute.py's hw_patch): one hardware sample
+ * of picture id's deko3d image (compose2d_hwtex.c's handle table -- a bindless handle; 0: no image,
+ * the miss, and kd_hd_colour's own SSBO walk answers) in place of the walk's level loop and its 4-16
+ * dependent texel reads. The channels come back as kd_hd_colour assembles them: clear nothing, the
+ * coverage in bits 24-30 (KD_SEE_THROUGH), the colour alpha-averaged the way the walk's taps do (the
+ * mip levels were built alpha-weighted, khdays_mips_make -- a bilinear tap over them is the walk's
+ * own average to the second order). kd_hd's own guards (the entry's flags, u and v inside the tile)
+ * have run before the call; the exact reads (kd_hd_index, kd_hd_bitmap, the elements' fold) never
+ * come here -- their SSBO path, as before. kd_udiv/kd_umod: uam's integer division is a float
+ * estimate, inexact on whole quotients (gl2d_kd.glsl's rule; tile / columns here). */
+uint kd_udiv(uint a, uint b)
+{
+    uint q = uint(float(a) / float(b));
+    if (q * b > a)
+    {
+        q -= 1u;
+    }
+    if (q * b > a)
+    {
+        q -= 1u;
+    }
+    if (a - q * b >= b)
+    {
+        q += 1u;
+    }
+    if (a - q * b >= b)
+    {
+        q += 1u;
+    }
+    return q;
+}
+
+uint kd_umod(uint a, uint b)
+{
+    return a - kd_udiv(a, b) * b;
+}
+
+uint nx_hw_sample(uint id, float u, float v, float ru, float rv, uint tile)
+{
+    const uint h = hw._m0[id];
+    if (h == 0u)
+    {
+        return 2147483646u; /* the miss: kd_hd_colour's own walk */
+    }
+    const uint width = hd_1._m0[id * 4u + 1u];
+    const uint height = hd_1._m0[id * 4u + 2u];
+    const uint info = hd_1._m0[id * 4u + 3u];
+    const uint scale = (info >> 8) & 255u;
+    const uint columns = info >> 16;
+    const uint side = 8u * scale;
+    const uint ox = kd_umod(tile, columns) * side;
+    const uint oy = kd_udiv(tile, columns) * side;
+    const float texels = max(ru, rv) * float(scale);
+    if (scale == 1u && texels < 1.0)
+    {
+        /* a sheet at the DS's own size: the texel under the pixel, sharp (kd_hd_colour's own rule)
+         * -- the image's exact texel, the same word the walk reads */
+        const int tx = int(clamp(u, 0.0, 7.0));
+        const int ty = int(clamp(v, 0.0, 7.0));
+        if (ox + uint(tx) >= width || oy + uint(ty) >= height)
+        {
+            return 0u; /* past the picture: clear, as the walk's own taps */
+        }
+        const uint texel = packUnorm4x8(texelFetch(sampler2D(uvec2(h, 0u)), ivec2(int(ox) + tx, int(oy) + ty), 0));
+        const uint seen = uint((1.0 - float(texel >> 24) / 255.0) * 127.0 + 0.5);
+        return seen >= 127u ? 0u : 0x80000000u | (seen << 24) | (texel & 0xffffffu);
+    }
+    /* the level the walk would pick: the texels under the pixel come under 2 at it, the tile's side
+     * still even, and only while the picture has its smaller copies (info bit 8) */
+    uint level = 0u;
+    uint s = side;
+    float t = texels;
+    if ((info & 8u) != 0u)
+    {
+        while (t >= 2.0 && (s & 1u) == 0u && level < 15u)
+        {
+            ++level;
+            s >>= 1u;
+            t *= 0.5;
+        }
+    }
+    const float k = float(side) / 8.0;
+    const vec4 c = textureLod(sampler2D(uvec2(h, 0u)),
+                              vec2((float(ox) + u * k) / float(width), (float(oy) + v * k) / float(height)),
+                              float(level));
+    const float a255 = c.w * 255.0;
+    if (a255 <= 0.0)
+    {
+        return 0u; /* clear: nothing shows through, as the walk's own a <= 0 */
+    }
+    const uint seen = uint((1.0 - min(a255 / 255.0, 1.0)) * 127.0 + 0.5);
+    if (seen >= 127u)
+    {
+        return 0u;
+    }
+    return 0x80000000u | (seen << 24) | uint(clamp(c.x, 0.0, 1.0) * 255.0 + 0.5)
+         | (uint(clamp(c.y, 0.0, 1.0) * 255.0 + 0.5) << 8)
+         | (uint(clamp(c.z, 0.0, 1.0) * 255.0 + 0.5) << 16);
+}
+"""
+    where = re.search(r"^} hd_1;$", glsl, re.M)
+    if where is None:
+        raise SystemExit("hw_patch: the HD buffer's declaration not found")
+    glsl = glsl[:where.end()] + "\n" + body + glsl[where.end():]
+    if glsl.count("hw._m0[") != 1:  # the sample's own handle read is the one left
+        raise SystemExit(f"hw_patch: {glsl.count('hw._m0[')} hw reads left (one expected)")
+    return glsl
 
 
 def main() -> int:

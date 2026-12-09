@@ -895,6 +895,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
         memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
         hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
         if (plan.kind == HD_IMAGE_NONE) {
+            handles[id] = 0u; /* a reader of the table (the 2D's compose) must not see a stale word */
             return 0;
         }
         if (plan.kind == HD_IMAGE_WHITE) {
@@ -935,6 +936,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             uint64_t bytes;
             if (hw.count >= HW_IMAGES) {
                 hw.full = 1;
+                handles[id] = 0u; /* no image this frame: a stale word would name a reused slot */
                 return 0;
             }
             hw_layout(&plan, &layout);
@@ -943,6 +945,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             at = (hw.used + align - 1u) & ~(align - 1u);
             if ((uint64_t)at + bytes > hw.memory_size) {
                 hw.full = 1;
+                handles[id] = 0u;
                 return 0;
             }
             im = &hw.images[hw.count];
@@ -1021,6 +1024,17 @@ void khdays_hd_nx_images_drawn(uint32_t hw_polys, uint32_t soft_polys)
 {
     hw.drawn_hw += hw_polys;
     hw.drawn_soft += soft_polys;
+}
+
+/* The images' block as the log's MB (the 2D's compose prints its own line beside the 3D's). */
+uint64_t khdays_hd_nx_images_used(void)
+{
+    return hw.state > 0 ? (uint64_t)hw.used : 0u;
+}
+
+uint32_t khdays_hd_nx_images_room(void)
+{
+    return hw.state > 0 ? hw.memory_size : 0u;
 }
 
 void khdays_hd_nx_images_log(void)

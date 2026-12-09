@@ -4914,3 +4914,55 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
   rebind its sets after. In a new compose2d_hw.comp (never edit the proven one), `texelFetch(sampler2D(
   uvec2(h, 0)), xy, 0)` for RGBA8/BC elements; mips only if the 2D uses them. Same images as the 3D, so the
   copies are shared; it must run while the image block is not being reset (same window thread).
+
+## 9 Dec (hwtex2d branch): hd_hw_tex2d -- the 2D's HD tiles sampled from hd_hw_tex's own images
+
+The 2D's compose (`gpu2d_split` + `gpu2d_empty`, the card's play settings) spends its 15-18 ms GPU (614
+MHz, busy Twilight Town: dots 5.7-7.2, the pixels pass the rest) mostly on kd_hd_colour's own SSBO walk:
+per call the level walk and 4-16 dependent texel reads out of the HD block, per DS dot and again at each
+of a dot's places. `hd_hw_tex2d = off|on|ab` (default off; off byte-identical) replaces that walk with
+ONE `textureLod` of the picture's deko3d image -- **hd_hw_tex's own images, one set for the 3D and the
+2D** (the 3D's module landed on test-tex as 8b9ee23d..edd20228 while this branch worked; its
+`khdays_hd_nx_image/_record/_handles` API is the 2D's plumbing too, exactly its header's "Usable by the
+2D as well").
+
+- **The variant** `compose2d_split_empty_hw` (a NEW file, the empty variant + `KD_HD_HW`): compose.h's
+  `kd_hd_colour` gained a guard that calls `nx_hd_sample` first; a picture with no image answers the
+  miss and the ORIGINAL walk runs (never garbage; `kd_hd_index`, `kd_hd_bitmap` and the elements' fold
+  keep the SSBO path unconditionally -- the exact reads, byte for byte). The guard preprocesses away
+  for every other variant: compose2d_split_empty's GLSL regenerated **byte-identical** through it.
+- **How a bindless call got into uam's GLSL**: dxc inlines everything, so the variant's marker function
+  `nx_hd_sample` makes six loads of the handles table whose addresses name the parameters (`id*4 +
+  uint(u*65536)*16 + 4u` etc.); after spirv-cross, `gen-switch-compute.py`'s new `hw_patch` decodes every
+  cluster and rewrites it into one `nx_hw_sample(...)` call (the sample function + the exact `kd_udiv`/
+  `kd_umod` inserted after the buffers). 30 clusters, all decoded, and the script REFUSES to write the
+  shader unless every cluster matches. uam builds it: dksh-check clean, cb1 0/0 (the class that killed
+  the gl2d campaign), 104 gprs -- the same 104 as the empty variant it replaces.
+- **The compose's wiring** (`compose2d_hwtex.c`, its own file for the merge): when the empty pick's
+  frame would run, ask for every table entry (so the handles' table is current for all of them),
+  `khdays_hd_nx_images_record` into the compose's own command list (its 7 descriptors copied into the
+  images' set, the frame's copies at the list's head, this queue -- the compose submits before the 3D
+  in a wall-frame), then the variant's own sampler (linear, clamp, no mip blend) from the compose's
+  second sampler slot. The handles' table is the variant's ninth storage buffer.
+- **hd_deko3d.c (three tiny, strictly-corrective edits)**: `khdays_hd_nx_image` now zeroes the handles'
+  word on its no-image answers (NONE, the block full) -- a table reader (this shader) would otherwise
+  see a stale word naming a reused slot; plus two log exports (`khdays_hd_nx_images_used/_room`).
+- **What to read in present.log**: the `settings:` line's `hd_hw_tex2d=...`; the gpu2d timeline line
+  now ends `hd_hw_tex2d on|off` (the ab windows pair up); a new 300-compose line
+  `gpu2d: hd_hw_tex2d: the variant took N composes; its last ask had M of the card's pictures as
+  images, X of Y MB image block`. Expect the pixels pass (and the dots pass) to drop on the on-windows.
+  Set `gpu2d_split = on`, `gpu2d_empty = on`, `hd_hw_tex2d = ab` (the card already has the first two).
+- **Look differences (on only)**: the box area average over the walk's taps becomes a bilinear tap at
+  the same mip (the mips themselves are the block's own alpha-weighted ones), ±1 channel at edges; at a
+  tile's edge the hardware blends the sheet's NEXT tile for one texel (the walk clamped to the tile --
+  a faint 1-texel seam at tile boundaries, zoomed-in only); a texel's RGB under alpha 0 could bleed
+  where the walk premultiplied (the alpha-weighted mips mostly hide it). The exact reads, the clear
+  tiles and every fallback are bit-identical. `off`: byte-identical.
+- **Proof**: `tools/tests/hwtex2d_test.c` (the walk vs the sample's C twin: the level pick for 600
+  scale/size/mip cases, the place inside the walk's own tap box, the plan's level coverage, uniform and
+  clear tiles, the sampler's fields) -- PASS; `-DKHDAYS_HWTEX2D_SABOTAGE` (the level one too deep) FAILs
+  with exit 1. Build line in the test's header.
+- **If the uam marker ever breaks** (a dxc release changes the inlined shape): hw_patch fails loudly at
+  generation ("not decoded") and the build does not ship a wrong shader; regenerate the header with
+  `PATH=...dxc... build_shaders.py compose2d_split_empty_hw`, adapt the decode forms, and re-verify
+  the sibling's GLSL still regenerates byte-identical.

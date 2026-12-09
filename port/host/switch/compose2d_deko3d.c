@@ -45,6 +45,8 @@
 #include "compose2d_split_hoists_rows_comp_dksh.h"
 #include "compose2d_split_hoists_rows_tex_comp_dksh.h"
 #include "compose2d_split_empty_comp_dksh.h"
+#include "compose2d_split_empty_hw_comp_dksh.h"
+#include "compose2d_hwtex.h"
 #include "quads2d_fix_comp_dksh.h"
 #include "quads2d_band_clear_comp_dksh.h"
 #include "quads2d_frag_dksh.h"
@@ -151,6 +153,15 @@ static int gpu2d_empty_on(void)
      * gpu2d_empty = ab, gpu2d_hoists and gpu2d_screen_rows off; the gpu2d line tags each window */
     const int setting = khdays_switch_settings()->gpu2d_empty;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int hd_hw_tex2d_on(void)
+{
+    /* hd_hw_tex2d = ab: compose2d_split_empty_hw in odd 300-frame turns, compose2d_split_empty in the
+     * even ones (its own lever_turn bit, so it never turns with gpu2d_split / gpu2d_screen_rows /
+     * gpu2d_empty / hd_2d_gl -- the gpu2d line says which window ran). The pair that measures it is
+     * gpu2d_split = on, gpu2d_empty = on, hd_hw_tex2d = ab */
+    const int setting = khdays_switch_settings()->hd_hw_tex2d;
+    return setting == 2 ? (int)((lever_turn >> 3) & 1u) : setting;
 }
 static int gl_on(void)
 {
@@ -576,6 +587,7 @@ static struct {
     DkShader compose_split_hoists, compose_split_hoists_tex; /* gpu2d_hoists: its per-dot-plans variant */
     DkShader compose_split_hoists_rows, compose_split_hoists_rows_tex; /* gpu2d_hoists + gpu2d_screen_rows */
     DkShader compose_split_empty; /* gpu2d_empty: clear reads leave the dot unmarked (hd_deko3d.c's summaries) */
+    DkShader compose_split_hw;    /* hd_hw_tex2d: the HD tiles sampled from hd_hw_tex's own images */
     int texcache;         /* compose_tex loaded */
     int split;             /* the specialised composes loaded */
     int psplit;            /* compose_split loaded */
@@ -583,6 +595,7 @@ static struct {
     int psplit_hoists;     /* compose_split_hoists loaded (gpu2d_hoists) */
     int psplit_hoists_rows; /* compose_split_hoists_rows loaded (gpu2d_hoists + gpu2d_screen_rows) */
     int psplit_empty;      /* compose_split_empty loaded (gpu2d_empty) */
+    int psplit_hw;          /* compose_split_hw loaded (hd_hw_tex2d) */
     uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
     int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
@@ -805,6 +818,11 @@ static int open_nx(void)
                                                         ((const uint32_t *)compose2d_split_empty_comp_dksh)[4]))[5];
             scratch = e0 > scratch ? e0 : scratch;
         }
+        if (khdays_switch_settings()->hd_hw_tex2d) { /* hd_hw_tex2d: its variant's warp scratch too */
+            const uint32_t hw0 = ((const uint32_t *)(compose2d_split_empty_hw_comp_dksh +
+                                                         ((const uint32_t *)compose2d_split_empty_hw_comp_dksh)[4]))[5];
+            scratch = hw0 > scratch ? hw0 : scratch;
+        }
     }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {
@@ -855,10 +873,17 @@ static int open_nx(void)
                                                        : 0u) +
                                                   (khdays_switch_settings()->gpu2d_empty
                                                        ? compose2d_split_empty_comp_dksh_size
+                                                       : 0u) +
+                                                  (khdays_switch_settings()->hd_hw_tex2d
+                                                       ? compose2d_split_empty_hw_comp_dksh_size
                                                        : 0u)
                                             : 0u) +
                                        (khdays_switch_settings()->hd_2d_split ? 9u : 6u) * DK_SHADER_CODE_ALIGNMENT +
-                                       (khdays_switch_settings()->gpu2d_split ? 9u : 0u) * DK_SHADER_CODE_ALIGNMENT,
+                                       (khdays_switch_settings()->gpu2d_split ? 9u : 0u) * DK_SHADER_CODE_ALIGNMENT +
+                                       (khdays_switch_settings()->gpu2d_split && khdays_switch_settings()->hd_hw_tex2d
+                                            ? 1u
+                                            : 0u) *
+                                           DK_SHADER_CODE_ALIGNMENT,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed =
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -955,6 +980,16 @@ static int open_nx(void)
                         nx.psplit_empty ? "loaded" : "would not load, every such dot at each place",
                         compose2d_split_empty_comp_dksh_size);
         }
+        if (khdays_switch_settings()->hd_hw_tex2d) { /* hd_hw_tex2d: the HD tiles sampled from hd_hw_tex's
+                                                         images (compose2d_split_empty_hw.hlsl) */
+            nx.psplit_hw = khdays_nx_load_shader(nx.code, compose2d_split_empty_hw_comp_dksh,
+                                                 compose2d_split_empty_hw_comp_dksh_size, &nx.compose_split_hw,
+                                                 &code_at);
+            log_present("gpu2d: hd_hw_tex2d: kd_hd_colour as one textureLod of hd_hw_tex's images %s (%u bytes; "
+                        "needs gpu2d_split and gpu2d_empty on; a picture with no image keeps the walk)",
+                        nx.psplit_hw ? "loaded" : "would not load, the SSBO walk",
+                        compose2d_split_empty_hw_comp_dksh_size);
+        }
         log_present("gpu2d: gpu2d_split: the pixels pass per DS dot, the elements' walks merged %s (%u / %u bytes)",
                     nx.psplit ? "loaded" : "would not load, today's per-pixel compose",
                     compose2d_split_comp_dksh_size,
@@ -1024,6 +1059,12 @@ static int open_nx(void)
         /* the quads' Cover uniform (quads2d.frag.glsl): both its draws take the texel's own alpha out, the
          * split form's own 1 + F x 254 comes of the cover draw's constant 1/255 source factor (submit) */
         *(float *)(fixed + AT_COVER) = 1.0f;
+        if (khdays_switch_settings()->hd_hw_tex2d) {
+            /* hd_hw_tex2d's sampler, the set's second slot: bound from AT_SAMPLERS + one descriptor as a
+             * one-slot set it is slot 0 of (hd_deko3d.c's handles name sampler 0; the texcache keeps the
+             * first slot for its own nearest one) */
+            khdays_hwtex_sampler(fixed + AT_SAMPLERS + DK_SAMPLER_DESCRIPTOR_ALIGNMENT);
+        }
     }
     census = khdays_nx_make_block(nx.device, 4u * CENSUS_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (khdays_switch_settings()->hd_2d_dump) {
@@ -1869,8 +1910,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         const int scr = dot && (hoist ? nx.psplit_hoists_rows : nx.psplit_rows) && screen_rows_on();
         /* gpu2d_empty: the plain split compose only (its summaries are in the HD buffer it reads) */
         const int empty = dot && !hoist && !scr && !texels && nx.psplit_empty && gpu2d_empty_on();
+        /* hd_hw_tex2d: the sampled variant of the empty pick (hd_deko3d.c's images, compose2d_hwtex.c's
+         * asks). The asks run here -- the frame's khdays_hd_nx_sync is done, and the compose's submit
+         * precedes the 3D's in a wall-frame, so the asks' copies land in this list, this queue. The
+         * module off or out of memory: the empty variant, exactly as before */
+        int hwtex = 0;
+        if (empty && nx.psplit_hw && hd_hw_tex2d_on()) {
+            uint32_t with_image;
+            hwtex = khdays_hwtex_ask(&with_image) ? 1 : 0;
+        }
         const DkShader *compose[] = {
-            empty ? &nx.compose_split_empty
+            hwtex ? &nx.compose_split_hw
+            : empty ? &nx.compose_split_empty
             : hoist ? (scr ? (texels ? &nx.compose_split_hoists_rows_tex : &nx.compose_split_hoists_rows)
                          : (texels ? &nx.compose_split_hoists_tex : &nx.compose_split_hoists))
                   : scr ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
@@ -1898,9 +1949,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
-        dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
-        if (texels) {
-            dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+        if (hwtex) {
+            /* hd_hw_tex2d: hd_deko3d.c's images' set (the compose's own descriptors copied to its first
+             * slots, the frame's copies recorded, its own nearest sampler bound), then the variant's own
+             * sampler set: linear, the level picked by the shader, so its one tap is kd_hd_colour's area
+             * read. The rest of the list keeps the images' set -- the compose's handles are its slots 0-6 */
+            khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, IMAGES + 1u);
+            dkCmdBufBindSamplerDescriptorSet(
+                nx.cmdbuf, fixed_gpu + AT_SAMPLERS + DK_SAMPLER_DESCRIPTOR_ALIGNMENT, 1);
+        } else {
+            dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
+            if (texels) {
+                dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+            }
         }
         /* B2: the bands first, so the compose reads what this frame's elements draw into them. The
          * clear pass takes each slot's drawn rectangle with what the last composed frame left in its
@@ -2116,10 +2177,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 gl2d_dump_due = 1; /* hd_2d_dump: the raster's own targets go to the card at the wait */
             }
             if (gl_done[0] || gl_done[1]) {
-                /* the raster path bound its own 8-image set: the compose's handles below index ours */
-                dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
-                if (texels) {
-                    dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                /* the raster path bound its own 8-image set: the compose's handles below index ours
+                 * (hd_hw_tex2d: the images' set -- no copies left to record, the ask's recorded above --
+                 * and the variant's own sampler set again, the raster path bound its own pair) */
+                if (hwtex) {
+                    khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, IMAGES + 1u);
+                    dkCmdBufBindSamplerDescriptorSet(
+                        nx.cmdbuf, fixed_gpu + AT_SAMPLERS + DK_SAMPLER_DESCRIPTOR_ALIGNMENT, 1);
+                } else {
+                    dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
+                    if (texels) {
+                        dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                    }
                 }
             }
         }
@@ -2181,6 +2250,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
+        int hw_dispatched = 0;
         for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
             const int b = e != 0, dots = step == 0;
@@ -2192,6 +2262,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
             const int noel_pick = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
             const DkShader *pick[1] = {compose[0]};
+            hw_dispatched |= hwtex && !noel_pick;
             if (noel_pick) {
                 pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
                 {
@@ -2219,7 +2290,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                            once ? dkMakeImageHandle(3 + (uint32_t)e) : dummy,
                                            band_used[e] ? dkMakeImageHandle(5u) : dummy};
             const DkBufExtents params = {fixed_gpu + AT_PARAMS + (DkGpuAddr)(dots ? 2 + e : e) * 0x100u, 0x100};
-            const DkBufExtents inputs[8] = {
+            const DkBufExtents handles = khdays_hd_nx_image_handles(); /* hd_hw_tex2d's binding 8 */
+            const DkBufExtents inputs[9] = {
                 {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM,
                  quads_any ? (QUAD_AT + QUAD_HEAD + quads_made[e] * QUAD_WORDS) * 4u : desc_bytes[e]},
                 {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
@@ -2229,8 +2301,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 {fixed_gpu + nx.area_at[VRAM] + bank * 0x8000u, area_bytes(VRAM) - bank * 0x8000u},
                 {fixed_gpu + AT_LAYER3D, SCREEN_BYTES},
                 hd,
+                handles,
             };
-            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 8);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, hwtex ? 9 : 8);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 7);
             if (texels) { /* compose2d_tex.comp.glsl's hd_texels, binding 7 */
@@ -2261,6 +2334,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             } else {
                 dkCmdBufDispatchCompute(nx.cmdbuf, W * (uint32_t)scale / 8, H * (uint32_t)scale / 8, 1);
             }
+        }
+        if (hw_dispatched) {
+            khdays_hwtex_variant_frame(); /* hd_hw_tex2d: the log's composes of the last 300 */
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         if (quads_any) {
@@ -2990,7 +3066,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
              * mode -- ab windows read "on" or "off" and can be compared pair by pair */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
                         "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s, "
-                        "gpu2d_hoists %s, gpu2d_empty %s, gpu2d_quads %s",
+                        "gpu2d_hoists %s, gpu2d_empty %s, gpu2d_quads %s, hd_hw_tex2d %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
@@ -2998,7 +3074,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off",
                         khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1)
                             ? "on"
-                            : "off");
+                            : "off",
+                        nx.psplit_hw && hd_hw_tex2d_on() ? "on" : "off");
+            if (nx.psplit_hw) {
+                khdays_hwtex_log(hd_hw_tex2d_on());
+            }
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],

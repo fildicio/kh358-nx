@@ -295,6 +295,10 @@ typedef struct {
                              size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
                              at each picture's fill) is composed once, not at every place (compose2d_split_empty);
                              the same picture; ab: on in odd 300-frame turns; 0: off */
+    int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
+                             at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
+                             pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8
+                             logged once with why (`textures: RGBA8`); 0: hd_bc's own rules */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

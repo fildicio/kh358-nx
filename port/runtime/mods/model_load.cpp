@@ -1051,24 +1051,29 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         };
         const auto least = static_cast<std::uint8_t>(std::fmin(255.0F, std::fmax(0.0F, std::ceil(cutoff * 255.0F))));
         const int alpha = mode == AlphaMode::opaque ? 1 : mode == AlphaMode::mask ? 2 : 0;
+        /* hd_bc_more: a KH2 model's HD pictures (-<n>.dds/.png, kh2_mdlx.cpp's `source`) have their .kbc taken
+         * too, and every texture left RGBA8 below is logged once with why */
+        const bool more = (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC_MORE) != 0;
+        const char *why = "hd_bc off";
         Made m;
         if (!face_keys.count(key)) {
             /* hd_bc: the .kbc beside the PNG (its `source`), taken when its blocks draw what this material's
              * alpha treatment would (textures.h khdays_textures_add_kbc): then no texels are copied and no
              * smaller copies made here, the blocks carry their own */
-            const std::string source = !texture.source.empty()
+            const std::string source = !texture.source.empty() && (more || loading.mdlx.empty())
                                           ? texture.source
                                           : (std::filesystem::path(loading.path).parent_path() / key).string();
             // room_cache: the .kbc's bytes came with the .kmc (one read for the whole room), not opened here
             const auto taking = std::chrono::steady_clock::now();
             const auto kept = loading.blocks.find(source);
             const int bc = kept != loading.blocks.end()
-                               ? khdays_textures_add_kbc_bytes((name + "/" + key + tag).c_str(), kept->second.data(),
-                                                               kept->second.size(), texture.width, texture.height,
-                                                               alpha, static_cast<int>(least))
-                               : khdays_textures_add_kbc((name + "/" + key + tag).c_str(), source.c_str(),
-                                                         texture.width, texture.height, alpha,
-                                                         static_cast<int>(least));
+                               ? khdays_textures_add_kbc_bytes_why((name + "/" + key + tag).c_str(),
+                                                                   kept->second.data(), kept->second.size(),
+                                                                   texture.width, texture.height, alpha,
+                                                                   static_cast<int>(least), &why)
+                               : khdays_textures_add_kbc_why((name + "/" + key + tag).c_str(), source.c_str(),
+                                                             texture.width, texture.height, alpha,
+                                                             static_cast<int>(least), &why);
             loading.kbc_ms +=
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - taking).count();
             if (bc >= 0) {
@@ -1144,6 +1149,20 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         m.w = texture.width;
         m.h = texture.height;
         m.translucent = mode == AlphaMode::blend || (mode == AlphaMode::unknown && partial);
+        if (more) {
+            /* hd_bc_more: once per texture and alpha treatment (made's key): what the 3D reads uncompressed */
+            const double mb = static_cast<double>(bytes + smaller) / 1048576.0;
+            const char *mode_name = mode == AlphaMode::opaque ? "opaque"
+                                    : mode == AlphaMode::mask ? "cut-out"
+                                    : mode == AlphaMode::blend ? "blend"
+                                                               : "unknown";
+            const char *reason = face_keys.count(key) ? "an animated face (its sprites patched in as they play)"
+                                 : texture.source.empty() && !loading.mdlx.empty()
+                                     ? "a KH2 model's own (DS) picture, no HD file"
+                                     : why;
+            khdays_log("textures: RGBA8 %s/%s%s %dx%d %.2f MB (%s): %s", name.c_str(), key.c_str(), tag.c_str(),
+                       texture.width, texture.height, mb, mode_name, reason);
+        }
         return &(made[key + tag] = m);
     };
     std::size_t vertices = 0, triangles = 0;

@@ -5,6 +5,7 @@
 #include "../core/phases.h"
 #include "../../gfx/character_shadow.h"
 #include "../../gfx/mips.h" /* khdays_bc_words: a .kbc's blocks' words */
+#include "kbc_adapt.h"
 #include "names.h"
 #include "../core/origin.h"
 #include "../core/rom.h"
@@ -589,27 +590,43 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
  * drawn: the caller registers the PNG's texels instead. */
 /* add_kbc's checks and registration of the blocks read (`words`, kept or freed here). */
 static int take_kbc(const char *name, const char *path, uint32_t *words, int w, int h, uint32_t info, uint32_t flags,
-                    int width, int height, int alpha, int least)
+                    int width, int height, int alpha, int least, const char **why)
 {
-    int id;
+    int id, choice;
+    const int more = (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC_MORE) != 0;
     if ((width != 0 || height != 0) && (w != width || h != height)) {
         fprintf(stderr, "textures: %s is %dx%d, its PNG %dx%d: the PNG is drawn (staged again)\n", path, w, h, width,
                 height);
         free(words);
+        *why = "the .kbc's size is not its PNG's (stage again)";
         return -1;
     }
-    if (alpha == 1 && (info & KHDAYS_REPLACEMENT_BC1) == 0) {
-        free(words); /* all opaque, but the blocks draw their own alpha */
+    choice = khdays_kbc_choice((info & KHDAYS_REPLACEMENT_BC1) != 0, (flags & 1u) != 0, alpha, least, more, why);
+    if (choice == KHDAYS_KBC_REFUSE) {
+        free(words); /* an opaque material's BC3 draws its own alpha; a cut-out's soft one would all draw */
         return -1;
     }
-    if (alpha == 2 && (info & KHDAYS_REPLACEMENT_BC1) == 0 &&
-        !((flags & 1u) != 0 && least >= 1 && least <= 255)) {
-        free(words); /* a cut-out's texels: the blocks' alphas are not 0 or 255, or all would draw */
-        return -1;
+    if (choice == KHDAYS_KBC_TO_BC1) {
+        /* hd_bc_more: the colour blocks alone, as BC1 (kbc_adapt.h), every level's */
+        const uint32_t n = khdays_bc_words((uint32_t)w, (uint32_t)h, 2u);
+        uint32_t *bc1 = (uint32_t *)malloc((size_t)n * 4u);
+        if (bc1 == NULL) {
+            free(words);
+            *why = "no memory for the BC1 copy";
+            return -1;
+        }
+        khdays_kbc_bc3_to_bc1(words, bc1, n / 2u);
+        free(words);
+        words = bc1;
+        info = KHDAYS_REPLACEMENT_BC1;
+    } else if (choice == KHDAYS_KBC_CUT_BASE) {
+        /* hd_bc_more: the base level's alphas cut at the material's cutoff (kbc_adapt.h) */
+        khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
     }
     id = add(name, w, h, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0);
     if (id < 0) {
         free(words); /* add_alone said why */
+        *why = "the texture table refused it";
         return -1;
     }
     if (entry(id)->texture.rgba != words) {
@@ -618,44 +635,71 @@ static int take_kbc(const char *name, const char *path, uint32_t *words, int w, 
     return id;
 }
 
-int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
+int khdays_textures_add_kbc_why(const char *name, const char *png_path, int width, int height, int alpha, int least,
+                                const char **why)
 {
     char path[MAX_PATH];
-    const char *error;
+    const char *error, *ignored;
     const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
     uint32_t info, flags, *words;
     int w, h;
     size_t base;
-    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0 || dot == NULL || (slash != NULL && dot < slash)) {
+    if (why == NULL) {
+        why = &ignored;
+    }
+    *why = "hd_bc off";
+    if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0) {
+        return -1;
+    }
+    *why = "no file extension to swap for .kbc";
+    if (dot == NULL || (slash != NULL && dot < slash)) {
         return -1;
     }
     base = (size_t)(dot - png_path);
     if (base + 5 > sizeof(path)) {
+        *why = "path too long";
         return -1;
     }
     memcpy(path, png_path, base);
     memcpy(path + base, ".kbc", 5);
     words = kbc_read(path, &w, &h, &info, &flags, &error);
     if (words == NULL) {
+        *why = strcmp(error, "no file") == 0 ? "no .kbc beside it (not staged)" : error;
         return -1;
     }
-    return take_kbc(name, path, words, w, h, info, flags, width, height, alpha, least);
+    return take_kbc(name, path, words, w, h, info, flags, width, height, alpha, least, why);
 }
 
-int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
-                                  int least)
+int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
 {
-    const char *error;
+    return khdays_textures_add_kbc_why(name, png_path, width, height, alpha, least, NULL);
+}
+
+int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size_t size, int width, int height,
+                                      int alpha, int least, const char **why)
+{
+    const char *error, *ignored;
     uint32_t info, flags, *words;
     int w, h;
+    if (why == NULL) {
+        why = &ignored;
+    }
+    *why = "hd_bc off";
     if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0) {
         return -1;
     }
     words = kbc_copy(kbc, size, &w, &h, &info, &flags, &error);
     if (words == NULL) {
+        *why = error;
         return -1;
     }
-    return take_kbc(name, name, words, w, h, info, flags, width, height, alpha, least);
+    return take_kbc(name, name, words, w, h, info, flags, width, height, alpha, least, why);
+}
+
+int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
+                                  int least)
+{
+    return khdays_textures_add_kbc_bytes_why(name, kbc, size, width, height, alpha, least, NULL);
 }
 
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info)

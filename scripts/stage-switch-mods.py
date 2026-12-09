@@ -15,6 +15,9 @@
   Every 3D model texture (graphics/**/mdl/*.png) is also written as BC1/BC3 blocks beside its PNG
   (<name>.kbc, bc_encode.py), which hd_bc reads instead of the PNG: about a quarter of the RGBA8
   texels' bytes in the HD buffer, decoded by the shaders (port/shaders/bc_decode.hlsli).
+- KH2 models' HD pictures (the HD PACK's Roxas and keyblades: <model>/-<n>.dds beside <model>.mdlx) are
+  written as <model>/-<n>.kbc too (bc_encode.encode_dds; a DXT5's own blocks kept as the base), read only
+  with settings.ini hd_bc_more (model_load.cpp).
 - The HD PACK itself (data/mods/HD PACK): its layouts/ (the HD menus), fonts/ (the NFTR replacements)
   and graphics/ (the KH2 models and textures) now that the Switch draws the port's overlay screens on
   deko3d (screens_deko3d.cpp) and the 2D/3D paths are HD. The PRIZES are left out on purpose
@@ -196,6 +199,35 @@ def compress_model_textures(dest: Path, name: str):
                 print(f"{name}: {i + 1}/{len(pngs)} textures compressed")
     print(f"{name}: {len(pngs)} 3D textures as .kbc ({kinds[bc_encode.BC1]} BC1, {kinds[bc_encode.BC3]} BC3): "
           f"{kbc / 1048576:.1f} MB against the RGBA8 texels' {rgba / 1048576:.1f} MB")
+
+
+def _kbc_dds_one(path_str):
+    """One KH2 model HD picture's .kbc (a staging worker): bc_encode.encode_dds's (path, w, h, fmt, flags, words)."""
+    return (path_str, *bc_encode.encode_dds(Path(path_str)))
+
+
+def compress_kh2_pictures(dest: Path, name: str):
+    """A mod's KH2 models' HD pictures (<model>/-<n>.dds beside <model>.mdlx: Roxas, his keyblades) as .kbc
+    beside them, for settings.ini hd_bc_more (model_load.cpp takes them only with it on; before, these were
+    decoded to RGBA8, 4 bytes a texel read by the 3D: Roxas alone ~15 MB). A DXT5's own blocks are kept as the
+    base (no second loss). Needs numpy."""
+    pics = sorted(p for p in dest.rglob("-*.dds")
+                  if not p.name.startswith("._") and (p.parent.parent / (p.parent.name + ".mdlx")).is_file())
+    if not pics:
+        print(f"{name}: no KH2 model HD pictures (<model>/-<n>.dds) to compress")
+        return
+    from concurrent.futures import ProcessPoolExecutor
+
+    kbc = rgba = 0
+    kinds = {bc_encode.BC1: 0, bc_encode.BC3: 0}
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for path_str, w, h, fmt, flags, blocks in pool.map(_kbc_dds_one, (str(p) for p in pics)):
+            bc_encode.write_kbc(Path(path_str).with_suffix(".kbc"), w, h, fmt, flags, blocks)
+            kbc += len(blocks) + 20
+            rgba += sum(lw * lh for lw, lh in bc_encode.levels_of(w, h)) * 4
+            kinds[fmt] += 1
+    print(f"{name}: {len(pics)} KH2 model HD pictures as .kbc ({kinds[bc_encode.BC1]} BC1, "
+          f"{kinds[bc_encode.BC3]} BC3): {kbc / 1048576:.1f} MB against the RGBA8 texels' {rgba / 1048576:.1f} MB")
 
 
 COMPONENT = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
@@ -444,6 +476,7 @@ def main():
     stage_hd_pack()
     compact_models(OUT / "HD PACK", "HD PACK")
     compress_model_textures(OUT / "HD PACK", "HD PACK")
+    compress_kh2_pictures(OUT / "HD PACK", "HD PACK")
     stage_keyblades()
     if args.mods_dir:
         overlay_prepped(args.mods_dir)

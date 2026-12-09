@@ -795,6 +795,9 @@ int khdays_host_graphics_flags(void)
      * replacement path decodes them, so only while HD graphics are in */
     if ((flags & KHDAYS_HOST_HD_GRAPHICS) != 0 && settings->hd_bc) {
         flags |= KHDAYS_HOST_HD_BC;
+        if (settings->hd_bc_more) {
+            flags |= KHDAYS_HOST_HD_BC_MORE; /* textures.c / model_load.cpp: the refused .kbc adapted */
+        }
     }
     return flags;
 }

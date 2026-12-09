@@ -107,6 +107,13 @@ int khdays_textures_add_kbc(const char *name, const char *png_path, int width, i
 int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
                                   int least);
 
+/* The two above, `why` (when not NULL) told why -1 came back: no .kbc, a refused one (kbc_adapt.h's
+ * reasons), hd_bc off... (hd_bc_more's RGBA8 log, model_load.cpp). */
+int khdays_textures_add_kbc_why(const char *name, const char *png_path, int width, int height, int alpha, int least,
+                                const char **why);
+int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size_t size, int width, int height,
+                                      int alpha, int least, const char **why);
+
 /* Indices (one a pixel) as an indexed PNG at `path`, its directories made,
  * with `colours` RGB entries of `palette`, index 0 transparent; says why
  * not. */

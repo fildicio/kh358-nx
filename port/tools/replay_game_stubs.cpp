@@ -414,6 +414,16 @@ int khdays_textures_add_kbc_bytes(const char *, const uint8_t *, size_t, int, in
     return -1;
 }
 
+int khdays_textures_add_kbc_bytes_why(const char *, const uint8_t *, size_t, int, int, int, int, const char **)
+{
+    return -1;
+}
+
+int khdays_textures_add_kbc_why(const char *, const char *, int, int, int, int, const char **)
+{
+    return -1;
+}
+
 int khdays_textures_add_changing(const char *, int, int, uint32_t)
 {
     return -1;

@@ -345,7 +345,7 @@ uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, 
 {
     /* the true whole compose owed: due by age, or now that nothing changes (a still picture would keep
      * a wrong pixel until something moved) */
-    const int refresh = run->owed && (s->idle || run->owed_age + 1u >= KHDAYS_DIRTY2D_FULL_EVERY);
+    const int refresh = khdays_dirty2d_refresh_due(run, s->idle);
     const uint32_t flags = !refresh && s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
                                    run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
                                ? 1u

@@ -196,6 +196,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_empty: every dot reading an HD tile or an element composed at each place, until the Switch times it */
     0,   /* gpu2d_dirty: the whole screen composed again when only the elements' HD pictures changed, until the Switch times the rectangle */
     0,   /* gpu2d_dirty3d: the whole3d passes' full screen, until the Switch times the 3D's rectangle */
+    0,   /* gpu2d_scroll: the whole 2D composed at every change, until the Switch shows the shifted strips' picture */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
     0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
@@ -397,6 +398,7 @@ static const char settings_default_file[] =
     "gpu2d_empty = off      # on (with gpu2d_split): a DS dot whose HD tiles and element images are clear under it is composed once, not at each of its places (the HUD's mostly clear full-screen frames made nearly every dot compose 4-9 times); the same picture; ab: on and off in turn every 300 frames (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "gpu2d_dirty = off      # on (with gpu2d_split): a frame whose only change is its elements' HD pictures (the face's, the log's; the shape, pages and description the same) composes just the changed elements' rectangle at both their old and new places, the rest of the screen kept from the compose before (a moved or vanished element ghosts if its old place is left out; on a scene or text change the whole screen composes as before); ab: on in odd 300-frame turns (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "gpu2d_dirty3d = off    # on (with gpu2d_dirty): a partial compose whose engine's 3D layer also changed composes only the 3D's changed rectangle and the elements' rectangle, not the full-screen 3D-only dots pass and the full-grid pixels pass (a camera's move makes the 3D rect near full: the passes run whole then, the log's gpu2d_dirty3d line says the rectangle's mean); off: as before\n"
+    "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
@@ -840,6 +842,12 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "gpu2d_dirty3d") == 0) {
         read_switch(key, value, &settings.gpu2d_dirty3d);
+    } else if (strcasecmp(key, "gpu2d_scroll") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_scroll = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_scroll);
+        }
     } else if (strcasecmp(key, "load_boost") == 0) {
         read_switch(key, value, &settings.load_boost);
     } else if (strcasecmp(key, "mod_weld") == 0) {
@@ -1089,7 +1097,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_min=%.2f dyn_res_fsr=%s gpu2d_empty=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_min=%.2f dyn_res_fsr=%s gpu2d_empty=%s gpu2d_scroll=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -1102,7 +1110,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
                     settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_min / 4.0,
                     settings.dyn_res_fsr ? "on" : "off",
-                    settings.gpu2d_empty == 2 ? "ab" : settings.gpu2d_empty ? "on" : "off");
+                    settings.gpu2d_empty == 2 ? "ab" : settings.gpu2d_empty ? "on" : "off",
+                    settings.gpu2d_scroll == 2 ? "ab" : settings.gpu2d_scroll ? "on" : "off");
         log_present("settings: gpu3d_probe=%s probe_tiny_viewport=%s probe_flat_tex=%s probe_skip_skinned=%s "
                     "probe_skip_rooms=%s probe_skip_ds=%s",
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",

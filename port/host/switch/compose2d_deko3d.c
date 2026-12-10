@@ -31,6 +31,7 @@
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
+#include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -506,6 +507,9 @@ static int once_on(void)
 /* hd_2d_dirty: engine e's own uniforms in the eight unused rect pages (e >= 2): its dots pass over the
  * whole screen for the 3D (part bit 27), its dots pass over the rectangle, its pixels pass over it */
 #define AT_DIRTY(e, k) (AT_BAND + 0x800u + ((e) * 3u + (k)) * 0x100u)
+#define AT_SCROLL_PIX(e) (AT_BAND + 0xE00u + (uint32_t)(e) * 0x100u) /* gpu2d_scroll: the free pages past
+ * AT_DIRTY's six, before AT_BAND_BASE: the second strip's pixels pass (its dots pass takes (e,0), so a
+ * shifted compose and a dirty one never want the pages at once) */
 #define WAIT_NS 100000000ll
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -580,6 +584,7 @@ static struct {
     uint32_t hd_made_for; /* the HD block's changes HD_TEXELS was made for (texels_ok) */
     int hd_texels_ok;     /* HD_TEXELS describes the current block */
     DkImage dummy, out[2], pre[2], bands;
+    DkImage scroll; /* gpu2d_scroll: the shift's scratch (out's size): a copy's overlap is not ordered */
     DkFence fence;
     uint32_t area_at[AREAS], fixed_bytes;
     uint32_t version[KHDAYS_FRAME_2D_PAGES];
@@ -1006,7 +1011,7 @@ static int open_nx(void)
     out_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&out_layout), align);
     pre_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&pre_layout), align);
     band_bytes = ALIGN((uint32_t)dkImageLayoutGetSize(&band_layout), align);
-    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes + 2 * pre_bytes + band_bytes,
+    nx.images = khdays_nx_make_block(nx.device, dummy_bytes + 2 * out_bytes + 2 * pre_bytes + band_bytes + out_bytes,
                                      DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (nx.images == NULL) {
         return 0;
@@ -1017,6 +1022,8 @@ static int open_nx(void)
     dkImageInitialize(&nx.pre[0], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes);
     dkImageInitialize(&nx.pre[1], &pre_layout, nx.images, dummy_bytes + 2 * out_bytes + pre_bytes);
     dkImageInitialize(&nx.bands, &band_layout, nx.images, dummy_bytes + 2 * out_bytes + 2 * pre_bytes);
+    dkImageInitialize(&nx.scroll, &out_layout, nx.images,
+                      dummy_bytes + 2 * out_bytes + 2 * pre_bytes + band_bytes);
     {
         uint8_t *fixed = (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed);
         const DkImage *image[IMAGES] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1], &nx.bands};
@@ -1686,6 +1693,68 @@ static int gpu_dirty_prepare(int e)
     return 1;
 }
 
+/* --- gpu2d_scroll: a scroll-only change shifted into place, its strips composed ------------------------------- *
+ * Kept apart from hd_2d_dirty's own functions so the two levers merge cleanly: the finer census (what a
+ * compose's change is, scroll-only vs the map/char pages), the plan's state, and its dispatch's pieces
+ * (khdays_gpu2d_scroll_shift and khdays_gpu2d_scroll_rects in gpu2d_scroll.h, checked on the host). */
+static int use_scroll[2];                                   /* this compose: only the strips, the rest shifted */
+static KhdaysGpu2dScrollRect scroll_rect[2][2];
+static int scroll_rects_n[2], scroll_dx[2], scroll_dy[2];
+static int pre_stale[2]; /* out moved under it: pre's verdicts describe another image's dots */
+static uint32_t scroll_composes[2], scroll_parts[2], scroll_class[2][GPU2D_SCROLL_CLASSES];
+
+static int gpu2d_scroll_on(void)
+{
+    return khdays_gpu2d_scroll_wants(khdays_switch_settings()->gpu2d_scroll, lever_turn);
+}
+
+/* The finer census of this compose (made[e], before it is overwritten, against `built`), and where only
+ * the scroll registers moved under the shift's rule, the plan: the image moved by (dx, dy), the exposed
+ * strips' dispatch shapes written to the fixed pool. */
+static void gpu2d_scroll_prepare(const KhdaysFramePackage *p, int e, uint32_t desc_bytes, int layer3d_same,
+                                 int scale, int text)
+{
+    const uint32_t words = desc_bytes / 4u;
+    const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
+    KhdaysGpu2dScrollShift shift;
+    int pages_changed, cls;
+    use_scroll[e] = 0;
+    ++scroll_composes[e];
+    if (!made[e].valid) {
+        ++scroll_class[e][GPU2D_SCROLL_OTHER];
+        return;
+    }
+    pages_changed = memcmp(made[e].pages, p->mem2d_version, sizeof(made[e].pages)) != 0 ||
+                    memcmp(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages)) != 0;
+    cls = made[e].bytes != desc_bytes ? GPU2D_SCROLL_OTHER /* a different description's shape: not scroll */
+                                      : khdays_gpu2d_scroll_classify(was, now, words, pages_changed);
+    ++scroll_class[e][cls];
+    if (cls != GPU2D_SCROLL_ONLY || !gpu2d_scroll_on()) {
+        return;
+    }
+    if (whole_a || text || nx.dump != NULL || probe_kind() != 0u || made[e].scale != scale ||
+        quads_made[e] != 0u || bands_made[e] != 0u || made[e].quads != 0u || made[e].bands != 0u || band_used[e]) {
+        return; /* not this compose's own image alone: the whole compose as before */
+    }
+    if (!khdays_gpu2d_scroll_shift(was, now, words, layer3d_same, &shift)) {
+        return;
+    }
+    scroll_rects_n[e] = khdays_gpu2d_scroll_rects(&shift, W, H, scroll_rect[e]);
+    if (scroll_rects_n[e] < 0) {
+        scroll_rects_n[e] = 0;
+        return; /* the shift past the screen: every dot exposed, the whole compose */
+    }
+    scroll_dx[e] = shift.dx;
+    scroll_dy[e] = shift.dy;
+    if (shift.dx != 0 || shift.dy != 0) {
+        pre_stale[e] = 1;
+    }
+    use_scroll[e] = 1;
+    ++scroll_parts[e];
+    /* the strips' dispatch shapes are written in the step block below, where this compose's params
+     * templates are current (this runs before they are written) */
+}
+
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
@@ -1795,6 +1864,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
                 gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
             }
+            gpu2d_scroll_prepare(p, e, desc_bytes[e], layer3d_same, scale, text);
             made[e].valid = 1;
             made[e].scale = scale;
             made[e].bytes = desc_bytes[e];
@@ -2258,7 +2328,17 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                  * hd_2d_reuse's whole compose, never with the bands' atlas or the quads in the image).
                  * The lever is re-read here, per compose: gating the trigger alone left the rectangle
                  * live through the ab's "off" windows (18:07 run: 161-227 partial composes there) */
-                const int gpu_ok = gpu2d_dirty_on() && gpu_rect_ok[e] && clean && !band_used[e] && !idle[e];
+                /* combo3's one path per engine: the owed true whole compose (the wrongly-kept-pixel
+                 * bound) wins over both levers' parts; then the scroll shift (its trigger is the
+                 * strictest and a shifted image must move), then the dirty rect, then whole */
+                const int refresh_due = khdays_dirty2d_refresh_due(&runs[e], idle[e]);
+                if (use_scroll[e] && refresh_due) {
+                    use_scroll[e] = 0;
+                    --scroll_parts[e]; /* log truth: counted when it runs (gpu2d_scroll_prepare's census) */
+                }
+                const int gpu_ok =
+                    gpu2d_dirty_on() && !refresh_due && !use_scroll[e] && gpu_rect_ok[e] && clean &&
+                    !band_used[e] && !idle[e];
                 if (gpu_ok) {
                     dirty_why[e] = DIRTY2D_PART;
                     dirty_rect[e].x0 = gpu_rect[e].x0;
@@ -2267,9 +2347,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y1 = gpu_rect[e].y1;
                 }
                 const KhdaysDirty2dStep step = {clean,        khdays_switch_settings()->hd_2d_reuse,
-                                                dirty_on() || gpu_ok, band_used[e],
+                                                (dirty_on() || gpu_ok) && !use_scroll[e],   band_used[e],
                                                 scale,        sig,
-                                                dirty_why[e], (dp->part & 1u << 27) != 0u,
+                                                dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
                                                 idle[e]};
                 int keep3d;
                 const uint32_t flags = khdays_dirty2d_step(&runs[e], &step, &use_dirty[e], &keep3d);
@@ -2277,12 +2357,20 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 if (!keep3d) {
                     dp->part &= ~(1u << 27); /* the true whole compose owed: every dot composed */
                 }
+                if (pre_stale[e]) {
+                    /* gpu2d_scroll: out was shifted under pre: a kept dot would take another dot's pixels
+                     * (the verdicts before it describe the image that moved). Nothing keeps until a whole
+                     * dots pass writes every verdict again */
+                    dp->nx_flags = 0u;
+                    dp->part &= ~(1u << 27);
+                }
                 refreshes[e] += step.keep3d && !keep3d;
                 idles[e] += idle[e];
                 reuse_sum[e] += flags;
                 ++reuse_frames[e];
-                /* hd_2d_dirty's census counts its own composes; gpu2d_dirty's are the other lever's */
-                if (dirty_on() && !gpu_ok) {
+                /* hd_2d_dirty's census counts its own composes; gpu2d_dirty's are the other lever's,
+                 * and a scroll-shifted one is neither's (its rect sat this compose out) */
+                if (dirty_on() && !gpu_ok && !use_scroll[e]) {
                     ++dirty_frames[e];
                     ++dirty_whys[e][dirty_why[e]];
                 }
@@ -2334,6 +2422,62 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                            : origin);
                     memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
                 }
+                if (use_scroll[e]) {
+                    /* gpu2d_scroll: the strips' dispatch shapes in AT_DIRTY's pages (hd_2d_dirty's
+                     * rectangle sits this compose out): the first strip's dots and pixels in (e,1)/(e,2)
+                     * as the dirty rectangle's, the second's in (e,0) and AT_SCROLL_PIX(e). Every dot in
+                     * a strip composes (nx_flags 0), its origin in `part`. */
+                    for (int rr = 0; rr < scroll_rects_n[e]; ++rr) {
+                        const KhdaysGpu2dScrollRect *const r = &scroll_rect[e][rr];
+                        const uint32_t origin = (uint32_t)(r->x0 / 8) | (uint32_t)(r->y0 / 8) << 12;
+                        Compose2dParams cp = *dp;
+                        cp.part = (cp.part & ~(0xffffffu | 1u << 27)) | origin;
+                        cp.nx_flags = 0u;
+                        memcpy(fixed + (rr == 0 ? AT_DIRTY(e, 1) : AT_DIRTY(e, 0)), &cp, sizeof(cp));
+                        cp = *pix;
+                        cp.part = (cp.part & ~0xffffffu) | origin;
+                        cp.nx_flags = 0u;
+                        memcpy(fixed + (rr == 0 ? AT_DIRTY(e, 2) : AT_SCROLL_PIX(e)), &cp, sizeof(cp));
+                    }
+                }
+            }
+        }
+        /* gpu2d_scroll: the shifted image's copies first -- out whole to the scratch image and back at
+         * (dx, dy) (a copy's overlap is not ordered; the copy engine's two rects are), the exposed strips
+         * then composed over their own places by the dispatch below */
+        for (int e = 0; e < 2; ++e) {
+            if (!use_scroll[e] || !(dispatch & (1u << e))) {
+                continue;
+            }
+            if (gl_done[e]) {
+                use_scroll[e] = 0; /* the raster path composed this engine whole */
+                --scroll_parts[e]; /* log truth: the shift did not run (its census counted at prepare) */
+                continue;
+            }
+            if (scroll_dx[e] != 0 || scroll_dy[e] != 0) {
+                const uint32_t n = (uint32_t)scale;
+                const int ax = scroll_dx[e] < 0 ? -scroll_dx[e] : scroll_dx[e];
+                const int ay = scroll_dy[e] < 0 ? -scroll_dy[e] : scroll_dy[e];
+                const int x0c = scroll_dx[e] < 0 ? -scroll_dx[e] : 0, y0c = scroll_dy[e] < 0 ? -scroll_dy[e] : 0;
+                DkImageView src, dst;
+                const DkImageRect whole = {0, 0, 0, W * n, H * n, 1};
+                DkImageRect from, to;
+                from.x = (uint32_t)(x0c + scroll_dx[e]) * n;
+                from.y = (uint32_t)(y0c + scroll_dy[e]) * n;
+                from.z = 0;
+                from.width = (uint32_t)(W - ax) * n;
+                from.height = (uint32_t)(H - ay) * n;
+                from.depth = 1;
+                to = from;
+                to.x = (uint32_t)x0c * n;
+                to.y = (uint32_t)y0c * n;
+                dkImageViewDefaults(&src, &nx.out[e]);
+                dkImageViewDefaults(&dst, &nx.scroll);
+                dkCmdBufCopyImage(nx.cmdbuf, &src, &whole, &dst, &whole, 0u);
+                dkImageViewDefaults(&src, &nx.scroll);
+                dkImageViewDefaults(&dst, &nx.out[e]);
+                dkCmdBufCopyImage(nx.cmdbuf, &src, &from, &dst, &to, 0u);
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image); /* the strips after it */
             }
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
@@ -2395,16 +2539,35 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             /* gpu2d_dirty's kind timings: a timestamp report around this engine's own dispatch (the frame's
              * three at reports 0-2, these at 3 + step * 4 + e * 2 and + 1), only when the lever is set --
              * flag off, nothing of this is added to the frame. kind bits 4 + 2e: 0 a whole compose, 1 a
-             * rect one, 2 a rect one over a changed 3D layer (whole3d's extra passes) */
+             * rect one, 2 a rect one over a changed 3D layer (whole3d's extra passes), 3 a gpu2d_scroll
+             * shift's strips (kind < 3u's gate keeps them out of this lever's kind timings: their time is
+             * the gpu2d line's) */
             const uint32_t kind_r = 3u + (uint32_t)step * 4u + (uint32_t)e * 2u;
             if (khdays_switch_settings()->gpu2d_dirty != 0) {
                 nx.kind_bits |= (dots ? 1u : 2u) << (2 * e) |
-                                (use_dirty[e] ? (whole3d[e] ? 2u : 1u) : 0u) << (4 + 2 * e);
+                                (use_scroll[e] ? 3u : use_dirty[e] ? (whole3d[e] ? 2u : 1u) : 0u) << (4 + 2 * e);
                 dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
                                       dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES +
                                           (DkGpuAddr)kind_r * 16u);
             }
-            if (use_dirty[e]) {
+            if (use_scroll[e]) {
+                /* gpu2d_scroll: only the strips the shifted image left exposed (their shapes written in
+                 * gpu2d_scroll_prepare), each over its own origin in `part` */
+                for (int rr = 0; rr < scroll_rects_n[e]; ++rr) {
+                    const KhdaysGpu2dScrollRect *const r = &scroll_rect[e][rr];
+                    const uint32_t gw = r->x1 > r->x0 ? (uint32_t)(r->x1 - r->x0) / 8u : 0u;
+                    const uint32_t gh = r->y1 > r->y0 ? (uint32_t)(r->y1 - r->y0) / 8u : 0u;
+                    const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                    const uint32_t at = rr == 0 ? (dots ? AT_DIRTY(e, 1) : AT_DIRTY(e, 2))
+                                                : (dots ? AT_DIRTY(e, 0) : AT_SCROLL_PIX(e));
+                    const DkBufExtents part_params = {fixed_gpu + at, 0x100};
+                    if (gw == 0u || gh == 0u) {
+                        continue;
+                    }
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
+                }
+            } else if (use_dirty[e]) {
                 /* hd_2d_dirty: the rectangle alone (its origin in `part`), after the 3D-only dots pass */
                 const KhdaysDirty2dRect r = dirty_rect[e];
                 const uint32_t gw = r.x1 > r.x0 ? (uint32_t)(r.x1 - r.x0) / 8u : 0u;
@@ -2456,6 +2619,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             const int census_now = census != NULL && once && census_tick % CENSUS_EVERY < 2u;
             if (khdays_switch_settings()->gpu2d_dirty == 0 || quads_any || scale == 1 || census_now) {
                 dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+            }
+        }
+        /* gpu2d_scroll: a whole dots pass wrote every dot's verdict again: pre is no longer stale
+         * from a shift (a whole compose after one is what rewrites the verdicts it moved under) */
+        for (int e = 0; e < 2; ++e) {
+            if ((dispatch & (1u << e)) != 0 && !use_dirty[e] && !use_scroll[e] && once && !gl_done[e]) {
+                pre_stale[e] = 0;
             }
         }
         if (quads_any) {
@@ -3253,6 +3423,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                                 : 0.0);
                 gpu_dirty3d_n = gpu_dirty3d_whole = gpu_dirty3d_area = 0u;
             }
+            for (int e = 0; e < 2; ++e) {
+                /* gpu2d_scroll: what this window's composes changed (the finer census, always counted),
+                 * and how many the shift-and-strips took in place of the whole compose */
+                log_present("gpu2d_scroll ab: %s, %u partial of %u composes (engine %c; scroll-only %u, "
+                            "map/char %u, both %u, other %u)",
+                            gpu2d_scroll_on() ? "on" : "off", scroll_parts[e], scroll_composes[e], 'A' + e,
+                            scroll_class[e][GPU2D_SCROLL_ONLY], scroll_class[e][GPU2D_SCROLL_MAPCHAR],
+                            scroll_class[e][GPU2D_SCROLL_BOTH],
+                            scroll_class[e][GPU2D_SCROLL_NONE] + scroll_class[e][GPU2D_SCROLL_OTHER]);
+                scroll_parts[e] = scroll_composes[e] = 0;
+                for (int k = 0; k < GPU2D_SCROLL_CLASSES; ++k) {
+                    scroll_class[e][k] = 0;
+                }
+            }
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
@@ -3263,7 +3447,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
                 khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
                 khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
-                khdays_switch_settings()->gpu2d_dirty == 2) {
+                khdays_switch_settings()->gpu2d_dirty == 2 ||
+                khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",

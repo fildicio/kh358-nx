@@ -88,6 +88,14 @@ typedef struct KhdaysDirty2dStep {
  * (idle). Bit 27 alone keeps only what its 2D and 3D say is unchanged: it neither owes nor repays. */
 uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d);
 
+/* Whether the next step must be a true whole compose (the kept pixels' owed one: due by age, or at
+ * once when the picture goes still). The caller's own gate as well: a part compose must sit that
+ * frame out (compose2d_deko3d.c's gpu2d_scroll's shift, which would move the wrongly kept pixel on) */
+static inline int khdays_dirty2d_refresh_due(const KhdaysDirty2dRun *run, int idle)
+{
+    return run->owed && (idle || run->owed_age + 1u >= KHDAYS_DIRTY2D_FULL_EVERY);
+}
+
 /* Whether the engine's image is owed a true whole compose: then a compose that would be skipped (its
  * inputs the same) runs anyway, as step's idle */
 int khdays_dirty2d_owed(const KhdaysDirty2dRun *run);

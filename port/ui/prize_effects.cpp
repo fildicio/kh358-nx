@@ -7,6 +7,7 @@
 #include "kh2_reticles.h"
 #include "prize_effects_model.h"
 #include "../gfx/kh2_sequence.h"
+#include "../host/switch/capture_fast.h"
 #include "../host/app/hud_settings.h"
 #include "khdays/assets/image.h"
 extern "C" {
@@ -461,18 +462,21 @@ extern "C" void khdays_prize_collected(int kind, int tier, unsigned row)
     trace_counters("taken");
 }
 
-extern "C" void khdays_prize_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out)
+extern "C" void khdays_prize_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                      const KhdaysCaptureTokens *tokens)
 {
     for (std::size_t i = 0; i < pictures.size(); ++i) {
         out[i] = {};
         for (const auto &c : pictures[i].canvases) {
             if (c.token < 0)
                 continue;
-            for (int k = 0; k < list->npolys; ++k)
-                if ((list->polys[k].flags & KHDAYS_G3D_SEQUENCE) && list->polys[k].pltt == unsigned(c.token)) {
-                    out[i] = c.commands;
-                    break;
-                }
+            /* The last canvas whose polygon the list holds answers (the old walk's `break` left
+             * later canvases to overwrite). The set answers the same question as the walk it
+             * replaces (capture_fast.h); NULL: the old walk. */
+            const int drawn = tokens != nullptr ? khdays_capture_tokens_has(tokens, unsigned(c.token))
+                                                : khdays_capture_tokens_scan(list, unsigned(c.token));
+            if (drawn)
+                out[i] = c.commands;
         }
     }
 }

@@ -999,7 +999,7 @@ void heart_runtime(const char *settings, bool pickup_mode = false)
     }
     auto p = std::make_unique<KhdaysFramePackage>();
     p->list3d = *khdays_g3d_shown();
-    khdays_heart_commands(&p->list3d, p->sequence3d_images + 5);
+    khdays_heart_commands(&p->list3d, p->sequence3d_images + 5, NULL);
     if (p->list3d.npolys == 0)
         throw std::runtime_error("heart runtime polygon was rejected by geometry submission; pre=" +
                                  std::to_string(p->list3d.npre));

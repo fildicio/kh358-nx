@@ -19,8 +19,11 @@ extern "C" {
  * drawing): the pictures played on by the VBlanks since and drawn as one polygon in front of the 3D. */
 void khdays_ui_kh2_pictures_draw(void);
 
-/* The frame package's program: the pictures' canvas whose polygon the 3D list holds (or none). */
-void khdays_ui_kh2_pictures_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out);
+/* The frame package's program: the pictures' canvas whose polygon the 3D list holds (or none).
+ * `tokens`: capture_fast.h's set (NULL: the old walk of `list` per question). */
+struct KhdaysCaptureTokens;
+void khdays_ui_kh2_pictures_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                     const struct KhdaysCaptureTokens *tokens);
 
 #ifdef __cplusplus
 }

@@ -4,6 +4,7 @@
 #include "kh2_hp_config.h"
 #include "../gfx/kh2_sequence.h"
 #include "../host/render/kh2_sequence_asset.h"
+#include "../host/switch/capture_fast.h"
 extern "C" {
 #include "../runtime/core/rom.h"
 #include "../runtime/core/session_log.h"
@@ -436,15 +437,20 @@ extern "C" void khdays_heart_end(void)
     observing = false;
     context = nullptr;
 }
-extern "C" void khdays_heart_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out)
+extern "C" void khdays_heart_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                      const KhdaysCaptureTokens *tokens)
 {
     for (int i = 0; i < KHDAYS_HEART_PROGRAMS; ++i) {
         out[i] = {};
-        for (const auto &slot : canvases)
-            for (int p = 0; p < list->npolys; ++p)
-                if ((list->polys[p].flags & KHDAYS_G3D_SEQUENCE) && list->polys[p].pltt == slot[std::size_t(i)].token) {
-                    out[i] = slot[std::size_t(i)].commands;
-                    break;
-                }
+        for (const auto &slot : canvases) {
+            /* The last slot whose token the list draws answers (the old walk's `break` left later
+             * slots to overwrite); a slot not drawn yet asks with ~0u, as before. The set answers
+             * the same question as the walk it replaces (capture_fast.h); NULL: the old walk. */
+            const unsigned token = slot[std::size_t(i)].token;
+            const int drawn = tokens != nullptr ? khdays_capture_tokens_has(tokens, token)
+                                                : khdays_capture_tokens_scan(list, token);
+            if (drawn)
+                out[i] = slot[std::size_t(i)].commands;
+        }
     }
 }

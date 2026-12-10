@@ -20,7 +20,9 @@ int khdays_prize_node(const void *node);
  * reference). */
 void khdays_prize_collected(int kind, int tier, unsigned row);
 /* The frame package's programs for the prizes' polygons in `list`. */
-void khdays_prize_commands(const KhdaysG3dList *list, KhdaysSequenceImage out[KHDAYS_PRIZE_PROGRAMS]);
+struct KhdaysCaptureTokens; /* capture_fast.h's set; NULL below: the old walk per question */
+void khdays_prize_commands(const KhdaysG3dList *list, KhdaysSequenceImage out[KHDAYS_PRIZE_PROGRAMS],
+                           const struct KhdaysCaptureTokens *tokens);
 #ifdef __cplusplus
 }
 #endif

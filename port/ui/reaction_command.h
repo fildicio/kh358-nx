@@ -38,7 +38,10 @@ int khdays_ui_command_image_standing(void);
  * draws the enemy), when it shows (without KH2's piece, the button's icon there); its program for the frame package's
  * last 3D program. */
 void khdays_ui_reaction_mark_draw(const float spot[4]);
-void khdays_ui_reaction_mark_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out);
+/* `tokens`: capture_fast.h's set (NULL: the old walk of `list` per question). */
+struct KhdaysCaptureTokens;
+void khdays_ui_reaction_mark_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                      const struct KhdaysCaptureTokens *tokens);
 
 /* prepare.py's joins. Whether the bar takes Days's commands (the setting on, its pieces there); in
  * Ov022_UpdateCommandInput, Days's command of the thing aimed at (1 when the bar takes it: the deck keeps Attack), the

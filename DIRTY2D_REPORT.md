@@ -82,3 +82,50 @@
   gpu2d_dirty3d line shows whether gameplay leaves a bounded 3D rect at all (camera moves may run it whole).
 
 DONE, commit 47c80ca2, build-switch/khdays.nro
+
+## Round 2 (branch lever-dirty3d, on combo3 6a99dea4) - engine A's real 3D-only changes
+
+### Root cause (combo3 log sd-1210-1958-combo3.log): the bounded form never saw a real case
+1. **whole3d is unreachable on Switch.** The whole3d plan keys on `!layer3d_same` (compose2d_deko3d.c, the
+   `whole3d[e]` line in the dispatch plan) but `p->layer3d` is empty in gameplay (display.c:1561-1567; the WANT_LAYER3D
+   want-bits are set only for the story Panels card, window_switch.c:684-688). Engine A's 3D reaches its picture through
+   raster3d (onescreen_switch.c:1025-1061), never through compose2d's 3D layer -- so `gpu2d_dirty3d` counted 0 bounded
+   composes everywhere and its passes never ran.
+2. **The census mislabel.** `why = two_d_same ? WHY_3D : same_why` counted the owed whole composes as the picture went
+   still (`same && khdays_dirty2d_owed()`), not 3D changes: in every window "only its 3D N" equals N at a still picture
+   exactly (99/61/81/79/71/85 at log lines 1299/5936/7843/8528/8930/9311 and their pairs) and N in place of the 3D-only
+   form. Genuine 3D-only changes counted 0 in all six windows.
+
+### What changed (no shader edits)
+- **Census truth:** WHY_STILL "at a still picture" is its own reason now (`why = same ? (idle ? WHY_STILL : WHY_SAME) :
+  (two_d_same ? WHY_3D : same_why)`); `two_d_same` is asked at whole_a too (the card's engine A whole). "only its 3D"
+  means the 3D again.
+- **The bounded form reaches the card's compose:** engine A's whole_a compose whose 2D is all the same (two_d_same) now
+  takes DIRTY2D_PART with the 3D's changed rectangle (khdays_gpu2d_dirty_rect3d's, 8-dot groups): the step's `part` gate
+  gains `clean_soft` (clean's tests without `once`, which only earns the dots pass's per-dot keeps), and the existing
+  whole3d dispatch bounds the pixels pass by gpu3d_u. Outside the rectangle every input is byte-identical (the 2D by
+  two_d_same, the 3D by the rectangle's own diff), so the kept pixels are exactly what the whole compose would write.
+  The step's run-state repays any wrong keep as for the other parts (dirty2d.h's contract: every-8th true whole, the owed
+  still-picture compose). Over 60% of the screen or any gate unmet: the whole compose as before (dirty3d_whole).
+- **Truthful counting:** the `gpu2d_dirty3d` census counts where the bounded form is actually taken (the plan's
+  use_dirty + gpu3d_on), not where the rectangle is computed -- `N composes bounded (M whole)` is bounded-vs-whole now.
+- **`gpu2d_dirty3d = off|on|ab`** (ab: on in odd 300-frame turns, gpu2d_dirty's pattern) for paired measurement.
+
+### "2D reused, 3D re-blended" verdict
+- The per-dot form is the provably-identical one and exists: compose2d.hlsl's bit-27 keep re-blends only each dot's
+  alpha/moved bits, keeping its pixels when they say the same. The whole-compose skip on an unchanged alpha+moved mask
+  is provable too but unreachable on Switch (step 1 above) -- formally rejected, not implemented.
+
+## Round 2 tests / build
+- tools/tests/gpu2d_dirty_test.sh: plain PASS (20 cases incl. the 3D-rect set), -DGPU2D_DIRTY_SABOTAGE FAILS, exit 1.
+- docker dry-run `ninja -n | grep -c 'dksh:'` = 0 (no shader touched); build once, tls-check/dksh-check PASS.
+
+## Round 2 next hardware test (settings.ini)
+    gpu2d_split = on
+    gpu2d_empty = on
+    gpu2d_dirty = ab
+    gpu2d_dirty3d = ab
+- One boot gives both levers' on/off 300-frame turns: the pairs show the bounded-vs-whole counts and the whole-compose
+  baseline times side by side. Look for: `gpu2d_dirty3d: N composes bounded (M whole)` with N > 0 at the story card
+  (the camera's move may push M up -- near-full rects compose whole); the census "at a still picture" count matching the
+  old windows' "only its 3D"; `gpu2d_dirty times, engine A` whole-kind ms falling on the on turns.

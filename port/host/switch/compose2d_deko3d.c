@@ -218,8 +218,10 @@ static unsigned dump_seq, dump_gap, dump_done; /* hd_2d_dump: the files' numbers
 static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path compose an engine -- its targets go to the card at the wait */
 
 /* hd_2d census: why an engine's image could not be reused whole, the first failed test of engine_same
- * (engine A's from the test that leaves the 3D out, two_d_same), counted per 300 composes */
-enum { WHY_SAME, WHY_SHAPE, WHY_3D, WHY_HD, WHY_BG_PAGES, WHY_OBJ_PAGES, WHY_OTHER_PAGES, WHY_HD_PAGES, WHY_BANDS,
+ * (engine A's from the test that leaves the 3D out, two_d_same), counted per 300 composes. WHY_STILL:
+ * the compose ran only because a true whole was owed as the picture went still (nothing changed --
+ * combo3 showed every "only its 3D" was one of these, so it is its own reason now, not WHY_3D) */
+enum { WHY_SAME, WHY_STILL, WHY_SHAPE, WHY_3D, WHY_HD, WHY_BG_PAGES, WHY_OBJ_PAGES, WHY_OTHER_PAGES, WHY_HD_PAGES, WHY_BANDS,
        WHY_DESC_HEAD, WHY_DESC_LAYERS, WHY_DESC_WINDOWS, WHY_DESC_SPRITES, WHY_DESC_REST, WHYS };
 static int same_why;
 static int same_hd_only; /* gpu2d_dirty: WHY_HD the first and ONLY failed test (shape, pages, bands and
@@ -1572,6 +1574,14 @@ static int gpu2d_dirty_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+static int gpu2d_dirty3d_on(void)
+{
+    /* gpu2d_dirty3d = ab: the 3D's rectangle bounding the 3D-only composes on in odd 300-frame turns
+     * (gpu2d_dirty's pattern, its turn bit 0), the whole composes in the even ones */
+    const int setting = khdays_switch_settings()->gpu2d_dirty3d;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* gpu2d_dirty: engine e's rectangle of dots this compose must write again (gpu2d_dirty.h) -- the
  * elements whose pictures changed, at both places -- found before made[e] becomes this compose's (as
  * dirty_prepare). The log's: partial composes and their rectangles' dots, per 300-compose window. */
@@ -1809,18 +1819,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
 
     layer3d_same = layer3d_valid && memcmp(layer3d_made, p->layer3d, SCREEN_BYTES) == 0;
     /* gpu2d_dirty3d: where the 3D layer changed (layer3d_made is still the compose before's here, it
-     * becomes this frame's below): a partial compose's 3D-only passes cover this rectangle alone when
-     * it is small enough, the rest of the screen keeping the compose before's dots and pixels */
+     * becomes this frame's below): the 3D-only composes cover this rectangle alone when it is small
+     * enough, the rest of the screen keeping the compose before's dots and pixels. Its census counts
+     * where the bounded form is actually taken (the dispatch plan below), not here: the log must say
+     * bounded vs whole truthfully */
     int dirty3d_whole = 1;
     KhdaysGpu2dDirtyRect dirty3d = {0, 0, 0, 0};
-    if (layer3d_valid && !layer3d_same && khdays_switch_settings()->gpu2d_dirty3d) {
+    if (layer3d_valid && !layer3d_same && gpu2d_dirty3d_on()) {
         dirty3d_whole = khdays_gpu2d_dirty_rect3d(layer3d_made, p->layer3d, &dirty3d);
-        if (dirty3d_whole) {
-            ++gpu_dirty3d_whole;
-        } else {
-            ++gpu_dirty3d_n;
-            gpu_dirty3d_area += (uint32_t)(dirty3d.x1 - dirty3d.x0) * (uint32_t)(dirty3d.y1 - dirty3d.y0);
-        }
     }
     for (int e = 0; e < 2; ++e) {
         desc_bytes[e] = write_desc(p, e, scale, quads_any);
@@ -1845,13 +1851,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             int why = same_why;
             const int hd_only = same_hd_only; /* gpu2d_dirty: the pictures the only reason (engine_same) */
             /* composed now: what it is made from kept, its description handed to the GPU */
-            if (e == 0 && !whole_a) {
+            if (e == 0) {
                 /* the 3D apart: its image would be reused whole but for layer3d (engine_same's
                  * test), and of that only each dot's alpha and moved bits can change what the
-                 * split form composes -- the dots' pass then skips the rest (part bit 27) */
+                 * split form composes -- the dots' pass then skips the rest (part bit 27); asked at
+                 * whole_a too now (the card's engine A whole): gpu2d_dirty3d's bounded form keys
+                 * on it there */
                 two_d_same = engine_same(p, e, desc_bytes[e], 1, scale);
-                why = two_d_same ? WHY_3D : same_why;
             }
+            /* the census's truth: a compose at a still picture (idle) is the true whole owed, not a
+             * change of the 3D (combo3: every "only its 3D" count was exactly that window's idle
+             * count -- 99 = 99, 61 = 61, 81 = 81, 79 = 79, 71 = 71, 85 = 85 -- so genuine 3D-only
+             * changes were 0; WHY_STILL names it, WHY_3D means the 3D again) */
+            why = same ? (idle[e] ? WHY_STILL : WHY_SAME) : (e == 0 && two_d_same ? WHY_3D : same_why);
             ++why_sum[e][why];
             dispatch |= 1u << e;
             *current |= 1u << e;
@@ -2311,7 +2323,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (!(dispatch & (1u << e))) {
                 continue; /* not composed: its pre and out stay as they were */
             }
-            const int clean = once && !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
+            /* clean's tests without `once`: gpu2d_dirty3d's bounded 3D-only form composes at whole_a
+             * too (once off there by design) and keeps the compose before's pixels outside the 3D's
+             * rectangle just as safely -- `once` only earns the dots pass's per-dot keeps */
+            const int clean_soft = !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
+            const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
              * before's, of the same 2D. A whole compose each REUSE_FULL_EVERY'th, and hd_2d_reuse's own
@@ -2346,8 +2362,32 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].x1 = gpu_rect[e].x1;
                     dirty_rect[e].y1 = gpu_rect[e].y1;
                 }
-                const KhdaysDirty2dStep step = {clean,        khdays_switch_settings()->hd_2d_reuse,
-                                                (dirty_on() || gpu_ok) && !use_scroll[e],   band_used[e],
+                /* gpu2d_dirty3d: engine A's 3D layer the only change left (two_d_same: every 2D input
+                 * byte-identical, the census's genuine WHY_3D) takes the bounded whole3d form: the
+                 * 3D's changed rectangle composes alone (khdays_gpu2d_dirty_rect3d's, its plan below
+                 * the whole3d passes), not the whole screen. Outside the rectangle every input is
+                 * byte-identical too (the 2D by two_d_same, the 3D by the rectangle's own diff), so
+                 * the kept pixels are exactly what the whole compose would write -- the "2D reused,
+                 * 3D re-blended" shortcut, provable at the rectangle's edge. This reaches the story
+                 * card's whole_a compose (engine A whole, its 3D in it, `once` off): it composed the
+                 * whole screen every frame its camera moved. The true whole composes owed (every 8th,
+                 * at a still picture) repay a wrong keep as for the other parts (khdays_dirty2d_step's
+                 * contract); over 60% of the screen or any test failing: the whole compose as before */
+                const int gpu3d_ok =
+                    gpu2d_dirty3d_on() && e == 0 && two_d_same && !layer3d_same && layer3d_valid &&
+                    !dirty3d_whole && dirty3d.x1 > dirty3d.x0 && dirty3d.y1 > dirty3d.y0 &&
+                    !use_scroll[e] && !idle[e] && !refresh_due && !band_used[e] && clean_soft;
+                if (gpu3d_ok) {
+                    dirty_why[e] = DIRTY2D_PART;
+                    dirty_rect[e].x0 = dirty3d.x0; /* the two rect types are their own (dirty2d.h's and
+                                                    * gpu2d_dirty.h's): fields, not a struct copy */
+                    dirty_rect[e].y0 = dirty3d.y0;
+                    dirty_rect[e].x1 = dirty3d.x1;
+                    dirty_rect[e].y1 = dirty3d.y1;
+                }
+                const KhdaysDirty2dStep step = {clean || gpu3d_ok, khdays_switch_settings()->hd_2d_reuse,
+                                                (dirty_on() || gpu_ok || gpu3d_ok) && !use_scroll[e],
+                                                band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
                                                 idle[e]};
@@ -2421,6 +2461,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                               (gpu3d_on[e] ? (uint32_t)(gpu3d_u[e].x0 / 8) | (uint32_t)(gpu3d_u[e].y0 / 8) << 12
                                            : origin);
                     memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                }
+                /* gpu2d_dirty3d's own census, counted where the bounded form is actually taken (the
+                 * log must say bounded vs whole truthfully): "bounded" the composes whose passes the
+                 * 3D's rectangle bounds (use_dirty's whole3d plan with gpu3d_on), "whole" every other
+                 * compose of an engine whose 3D changed (the >60% fallback and any gate unmet) */
+                if (gpu2d_dirty3d_on() && e == 0 && layer3d_valid && !layer3d_same) {
+                    if (use_dirty[e] && gpu3d_on[e]) {
+                        ++gpu_dirty3d_n;
+                        gpu_dirty3d_area +=
+                            (uint32_t)(dirty3d.x1 - dirty3d.x0) * (uint32_t)(dirty3d.y1 - dirty3d.y0);
+                    } else {
+                        ++gpu_dirty3d_whole;
+                    }
                 }
                 if (use_scroll[e]) {
                     /* gpu2d_scroll: the strips' dispatch shapes in AT_DIRTY's pages (hd_2d_dirty's
@@ -3494,7 +3547,9 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 ++ab_turn;
             }
             for (int e = 0; e < 2; ++e) {
-                static const char *const whys[WHYS] = {"reused whole", "new shape", "only its 3D", "HD pictures",
+                static const char *const whys[WHYS] = {"reused whole",
+                                                       "at a still picture",
+                                                       "new shape", "only its 3D", "HD pictures",
                                                        "BG pages", "OBJ pages", "ext/VRAM pages", "HD pages",
                                                        "bands", "desc head", "desc layers", "desc windows",
                                                        "desc sprites", "desc rest"};

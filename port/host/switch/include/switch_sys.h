@@ -313,11 +313,12 @@ typedef struct {
                              recomposed only the changed elements' rectangle (their old and new places: a moved or
                              vanished one ghosts otherwise), the rest of the screen keeping the compose before's
                              pixels (gpu2d_dirty.h/.c, compose2d_deko3d.c); ab: on in odd 300-frame turns; 0: off */
-    int gpu2d_dirty3d;    /* gpu2d (with gpu2d_split and gpu2d_dirty): a partial compose whose engine's 3D layer
-                             also changed (whole3d's passes) bounded by the 3D's changed rectangle (the differing
-                             pixels' bounding box, a dot round it: gpu2d_dirty.h/.c's khdays_gpu2d_dirty_rect3d)
-                             instead of the full-screen 3D-only dots pass and the full-grid pixels pass; over 60%
-                             of the screen the passes run whole as before; 1: on; 0: off */
+    int gpu2d_dirty3d;    /* gpu2d (with gpu2d_split and gpu2d_dirty): a compose whose engine's 3D layer
+                             also changed (whole3d's passes, and the whole_a compose whose 2D is all the
+                             same) bounded by the 3D's changed rectangle (the differing pixels' bounding
+                             box, a dot round it: gpu2d_dirty.h/.c's khdays_gpu2d_dirty_rect3d) instead of
+                             the full screen; over 60% of the screen it composes whole as before;
+                             ab: on in odd 300-frame turns; 1: on; 0: off */
     int gpu2d_scroll;     /* gpu2d: an engine whose only change is the BG scroll registers has its last composed
                              image moved by the delta (gpu2d_scroll.h's rule) and only the exposed edge strips
                              composed; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */

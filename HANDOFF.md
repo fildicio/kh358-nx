@@ -2,6 +2,43 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 10 Dec MORNING SUMMARY: five branches merged, QA-blessed, built and ON THE CARD -- what to test (read first)
+
+**The card (test-tex tip, tls-check + dksh-check 82 modules PASS, NRO cmp-verified, staged):**
+flags `gpu2d_quads = off` (LOCKED -- raster unproven), `hd_hw_tex2d = ab` (the 2D measurement),
+`gpu_skin_sample = on`, `gpu_skin_fast = ab`, `capture_fast = ab`, `pic_fold = ab`, `wake_first = ab`,
+`pic_buckets = on`, `pic_fast = on`, `hd_bc_align = off`, `gpu2d_pics = off`, `gpu_skinning = on`.
+
+**The play session (one run judges everything):**
+1. Regression by eye: HUD, tutorials (popups show AND close), pause menu, quit dialog -- must be
+   PERFECT (they are on the compute path; anything wrong = tell the architect immediately).
+2. `hd_hw_tex2d = ab` halves: look at hard edges / faint tile seams on the on halves (its known
+   look deltas: +/-1 channel); clean = it becomes `on` and the 2D's SSBO walk dies.
+3. Just play busy Twilight Town + a mission -- `step:`, `gaps:`, `phases:`, `pic:`, `hitch:` lines
+   measure everything else. Then bring the card back for the log read.
+
+**What landed overnight (all reviewed personally: tests + sabotages re-run on the architect
+machine; QA_REPORT additionally gives 5/5 checklist and 9/9 suites on the merged tree):**
+- **raster-pics (PICS_REPORT):** the raster 2D fault is in GPU realization below every host-provable
+  surface (225 fuzzed frames + corner invariant pixel-exact; both composes share input bytes).
+  `gpu2d_quads` STAYS OFF; `gpu2d_pics` is the Gate-5 A/B lever; the hardware bisect ladder
+  (`hd_2d_gl = 3..9`) with its STOP rule is the only route back. Also: vertex-stride restore fix,
+  `hd_2d_dump` element-record instrumentation.
+- **step-skin (SKIN_REPORT):** `gpu_skinning` works (23,457 draws offloaded, CPU saved 11.35 ms);
+  the 14.37 residual = `sk partial` crossing-triangle clip (~50%) + bookkeeping (~33%) + a
+  diagnostic spike. `gpu_skin_sample = on` kills the spike (worst step 44 -> ~34 ms);
+  `gpu_skin_fast` bit-identical (-0.3-0.8). Next levers named in the report.
+- **step-capture (CAPTURE_REPORT):** `capture_fast` replaces ~50 full 21k-poly list walks with one
+  sequence-token set (c3 marks 4.7 -> ~0.5-0.8) + dead-scan skips; staleness proven; expect
+  `step:` 32.56 -> ~28. Quote-include lesson in the report (host `-I` masks wrong relative paths).
+- **qa (QA_REPORT):** merges proven exact unions, 133/133 positional-init fields match, all 8 log
+  formats verified, no correctness bug; findings F1-F4 documented (F2: `gpu_skinning` has no
+  `settings:` echo -- verify from runtime lines).
+
+**After the log read:** if `hd_hw_tex2d` wins -> `on`; if `capture_fast`/`gpu_skin_fast`/`pic_fold`
+turns win -> `on`; then the frame math decides whether 30 FPS holds or the Gate-5 quads bisect
+becomes mandatory (the 2D's 19.4 ms is the last big cost on the compute path).
+
 ## 9 Dec (night, the push): four agents in parallel toward the morning; acceptance criteria inside (read first)
 
 **The night objectives (user's order: everything ready and functional by morning, no bugs):**

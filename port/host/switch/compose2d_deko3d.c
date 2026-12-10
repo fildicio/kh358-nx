@@ -30,6 +30,7 @@
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
+#include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -220,6 +221,8 @@ static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path com
 enum { WHY_SAME, WHY_SHAPE, WHY_3D, WHY_HD, WHY_BG_PAGES, WHY_OBJ_PAGES, WHY_OTHER_PAGES, WHY_HD_PAGES, WHY_BANDS,
        WHY_DESC_HEAD, WHY_DESC_LAYERS, WHY_DESC_WINDOWS, WHY_DESC_SPRITES, WHY_DESC_REST, WHYS };
 static int same_why;
+static int same_hd_only; /* gpu2d_dirty: WHY_HD the first and ONLY failed test (shape, pages, bands and
+                          * the description all the same: only the elements' pictures changed) */
 static uint32_t why_sum[2][WHYS];
 
 /* hd_2d census: the dots pass's verdicts (`pre`) copied out on two composes running every CENSUS_EVERY,
@@ -601,10 +604,16 @@ const DkShader *khdays_compose2d_quad_shader(int frag)
 
 /* What each engine's image was composed from: its description buffer, its pages' versions, the HD
  * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
+#define GPU2D_DIRTY_ELS 512u /* gpu2d_dirty: elements followed for the pictures' rectangle (past: whole) */
 static struct {
     int valid, scale;
     uint32_t bytes, hd_changes, hd_layout;
     uint64_t hd_fills; /* its elements' images' fills (elements_fills) */
+    uint32_t fills[GPU2D_DIRTY_ELS]; /* gpu2d_dirty: each element's picture's fills (khdays_hd_nx_fills) as
+                                      * this compose drew it -- the ones that changed are next compose's
+                                      * rectangle (khdays_gpu2d_dirty_rect's `was`) */
+    uint32_t fills_n;               /* its elements as this compose drew them (more than GPU2D_DIRTY_ELS of
+                                     * them: gpu2d_dirty_prepare falls back to the whole screen) */
     uint32_t pages[KHDAYS_FRAME_2D_PAGES];
     uint32_t hd_pages[KHDAYS_FRAME_HD2D_PAGES];
     uint8_t desc[DESC_ROOM];
@@ -1442,6 +1451,7 @@ static uint64_t elements_fills(const KhdaysFramePackage *p, int e)
  * buffer already in `built`, `bytes` long). */
 static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same, int scale)
 {
+    same_hd_only = 0;
     if (!made[e].valid || made[e].scale != scale || made[e].bytes != bytes) {
         same_why = WHY_SHAPE;
         return 0;
@@ -1451,28 +1461,35 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
         return 0;
     }
     int hd_used = p->desc2d[e][KD_ELEMENTS] != 0;
+    int hd_fail = 0;
     for (int k = 0; k < 2; ++k) {
         const int a = engine_areas[e][k];
         for (int n = 0; n < area[a].pages; ++n) {
             hd_used |= nx.hd_used[area[a].first + n];
         }
     }
-    /* the pictures moved: an element's image or an HD tile's may read others */
+    /* the pictures moved: an element's image or an HD tile's may read others. gpu2d_dirty: the failure
+     * does not return here -- the tests below still run (the census's first failed test stays WHY_HD),
+     * and only if all of them pass is this the pictures' alone (same_hd_only, their rectangle then) */
     if (hd_used && (khdays_switch_settings()->hd_2d_precise
                         ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
                         : made[e].hd_changes != khdays_hd_nx_changes())) {
         same_why = WHY_HD;
-        return 0;
+        hd_fail = 1;
     }
     for (int k = 0; k < 5; ++k) {
         const int a = engine_areas[e][k];
         for (int n = 0; n < area[a].pages; ++n) {
             if (made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n]) {
-                same_why = k == 0 ? WHY_BG_PAGES : k == 1 ? WHY_OBJ_PAGES : WHY_OTHER_PAGES;
+                if (!hd_fail) {
+                    same_why = k == 0 ? WHY_BG_PAGES : k == 1 ? WHY_OBJ_PAGES : WHY_OTHER_PAGES;
+                }
                 return 0;
             }
             if (a <= BOBJ && made[e].hd_pages[area[a].first + n] != p->hd2d_version[area[a].first + n]) {
-                same_why = WHY_HD_PAGES;
+                if (!hd_fail) {
+                    same_why = WHY_HD_PAGES;
+                }
                 return 0;
             }
         }
@@ -1485,7 +1502,9 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
      * elements show from neither the walk (they left it) nor the atlas (the head names none). */
     if (made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
         memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0) {
-        same_why = WHY_BANDS;
+        if (!hd_fail) {
+            same_why = WHY_BANDS;
+        }
         return 0;
     }
     if (memcmp(made[e].desc, built, bytes) != 0) {
@@ -1494,11 +1513,17 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
         while (w < bytes / 4u && was[w] == now[w]) {
             ++w;
         }
-        same_why = w < KD_LAYERS ? WHY_DESC_HEAD
-                   : w < KD_WINY ? WHY_DESC_LAYERS
-                   : w < KD_SPRITES ? WHY_DESC_WINDOWS
-                   : w < KD_SPRITES + 128u * KD_SPRITE_WORDS ? WHY_DESC_SPRITES
-                                                             : WHY_DESC_REST;
+        if (!hd_fail) {
+            same_why = w < KD_LAYERS ? WHY_DESC_HEAD
+                       : w < KD_WINY ? WHY_DESC_LAYERS
+                       : w < KD_SPRITES ? WHY_DESC_WINDOWS
+                       : w < KD_SPRITES + 128u * KD_SPRITE_WORDS ? WHY_DESC_SPRITES
+                                                                 : WHY_DESC_REST;
+        }
+        return 0;
+    }
+    if (hd_fail) { /* gpu2d_dirty: only the pictures changed -- the rectangle of their elements */
+        same_hd_only = 1;
         return 0;
     }
     same_why = WHY_SAME;
@@ -1524,6 +1549,22 @@ static int dirty_on(void)
 {
     return khdays_switch_settings()->hd_2d_dirty;
 }
+
+static int gpu2d_dirty_on(void)
+{
+    /* gpu2d_dirty = ab: the pictures' rectangles on in odd 300-frame turns (the ab levers' turn bit 0),
+     * the whole compose in the even ones -- each gpu2d window reads "on" or "off" and the pairs compare
+     * (the gpu2d line tags the window's mode; the timeline is the measurement) */
+    const int setting = khdays_switch_settings()->gpu2d_dirty;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* gpu2d_dirty: engine e's rectangle of dots this compose must write again (gpu2d_dirty.h) -- the
+ * elements whose pictures changed, at both places -- found before made[e] becomes this compose's (as
+ * dirty_prepare). The log's: partial composes and their rectangles' dots, per 300-compose window. */
+static int gpu_rect_ok[2];
+static KhdaysGpu2dDirtyRect gpu_rect[2];
+static uint32_t gpu_dirty_parts, gpu_dirty_area;
 
 /* The rectangle of engine e's dots this compose can change from its last one (made[e], before it is
  * overwritten), then the memories' copies brought up to this package. `bytes` is built's length. */
@@ -1596,6 +1637,45 @@ static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
     }
     snap[e].mem_ok = 1;
     snap[e].entries = entries;
+}
+
+/* gpu2d_dirty: the rectangle of engine e's dots this compose must write again (gpu2d_dirty.h), or 0:
+ * the whole screen. The elements as its last compose drew them (made[e].desc and the fills its pictures
+ * had then) and as this one will (built and their fills now), the changed ones' two places. Runs before
+ * made[e] becomes this compose's (as dirty_prepare); the pictures' fills are hd_2d_precise's to trust. */
+static int gpu_dirty_prepare(int e)
+{
+    static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
+    const uint32_t *const d = (const uint32_t *)built;
+    const uint32_t count = d[KD_ELEMENTS];
+    gpu_rect_ok[e] = 0;
+    if (!khdays_switch_settings()->hd_2d_precise || /* not trusting the fills' attribution */
+        made[e].fills_n != count || count > GPU2D_DIRTY_ELS || /* the snapshot covers every element */
+        made[e].hd_layout != khdays_hd_nx_layout()) { /* pictures moved: an image or a tile may read others */
+        return 0;
+    }
+    const uint32_t *const wr = (const uint32_t *)(made[e].desc + DESC_BYTES);
+    const uint32_t *const nr = (const uint32_t *)(built + DESC_BYTES);
+    for (uint32_t k = 0; k < count; ++k) {
+        was[k].image = wr[k * KE_WORDS + KE_IMAGE];
+        was[k].fills = made[e].fills[k];
+        memcpy(&was[k].x, &wr[k * KE_WORDS + KE_X], 4 * sizeof(float));
+        now[k].image = nr[k * KE_WORDS + KE_IMAGE];
+        now[k].fills = khdays_hd_nx_fills(nr[k * KE_WORDS + KE_IMAGE]);
+        memcpy(&now[k].x, &nr[k * KE_WORDS + KE_X], 4 * sizeof(float));
+    }
+    /* the layers' mosaic reads the dot at its block's corner: a change reaches the block's other dots */
+    int mosaic = 0;
+    if ((d[KD_MOSAIC] & 0x1f1fu) != 0u) {
+        for (int l = 0; l < 4; ++l) {
+            mosaic |= (d[KD_LAYERS + l * KD_LAYER_WORDS + KDL_KIND] & KDL_MOSAIC) != 0u;
+        }
+    }
+    if (khdays_gpu2d_dirty_rect(was, count, now, count, mosaic, &gpu_rect[e]) != 0) {
+        return 0;
+    }
+    gpu_rect_ok[e] = 1;
+    return 1;
 }
 
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
@@ -1672,6 +1752,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         } else if (want & (1u << e)) {
             int why = same_why;
+            const int hd_only = same_hd_only; /* gpu2d_dirty: the pictures the only reason (engine_same) */
             /* composed now: what it is made from kept, its description handed to the GPU */
             if (e == 0 && !whole_a) {
                 /* the 3D apart: its image would be reused whole but for layer3d (engine_same's
@@ -1686,12 +1767,21 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (dirty_on()) {
                 dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
             }
+            if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
+                gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
+            }
             made[e].valid = 1;
             made[e].scale = scale;
             made[e].bytes = desc_bytes[e];
             made[e].hd_changes = khdays_hd_nx_changes();
             made[e].hd_layout = khdays_hd_nx_layout();
             made[e].hd_fills = elements_fills(p, e);
+            /* gpu2d_dirty: the fills its elements' pictures have now -- the next compose's `was` */
+            made[e].fills_n = ((const uint32_t *)built)[KD_ELEMENTS];
+            for (uint32_t fk = 0; fk < made[e].fills_n && fk < GPU2D_DIRTY_ELS; ++fk) {
+                made[e].fills[fk] =
+                    khdays_hd_nx_fills(((const uint32_t *)(built + DESC_BYTES))[fk * KE_WORDS + KE_IMAGE]);
+            }
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
@@ -2132,8 +2222,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                      (hoist ? 4u : 0u) | (scr ? 8u : 0u) | (noel ? 16u : 0u) |
                                      (hd_any[e] ? 32u : 0u) | (text ? 64u : 0u) | (quads_any ? 128u : 0u);
                 Compose2dParams *dp = (Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u);
+                /* gpu2d_dirty: the pictures' rectangle composes in part as hd_2d_dirty's own does (the
+                 * same step's plan: a true whole compose every KHDAYS_DIRTY2D_FULL_EVERY'th, never in
+                 * hd_2d_reuse's whole compose, never with the bands' atlas or the quads in the image) */
+                const int gpu_ok = gpu_rect_ok[e] && clean && !band_used[e] && !idle[e];
+                if (gpu_ok) {
+                    dirty_why[e] = DIRTY2D_PART;
+                    dirty_rect[e].x0 = gpu_rect[e].x0;
+                    dirty_rect[e].y0 = gpu_rect[e].y0;
+                    dirty_rect[e].x1 = gpu_rect[e].x1;
+                    dirty_rect[e].y1 = gpu_rect[e].y1;
+                }
                 const KhdaysDirty2dStep step = {clean,        khdays_switch_settings()->hd_2d_reuse,
-                                                dirty_on(),   band_used[e],
+                                                dirty_on() || gpu_ok, band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u,
                                                 idle[e]};
@@ -2154,6 +2255,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 if (use_dirty[e]) {
                     const KhdaysDirty2dRect r = dirty_rect[e];
                     const int empty = r.x1 <= r.x0 || r.y1 <= r.y0;
+                    if (gpu_ok) { /* gpu2d_dirty: its own partial compose, the log's */
+                        ++gpu_dirty_parts;
+                        gpu_dirty_area += empty ? 0u : (uint32_t)(r.x1 - r.x0) * (uint32_t)(r.y1 - r.y0);
+                    }
                     const uint32_t origin = empty ? 0u : (uint32_t)(r.x0 / 8) | (uint32_t)(r.y0 / 8) << 12;
                     Compose2dParams cp = *(const Compose2dParams *)(fixed + AT_PARAMS + (size_t)(2 + e) * 0x100u);
                     whole3d[e] = e == 0 && !layer3d_same;
@@ -2986,6 +3091,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
                         gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off",
                         gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off");
+            if (khdays_switch_settings()->gpu2d_dirty) {
+                /* gpu2d_dirty's own: this window's mode (the ab turns at the boundary below, so every
+                 * partial compose above ran in one mode) and what its rectangles covered */
+                log_present("gpu2d_dirty ab: %s, %u partial composes, mean rect %.0f%% of screen",
+                            gpu2d_dirty_on() ? "on" : "off", gpu_dirty_parts,
+                            gpu_dirty_parts != 0u ? 100.0 * (double)gpu_dirty_area / (double)gpu_dirty_parts /
+                                                        (double)(W * H)
+                                                  : 0.0);
+                gpu_dirty_parts = gpu_dirty_area = 0u;
+            }
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
                 log_present("gpu2d: hd_2d_probe: those %s; elements per frame: engine A %.1f, B %.1f", kinds[probe_kind()],
@@ -2995,7 +3110,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
                 khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
-                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2) {
+                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
+                khdays_switch_settings()->gpu2d_dirty == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",

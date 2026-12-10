@@ -190,6 +190,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* probe_skip_rooms */
     0,   /* probe_skip_ds */
     0,   /* gpu2d_empty: every dot reading an HD tile or an element composed at each place, until the Switch times it */
+    0,   /* gpu2d_dirty: the whole screen composed again when only the elements' HD pictures changed, until the Switch times the rectangle */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
     0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
@@ -385,6 +386,7 @@ static const char settings_default_file[] =
     "probe_skip_rooms = off # with gpu3d_probe, diagnostic: on: the mods' static meshes (rooms, props) not drawn\n"
     "probe_skip_ds = off    # with gpu3d_probe, diagnostic: on: the game's own opaque DS polygons not drawn\n"
     "gpu2d_empty = off      # on (with gpu2d_split): a DS dot whose HD tiles and element images are clear under it is composed once, not at each of its places (the HUD's mostly clear full-screen frames made nearly every dot compose 4-9 times); the same picture; ab: on and off in turn every 300 frames (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
+    "gpu2d_dirty = off      # on (with gpu2d_split): a frame whose only change is its elements' HD pictures (the face's, the log's; the shape, pages and description the same) composes just the changed elements' rectangle at both their old and new places, the rest of the screen kept from the compose before (a moved or vanished element ghosts if its old place is left out; on a scene or text change the whole screen composes as before); ab: on in odd 300-frame turns (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
@@ -781,6 +783,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_empty);
         }
+    } else if (strcasecmp(key, "gpu2d_dirty") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_dirty = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_dirty);
+        }
     } else if (strcasecmp(key, "load_boost") == 0) {
         read_switch(key, value, &settings.load_boost);
     } else if (strcasecmp(key, "mod_weld") == 0) {
@@ -1048,8 +1056,9 @@ void khdays_switch_settings_load(void)
                     settings.gpu3d_probe ? "on" : "off", settings.probe_tiny_viewport ? "on" : "off",
                     settings.probe_flat_tex ? "on" : "off", settings.probe_skip_skinned ? "on" : "off",
                     settings.probe_skip_rooms ? "on" : "off", settings.probe_skip_ds ? "on" : "off");
-        log_present("settings: hd_bc_more=%s hd_hw_tex=%s", settings.hd_bc_more ? "on" : "off",
-                    settings.hd_hw_tex == 2 ? "ab" : settings.hd_hw_tex ? "on" : "off");
+        log_present("settings: hd_bc_more=%s hd_hw_tex=%s gpu2d_dirty=%s", settings.hd_bc_more ? "on" : "off",
+                    settings.hd_hw_tex == 2 ? "ab" : settings.hd_hw_tex ? "on" : "off",
+                    settings.gpu2d_dirty == 2 ? "ab" : settings.gpu2d_dirty ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
     }

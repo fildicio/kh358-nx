@@ -106,7 +106,8 @@ send`'s request build (the degenerate-row fill), and pose (3.31 ms, not yet deco
   it does not apply): **FAIL, exit 1**.
 - Regression: `gap_split_test`, `skin_needed_test`, `wake_first_test` all **PASS**.
 - Host compiles clean: `models.cpp`, `phases.c/.h`, `gpu_present.c`, `replay_game_stubs.cpp`.
-- Switch build: BUILD_RESULT_PLACEHOLDER
+- Switch build: **PASS** — `tls-check: PASS` (301 call sites), `dksh-check: PASS` (82 modules, all
+  headers sane), `bindings-check`/`diag-hooks-check` PASS, `Built build-switch/khdays.nro`.
 
 ## 5. settings.ini A/B instructions
 

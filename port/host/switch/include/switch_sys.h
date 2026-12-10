@@ -140,6 +140,10 @@ typedef struct {
                              the GPU rasterizer (the same raster backend) every frame its coverage allows;
                              ab: the quads and the per-pixel compose in turn every 300 frames, each timed;
                              off: the per-pixel compute emulation (the fallback, the same picture) */
+    int gpu2d_pics;   /* gpu2d_pics (quads2d_plan.h's khdays_quads2d_pics): the one-screen KES_PICTURE HUD
+                             picture's frames into the raster path: off (the default) keeps the quarantine
+                             (those frames stay on the per-pixel compose), on lifts it, ab lifts it in the
+                             quads path's own turn only -- the Gate-5 A/B lever (PICS_REPORT.md) */
     int hd_3d_ds_wrap;  /* native 3D: hd_3d_ds_lean's polygons that repeat (or clamp) both ways drawn by a variant
                            without the per-pixel wrap choice; ab: on and off in turn, timed */
     int hd_2d_drop;       /* hd_2d: the 2D at N too slow for the GPU composed at 1x until the scene is light */

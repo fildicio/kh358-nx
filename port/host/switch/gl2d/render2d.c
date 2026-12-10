@@ -408,6 +408,16 @@ int gl2d_render2d_elements(gl2d_ctx *ctx, const gl2d_render2d_inputs *in)
             float pos_y = (ey + cy) * (float)in->scale;
             float uv_x = cx * (float)iw / ew;
             float uv_y = cy * (float)ih / eh;
+#ifdef QUADS2D_SABOTAGE
+            /* the test's sabotage (tools/tests/quads2d_test.c's part 4 must catch it): the
+             * corners' x and y places transposed -- the placement/shear bug class (the folds
+             * read the flat words and would not see it: the corner words are their own check) */
+            {
+                const float swap = pos_x;
+                pos_x = pos_y;
+                pos_y = swap;
+            }
+#endif
             memcpy(&v[k * GL2D_EV_WORDS + GL2D_EV_POS_X], &pos_x, 4u);
             memcpy(&v[k * GL2D_EV_WORDS + GL2D_EV_POS_Y], &pos_y, 4u);
             memcpy(&v[k * GL2D_EV_WORDS + GL2D_EV_U], &uv_x, 4u);

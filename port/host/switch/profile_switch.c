@@ -185,6 +185,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_overlap: the CPU waits the last picture before the next frame's passes until the Switch times it */
     0,   /* dyn_res: the 3D always at hd_scale until the Switch shows the shrunk 3D right */
     31,  /* dyn_res_target: ms, under the 33.3 of 30 fps with room for the GPU's jitter */
+    10,  /* dyn_res_min: the 2.5x floor, as before, until the Switch shows 2.25x/2.0x right */
     0,   /* dyn_res_fsr: the shrunk 3D grown back bilinear */
     0,   /* gpu3d_probe: a diagnostic, off in play */
     0,   /* probe_tiny_viewport */
@@ -381,8 +382,9 @@ static const char settings_default_file[] =
     "hd_3d_probe = off      # test: ab: the 3D's pixels real, plain (vertex colour), without textures and with the DS's textures in turn every 300 frames, each timed in the log; off: real\n"
     "hd_pipeline = off      # on: the CPU prepares the next frame while the GPU still draws this one (test: faster?); off: one after the other\n"
     "gpu_overlap = off      # on (with hd_pipeline): the next frame's 2D and 3D are sent to the GPU while the last picture still draws (no GPU idle gap between frames; the same picture); off: the CPU waits the picture first\n"
-    "dyn_res = off          # on (with hd_3d): dynamic resolution for the 3D only: while the GPU's frame runs over dyn_res_target ms the 3D draws at 2.75x then 2.5x (never under 2.5x; hd_scale 3's 3x), back at hd_scale in calm places; the 2D (HUD, menus, text) always at hd_scale; off: the 3D always at hd_scale\n"
+    "dyn_res = off          # on (with hd_3d): dynamic resolution for the 3D only: while the GPU's frame runs over dyn_res_target ms the 3D draws at 2.75x then 2.5x and lower (never under dyn_res_min; hd_scale 3's 3x), back at hd_scale in calm places; the 2D (HUD, menus, text) always at hd_scale; off: the 3D always at hd_scale\n"
     "dyn_res_target = 31    # with dyn_res: the GPU's frame time aimed under, ms (33 is 30 fps)\n"
+    "dyn_res_min = 2.5      # with dyn_res: the lowest the 3D's scale may drop to (2.5, 2.25 or 2.0x the DS's), one step at a time while over dyn_res_target\n"
     "dyn_res_fsr = off      # with dyn_res: on: the shrunk 3D grown back with FSR 1 (EASU, sharper edges; the 3D only, never the 2D); off: bilinear\n"
     "gpu3d_probe = off      # diagnostic: on: every 5 s the log's gpu3d_probe lines: the 3D's GPU ms by draw group (rooms, skinned, DS, translucent, shadows, effects, pack) with their triangles, vertices and HD textures read; the 3D then waits the 2D (true timings), a little slower\n"
     "probe_tiny_viewport = off # with gpu3d_probe, diagnostic: on: the 3D draws into a 1x1 scissor (no pixels: what is left is the vertex/triangle cost; the picture breaks)\n"
@@ -458,6 +460,25 @@ static int read_switch(const char *key, const char *value, int *out)
     }
     log_present("settings: %s: \"%s\" should be on or off; the default is kept", key, value);
     return 0;
+}
+
+/* dyn_res_min: 2.5, 2.25 or 2.0 (a quarter DS pixel's step), kept in quarter DS pixels (10, 9, 8);
+ * anything else is said and the default kept. */
+static int read_quarters(const char *key, const char *value, int *out)
+{
+    char *end;
+    const double x = strtod(value, &end);
+    const long hundredths = (long)(x * 100.0 + 0.5);
+    if (end == value || *trim(end) != '\0') {
+        log_present("settings: %s: \"%s\" is not a number; the default is kept", key, value);
+        return 0;
+    }
+    if (hundredths != 200 && hundredths != 225 && hundredths != 250) {
+        log_present("settings: %s: \"%s\" is not 2.0, 2.25 or 2.5; the default is kept", key, value);
+        return 0;
+    }
+    *out = (int)(hundredths / 25);
+    return 1;
 }
 
 /* One line's key and value, given to the setting it names, the words matched without case as the
@@ -777,6 +798,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.dyn_res);
     } else if (strcasecmp(key, "dyn_res_target") == 0) {
         read_number(key, value, 16, 60, &settings.dyn_res_target);
+    } else if (strcasecmp(key, "dyn_res_min") == 0) {
+        read_quarters(key, value, &settings.dyn_res_min);
     } else if (strcasecmp(key, "dyn_res_fsr") == 0) {
         read_switch(key, value, &settings.dyn_res_fsr);
     } else if (strcasecmp(key, "gpu3d_probe") == 0) {
@@ -1054,7 +1077,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_split == 2 ? "ab" : settings.gpu2d_split ? "on" : "off",
                     settings.gpu2d_screen_rows == 2 ? "ab" : settings.gpu2d_screen_rows ? "on" : "off",
                     settings.gpu2d_hoists == 2 ? "ab" : settings.gpu2d_hoists ? "on" : "off");
-        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_fsr=%s gpu2d_empty=%s",
+        log_present("settings: hd_pic_split=%s hd_pic_fast=%s reuse2d=%s frame_interp=%s present60=%s shape_cache=%s piece_cache=%s key_cache=%s frame_gen=%s frame_gen_dump=%s frame_gen_lean=%s hd_bc=%s hd_pic_walk=%s gpu_skin_needed=%s hd_2d_dirty=%s hd_layer_bias=%s gpu_overlap=%s dyn_res=%s dyn_res_target=%d dyn_res_min=%.2f dyn_res_fsr=%s gpu2d_empty=%s",
                     settings.hd_pic_split == 2 ? "ab" : settings.hd_pic_split ? "on" : "off",
                     settings.hd_pic_fast == 2 ? "ab" : settings.hd_pic_fast ? "on" : "off",
                     settings.reuse2d ? "on" : "off", settings.frame_interp ? "on" : "off",
@@ -1065,7 +1088,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_bc ? "on" : "off", settings.hd_pic_walk ? "on" : "off",
                     settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
-                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_fsr ? "on" : "off",
+                    settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_min / 4.0,
+                    settings.dyn_res_fsr ? "on" : "off",
                     settings.gpu2d_empty == 2 ? "ab" : settings.gpu2d_empty ? "on" : "off");
         log_present("settings: gpu3d_probe=%s probe_tiny_viewport=%s probe_flat_tex=%s probe_skip_skinned=%s "
                     "probe_skip_rooms=%s probe_skip_ds=%s",

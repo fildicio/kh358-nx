@@ -9,11 +9,14 @@
 
 #include <stdint.h>
 
-/* The levels: the 3D's scale is hd_scale * KHDAYS_DYNRES_TWELFTHS[level] / 12 (3, 2.75, 2.5 at hd_scale 3), and
- * never under 2.5x the DS's (khdays_dynres_size's floor): the user's hard minimum. */
-#define KHDAYS_DYNRES_LEVELS 3
+/* The levels: the 3D's scale is hd_scale * KHDAYS_DYNRES_TWELFTHS[level] / 12 (3, 2.75, 2.5, 2.25, 2 at hd_scale
+ * 3), and never under dyn_res_min the DS's (settings.ini, khdays_dynres_size's floor): the user's hard minimum.
+ * Levels past dyn_res_min's are not stepped to (khdays_dynres_min_level) and their sizes clamp up to its floor. */
+#define KHDAYS_DYNRES_LEVELS 5
 extern const int KHDAYS_DYNRES_TWELFTHS[KHDAYS_DYNRES_LEVELS];
-#define KHDAYS_DYNRES_MIN_HALVES 5 /* 2.5x: the floor, in half DS pixels */
+/* dyn_res_min's setting value, in quarter DS pixels: KHDAYS_DYNRES_MIN_QUARTERS is the default floor 2.5x (as
+ * before the setting), the allowed ones 8 (2.0x), 9 (2.25x) and 10 (2.5x) */
+#define KHDAYS_DYNRES_MIN_QUARTERS 10
 
 /* The controller's timing, in measured frames (~30 a second) */
 #define KHDAYS_DYNRES_SETTLE 3      /* frames after a change not judged: drawn at the old level, in flight */
@@ -29,6 +32,7 @@ extern const int KHDAYS_DYNRES_TWELFTHS[KHDAYS_DYNRES_LEVELS];
 typedef struct KhdaysDynRes {
     double target_ms; /* the GPU frame span aimed under */
     int level;        /* 0: full scale */
+    int min_level;    /* the deepest level dyn_res_min allows at the scale init was given (khdays_dynres_min_level) */
     int over, under;  /* consecutive frames over the target, comfortably under it */
     int since;        /* measured frames since the last change */
     int raise_need;   /* frames under needed for a step up (grows when steps up are undone) */
@@ -36,23 +40,29 @@ typedef struct KhdaysDynRes {
     unsigned changes; /* level changes so far */
 } KhdaysDynRes;
 
-void khdays_dynres_init(KhdaysDynRes *d, double target_ms);
+/* The deepest level whose scale is still at least dyn_res_min's `min_quarters` quarter DS pixels at hd_scale
+ * `scale` (level 0, always allowed, when the full scale is under the floor: nothing may shrink), and at most
+ * the last level. */
+int khdays_dynres_min_level(int scale, int min_quarters);
+
+void khdays_dynres_init(KhdaysDynRes *d, double target_ms, int scale, int min_quarters);
 
 /* One measured frame: its GPU span (the first pass's start to the picture's end), its native 3D draws' GPU ms and
  * the level they were drawn at (-1: not shrinkable -- edge marking, a wireframe, the clear image -- or no native
- * draws). Returns the level for the next frames. */
+ * draws). Returns the level for the next frames: never under dyn_res_min's floor (min_level), one level a step. */
 int khdays_dynres_step(KhdaysDynRes *d, double span_ms, double draws_ms, int drawn_level);
 
 /* The pixels the draws cover at `level` for a side of `full` = `units` DS pixels x `scale` (the target's width or
- * height): hd_scale * twelfths / 12, rounded up, never under 2.5 units; `full` itself at level 0, or when the scale
- * is already 2.5x or less. */
-int khdays_dynres_size(int full, int units, int scale, int level);
+ * height): hd_scale * twelfths / 12, rounded up, never under dyn_res_min (`min_quarters` quarter DS pixels);
+ * `full` itself at level 0, or when the scale is already at or under the floor. */
+int khdays_dynres_size(int full, int units, int scale, int level, int min_quarters);
 
 /* native3d_pack_dyn.comp.glsl's mapping, the same float sums: target pixel `x` of `full` reads drawn pixel
  * `*nearest` of `drawn` (its attributes), and its colour mixes `*lo` and `*hi` by `*t` (bilinear). */
 void khdays_dynres_map(int x, int full, int drawn, int *nearest, int *lo, int *hi, float *t);
 
-/* The 3D's scale at `level` for hd_scale `scale`, in hundredths (the log's) */
-int khdays_dynres_scale_x100(int scale, int level);
+/* The 3D's scale at `level` for hd_scale `scale`, in hundredths (the log's), never under dyn_res_min's
+ * `min_quarters` quarter DS pixels (and never above `scale`) */
+int khdays_dynres_scale_x100(int scale, int level, int min_quarters);
 
 #endif

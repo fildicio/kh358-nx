@@ -46,14 +46,14 @@ static void check_sizes(void)
     for (int scale = 1; scale <= 6; ++scale) {
         for (int units = 192; units <= 480; ++units) {
             const int full = units * scale;
-            CHECK(khdays_dynres_size(full, units, scale, 0) == full, "level 0 not full");
+            CHECK(khdays_dynres_size(full, units, scale, 0, KHDAYS_DYNRES_MIN_QUARTERS) == full, "level 0 not full");
             for (int level = 1; level <= KHDAYS_DYNRES_LEVELS; ++level) {
-                const int s = khdays_dynres_size(full, units, scale, level);
+                const int s = khdays_dynres_size(full, units, scale, level, KHDAYS_DYNRES_MIN_QUARTERS);
                 CHECK(s <= full, "level %d larger than full (%d > %d)", level, s, full);
                 CHECK(s * 2 >= units * 5 || s == full, "scale %d units %d level %d: %d pixels, under 2.5x", scale,
                       units, level, s);
-                CHECK(khdays_dynres_scale_x100(scale, level) >= 250 || scale * 2 <= 5,
-                      "scale %d level %d said %d/100, under 2.5x", scale, level, khdays_dynres_scale_x100(scale, level));
+                CHECK(khdays_dynres_scale_x100(scale, level, KHDAYS_DYNRES_MIN_QUARTERS) >= 250 || scale * 2 <= 5,
+                      "scale %d level %d said %d/100, under 2.5x", scale, level, khdays_dynres_scale_x100(scale, level, KHDAYS_DYNRES_MIN_QUARTERS));
                 if (scale * 2 <= 5) {
                     CHECK(s == full, "scale %d already <= 2.5x shrunk", scale);
                 }
@@ -61,11 +61,12 @@ static void check_sizes(void)
         }
     }
     /* hd_scale 3, the 16:9 widened 3D (458 columns) and the DS's 192 rows: 2.75x and exactly 2.5x */
-    CHECK(khdays_dynres_size(458 * 3, 458, 3, 1) == (458 * 33 + 11) / 12, "3 -> 2.75x");
-    CHECK(khdays_dynres_size(458 * 3, 458, 3, 2) == 458 * 5 / 2, "3 -> 2.5x columns: %d",
-          khdays_dynres_size(458 * 3, 458, 3, 2));
-    CHECK(khdays_dynres_size(192 * 3, 192, 3, 2) == 480, "3 -> 2.5x rows: %d", khdays_dynres_size(576, 192, 3, 2));
-    CHECK(khdays_dynres_scale_x100(3, 2) == 250, "the floor level at hd_scale 3 is 2.5x");
+    CHECK(khdays_dynres_size(458 * 3, 458, 3, 1, KHDAYS_DYNRES_MIN_QUARTERS) == (458 * 33 + 11) / 12, "3 -> 2.75x");
+    CHECK(khdays_dynres_size(458 * 3, 458, 3, 2, KHDAYS_DYNRES_MIN_QUARTERS) == 458 * 5 / 2, "3 -> 2.5x columns: %d",
+          khdays_dynres_size(458 * 3, 458, 3, 2, KHDAYS_DYNRES_MIN_QUARTERS));
+    CHECK(khdays_dynres_size(192 * 3, 192, 3, 2, KHDAYS_DYNRES_MIN_QUARTERS) == 480, "3 -> 2.5x rows: %d",
+          khdays_dynres_size(576, 192, 3, 2, KHDAYS_DYNRES_MIN_QUARTERS));
+    CHECK(khdays_dynres_scale_x100(3, 2, KHDAYS_DYNRES_MIN_QUARTERS) == 250, "the floor level at hd_scale 3 is 2.5x");
 }
 
 static void check_mapping(void)
@@ -179,7 +180,7 @@ static void check_controller(void)
     const Model flat = {36.0, 1.0, 1.0};  /* over the target, but the draws are not the cost (2D bound) */
     srand(1234);
 
-    khdays_dynres_init(&d, 31.0);
+    khdays_dynres_init(&d, 31.0, 3, KHDAYS_DYNRES_MIN_QUARTERS);
     run(&d, &calm, 3000, 1, &r);
     CHECK(r.changes == 0 && d.level == 0, "calm left full scale (%d changes)", r.changes);
 
@@ -195,16 +196,16 @@ static void check_controller(void)
           r.first_at[0]);
     CHECK(r.changes == 2, "calm again: %d changes", r.changes);
 
-    khdays_dynres_init(&d, 31.0);
+    khdays_dynres_init(&d, 31.0, 3, KHDAYS_DYNRES_MIN_QUARTERS);
     run(&d, &edge, 9000, 1, &r);
     CHECK(r.changes <= 6, "the edge: %d changes in 5 minutes (flicker)", r.changes);
     CHECK(r.changes == 0 || r.min_gap >= KHDAYS_DYNRES_HOLD, "the edge: two changes %d frames apart", r.min_gap);
 
-    khdays_dynres_init(&d, 31.0);
+    khdays_dynres_init(&d, 31.0, 3, KHDAYS_DYNRES_MIN_QUARTERS);
     run(&d, &flat, 3000, 1, &r);
     CHECK(r.changes == 0, "2D bound: the 3D shrunk for nothing (%d changes)", r.changes);
 
-    khdays_dynres_init(&d, 31.0);
+    khdays_dynres_init(&d, 31.0, 3, KHDAYS_DYNRES_MIN_QUARTERS);
     run(&d, &busy, 3000, 0, &r);
     CHECK(r.changes == 0, "unshrinkable frames changed the level (%d)", r.changes);
 
@@ -212,7 +213,7 @@ static void check_controller(void)
         /* a wrong prediction: the draws say full scale costs ~1.3 ms more than 2.75x, it costs 7 (each step up
          * is undone): the raise wait doubles, so the changes stay few */
         int changes = 0, gap = 1 << 30, last = -1000;
-        khdays_dynres_init(&d, 31.0);
+        khdays_dynres_init(&d, 31.0, 3, KHDAYS_DYNRES_MIN_QUARTERS);
         for (int f = 0; f < 9000; ++f) {
             const int was = d.level;
             const double span = (d.level == 0 ? 34.0 : d.level == 1 ? 27.0 : 25.0) + 0.5 * frand();

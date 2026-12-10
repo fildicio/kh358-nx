@@ -532,6 +532,7 @@ static double collected_draws_ms, collected_pack_ms;
 static struct {
     uint64_t at;
     unsigned frames, applied, full_only, shrunk, pack_n, changes_at;
+    unsigned at_level[KHDAYS_DYNRES_LEVELS]; /* frames at each scale step (the log's) */
     double scale_sum, draws_sum, pack_sum, total_sum, span_sum;
     int scale_min, scale_max;
     unsigned total_n, span_n;
@@ -1139,13 +1140,16 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             }
             const int dyn_on = khdays_switch_settings()->dyn_res != 0 && scale > 1;
             if (dyn_on && !dyn_ready) {
-                khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target);
+                khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target, scale,
+                                   khdays_switch_settings()->dyn_res_min);
                 dyn_ready = 1;
             }
             if (dyn_on) {
                 dyn_scale = scale;
-                frame.dyn_width = khdays_dynres_size(frame.width, columns, scale, dyn.level);
-                frame.dyn_height = khdays_dynres_size(frame.height, H, scale, dyn.level);
+                frame.dyn_width = khdays_dynres_size(frame.width, columns, scale, dyn.level,
+                                                     khdays_switch_settings()->dyn_res_min);
+                frame.dyn_height =
+                    khdays_dynres_size(frame.height, H, scale, dyn.level, khdays_switch_settings()->dyn_res_min);
                 frame.dyn_fsr = khdays_switch_settings()->dyn_res_fsr ? 1u : 0u;
             }
             if (frame.hw_tex) {
@@ -1161,15 +1165,20 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             inflight_dyn_shrunk = khdays_native3d_nx_dyn_drawn();
             if (dyn_on) {
                 ++dyn_tally.frames;
+                ++dyn_tally.at_level[inflight_dyn_shrunk ? dyn.level : 0];
                 dyn_tally.full_only += khdays_native3d_nx_full_only() != 0;
                 /* a frame the controller can judge: its draws at the level asked, and a level 1 that shrinks them */
                 inflight_dyn = !khdays_native3d_nx_full_only() &&
-                                       khdays_dynres_size(frame.width, columns, scale, 1) < frame.width &&
+                                       khdays_dynres_size(frame.width, columns, scale, 1,
+                                                          khdays_switch_settings()->dyn_res_min) < frame.width &&
                                        (dyn.level == 0 || inflight_dyn_shrunk)
                                    ? dyn.level
                                    : -1;
                 {
-                    const int x100 = inflight_dyn_shrunk ? khdays_dynres_scale_x100(scale, dyn.level) : scale * 100;
+                    const int x100 =
+                        inflight_dyn_shrunk
+                            ? khdays_dynres_scale_x100(scale, dyn.level, khdays_switch_settings()->dyn_res_min)
+                            : scale * 100;
                     dyn_tally.scale_sum += x100;
                     dyn_tally.scale_min = dyn_tally.scale_min == 0 || x100 < dyn_tally.scale_min ? x100
                                                                                                   : dyn_tally.scale_min;
@@ -1279,17 +1288,26 @@ void khdays_raster3d_nx_dyn_step(double span_ms)
     if (armTicksToNs(now - dyn_tally.at) >= 5000000000ull && dyn_tally.frames != 0u) {
         const double n = (double)dyn_tally.frames;
         const unsigned tn = dyn_tally.total_n != 0u ? dyn_tally.total_n : 1u, sn = dyn_tally.span_n != 0u ? dyn_tally.span_n : 1u;
+        /* the frames at each scale step, up to dyn_res_min's floor ("2.90 12, 2.50 80") */
+        char steps[96];
+        size_t steps_at = 0;
+        steps[0] = '\0';
+        for (int l = 0; l <= dyn.min_level && steps_at + 20 < sizeof(steps); ++l) {
+            const int x100 = khdays_dynres_scale_x100(dyn_scale, l, khdays_switch_settings()->dyn_res_min);
+            steps_at += (size_t)snprintf(steps + steps_at, sizeof(steps) - steps_at, "%s%.2f %u", l ? ", " : "",
+                                         x100 / 100.0, dyn_tally.at_level[l]);
+        }
         log_present("dyn_res: scale mean %.2f min %.2f max %.2f (now %.2f), %u changes; 3D GPU ms mean %.1f p95 %.1f, "
                     "draws %.1f, pack %.2f%s; span mean %.1f p95 %.1f (target %.0f); shrunk %u of %u frames, "
-                    "full-only %u",
+                    "full-only %u; at %s",
                     dyn_tally.scale_sum / n / 100.0, dyn_tally.scale_min / 100.0, dyn_tally.scale_max / 100.0,
-                    khdays_dynres_scale_x100(dyn_scale, dyn.level) / 100.0,
+                    khdays_dynres_scale_x100(dyn_scale, dyn.level, khdays_switch_settings()->dyn_res_min) / 100.0,
                     dyn.changes - dyn_tally.changes_at, dyn_tally.total_sum / tn,
                     dyn_p95(dyn_tally.total, dyn_tally.total_n), dyn_tally.draws_sum / tn,
                     dyn_tally.pack_n ? dyn_tally.pack_sum / dyn_tally.pack_n : 0.0,
                     khdays_switch_settings()->dyn_res_fsr ? " (fsr)" : "", dyn_tally.span_sum / sn,
                     dyn_p95(dyn_tally.span, dyn_tally.span_n), dyn.target_ms, dyn_tally.applied, dyn_tally.frames,
-                    dyn_tally.full_only);
+                    dyn_tally.full_only, steps);
         const unsigned changes = dyn.changes;
         memset(&dyn_tally, 0, sizeof(dyn_tally));
         dyn_tally.at = now;

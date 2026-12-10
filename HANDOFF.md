@@ -2,6 +2,37 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 10 Dec MIDDAY: the morning log read + four branches merged (tests/lever/perf/compress) -- deploy pending, wip-lower still out
+
+**The morning play log (`logs/sd-1210-1034.log`) verdicts:** CPU step FIXED 32.6 -> ~7 ms
+(skin 14.4->0.5, capture 14.4->3.9); `pic_fold = on` wins (3.7 vs 5.2 ms); **`hd_hw_tex2d = ab`
+NEVER FIRED** (all 6 windows `off` -- the `++lever_turn` gate omitted it, so the A/B was wasted);
+2D 22.1 ms + picture 3.7-8.9 + 3D 13.0 = GPU span 33.2 ms, short 5-8 ms in busy moments. The
+pause gray bar + broken tutorials survived with `gpu2d_quads = off` -> pre-existing port bugs,
+NOT the raster path (the user's lower-screen theory is wip-lower's lead).
+
+**Merged to test-tex (`a496972a`), every test re-run personally by the architect:**
+- `wip-tests` -- the acceptance yardstick: accept_pause/accept_tutorial FAIL on today's code
+  (the screenshot defects as invariants; a fix is only "fixed" when they go green) +
+  accept_lever_test.py (L1 gate coverage / L2 flip / L3 log-vs-behavior).
+- `wip-lever` -- the root cause fixed: 11-flag literal gate (yardstick-enforced), hd_hw_tex2d
+  moved bit 3 -> bit 0 (300-frame flip), gl_on/raster_on de-conflated, per-window L3 log truths.
+- `wip-perf` -- gpu2d_pick.h: the variant pick as host-tested C; the gpu2d: lines say what RAN
+  + "asked but dropped". Verdicts: `gpu2d_screen_rows`/`gpu2d_hoists` are net LOSSES as on-states
+  (they drop empty-recovery and hw variants -- do not enable); 2D reaches ~10 ms only through
+  `hd_hw_tex2d = on`.
+- `wip-compress` -- `hd_565_image` (default off, ab): packed RGB565 sheets staged expanded so the
+  hardware sampler can cover them (coverage, not compression). Compression verdict: the walk is
+  latency/ALU-bound, BC-in-2D is shader-illegal -- bytes can't be squeezed further.
+- Semantic union the architect made: lever's gate + log-truth win; both tallies kept (took/main_pick);
+  khdays_gpu2d_turn_triggers gained gpu2d_pics (was a 10-term mirror of an 11-term gate -- the
+  model-would-lie class).
+
+**Pending:** wip-lower (the user's 2 bugs) still investigating; the integration build runs
+(log /tmp/khdays-merge-build.log); deploy after tls-check + dksh-check + Built; then the card
+re-measures `hd_hw_tex2d = ab` FOR REAL (16 windows: `gpu2d_split=on gpu2d_empty=on hd_hw_tex2d=ab`,
+plus `hd_565_image=on` per COMPRESS_REPORT). Never both 2D ab flags at once (gpu2d_quads stays off).
+
 ## 10 Dec MORNING SUMMARY: five branches merged, QA-blessed, built and ON THE CARD -- what to test (read first)
 
 **The card (test-tex tip, tls-check + dksh-check 82 modules PASS, NRO cmp-verified, staged):**

@@ -1,3 +1,53 @@
+# pic_fast fix — the 10 Dec hardware bisect: animated pictures' tiles off the slim (lever-pic)
+
+## The bug (bisect-proven) and what was checked
+With `pic_fast = on` the tutorial panel drew on the wrong screen (text overlapping/wrong on the lower screen,
+mission-complete mission details missing); `pic_fast = off` correct — same settings otherwise
+(`~/Desktop/khdays-port/logs/sd-1210-1903-dynres.log` vs `sd-1210-1907-fsr-nopicfast.log`). The screen-swap
+theory was traced end to end and **cleared with evidence**: the screen select is identical in both shaders
+(`lower ? lower2d : upper2d`; `onescreen_rest.comp.glsl:358` ≡ `onescreen.comp.glsl:7743–7748`, raw `KOF_LOWER`
+in both, text `which` 1/2 following it), the swap itself is resolved host-side **every frame** into the shared
+bindings and params (`onescreen_switch.c:1851` `image(upper)`/`image(upper ^ 1)`, `:1823` `a_upper`; one
+descriptor set written per draw, `onescreen_deko3d.c:713–722`), the slice arithmetic is contiguous
+(`back == front+middle+slim`), the Params structs are the proven `onescreen_walk.comp`'s word for word, the
+slim's `main()` is the walk's (`Params.split_full + z` its only difference), and `backdrop_at` matches the
+generated shader's non-animated ground sample exactly (`onescreen.comp.glsl:4076–4091`). Nothing is cached
+across a swap flip.
+
+## The actual divergence: the animated ground (a fuzz blind spot)
+`pic_fold` folds **animated** pictures' tiles into the buckets, and `85c682a3`'s contract says the slim must
+never see them — its `backdrop_at` comment: *"the backdrop picture or colour (never an animated one: the CPU
+keeps those frames off this shader)"*. For an animated picture the generated shader's ground is the **flat
+`Params.backdrop` word plus the piece windows** (`onescreen.comp.glsl:3923–4330`, `is_animated`); the slim's
+`backdrop_at` samples the picture bitmap **clamped** — the panel artwork smeared over the whole tile where the
+flat ground belongs: the panel where it is not (the bisect's wrong-screen symptom class), its text
+overlapping, the mission details' contrast gone. `pic_fast_test`/`pic_rest_test` cannot see it: the fuzz stubs
+`ko_x3d`/`ko_backdrop` and passes `at = 0` — exactly this blind spot. This is also the likely class of two of
+the three 9 Dec screenshot defects previously attributed to the 2D stream.
+
+## The fix (host only; no shader file touched)
+- `pic_fast.h` **rule (2)**: an animated picture's tile is never the slim's whatever its lists say —
+  `khdays_pic_rest_full(placed, animated)` routes it to the generated sub-bucket (piece walk and animated
+  ground both); `khdays_pic_fast_slim`'s guard fact updated to match ("what routing sends the slim is what the
+  guard lets it draw"). Rule (1) (piece guard) unchanged. `-DPIC_FAST_SABOTAGE` restores both bug classes.
+- `onescreen_deko3d.c`: `split_tiles` computes the picture's `animated` fact once and routes by it; the
+  `buckets:` log line now prints `rest N tiles a picture (slim N of them)` — hardware truth for what the slim
+  drew.
+
+## Tests (host, no game data, no GPU)
+- `tools/tests/pic_fast_test.c`: `test_swap_both_ways` — the bisect's reproduction: the animated picture's
+  tile must reach the generated sub-bucket with the swap set **both ways** (`a_upper` 0/1 × `KOF_LOWER` 0/1 ×
+  pieces × animated), the slim's share identical on every screen; `test_rest_full`/`test_slim` on the updated
+  signatures. Clean PASS; `-DPIC_FAST_SABOTAGE` FAILs 57 checks (exit 1).
+- `tools/tests/pic_rest_test.cpp`: PASS unchanged (200 000 texels); `pic_buckets_test.c`: PASS unchanged.
+
+## Build + honesty notes
+Dry run inside docker: 2 edges (`onescreen_deko3d.c.obj` + link), **0 dksh steps** (no shader touched).
+`tls-check` PASS, `dksh-check` PASS (81 modules), `bindings-check` PASS, `Built`; NRO `build-switch/khdays.nro`
+(52 494 392 bytes). Open: the logs' single `animated 1` unsplit picture is a counter anomaly identical in both
+runs (not the bug); hardware verification must show the symptom gone with `pic_fast = on` and `slim N` on the
+buckets line counting only piece-free static tiles.
+
 # pic_fast — the picture's piece-free rest tiles by a lean shader (lever-pic, on 54a32906)
 
 ## What changed (one new shader, the proven ones untouched)

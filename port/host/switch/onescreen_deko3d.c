@@ -88,6 +88,7 @@ static struct {
     uint32_t fold_pics; /* pic_fold: pictures the fold actually took (the log's state it ran at) */
     uint64_t split_tiles, split_lean_tiles; /* the timed pictures' tiles, and of them the plain ones */
     uint64_t split_walk_tiles;              /* hd_pic_walk: and the walked ones */
+    uint64_t split_slim_tiles;              /* pic_fast: of the rest, the slim shader's (the generated's the rest) */
     uint64_t why[KHDAYS_PIC_WHY_COUNT];     /* pic_buckets: the pictures the split drew or left out, with why */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
@@ -304,17 +305,18 @@ int khdays_onescreen_nx_idle(void)
             const char *const picfast_mode =
                 picfast == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : picfast ? "on" : "off";
             const char *const picfast_note = picfast != 0 && !nx.rest_ready ? " (its shader would not load)" : "";
-            char fold_s[40] = "", bucket_s[320] = "";
+            char fold_s[40] = "", bucket_s[384] = "";
             if (fold != 0) {
                 snprintf(fold_s, sizeof(fold_s), ", pic_fold %s",
                          khdays_pic_fold_says(fold, nx.pic_turn, nx.fold_pics));
             }
             if (khdays_pic_buckets_active(buckets, nx.pic_turn)) {
                 snprintf(bucket_s, sizeof(bucket_s),
-                         "; buckets: lean %.0f walk %.0f rest %.0f tiles a picture, %llu split,"
+                         "; buckets: lean %.0f walk %.0f rest %.0f tiles a picture (slim %.0f of them), %llu split,"
                          " %llu unsplit (off %llu, no lean %llu, no lists %llu, animated %llu)",
                          (double)nx.split_lean_tiles / 300.0, (double)nx.split_walk_tiles / 300.0,
                          (double)(nx.split_tiles - nx.split_lean_tiles - nx.split_walk_tiles) / 300.0,
+                         (double)nx.split_slim_tiles / 300.0,
                          (unsigned long long)nx.why[KHDAYS_PIC_WHY_SPLIT],
                          (unsigned long long)(nx.why[KHDAYS_PIC_WHY_OFF] + nx.why[KHDAYS_PIC_WHY_NO_LEAN] +
                                               nx.why[KHDAYS_PIC_WHY_NO_LISTS] + nx.why[KHDAYS_PIC_WHY_ANIMATED]),
@@ -344,6 +346,7 @@ int khdays_onescreen_nx_idle(void)
             nx.split_tiles = 0;
             nx.split_lean_tiles = 0;
             nx.split_walk_tiles = 0;
+            nx.split_slim_tiles = 0;
             memset(nx.why, 0, sizeof(nx.why));
             nx.ticks = 0;
             nx.pictures_timed = 0;
@@ -502,8 +505,9 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
  * onescreen_lean.comp, then the rest for onescreen.comp. Returns the words (tiles), *lean the plain ones.
  * `walk` (hd_pic_walk): between them the tiles whose every listed shape is of KO_WALK_FLAGS' class -- the field
  * HUD's shrunk, keyed, faded shapes -- for onescreen_walk.comp (ko_pixel_walk), *walked of them; a plain tile
- * stays the lean shader's. pic_fast: of the rest, the piece-free tiles the slim onescreen_rest.comp's (its
- * sub-bucket first), the tiles a piece can reach the generated shader's after them (pic_fast.h's rule). */
+ * stays the lean shader's. pic_fast: of the rest, the tiles only the generated shader can draw -- a piece can
+ * reach them or the picture animates (pic_fast.h's two rules) -- stay its sub-bucket after them; the slim
+ * onescreen_rest.comp takes the rest of the rest. */
 #define KOF_LOWER 0x1u
 /* hd_pic_walk: gfx/onescreen.h's KO_WALK_FLAGS (lower, mirror x/y, force, weight, dim) */
 #define KO_WALK_FLAGS (0x1u | 0x4u | 0x8u | 0x100u | 0x800u | 0x4000u)
@@ -514,9 +518,11 @@ static uint32_t split_room;
 
 static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x,
                             int walk, uint32_t *lean, uint32_t *walked, uint32_t *slim, uint32_t *full,
-                            int *slim_pieced)
+                            int *slim_needs_full)
 {
     const uint32_t tiles = (uint32_t)tiles_x * BIN_ROWS;
+    /* pic_fast.h's rule (2): the picture animates -- every rest tile of it is the generated shader's */
+    const int animated = params->backdrop_w != 0u && params->animated != 0u;
     const uint32_t *words = (const uint32_t *)one->shapes;
     uint32_t front = 0, back = tiles, middle = 0, high = tiles * 2u;
     if (tiles * 2u > split_room) {
@@ -529,7 +535,7 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
         split_words = grown;
         split_room = tiles * 2u;
     }
-    *slim_pieced = 0;
+    *slim_needs_full = 0;
     for (uint32_t t = 0; t < tiles; ++t) {
         const uint32_t count = bins[t + 1u] - bins[t];
         const uint32_t place = (t % (uint32_t)tiles_x) | ((t / (uint32_t)tiles_x) << 16);
@@ -548,10 +554,10 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
                 walks = (words[(size_t)bins[k] * KO_WORDS + KO_FLAGS] & ~KO_WALK_FLAGS) == 0u;
             }
         }
-        /* the bucket from the tile's shapes' class and the pieces that can reach it (pic_fold: a tile any
-         * piece can reach is the generated shader's -- only it walks pieces); the plain ones from the front,
-         * the walked and slim-rest ones staged past the lists' room, the piece rest from the back: within a
-         * slice the order is reversed or staged, which no texel sees */
+        /* the bucket from the tile's shapes' class and what the generated shader must draw over it (pic_fold:
+         * a tile any piece can reach is the generated shader's -- only it walks pieces); the plain ones from
+         * the front, the walked and slim-rest ones staged past the lists' room, the generated rest from the
+         * back: within a slice the order is reversed or staged, which no texel sees */
         const uint32_t placed = khdays_pic_placed(bins, tiles, t);
         switch (khdays_pic_bucket(placed, plain, walks)) {
         case KHDAYS_PIC_BUCKET_LEAN:
@@ -561,14 +567,15 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
             split_words[tiles + middle++] = place;
             break;
         default:
-            /* pic_fast's two rest sub-buckets (pic_fast.h): a tile a piece can reach is the generated
-             * shader's, the piece-free ones the slim's; the slim's fact for its guard checked from the
+            /* pic_fast's two rest sub-buckets (pic_fast.h): a tile the generated shader must draw -- a piece
+             * reaches it or the picture animates (its ground is the flat word and the piece windows) -- is
+             * its sub-bucket, the rest the slim's; the slim's guard fact checked from the picture and the
              * pieces themselves, not from where they were routed */
-            if (khdays_pic_rest_full(placed)) {
+            if (khdays_pic_rest_full(placed, animated)) {
                 split_words[--back] = place;
             } else {
-                if (placed != 0u) {
-                    *slim_pieced = 1;
+                if (placed != 0u || animated) {
+                    *slim_needs_full = 1;
                 }
                 split_words[--high] = place;
             }
@@ -602,17 +609,19 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     const int split_animated = params->backdrop_w != 0u && params->animated != 0u;
     const int fold = khdays_pic_fold_active(khdays_switch_settings()->pic_fold, nx.pic_turn);
     uint32_t split_lean = 0, split_walk = 0, split_slim = 0, split_rest_full = 0;
-    int rest_pieced = 0;
+    int rest_needs_full = 0;
     const uint32_t split_words_n =
         nx.lean_ready && bin_words != 0u && split_on && (!split_animated || fold)
             ? split_tiles(params, one, tiles_x, nx.walk_ready, &split_lean, &split_walk, &split_slim,
-                          &split_rest_full, &rest_pieced)
+                          &split_rest_full, &rest_needs_full)
             : 0u;
-    /* pic_fast: the slim rest shader's way this picture (pic_fast.h) -- never the tiles a piece can reach */
+    /* pic_fast: the slim rest shader's way this picture (pic_fast.h) -- never the tiles the generated shader
+     * must draw (a piece reaches them or the picture animates) */
     const int pic_slim =
         split_words_n != 0u &&
         khdays_pic_fast_slim(
-            khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready), rest_pieced);
+            khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready),
+            rest_needs_full);
     if (fold && split_animated && split_words_n != 0u) {
         ++nx.fold_pics; /* pic_fold's log truth (fbb24989): pictures the fold actually took -- its tag below
                          * says the state it ran at, not the ab knob's */
@@ -692,6 +701,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             nx.split_tiles += split_words_n;
             nx.split_lean_tiles += split_lean;
             nx.split_walk_tiles += split_walk;
+            nx.split_slim_tiles += pic_slim ? split_slim : 0u;
             ++nx.why[KHDAYS_PIC_WHY_SPLIT];
         } else {
             ++nx.why[khdays_pic_split_why(nx.lean_ready, bin_words != 0u, split_on, split_animated)];

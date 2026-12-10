@@ -235,6 +235,13 @@ typedef struct {
     int gpu_skin_chunks;  /* [graphics] gpu_skin_chunks: 1 (with gpu_skin_partial) a one-joint mesh's runs of
                              triangles whose box lies past a view side are left out before their corners are
                              placed (model_parts.h Mesh::chunks); 0: every corner placed */
+    int gpu_skin_sample;  /* [graphics] gpu_skin_sample: 0 the every-300th draw's throwaway CPU skin+clip
+                             diagnostic (models.cpp's sample) places a sampled mesh's every vertex, as it has
+                             always run; 1 at most KHDAYS_SKIN_SAMPLE_MAX of them, evenly spread
+                             (skin_sample.h); 2 ab: 1 in odd 300-draw sample events */
+    int gpu_skin_fast;    /* [graphics] gpu_skin_fast: 0 the per-vertex blend runs its reference alone; 1 a
+                             one-weight vertex takes the blend's single-weight fast path, bit for bit the
+                             reference's (skin_fast.h); 2 ab: 1 in odd 300-draw turns */
     int cull_frustum;     /* [graphics] cull_frustum: 1 a mod's meshes, their place-grouped cells and triangles left
                              out past the view's true sides plus kFrustumMargin and past its near plane
                              (model_parts.h CullFrustum); 0: past twice the view's sides only */

@@ -102,6 +102,15 @@ int khdays_host_gpu_skin_guard(void);
  * leaves out its runs of triangles whose box lies wholly past a view side before placing their vertices on the
  * CPU (model_parts.h Mesh::chunks). 0 everywhere but the Switch's settings. */
 int khdays_host_gpu_skin_chunks(void);
+/* [graphics] gpu_skin_sample (the Switch's, port/host/switch/skin_sample.h): 0 when the every-300th draw's
+ * throwaway CPU skin+clip diagnostic (models.cpp's sample) places a sampled mesh's every vertex, as it has
+ * always run, 1 when it places at most KHDAYS_SKIN_SAMPLE_MAX of them evenly spread, 2 ab (one way per
+ * 300-draw sample event, so the gpu_skinning: beats compare them). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_sample(void);
+/* [graphics] gpu_skin_fast (the Switch's, port/runtime/mods/skin_fast.h): 0 when the per-vertex blend runs
+ * its reference alone, 1 when a one-weight vertex takes the blend's single-weight fast path (bit for bit the
+ * reference's), 2 ab (one way per 300 model draws). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_fast(void);
 /* [graphics] cull_frustum (the Switch's): 1 when a mod's meshes, their place-grouped cells (model_parts.h
  * Mesh::cells) and triangles are left out past the view's true planes plus a small margin (model_parts.h
  * kFrustumMargin) and its near plane, instead of past twice the view's sides alone. 0 everywhere but the

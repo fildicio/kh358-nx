@@ -169,6 +169,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu_skin_static: a room's meshes skin on the CPU until the Switch tries the kernel on them */
     0,   /* gpu_skin_guard: triangles crossing the view's sides clipped on the CPU until the Switch tries it */
     0,   /* gpu_skin_chunks: every corner of a split mesh placed until the Switch tries the chunk boxes */
+    0,   /* gpu_skin_sample: the diagnostic samples every vertex of its mesh until the Switch times the thin one */
+    0,   /* gpu_skin_fast: the blend runs its reference alone until the Switch times the single-weight path */
     0,   /* cull_frustum: mod meshes left out past twice the view's sides until the Switch tries the true planes */
     0,   /* room_preload: each room built when the game first draws it, as before, until the Switch tries them ahead */
     0,   /* hd_pic_walk: the HUD's shrunk shapes take the full picture shader until the Switch times the lean walk */
@@ -331,6 +333,8 @@ static const char settings_default_file[] =
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
     "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"
+    "gpu_skin_sample = off  # on: the every-300th-draw diagnostic sample (what the GPU skinning saves the CPU: the `gpu_skinning:` line's estimate) places at most 384 of a mesh's vertices instead of all of them -- the same estimate per vertex, less spent on the frame it lands on; ab: on in odd 300-draw events; off: the whole mesh sampled, as always\n"
+    "gpu_skin_fast = off    # on: a vertex its rig gives one matrix takes the blend's single-weight path (the same bits, less work); ab: on in odd 300-draw turns; off: the blend as it has always run\n"
     "cull_frustum = off     # on: a mod's room pieces, their parts grouped by place and their triangles are left out when wholly off the screen (its true sides plus 10%) or behind the camera, before the GPU skins or draws them (the same picture, fewer triangles); off: only what lies past twice the screen's width or height\n"
     "gpu_skin_needed = off  # on (with gpu_skinning): the GPU skin kernel lights only the triangles that can be drawn (not facing away, not wholly off the screen), a smaller kernel; the same picture; off: every corner skinned and lit\n"
     "room_preload = off    # on: a world a mod replaces entered (Twilight Town), its other replaced rooms built on the worker one at a time before the game asks for them -- and, with room_prefetch, their PNGs beside a .kbc not opened at import either (the .kbc's own size stands; a re-staged PNG is no longer caught by the size check); off: each room built when the game first draws it\n"
@@ -846,6 +850,18 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu_skin_guard);
     } else if (strcasecmp(key, "gpu_skin_chunks") == 0) {
         read_switch(key, value, &settings.gpu_skin_chunks);
+    } else if (strcasecmp(key, "gpu_skin_sample") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu_skin_sample = 2; /* ab: one way per 300-draw sample event (skin_sample.h) */
+        } else {
+            read_switch(key, value, &settings.gpu_skin_sample);
+        }
+    } else if (strcasecmp(key, "gpu_skin_fast") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu_skin_fast = 2; /* ab: one way per 300 model draws (skin_fast.h) */
+        } else {
+            read_switch(key, value, &settings.gpu_skin_fast);
+        }
     } else if (strcasecmp(key, "cull_frustum") == 0) {
         read_switch(key, value, &settings.cull_frustum);
     } else if (strcasecmp(key, "room_preload") == 0) {

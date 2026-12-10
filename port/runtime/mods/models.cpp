@@ -5,6 +5,7 @@
 // animation (room_animation.cpp) by the game's frames, stopped while the game is paused.
 
 #include "model_parts.h"
+#include "skin_fast.h" // gpu_skin_fast: the blend's single-weight path (its reference lives there too)
 #include "../core/phases.h"
 #include "../core/split.h"
 
@@ -18,6 +19,7 @@
 #include "../kh2_enemies/shell.h"
 extern "C" {
 #include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
+#include "../../host/switch/skin_sample.h" // the every-300th draw's sample: how much of a mesh it places
 #include "../../gfx/character_shadow.h" // khdays_shadow_capturing (models.cpp's gpu_skin_translucent gate)
 #include "../core/clock.h"
 }
@@ -719,6 +721,11 @@ static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const
     hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
 }
 
+/* gpu_skin_fast's way this model draw (skin_fast.h fast_active): set at draw()'s top, before any of
+ * its blends run -- the split's helper-thread pieces read it while they work, and nothing writes it
+ * until the next draw */
+static bool skin_fast_on = false;
+
 /* One neutral vertex's place after its joints: the weight blend of skin_vertices below, in one place. The
  * translucent GPU-skinning key pass (draw() below) runs this alone for a mesh the kernel skins, and its
  * rows must be bit for bit what the CPU's skin would write -- a triangle's backface rule (its det) and its
@@ -727,34 +734,14 @@ static void skin_blend(const Mesh &mesh, const std::vector<Mat> &skin, const Mat
                        const khdays::assets::NeutralVertex &v, bool lit, std::array<float, 3> &p,
                        std::array<float, 3> &nrm)
 {
-    p = {0, 0, 0};
-    nrm = {0, 0, 0};
-    float total = 0.0F;
-    for (int w = 0; w < 4; ++w) {
-        const float weight = v.weights[static_cast<std::size_t>(w)];
-        if (weight <= 0.0F)
-            continue;
-        const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
-        const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
-        // a sky stays around the camera: turned with the room, not moved
-        const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
-        for (int c = 0; c < 3; ++c)
-            p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
-        if (lit) {
-            const auto n = vec(s, v.normal);
-            for (int c = 0; c < 3; ++c)
-                nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
-        }
-        total += weight;
-    }
-    if (total <= 0.0F) {
-        p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
-        if (lit)
-            nrm = vec(unskinned, v.normal);
-    } else if (std::fabs(total - 1.0F) > 1e-4F) {
-        for (int c = 0; c < 3; ++c)
-            p[static_cast<std::size_t>(c)] /= total;
-    }
+    // gpu_skin_fast (skin_fast.h): the single-weight path where it applies (this draw's way,
+    // skin_fast_on: set before the draw's splits run), the reference's very bits either way
+    if (skin_fast_on &&
+        khdays::skin_fast::blend_fast(mesh.sky != 0, skin.data(), skin.size(), unskinned, v.weights.data(),
+                                      v.joints.data(), v.position, v.normal, lit, p, nrm))
+        return;
+    khdays::skin_fast::blend_ref(mesh.sky != 0, skin.data(), skin.size(), unskinned, v.weights.data(), v.joints.data(),
+                                 v.position, v.normal, lit, p, nrm);
 }
 
 /* Its clip rows: the projection's four rows (models.cpp:489-492, skin.comp's own). Shared with the key
@@ -839,6 +826,7 @@ static void full_row_one(void *ctx, std::int32_t vertex)
 void draw(Model &m)
 {
     const unsigned long long pose_at = khdays_phase_start(); // KHDAYS_PROFILE (phases.h)
+    skin_fast_on = khdays::skin_fast::fast_active(khdays_host_gpu_skin_fast(), khdays_skin_sample_turn(m.draws));
     float pos[16], vecm[16], proj_f[16];
     khdays_g3d_matrices(pos, vecm, proj_f);
     DrawHeld *held_draw = nullptr;
@@ -1695,11 +1683,27 @@ void draw(Model &m)
             // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs
             // it on two threads: what the draw waited for is what was saved)
             if (m.draws % 300 == 0) {
+                const unsigned long long sk_sample_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_SAMPLE
                 const auto sampled = std::chrono::steady_clock::now();
-                place(0, mesh.vertices.size());
+                // skin_sample.h: whole (as the diagnostic has always run) or an evenly spread part
+                // of the mesh -- the estimate is per vertex either way (khdays_skin_nx_collect)
+                const int stride =
+                    khdays_skin_sample_stride(static_cast<int>(mesh.vertices.size()), khdays_host_gpu_skin_sample(),
+                                              khdays_skin_sample_turn(m.draws));
+                std::size_t placed = 0;
+                if (stride <= 1) {
+                    place(0, mesh.vertices.size());
+                    placed = mesh.vertices.size();
+                } else {
+                    for (std::size_t i = 0; i < mesh.vertices.size(); i += static_cast<std::size_t>(stride)) {
+                        place(i, i + 1);
+                        ++placed;
+                    }
+                }
                 khdays_host_gpu_skin_saved(
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - sampled).count(),
-                    static_cast<std::int32_t>(mesh.vertices.size()));
+                    static_cast<std::int32_t>(placed));
+                khdays_phase_end(KHDAYS_PHASE_SK_SAMPLE, sk_sample_at);
             }
             // each drawn triangle its three rows at the request's base (3 a triangle), one record each --
             // the ordinals the CPU's khdays_g3d_mod_polygon would take, and none for the ones

@@ -9,6 +9,8 @@
 
 #include <stdint.h>
 
+#include "lever.h" /* the ab levers' one turn helper: the off|on|ab truth table and turns */
+
 #define KHDAYS_PIC_TURN 300 /* ab: pictures a turn */
 
 /* The stamps block's 16-byte reports ({value, timestamp}, the timestamp the second word), by byte offset: the
@@ -29,14 +31,14 @@ static inline int khdays_pic_fast_active(int setting, int turn, int ready)
     (void)turn;
     return ready && setting != 0;
 #else
-    return ready && (setting == 1 || (setting == 2 && turn != 0));
+    return ready && khdays_lever_active(setting, turn);
 #endif
 }
 
 /* The turn after `pictures` pictures of this one: it flips every KHDAYS_PIC_TURN. */
 static inline int khdays_pic_next_turn(int turn, uint32_t pictures)
 {
-    return pictures == KHDAYS_PIC_TURN ? turn ^ 1 : turn;
+    return khdays_lever_next_turn(turn, pictures, KHDAYS_PIC_TURN);
 }
 
 /* pic_probe: the picture's GPU ticks split from its stamps block (as 64-bit words: the timestamp of the report at

@@ -30,6 +30,7 @@
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "quads2d_plan.h" /* gpu2d_quads: the lever's and the coverage rule's pure decisions */
+#include "lever.h"        /* the ab levers' one turn helper: the window word's table and truth table */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
@@ -95,26 +96,34 @@ static int rows_on(void)
 #define PROBE_NO_HD_TILES 2u
 #define PROBE_NO_SPRITES 3u
 static unsigned probe_turn;
-/* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
+/* The ab levers' turn word: 300 composes a turn, every flag whose *_on() reads a bit of it in the
+ * advance gate's term list at the window summary. The gate and these reads are parsed and
+ * cross-checked by tools/tests/accept_lever_test.py (L1 turn coverage, L2 flip, L3
+ * log-vs-behavior): a flag missing from the gate froze the word under it -- hd_hw_tex2d's
+ * never-firing failure (LEVER_REPORT.md) -- and the yardstick makes that class a test failure, not
+ * a lost play session. lever.h holds the one off|on|ab truth table every *_on() and per-flag
+ * header shares. Bit 0 flips every 300-compose window ("on and off in turn every 300 frames" as
+ * every bit-0 flag's settings.ini line promises), bit 1 is hd_2d_texcache's ("turns 2-3 of every
+ * 4"), bit 2 gpu2d_hoists' ("four on, four off", its own so it never turns with gpu2d_screen_rows). */
 static unsigned lever_turn;
 
 static int fast_on(void)
 {
     const int setting = khdays_switch_settings()->hd_2d_fast;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 
 static int texcache_on(void)
 {
     const int setting = khdays_switch_settings()->hd_2d_texcache;
-    return setting == 2 ? (int)((lever_turn >> 1) & 1u) : setting;
+    return khdays_lever_active(setting, (int)((lever_turn >> 1) & 1u));
 }
 static int split_on(void)
 {
     /* hd_2d_split = ab: the specialised composes on in odd 300-frame turns, the one big compose in the
      * even ones, the gpu2d timings the measurement (fast_on's pattern) */
     const int setting = khdays_switch_settings()->hd_2d_split;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 static int gpu2d_split_on(void)
 {
@@ -122,7 +131,7 @@ static int gpu2d_split_on(void)
      * turns, today's per-pixel compose in the even ones (split_on's pattern), the gpu2d timeline
      * the measurement */
     const int setting = khdays_switch_settings()->gpu2d_split;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 static int screen_rows_on(void)
 {
@@ -132,18 +141,18 @@ static int screen_rows_on(void)
      * that measures the masks is gpu2d_split = on, gpu2d_screen_rows = ab (the gpu2d line tags
      * each window's mode) */
     const int setting = khdays_switch_settings()->gpu2d_screen_rows;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 static int gpu2d_hoists_on(void)
 {
     /* gpu2d_hoists = ab: the walks' per-dot plans captured once per dot in four 300-frame turns,
-     * every place re-walking the dot in the four after them -- its own bit of lever_turn (bit 2), so
-     * it never turns with gpu2d_screen_rows (bit 0) and the two are timed apart: with both = ab the
+     * every place re-walking the dot in the four after them -- its own turn bit (bit 2), so it
+     * never turns with gpu2d_screen_rows (bit 0) and the two are timed apart: with both = ab the
      * eight windows cover all four combinations, each window's mode in the gpu2d line. (Bit 1 is
      * hd_2d_texcache's, never ab alongside this.) The pair that measures the hoists is
      * gpu2d_split = on, gpu2d_hoists = ab */
     const int setting = khdays_switch_settings()->gpu2d_hoists;
-    return setting == 2 ? (int)((lever_turn >> 2) & 1u) : setting;
+    return khdays_lever_active(setting, (int)((lever_turn >> 2) & 1u));
 }
 static int gpu2d_empty_on(void)
 {
@@ -152,32 +161,40 @@ static int gpu2d_empty_on(void)
      * on -- or turning with it -- leave it unused). The pair that measures it is gpu2d_split = on,
      * gpu2d_empty = ab, gpu2d_hoists and gpu2d_screen_rows off; the gpu2d line tags each window */
     const int setting = khdays_switch_settings()->gpu2d_empty;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 static int hd_hw_tex2d_on(void)
 {
     /* hd_hw_tex2d = ab: compose2d_split_empty_hw in odd 300-frame turns, compose2d_split_empty in the
-     * even ones (its own lever_turn bit, so it never turns with gpu2d_split / gpu2d_screen_rows /
-     * gpu2d_empty / hd_2d_gl -- the gpu2d line says which window ran). The pair that measures it is
-     * gpu2d_split = on, gpu2d_empty = on, hd_hw_tex2d = ab */
+     * even ones -- its settings.ini line's promise ("on and off in turn every 300 frames"), bit 0 of
+     * the turn word like gpu2d_quads (so never run both 2D ab flags at once: they turn on the same
+     * boundary and together only measure {on,on} vs {off,off}). The pre-fix code read bit 3 here (an
+     * eight-window period) AND the advance gate forgot the flag entirely -- with `hd_hw_tex2d = ab`
+     * alone the word never advanced and every window logged off (LEVER_REPORT.md's failure). The
+     * pair that measures it is gpu2d_split = on, gpu2d_empty = on, hd_hw_tex2d = ab */
     const int setting = khdays_switch_settings()->hd_hw_tex2d;
-    return setting == 2 ? (int)((lever_turn >> 3) & 1u) : setting;
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
 }
 static int gl_on(void)
 {
     /* hd_2d_gl = ab: the raster path in odd 300-frame turns, the per-pixel compose in the even ones,
      * the gpu2d timeline the measurement. The bands and the probe keep the compute (their frames'
      * elements draw twice over otherwise). = 8: the fault's own diagnosis -- the bisect ladder below
-     * cycles itself and the log names the stage it died in */
+     * cycles itself and the log names the stage it died in (modes 3..9 pass through as themselves,
+     * lever.h: always on, they are not an ab) */
     const int setting = khdays_switch_settings()->hd_2d_gl;
-    if (setting != 0) {
-        return setting == 2 ? (int)(lever_turn & 1u) : setting;
-    }
-    /* gpu2d_quads (the contract's own lever, quads2d_plan.h): the same raster take -- a frame's
-     * backgrounds, sprites and elements as textured quads -- under the plan's flag. off: the
-     * per-pixel compute compose (the fallback, the same picture); on: the quads path every frame
-     * khdays_gl2d_can's coverage allows; ab: the two in turn every 300 composes (lever_turn),
+    return khdays_lever_active(setting, (int)(lever_turn & 1u));
+}
+static int raster_on(void)
+{
+    /* the raster 2D take's master (the dispatch's own decision): hd_2d_gl's lever when that flag is
+     * set (it overrides), else gpu2d_quads' plan (quads2d_plan.h: the same raster take under the
+     * contract's own flag -- off: the per-pixel compute compose, the same picture; on: the quads
+     * path every frame khdays_gl2d_can's coverage allows; ab: the two in turn every 300 composes),
      * each timed in the gpu2d: line */
+    if (khdays_switch_settings()->hd_2d_gl != 0) {
+        return gl_on();
+    }
     return khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1);
 }
 static uint32_t probe_kind(void)
@@ -188,6 +205,15 @@ static uint32_t probe_kind(void)
     return khdays_switch_settings()->hd_2d_probe == 2 ? probe_turn & 3u : 0u;
 }
 static uint64_t element_sum[2]; /* the engines' elements over the timed frames */
+
+/* The gpu2d line's log truth (lever.h): its mode fields print the state the window RAN at -- the
+ * composes whose dispatch actually took each form -- never the lever's knob at some other time and
+ * never work prepared for a path that did not draw (the 9 Dec gpu2d_quads lesson). Marked per
+ * compose at the dispatch's pick, counted per window, reset at the summary. */
+enum { RAN_DOT, RAN_ROWS, RAN_HOISTS, RAN_EMPTY, RAN_HW, RAN_QUADS, RAN_FORMS };
+static uint32_t ran2d[RAN_FORMS]; /* composes this window that ran each form */
+static double quads_drew_sum, quads_kept_drew_sum; /* the raster path's own quads and kept elements */
+static uint32_t quads_drew_frames;                 /* frames the raster path composed */
 
 /* Fix 4's question (HANDOFF.md "2D as GPU quads"): could an element be drawn as a quad over the composed
  * picture and look the same? QUAD_SAFE: direct colour, in a BG layer's slot that nothing shows over -- no
@@ -2145,7 +2171,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
          * compose's OWN uploads (the CPU mirrors in `fixed' and the same GPU addresses), so nothing
          * is copied for it; the coverage rule keeps the rest on the compute path */
         int gl_done[2] = {0, 0};
-        if (gl_on() && probe_kind() == 0u && !band_used[0] && !band_used[1]) {
+        if (raster_on() && probe_kind() == 0u && !band_used[0] && !band_used[1]) {
             static int said;
             for (int e = 0; e < 2; ++e) {
                 const int b = e != 0;
@@ -2302,6 +2328,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
         int hw_dispatched = 0;
+        unsigned took = 0; /* the forms this compose ran (the gpu2d line's window tally, lever.h) */
         for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
             const int b = e != 0, dots = step == 0;
@@ -2309,11 +2336,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 continue;
             }
             if (gl_done[e]) {
+                took |= 1u << RAN_QUADS;
                 continue; /* the raster path composed this engine whole */
             }
             const int noel_pick = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
             const DkShader *pick[1] = {compose[0]};
             hw_dispatched |= hwtex && !noel_pick;
+            if (!noel_pick) { /* the forms the pick really dispatched (noel/plain replaced them) */
+                took |= dot != 0 ? 1u << RAN_DOT : 0u;
+                took |= scr != 0 ? 1u << RAN_ROWS : 0u;
+                took |= hoist != 0 ? 1u << RAN_HOISTS : 0u;
+                took |= empty != 0 ? 1u << RAN_EMPTY : 0u;
+                took |= hwtex != 0 ? 1u << RAN_HW : 0u;
+            }
             if (noel_pick) {
                 pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
                 {
@@ -2388,6 +2423,16 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         if (hw_dispatched) {
             khdays_hwtex_variant_frame(); /* hd_hw_tex2d: the log's composes of the last 300 */
+        }
+        for (int k = 0; k < RAN_FORMS; ++k) { /* the gpu2d line's tally: one count a compose a form */
+            ran2d[k] += (took >> k) & 1u;
+        }
+        if (khdays_lever_quads_counted(quads_any, gl_done[0] || gl_done[1])) {
+            /* the hd_2d_quads: line's own numbers -- what the raster path DREW, never the stream the
+             * compose built every frame (lever.h's log truth; the 9 Dec lie) */
+            quads_drew_sum += (double)(quads_made[0] + quads_made[1]);
+            quads_kept_drew_sum += (double)(quads_kept[0] + quads_kept[1]);
+            ++quads_drew_frames;
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         if (quads_any) {
@@ -3112,23 +3157,33 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         }
         if (++composed == 300) {
             khdays_switch_sys_log_clocks();
-            /* which gpu2d_split mode this 300-compose window ran: the ab levers turn only at this
-             * same boundary (lever_turn below, after this log), so every number above came from one
-             * mode -- ab windows read "on" or "off" and can be compared pair by pair */
+            /* which modes this 300-compose window RAN: each field is the state its form actually ran
+             * at (the dispatch's tally above), not the lever's knob -- a lever on whose form fell back
+             * reads "off" because its timings ARE the fallback's, and the lines below name the asks
+             * and counts. The ab levers turn only at this same boundary (lever_turn below, after this
+             * log), so every number above came from one mode -- ab windows pair off with on */
             log_present("gpu2d: the GPU's own time %.2f ms each at 1x (%u), %.2f at Nx (%u, the last at %dx): its dots "
-                        "pass %.2f, its pixels pass the rest (%u timed), gpu2d_split %s, gpu2d_screen_rows %s, "
-                        "gpu2d_hoists %s, gpu2d_empty %s, gpu2d_quads %s, hd_hw_tex2d %s",
+                        "pass %.2f, its pixels pass the rest (%u timed), hd_2d_split %s, hd_2d_gl %s, gpu2d_split %s, "
+                        "gpu2d_screen_rows %s, gpu2d_hoists %s, gpu2d_empty %s, gpu2d_quads %s, gpu2d_pics %s, "
+                        "hd_hw_tex2d %s",
                         composed > at_n ? (double)ticks[0] / 614400.0 / (double)(composed - at_n) : 0.0,
                         composed - at_n, at_n != 0 ? (double)ticks[1] / 614400.0 / (double)at_n : 0.0, at_n,
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
-                        gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off",
-                        gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off",
-                        khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1)
+                        split_on() ? "on" : "off",
+                        gl_on() && khdays_lever_ran(ran2d[RAN_QUADS]) ? "on" : "off",
+                        gpu2d_split_on() && khdays_lever_ran(ran2d[RAN_DOT]) ? "on" : "off",
+                        screen_rows_on() && khdays_lever_ran(ran2d[RAN_ROWS]) ? "on" : "off",
+                        gpu2d_hoists_on() && khdays_lever_ran(ran2d[RAN_HOISTS]) ? "on" : "off",
+                        gpu2d_empty_on() && khdays_lever_ran(ran2d[RAN_EMPTY]) ? "on" : "off",
+                        khdays_quads2d_active(khdays_switch_settings()->gpu2d_quads, (int)(lever_turn & 1u), 1) &&
+                                khdays_lever_ran(ran2d[RAN_QUADS])
                             ? "on"
                             : "off",
-                        nx.psplit_hw && hd_hw_tex2d_on() ? "on" : "off");
+                        khdays_quads2d_pics(khdays_switch_settings()->gpu2d_pics, (int)(lever_turn & 1u)) ? "on"
+                                                                                                            : "off",
+                        hd_hw_tex2d_on() && khdays_lever_ran(ran2d[RAN_HW]) ? "on" : "off");
             if (nx.psplit_hw) {
-                khdays_hwtex_log(hd_hw_tex2d_on());
+                khdays_hwtex_log(hd_hw_tex2d_on()); /* the asked state; the line pairs it with the ran count */
             }
             if (khdays_switch_settings()->hd_2d_probe == 2) {
                 static const char *const kinds[4] = {"real", "no elements", "no HD tiles", "no sprites"};
@@ -3138,17 +3193,21 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
-                khdays_switch_settings()->gpu2d_quads == 2 ||
+                khdays_switch_settings()->gpu2d_quads == 2 || khdays_switch_settings()->gpu2d_pics == 2 ||
                 khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
-                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2) {
+                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
+                khdays_switch_settings()->hd_hw_tex2d == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",
                                 fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
                                 (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 }
-                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
-                                 composes */
+                ++lever_turn; /* every 300 composes. The gate above lists EVERY flag whose *_on() reads
+                                 a bit of this word: the two are parsed and cross-checked by
+                                 tools/tests/accept_lever_test.py, because the pre-fix list forgot
+                                 hd_hw_tex2d and gpu2d_pics and their ab froze the word under them
+                                 (LEVER_REPORT.md's never-firing failure) */
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;
@@ -3157,7 +3216,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 }
                 log_present("gpu2d: quads: elements per frame %.1f: quad-safe %.1f (direct %.1f, indexed %.1f, the "
                             "fragment reads the palette); not: sprite slot %.1f, layer above %.1f, sprite above "
-                            "%.1f, blend %.1f, window %.1f, brightness %.1f",
+                            "%.1f, blend %.1f, window %.1f, brightness %.1f (classified every frame whatever the "
+                            "mode; what drew is in hd_2d_quads:)",
                             (double)all / 300.0, (double)(quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED]) / 300.0,
                             (double)quad_sum[QUAD_SAFE] / 300.0, (double)quad_sum[QUAD_INDEXED] / 300.0,
                             (double)quad_sum[QUAD_SPRITE_SLOT] / 300.0, (double)quad_sum[QUAD_LAYER_ABOVE] / 300.0,
@@ -3165,11 +3225,19 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             (double)quad_sum[QUAD_WINDOW] / 300.0, (double)quad_sum[QUAD_BRIGHTNESS] / 300.0);
             }
             if (quads_frames != 0u) {
-                log_present("gpu2d: hd_2d_quads: %.1f quads and %.1f elements kept in the compose a frame "
-                            "(%u frames)",
-                            quads_drawn_sum / (double)quads_frames, quads_kept_sum / (double)quads_frames, quads_frames);
+                /* log truth (lever.h): the raster path's own quads first -- what DREW -- then the
+                 * stream the compose built every frame (write_desc counts it whether or not the
+                 * raster path ran: the 9 Dec failure read those as "quads drew") */
+                log_present("gpu2d: hd_2d_quads: the raster path drew %.1f quads and %.1f elements kept in "
+                            "the compose a frame (%u of %u frames with a quad stream; it held %.1f and "
+                            "%.1f a frame)",
+                            quads_drew_frames != 0u ? quads_drew_sum / (double)quads_drew_frames : 0.0,
+                            quads_drew_frames != 0u ? quads_kept_drew_sum / (double)quads_drew_frames : 0.0,
+                            quads_drew_frames, quads_frames, quads_drawn_sum / (double)quads_frames,
+                            quads_kept_sum / (double)quads_frames);
                 quads_drawn_sum = quads_kept_sum = 0.0;
-                quads_frames = 0u;
+                quads_drew_sum = quads_kept_drew_sum = 0.0;
+                quads_frames = quads_drew_frames = 0u;
             }
             if (band_sum != 0u) {
                 log_present("gpu2d: bands: %.1f elements a frame drawn into their slots' band images, the "
@@ -3179,6 +3247,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 band_sum = 0;
             }
             memset(quad_sum, 0, sizeof(quad_sum));
+            memset(ran2d, 0, sizeof(ran2d));
             element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {
                 log_present("gpu2d: hd_2d_ab: those with hd_2d_once %s, hd_2d_rows %s", once_on() ? "on" : "off",

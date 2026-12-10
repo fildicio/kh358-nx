@@ -3,6 +3,7 @@
 #include "compose2d_hwtex.h"
 
 #include "hd_deko3d.h"
+#include "lever.h" /* the log-truth note: the state it ran at beside the state it was asked for */
 
 void log_present(const char *format, ...);
 
@@ -52,11 +53,14 @@ void khdays_hwtex_variant_frame(void)
     ++hw2d.took;
 }
 
-void khdays_hwtex_log(int on)
+void khdays_hwtex_log(int asked)
 {
+    /* log truth (lever.h): the state it RAN at (the variant's own count) beside the state it was
+     * asked for -- the pre-fix note said "the lever off or ab's off turn" whenever the count was 0,
+     * which blamed the lever for a turn that never moved (LEVER_REPORT.md's failure) */
     log_present("gpu2d: hd_hw_tex2d: the variant took %u composes of the last 300; its last ask had "
                 "%u of the card's pictures as images, %.1f of the %u MB image block%s",
                 hw2d.took, hw2d.images, (double)khdays_hd_nx_images_used() / 1048576.0,
-                khdays_hd_nx_images_room() >> 20, on ? "" : "; the lever off or ab's off turn all window");
+                khdays_hd_nx_images_room() >> 20, khdays_lever_ran_note(asked, hw2d.took));
     hw2d.took = 0u;
 }

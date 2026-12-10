@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "../../gfx/frame.h" /* the desc's own words: the coverage rule's layer kinds */
+#include "lever.h"           /* the ab levers' one turn helper: the off|on|ab truth table and turns */
 
 #define KHDAYS_QUADS_TURN 300 /* ab: composes (frames) a turn */
 
@@ -29,7 +30,7 @@ static inline int khdays_quads2d_active(int setting, int turn, int ready)
     (void)turn;
     return ready && setting != 0;
 #else
-    return ready && (setting == 1 || (setting == 2 && turn != 0));
+    return ready && khdays_lever_active(setting, turn);
 #endif
 }
 
@@ -37,7 +38,7 @@ static inline int khdays_quads2d_active(int setting, int turn, int ready)
  * deko3d.c's lever_turn flips on the same boundary, every 300 composes). */
 static inline int khdays_quads2d_next_turn(int turn, uint32_t composes)
 {
-    return composes == KHDAYS_QUADS_TURN ? turn ^ 1 : turn;
+    return khdays_lever_next_turn(turn, composes, KHDAYS_QUADS_TURN);
 }
 
 /* gpu2d_pics (settings.ini `gpu2d_pics = off|on|ab`, default off): whether a one-screen KES_PICTURE
@@ -54,7 +55,7 @@ static inline int khdays_quads2d_pics(int setting, int turn)
     (void)turn;
     return setting != 0;
 #else
-    return setting == 1 || (setting == 2 && turn != 0);
+    return khdays_lever_active(setting, turn);
 #endif
 }
 

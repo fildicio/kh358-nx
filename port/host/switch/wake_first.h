@@ -17,6 +17,8 @@
 
 #include <stdint.h>
 
+#include "lever.h" /* the ab levers' one turn helper: the off|on|ab truth table and turns */
+
 #define KHDAYS_WAKE_TURN 300 /* an ab turn's composed frames (the beats' window) */
 
 /* wake_first's way for this frame: 0 off, 1 on, 2 ab (`turn` this turn's: 1 on). */
@@ -26,14 +28,14 @@ static inline int khdays_wake_first_active(int setting, int turn)
     (void)turn;
     return setting != 0;
 #else
-    return setting == 1 || (setting == 2 && turn != 0);
+    return khdays_lever_active(setting, turn);
 #endif
 }
 
 /* The turn after `frames` frames of this one: it flips every KHDAYS_WAKE_TURN. */
 static inline int khdays_wake_next_turn(int turn, uint32_t frames)
 {
-    return frames == KHDAYS_WAKE_TURN ? turn ^ 1 : turn;
+    return khdays_lever_next_turn(turn, frames, KHDAYS_WAKE_TURN);
 }
 
 #endif

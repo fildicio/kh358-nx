@@ -85,6 +85,7 @@ static struct {
     uint32_t backdrop_sample;
     uint64_t ticks;
     uint32_t pictures_timed;
+    uint32_t fold_pics; /* pic_fold: pictures the fold actually took (the log's state it ran at) */
     uint64_t split_tiles, split_lean_tiles; /* the timed pictures' tiles, and of them the plain ones */
     uint64_t split_walk_tiles;              /* hd_pic_walk: and the walked ones */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
@@ -358,7 +359,7 @@ int khdays_onescreen_nx_idle(void)
                 }
                 if (pic_fold != 0) {
                     snprintf(fold_s, sizeof(fold_s), ", pic_fold %s",
-                             pic_fold == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : "on");
+                             pic_fold == 2 ? (nx.fold_pics != 0u ? "ab: on" : "ab: off") : "on");
                 }
                 if (khdays_pic_buckets_active(pic_buckets, nx.pic_turn)) {
                     char rates[96] = "";
@@ -409,6 +410,7 @@ int khdays_onescreen_nx_idle(void)
             }
             nx.split_turn ^= 1;
             nx.fast_turn ^= 1;
+            nx.fold_pics = 0;
             nx.split_tiles = 0;
             nx.split_lean_tiles = 0;
             nx.split_walk_tiles = 0;
@@ -652,6 +654,10 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         nx.lean_ready && bin_words != 0u && split_on && !split_animated
             ? split_tiles(params, one, tiles_x, nx.walk_ready && !fold, &split_lean, &split_walk)
             : 0u;
+    if (fold != 0 && nx.walk_ready && split_words_n != 0u) {
+        ++nx.fold_pics; /* pic_fold's log truth (lever.h): pictures the fold actually took -- its tag
+                         * below says the state it RAN at, not the ab knob's */
+    }
     const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u;
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
     const uint32_t piece_bytes = (uint32_t)(one->pieces != NULL ? one->piece_count : 0) * PIECE_BYTES;

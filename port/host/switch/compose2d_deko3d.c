@@ -31,6 +31,7 @@
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "quads2d_plan.h" /* gpu2d_quads: the lever's and the coverage rule's pure decisions */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
+#include "gpu2d_pick.h"    /* the variant pick, its ab turns and its window tally (PERF_REPORT) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -98,6 +99,12 @@ static unsigned probe_turn;
 /* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
 static unsigned lever_turn;
 
+/* the picks tally (gpu2d_pick.h): what the main dispatch RAN this window, and what was asked but
+ * dropped by the family's exclusivity (hoists or screen rows on replacing the empty variant and
+ * hd_hw_tex2d's) -- said in the gpu2d: line, so its echoes of the asks are never read as what ran */
+static KhdaysGpu2dWindow gpu2d_picks;
+static uint32_t gpu2d_drops[2]; /* [0] gpu2d_empty, [1] hd_hw_tex2d: asked, not run (composes) */
+
 static int fast_on(void)
 {
     const int setting = khdays_switch_settings()->hd_2d_fast;
@@ -156,10 +163,12 @@ static int gpu2d_empty_on(void)
 }
 static int hd_hw_tex2d_on(void)
 {
-    /* hd_hw_tex2d = ab: compose2d_split_empty_hw in odd 300-frame turns, compose2d_split_empty in the
-     * even ones (its own lever_turn bit, so it never turns with gpu2d_split / gpu2d_screen_rows /
-     * gpu2d_empty / hd_2d_gl -- the gpu2d line says which window ran). The pair that measures it is
-     * gpu2d_split = on, gpu2d_empty = on, hd_hw_tex2d = ab */
+    /* hd_hw_tex2d = ab: compose2d_split_empty_hw in one state's 300-frame turns, compose2d_split_empty
+     * in the other (its own lever_turn bit -- bit 3, which flips every EIGHT windows: eight turns of
+     * one state, eight of the other per sixteen, the A/B pairs eight apart, same scene position; so a
+     * short session's first eight windows are all one state even with the turn fixed). The pair that
+     * measures it is gpu2d_split = on, gpu2d_empty = on, hd_hw_tex2d = ab -- sixteen windows; the
+     * gpu2d line's picks say which variant ran each window */
     const int setting = khdays_switch_settings()->hd_hw_tex2d;
     return setting == 2 ? (int)((lever_turn >> 3) & 1u) : setting;
 }
@@ -1134,7 +1143,8 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
 {
     uint8_t *const out = built;
     const uint32_t count = p->elements[e].records != NULL ? p->elements[e].count : 0u;
-    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = rows_on(), scr = screen_rows_on();
+    const int left = p->desc2d[e][KD_LEFT_OUT] != 0, rows = rows_on(),
+               scr = khdays_gpu2d_rows_masks(screen_rows_on()); /* the masks whenever a rows pick can run */
     uint32_t n = 0, desc[KHDAYS_DESC_WORDS];
     if (DESC_BYTES + count * KE_WORDS * 4u + (left ? (KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS) * 4u : 0u) +
             (rows || scr ? (ROW_WORDS + (scr ? 192u * 2u * (uint32_t)scale : 0u)) * 4u : 0u) >
@@ -1933,32 +1943,56 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     {
         const int texels = hd_texels_ready() && texcache_on(); /* hd_2d_texcache */
         /* gpu2d_split: the one big compose as compose2d_split (its pixels pass one DS dot a thread,
-         * today's per-pixel compose where the specialised ones take the frame instead) */
-        const int dot = nx.psplit && gpu2d_split_on() && nx.dump == NULL && probe_kind() == 0u;
-        /* gpu2d_screen_rows: the split compose's screen-rows variant (its masks written whenever the
-         * lever is on -- write_desc -- so the variant never reads stale words) */
-        const int hoist = dot && nx.psplit_hoists && gpu2d_hoists_on();
-        const int scr = dot && (hoist ? nx.psplit_hoists_rows : nx.psplit_rows) && screen_rows_on();
-        /* gpu2d_empty: the plain split compose only (its summaries are in the HD buffer it reads) */
-        const int empty = dot && !hoist && !scr && !texels && nx.psplit_empty && gpu2d_empty_on();
+         * today's per-pixel compose where the specialised ones take the frame instead). The pick is
+         * gpu2d_pick.h's (host-tested, tools/tests/perf_pick_test.c): hoists or screen rows on
+         * REPLACE the empty variant and hd_hw_tex2d's with them (no combined .dksh), so the tally
+         * below records what RAN and what was asked but dropped -- the echoes in the gpu2d: line are
+         * the asks */
+        KhdaysGpu2dPick pk;
+        int hwtex = 0;
+        int asked = 0;
+        int variant;
+        pk.dot = nx.psplit && gpu2d_split_on() && nx.dump == NULL && probe_kind() == 0u;
+        pk.hoists = gpu2d_hoists_on();
+        pk.scr = screen_rows_on();
+        pk.empty = gpu2d_empty_on();
+        pk.hw = hd_hw_tex2d_on();
+        pk.have_hoists = nx.psplit_hoists;
+        pk.have_rows = nx.psplit_rows;
+        pk.have_hoists_rows = nx.psplit_hoists_rows;
+        pk.have_empty = nx.psplit_empty;
+        pk.have_hw = nx.psplit_hw;
+        pk.texels = texels;
         /* hd_hw_tex2d: the sampled variant of the empty pick (hd_deko3d.c's images, compose2d_hwtex.c's
          * asks). The asks run here -- the frame's khdays_hd_nx_sync is done, and the compose's submit
          * precedes the 3D's in a wall-frame, so the asks' copies land in this list, this queue. The
-         * module off or out of memory: the empty variant, exactly as before */
-        int hwtex = 0;
-        if (empty && nx.psplit_hw && hd_hw_tex2d_on()) {
+         * ask runs exactly where it always did (the pick wanting the hw variant), and the module off
+         * or out of memory: the empty variant, exactly as before */
+        pk.hw_ready = 1;
+        if (khdays_gpu2d_pick(&pk) == KHDAYS_GPU2D_PICK_HW) {
             uint32_t with_image;
             hwtex = khdays_hwtex_ask(&with_image) ? 1 : 0;
+            asked = 1;
         }
+        pk.hw_ready = hwtex;
+        variant = khdays_gpu2d_pick(&pk);
+        /* the chain's words where later code sizes a dispatch or signs the reuse cache: the pick is
+         * their single source (dot: the split family's thread is a DS dot; hoist/scr: its plans or
+         * masks) */
+        const int dot = variant != KHDAYS_GPU2D_PICK_OTHER;
+        const int hoist = variant == KHDAYS_GPU2D_PICK_HOISTS || variant == KHDAYS_GPU2D_PICK_HOISTS_ROWS;
+        const int scr = variant == KHDAYS_GPU2D_PICK_ROWS || variant == KHDAYS_GPU2D_PICK_HOISTS_ROWS;
         const DkShader *compose[] = {
-            hwtex ? &nx.compose_split_hw
-            : empty ? &nx.compose_split_empty
-            : hoist ? (scr ? (texels ? &nx.compose_split_hoists_rows_tex : &nx.compose_split_hoists_rows)
-                         : (texels ? &nx.compose_split_hoists_tex : &nx.compose_split_hoists))
-                  : scr ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
-                        : dot ? (texels ? &nx.compose_split_tex : &nx.compose_split)
-                              : texels ? &nx.compose_tex
-                                       : &nx.compose};
+            variant == KHDAYS_GPU2D_PICK_HW ? &nx.compose_split_hw
+            : variant == KHDAYS_GPU2D_PICK_EMPTY ? &nx.compose_split_empty
+            : variant == KHDAYS_GPU2D_PICK_HOISTS
+                ? (texels ? &nx.compose_split_hoists_tex : &nx.compose_split_hoists)
+            : variant == KHDAYS_GPU2D_PICK_HOISTS_ROWS
+                ? (texels ? &nx.compose_split_hoists_rows_tex : &nx.compose_split_hoists_rows)
+            : variant == KHDAYS_GPU2D_PICK_ROWS ? (texels ? &nx.compose_split_rows_tex : &nx.compose_split_rows)
+            : variant == KHDAYS_GPU2D_PICK_SPLIT ? (texels ? &nx.compose_split_tex : &nx.compose_split)
+                                                 : texels ? &nx.compose_tex
+                                                          : &nx.compose};
         /* hd_2d_split: an engine whose frame has no element records -- so no bands and no quads either --
          * composed by the smaller specialised shader, the same picture (compose2d_noel.hlsl). The plain one
          * (no HD tiles either) needs element-free too, for an element's image is a replacement read from
@@ -2302,6 +2336,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         /* once: both engines' DS dots first, then (after their verdicts are written) their output pixels */
         int hw_dispatched = 0;
+        int main_pick = 0; /* an engine ran the picked variant (not the noel/plain ones): tally it below */
         for (int step = once ? 0 : 1; step < 2; ++step)
         for (int e = 0; e < 2; ++e) {
             const int b = e != 0, dots = step == 0;
@@ -2314,6 +2349,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             const int noel_pick = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
             const DkShader *pick[1] = {compose[0]};
             hw_dispatched |= hwtex && !noel_pick;
+            main_pick |= !noel_pick;
             if (noel_pick) {
                 pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
                 {
@@ -2388,6 +2424,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
         if (hw_dispatched) {
             khdays_hwtex_variant_frame(); /* hd_hw_tex2d: the log's composes of the last 300 */
+        }
+        if (main_pick) {
+            /* the tally (gpu2d_pick.h): this compose's variant and any asked-but-dropped one -- the
+             * family's exclusivity said aloud, so the gpu2d: line reports what RAN */
+            const int drops = khdays_gpu2d_pick_drops(variant, pk.empty, pk.hw, asked && !hwtex);
+            khdays_gpu2d_window_add(&gpu2d_picks, variant);
+            gpu2d_drops[0] += (uint32_t)((drops & KHDAYS_GPU2D_DROP_EMPTY) != 0);
+            gpu2d_drops[1] += (uint32_t)((drops & KHDAYS_GPU2D_DROP_HW) != 0);
         }
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
         if (quads_any) {
@@ -3127,6 +3171,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             ? "on"
                             : "off",
                         nx.psplit_hw && hd_hw_tex2d_on() ? "on" : "off");
+            /* what RAN, not what was asked (gpu2d_pick.h's tally): the family's exclusivity said
+             * aloud -- hoists or screen rows on replacing gpu2d_empty and hd_hw_tex2d's variants */
+            log_present("gpu2d: the variants picked: split %u, rows %u, hoists %u, hoists+rows %u, empty %u, "
+                        "hw %u, none %u of %u composes' main dispatches; asked but dropped: empty %u, hw %u",
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_SPLIT],
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_ROWS],
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_HOISTS],
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_HOISTS_ROWS],
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_EMPTY], gpu2d_picks.composes[KHDAYS_GPU2D_PICK_HW],
+                        gpu2d_picks.composes[KHDAYS_GPU2D_PICK_OTHER], gpu2d_picks.total, gpu2d_drops[0],
+                        gpu2d_drops[1]);
+            khdays_gpu2d_window_reset(&gpu2d_picks);
+            gpu2d_drops[0] = 0;
+            gpu2d_drops[1] = 0;
             if (nx.psplit_hw) {
                 khdays_hwtex_log(hd_hw_tex2d_on());
             }
@@ -3136,19 +3194,26 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 ++probe_turn;
             }
-            if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2 ||
-                khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
-                khdays_switch_settings()->gpu2d_quads == 2 ||
-                khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
-                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2) {
+            /* the ab levers' turn: every 300 composes, any ab flag ticking it (gpu2d_pick.h's list,
+             * host-tested). hd_hw_tex2d is in it -- without it an hd_hw_tex2d-only ab never turned
+             * and ran one state all session (the sd-1210-1034 fingerprint, PERF_REPORT) */
+            if (khdays_gpu2d_turn_triggers(khdays_switch_settings()->hd_2d_fast,
+                                           khdays_switch_settings()->hd_2d_texcache,
+                                           khdays_switch_settings()->hd_2d_split,
+                                           khdays_switch_settings()->hd_2d_gl,
+                                           khdays_switch_settings()->gpu2d_quads,
+                                           khdays_switch_settings()->gpu2d_split,
+                                           khdays_switch_settings()->gpu2d_screen_rows,
+                                           khdays_switch_settings()->gpu2d_hoists,
+                                           khdays_switch_settings()->gpu2d_empty,
+                                           khdays_switch_settings()->hd_hw_tex2d)) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",
                                 fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
                                 (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 }
-                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
-                                 composes */
+                ++lever_turn;
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;

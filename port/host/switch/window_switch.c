@@ -602,6 +602,13 @@ int khdays_host_start(void)
         }
         setenv("KHDAYS_SECONDARY_PROFILE", "1", 1); /* the cloth's cost by step, every ten seconds */
     }
+    /* capture_fast (host/switch/capture_fast.h) reaches the game thread's capture through this
+     * environment (shared code reads no settings struct): on | ab | off, as settings.ini says */
+    setenv("KHDAYS_CAPTURE_FAST",
+           khdays_switch_settings()->capture_fast == 2
+               ? "ab"
+               : khdays_switch_settings()->capture_fast ? "on" : "off",
+           1);
     /* the frame packages (the PC window.c's three, so neither thread waits for the other); the
      * plain two-screen mail above stays as the path before they are up, and the host's fallback */
     for (int n = 0; n < 3; ++n) {

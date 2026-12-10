@@ -46,7 +46,7 @@ unsigned commands()
     list.npolys = int(polygons.size());
     list.polys = polygons.data();
     std::array<KhdaysSequenceImage, KHDAYS_HEART_PROGRAMS> out;
-    khdays_heart_commands(&list, out.data());
+    khdays_heart_commands(&list, out.data(), NULL);
     return out[0].words[KSI_COUNT];
 }
 float quad_y(unsigned quad)
@@ -55,7 +55,7 @@ float quad_y(unsigned quad)
     list.npolys = int(polygons.size());
     list.polys = polygons.data();
     std::array<KhdaysSequenceImage, KHDAYS_HEART_PROGRAMS> out;
-    khdays_heart_commands(&list, out.data());
+    khdays_heart_commands(&list, out.data(), NULL);
     float y;
     std::memcpy(&y, out[0].words + KSI_HEADER + quad * KSI_QUAD_WORDS + 1, 4);
     return y;

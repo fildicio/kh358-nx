@@ -90,7 +90,7 @@ void finish(int cancel = 0)
     KhdaysG3dList list{};
     list.npolys = int(polygons.size());
     list.polys = polygons.data();
-    khdays_reticles_commands(&list, commands);
+    khdays_reticles_commands(&list, commands, NULL);
 }
 int clip(int kind)
 {
@@ -142,7 +142,7 @@ void playback()
     held.npolys = int(saved_polygons.size());
     held.polys = const_cast<KhdaysG3dPolygon *>(saved_polygons.data());
     KhdaysSequenceImage retained[5];
-    khdays_reticles_commands(&held, retained);
+    khdays_reticles_commands(&held, retained, NULL);
     expect(!std::memcmp(&saved, &retained[0], sizeof(saved)), "building a new list overwrote the shown list's image");
     for (int i = 0; i < 6; ++i) {
         begin();

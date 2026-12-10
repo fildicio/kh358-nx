@@ -330,6 +330,10 @@ typedef struct {
                              log lines, the input polls), so the GPU's idle gap before the 2D (the `gaps:` line's
                              wake part) does not wait on them; ab: on in odd 300-frame turns; 0: the housekeeping
                              first, as before */
+    int capture_fast;     /* 1: the capture slice's fast paths (host/switch/capture_fast.h): the frame package's
+                             sequence programs' questions answered from one walk of the 3D list, not one walk per
+                             question -- the same picture bit for bit; ab: on in odd 300-frame turns; 0: the old
+                             walks, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -7,6 +7,7 @@ extern "C" {
 #include "../gfx/g3d.h"
 #include "../gfx/sequence_image.h"
 #define KHDAYS_RETICLE_COUNT 5
+struct KhdaysCaptureTokens; /* capture_fast.h's set; NULL below: the old walk per question */
 void khdays_reticles_frame(unsigned frame);
 void khdays_reticles_begin(void);
 /* Copy the native target's fx32 world position; never retain a game object pointer. */
@@ -17,7 +18,8 @@ void khdays_reticles_projected(int kind, int visible, int x, int y);
 /* kind: soft, hard, interact, chain, error. Sprite and identity are DS references; position is fx32. */
 int khdays_reticles_mark(int kind, unsigned identity, unsigned sprite, int x, int y);
 void khdays_reticles_end(int cancel);
-void khdays_reticles_commands(const KhdaysG3dList *list, KhdaysSequenceImage out[KHDAYS_RETICLE_COUNT]);
+void khdays_reticles_commands(const KhdaysG3dList *list, KhdaysSequenceImage out[KHDAYS_RETICLE_COUNT],
+                              const struct KhdaysCaptureTokens *tokens);
 #ifdef __cplusplus
 }
 #endif

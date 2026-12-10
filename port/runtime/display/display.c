@@ -49,6 +49,7 @@
 #include "../menus/retry.h"
 #include "../core/runtime.h"
 #include "../core/vram.h"
+#include "../../host/switch/capture_fast.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -848,10 +849,33 @@ static int reference_draws(u32 frame, int want)
            check_composition || record_dir != NULL || trace_2d != NULL || shot_at(frame);
 }
 
+/* capture_fast (host/switch/capture_fast.h): the capture slice's fast paths, as KHDAYS_CAPTURE_FAST
+ * says (settings.ini [graphics] capture_fast, setenv'd at the window's start): 0 off, 1 on, 2 ab in
+ * KHDAYS_CAPTURE_TURN-frame turns (counted on the packages taken). Default off: the old walks.
+ * The frame's way is published in khdays_capture_fast_way (defined in compose_cpu.c, this
+ * capture being its only writer) for the code that keeps no turn state of its own. */
+static int capture_fast_on(void)
+{
+    static int setting = -1;
+    static int turn = 1, frames;
+    int active;
+    if (setting < 0) {
+        setting = khdays_capture_fast_setting(getenv("KHDAYS_CAPTURE_FAST"));
+    }
+    if (++frames == KHDAYS_CAPTURE_TURN) {
+        turn = khdays_capture_fast_next_turn(turn, frames);
+        frames = 0;
+    }
+    active = khdays_capture_fast_active(setting, turn);
+    khdays_capture_fast_way = active;
+    return active;
+}
+
 /* Right after the 3D engine drew: puts what it drew, and what it drew it
  * from, into the package of the frame that shows it (the next one). */
 static void capture_3d(KhdaysFramePackage *p)
 {
+    static KhdaysCaptureTokens cap_tokens; /* the sequence programs' questions answered from one walk */
     unsigned long long at_phase = khdays_phase_start();
     memcpy(p->layer3d, layer3d, sizeof(layer3d));
     memcpy(p->io3d, khdays_io_host + 0x300, sizeof(p->io3d));
@@ -865,13 +889,27 @@ static void capture_3d(KhdaysFramePackage *p)
     }
     khdays_phase_end(KHDAYS_PHASE_C3_COPY, at_phase);
     at_phase = khdays_phase_start();
-    khdays_textures_mark(&p->list3d); /* the textures drawn instead (HD graphics) */
-    khdays_reticles_commands(&p->list3d, p->sequence3d_images);
-    khdays_heart_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT);
-    khdays_prize_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS);
-    khdays_ui_kh2_pictures_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS +
-                                                    KHDAYS_PRIZE_PROGRAMS);
-    khdays_ui_reaction_mark_commands(&p->list3d, p->sequence3d_images + KSI_3D_PROGRAMS - 1);
+    {
+        /* capture_fast: the programs' "does the list draw my canvas's polygon?" answered from one
+         * walk of the list (the set's build below), not one walk per question. The set is exactly
+         * the pltt values the list's SEQUENCE polygons carry, so every answer is the old walk's
+         * (capture_fast.h; tools/tests/capture_tokens_test.c). NULL: the old walks. */
+        const KhdaysCaptureTokens *tokens = NULL;
+        if (capture_fast_on()) {
+            khdays_capture_tokens_build(&cap_tokens, &p->list3d);
+            if (cap_tokens.count >= 0) {
+                tokens = &cap_tokens;
+            }
+        }
+        khdays_textures_mark(&p->list3d); /* the textures drawn instead (HD graphics) */
+        khdays_reticles_commands(&p->list3d, p->sequence3d_images, tokens);
+        khdays_heart_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT, tokens);
+        khdays_prize_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT + KHDAYS_HEART_PROGRAMS, tokens);
+        khdays_ui_kh2_pictures_commands(&p->list3d, p->sequence3d_images + KHDAYS_RETICLE_COUNT +
+                                                        KHDAYS_HEART_PROGRAMS + KHDAYS_PRIZE_PROGRAMS,
+                                        tokens);
+        khdays_ui_reaction_mark_commands(&p->list3d, p->sequence3d_images + KSI_3D_PROGRAMS - 1, tokens);
+    }
     p->list3d_serial = list3d_serial;
     p->list3d_time = list3d_time;
     p->list3d_cut = (uint8_t)list3d_cut;

@@ -9,6 +9,8 @@
 
 #include "describe.h"
 
+#include "../host/switch/capture_fast.h"
+
 #include <math.h>
 #include <string.h>
 
@@ -143,6 +145,10 @@ static void use(const uint32_t *desc, const KhdaysGfxMemory *memory)
  * edge each time. A piece that only shrinks to one side follows it this much later. */
 #define MIDDLE_KEPT 40
 
+/* capture_fast (host/switch/capture_fast.h): this frame's way, written by display.c's capture once
+ * a frame (this file being the only reader). 0 at the start, and while the flag is off. */
+int khdays_capture_fast_way;
+
 void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory, int columns)
 {
     static uint8_t covered[24][32], seen[24][32];
@@ -211,12 +217,20 @@ void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxM
             }
             if (!cacheable || !key_valid[b - 1] || memcmp(now, key[b - 1], sizeof(now)) != 0) {
                 memset(covered_l[b - 1], 0, sizeof(covered_l[b - 1]));
-                for (int cy = 0; cy < 24; ++cy) {
-                    for (int cx = 0; cx < 32; ++cx) {
-                        for (int i = 0; i < 64 && !covered_l[b - 1][cy][cx]; ++i) {
-                            const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
-                            if ((flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
-                                covered_l[b - 1][cy][cx] = 1;
+                /* capture_fast (host/switch/capture_fast.h): a scan that cannot set a cell -- the
+                 * layer's BG off (the gate the old walk reads per pixel) or a kind kd_layer draws
+                 * nothing for (KDK_NONE) -- is not run: its cells stay all zero, which is what the
+                 * walk left. The key and its validity are kept either way. */
+                if (khdays_capture_wide_scan(khdays_capture_fast_way,
+                                             (int)((flags >> (KDF_BG_ON_SHIFT + (uint)b)) & 1u),
+                                             (kind & 0xffu) != (uint)KDK_NONE)) {
+                    for (int cy = 0; cy < 24; ++cy) {
+                        for (int cx = 0; cx < 32; ++cx) {
+                            for (int i = 0; i < 64 && !covered_l[b - 1][cy][cx]; ++i) {
+                                const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);
+                                if ((flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) && (kd_layer(b, x, y) & KD_OPAQUE)) {
+                                    covered_l[b - 1][cy][cx] = 1;
+                                }
                             }
                         }
                     }

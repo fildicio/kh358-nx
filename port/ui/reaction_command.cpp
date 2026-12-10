@@ -10,6 +10,7 @@
 #include "reaction_command.h"
 
 #include "../gfx/kh2_sequence.h"
+#include "../host/switch/capture_fast.h"
 #include "../host/app/hud_settings.h"
 #include "../host/app/profile.h"
 #include "../host/render/kh2_sequence_asset.h"
@@ -1315,17 +1316,21 @@ struct Mark {
     }
 
     // The frame package's program: the canvas whose polygon the 3D list holds
-    void commands(const KhdaysG3dList *list, KhdaysSequenceImage *out) const
+    void commands(const KhdaysG3dList *list, KhdaysSequenceImage *out, const KhdaysCaptureTokens *tokens) const
     {
         *out = {};
         for (const auto &c : canvases) {
             if (c.token < 0)
                 continue;
-            for (int k = 0; k < list->npolys; ++k)
-                if ((list->polys[k].flags & KHDAYS_G3D_SEQUENCE) && list->polys[k].pltt == unsigned(c.token)) {
-                    *out = c.commands;
-                    return;
-                }
+            /* The first canvas whose polygon the list holds answers, and that is all (the old walk
+             * returned). The set answers the same question as the walk it replaces (capture_fast.h);
+             * NULL: the old walk. */
+            const int drawn = tokens != nullptr ? khdays_capture_tokens_has(tokens, unsigned(c.token))
+                                                : khdays_capture_tokens_scan(list, unsigned(c.token));
+            if (drawn) {
+                *out = c.commands;
+                return;
+            }
         }
     }
 };
@@ -1389,9 +1394,10 @@ extern "C" void khdays_ui_reaction_mark_draw(const float spot[4])
         }
 }
 
-extern "C" void khdays_ui_reaction_mark_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out)
+extern "C" void khdays_ui_reaction_mark_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                                 const KhdaysCaptureTokens *tokens)
 {
-    mark_over.commands(list, out);
+    mark_over.commands(list, out, tokens);
 }
 
 extern "C" void khdays_ui_reaction_command_commands(KhdaysSequenceImage *out)

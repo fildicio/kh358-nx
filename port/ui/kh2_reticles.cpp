@@ -5,6 +5,7 @@
 #include "kh2_hp_config.h"
 #include "../gfx/kh2_sequence.h"
 #include "../host/render/kh2_sequence_asset.h"
+#include "../host/switch/capture_fast.h"
 extern "C" {
 #include "../runtime/core/window.h"
 #include "../runtime/core/rom.h"
@@ -321,18 +322,21 @@ extern "C" void khdays_reticles_end(int cancel)
     observing = false;
     khdays_g3d_set_marker(0);
 }
-extern "C" void khdays_reticles_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out)
+extern "C" void khdays_reticles_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                         const KhdaysCaptureTokens *tokens)
 {
     for (int i = 0; i < KHDAYS_RETICLE_COUNT; ++i) {
         out[i] = {};
         for (const auto &c : markers[i].canvases) {
             if (c.token < 0)
                 continue;
-            for (int p = 0; p < list->npolys; ++p)
-                if ((list->polys[p].flags & KHDAYS_G3D_SEQUENCE) && list->polys[p].pltt == unsigned(c.token)) {
-                    out[i] = c.commands;
-                    break;
-                }
+            /* The canvas's polygon the list holds: the last such canvas answers (the old walk's
+             * `break` left later canvases to overwrite). The set answers the same question as the
+             * walk it replaces (capture_fast.h); NULL: the old walk. */
+            const int drawn = tokens != nullptr ? khdays_capture_tokens_has(tokens, unsigned(c.token))
+                                                : khdays_capture_tokens_scan(list, unsigned(c.token));
+            if (drawn)
+                out[i] = c.commands;
         }
     }
 }

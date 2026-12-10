@@ -13,6 +13,7 @@
 #include "kh2_pictures.h"
 
 #include "../gfx/kh2_sequence.h"
+#include "../host/switch/capture_fast.h"
 
 extern "C" {
 #include "../runtime/core/rom.h"
@@ -423,16 +424,21 @@ extern "C" void khdays_ui_kh2_pictures_draw(void)
     khdays_g3d_sequence_polygon(v, 4, 0xc0u | (31u << 16) | (kPolygonId << 24), atlas.id, unsigned(c.token));
 }
 
-extern "C" void khdays_ui_kh2_pictures_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out)
+extern "C" void khdays_ui_kh2_pictures_commands(const KhdaysG3dList *list, KhdaysSequenceImage *out,
+                                                const KhdaysCaptureTokens *tokens)
 {
     *out = {};
     for (const auto &c : canvases) {
         if (c.token < 0)
             continue;
-        for (int k = 0; k < list->npolys; ++k)
-            if ((list->polys[k].flags & KHDAYS_G3D_SEQUENCE) && list->polys[k].pltt == unsigned(c.token)) {
-                *out = c.commands;
-                return;
-            }
+        /* The first canvas whose polygon the list holds answers, and that is all (the old walk
+         * returned). The set answers the same question as the walk it replaces (capture_fast.h);
+         * NULL: the old walk. */
+        const int drawn = tokens != nullptr ? khdays_capture_tokens_has(tokens, unsigned(c.token))
+                                            : khdays_capture_tokens_scan(list, unsigned(c.token));
+        if (drawn) {
+            *out = c.commands;
+            return;
+        }
     }
 }

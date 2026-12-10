@@ -128,9 +128,9 @@ new/changed `log_present` call's format specifiers were counted against its argu
 ### 1.5 Comment/compile traps
 
 - Switch build (`scripts/build-switch.sh`, under `/tmp/khdays-build.lock/build.lock` via
-  `fcntl`, daemonized): running at commit time; §3 has the exact status. The final verdict
-  (tls-check / dksh-check / Built) lands in the follow-up commit. This compiles the **merged**
-  tree as a whole (the union resolutions included).
+  `fcntl`, daemonized): **finished green** — `tls-check: PASS`, `dksh-check: PASS`,
+  `bindings-check: PASS`, `diag-hooks-check: PASS`, `Built …/khdays.nro` (§3 has the exact
+  lines). This compiles the **merged** tree as a whole (the union resolutions included).
 - Shaders and `.dksh`: `git diff feced57a..c23c49a2` touches nothing under `port/switch/shaders`,
   `port/host/render`, or the generators — byte-identical, and `dksh-check` re-verifies the
   headers in the build.
@@ -207,22 +207,27 @@ ring match is the first place to look.
 ## 3. Switch build (merged tree)
 
 Under `/tmp/khdays-build.lock/build.lock` (Python `fcntl`, daemonized with `os.setsid`),
-`scripts/build-switch.sh` on the merged tree: **running at the time of this commit** (a fresh
-full build: ~24 500 of 24 938 ninja steps done — all of `khdays-game`'s ~24 000 C objects
-compiled without errors; the slow `dksh:` shader compiles (~82 modules under `uam`, minutes
-each) and the `khdays_nro` target — which compiles tonight's merged files — are next). Per the
-brief, this report claims "build finished" only when `tls-check`, `dksh-check`, and `Built` all
-show; the follow-up commit on `wip-qa` records their exact lines or the failure. No compile
-error or warning has appeared in any file the four branches touched (the only warnings in the
-log are pre-existing `port/gfx/compose.h` division-by-zero notes).
+`scripts/build-switch.sh` on the merged tree — **finished, exit 0** (fresh full build,
+24 938 ninja steps; the merged `khdays_nro` target compiled clean):
+
+```
+tls-check: PASS, 301 thread-pointer call sites, the probe's pair present
+dksh-check: PASS, 82 modules, all headers sane, no unproven driver constbufs
+bindings-check: PASS, 7 shader stages audited, every declared binding has its emitter call
+diag-hooks-check: PASS
+Built /Users/filippo/Desktop/khdays-port-qa/build-switch/khdays.nro
+```
+
+Zero errors, zero warnings in any file the four branches touched. Three pre-existing warnings
+elsewhere (`sound_bridge.c` pointer type, `modern_pause.c` loop bound, `composition.c`
+`stringop-overflow`) — untouched files, out of scope, listed here for the record.
 
 ---
 
 ## 4. Morning readiness verdict
 
 **The merged tree is safe to deploy and play, with the morning config already chosen
-(`gpu2d_quads = off`): DEPLOY-READY** (one caveat: the full Switch build's final markers land
-in the follow-up commit — every check so far is green and no touched file has an error).
+(`gpu2d_quads = off`): DEPLOY-READY.**
 
 - The four merges are provably exact unions — nothing lost, nothing doubled; every branch's test
   and sabotage gate passes on the merged tree (9 suites).

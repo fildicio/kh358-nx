@@ -308,6 +308,16 @@ typedef struct {
                              size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
                              at each picture's fill) is composed once, not at every place (compose2d_split_empty);
                              the same picture; ab: on in odd 300-frame turns; 0: off */
+    int gpu2d_dirty;      /* gpu2d (with gpu2d_split): an engine's 2D compose that could be reused whole but for
+                             its elements' HD pictures (their fills; the shape, pages and description the same)
+                             recomposed only the changed elements' rectangle (their old and new places: a moved or
+                             vanished one ghosts otherwise), the rest of the screen keeping the compose before's
+                             pixels (gpu2d_dirty.h/.c, compose2d_deko3d.c); ab: on in odd 300-frame turns; 0: off */
+    int gpu2d_dirty3d;    /* gpu2d (with gpu2d_split and gpu2d_dirty): a partial compose whose engine's 3D layer
+                             also changed (whole3d's passes) bounded by the 3D's changed rectangle (the differing
+                             pixels' bounding box, a dot round it: gpu2d_dirty.h/.c's khdays_gpu2d_dirty_rect3d)
+                             instead of the full-screen 3D-only dots pass and the full-grid pixels pass; over 60%
+                             of the screen the passes run whole as before; 1: on; 0: off */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

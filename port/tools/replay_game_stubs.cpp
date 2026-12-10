@@ -181,6 +181,16 @@ extern "C" int khdays_host_gpu_skin_chunks(void) // ditto
     return 0;
 }
 
+extern "C" int khdays_host_gpu_skin_sample(void) // ditto
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin_fast(void) // ditto
+{
+    return 0;
+}
+
 extern "C" int khdays_host_cull_frustum(void) // ditto
 {
     return 0;

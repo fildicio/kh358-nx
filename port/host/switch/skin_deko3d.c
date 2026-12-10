@@ -762,3 +762,15 @@ void khdays_skin_nx_cpu_sample(double cpu_ms, int32_t vertices)
     skin.saved_vertices += (uint32_t)vertices;
     unlock();
 }
+
+/* The skin slice's own settings' getters (host.h), here beside the skin host rather than in
+ * window_switch.c's run of thin wrappers: that file is the step-capture agent's. */
+int khdays_host_gpu_skin_sample(void)
+{
+    return khdays_switch_settings()->gpu_skin_sample;
+}
+
+int khdays_host_gpu_skin_fast(void)
+{
+    return khdays_switch_settings()->gpu_skin_fast;
+}

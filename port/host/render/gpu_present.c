@@ -1711,6 +1711,16 @@ int khdays_host_gpu_skin_chunks(void)
     return 0;
 }
 
+int khdays_host_gpu_skin_sample(void)
+{
+    return 0;
+}
+
+int khdays_host_gpu_skin_fast(void)
+{
+    return 0;
+}
+
 int khdays_host_cull_frustum(void)
 {
     return 0;

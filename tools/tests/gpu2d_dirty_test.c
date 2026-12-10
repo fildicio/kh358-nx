@@ -164,10 +164,95 @@ static void check(const char *what, const KhdaysGpu2dDirtyEl *was, uint32_t was_
     }
 }
 
+/* the 3D's changed rectangle (gpu2d_dirty3d's, gpu2d_dirty.h's contract a second reading): the
+ * differing pixels' bounding box, a dot round it, rounded out to 8, or whole over 60% */
+static int expect_rect3d(const uint8_t *was, const uint8_t *now, KhdaysGpu2dDirtyRect *rect)
+{
+    int x0 = GPU2D_DIRTY_DW, y0 = GPU2D_DIRTY_DH, x1 = 0, y1 = 0, any = 0;
+    rect->x0 = rect->y0 = rect->x1 = rect->y1 = 0;
+    for (int y = 0; y < GPU2D_DIRTY_DH; ++y) {
+        for (int x = 0; x < GPU2D_DIRTY_DW; ++x) {
+            const size_t at = ((size_t)y * GPU2D_DIRTY_DW + (size_t)x) * 4u;
+            if (memcmp(was + at, now + at, 4u) != 0) {
+                if (!any || x < x0) x0 = x;
+                if (!any || y < y0) y0 = y;
+                if (!any || x + 1 > x1) x1 = x + 1;
+                if (!any || y + 1 > y1) y1 = y + 1;
+                any = 1;
+            }
+        }
+    }
+    if (any) {
+        x0 -= 1, y0 -= 1, x1 += 1, y1 += 1;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > GPU2D_DIRTY_DW) x1 = GPU2D_DIRTY_DW;
+        if (y1 > GPU2D_DIRTY_DH) y1 = GPU2D_DIRTY_DH;
+        rect->x0 = x0 & ~7, rect->y0 = y0 & ~7;
+        rect->x1 = (x1 + 7) & ~7, rect->y1 = (y1 + 7) & ~7;
+    }
+    if ((int64_t)(rect->x1 - rect->x0) * (rect->y1 - rect->y0) * 5 >
+        (int64_t)GPU2D_DIRTY_DW * GPU2D_DIRTY_DH * 3) {
+        rect->x0 = rect->y0 = rect->x1 = rect->y1 = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void check3d(const char *what, const uint8_t *was, const uint8_t *now)
+{
+    KhdaysGpu2dDirtyRect r, want;
+    char why[120];
+    const int was_fails = fails;
+    const int whole = khdays_gpu2d_dirty_rect3d(was, now, &r);
+    const int want_whole = expect_rect3d(was, now, &want);
+    if (whole != want_whole) {
+        snprintf(why, sizeof(why), "returned %s, expected %s", whole ? "whole" : "a rectangle",
+                 want_whole ? "whole" : "a rectangle");
+        fail(what, why);
+        return;
+    }
+    if (whole) {
+        printf("ok   %s: whole screen\n", what);
+        return;
+    }
+    if (r.x0 != want.x0 || r.y0 != want.y0 || r.x1 != want.x1 || r.y1 != want.y1) {
+        snprintf(why, sizeof(why), "rect [%d, %d) x [%d, %d), expected [%d, %d) x [%d, %d)", r.x0, r.x1,
+                 r.y0, r.y1, want.x0, want.x1, want.y0, want.y1);
+        fail(what, why);
+    }
+    if ((r.x0 | r.y0 | r.x1 | r.y1) & 7) {
+        fail(what, "corners not multiples of 8");
+    }
+    if (r.x0 < 0 || r.y0 < 0 || r.x1 > GPU2D_DIRTY_DW || r.y1 > GPU2D_DIRTY_DH) {
+        fail(what, "rectangle outside the screen");
+    }
+    for (int y = 0; y < GPU2D_DIRTY_DH; ++y) {
+        for (int x = 0; x < GPU2D_DIRTY_DW; ++x) {
+            const size_t at = ((size_t)y * GPU2D_DIRTY_DW + (size_t)x) * 4u;
+            if (memcmp(was + at, now + at, 4u) != 0 && (x < r.x0 || x >= r.x1 || y < r.y0 || y >= r.y1)) {
+                snprintf(why, sizeof(why), "changed pixel (%d, %d) outside [%d, %d) x [%d, %d)", x, y,
+                         r.x0, r.x1, r.y0, r.y1);
+                fail(what, why);
+                return;
+            }
+        }
+    }
+    if (fails == was_fails) {
+        printf("ok   %s: [%d, %d) x [%d, %d)\n", what, r.x0, r.x1, r.y0, r.y1);
+    }
+}
+
 #define EL(image_, fills_, x_, y_, w_, h_)                                                                     \
     {                                                                                                          \
         (image_), (fills_), (x_), (y_), (w_), (h_)                                                             \
     }
+
+/* one pixel of a W x H RGBA8 3D layer, flipped against the cleared layers below */
+static void px3d(uint8_t *buf, int x, int y)
+{
+    buf[((size_t)y * GPU2D_DIRTY_DW + (size_t)x) * 4u] ^= 1u;
+}
 
 int main(void)
 {
@@ -252,6 +337,54 @@ int main(void)
         } else {
             printf("ok   zero-size element: empty\n");
         }
+    }
+    /* 13-19. gpu2d_dirty3d's rectangle: two 3D layers' changed pixels (W x H RGBA8) */
+    {
+        static uint8_t la[GPU2D_DIRTY_DW * GPU2D_DIRTY_DH * 4], lb[GPU2D_DIRTY_DW * GPU2D_DIRTY_DH * 4];
+        KhdaysGpu2dDirtyRect r;
+        memset(la, 0, sizeof(la));
+        memset(lb, 0, sizeof(lb));
+        /* 13. the layers the same: an empty rectangle */
+        if (khdays_gpu2d_dirty_rect3d(la, lb, &r) != 0 || r.x1 > r.x0) {
+            fail("3d same layers", "expected an empty rectangle");
+        } else {
+            printf("ok   3d same layers: empty\n");
+        }
+        /* 14. one changed pixel: just its dot's group, a dot round it */
+        px3d(lb, 12, 12);
+        check3d("3d one pixel", la, lb);
+        /* 15. the corners: the rectangle must reach the screen's edges */
+        memset(lb, 0, sizeof(lb));
+        px3d(lb, 0, 0);
+        check3d("3d top-left pixel", la, lb);
+        memset(lb, 0, sizeof(lb));
+        px3d(lb, GPU2D_DIRTY_DW - 1, GPU2D_DIRTY_DH - 1);
+        check3d("3d bottom-right pixel", la, lb);
+        /* 16. a changed pixel on a group's edge: the dot round it reaches the group before */
+        memset(lb, 0, sizeof(lb));
+        px3d(lb, 8, 8);
+        check3d("3d group edge", la, lb);
+        /* 17. two changes far apart: their bounding box, not two rectangles */
+        memset(lb, 0, sizeof(lb));
+        px3d(lb, 3, 3);
+        px3d(lb, 200, 100);
+        check3d("3d scattered", la, lb);
+        /* 18. over 60% of the screen: the passes run whole */
+        memset(lb, 0, sizeof(lb));
+        for (int y = 0; y < 120; ++y) {
+            for (int x = 0; x < GPU2D_DIRTY_DW; ++x) {
+                px3d(lb, x, y);
+            }
+        }
+        check3d("3d over 60% falls back", la, lb);
+        /* 19. just under 60%: still a rectangle (the fallback must not fire early) */
+        memset(lb, 0, sizeof(lb));
+        for (int y = 0; y < 110; ++y) {
+            for (int x = 0; x < GPU2D_DIRTY_DW; ++x) {
+                px3d(lb, x, y);
+            }
+        }
+        check3d("3d under 60% stays partial", la, lb);
     }
     if (fails != 0) {
         printf("gpu2d_dirty_test: %d FAILED\n", fails);

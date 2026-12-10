@@ -94,3 +94,46 @@ int khdays_gpu2d_dirty_rect(const KhdaysGpu2dDirtyEl *was, uint32_t was_n, const
     }
     return 0;
 }
+
+int khdays_gpu2d_dirty_rect3d(const void *was, const void *now, KhdaysGpu2dDirtyRect *rect)
+{
+    const uint8_t *w = (const uint8_t *)was, *n = (const uint8_t *)now;
+    Box b = {0, 0, 0, 0};
+    rect->x0 = rect->y0 = rect->x1 = rect->y1 = 0;
+    for (int y = 0; y < GPU2D_DIRTY_DH; ++y) {
+        for (int x = 0; x < GPU2D_DIRTY_DW; ++x) {
+            const size_t at = ((size_t)y * GPU2D_DIRTY_DW + (size_t)x) * 4u;
+            if (memcmp(w + at, n + at, 4u) != 0) {
+                box_add(&b, x, y, x + 1, y + 1);
+            }
+        }
+    }
+    if (b.x1 > b.x0) {
+        /* a dot round each changed pixel: the N-scale pixels sample the 3D at their dot's edge too */
+        box_add(&b, b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1);
+    }
+#ifdef GPU2D_DIRTY_SABOTAGE
+    /* the sabotage the test must catch: the rectangle rounded in, not out -- the changed dots near its
+     * right and bottom edge left outside it (ghosts there) */
+    if (b.x1 > b.x0) {
+        rect->x0 = (b.x0 + 7) & ~7;
+        rect->y0 = (b.y0 + 7) & ~7;
+        rect->x1 = b.x1 & ~7;
+        rect->y1 = b.y1 & ~7;
+    }
+#else
+    if (b.x1 > b.x0) {
+        rect->x0 = b.x0 & ~7;
+        rect->y0 = b.y0 & ~7;
+        rect->x1 = (b.x1 + 7) & ~7;
+        rect->y1 = (b.y1 + 7) & ~7;
+    }
+#endif
+    /* the same 60% as khdays_gpu2d_dirty_rect: the passes run whole where a rectangle keeps little */
+    if ((int64_t)(rect->x1 - rect->x0) * (rect->y1 - rect->y0) * 5 >
+        (int64_t)GPU2D_DIRTY_DW * GPU2D_DIRTY_DH * 3) {
+        rect->x0 = rect->y0 = rect->x1 = rect->y1 = 0;
+        return 1;
+    }
+    return 0;
+}

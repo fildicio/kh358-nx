@@ -36,6 +36,14 @@ typedef struct KhdaysGpu2dDirtyRect {
 int khdays_gpu2d_dirty_rect(const KhdaysGpu2dDirtyEl *was, uint32_t was_n, const KhdaysGpu2dDirtyEl *now,
                             uint32_t now_n, int mosaic, KhdaysGpu2dDirtyRect *rect);
 
+/* The dots a partial compose's 3D-only passes must cover when the engine's 3D layer changed too
+ * (gpu2d_dirty3d): two W x H RGBA8 layers, the bounding box of their differing pixels, a dot round each
+ * changed pixel (the N-scale pixels read the 3D at their dot's edge too), rounded out to the dispatch's
+ * groups of 8 dots. Returns 0 with *rect (possibly empty: the layers are the same) or 1: the change
+ * covers more than 60% of the screen -- the passes run whole as before (the camera's move changes nearly
+ * every pixel; a rectangle there keeps nothing). */
+int khdays_gpu2d_dirty_rect3d(const void *was, const void *now, KhdaysGpu2dDirtyRect *rect);
+
 #ifdef __cplusplus
 }
 #endif

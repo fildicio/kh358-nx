@@ -190,6 +190,10 @@ typedef struct {
     int pic_buckets;      /* 1: the pic: line's per-bucket numbers: each dispatch's tiles and the pictures the
                              split left out with why (off / no lean / no lists / animated); 2 (ab): the numbers
                              in turn every 300 pictures; 0: as before */
+    int pic_fast;         /* 1: the picture's piece-free "rest" tiles drawn by the slim onescreen_rest.comp
+                             instead of the generated onescreen.comp (pic_fast.h; a tile any piece can reach
+                             stays the generated shader's -- only it walks pieces); 2 (ab): on and off in turn
+                             every 300 pictures; 0: as before */
     int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says

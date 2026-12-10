@@ -1,4 +1,73 @@
-# pic_fold — animated pictures fold into hd_pic_split's buckets (lever-pic, base-1209)
+# pic_fast — the picture's piece-free rest tiles by a lean shader (lever-pic, on 54a32906)
+
+## What changed (one new shader, the proven ones untouched)
+- `port/switch/shaders/onescreen_rest.comp.glsl` (new, verbatim test-tex `85c682a3`): the rest tiles' hand-written
+  compute shader — the same texels as the generated `onescreen.comp` without its ~10 KB shared memory a group,
+  its barriers and its spills. Registered in `port/switch/CMakeLists.txt`; its dksh step is the build's only one.
+- `port/host/switch/pic_fast.h` (new): `pic_fast` flag logic (off/on/ab, `KHDAYS_PIC_TURN` 300, `_Static_assert`-
+  pinned to idle's counter) + **FIX A's rule** (`khdays_pic_rest_full`/`khdays_pic_fast_slim`, below), plain C with
+  `-DPIC_FAST_SABOTAGE` hooks.
+- `onescreen_deko3d.c`: the rest tiles split into two sub-buckets — **piece-free → the slim `onescreen_rest.comp`,
+  piece-reachable → the generated `onescreen.comp` with its piece walk** (its list past the slim's, read through
+  `AT_PARAMS_SLIM`, a params copy with `split_full` shifted; the slim reads the canonical params — it needs the
+  real backdrop). `pic_fast` off or the guard blocking: the generated shader draws both sub-buckets whole, exactly
+  as before. Shader-load log line; the `pic:` line prints `pic_fast ab: on|off` next to the GPU time (fold_s and
+  bucket_s kept). `pic_probe` deliberately not ported — only what pic_fast needs.
+- `switch_sys.h`/`profile_switch.c`: `pic_fast = off|on|ab`, default off. `tools/tests/pic_fast_test.c` (new) +
+  `tools/tests/pic_rest_test.cpp` (port).
+
+## The 9 Dec visual bugs: what was checked, what was fixed
+The three screenshot defects (tutorial menus overlapping, lower-screen map/area panel over the 3D, gray bar on the
+pause menu) are, on test-tex's own evidence, **2D element-stream defects upstream of the picture pass**: they
+survive `gpu2d_quads = off` (HANDOFF.md, 10 Dec midday) and are encoded in `accept_pause`/`accept_tutorial`.
+pic_fast's code was nevertheless audited end to end for stale/wrong-region draws and skipped clearing; the audit
+found **one real mechanism and fixed it (FIX A)** and cleared the rest:
+- **FIX A — the slim shader has no piece walk.** `onescreen.comp` draws each tile's pieces from the per-tile
+  lists; `onescreen_rest.comp` never walks them. Any piece-reachable tile the slim drew would show the atlas's
+  **stale region where the piece belongs** — a panel/menu where it was, not where it is (the map/area-panel
+  class). test-tex's pic_fold folds such tiles into the rest bucket whose tiles the slim draws, so pic_fast ON
+  there can drop pieces. On this branch the rest tiles split piece-free/piece-reachable (above), the piece tiles
+  keep the generated shader's walk, and the guard re-checks the fact from the bins themselves before the slim
+  runs (a routing change cannot silently re-open the hole). Both rules are host-tested (`pic_fast_test`).
+- **Texel walk:** fuzzed 200 000 texels against `port/gfx/onescreen.h`'s `ko_pixel_fast`/`ko_pixel` (the
+  dual-target source both shaders are generated from) — byte-identical, every effect (images/native-fade,
+  see-through, round, repeat, taps, keyed, 3D). Helpers byte-identical to the proven `onescreen_walk.comp`'s
+  except the fuzz-covered region; `nx_texel` byte-identical to `onescreen.comp`'s; `ko_x3d`/`ko_backdrop` are
+  trivial wrappers over the proven lookups.
+- **Plumbing/order/clearing:** `main()`'s tile lookup, bounds checks, `imageStore` (alpha 1.0, as the generated),
+  and the over2d handling (`Params.fast` lazy ground) replicate `ko_pixel` vs `ko_pixel_fast` exactly. The slim
+  draws only its dispatched tiles — no skipped clear, no folded layers; the unsplit full-screen path is untouched;
+  a failed shader load falls back to `onescreen.comp` and the pic: line says so.
+
+## Tests (host, no game data, no GPU)
+- `tools/tests/pic_fast_test.c`: PASS; `-DPIC_FAST_SABOTAGE` FAILs 19 checks (exit 1) — flag truth, the piece
+  guard, the routing rule and the 300-picture turn cadence (`KHDAYS_PIC_TURN`, frame bit 0's flip).
+- `tools/tests/pic_rest_test.cpp`: PASS, 200 000 fuzzed texels identical to `onescreen.h`; `-DPIC_REST_SABOTAGE`
+  FAILs 199 texels (exit 1).
+
+## settings.ini (hardware A/B) and the log lines
+```
+hd_pic_split = on
+pic_fold = ab
+pic_fast = ab
+pic_buckets = on
+```
+9 Dec ab measurements (test-tex, pic_fast on vs off): rest dispatch **3.4–7.6 → 1.0–1.5 ms**, whole picture
+**11 → ~5 ms**. Every 300 pictures one `pic:` line names the state the pictures RAN at:
+```
+hd: pic_fast's shader (onescreen_rest.comp, NNNNN bytes) ready
+pic: the GPU's own time for the picture 4.12 ms each (pic_fast ab: on, hd_pic_split ab: on, ...); ...
+```
+Pass: `ab: on` windows measurably below `ab: off` ones with identical pictures; `animated N`/piece tiles unchanged.
+
+## Build + honesty notes
+NRO `build-switch/khdays.nro` (52 494 392 bytes; devkitA64, `/tmp/khdays-build.lock`): tls-check PASS,
+dksh-check PASS (81 modules), bindings-check PASS, `Built`. Pre-build dry run: exactly 1 dksh step —
+`onescreen_rest.comp`, the one added. Proven shaders' sources and .dksh untouched. Incident: the host's newer
+ninja once rewrote `.ninja_log` on a dry run; recovered from hwtex2's copy after verifying `build.ninja`
+command hashes match — the build then ran only its 38 gated edges.
+
+# pic_fold — animated pictures fold into hd_pic_split's buckets (54a32906, base-1209)
 
 ## What changed (host code only, no shader sources touched)
 - `port/host/switch/pic_buckets.h` (new): fold/bucket policy as plain C with `-DPIC_BUCKETS_SABOTAGE`

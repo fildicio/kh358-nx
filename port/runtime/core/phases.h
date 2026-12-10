@@ -44,6 +44,14 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_SK_PARTIAL,    /* of skin: a mesh split per triangle (gpu_skin_partial), slim pass and records */
     KHDAYS_PHASE_SK_RECORDS,    /* of skin: a GPU-skinned mesh's key pass and per-triangle records */
     KHDAYS_PHASE_SK_CPU,        /* of skin: a mesh the CPU skins and records */
+    KHDAYS_PHASE_SK_PRE,        /* of skin: one mesh draw's own bookkeeping (its picture and scroll, the box
+                                 * culling, the gates and safe box, the cell marks) */
+    KHDAYS_PHASE_SK_SEND,       /* of skin: the kernel request's build (khdays_host_gpu_skin: the params blob,
+                                 * the palette copy, the rows' degenerate fill, the batch bookkeeping) */
+    KHDAYS_PHASE_SK_SAMPLE,     /* of skin: the every-300th draw's throwaway CPU skin+clip (the gpu_skinning:
+                                 * line's "CPU saved" estimator; timed and discarded) */
+    KHDAYS_PHASE_SK_SLIM,       /* of skin: the slim passes' blend+clip only (gpu_skin_partial's classification
+                                 * rows, a translucent mesh's keys) -- the full rows and records are their own */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

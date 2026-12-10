@@ -1500,6 +1500,7 @@ void draw(Model &m)
         if ((mesh.limit > 0 && !limit) || (mesh.limit < 0 && limit))
             continue;
         // its picture now, and how far its texture has scrolled
+        const unsigned long long sk_pre_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_PRE, this bookkeeping
         const Mesh::Picture picture = picture_now(mesh, m.frames);
         const float tex_w = picture.w, tex_h = picture.h;
         const auto offset = khdays::room::scroll_offset(mesh.scroll, m.frames, tex_w, tex_h);
@@ -1515,6 +1516,7 @@ void draw(Model &m)
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
+                khdays_phase_end(KHDAYS_PHASE_SK_PRE, sk_pre_at); // the early outs count as bookkeeping too
                 continue;
             }
         }
@@ -1607,12 +1609,17 @@ void draw(Model &m)
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
+                khdays_phase_end(KHDAYS_PHASE_SK_PRE, sk_pre_at); // the early outs count as bookkeeping too
                 continue;
             }
         }
+        khdays_phase_end(KHDAYS_PHASE_SK_PRE, sk_pre_at);
         std::int32_t gpu_rows = 0, sent_rows = 0;
-        if (wants && !validate)
+        if (wants && !validate) {
+            const unsigned long long sk_send_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_SEND
             sent_rows = gpu_rows = send(nullptr);
+            khdays_phase_end(KHDAYS_PHASE_SK_SEND, sk_send_at);
+        }
         if (gpu_rows > 0 && partial_wants) {
             /* the mesh split per triangle (khdays_g3d_mod_skinned_partial). The slim pass first: every
              * vertex's blend position and projection (the key pass's own skin_blend and skin_clip, bit
@@ -1631,6 +1638,7 @@ void draw(Model &m)
                 gpu_gates.chunks_left += mark_chunks(mesh, s, proj, side_x, side_y, chunk_need, chunk_past);
                 gpu_gates.chunks += static_cast<unsigned>(mesh.chunks.size());
             }
+            const unsigned long long sk_slim_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_SLIM
             // each vertex alone: split with the game's helper thread, as the CPU path's place
             const auto slim_past = [&](std::size_t from, std::size_t to) {
                 for (std::size_t i = from; i < to; ++i) {
@@ -1662,6 +1670,7 @@ void draw(Model &m)
                 std::uint32_t tri_attr;
                 tri_attrs[t / 3] = triangle_attr(mesh, t, attr, tri_attr) ? tri_attr : 0u;
             }
+            khdays_phase_end(KHDAYS_PHASE_SK_SLIM, sk_slim_at);
             full_row_done.assign(mesh.vertices.size(), 0);
             const FullRows full{&mesh,   &skin,    &unskinned, &proj,      lit,
                                 unlit_rgb, &offset, tex_w,     tex_h,      cull,
@@ -1699,6 +1708,7 @@ void draw(Model &m)
             unsigned drawn = 0;
             const unsigned long long sk_at = khdays_phase_start();
             if (keys_needed) {
+                const unsigned long long sk_slim_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_SLIM
                 /* the slim pass: the blend's position and the projection only -- skin_vertices does
                  * these and the normals, light, colours and texcoords besides. Bit for bit its rows'
                  * x/y/z/w (the same skin_blend and skin_clip), so a triangle's det and Y keys come out
@@ -1717,6 +1727,7 @@ void draw(Model &m)
                     },
                     const_cast<void *>(static_cast<const void *>(&slim)), static_cast<int>(mesh.vertices.size()),
                     256);
+                khdays_phase_end(KHDAYS_PHASE_SK_SLIM, sk_slim_at);
             }
             // cull_frustum: a triangle of a cell past a plane (its corners all past it, so the CPU's path would
             // leave it out too) takes its place in the ordinal stream and no record
@@ -1771,7 +1782,9 @@ void draw(Model &m)
             },
             const_cast<void *>(static_cast<const void *>(&place)), static_cast<int>(mesh.vertices.size()), 256);
         if (gpu_wants && validate) {
+            const unsigned long long sk_send_at = khdays_phase_start(); // KHDAYS_PROFILE: SK_SEND
             sent_rows = send(clip.data()); // the kernel runs beside the CPU's own, its rows compared after the fence
+            khdays_phase_end(KHDAYS_PHASE_SK_SEND, sk_send_at);
         }
         // the session log's diagnosis: where the mesh falls on the screen (x/w and y/w: -1..1
         // the view), and how near (w)

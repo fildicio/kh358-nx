@@ -17,11 +17,12 @@ static volatile LONGLONG ticks[KHDAYS_PHASE_COUNT]; /* the counter's ticks spent
 static volatile LONGLONG runs[KHDAYS_PHASE_COUNT];
 
 static const char *const names[KHDAYS_PHASE_COUNT] = {
-    "model load",   "model pose", "cloth",  "skin",        "HD decode",     "shadow capture",
-    "shadow build", "3D finish",  "interp", "render prep", "render submit", "capture",
-    "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d", "cap collect", "cap commands",
-    "c2 describe",  "c2 track",   "c2 wide", "c2 hd2d",     "c3 copy",       "c3 marks",
-    "c3 track",     "cap same",   "p decide", "p compose", "p model", "p images", "sk partial", "sk records", "sk cpu",
+    "model load",   "model pose", "cloth",       "skin",          "HD decode",    "shadow capture", "shadow build",
+    "3D finish",    "interp",     "render prep", "render submit", "capture",      "cap ui",         "cap 2d",
+    "cap elements", "cap 3d",     "cap soft3d",  "cap collect",   "cap commands", "c2 describe",    "c2 track",
+    "c2 wide",      "c2 hd2d",    "c3 copy",     "c3 marks",      "c3 track",     "cap same",       "p decide",
+    "p compose",    "p model",    "p images",    "sk partial",    "sk records",   "sk cpu",         "sk pre",
+    "sk send",      "sk sample",  "sk slim",
 };
 
 int khdays_phases_on(void)

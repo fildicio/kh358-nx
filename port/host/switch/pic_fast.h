@@ -17,12 +17,17 @@
  * while the slim's backdrop_at would show the picture bitmap clamped and smeared over the whole screen: the
  * panel where it is not (the tutorial panel on the wrong screen of the 10 Dec hardware bisect), its text
  * overlapping, the mission details' contrast gone;
- * (3) a tile whose listed shape carries ANY flag bit is never the slim shader's -- KOF_LOWER's lower-screen
- * source (the 2D the shape takes from upper2d or lower2d, per screen and the engines' swap), and every
- * effect bit outside the plain set (mirror, repeat, force, round, weight, see-through, dim, 3D, image and
- * its native fade, and the unlisted ones -- the fade window's among them): the 10 Dec bisect persisted
- * after (1) and (2), its wrong-screen/not-showing panel is in what the slim draws for these, and "when
- * unsure, route to the generated shader". The slim takes only wholly unflagged shapes.
+ * (3) a tile whose listed shape carries a flag bit the slim does NOT fully reproduce is never the slim
+ * shader's -- KOF_LOWER's lower-screen source (the swap class), KOF_3D's windows (the 3D's hide/has3d
+ * finish), and any bit not even named (0x2, 0x10, 0x20, 0x200, 0x1000): the 10 Dec bisect persisted after
+ * (1) and (2) with every flag bit banned, so the bug is in a flagged tile's draw, and "when unsure, route
+ * to the generated shader". The bits the slim MAY draw (KHDAYS_PIC_SLIM_FLAGS) are the ones its walk
+ * reproduces exactly and the fuzz proves (tools/tests/pic_rest_test.cpp, 200 000 texels over every effect):
+ * mirror, repeat, force, round, weight, see-through, dim, image and its native fade -- all inside the
+ * fuzz's region. The banned ones are where the proof does not reach: the fuzz stubs source_at (so the
+ * KOF_LOWER pick and text_over are untested, and they sit at the wrong-screen symptom), ko_x3d and
+ * ko_backdrop (so the whole 3D finish -- has3d/hide3d/finished3d/over3d, the "windows" class -- is
+ * untested), and the unnamed bits are unknown by definition.
  *
  * ab: on and off in turn every KHDAYS_PIC_TURN pictures (idle's 300-picture counter: the _Static_assert in
  * onescreen_deko3d.c pins the two together -- frame bit 0's flip, the settings.ini line's promise). */
@@ -57,18 +62,44 @@ static inline int khdays_pic_fast_slim(int active, int needs_full)
 #endif
 }
 
-/* Rule (3)'s fact: this shape's flags say the slim must not draw the tile. The plain set the slim fully
- * reproduces is empty -- KOF_LOWER is rule (3)'s own ban, every other KOF_* bit and any bit not even named
- * (0x2, 0x10, 0x20, 0x1000, ...) is "unsure", so the generated shader draws the tile. A tile is flagged if
- * ANY listed shape of it is. */
+/* The flag bits (port/gfx/onescreen.h's KOF_*; the shapes' KO_FLAGS word) count, for the histogram log's
+ * per-bit counters (the names live with the log in onescreen_deko3d.c). */
+#define KHDAYS_PIC_FLAG_BITS 18
+
+/* Rule (3)'s allow-list: the flag bits the slim reproduces exactly (fuzz-proven walk, pic_rest_host's
+ * region). KOF_LOWER (0x1) and KOF_3D (0x8000) and the unnamed ones are NOT here: the generated shader
+ * draws any tile whose flags carry one of them. */
+#define KHDAYS_PIC_SLIM_FLAGS                                                                     \
+    (0x4u | 0x8u | 0x40u | 0x80u | 0x100u | 0x400u | 0x800u | 0x2000u | 0x4000u | 0x10000u |      \
+     0x20000u) /* mirror x/y, repeat x/y, force, round, weight, see_through, dim, image, native_fade */
+
+/* Rule (3)'s fact: this shape's flags carry a bit outside the slim's allow-list (KOF_LOWER, KOF_3D or an
+ * unnamed one), so the generated shader draws the tile. A tile is flagged if ANY listed shape of it is. */
 static inline int khdays_pic_rest_flagged(uint32_t flags)
 {
 #ifdef PIC_FAST_SABOTAGE
     (void)flags;
     return 0; /* the wrong-screen class back: flagged tiles in the slim's slice */
 #else
-    return flags != 0u; /* KHDAYS_PIC_SLIM_FLAGS 0x0: no flag bit the slim may draw */
+    return (flags & ~(uint32_t)KHDAYS_PIC_SLIM_FLAGS) != 0u;
 #endif
+}
+
+/* The bits that rule (3) blocks this shape's tile by (`khdays_pic_rest_flagged`'s bits themselves): what
+ * the histogram log counts per bit for the tiles the generated shader drew. */
+static inline uint32_t khdays_pic_rest_blockers(uint32_t flags)
+{
+    return flags & ~(uint32_t)KHDAYS_PIC_SLIM_FLAGS;
+}
+
+/* The histogram: one count per set bit of `flags` (khdays_pic_flag_names' order). */
+static inline void khdays_pic_flag_hist(uint32_t hist[KHDAYS_PIC_FLAG_BITS], uint32_t flags)
+{
+    for (uint32_t b = 0u; b < KHDAYS_PIC_FLAG_BITS; ++b) {
+        if ((flags & (1u << b)) != 0u) {
+            ++hist[b];
+        }
+    }
 }
 
 /* The rest tile's sub-bucket: 1 = the generated shader's (its piece walk, its animated ground, or a flagged

@@ -89,12 +89,37 @@ static struct {
     uint64_t split_tiles, split_lean_tiles; /* the timed pictures' tiles, and of them the plain ones */
     uint64_t split_walk_tiles;              /* hd_pic_walk: and the walked ones */
     uint64_t split_slim_tiles;              /* pic_fast: of the rest, the slim shader's (the generated's the rest) */
+    uint32_t flag_block[KHDAYS_PIC_FLAG_BITS]; /* pic_fast rule (3): rest tiles the generated drew, per blocking bit */
+    uint32_t flag_drew[KHDAYS_PIC_FLAG_BITS];  /* ... and the slim's tiles' allowed bits: what it actually drew */
     uint64_t why[KHDAYS_PIC_WHY_COUNT];     /* pic_buckets: the pictures the split drew or left out, with why */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
     int pic_turn;                           /* pic_fold / pic_buckets ab: this turn's 300 pictures on (1) */
     int said_bins;
 } nx = {.slot = -1};
+
+/* The flag histogram's "name count, name count, ..." for the pic_flags: line (tiles a picture). The names
+ * are the flag bits in pic_fast.h's KHDAYS_PIC_FLAG_BITS order (port/gfx/onescreen.h's KOF_*). */
+static const char *const flag_names[KHDAYS_PIC_FLAG_BITS] = {
+    "lower",     "unnamed2",  "mirror_x", "mirror_y",   "unnamed10", "unnamed20", "repeat_x", "repeat_y",
+    "force",     "unnamed200", "round",   "weight",     "unnamed1000", "see_through", "dim",   "3d",
+    "image",     "native_fade",
+};
+
+static void flag_hist_s(char *out, size_t room, const uint32_t *hist)
+{
+    size_t at = 0;
+    out[0] = '\0';
+    for (uint32_t b = 0u; b < KHDAYS_PIC_FLAG_BITS && at + 1u < room; ++b) {
+        if (hist[b] != 0u) {
+            at += (size_t)snprintf(out + at, room - at, "%s%s %.1f", at != 0u ? " " : "",
+                                   flag_names[b], (double)hist[b] / 300.0);
+        }
+    }
+    if (out[0] == '\0') {
+        snprintf(out, room, "-");
+    }
+}
 
 static void give_up(const char *why)
 {
@@ -325,6 +350,13 @@ int khdays_onescreen_nx_idle(void)
                          (unsigned long long)nx.why[KHDAYS_PIC_WHY_NO_LISTS],
                          (unsigned long long)nx.why[KHDAYS_PIC_WHY_ANIMATED]);
             }
+            if (picfast != 0 && split != 0) {
+                char block_s[256], drew_s[256];
+                flag_hist_s(block_s, sizeof(block_s), nx.flag_block);
+                flag_hist_s(drew_s, sizeof(drew_s), nx.flag_drew);
+                log_present("pic_flags (tiles a picture): blocked to the generated: %s; the slim drew: %s",
+                            block_s, drew_s);
+            }
             if (split == 0) {
                 log_present("pic: the GPU's own time for the picture %.2f ms each (pic_fast %s%s, hd_pic_fast %s%s)%s",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0, picfast_mode, picfast_note, fast_mode, fold_s,
@@ -347,6 +379,8 @@ int khdays_onescreen_nx_idle(void)
             nx.split_lean_tiles = 0;
             nx.split_walk_tiles = 0;
             nx.split_slim_tiles = 0;
+            memset(nx.flag_block, 0, sizeof(nx.flag_block));
+            memset(nx.flag_drew, 0, sizeof(nx.flag_drew));
             memset(nx.why, 0, sizeof(nx.why));
             nx.ticks = 0;
             nx.pictures_timed = 0;
@@ -567,13 +601,15 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
             split_words[tiles + middle++] = place;
             break;
         default: {
-            /* pic_fast's rule (3) (pic_fast.h): any flag bit on a listed shape -- KOF_LOWER's lower-screen
-             * source among them, and every effect bit outside the plain set -- and the tile is the generated
-             * shader's: when unsure, the proven shader draws it */
-            int flagged = 0;
+            /* pic_fast's rule (3) (pic_fast.h): a flag bit outside the slim's allow-list on a listed shape --
+             * KOF_LOWER's lower-screen source, KOF_3D's windows, an unnamed one -- and the tile is the
+             * generated shader's: when unsure, the proven shader draws it. The histograms (the pic_flags:
+             * line) say per bit what still blocks and what the slim drew */
+            uint32_t tile_flags = 0;
             for (uint32_t k = bins[t]; words != NULL && k < bins[t + 1u]; ++k) {
-                flagged |= khdays_pic_rest_flagged(words[(size_t)bins[k] * KO_WORDS + KO_FLAGS]);
+                tile_flags |= words[(size_t)bins[k] * KO_WORDS + KO_FLAGS];
             }
+            int flagged = khdays_pic_rest_flagged(tile_flags);
             if (count != 0u && words == NULL) {
                 flagged = 1; /* the list is unreadable: unsure, so the generated shader draws the tile */
             }
@@ -582,11 +618,15 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
              * listed shape is flagged -- is its sub-bucket, the rest the slim's; the slim's guard fact checked
              * from the picture, the pieces and the flags themselves, not from where they were routed */
             if (khdays_pic_rest_full(placed, animated, flagged)) {
+                if (flagged) {
+                    khdays_pic_flag_hist(nx.flag_block, khdays_pic_rest_blockers(tile_flags));
+                }
                 split_words[--back] = place;
             } else {
                 if (placed != 0u || animated || flagged) {
                     *slim_needs_full = 1;
                 }
+                khdays_pic_flag_hist(nx.flag_drew, tile_flags & (uint32_t)KHDAYS_PIC_SLIM_FLAGS);
                 split_words[--high] = place;
             }
             break;

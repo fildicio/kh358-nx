@@ -1,3 +1,79 @@
+# pic_fast fix 3 — rule (3) relaxed to an evidence-based flag allow-list, with a per-bit histogram (lever-pic)
+
+## Why (hardware: fa47063c is CORRECT but TOO SAFE)
+Hardware after `fa47063c` (`~/Desktop/khdays-port/logs/sd-1210-2201-picfix4.log`): the tutorial panel is
+correct on every screen, but every window says `slim 0` — rule (3) (`flags == 0`) sends **every** flagged
+tile to the generated shader, and the picture costs 9–11 ms versus 4.8 ms with the bug. The order: classify
+each `KOF_*` bit per-bit (slim `onescreen_rest.comp` versus generated `onescreen.comp`, file:line evidence),
+allow the exact ones to the slim, keep `KOF_LOWER`, pieces, animated and any non-exact bit on the generated
+shader — *when unsure, route to the generated shader*.
+
+## Per-bit classification (slim vs generated, with evidence)
+The generated compiles the same walk the slim ports: `onescreen.hlsl` `#include`s `port/gfx/onescreen.h`
+(:6, :150) and calls `ko_pixel_fast`/`ko_pixel` at :411–417, so "the generated" is `onescreen.h` itself.
+The slim's walk (`onescreen_rest.comp.glsl:518–756`) is line-equal to it: the loop head and tap block
+(`onescreen.h:209–270` ≡ slim :518–623), the tap loop with over_hit/see_hit/under ordering
+(`onescreen.h:296–368` ≡ slim :623–690), `from_a` (`onescreen.h:300` ≡ slim :627), the helpers
+`ko_mix`/`ko_over3d`/`ko_weight`/`ko_rule`/`ko_taps` (`onescreen.h:100–186` ≡ slim), the source select
+(`onescreen.comp.glsl:7744–7748` ≡ slim `source_at` :351–359), the 3D finish (`finish3d.hlsli` ≡ slim
+:110–284, `div_pow2` truncating like C's `/`), and the entry→pixel mapping (`onescreen.comp.glsl:132–136`
+≡ slim `main()` :771–772). The fuzz (`tools/tests/pic_rest_test.cpp`, 200 000 texels) proves the region
+**inside** `pic_rest_host` (`onescreen_rest.comp.glsl:397–758`) — but it stubs `source_at`, `ko_x3d` and
+`ko_backdrop` and fixes `at` at 0, so the screen swap, the ground **values** at real positions and the 3D
+finish are outside its proof. The verdict per bit is therefore "exact **and proven**" or "unsure", not just
+"code-equal":
+
+| bit | flag | verdict | evidence |
+|---|---|---|---|
+| 0x1 | KOF_LOWER | **generated** | the source pick (`from_a`/`text_over`, `onescreen.h:300` ≡ slim :627/:332) is code-equal but the fuzz stubs `source_at` and both sides take raw `lower` — the swap semantics are unproven, and this is the wrong-screen symptom's own class |
+| 0x2, 0x10, 0x20, 0x200, 0x1000 | unnamed | **generated** | never written by the port (`composition.c` writes named bits only): unknown, so unsure |
+| 0x4 / 0x8 | KOF_MIRROR_X / Y | **slim** | the fx/fy flip in the shared tap loop (`onescreen.h:296–368` ≡ slim :623–690); fuzz: mirrors |
+| 0x40 / 0x80 | KOF_REPEAT_X / Y | **slim** | the repeat rows/columns keep in the same loop; fuzz: repeat 103 057 texels |
+| 0x100 | KOF_FORCE | **slim** | `ko_rule`/`ko_taps` (`onescreen.h:100–186` ≡ slim); fuzz: shrinking taps 98 367 |
+| 0x400 | KOF_ROUND | **slim** | `ko_rule`'s distance rule, same helpers; fuzz: round 32 950 |
+| 0x800 | KOF_WEIGHT | **slim** | `ko_weight` + the `under` derivation (`onescreen.h:100–186`, :330–368 ≡ slim), the consumption fuzz-proven; the ground values come through `x3d_at`/`backdrop_at`, line-equal by the 3D-finish comparison above |
+| 0x2000 | KOF_SEE_THROUGH | **slim** | `see_hit`/`through` in the same loop; fuzz: see-through 33 062 (the same ground-value grade as weight) |
+| 0x4000 | KOF_DIM | **slim** | `ko_mix` with the shape's alpha (`onescreen.h:100–186` ≡ slim); fuzz: dim |
+| 0x8000 | KOF_3D | **generated** | the whole 3D finish (`finished3d`/`over3d`, the "windows" class) is outside the fuzz (`ko_x3d`/`ko_backdrop` stubbed): code-equal by eye only — unsure |
+| 0x10000 | KOF_IMAGE | **slim** | `image_at`/`nx_texel` slots; fuzz: images 65 081 |
+| 0x20000 | KOF_NATIVE_FADE | **slim** | the native-fade group flush in the same region; fuzz: native-fade 21 741 |
+
+Honesty: hardware proves *some* flagged tile's draw diverges (the 10 Dec bug survived rules (1) and (2)),
+and this table's eleven allowed bits are where the code comparison **and** the fuzz both reach — not a
+hardware proof. If the next run still shows a wrong panel, the `pic_flags:` line's "slim drew" half names
+the allowed bits in play and narrows the culprit to them.
+
+## The fix (host classification only; `onescreen_rest.comp` NOT edited)
+`pic_fast.h`: rule (3) becomes an allow-list — `KHDAYS_PIC_SLIM_FLAGS` = the eleven exact-and-proven bits
+above, `khdays_pic_rest_flagged(flags) = (flags & ~ALLOWED) != 0`. `KOF_LOWER`, `KOF_3D`, the unnamed bits,
+pieces (rule (1)) and animated pictures (rule (2)) all stay on the generated shader; an unreadable shape
+list is still "unsure". `onescreen_deko3d.c`: `split_tiles` ORs each tile's listed shapes' `KO_FLAGS` and
+histograms every set bit per window — `flag_block` for the tiles rule (3) sent to the generated shader
+(the bits that blocked them), `flag_drew` for the allowed bits the slim's tiles carried. The new log line,
+once per 300-picture window next to `buckets:`:
+
+```
+pic_flags (tiles a picture): blocked to the generated: lower 12.3 3d 0.4; the slim drew: see_through 21.7 image 3.1
+```
+
+It answers the order's question directly — which flag bit still sends rest tiles to the generated shader —
+and the "slim drew" half is the safety net if the bug survives.
+
+## Tests (host, no game data, no GPU)
+- `tools/tests/pic_fast_test.c`: `test_flags` rewritten for the allow-list (each of the eleven bits alone
+  passes; each banned bit — `KOF_LOWER`, `KOF_3D`, every unnamed one — routes to the generated even among
+  allowed ones; the mask is pinned to `0x36dcc`), `test_hist` added (per-bit counters cumulative over the
+  window, `khdays_pic_rest_blockers` drops allowed bits, bit-index order). Clean PASS;
+  `-DPIC_FAST_SABOTAGE` (flagged never fires) FAILs (exit 1).
+- `pic_rest_test` / `pic_buckets_test`: PASS unchanged (no shader or bucket rule touched).
+
+## Build + honesty notes
+Dry run inside docker: 2 edges (`onescreen_deko3d.c.obj` + link), **0 dksh steps** (no shader touched —
+`onescreen_rest.comp` stays byte-identical, no small change was needed or made). `tls-check` PASS,
+`dksh-check` PASS (81 modules), `bindings-check` PASS, `Built`; NRO `build-switch/khdays.nro`
+(52 494 392 bytes). Hardware verification: the same bisect scenario with `pic_fast = on`; `slim N` must be
+back above 0, the panel must stay correct, and `pic_flags:` names what still blocks.
+
 # pic_fast fix 2 — the 10 Dec bisect, round two: any flagged shape's tile off the slim (lever-pic)
 
 ## Why (hardware: e3e9febc did NOT fix it)

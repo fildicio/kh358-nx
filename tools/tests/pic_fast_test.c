@@ -6,10 +6,12 @@
  *  (2) the animated ground -- an animated picture's tile is never the slim's whatever its lists say (the
  *      generated shader's ground there is the flat word plus the piece windows, the slim's backdrop_at
  *      would clamp-smear the picture bitmap over the whole screen);
- *  (3) the flags -- a tile any listed shape of carries ANY KOF_* bit is never the slim's (the 10 Dec
- *      hardware bisect class, still there after (1) and (2): KOF_LOWER shapes take the lower screen's 2D,
- *      and the screen select, text_over and the fade window live where the fuzz cannot see them; when
- *      unsure, the generated shader draws the tile).
+ *  (3) the flags -- a tile any listed shape of carries a flag bit the slim does NOT reproduce exactly is
+ *      never the slim's (the 10 Dec hardware bisect class, still there after (1) and (2)): the bits whose
+ *      paths the fuzz proves (mirror, repeat, force, round, weight, see-through, dim, image, native fade)
+ *      are the slim's allow-list; KOF_LOWER (the fuzz stubs source_at: the screen select and text_over),
+ *      KOF_3D (ko_x3d/ko_backdrop stubbed: the whole 3D finish) and the unnamed bits (unknown) are the
+ *      generated shader's -- when unsure, the generated shader draws the tile.
  * The swap set both ways: the classification must hold for every screen a picture is drawn for and with
  * the 2D engines on either screen (a_upper 0 and 1) -- the smear class moves with the picture, so a rule
  * that only protected one screen would reproduce the bisect's wrong-screen symptom on the other.
@@ -23,6 +25,7 @@
  * texels against port/gfx/onescreen.h, its own -DPIC_REST_SABOTAGE).
  */
 #include <stdio.h>
+#include <string.h>
 
 #include "pic_fast.h"
 
@@ -78,22 +81,49 @@ static void test_rest_full(void)
 
 static void test_flags(void)
 {
-    /* rule (3): a shape's flags say the slim must not draw its tile -- KOF_LOWER (the lower screen's 2D,
-     * the wrong-screen class) and every other bit, named or not (0x2, 0x10, 0x20, 0x1000: the fade window's
-     * class and whatever comes next). Only wholly unflagged shapes are the slim's; when unsure, the
-     * generated shader draws the tile */
-    static const uint32_t all[] = {0x1u,     0x2u,    0x4u,    0x8u,    0x10u,   0x20u,
-                                   0x40u,    0x80u,   0x100u,  0x400u,  0x800u,  0x1000u,
-                                   0x2000u,  0x4000u, 0x8000u, 0x10000u, 0x20000u};
+    /* rule (3)'s allow-list: the bits whose paths the fuzz proves (pic_rest_host's region) are the slim's --
+     * mirror, repeat, force, round, weight, see-through, dim, image, native fade; the bits where the proof
+     * does not reach are the generated shader's -- KOF_LOWER (the fuzz stubs source_at: the swap pick and
+     * text_over, the wrong-screen class), KOF_3D (ko_x3d/ko_backdrop stubbed: the whole 3D finish, the
+     * "windows" class) and the unnamed ones (unknown: unsure) */
+    static const uint32_t allowed[] = {0x4u, 0x8u, 0x40u, 0x80u, 0x100u,
+                                       0x400u, 0x800u, 0x2000u, 0x4000u, 0x10000u, 0x20000u};
+    static const uint32_t banned[] = {0x1u, 0x2u, 0x10u, 0x20u, 0x200u, 0x1000u, 0x8000u};
     CHECK(khdays_pic_rest_flagged(0u) == 0);
-    for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); ++i) {
-        CHECK(khdays_pic_rest_flagged(all[i]) == 1);   /* one bit is enough */
-        CHECK(khdays_pic_rest_flagged(all[i] | 0x20000u) == 1);
+    CHECK((uint32_t)KHDAYS_PIC_SLIM_FLAGS == 0x36dccu); /* the allow-list is exactly the eleven bits */
+    for (unsigned i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
+        CHECK(khdays_pic_rest_flagged(allowed[i]) == 0); /* one allowed bit: the slim may draw the tile */
+        CHECK(khdays_pic_rest_flagged(allowed[i] | 0x20000u) == 0);
     }
-    /* and the routing fact follows: a flagged tile is the generated shader's whatever the pieces do */
+    for (unsigned i = 0; i < sizeof(banned) / sizeof(banned[0]); ++i) {
+        CHECK(khdays_pic_rest_flagged(banned[i]) == 1); /* one banned bit is enough */
+        CHECK(khdays_pic_rest_flagged(banned[i] | 0x20000u) == 1); /* even among allowed ones */
+    }
+    /* and the routing fact follows: a banned bit's tile is the generated shader's whatever the pieces do */
     CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x1u)) == 1); /* KOF_LOWER */
+    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x8000u)) == 1); /* KOF_3D */
     CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x1000u)) == 1); /* unnamed: unsure */
-    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0u)) == 0);
+    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x2000u)) == 0); /* see-through: allowed */
+}
+
+static void test_hist(void)
+{
+    /* the pic_flags: line's counters: one count per set bit, the blockers the bits rule (3) blocked by */
+    uint32_t hist[KHDAYS_PIC_FLAG_BITS];
+    memset(hist, 0, sizeof(hist));
+    khdays_pic_flag_hist(hist, 0x36dccu & ~(uint32_t)KHDAYS_PIC_SLIM_FLAGS); /* no allowed bit blocks */
+    for (unsigned b = 0; b < KHDAYS_PIC_FLAG_BITS; ++b) {
+        CHECK(hist[b] == 0u);
+    }
+    khdays_pic_flag_hist(hist, 0x1u | 0x8000u); /* KOF_LOWER + KOF_3D: two blockers, two counts */
+    CHECK(hist[0] == 1u && hist[15] == 1u);
+    khdays_pic_flag_hist(hist, 0x1u);
+    CHECK(hist[0] == 2u && hist[15] == 1u); /* cumulative over the window */
+    CHECK(khdays_pic_rest_blockers(0x1u | 0x4u | 0x8000u) == (0x1u | 0x8000u)); /* the allowed bit drops */
+    CHECK(khdays_pic_rest_blockers(0x36dccu) == 0u);
+    /* and the indices are the flag bits themselves (0 lower ... 15 3d ... 17 native_fade), the order
+     * onescreen_deko3d.c's flag_names and the pic_flags: line follow */
+    CHECK(1u << 0 == 0x1u && 1u << 15 == 0x8000u && 1u << 17 == 0x20000u);
 }
 
 static void test_swap_both_ways(void)
@@ -147,6 +177,7 @@ int main(void)
     test_slim();
     test_rest_full();
     test_flags();
+    test_hist();
     test_swap_both_ways();
     test_next_turn();
     if (failures != 0) {

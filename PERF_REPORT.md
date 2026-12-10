@@ -264,6 +264,11 @@ gives 8 empty + 8 hw windows in pairs; the sabotaged turn reproduces the sd-1210
 one state all windows); the rows-mask gate; the window tally. The sabotage build must -- and does --
 fail on every one of those.
 
+**Build evidence** (the Switch build after these commits, shared flock, 10 Dec): `tls-check: PASS,
+301 thread-pointer call sites, the probe's pair present`; `dksh-check: PASS, 82 modules, all
+headers sane, no unproven driver constbufs`; `Built build-switch/khdays.nro`. The dksh-check's
+82-module pass is the byte-identity gate on the proven shaders' outputs.
+
 **Expected A/B log lines** (16-window `hd_hw_tex2d=ab` run after this branch):
 
 ```

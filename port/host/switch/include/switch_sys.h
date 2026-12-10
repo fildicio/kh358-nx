@@ -306,6 +306,9 @@ typedef struct {
                              size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
                              at each picture's fill) is composed once, not at every place (compose2d_split_empty);
                              the same picture; ab: on in odd 300-frame turns; 0: off */
+    int gpu2d_scroll;     /* gpu2d: an engine whose only change is the BG scroll registers has its last composed
+                             image moved by the delta (gpu2d_scroll.h's rule) and only the exposed edge strips
+                             composed; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

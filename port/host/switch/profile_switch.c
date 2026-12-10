@@ -343,6 +343,7 @@ static const char settings_default_file[] =
     "room_cache = off      # on: a mod's glTF model (Twilight Town's rooms) kept beside it as <file>.kmc the first time it loads (its pictures' .kbc blocks and the texels of the few PNGs it decodes in it too; or made on the Mac: stage-switch-mods.py --room-cache) and read back in one read after, no picture opened -- the room built in a fraction of the time; a changed model file is noticed and read again (delete the .kmc files after re-staging only pictures); needs room_prefetch and hd_bc as the .kmc was made with; off: every model file parsed and every picture opened at each load\n"
     "hd_2d_gl = off          # on: the raster 2D backend takes the frames its coverage allows (quads, the elements' fold atlas, one stack pass -- the field's HUD included); ab: the raster and the compute in turn, each timed; off: the per-pixel compute emulation\n"
     "gpu2d_quads = off       # on: the 2D drawn as textured quads through the GPU rasterizer (backgrounds, sprites, elements as quads; the same raster backend as hd_2d_gl) every frame its coverage allows; ab: the quads and the per-pixel compose in turn every 300 frames, each timed in the gpu2d: line (compare the pairs by eye); off: the per-pixel compute emulation (the fallback, the same picture)\n"
+    "gpu2d_pics = off        # the one-screen HUD pictures' frames (KES_PICTURE: minimap, mission panel, labels) into the raster path: off keeps the quarantine (those frames stay on the per-pixel compose -- the raster path mis-renders them until PICS_REPORT.md's Gate 5 is proven), on lifts it, ab lifts it in the quads path's turn only (the A/B lever)\n"
     "hd_2d_pre3d = on        # on (with hd_2d): where the dots pass proves no 2D shows over the wide 3D at a DS dot, its pixels composed of the 3D alone, the 2D never fetched (faster 2D, the same picture); off: every pixel walks the 2D\n"
     "hd_2d_dump = off       # debug: on (with gpu2d) writes the composed screens and the used band blocks as BMP files into logs/ -- every scene's first banded frame and every compose over 50 ms; capture (the SwitchGL migration): one frame every ~900 composes with ALL its inputs (the memory areas, the layer3d) for the offline frame-diff harness -- capture with hd_2d_once = off and hd_2d_quads = off, off again after; the game hitches a moment each\n"
     "hd_3d_slim_ds = off    # on (with hd_3d_slim): the 3D polygons without an HD texture by a slim shader too (the 3D's biggest cost); ab: on and off in turn every 300 frames, each timed in the log\n"
@@ -912,6 +913,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_quads); /* off / on (quads2d_plan.h's lever) */
         }
+    } else if (strcasecmp(key, "gpu2d_pics") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_pics = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_pics); /* off / on (quads2d_plan.h's gate) */
+        }
     } else if (strcasecmp(key, "hd_2d_dump") == 0) {
         if (strcasecmp(value, "capture") == 0 || strcmp(value, "2") == 0) {
             settings.hd_2d_dump = 2; /* the SwitchGL migration's capture mode: a frame every
@@ -1061,7 +1068,7 @@ void khdays_switch_settings_load(void)
                     settings.native3d ? "on" : "off", settings.gpu_front_to_back ? "on" : "off",
                     settings.fast_clocks ? "on" : "off",
                     settings.session_log ? "on" : "off");
-        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s gpu2d_quads=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s hd_rgb16=%s gpu2d_split=%s gpu2d_screen_rows=%s gpu2d_hoists=%s",
+        log_present("settings: hd_picture=%s hd_scale=%d/%d hd_3d=%s hd_cull=%s hd_2d=%s hd_3d_keep=%s seq_late=%s hd_texcache=%s hd_2d_once=%s upscale=%s hd_2d_scale=%d hd_pipeline=%s hd_serial=%s hd_depth24=%s hd_2d_rows=%s hd_2d_ab=%s hd_3d_once=%s hd_zcull=%s hd_3d_cache=%s hd_3d_probe=%s hd_3d_early=%s hd_3d_slim=%s hd_3d_cutout=%s hd_2d_probe=%s hd_3d_split=%s hd_3d_slim_ds=%s hd_3d_ds_decode=%s hd_3d_ds_probe=%s hd_3d_ds_lean=%s hd_3d_ds_cache=%s hd_bench=%s hd_2d_quads=%s hd_2d_bands=%s hd_2d_dump=%s hd_2d_bilinear=%s hd_2d_texcache=%s hd_2d_fast=%s hd_2d_split=%s hd_2d_gl=%s gpu2d_quads=%s gpu2d_pics=%s hd_3d_ds_wrap=%s hd_3d_clip_tiles=%s hd_2d_drop=%s hd_2d_text=%s kh2_pause=%s seq_split=%s seq_gpu=%s seq_async=%s seq_every=%d hd_2d_precise=%s probe_log=%s hd_2d_reuse=%s hd_rgb16=%s gpu2d_split=%s gpu2d_screen_rows=%s gpu2d_hoists=%s",
                     settings.hd_picture ? "on" : "off", settings.hd_scale, settings.hd_scale_docked, settings.hd_3d ? "on" : "off",
                     settings.hd_cull == 2 ? "cpu" : settings.hd_cull ? "on" : "off", settings.hd_2d == 2 ? "all" : settings.hd_2d ? "on" : "off", settings.hd_3d_keep ? "on" : "off",
                     settings.seq_late ? "on" : "off", settings.hd_texcache ? "on" : "off",
@@ -1090,6 +1097,7 @@ void khdays_switch_settings_load(void)
                     settings.hd_2d_split == 2 ? "ab" : settings.hd_2d_split ? "on" : "off",
                     settings.hd_2d_gl == 2 ? "ab" : settings.hd_2d_gl ? "on" : "off",
                     settings.gpu2d_quads == 2 ? "ab" : settings.gpu2d_quads ? "on" : "off",
+                    settings.gpu2d_pics == 2 ? "ab" : settings.gpu2d_pics ? "on" : "off",
                     settings.hd_3d_ds_wrap == 2 ? "ab" : settings.hd_3d_ds_wrap ? "on" : "off",
                     settings.hd_3d_clip_tiles == 3   ? "skip"
                     : settings.hd_3d_clip_tiles == 2 ? "ab"

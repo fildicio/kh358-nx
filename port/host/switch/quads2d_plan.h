@@ -40,11 +40,29 @@ static inline int khdays_quads2d_next_turn(int turn, uint32_t composes)
     return composes == KHDAYS_QUADS_TURN ? turn ^ 1 : turn;
 }
 
+/* gpu2d_pics (settings.ini `gpu2d_pics = off|on|ab`, default off): whether a one-screen KES_PICTURE
+ * HUD picture's frame may enter the raster path at all. The quarantine (off) keeps those frames on
+ * the per-pixel compose; `on` lifts it entirely; `ab` lifts it in the quads path's own turn only
+ * (khdays_quads2d_active's turn bit), so a field run can A/B the same scenes with and without the
+ * pictures on the raster path. The flag exists so the acceptance is one lever away once the
+ * raster path's hardware proof (PICS_REPORT.md, Gate 5) is in -- until then the default stands. */
+static inline int khdays_quads2d_pics(int setting, int turn)
+{
+#ifdef QUADS2D_SABOTAGE
+    /* sabotage 5: ab never keeps the pictures out (the gate's turn tests must catch it: a
+     * quarantined frame would reach the raster path on the off turn) */
+    (void)turn;
+    return setting != 0;
+#else
+    return setting == 1 || (setting == 2 && turn != 0);
+#endif
+}
+
 /* Whether the quads path (khdays_gl2d_compose) can take this engine's frame: every layer's kind
  * one the programs draw (NONE, TEXT, the affine and bitmap ones, the 3D -- the stack reads the
  * 3D's own image), at most 128 elements (render2d.c's stream room), 2D at 4x or less (the
- * targets' memory), and no one-screen KES_PICTURE HUD picture. 0: the frame stays on the per-pixel
- * compose -- the same picture, more work.
+ * targets' memory), and no one-screen KES_PICTURE HUD picture (unless gpu2d_pics lets it in).
+ * 0: the frame stays on the per-pixel compose -- the same picture, more work.
  *
  * `picture`: some element carries KES_PICTURE (gfx/elements.h) -- the one-screen HUD pictures
  * (minimap, mission panel, portraits, labels: ui/minimap.cpp, kh2_mission_panel.cpp, kh2_*_hud.cpp),
@@ -52,10 +70,11 @@ static inline int khdays_quads2d_next_turn(int turn, uint32_t composes)
  * for them under KDF_SPLIT). On the raster path these frames turn out wrong on hardware (the 9 Dec
  * corruption: white/striped panels, a wrong-scale map sprite, labels at the wrong place) -- the
  * raster path is the project's unproven one (QUADS2D_REPORT.md Risk 1 owes its hardware proof) and
- * this was its first field run. Keep these frames on the per-pixel compose until that is fixed and
- * proven -- the fallback is complete, the same picture (the compute path renders them correctly). */
+ * this was its first field run. `pics_ok`: khdays_quads2d_pics' verdict (gpu2d_pics's gate). With
+ * it 0 the frame stays on the per-pixel compose until the defect is fixed and proven -- the
+ * fallback is complete, the same picture (the compute path renders them correctly). */
 static inline int khdays_quads2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale,
-                                     int picture)
+                                     int picture, int pics_ok)
 {
 #ifdef QUADS2D_SABOTAGE
     /* sabotage 2: a layer kind the programs do not draw is let through, and the one-screen
@@ -66,9 +85,10 @@ static inline int khdays_quads2d_can(const uint32_t *desc, uint32_t elements, ui
     }
     (void)desc;
     (void)picture;
+    (void)pics_ok;
     return 1;
 #else
-    if (picture) {
+    if (picture && !pics_ok) {
         return 0; /* a one-screen HUD picture mis-renders on the raster path: per-pixel instead */
     }
     if (elements > 128u) {

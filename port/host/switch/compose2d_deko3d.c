@@ -676,6 +676,37 @@ const DkImage *khdays_compose2d_nx_text(int e, int n)
     return nx.state > 0 && (e == 0 || e == 1) && n > 0 && nx.text_n[e] == n ? &nx.text[e] : NULL;
 }
 
+/* hd_2d_dump = on: the raster take's element records, one line each -- the 10 Dec corruption's
+ * evidence: which record's geometry a misplaced element had, and whether the shown rule kept it
+ * (an unheld image's iw/ih zeroed draws transparent -- the drop). The first GL_DUMP_TAKES raster
+ * takes only (the log's room): enough to catch a pause menu and a tutorial popup's frame */
+#define GL_DUMP_TAKES 8
+static void gl_dump_records(int e, int scale, int picture, int pics_ok, const uint32_t *desc)
+{
+    static int takes;
+    const uint32_t count = desc[KD_ELEMENTS];
+    const uint32_t *records = desc + KHDAYS_DESC_WORDS + 256u;
+    uint32_t k;
+    if (nx.dump == NULL || takes >= GL_DUMP_TAKES) {
+        return;
+    }
+    ++takes;
+    log_present("gpu2d dump: take %d engine %d scale %d picture %d pics_ok %d elements %u", takes,
+                e, scale, picture, pics_ok, count);
+    for (k = 0; k < count; ++k) {
+        const uint32_t *r = records + k * KE_WORDS;
+        float x, y, w, h;
+        memcpy(&x, &r[KE_X], 4u);
+        memcpy(&y, &r[KE_Y], 4u);
+        memcpy(&w, &r[KE_W], 4u);
+        memcpy(&h, &r[KE_H], 4u);
+        log_present("gpu2d dump:   rec %u slot %03x at %.1f,%.1f %.1fx%.1f image %u %ux%u %s", k,
+                    r[KE_SLOT] & 0xfffu, (double)x, (double)y, (double)w, (double)h, r[KE_IMAGE],
+                    r[KE_IW], r[KE_IH],
+                    khdays_quads2d_element_shown(r[KE_IW], r[KE_IH], w, h) ? "shown" : "DROPPED");
+    }
+}
+
 /* hd_2d_text's two images at the largest N, made the first time they are wanted */
 static int text_images(void)
 {
@@ -2129,10 +2160,16 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         break;
                     }
                 }
+                /* gpu2d_pics (quads2d_plan.h's gate): the quarantine stands while the flag is off --
+                 * a picture's frame stays on the per-pixel compose; the flag lifts it (or, ab, in the
+                 * quads path's own turn) for the Gate-5 field A/B (PICS_REPORT.md). The plan rule
+                 * (khdays_quads2d_can) takes both and keeps the verdict in one place */
+                const int pics_ok = khdays_quads2d_pics(khdays_switch_settings()->gpu2d_pics,
+                                                        (int)(lever_turn & 1u));
                 if (!(dispatch & (1u << e)) || (e == 0 && whole_a) || /* whole: the compose's form, not the raster path's */
                     !khdays_gl2d_can(p->desc2d[e],
                                      ((const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM))[KD_ELEMENTS],
-                                     (uint32_t)scale, picture)) {
+                                     (uint32_t)scale, picture, pics_ok)) {
                     continue;
                 }
                 memset(&in, 0, sizeof(in));
@@ -2170,6 +2207,11 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 gl_done[e] =
                     khdays_gl2d_compose(nx.cmdbuf, nx.device, &in, e == 0 ? 1u : 0u, &gpu, &nx.out[e],
                                         (uint32_t)scale) != 0;
+                if (gl_done[e]) {
+                    /* hd_2d_dump: the records this raster take drew (and the gate's verdict) */
+                    gl_dump_records(e, scale, picture, pics_ok,
+                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM));
+                }
             }
             if ((gl_done[0] || gl_done[1]) && !said) {
                 said = 1;

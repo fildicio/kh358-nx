@@ -38,7 +38,7 @@ typedef struct KhdaysGl2dGpu {
  * path since 3 Dec 20:43 -- gl2d_switch.c's can() has the evidence; their folds are the stack's
  * reads), every layer's kind one the programs draw (NONE, TEXT, the affine and bitmap ones, the
  * 3D), and the 2D at 4x or less (the targets' memory). */
-int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture);
+int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture, int pics_ok);
 
 /* Compose one engine's 2D by the raster path into `out` (the compose's own out image), the commands
  * recorded into the compose's own command buffer mid-list (the same queue). `cpu' is what the

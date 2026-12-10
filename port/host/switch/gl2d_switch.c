@@ -685,6 +685,9 @@ static void replay(void)
             }
             memcpy(g.scratch_cpu + i * UNIFORMS, g.bind_pages[d->bind], UNIFORMS);
             unit_extents(d->program, inputs);
+            /* the elements' block overwrites the shared vbuf's stride below: restore the sprites'
+               own every time (the hazard is dormant only while the elements draw last) */
+            vbuf.stride = GL2D_SV_WORDS * 4u;
             dkCmdBufBindRenderTargets(g.cmdbuf, targets, 2, window ? NULL : &g.view[8]);
             dkCmdBufBindShaders(g.cmdbuf, DkStageFlag_GraphicsMask, sh, 2);
             dkCmdBufBindRasterizerState(g.cmdbuf, &raster);
@@ -913,7 +916,7 @@ static void release_frame_objects(void)
     }
 }
 
-int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture)
+int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int picture, int pics_ok)
 {
     /* Kept elements back on the RASTER path (4 Dec): the safety ban of 3 Dec 20:43 is lifted now the
        replay is guarded. Two fixes landed for element-bearing frames: (1) the VAO/buffer lookups
@@ -926,7 +929,7 @@ int khdays_gl2d_can(const uint32_t *desc, uint32_t elements, uint32_t scale, int
        If a field run still faults, `hd_2d_dump = on` names the draw -- the address-0 READ was
        never in the binds (every declared slot is bound, every area has its size), so a residual
        fault is a NEW signature to chase, not this one. */
-    return khdays_quads2d_can(desc, elements, scale, picture);
+    return khdays_quads2d_can(desc, elements, scale, picture, pics_ok);
 }
 
 int khdays_gl2d_compose(DkCmdBuf cmdbuf, DkDevice device, const gl2d_render2d_inputs *cpu,

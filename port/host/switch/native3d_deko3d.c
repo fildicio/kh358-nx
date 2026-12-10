@@ -32,6 +32,7 @@
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_pack_dyn_comp_dksh.h"
 #include "native3d_pack_dyn_easu_comp_dksh.h"
+#include "native3d_pack_dyn_sharp_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
 #include "native3d_rear_vert_dksh.h"
 #include "native3d_vert_dksh.h"
@@ -135,8 +136,8 @@ static struct {
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
     DkShader hd_hw_vs, hd_hw_ps, hd_hw_early_ps; /* hd_hw_tex: native3d_hd_hw(_early), after every other */
     int hd_hw_ok;
-    DkShader pack_dyn[2]; /* dyn_res: the pack growing the shrunk draws back, bilinear and FSR EASU */
-    int pack_dyn_ok;      /* both loaded */
+    DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
+    int pack_dyn_ok;      /* all three loaded */
     int full_only;        /* the prepared picture's draws need the whole target (dyn_res: edges, a wireframe, the clear image) */
     int dyn_drawn;        /* the recorded picture's draws shrunk (dyn_res) */
     DkImage target[TARGETS], depth;
@@ -224,7 +225,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_ds_lean_rr_frag_dksh_size + native3d_ds_lean_rr_early_frag_dksh_size +
                                 native3d_ds_lean_cc_frag_dksh_size + native3d_ds_lean_cc_early_frag_dksh_size +
                                 native3d_ds_decode_comp_dksh_size + native3d_pack_dyn_comp_dksh_size +
-                                native3d_pack_dyn_easu_comp_dksh_size + native3d_hd_hw_vert_dksh_size +
+                                native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
+                                native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
                                 36u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
@@ -300,7 +302,9 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     n3.pack_dyn_ok = khdays_nx_load_shader(n3.code, native3d_pack_dyn_comp_dksh, native3d_pack_dyn_comp_dksh_size,
                                            &n3.pack_dyn[0], &code_at) &&
                      khdays_nx_load_shader(n3.code, native3d_pack_dyn_easu_comp_dksh,
-                                           native3d_pack_dyn_easu_comp_dksh_size, &n3.pack_dyn[1], &code_at);
+                                           native3d_pack_dyn_easu_comp_dksh_size, &n3.pack_dyn[1], &code_at) &&
+                     khdays_nx_load_shader(n3.code, native3d_pack_dyn_sharp_comp_dksh,
+                                           native3d_pack_dyn_sharp_comp_dksh_size, &n3.pack_dyn[2], &code_at);
     /* hd_hw_tex's, after those (their place moves none): without them every HD polygon reads in software */
     n3.hd_hw_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_vert_dksh, native3d_hd_hw_vert_dksh_size, &n3.hd_hw_vs,
                                         &code_at) &&
@@ -1684,7 +1688,8 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
                               dkMemBlockGetGpuAddr(probe.block) + 16u * PROBE3D_AT_DRAWS(probe.segments.count));
     }
     {
-        const DkShader *pack[] = {!dyn ? &n3.pack : &n3.pack_dyn[frame->dyn_fsr != 0u ? 1 : 0]};
+        const DkShader *pack[] = {!dyn ? &n3.pack
+                                       : &n3.pack_dyn[frame->dyn_fsr == 2u ? 2 : frame->dyn_fsr != 0u ? 1 : 0]};
         DkResHandle images[TARGETS + 2];
         for (int i = 0; i < TARGETS; ++i) {
             images[i] = dkMakeImageHandle(targets + (uint32_t)i);

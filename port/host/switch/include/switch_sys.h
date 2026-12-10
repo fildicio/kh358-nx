@@ -290,8 +290,8 @@ typedef struct {
     int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
     int dyn_res_min;      /* dyn_res's floor in quarter DS pixels (10: 2.5x as before, 9: 2.25x, 8: 2.0x): the 3D's
                            * scale never drops under it, one level a step while over dyn_res_target */
-    int dyn_res_fsr;      /* 1 (with dyn_res): the shrunk 3D grown back by FSR 1's EASU (the 3D alone, never the 2D);
-                             * 0: bilinear */
+    int dyn_res_fsr;      /* the shrunk 3D grown back how (the 3D alone, never the 2D): 2: bilinear plus the cheap
+                             * 5-tap sharpen (sharp), 1: FSR 1's EASU (on), 0: bilinear (off) */
     int gpu3d_probe;      /* 1 (diagnostic): the native 3D's GPU time by draw group (rooms, skinned, DS, translucent,
                              * shadows, effects; a timestamp after a fragment barrier at each change), with triangle,
                              * vertex and HD texture counts: the log's `gpu3d_probe:` lines every 5 s

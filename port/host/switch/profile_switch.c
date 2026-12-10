@@ -388,7 +388,7 @@ static const char settings_default_file[] =
     "dyn_res = off          # on (with hd_3d): dynamic resolution for the 3D only: while the GPU's frame runs over dyn_res_target ms the 3D draws at 2.75x then 2.5x and lower (never under dyn_res_min; hd_scale 3's 3x), back at hd_scale in calm places; the 2D (HUD, menus, text) always at hd_scale; off: the 3D always at hd_scale\n"
     "dyn_res_target = 31    # with dyn_res: the GPU's frame time aimed under, ms (33 is 30 fps)\n"
     "dyn_res_min = 2.5      # with dyn_res: the lowest the 3D's scale may drop to (2.5, 2.25 or 2.0x the DS's), one step at a time while over dyn_res_target\n"
-    "dyn_res_fsr = off      # with dyn_res: on: the shrunk 3D grown back with FSR 1 (EASU, sharper edges; the 3D only, never the 2D); off: bilinear\n"
+    "dyn_res_fsr = off      # with dyn_res: sharp: the shrunk 3D grown back bilinear plus a cheap 5-tap sharpen fused in the same pack (the 3D only, never the 2D); on: FSR 1 (EASU, sharper still, costly); off: bilinear\n"
     "gpu3d_probe = off      # diagnostic: on: every 5 s the log's gpu3d_probe lines: the 3D's GPU ms by draw group (rooms, skinned, DS, translucent, shadows, effects, pack) with their triangles, vertices and HD textures read; the 3D then waits the 2D (true timings), a little slower\n"
     "probe_tiny_viewport = off # with gpu3d_probe, diagnostic: on: the 3D draws into a 1x1 scissor (no pixels: what is left is the vertex/triangle cost; the picture breaks)\n"
     "probe_flat_tex = off   # with gpu3d_probe, diagnostic: on: the 3D reads each HD texture as one white texel (no texture traffic; the picture breaks)\n"
@@ -485,6 +485,28 @@ static int read_quarters(const char *key, const char *value, int *out)
     }
     *out = (int)(hundredths / 25);
     return 1;
+}
+
+/* dyn_res_fsr: off, on (FSR 1's EASU) or sharp (bilinear plus the cheap unsharp), kept as 0, 1 or 2;
+ * anything else is said and the default kept. */
+static int read_fsr(const char *key, const char *value, int *out)
+{
+    if (strcasecmp(value, "sharp") == 0) {
+        *out = 2;
+        return 1;
+    }
+    if (strcasecmp(value, "on") == 0 || strcasecmp(value, "yes") == 0 || strcasecmp(value, "true") == 0 ||
+        strcmp(value, "1") == 0) {
+        *out = 1;
+        return 1;
+    }
+    if (strcasecmp(value, "off") == 0 || strcasecmp(value, "no") == 0 || strcasecmp(value, "false") == 0 ||
+        strcmp(value, "0") == 0) {
+        *out = 0;
+        return 1;
+    }
+    log_present("settings: %s: \"%s\" should be off, on or sharp; the default is kept", key, value);
+    return 0;
 }
 
 /* One line's key and value, given to the setting it names, the words matched without case as the
@@ -807,7 +829,7 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "dyn_res_min") == 0) {
         read_quarters(key, value, &settings.dyn_res_min);
     } else if (strcasecmp(key, "dyn_res_fsr") == 0) {
-        read_switch(key, value, &settings.dyn_res_fsr);
+        read_fsr(key, value, &settings.dyn_res_fsr);
     } else if (strcasecmp(key, "gpu3d_probe") == 0) {
         read_switch(key, value, &settings.gpu3d_probe);
     } else if (strcasecmp(key, "probe_tiny_viewport") == 0) {
@@ -1109,7 +1131,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu_skin_needed ? "on" : "off", settings.hd_2d_dirty ? "on" : "off",
                     settings.hd_layer_bias ? "on" : "off", settings.gpu_overlap ? "on" : "off",
                     settings.dyn_res ? "on" : "off", settings.dyn_res_target, settings.dyn_res_min / 4.0,
-                    settings.dyn_res_fsr ? "on" : "off",
+                    settings.dyn_res_fsr == 2 ? "sharp" : settings.dyn_res_fsr ? "on" : "off",
                     settings.gpu2d_empty == 2 ? "ab" : settings.gpu2d_empty ? "on" : "off",
                     settings.gpu2d_scroll == 2 ? "ab" : settings.gpu2d_scroll ? "on" : "off");
         log_present("settings: gpu3d_probe=%s probe_tiny_viewport=%s probe_flat_tex=%s probe_skip_skinned=%s "

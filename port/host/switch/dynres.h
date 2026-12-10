@@ -61,6 +61,14 @@ int khdays_dynres_size(int full, int units, int scale, int level, int min_quarte
  * `*nearest` of `drawn` (its attributes), and its colour mixes `*lo` and `*hi` by `*t` (bilinear). */
 void khdays_dynres_map(int x, int full, int drawn, int *nearest, int *lo, int *hi, float *t);
 
+/* native3d_pack_dyn_sharp.comp.glsl's sharpen (dyn_res_fsr = sharp), the same float sums
+ * (tools/tests/dyn_res_sharp_test.c): the bilinear colour `e` of a block whose four drawn corners are `f` (lo),
+ * `g` (lo + right), `j` (lo + down) and `k` (lo + right + down), sharpened toward them -- a 5-tap
+ * contrast-adaptive unsharp: the corner centroid's gap, less of it where the block's contrast is high, always
+ * inside the corners' own range (bounded; a flat block is the identity). Writes the sharpened colour to `out`. */
+void khdays_dynres_sharp(const float f[3], const float g[3], const float j[3], const float k[3], const float e[3],
+                         float out[3]);
+
 /* The 3D's scale at `level` for hd_scale `scale`, in hundredths (the log's), never under dyn_res_min's
  * `min_quarters` quarter DS pixels (and never above `scale`) */
 int khdays_dynres_scale_x100(int scale, int level, int min_quarters);

@@ -164,3 +164,26 @@ int khdays_dynres_scale_x100(int scale, int level, int min_quarters)
         return s;
     }
 }
+
+void khdays_dynres_sharp(const float f[3], const float g[3], const float j[3], const float k[3], const float e[3],
+                         float out[3])
+{
+    /* native3d_pack_dyn_sharp.comp.glsl's sharpen(), kept alike: a 5-tap contrast-adaptive unsharp toward the
+     * corners' centroid, less of it where the block's contrast is high (no halos on hard edges), and clamped
+     * inside the corners' own range (bounded output) */
+    for (int c = 0; c < 3; ++c) {
+        const float s = (f[c] + g[c] + j[c] + k[c]) * 0.25f;
+        float mn = f[c] < g[c] ? f[c] : g[c], mx = f[c] > g[c] ? f[c] : g[c];
+        const float lo = j[c] < k[c] ? j[c] : k[c], hi = j[c] > k[c] ? j[c] : k[c];
+        float gain, v;
+        mn = mn < lo ? mn : lo;
+        mx = mx > hi ? mx : hi;
+        gain = 0.75f / (1.0f + 2.0f * (mx - mn));
+        v = e[c] + (e[c] - s) * gain;
+#if !defined(DYN_RES_SHARP_SABOTAGE)
+        out[c] = v < mn ? mn : v > mx ? mx : v; /* the bounded clamp */
+#else
+        out[c] = v; /* tools/tests/dyn_res_sharp_test.c's deliberate sabotage: no clamp (the test must FAIL) */
+#endif
+    }
+}

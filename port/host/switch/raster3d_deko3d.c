@@ -1150,7 +1150,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                                                      khdays_switch_settings()->dyn_res_min);
                 frame.dyn_height =
                     khdays_dynres_size(frame.height, H, scale, dyn.level, khdays_switch_settings()->dyn_res_min);
-                frame.dyn_fsr = khdays_switch_settings()->dyn_res_fsr ? 1u : 0u;
+                frame.dyn_fsr = (unsigned)khdays_switch_settings()->dyn_res_fsr; /* 0 bilinear, 1 EASU, 2 sharp */
             }
             if (frame.hw_tex) {
                 /* hd_hw_tex: the pictures' copies into their images, and their set (ours copied first) bound */
@@ -1305,7 +1305,9 @@ void khdays_raster3d_nx_dyn_step(double span_ms)
                     dyn.changes - dyn_tally.changes_at, dyn_tally.total_sum / tn,
                     dyn_p95(dyn_tally.total, dyn_tally.total_n), dyn_tally.draws_sum / tn,
                     dyn_tally.pack_n ? dyn_tally.pack_sum / dyn_tally.pack_n : 0.0,
-                    khdays_switch_settings()->dyn_res_fsr ? " (fsr)" : "", dyn_tally.span_sum / sn,
+                    khdays_switch_settings()->dyn_res_fsr == 2
+                        ? " (sharp)"
+                        : khdays_switch_settings()->dyn_res_fsr ? " (fsr)" : "", dyn_tally.span_sum / sn,
                     dyn_p95(dyn_tally.span, dyn_tally.span_n), dyn.target_ms, dyn_tally.applied, dyn_tally.frames,
                     dyn_tally.full_only, steps);
         const unsigned changes = dyn.changes;

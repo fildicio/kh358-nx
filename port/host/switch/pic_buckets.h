@@ -18,6 +18,7 @@
 
 #include <stdint.h>
 
+#include "lever.h"    /* the ab levers' one turn helper: the off|on|ab truth table */
 #include "pic_fast.h" /* KHDAYS_PIC_TURN and the turn cadence, shared with pic_fast's ab */
 
 /* Why hd_pic_split drew no buckets on a picture (the first of these that fails), for the pic: line's counts. */
@@ -37,7 +38,7 @@ static inline int khdays_pic_buckets_active(int setting, int turn)
     (void)turn;
     return setting != 0;
 #else
-    return setting == 1 || (setting == 2 && turn != 0);
+    return khdays_lever_active(setting, turn);
 #endif
 }
 
@@ -49,7 +50,7 @@ static inline int khdays_pic_fold_active(int setting, int turn, int fast_active)
     (void)fast_active;
     return setting == 1 || (setting == 2 && turn != 0);
 #else
-    return fast_active != 0 && (setting == 1 || (setting == 2 && turn != 0));
+    return fast_active != 0 && khdays_lever_active(setting, turn);
 #endif
 }
 

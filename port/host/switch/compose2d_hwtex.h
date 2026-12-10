@@ -33,8 +33,10 @@ void khdays_hwtex_sampler(void *descriptor);
 void khdays_hwtex_sampler_fields(DkSampler *sampler);
 
 /* The log, every 300 composes (the gpu2d block): the pictures as images, the composes the variant
- * took. The images' own MB are hd_deko3d.c's line. */
+ * took -- the state it RAN at -- beside `asked`, the state the lever was on (lever.h's note keeps
+ * the two apart: "off" never hides a turn that never moved). The images' own MB are
+ * hd_deko3d.c's line. */
 void khdays_hwtex_variant_frame(void);
-void khdays_hwtex_log(int on);
+void khdays_hwtex_log(int asked);
 
 #endif

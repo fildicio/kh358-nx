@@ -38,6 +38,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "lever.h" /* the ab levers' one turn helper: the off|on|ab truth table and turns */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -55,7 +57,7 @@ static inline int khdays_capture_fast_active(int setting, int turn)
     (void)turn;
     return setting != 0;
 #else
-    return setting == 1 || (setting == 2 && turn != 0);
+    return khdays_lever_active(setting, turn);
 #endif
 }
 
@@ -67,7 +69,7 @@ static inline int khdays_capture_fast_next_turn(int turn, uint32_t frames)
     (void)frames;
     return turn; /* never flips: every ab turn would run the new path */
 #else
-    return frames == KHDAYS_CAPTURE_TURN ? turn ^ 1 : turn;
+    return khdays_lever_next_turn(turn, frames, KHDAYS_CAPTURE_TURN);
 #endif
 }
 

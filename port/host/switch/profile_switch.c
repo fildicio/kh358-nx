@@ -202,6 +202,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* pic_buckets: the pic: line's per-bucket numbers, off in play */
     0,   /* hd_hw_tex2d: the SSBO walk until the Switch has run the texture unit's on the 2D */
     0,   /* hd_bc_align: the BC pictures' places unpadded until the Switch has run the texture unit's copies with whole blocks */
+    0,   /* hd_565_image: a packed picture keeps no image until the Switch has run the texture unit's on one */
     0,   /* wake_first: the housekeeping first, as it has always run, until the Switch times the other order */
     0,   /* capture_fast: the old per-question walks, until the Switch times the one-walk set */
 };
@@ -411,6 +412,7 @@ static const char settings_default_file[] =
     "pic_buckets = off      # diagnostic: on: the log's pic line gains the tiles each picture's dispatches drew, the pictures hd_pic_split left out with why, and (with pic_probe) each dispatch's own us a tile; ab: the numbers in turn every 300 pictures; off: as before\n"
     "hd_hw_tex2d = off      # on (with gpu2d_split = on and gpu2d_empty = on): the 2D's HD tiles read by the texture unit from hd_hw_tex's own images (one textureLod in place of the SSBO walk's level loop and its scattered texel reads; a picture with no image keeps the walk); ab: on and off in turn every 300 frames, each timed in the log's gpu2d line; off: the walk\n"
     "hd_bc_align = off      # on (with hd_bc): a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16 BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base (the copy engine only needs whole words; this closes the question of blocks); ab: on in odd 300-frame turns; off: the next free word, as before\n"
+    "hd_565_image = off     # on (with hd_rgb16): a packed RGB565 picture gets an image too -- its stream staged expanded to the very RGBA8 words nx_texel decodes -- so hd_hw_tex / hd_hw_tex2d sample it by the texture unit instead of keeping the software walk; ab: on in odd 300-frame turns; off: a packed picture has no image, as before\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -847,6 +849,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.hd_bc_align);
         }
+    } else if (strcasecmp(key, "hd_565_image") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_565_image = 2;
+        } else {
+            read_switch(key, value, &settings.hd_565_image);
+        }
     } else if (strcasecmp(key, "mod_weld") == 0) {
         read_switch(key, value, &settings.mod_weld);
     } else if (strcasecmp(key, "hd_layer_bias") == 0) {
@@ -1145,6 +1153,8 @@ void khdays_switch_settings_load(void)
                     settings.hd_bc_align == 2 ? "ab" : settings.hd_bc_align ? "on" : "off",
                     settings.wake_first == 2 ? "ab" : settings.wake_first ? "on" : "off",
                     settings.capture_fast == 2 ? "ab" : settings.capture_fast ? "on" : "off");
+        log_present("settings: hd_565_image=%s",
+                    settings.hd_565_image == 2 ? "ab" : settings.hd_565_image ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
         log_present("settings: pic_fast=%s pic_probe=%s pic_fold=%s pic_buckets=%s",

@@ -3140,15 +3140,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->hd_2d_split == 2 || khdays_switch_settings()->hd_2d_gl == 2 ||
                 khdays_switch_settings()->gpu2d_quads == 2 ||
                 khdays_switch_settings()->gpu2d_split == 2 || khdays_switch_settings()->gpu2d_screen_rows == 2 ||
-                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2) {
+                khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
+                khdays_switch_settings()->hd_hw_tex2d == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",
                                 fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
                                 (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
                 }
-                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
-                                 composes */
+                ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split, hd_hw_tex2d):
+                                 every 300 composes */
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;

@@ -98,4 +98,60 @@ static inline uint32_t hd_image_handle(uint32_t descriptor, uint32_t sampler)
     return (descriptor & ((1u << HD_IMAGE_SAMPLER_SHIFT) - 1u)) | (sampler << HD_IMAGE_SAMPLER_SHIFT);
 }
 
+/* hd_565_image (hd_deko3d.c's staging): one packed RGB565 halfword expanded to the RGBA8 word
+ * nx_texel returns for it -- a line-faithful twin of gen-switch-compute.py's nx_texel body (the
+ * bit-replicated channels, opaque alpha); if either side changes, the other must follow it. The
+ * staged stream is these words in texel order, so the texture unit's sample answers exactly what
+ * the walk decodes from the packed halfwords. */
+static inline uint32_t hd_565_expand(uint32_t h)
+{
+    const uint32_t r = (h >> 11u) & 31u, g = (h >> 5u) & 63u, b = h & 31u;
+#ifdef HD_IMAGE_PLAN_SABOTAGE
+    /* no bit replication (compr_565_test's expansion cases catch it) */
+    return (r << 3) | ((g << 2) << 8) | ((b << 3) << 16) | 0xff000000u;
+#else
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) |
+           0xff000000u;
+#endif
+}
+
+/* hd_565_image (hd_deko3d.c's staging): a packed RGB565 picture's entry (format 1; entry[0]'s low
+ * bits the first texel's SLOTS) as an RGBA8 plan over its STAGING stream -- the packed slots
+ * expanded one word each (hd_565_expand), level by level as hd_deko3d.c's pack_mips packs them.
+ * level_word[l] is the level's first word in the staging (the levels before it summed, w x h words
+ * a level), so every copy's source offset and size are whole words -- hd_copy_plan.h's rule, which
+ * the packed halfwords' own level places do not meet. Returns the staging's words (0: no plan --
+ * a bad entry, or one whose slots run past the block). */
+static inline uint32_t hd_image_plan_packed(const uint32_t entry[4], uint32_t words, HdImagePlan *plan)
+{
+    const uint32_t first = entry[0] & HD_IMAGE_WORD_MASK; /* the first texel's SLOTS */
+    uint32_t w = entry[1], h = entry[2], at = 0u;
+    plan->kind = HD_IMAGE_NONE;
+    plan->width = w;
+    plan->height = h;
+    plan->levels = 0;
+    plan->words = 0;
+    if ((entry[0] >> HD_IMAGE_FORMAT_SHIFT) != 1u || w == 0u || h == 0u || w > 16384u || h > 16384u) {
+        return 0;
+    }
+    plan->kind = HD_IMAGE_RGBA8;
+    /* native3d_hd.vert's maxLevel: findMSB(max(w, h)) with SMALLER, else only the first */
+    plan->levels = (entry[3] & HD_IMAGE_SMALLER) ? hd_image_msb(w > h ? w : h) + 1u : 1u;
+    for (uint32_t l = 0; l < plan->levels; ++l) {
+        plan->level_word[l] = at;
+        plan->level_width[l] = w;
+        plan->level_height[l] = h;
+        at += w * h;
+        w = w > 1u ? w >> 1 : 1u;
+        h = h > 1u ? h >> 1 : 1u;
+    }
+    plan->words = at;
+    if ((uint64_t)first + (uint64_t)at > (uint64_t)words * 2u) { /* the slots past the block */
+        plan->kind = HD_IMAGE_NONE;
+        plan->levels = 0;
+        return 0;
+    }
+    return at;
+}
+
 #endif

@@ -337,6 +337,10 @@ typedef struct {
     int hd_bc_align;      /* 1: a BC replacement's place in the HD block padded to whole blocks (8 bytes BC1, 16
                              BC3), so hd_hw_tex's copies start at whole blocks from the buffer's base;
                              ab: on in odd 300-frame turns; 0: the next free word, as before */
+    int hd_565_image;     /* [graphics] hd_565_image: 1 (with hd_rgb16) a packed RGB565 picture gets an image too
+                             (hd_deko3d.c's staging, expanded exactly as nx_texel decodes it), so hd_hw_tex /
+                             hd_hw_tex2d's texture unit samples it instead of keeping the software walk;
+                             ab: on in odd 300-frame turns; 0: a packed picture has no image, as before */
     int wake_first;       /* 1: the window thread answers a fresh package before its own housekeeping (the beat's
                              log lines, the input polls), so the GPU's idle gap before the 2D (the `gaps:` line's
                              wake part) does not wait on them; ab: on in odd 300-frame turns; 0: the housekeeping

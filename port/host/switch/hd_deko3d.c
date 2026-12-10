@@ -341,6 +341,13 @@ static int bc_align_on(void)
     return setting == 2 ? (hd.now / 300u & 1u) != 0u : setting != 0;
 }
 
+/* hd_565_image this turn (ab: odd 300-frame turns, bc_align_on's own pattern) */
+static int s565_on(void)
+{
+    const int setting = khdays_switch_settings()->hd_565_image;
+    return setting == 2 ? (hd.now / 300u & 1u) != 0u : setting != 0;
+}
+
 /* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
 static uint64_t place_wanted(uint32_t entries)
 {
@@ -770,6 +777,8 @@ typedef struct HwImage {
     uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
     uint8_t pending;
     uint8_t recopies;         /* copied again in place (its picture changed) */
+    uint8_t staged;           /* hd_565_image: the copies read the staged stream below */
+    uint32_t stage_at, stage_words; /* its expanded RGBA8 staging's place and words in hw.memory */
 } HwImage;
 
 static struct {
@@ -869,6 +878,21 @@ static int hw_same(const HwImage *im, const uint32_t entry[4], uint32_t fills_no
     return im->fills == fills_now && memcmp(im->entry, entry, sizeof(im->entry)) == 0;
 }
 
+/* hd_565_image: a packed RGB565 picture's halfwords expanded into its staging -- one RGBA8 word a
+ * slot, nx_texel's own values (hd_image_plan.h's hd_565_expand, its line-faithful twin) -- so the
+ * copy engine's sources are whole words (hd_copy_plan.h's rule) and the texture unit's sample
+ * answers exactly what the walk decodes from the packed stream. */
+static void hw_stage_fill(HwImage *im, const uint32_t entry[4])
+{
+    const uint32_t first = entry[0] & HD_IMAGE_WORD_MASK; /* the first texel's SLOTS */
+    uint32_t *out = (uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(hw.memory) + im->stage_at);
+    for (uint32_t k = 0; k < im->stage_words; ++k) {
+        const uint32_t slot = first + k;
+        out[k] = hd_565_expand((table()[slot >> 1] >> ((slot & 1u) << 4)) & 0xffffu);
+    }
+    dkMemBlockFlushCpuCache(hw.memory, im->stage_at, im->stage_words * 4u);
+}
+
 static void hw_layout(const HdImagePlan *plan, DkImageLayout *layout)
 {
     DkImageLayoutMaker maker;
@@ -904,8 +928,15 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
     entry = table() + id * 4u;
     {
         uint32_t copy[4];
+        uint32_t stage_words = 0u; /* hd_565_image: its staging's words (0: the block's own copy source) */
         memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
         hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        if (plan.kind == HD_IMAGE_NONE && (copy[0] >> HD_IMAGE_FORMAT_SHIFT) == 1u && s565_on()) {
+            /* hd_565_image: a packed RGB565 picture gets its stream staged expanded (the very words
+             * nx_texel decodes) and sampled as an RGBA8 image; the packed halfwords' own level places
+             * are not all whole words, so the copies read the staging */
+            stage_words = hd_image_plan_packed(copy, TABLE * 4u + hd.words, &plan);
+        }
         if (plan.kind == HD_IMAGE_NONE) {
             handles[id] = 0u; /* a reader of the table (the 2D's compose) must not see a stale word */
             return 0;
@@ -935,11 +966,17 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             } else if (!im->pending) {
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
+                if (im->staged) {
+                    hw_stage_fill(im, copy); /* hd_565_image: the staging follows the picture */
+                }
                 im->pending = 1;
                 hw.pending[hw.npending++] = (uint32_t)(im - hw.images);
             } else {
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
+                if (im->staged) {
+                    hw_stage_fill(im, copy); /* hd_565_image: the staging follows the picture */
+                }
             }
         }
         if (im == NULL) {
@@ -951,10 +988,20 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
                 handles[id] = 0u; /* no image this frame: a stale word would name a reused slot */
                 return 0;
             }
+            if (stage_words != 0u) {
+                /* hd_565_image: the staging's own place first (word-aligned: its copies read whole
+                 * words from it), filled now and on every refill; the image goes after it */
+                if ((uint64_t)hw.used + (uint64_t)stage_words * 4u > hw.memory_size) {
+                    hw.full = 1;
+                    handles[id] = 0u;
+                    return 0;
+                }
+            }
             hw_layout(&plan, &layout);
             bytes = dkImageLayoutGetSize(&layout);
             align = dkImageLayoutGetAlignment(&layout);
-            at = hd_copy_place(hw.used, align); /* a multiple of dkImageLayoutGetAlignment (hd_copy_plan.h) */
+            at = hd_copy_place(hw.used + (stage_words != 0u ? stage_words * 4u : 0u), align); /* a multiple of
+                dkImageLayoutGetAlignment (hd_copy_plan.h) */
             if ((uint64_t)at + bytes > hw.memory_size) {
                 hw.full = 1;
                 handles[id] = 0u;
@@ -976,6 +1023,12 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             im->bytes = (uint32_t)bytes;
             memcpy(im->entry, copy, sizeof(copy));
             im->fills = fills[id];
+            if (stage_words != 0u) {
+                im->staged = 1;
+                im->stage_at = hw.used;
+                im->stage_words = stage_words;
+                hw_stage_fill(im, copy);
+            }
             im->pending = 1;
             hw.pending[hw.npending++] = hw.count;
             hw.used = at + (uint32_t)bytes;
@@ -1008,6 +1061,27 @@ void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t 
     for (uint32_t k = 0; k < hw.npending; ++k) {
         HwImage *im = &hw.images[hw.pending[k]];
         HdImagePlan plan;
+        if (im->staged) {
+            /* hd_565_image: the copies read the staging's expanded words (hd_copy_plan.h's whole-word
+             * rule), not the packed stream's own level places */
+            DkGpuAddr stage = dkMemBlockGetGpuAddr(hw.memory) + im->stage_at;
+            hd_image_plan_packed(im->entry, TABLE * 4u + hd.words, &plan);
+            for (uint32_t l = 0; l < plan.levels; ++l) {
+                DkImageView view;
+                HdCopyLevel copy;
+                hd_copy_level(&plan, l, &copy); /* the copy's words and rect (hd_copy_plan.h) */
+                const DkCopyBuf src = {stage + (DkGpuAddr)copy.src_bytes, 0u, 0u};
+                const DkImageRect rect = {0u, 0u, 0u, copy.width, copy.height, 1u};
+                dkImageViewDefaults(&view, &im->image);
+                view.mipLevelOffset = l;
+                view.mipLevelCount = 1u;
+                dkCmdBufCopyBufferToImage(cmd, &src, &view, &rect, 0);
+            }
+            im->pending = 0;
+            hw.copied_bytes += (uint64_t)plan.words * 4u;
+            ++hw.copies;
+            continue;
+        }
         hd_image_plan(im->entry, TABLE * 4u, TABLE * 4u + hd.words, &plan);
         for (uint32_t l = 0; l < plan.levels; ++l) {
             DkImageView view;

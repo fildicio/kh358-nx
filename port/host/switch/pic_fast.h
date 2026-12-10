@@ -6,9 +6,9 @@
  * generated onescreen.comp -- the same texels without its ~10 KB of shared memory a group, its barriers and
  * its spills (85c682a3's port; the shader's own test is tools/tests/pic_rest_test.cpp).
  *
- * The two rules this header adds over 85c682a3 (its contract: the slim never draws an animated picture --
+ * The three rules this header adds over 85c682a3 (its contract: the slim never draws an animated picture --
  * "never an animated one: the CPU keeps those frames off this shader", its backdrop_at). pic_fold folds
- * animated pictures' tiles into the buckets, so both rules keep the slim on 85c682a3's side of that line:
+ * animated pictures' tiles into the buckets, so the rules keep the slim on 85c682a3's side of that line:
  * (1) a tile any piece can reach is never the slim shader's -- it has no piece walk (onescreen.comp's
  * per-tile piece lists), so a drawn-without-its-pieces tile shows the atlas's stale region where the piece
  * belongs (the 9 Dec screenshots' class);
@@ -16,7 +16,13 @@
  * ground there is the flat Params.backdrop word plus the piece windows (onescreen.comp's is_animated branch),
  * while the slim's backdrop_at would show the picture bitmap clamped and smeared over the whole screen: the
  * panel where it is not (the tutorial panel on the wrong screen of the 10 Dec hardware bisect), its text
- * overlapping, the mission details' contrast gone.
+ * overlapping, the mission details' contrast gone;
+ * (3) a tile whose listed shape carries ANY flag bit is never the slim shader's -- KOF_LOWER's lower-screen
+ * source (the 2D the shape takes from upper2d or lower2d, per screen and the engines' swap), and every
+ * effect bit outside the plain set (mirror, repeat, force, round, weight, see-through, dim, 3D, image and
+ * its native fade, and the unlisted ones -- the fade window's among them): the 10 Dec bisect persisted
+ * after (1) and (2), its wrong-screen/not-showing panel is in what the slim draws for these, and "when
+ * unsure, route to the generated shader". The slim takes only wholly unflagged shapes.
  *
  * ab: on and off in turn every KHDAYS_PIC_TURN pictures (idle's 300-picture counter: the _Static_assert in
  * onescreen_deko3d.c pins the two together -- frame bit 0's flip, the settings.ini line's promise). */
@@ -51,17 +57,33 @@ static inline int khdays_pic_fast_slim(int active, int needs_full)
 #endif
 }
 
-/* The rest tile's sub-bucket: 1 = the generated shader's (its piece walk or its animated ground), 0 = the
- * slim's (piece-free, a static picture or a colour). Rules (1) and (2) above as routing facts for split_tiles:
- * `placed` pieces reach the tile, or the picture animates (`animated`). */
-static inline int khdays_pic_rest_full(uint32_t placed, int animated)
+/* Rule (3)'s fact: this shape's flags say the slim must not draw the tile. The plain set the slim fully
+ * reproduces is empty -- KOF_LOWER is rule (3)'s own ban, every other KOF_* bit and any bit not even named
+ * (0x2, 0x10, 0x20, 0x1000, ...) is "unsure", so the generated shader draws the tile. A tile is flagged if
+ * ANY listed shape of it is. */
+static inline int khdays_pic_rest_flagged(uint32_t flags)
+{
+#ifdef PIC_FAST_SABOTAGE
+    (void)flags;
+    return 0; /* the wrong-screen class back: flagged tiles in the slim's slice */
+#else
+    return flags != 0u; /* KHDAYS_PIC_SLIM_FLAGS 0x0: no flag bit the slim may draw */
+#endif
+}
+
+/* The rest tile's sub-bucket: 1 = the generated shader's (its piece walk, its animated ground, or a flagged
+ * shape), 0 = the slim's (piece-free, a static picture or a colour, wholly unflagged shapes). Rules (1)-(3)
+ * above as routing facts for split_tiles: `placed` pieces reach the tile, the picture animates (`animated`),
+ * or a listed shape is flagged (`flagged`). */
+static inline int khdays_pic_rest_full(uint32_t placed, int animated, int flagged)
 {
 #ifdef PIC_FAST_SABOTAGE
     (void)placed;
     (void)animated;
-    return 0; /* both bug classes back: piece tiles and animated tiles in the slim's slice */
+    (void)flagged;
+    return 0; /* all three bug classes back: piece, animated and flagged tiles in the slim's slice */
 #else
-    return animated || placed != 0u;
+    return animated || placed != 0u || flagged != 0;
 #endif
 }
 

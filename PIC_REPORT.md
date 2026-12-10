@@ -1,3 +1,37 @@
+# pic_fast fix 2 — the 10 Dec bisect, round two: any flagged shape's tile off the slim (lever-pic)
+
+## Why (hardware: e3e9febc did NOT fix it)
+Hardware after `e3e9febc` (`~/Desktop/khdays-port/logs/sd-1210-2123-picfix.log`): with `pic_fast = on` the
+tutorial panel is still not showing correctly (it appears on the lower screen instead of the top). Every `pic:`
+line says `animated 0`, so rule (2) never fired; the slim drew 95–254 rest tiles per picture (`slim 254 of
+them`). The remaining divergence is inside the slim's own texel walk versus the generated `onescreen.comp`'s for
+the shape classes a tutorial panel uses — and the fuzz cannot see them: `text_over` and `source_at` sit
+**outside** `pic_rest_host`'s region (`onescreen_rest.comp.glsl:397`), `ko_x3d`/`ko_backdrop` are stubbed and
+`at` is always 0.
+
+## The fix (host classification only; no shader edit)
+**pic_fast.h rule (3)**: a rest tile goes to the slim shader **only if every listed shape's flags are exactly
+0** — `khdays_pic_rest_flagged(flags)` bans `KOF_LOWER` (the lower screen's 2D source — the wrong-screen class)
+and every other bit, named or not (mirror, repeat, force, round, weight, see-through, dim, 3D, image + native
+fade, the unnamed `0x2/0x10/0x20/0x1000` — the fade window's among them): *when unsure, the generated shader
+draws the tile*. `khdays_pic_rest_full(placed, animated, flagged)` now routes piece-reachable, animated **or
+flagged** tiles to the generated sub-bucket; `split_tiles` scans each tile's shape list's `KO_FLAGS` and, if the
+list is unreadable, routes to the generated shader too. The slim keeps only wholly unflagged piece-free static
+tiles. The `buckets:` line still logs `slim N of them` as hardware truth.
+
+## Tests
+- `tools/tests/pic_fast_test.c`: `test_flags` (every named and unnamed bit routes to the generated shader,
+  including `KOF_LOWER` alone on a piece-free static tile — the bisect's reproduction), `test_swap_both_ways`
+  extended to flags × `a_upper` 0/1 × `KOF_LOWER` 0/1. Clean PASS; `-DPIC_FAST_SABOTAGE` FAILs 153 checks
+  (exit 1).
+- `pic_rest_test` / `pic_buckets_test`: PASS unchanged (their regions are untouched).
+
+## Build
+Dry run inside docker: 2 edges (`onescreen_deko3d.c.obj` + link), **0 dksh steps** (no shader touched).
+`tls-check` PASS, `dksh-check` PASS (81 modules), `bindings-check` PASS, `Built`; NRO `build-switch/khdays.nro`
+(52 494 392 bytes). Hardware verification: the bisect scenario with `pic_fast = on`; `buckets:`'s `slim N` must
+now count only piece-free static unflagged tiles (expect it much lower than 254).
+
 # pic_fast fix — the 10 Dec hardware bisect: animated pictures' tiles off the slim (lever-pic)
 
 ## The bug (bisect-proven) and what was checked

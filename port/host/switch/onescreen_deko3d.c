@@ -506,8 +506,8 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
  * `walk` (hd_pic_walk): between them the tiles whose every listed shape is of KO_WALK_FLAGS' class -- the field
  * HUD's shrunk, keyed, faded shapes -- for onescreen_walk.comp (ko_pixel_walk), *walked of them; a plain tile
  * stays the lean shader's. pic_fast: of the rest, the tiles only the generated shader can draw -- a piece can
- * reach them or the picture animates (pic_fast.h's two rules) -- stay its sub-bucket after them; the slim
- * onescreen_rest.comp takes the rest of the rest. */
+ * reach them, the picture animates, or a listed shape carries any flag bit (pic_fast.h's three rules) -- stay
+ * its sub-bucket after them; the slim onescreen_rest.comp takes the rest of the rest. */
 #define KOF_LOWER 0x1u
 /* hd_pic_walk: gfx/onescreen.h's KO_WALK_FLAGS (lower, mirror x/y, force, weight, dim) */
 #define KO_WALK_FLAGS (0x1u | 0x4u | 0x8u | 0x100u | 0x800u | 0x4000u)
@@ -566,20 +566,31 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
         case KHDAYS_PIC_BUCKET_WALK:
             split_words[tiles + middle++] = place;
             break;
-        default:
-            /* pic_fast's two rest sub-buckets (pic_fast.h): a tile the generated shader must draw -- a piece
-             * reaches it or the picture animates (its ground is the flat word and the piece windows) -- is
-             * its sub-bucket, the rest the slim's; the slim's guard fact checked from the picture and the
-             * pieces themselves, not from where they were routed */
-            if (khdays_pic_rest_full(placed, animated)) {
+        default: {
+            /* pic_fast's rule (3) (pic_fast.h): any flag bit on a listed shape -- KOF_LOWER's lower-screen
+             * source among them, and every effect bit outside the plain set -- and the tile is the generated
+             * shader's: when unsure, the proven shader draws it */
+            int flagged = 0;
+            for (uint32_t k = bins[t]; words != NULL && k < bins[t + 1u]; ++k) {
+                flagged |= khdays_pic_rest_flagged(words[(size_t)bins[k] * KO_WORDS + KO_FLAGS]);
+            }
+            if (count != 0u && words == NULL) {
+                flagged = 1; /* the list is unreadable: unsure, so the generated shader draws the tile */
+            }
+            /* pic_fast's three rest sub-buckets (pic_fast.h): a tile the generated shader must draw -- a piece
+             * reaches it, the picture animates (its ground is the flat word and the piece windows), or a
+             * listed shape is flagged -- is its sub-bucket, the rest the slim's; the slim's guard fact checked
+             * from the picture, the pieces and the flags themselves, not from where they were routed */
+            if (khdays_pic_rest_full(placed, animated, flagged)) {
                 split_words[--back] = place;
             } else {
-                if (placed != 0u || animated) {
+                if (placed != 0u || animated || flagged) {
                     *slim_needs_full = 1;
                 }
                 split_words[--high] = place;
             }
             break;
+        }
         }
     }
     memcpy(split_words + front, split_words + tiles, middle * sizeof(uint32_t));
@@ -616,7 +627,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                           &split_rest_full, &rest_needs_full)
             : 0u;
     /* pic_fast: the slim rest shader's way this picture (pic_fast.h) -- never the tiles the generated shader
-     * must draw (a piece reaches them or the picture animates) */
+     * must draw (a piece reaches them, the picture animates, or a listed shape carries any flag bit) */
     const int pic_slim =
         split_words_n != 0u &&
         khdays_pic_fast_slim(

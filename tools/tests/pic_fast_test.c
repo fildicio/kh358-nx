@@ -4,9 +4,12 @@
  *  (1) the piece guard -- a tile any piece can reach is never the slim's (the 9 Dec bug class: a dropped
  *      piece shows the atlas's stale region where the piece belongs);
  *  (2) the animated ground -- an animated picture's tile is never the slim's whatever its lists say (the
- *      10 Dec hardware bisect class: the generated shader's ground there is the flat word plus the piece
- *      windows, the slim's backdrop_at would clamp-smear the picture bitmap over the whole screen -- the
- *      panel where it is not, its text overlapping, the mission details' contrast gone).
+ *      generated shader's ground there is the flat word plus the piece windows, the slim's backdrop_at
+ *      would clamp-smear the picture bitmap over the whole screen);
+ *  (3) the flags -- a tile any listed shape of carries ANY KOF_* bit is never the slim's (the 10 Dec
+ *      hardware bisect class, still there after (1) and (2): KOF_LOWER shapes take the lower screen's 2D,
+ *      and the screen select, text_over and the fade window live where the fuzz cannot see them; when
+ *      unsure, the generated shader draws the tile).
  * The swap set both ways: the classification must hold for every screen a picture is drawn for and with
  * the 2D engines on either screen (a_upper 0 and 1) -- the smear class moves with the picture, so a rule
  * that only protected one screen would reproduce the bisect's wrong-screen symptom on the other.
@@ -58,39 +61,64 @@ static void test_slim(void)
 
 static void test_rest_full(void)
 {
-    /* the routing facts (split_tiles' sub-buckets): a tile a piece can reach, or a tile of an animated
-     * picture, is the generated shader's -- never the slim's; only the piece-free static tile is the slim's;
-     * and the two rules agree -- what routing sends the slim is what the guard lets it draw */
+    /* the routing facts (split_tiles' sub-buckets): a tile a piece can reach, a tile of an animated picture,
+     * or a tile with a flagged shape is the generated shader's -- never the slim's; only the piece-free
+     * static wholly-unflagged tile is the slim's; and the rules agree -- what routing sends the slim is what
+     * the guard lets it draw */
     for (uint32_t placed = 0; placed < 3u; ++placed) {
         for (int animated = 0; animated < 2; ++animated) {
-            const int full = khdays_pic_rest_full(placed, animated);
-            CHECK(full == (placed != 0u || animated != 0));
-            CHECK(khdays_pic_fast_slim(1, full) == (placed == 0u && animated == 0));
+            for (int flagged = 0; flagged < 2; ++flagged) {
+                const int full = khdays_pic_rest_full(placed, animated, flagged);
+                CHECK(full == (placed != 0u || animated != 0 || flagged != 0));
+                CHECK(khdays_pic_fast_slim(1, full) == (placed == 0u && animated == 0 && flagged == 0));
+            }
         }
     }
 }
 
+static void test_flags(void)
+{
+    /* rule (3): a shape's flags say the slim must not draw its tile -- KOF_LOWER (the lower screen's 2D,
+     * the wrong-screen class) and every other bit, named or not (0x2, 0x10, 0x20, 0x1000: the fade window's
+     * class and whatever comes next). Only wholly unflagged shapes are the slim's; when unsure, the
+     * generated shader draws the tile */
+    static const uint32_t all[] = {0x1u,     0x2u,    0x4u,    0x8u,    0x10u,   0x20u,
+                                   0x40u,    0x80u,   0x100u,  0x400u,  0x800u,  0x1000u,
+                                   0x2000u,  0x4000u, 0x8000u, 0x10000u, 0x20000u};
+    CHECK(khdays_pic_rest_flagged(0u) == 0);
+    for (unsigned i = 0; i < sizeof(all) / sizeof(all[0]); ++i) {
+        CHECK(khdays_pic_rest_flagged(all[i]) == 1);   /* one bit is enough */
+        CHECK(khdays_pic_rest_flagged(all[i] | 0x20000u) == 1);
+    }
+    /* and the routing fact follows: a flagged tile is the generated shader's whatever the pieces do */
+    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x1u)) == 1); /* KOF_LOWER */
+    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0x1000u)) == 1); /* unnamed: unsure */
+    CHECK(khdays_pic_rest_full(0u, 0, khdays_pic_rest_flagged(0u)) == 0);
+}
+
 static void test_swap_both_ways(void)
 {
-    /* the 10 Dec hardware bisect's reproduction: the tutorial panel -- a tile of an animated picture -- must
-     * reach the generated shader's sub-bucket on BOTH screens and with the 2D engines swapped either way
-     * (a_upper 0/1; the bindings upper2d/lower2d are the screens', remapped host-side each frame). The
-     * slim's backdrop_at would clamp-smear the picture bitmap over the whole tile where the generated
-     * shader draws the flat ground word plus the piece windows: the panel where it is not. The smear moves
-     * with the picture, so a rule that held for one screen only would draw it on the other one */
+    /* the 10 Dec hardware bisect's reproduction: the tutorial panel's tile -- a KOF_LOWER-flagged shape's,
+     * the lower screen's 2D on the wrong screen -- must reach the generated shader's sub-bucket on BOTH
+     * screens and with the 2D engines swapped either way (a_upper 0/1; the bindings upper2d/lower2d are the
+     * screens', remapped host-side each frame). The smear/wrong-screen class moves with the picture, so a
+     * rule that held for one screen only would draw it on the other one */
     for (int a_upper = 0; a_upper < 2; ++a_upper) {
         for (int lower = 0; lower < 2; ++lower) { /* KOF_LOWER: the shape's own screen, either */
             for (uint32_t placed = 0; placed < 3u; ++placed) {
                 for (int animated = 0; animated < 2; ++animated) {
-                    (void)a_upper;
-                    (void)lower;
-                    const int full = khdays_pic_rest_full(placed, animated);
-                    /* the panel's tile (animated, whatever the pieces reach) is the generated shader's */
-                    if (animated != 0) {
-                        CHECK(full == 1);
+                    for (uint32_t flags = 0; flags < 2u; ++flags) { /* 0 unflagged, 1 KOF_LOWER */
+                        (void)a_upper;
+                        (void)lower;
+                        const int full = khdays_pic_rest_full(placed, animated,
+                                                              khdays_pic_rest_flagged(flags));
+                        /* the panel's tile (flagged, whatever the pieces reach) is the generated shader's */
+                        if (flags != 0u || animated != 0) {
+                            CHECK(full == 1);
+                        }
+                        /* and what the slim may draw is the same fact on every screen and both swaps */
+                        CHECK(khdays_pic_fast_slim(1, full) == (placed == 0u && animated == 0 && flags == 0u));
                     }
-                    /* and what the slim may draw is the same fact on every screen and both swaps */
-                    CHECK(khdays_pic_fast_slim(1, full) == (placed == 0u && animated == 0));
                 }
             }
         }
@@ -118,12 +146,13 @@ int main(void)
     test_active();
     test_slim();
     test_rest_full();
+    test_flags();
     test_swap_both_ways();
     test_next_turn();
     if (failures != 0) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;
     }
-    printf("PASS: pic_fast's way, the piece and animated guards (swap both ways) and the turn cadence\n");
+    printf("PASS: pic_fast's way, the piece, animated and flag rules (swap both ways) and the turn cadence\n");
     return 0;
 }

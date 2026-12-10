@@ -183,6 +183,13 @@ typedef struct {
     int hd_pic_fast;      /* 1: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop)
                              where it needs it (onescreen.hlsl's ko_pixel_fast), not before the walk; 2: ab;
                              0: ko_pixel, the ground read before the walk. The same picture either way */
+    int pic_fold;         /* 1: an animated picture's tiles fold into hd_pic_split's buckets too (a tile any
+                             piece can reach to the generated shader's per-tile lists, the rest by their class
+                             with the flat ground -- pic_buckets.h); 2 (ab): on and off in turn every 300
+                             pictures, each timed in the pic: line; 0: an animated picture unsplit, as before */
+    int pic_buckets;      /* 1: the pic: line's per-bucket numbers: each dispatch's tiles and the pictures the
+                             split left out with why (off / no lean / no lists / animated); 2 (ab): the numbers
+                             in turn every 300 pictures; 0: as before */
     int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says

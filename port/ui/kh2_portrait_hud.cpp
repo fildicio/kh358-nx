@@ -233,6 +233,17 @@ extern "C" void khdays_ui_kh2_portrait_frame(unsigned frame)
                 slot.valid = true;
             }
         }
+        if (index == 0) {
+            /* why Roxas's portrait is hidden, logged each time it changes */
+            static int last_seat = -2, last_shown = -1;
+            const int seat = khdays_link_hud_seat(0);
+            if (seat != last_seat || int(slot.valid) != last_shown) {
+                khdays_log("kh2 portrait 0: %s (HUD seat %d, ui hud %s)", slot.valid ? "shown" : "hidden", seat,
+                           khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_ON ? "on" : "not on");
+                last_seat = seat;
+                last_shown = int(slot.valid);
+            }
+        }
         if (was || slot.valid) {
             khdays_ui_changed();
             khdays_ui_part_mark(KHDAYS_UI_HUD);

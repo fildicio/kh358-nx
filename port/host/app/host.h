@@ -137,6 +137,10 @@ KhdaysFramePackage *khdays_host_frame_begin(void);
  * is dropped.) This never waits. */
 void khdays_host_frame_publish(KhdaysFramePackage *package);
 
+/* Whether the game's newest published frame is still being drawn or presented
+ * by the window (the frame_skip lever asks before each step's capture). */
+int khdays_host_frame_in_flight(void);
+
 /* The enhancement actions a snapshot can hold (KhdaysInputSnapshot.actions),
  * in the same order as their actions in host/app/profile.h. */
 enum {

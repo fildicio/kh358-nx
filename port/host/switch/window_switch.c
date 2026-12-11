@@ -75,6 +75,15 @@ static int package_host = 1;       /* the window thread's */
 static atomic_int package_mailbox; /* = 2 at the start */
 static atomic_int host_started;    /* the host is up, and not closed */
 
+/* The frame_skip lever's question (events.c's khdays_host_frame_in_flight): has the window finished
+ * drawing and presenting the game's newest frame? Each package travels with its number (the game's
+ * count at publish, written before the slot goes into the mailbox), and the window answers with the
+ * number of the frame it finished -- one it never got to is dropped with its number, so the answer
+ * catches up whenever the newest is dealt with. */
+static unsigned frame_seq;              /* the game thread's: frames published */
+static unsigned package_seq_of[3];      /* each package's frame number (the slot's owner writes it) */
+static atomic_uint frame_finished_seq;  /* the window thread's: the newest frame finished with */
+
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
 /* The pad's layout. The default is the PC's Kingdom Hearts II preset (profile.c's kh2_gamepad) by
@@ -461,6 +470,7 @@ static void *window_thread(void *unused)
                  * is answered at once (the next pass is the next video picture's draw) */
                 if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
                     package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+                    atomic_store(&frame_finished_seq, package_seq_of[package_host]); /* never composed */
                 }
                 atomic_exchange(&frame_new, 0);
                 ++presents;
@@ -486,6 +496,7 @@ static void *window_thread(void *unused)
                     composed_worst = cost;
                 }
             }
+            atomic_store(&frame_finished_seq, package_seq_of[package_host]); /* drawn and presented */
             /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
             if (!khdays_switch_settings()->present60 || khdays_present_again()) {
                 ++presents;
@@ -822,8 +833,14 @@ void khdays_host_frame_publish(KhdaysFramePackage *package)
     if (package != frame_packages[package_game]) {
         return;
     }
+    package_seq_of[package_game] = ++frame_seq; /* the number travels with the slot to the window */
     package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
     khdays_switch_sys_event_set(frame_ready);
+}
+
+int khdays_host_frame_in_flight(void)
+{
+    return atomic_load(&frame_finished_seq) < frame_seq;
 }
 
 void khdays_host_input_take(KhdaysInputSnapshot *out)

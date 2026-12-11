@@ -331,6 +331,12 @@ typedef struct {
     int hd_hw_tex;        /* 1 (with hd_3d_slim): the native 3D's HD polygons read their texel by the texture unit
                              from each picture's own image (hd_deko3d.c's khdays_hd_nx_image, native3d_hd_hw.frag),
                              not by the software walk and BC decode; ab: on in odd 300-frame turns; 0: off */
+    int frame_skip;       /* 1: a game step whose VBlank comes while the frame before is still being drawn or
+                             presented steps anyway and its picture is dropped (merged into the next capture),
+                             so the game's time follows the console's (frameskip.h); ab: on and off in turn every
+                             300 frames; 0: every step's picture taken at its own VBlank, as before */
+    int frame_skip_max;   /* frame_skip's cap: never more than this many pictures dropped in a row (the screen
+                             always updates; the picture trails the game by at most this many steps) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

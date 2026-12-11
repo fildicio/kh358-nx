@@ -19,6 +19,10 @@
 #include "runtime.h"
 #include "../../gfx/g3d.h"
 
+#ifdef KHDAYS_SWITCH
+#include "../../host/switch/frameskip.h" /* the frame_skip lever's decision (pure C) */
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,6 +47,13 @@ void log_present(const char *format, ...);
 static u32 vblanks_shown;   /* the VBlanks whose picture was taken, at their own time */
 static u32 switch_first_vblank;
 static u64 switch_stall_reported;
+/* The frame_skip lever (port/host/switch/frameskip.h): a step whose VBlank comes while the frame
+ * before is still being drawn or presented steps anyway and its picture is dropped into the next
+ * capture. The settings are profile_switch.c's, the in-flight question window_switch.c's. */
+int khdays_switch_frame_skip(void);
+int khdays_switch_frame_skip_max(void);
+int khdays_host_frame_in_flight(void);
+static KhdaysFrameSkip switch_frameskip;
 static u32 switch_alarm_irqs; /* timer 1's IRQs the alarm timer asked for: the movies' frame alarm,
                                * whose pace a cutscene's picture and sound both hang on */
 #endif
@@ -193,7 +204,15 @@ void khdays_events_update(void)
     while (now >= next_vblank) {
         /* VBlank: the frame the game prepared is shown (only the last when several VBlanks passed at once),
          * then the next frame's input is read. */
-        if (now < next_vblank + KHDAYS_CYCLES_PER_FRAME) {
+        int take = now < next_vblank + KHDAYS_CYCLES_PER_FRAME;
+#ifdef KHDAYS_SWITCH
+        /* frame_skip: the step goes on whatever the picture costs -- while the frame before is still being
+         * drawn or presented this step's picture is dropped (the next capture shows its state too). Off
+         * (or ab's off turn) drops only a late VBlank's picture, as ever. */
+        take = !khdays_frameskip_step(&switch_frameskip, khdays_switch_frame_skip(), (vblank_count / 300u) & 1u,
+                                      khdays_host_frame_in_flight(), !take, khdays_switch_frame_skip_max());
+#endif
+        if (take) {
             const unsigned long long capture_at = khdays_phase_start();
             khdays_display_vblank(vblank_count);
             khdays_phase_end(KHDAYS_PHASE_CAPTURE, capture_at);
@@ -234,6 +253,13 @@ void khdays_events_update(void)
             log_present("game: vblank %u, shown %u, host %u, merged %u, scene %u, rate %.4f",
                         vblank_count, vblanks_shown, presented, timing_merged,
                         *(const volatile u32 *)KHDAYS_W(0x0204bdb0), khdays_clock_rate());
+            if (khdays_switch_frame_skip() != 0) {
+                /* the frame_skip lever's own count: the steps, whose pictures were taken and whose
+                 * were dropped (the lever's and the late merges'), and the longest drop run */
+                log_present("frameskip: %u steps, %u shown, %u skipped, longest run %u",
+                            switch_frameskip.steps, switch_frameskip.shown, switch_frameskip.skipped,
+                            switch_frameskip.longest);
+            }
         }
 #endif
         if (vblank_count % 600 == 0 && khdays_timing_on()) {

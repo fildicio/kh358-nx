@@ -200,12 +200,25 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
     0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
+    0,   /* frame_skip: every step's picture at its own VBlank, until the Switch times the skip */
+    2,   /* frame_skip_max: two pictures dropped in a row at most */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
 int khdays_switch_room_wait(void)
 {
     return settings.room_wait;
+}
+
+/* events.c's frame_skip lever (the runtime does not include switch_sys.h) */
+int khdays_switch_frame_skip(void)
+{
+    return settings.frame_skip;
+}
+
+int khdays_switch_frame_skip_max(void)
+{
+    return settings.frame_skip_max;
 }
 
 /* model_load.cpp's empty_fallback */
@@ -402,6 +415,8 @@ static const char settings_default_file[] =
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
+    "frame_skip = off       # on: a game step whose VBlank comes while the frame before is still being drawn or presented steps anyway and its picture is dropped (the next capture shows it instead), so in busy scenes the game's time follows the console's instead of slowing with the picture; ab: on and off in turn every 300 frames, each counted in the log's frameskip line; off: as before\n"
+    "frame_skip_max = 2     # frame_skip's cap: never more than this many pictures dropped in a row, so the screen always updates and the picture trails the game by at most this many steps (1-8)\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -850,6 +865,14 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.hd_hw_tex);
         }
+    } else if (strcasecmp(key, "frame_skip") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.frame_skip = 2;
+        } else {
+            read_switch(key, value, &settings.frame_skip);
+        }
+    } else if (strcasecmp(key, "frame_skip_max") == 0) {
+        read_number(key, value, 1, 8, &settings.frame_skip_max);
     } else if (strcasecmp(key, "gpu2d_empty") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_empty = 2;
@@ -1151,6 +1174,9 @@ void khdays_switch_settings_load(void)
         log_present("settings: pic_fold=%s pic_buckets=%s",
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
                     settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");
+        log_present("settings: frame_skip=%s frame_skip_max=%d",
+                    settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
+                    settings.frame_skip_max);
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
     }

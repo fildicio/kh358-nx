@@ -87,10 +87,10 @@ static void test_flags(void)
      * text_over, the wrong-screen class), KOF_3D (ko_x3d/ko_backdrop stubbed: the whole 3D finish, the
      * "windows" class) and the unnamed ones (unknown: unsure) */
     static const uint32_t allowed[] = {0x4u, 0x8u, 0x40u, 0x80u, 0x100u,
-                                       0x400u, 0x800u, 0x2000u, 0x4000u, 0x10000u, 0x20000u};
-    static const uint32_t banned[] = {0x1u, 0x2u, 0x10u, 0x20u, 0x200u, 0x1000u, 0x8000u};
+                                       0x400u, 0x800u, 0x2000u, 0x4000u, 0x20000u};
+    static const uint32_t banned[] = {0x1u, 0x2u, 0x10u, 0x20u, 0x200u, 0x1000u, 0x8000u, 0x10000u}; /* 0x10000 image: 11 Dec hardware */
     CHECK(khdays_pic_rest_flagged(0u) == 0);
-    CHECK((uint32_t)KHDAYS_PIC_SLIM_FLAGS == 0x36dccu); /* the allow-list is exactly the eleven bits */
+    CHECK((uint32_t)KHDAYS_PIC_SLIM_FLAGS == 0x26dccu); /* the allow-list is exactly the ten bits */
     for (unsigned i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
         CHECK(khdays_pic_rest_flagged(allowed[i]) == 0); /* one allowed bit: the slim may draw the tile */
         CHECK(khdays_pic_rest_flagged(allowed[i] | 0x20000u) == 0);
@@ -111,7 +111,7 @@ static void test_hist(void)
     /* the pic_flags: line's counters: one count per set bit, the blockers the bits rule (3) blocked by */
     uint32_t hist[KHDAYS_PIC_FLAG_BITS];
     memset(hist, 0, sizeof(hist));
-    khdays_pic_flag_hist(hist, 0x36dccu & ~(uint32_t)KHDAYS_PIC_SLIM_FLAGS); /* no allowed bit blocks */
+    khdays_pic_flag_hist(hist, 0x26dccu & ~(uint32_t)KHDAYS_PIC_SLIM_FLAGS); /* no allowed bit blocks */
     for (unsigned b = 0; b < KHDAYS_PIC_FLAG_BITS; ++b) {
         CHECK(hist[b] == 0u);
     }
@@ -120,7 +120,7 @@ static void test_hist(void)
     khdays_pic_flag_hist(hist, 0x1u);
     CHECK(hist[0] == 2u && hist[15] == 1u); /* cumulative over the window */
     CHECK(khdays_pic_rest_blockers(0x1u | 0x4u | 0x8000u) == (0x1u | 0x8000u)); /* the allowed bit drops */
-    CHECK(khdays_pic_rest_blockers(0x36dccu) == 0u);
+    CHECK(khdays_pic_rest_blockers(0x26dccu) == 0u);
     /* and the indices are the flag bits themselves (0 lower ... 15 3d ... 17 native_fade), the order
      * onescreen_deko3d.c's flag_names and the pic_flags: line follow */
     CHECK(1u << 0 == 0x1u && 1u << 15 == 0x8000u && 1u << 17 == 0x20000u);

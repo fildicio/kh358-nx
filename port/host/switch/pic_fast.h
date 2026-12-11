@@ -69,9 +69,11 @@ static inline int khdays_pic_fast_slim(int active, int needs_full)
 /* Rule (3)'s allow-list: the flag bits the slim reproduces exactly (fuzz-proven walk, pic_rest_host's
  * region). KOF_LOWER (0x1) and KOF_3D (0x8000) and the unnamed ones are NOT here: the generated shader
  * draws any tile whose flags carry one of them. */
+/* KOF_IMAGE (0x10000) is not here: on hardware (11 Dec) the slim drew the KH2 HP gauge's and portrait's
+ * images as nothing (pic_fast off brought them back), so a tile holding an image is the generated shader's. */
 #define KHDAYS_PIC_SLIM_FLAGS                                                                     \
-    (0x4u | 0x8u | 0x40u | 0x80u | 0x100u | 0x400u | 0x800u | 0x2000u | 0x4000u | 0x10000u |      \
-     0x20000u) /* mirror x/y, repeat x/y, force, round, weight, see_through, dim, image, native_fade */
+    (0x4u | 0x8u | 0x40u | 0x80u | 0x100u | 0x400u | 0x800u | 0x2000u | 0x4000u |                \
+     0x20000u) /* mirror x/y, repeat x/y, force, round, weight, see_through, dim, native_fade */
 
 /* Rule (3)'s fact: this shape's flags carry a bit outside the slim's allow-list (KOF_LOWER, KOF_3D or an
  * unnamed one), so the generated shader draws the tile. A tile is flagged if ANY listed shape of it is. */

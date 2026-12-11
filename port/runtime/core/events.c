@@ -22,6 +22,7 @@
 
 #ifdef KHDAYS_SWITCH
 #include "../../host/switch/frameskip.h" /* the frame_skip lever's decision (pure C) */
+#include "../../host/switch/arm7_fast.h" /* arm7_fast_reply's decision and counts (pure C) */
 #endif
 
 #include <stdint.h>
@@ -59,6 +60,10 @@ int khdays_switch_frame_skip(void);
 int khdays_switch_frame_skip_max(void);
 int khdays_host_frame_in_flight(void);
 static KhdaysFrameSkip switch_frameskip;
+/* arm7_fast_reply (port/host/switch/arm7_fast.h): the sound command lists run in the driver at
+ * once instead of at its periodic tick. The settings are profile_switch.c's; the resolved lever
+ * is set at every VBlank (below) for snd7_command.c to read. */
+int khdays_switch_arm7_fast_reply(void);
 static u32 switch_alarm_irqs; /* timer 1's IRQs the alarm timer asked for: the movies' frame alarm,
                                * whose pace a cutscene's picture and sound both hang on */
 #endif
@@ -216,6 +221,10 @@ void khdays_events_update(void)
          * (or ab's off turn) drops only a late VBlank's picture, as ever. */
         take = !khdays_frameskip_step(&switch_frameskip, khdays_switch_frame_skip(), (vblank_count / 300u) & 1u,
                                       khdays_host_frame_in_flight(), !take, khdays_switch_frame_skip_max());
+        /* arm7_fast_reply's resolved lever (arm7_fast.h): the sound driver reads it when the game
+         * sends a command list (ab: on and off in turn every 300 frames, as frame_skip's turn) */
+        khdays_arm7_fast_setting =
+            khdays_arm7_fast_wants(khdays_switch_arm7_fast_reply(), (vblank_count / 300u) & 1u);
 #endif
         if (take) {
             const unsigned long long capture_at = khdays_phase_start();
@@ -304,6 +313,7 @@ static u64 wait_end, busy, waited, waits, report_at, longest;
  * scaled per span onto the cycles `waited' counts, so a held clock (room_wait) skews neither. */
 static double waits_ms[KHDAYS_WAITS_COUNT];                 /* by cause, since the last report */
 static unsigned long long waits_n[KHDAYS_WAITS_COUNT];
+static double waits_max[KHDAYS_WAITS_COUNT];                /* the longest halt each cause ended, per report */
 static u64 waits_ticks_[KHDAYS_WAITS_COUNT], waits_piece_n[KHDAYS_WAITS_COUNT]; /* the open halt's pieces */
 static u64 waits_span_at;                                   /* the open halt's first tick; 0: none */
 static u64 waits_span_thread;                               /* whose halt it is (the game's thread) */
@@ -401,7 +411,11 @@ static void waits_span_halt(u64 span_cycles, KhdaysWaitCause cause)
     /* What the halt waited for: the span less every piece its loop body spent (in ticks). */
     {
         u64 rest = span_ticks > waits_children ? span_ticks - waits_children : 0;
-        waits_ms[cause] += (double)rest * per_tick;
+        const double rest_ms = (double)rest * per_tick;
+        waits_ms[cause] += rest_ms;
+        if (rest_ms > waits_max[cause]) {
+            waits_max[cause] = rest_ms;
+        }
         ++waits_n[cause];
     }
 }
@@ -462,6 +476,26 @@ static void waits_report(void)
 #endif
     memset(waits_ms, 0, sizeof(waits_ms));
     memset(waits_n, 0, sizeof(waits_n));
+    memset(waits_max, 0, sizeof(waits_max));
+}
+
+/* The `arm7:' line: the sound command lists of that second and where each ran (arm7_fast.h's
+ * count: at once when arm7_fast_reply is on, at the driver's periodic tick as before), and the
+ * halts a PXI reply ended (waits_by's arm7 reply) with their mean and longest. */
+static void arm7_report(void)
+{
+    KhdaysArm7Fast stats;
+    char line[224];
+    const unsigned long long n = waits_n[KHDAYS_WAITS_ARM7];
+    khdays_arm7_fast_stats_take(&stats);
+    snprintf(line, sizeof(line), "arm7: %u lists (%u now, %u tick), %llu reply halts, mean %.2f ms, max %.2f ms",
+             stats.lists, stats.now, stats.tick, n, n != 0 ? waits_ms[KHDAYS_WAITS_ARM7] / (double)n : 0.0,
+             waits_max[KHDAYS_WAITS_ARM7]);
+#ifdef KHDAYS_SWITCH
+    log_present("arm7: %s", line);
+#else
+    fprintf(stderr, "arm7: %s\n", line);
+#endif
 }
 
 static void profile_wait(u64 enter)
@@ -488,6 +522,7 @@ static void profile_wait(u64 enter)
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
         waits_report(); /* waits.h: that second's waiting, by cause (sums to the waited above) */
+        arm7_report();  /* arm7_fast.h: that second's sound command lists and reply halts */
         busy = waited = waits = longest = 0;
         khdays_files_second();  /* the file reads of that second */
         khdays_video_second();  /* the movie frames of that second */

@@ -202,6 +202,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
     0,   /* frame_skip: every step's picture at its own VBlank, until the Switch times the skip */
     2,   /* frame_skip_max: two pictures dropped in a row at most */
+    0,   /* arm7_fast_reply: the sound command lists run at the driver's periodic tick, as before */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -219,6 +220,12 @@ int khdays_switch_frame_skip(void)
 int khdays_switch_frame_skip_max(void)
 {
     return settings.frame_skip_max;
+}
+
+/* events.c's arm7_fast_reply lever (the runtime does not include switch_sys.h) */
+int khdays_switch_arm7_fast_reply(void)
+{
+    return settings.arm7_fast_reply;
 }
 
 /* model_load.cpp's empty_fallback */
@@ -417,6 +424,7 @@ static const char settings_default_file[] =
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
     "frame_skip = off       # on: a game step whose VBlank comes while the frame before is still being drawn or presented steps anyway and its picture is dropped (the next capture shows it instead), so in busy scenes the game's time follows the console's instead of slowing with the picture; ab: on and off in turn every 300 frames, each counted in the log's frameskip line; off: as before\n"
     "frame_skip_max = 2     # frame_skip's cap: never more than this many pictures dropped in a row, so the screen always updates and the picture trails the game by at most this many steps (1-8)\n"
+    "arm7_fast_reply = off  # on: a sound command list the game sends runs in the sound driver at once (the wake word 0's own run) instead of waiting for the driver's periodic tick up to 5.21 ms later, so the command's result reaches the game when it is sent; the tick's sequencer and channel steps are unchanged (sound timing as before, commands landing sooner); ab: on and off in turn every 300 frames, each counted in the log's arm7 line; off: as before\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -873,6 +881,12 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "frame_skip_max") == 0) {
         read_number(key, value, 1, 8, &settings.frame_skip_max);
+    } else if (strcasecmp(key, "arm7_fast_reply") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.arm7_fast_reply = 2;
+        } else {
+            read_switch(key, value, &settings.arm7_fast_reply);
+        }
     } else if (strcasecmp(key, "gpu2d_empty") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_empty = 2;
@@ -1174,9 +1188,10 @@ void khdays_switch_settings_load(void)
         log_present("settings: pic_fold=%s pic_buckets=%s",
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
                     settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");
-        log_present("settings: frame_skip=%s frame_skip_max=%d",
+        log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
-                    settings.frame_skip_max);
+                    settings.frame_skip_max,
+                    settings.arm7_fast_reply == 2 ? "ab" : settings.arm7_fast_reply ? "on" : "off");
         log_present("settings: load_boost=%s%s", settings.load_boost ? "on" : "off",
                     settings.load_boost && settings.fast_clocks ? " (skipped: fast_clocks on)" : "");
     }

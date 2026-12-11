@@ -337,6 +337,10 @@ typedef struct {
                              300 frames; 0: every step's picture taken at its own VBlank, as before */
     int frame_skip_max;   /* frame_skip's cap: never more than this many pictures dropped in a row (the screen
                              always updates; the picture trails the game by at most this many steps) */
+    int arm7_fast_reply;  /* 1: a sound command list the game sends runs in the driver at once (the wake
+                             word 0's own message-2 run) instead of at the periodic tick up to 5.21 ms
+                             later; the tick's sequencer/channel steps unchanged (arm7_fast.h);
+                             ab: on and off in turn every 300 frames; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

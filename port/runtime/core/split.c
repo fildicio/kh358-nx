@@ -1,5 +1,6 @@
 /* Work the game's thread splits with a helper thread (split.h). */
 #include "split.h"
+#include "waits.h"
 
 #ifdef KHDAYS_SWITCH
 #include <pthread.h>
@@ -113,8 +114,12 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
         atomic_flag_clear_explicit(&in_use, memory_order_release);
         return; /* the helper never joined: all the pieces ran here */
     }
-    while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
-        sched_yield();
+    {
+        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: a halt's `split helper' piece */
+        while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
+            sched_yield();
+        }
+        khdays_waits_end(KHDAYS_WAITS_SPLIT, wait_at);
     }
     atomic_flag_clear_explicit(&in_use, memory_order_release);
 }
@@ -191,14 +196,17 @@ unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx)
 
 void khdays_task_wait(unsigned long long ticket)
 {
+    unsigned long long wait_at;
     if (ticket == 0) {
         return;
     }
+    wait_at = khdays_waits_begin(); /* waits.h: a halt's `cloth task' piece */
     pthread_mutex_lock(&task_lock);
     while (done < ticket) {
         pthread_cond_wait(&task_done, &task_lock);
     }
     pthread_mutex_unlock(&task_lock);
+    khdays_waits_end(KHDAYS_WAITS_TASK, wait_at);
 }
 
 int khdays_task_done(unsigned long long ticket)

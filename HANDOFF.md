@@ -2,6 +2,18 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 11 Dec: `waits_by:` -- the game thread's waiting, by cause (lever-waits)
+
+Measurement only (WAITS_REPORT.md in this worktree). Every second a `waits_by:` line follows `wait:`
+(same `KHDAYS_PROFILE` gate) splitting the waiting by cause: halts named by the interrupt that ended
+them (`pacing (idle, fine)`, `movie alarm`, `arm7 reply`, `card read`, `gx fifo`) plus pieces inside
+halts (`picture`, `split helper`, `cloth task`, `skin lock`, `movie open`), `other` the remainder --
+the sum equals the `wait:` waiting. Fact learned: the game thread's only wait is its halt
+(`wait_for_interrupt` -> `waitSingle`); the mailbox never blocks (3 slots, drops), all GPU fences are
+window-thread, skinning results are collected window-side. Read the line in busy Twilight Town: a
+dominating `pacing` is the 30 fps cap (fine), anything else names the blocker. Harness: build dir
+`~/Desktop/khdays-port-hwtex2` (M=...), lock `/tmp/khdays-build.lock`, never ninja on the host.
+
 ## 9 Dec (13:25): status, the 30 FPS plan, running agents (read first)
 
 **Deployed** (test-tex f82576db, on the SD and pushed): lock-on fix (raster3d_work.h, confirmed on hardware), clock log

@@ -23,6 +23,7 @@
 #include "switch_sys.h"
 #include "../../app/host.h" /* khdays_host_gpu_skin's KHDAYS_HOST_SKIN_REFUSED_* (the request's answers) */
 #include "../../gfx/g3d.h"
+#include "../../runtime/core/waits.h" /* a halt's `skin lock' piece (events.c's waits_by line) */
 
 #include <stdatomic.h>
 #include <stdint.h>
@@ -142,7 +143,15 @@ static atomic_flag skin_lock = ATOMIC_FLAG_INIT;
 
 static void lock(void)
 {
-    while (atomic_flag_test_and_set_explicit(&skin_lock, memory_order_acquire)) {
+    if (!atomic_flag_test_and_set_explicit(&skin_lock, memory_order_acquire)) {
+        return;
+    }
+    {
+        /* Contended (the window's thread holds it): only then is there a wait to measure. */
+        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `skin lock' */
+        while (atomic_flag_test_and_set_explicit(&skin_lock, memory_order_acquire)) {
+        }
+        khdays_waits_end(KHDAYS_WAITS_SKIN, wait_at);
     }
 }
 

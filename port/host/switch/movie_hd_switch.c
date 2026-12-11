@@ -11,6 +11,7 @@
 
 #ifdef __SWITCH__
 #include "switch_sys.h"
+#include "../../runtime/core/waits.h" /* a halt's `movie open' piece (events.c's waits_by line) */
 #endif
 
 #include <libavformat/avformat.h>
@@ -1148,8 +1149,12 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
     }
     hd.thread_up = 1;
     pthread_mutex_lock(&opened_lock);
-    while (!hd.opened) {
-        pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
+    {
+        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `movie open' */
+        while (!hd.opened) {
+            pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
+        }
+        khdays_waits_end(KHDAYS_WAITS_MOVIE, wait_at);
     }
     pthread_mutex_unlock(&opened_lock);
     if (!hd.open_ok) {

@@ -21,6 +21,7 @@
 #include <deko3d.h>
 #include <switch.h>
 
+#include <math.h> /* PARTIAL2D: floorf/ceilf, the quads' rects to dots */
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -489,6 +490,14 @@ static int once_on(void)
 #define QUAD_HEAD 2u
 #define QUAD_WORDS 9u
 #define QUADS_MAX ((DESC_ROOM / 4u - QUAD_AT - QUAD_HEAD) / QUAD_WORDS)
+/* PARTIAL2D (gpu2d_partial): the most one partial compose's rect list holds (gpu2d_dirty.h's
+ * khdays_gpu2d_dirty_rects falls back to the whole screen past it), and per engine the quads' screen
+ * rectangles of this frame and the compose before's -- the union needs both: a kept pixel under a
+ * new quad keeps a blend the compose before baked in (double-blended) and one under a vanished quad
+ * its ghost. Every quad and band record has one (their rects read from the list at QUAD_AT, words
+ * 0-3), room for all the list can hold so none can be left out */
+#define PARTIAL2D_RECTS 64
+#define PARTIAL2D_QRECTS QUADS_MAX
 /* B2 (the menus' elements under text as band images): the bands' head in the description -- the atlas'
  * N (0: none this frame), the four BG slots' blocks as nibbles (0xf: the slot keeps the walk), then
  * each slot's drawn rectangle in atlas texels, x1/y1 one past the last. The band records themselves
@@ -557,12 +566,20 @@ enum {
     AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart; then their PASS_DOTS's (hd_2d_once) */
     AT_DESCRIPTORS = 0x400,
     AT_SAMPLERS = 0x700, /* hd_2d_texcache's one sampler, past the descriptors (HD_TEXELS + 1 of them) */
-    AT_CMD = 0x2200, /* past the Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
+    /* PARTIAL2D: the partial compose's per-rect uniform pages (one a rect's dispatch: its own origin
+     * in `part`), dots and pixels apart, engine A's then B's -- PARTIAL2D_RECTS of each, past the
+     * Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
+    AT_RECTS = 0x2200,
+    AT_CMD = AT_RECTS + 4u * PARTIAL2D_RECTS * 0x100u,
     AT_DUMPCMD = AT_CMD + CMD_BYTES, /* hd_2d_dump: the copy's own list; the compose's stays as the GPU read it */
     AT_LAYER3D = AT_DUMPCMD + DUMP_CMD_BYTES,
     AT_DESC = AT_LAYER3D + SCREEN_BYTES, /* engine A's, then B's, DESC_ROOM apart */
     AT_AREAS = AT_DESC + 2 * DESC_ROOM,
 };
+
+/* PARTIAL2D: engine e's rect `k`'s uniform page for its dots (dots) or pixels pass */
+#define AT_RECT(e, dots, k)                                                                                            \
+    (AT_RECTS + (((uint32_t)(e) * 2u + ((dots) ? 1u : 0u)) * PARTIAL2D_RECTS + (uint32_t)(k)) * 0x100u)
 
 static struct {
     int state; /* 0 not tried, 1 ready, -1 given up */
@@ -1608,6 +1625,70 @@ enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_LEVER, REF_OTHER, REF_CO
 static uint32_t gpu_refused[REF_COUNT];
 static int gpu_rect_why[2];
 static int hd_candidate[2]; /* this compose: only the elements' pictures changed (engine_same's hd_only) */
+
+/* PARTIAL2D (gpu2d_partial): the rect list's own state. `rect_list` is gpu_dirty_prepare's union for
+ * this compose (the changed elements' runs of 8-dot groups and every quad's screen rectangle, this
+ * frame's and the compose before's), `use_rects[e]` marks the compose that dispatches it (a fresh
+ * mark every compose, as gpu_rect_ok's: a stale list would compose a picture that no longer
+ * follows). `quads_prev` is the compose before's quads' (and bands') rects -- kept at made[e]'s
+ * update whether the lever is on or not, so a turn's first partial compose has them. */
+static int gpu2d_partial_on(void)
+{
+    /* gpu2d_partial = ab: the union's rects on in odd 300-frame turns (the ab levers' turn bit 0),
+     * today's whole composes in the even ones (gpu2d_dirty's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_partial;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static KhdaysGpu2dDirtyRect rect_list[2][PARTIAL2D_RECTS];
+static uint32_t rect_n[2];
+static int use_rects[2];
+static KhdaysGpu2dDirtyRect quads_prev[2][PARTIAL2D_QRECTS];
+static uint32_t quads_prev_n[2];
+
+/* the quads' (and bands') screen rects a description's list holds (their records at QUAD_AT, each's
+ * place in words 0-3: x0/y0/x1/y1 as floats, one past the last), floored/ceiled out to dots */
+static void quads_rects_read(const uint32_t *words, uint32_t n, KhdaysGpu2dDirtyRect *out)
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        float r[4];
+        memcpy(r, words + QUAD_AT + QUAD_HEAD + k * QUAD_WORDS, sizeof(r));
+        out[k].x0 = (int)floorf(r[0]);
+        out[k].y0 = (int)floorf(r[1]);
+        out[k].x1 = (int)ceilf(r[2]);
+        out[k].y1 = (int)ceilf(r[3]);
+    }
+}
+
+/* PARTIAL2D step 3: engine B's one-screen window (khdays_compose2d_nx_b_pieces). The setter's window
+ * is the NEXT submit's alone (consumed at its entry: a submit without a fresh one composes whole, as
+ * before). `b_win_prev` is the window the image was last composed for -- a window change forces that
+ * compose's whole window (the dots it brought in have no compose before to keep), and with it the
+ * end of any skip: the image was not made for these dots. */
+static KhdaysGpu2dDirtyRect b_win[PARTIAL2D_RECTS], b_win_prev[PARTIAL2D_RECTS];
+static uint32_t b_win_n, b_win_prev_n;
+static int b_win_ok, b_win_prev_ok, b_win_change;
+static KhdaysGpu2dDirtyRect b_win_next[PARTIAL2D_RECTS];
+static uint32_t b_win_next_n;
+static int b_win_next_ok;
+/* step 3's census, the log's gpu2d_partial pieces line */
+static uint32_t b_win_composes, b_win_whole, b_win_forced, b_win_rects, b_win_dots;
+/* step 5's ab line's counts, this 300-compose window's: of the engine composes that ran, those that
+ * dispatched the lever's bounded rects (the union's list or the window's) and the dots they covered */
+static uint32_t ab2_of, ab2_partial, ab2_dots;
+
+void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
+                                  const int *group, int n, int whole)
+{
+    b_win_next_ok = 0;
+    b_win_next_n = 0;
+    if (!gpu2d_partial_on() || whole || n <= 0) {
+        return; /* the lower screen shown whole (or no pieces): the whole screen composes as before */
+    }
+    if (khdays_gpu2d_pieces_rects(x0, x1, y0, y1, group, n, b_win_next, PARTIAL2D_RECTS, &b_win_next_n) != 0) {
+        return; /* a box not a number or no room: the whole screen (the safe answer) */
+    }
+    b_win_next_ok = 1;
+}
 static uint32_t gpu_dirty_on_n, gpu_dirty_off_n; /* this lever's partial composes, by the state it read */
 static uint32_t gpu_dirty_area;
 static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dirty3d's 3D rectangles */
@@ -1696,6 +1777,8 @@ static int gpu_dirty_prepare(int e)
     const uint32_t count = d[KD_ELEMENTS];
     gpu_rect_ok[e] = 0;
     gpu_rect_why[e] = 0;
+    use_rects[e] = 0;
+    rect_n[e] = 0;
     if (!khdays_switch_settings()->hd_2d_precise || /* not trusting the fills' attribution */
         made[e].fills_n != count || count > GPU2D_DIRTY_ELS || /* the snapshot covers every element */
         made[e].hd_layout != khdays_hd_nx_layout()) { /* pictures moved: an image or a tile may read others */
@@ -1718,6 +1801,45 @@ static int gpu_dirty_prepare(int e)
         for (int l = 0; l < 4; ++l) {
             mosaic |= (d[KD_LAYERS + l * KD_LAYER_WORDS + KDL_KIND] & KDL_MOSAIC) != 0u;
         }
+    }
+    if (gpu2d_partial_on()) {
+        /* PARTIAL2D: the union's rect list (gpu2d_dirty.h's khdays_gpu2d_dirty_rects): the changed
+         * elements' runs of 8-dot groups AND every quad's screen rectangle -- this frame's and the
+         * compose before's (quads_prev). The quads blend over the pixels under them every compose
+         * (the fix pass then the two draws), so a kept pixel under a new quad would keep a blend the
+         * compose before baked in (double-blended) and one under a vanished quad its ghost: both
+         * places recomposed, no shader or draw change needed */
+        static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
+        const uint32_t now_quads = quads_made[e] + bands_made[e];
+        uint32_t quads_n = 0;
+        if (now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
+            gpu_rect_why[e] = 1;
+            return 0;
+        }
+        quads_rects_read((const uint32_t *)built, now_quads, quads);
+        quads_n = now_quads + quads_prev_n[e];
+        memcpy(quads + now_quads, quads_prev[e], quads_prev_n[e] * sizeof(quads[0]));
+        if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, mosaic, rect_list[e],
+                                    PARTIAL2D_RECTS, &rect_n[e]) != 0) {
+            gpu_rect_why[e] = 1; /* over 60%, a place not a number or too many runs: the whole screen */
+            return 0;
+        }
+        use_rects[e] = 1;
+        if (rect_n[e] == 0u) {
+            gpu_rect_why[e] = 2; /* no visible dot in the change: counted as a refusal (nothing to bound) */
+            gpu_rect_ok[e] = 1;
+            return 1;
+        }
+        gpu_rect[e] = rect_list[e][0]; /* the list's bounding box: the step's bookkeeping and the census' */
+        for (uint32_t k = 1; k < rect_n[e]; ++k) {
+            const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+            if (rq->x0 < gpu_rect[e].x0) gpu_rect[e].x0 = rq->x0;
+            if (rq->y0 < gpu_rect[e].y0) gpu_rect[e].y0 = rq->y0;
+            if (rq->x1 > gpu_rect[e].x1) gpu_rect[e].x1 = rq->x1;
+            if (rq->y1 > gpu_rect[e].y1) gpu_rect[e].y1 = rq->y1;
+        }
+        gpu_rect_ok[e] = 1;
+        return 1;
     }
     if (khdays_gpu2d_dirty_rect(was, count, now, count, mosaic, &gpu_rect[e]) != 0) {
         gpu_rect_why[e] = 1;
@@ -1834,6 +1956,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         return 0;
     }
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
+    /* PARTIAL2D step 3: this submit's window (the setter's is one submit's alone) and whether it
+     * differs from the one the image was last composed for */
+    b_win_ok = b_win_next_ok;
+    b_win_n = b_win_next_n;
+    memcpy(b_win, b_win_next, b_win_next_n * sizeof(b_win[0]));
+    b_win_next_ok = 0;
+    b_win_next_n = 0;
+    b_win_change = b_win_ok != b_win_prev_ok || b_win_n != b_win_prev_n ||
+                   memcmp(b_win, b_win_prev, b_win_n * sizeof(b_win[0])) != 0;
     const int quads_ok = quads_on() && probe_kind() != PROBE_NO_ELEMENTS && !whole_a;
     const int text_n = nx.text_next;
     /* hd_2d_text: the quads into their own images at text_n, finer than the 2D, not into the 2D's. Only
@@ -1868,7 +1999,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
          * whole (khdays_dirty2d_owed) */
         idle[e] = same && khdays_dirty2d_owed(&runs[e]);
-        const int skip = same && khdays_switch_settings()->reuse2d && !idle[e];
+        /* PARTIAL2D step 3: a window change is composed even when the image is "the same": the dots
+         * the new window brought in have no compose before (they would show whatever they held) */
+        const int skip = same && khdays_switch_settings()->reuse2d && !idle[e] &&
+                         !(e == 1 && b_win_ok && b_win_change);
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
@@ -1904,6 +2038,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
                                  * (the 18:07 run's leak: "off" windows composing in part) */
+            use_rects[e] = 0;   /* PARTIAL2D: the rect list alike (the ab-leak lesson, every compose) */
+            rect_n[e] = 0;
             if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
                 gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
             }
@@ -1925,6 +2061,17 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
             made[e].quads = quads_made[e]; /* B2: the band state kept for engine_same's test */
             made[e].bands = bands_made[e];
+            /* PARTIAL2D: the quads' (and bands') screen rects as this compose drew them -- the next
+             * partial compose's `was` (kept on every compose, lever on or not: a turn's first needs it) */
+            quads_prev_n[e] = quads_made[e] + bands_made[e];
+            quads_rects_read((const uint32_t *)built, quads_prev_n[e], quads_prev[e]);
+            if (e == 1) {
+                /* PARTIAL2D step 3: the window this image was made for -- its next change forces the
+                 * whole window's compose */
+                b_win_prev_ok = b_win_ok;
+                b_win_prev_n = b_win_n;
+                memcpy(b_win_prev, b_win, b_win_n * sizeof(b_win[0]));
+            }
             memcpy(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u);
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
             if (quads_any) {
@@ -2357,7 +2504,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             /* clean's tests without `once`: gpu2d_dirty3d's bounded 3D-only form composes at whole_a
              * too (once off there by design) and keeps the compose before's pixels outside the 3D's
              * rectangle just as safely -- `once` only earns the dots pass's per-dot keeps */
-            const int clean_soft = !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
+            /* PARTIAL2D: with the lever on and the union's rect list built, the quads' presence no
+             * longer forces the whole screen -- the list covers their rects (this frame's and the
+             * compose before's), so a kept pixel outside it is never under a quad (the same text
+             * clause as before: the text draws are the quads' path too when text is on) */
+            const int clean_soft =
+                !gl_done[e] && nx.dump == NULL &&
+                (text || quads_made[e] == 0u || (gpu2d_partial_on() && use_rects[e]));
             const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
@@ -2379,13 +2532,20 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                  * bound) wins over both levers' parts; then the scroll shift (its trigger is the
                  * strictest and a shifted image must move), then the dirty rect, then whole */
                 const int refresh_due = khdays_dirty2d_refresh_due(&runs[e], idle[e]);
-                if (use_scroll[e] && refresh_due) {
+                /* PARTIAL2D step 3: engine B's window change composes the whole window (the dots it
+                 * brought in have no compose before to keep), and a scroll shift sits the window out
+                 * (it would move never-composed dots from outside it into view) */
+                const int win_force = e == 1 && b_win_ok && b_win_change;
+                if (use_scroll[e] && (refresh_due || (e == 1 && b_win_ok))) {
                     use_scroll[e] = 0;
                     --scroll_parts[e]; /* log truth: counted when it runs (gpu2d_scroll_prepare's census) */
                 }
+                if (win_force) {
+                    dirty_why[e] = DIRTY2D_OTHER; /* the caller's own: the window's whole compose */
+                }
                 const int gpu_ok =
                     gpu2d_dirty_on() && !refresh_due && !use_scroll[e] && gpu_rect_ok[e] && clean &&
-                    !band_used[e] && !idle[e];
+                    !band_used[e] && !idle[e] && !win_force;
                 if (gpu_ok) {
                     dirty_why[e] = DIRTY2D_PART;
                     dirty_rect[e].x0 = gpu_rect[e].x0;
@@ -2448,7 +2608,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y1 = dirty3d.y1;
                 }
                 const KhdaysDirty2dStep step = {clean || gpu3d_ok, khdays_switch_settings()->hd_2d_reuse,
-                                                (dirty_on() || gpu_ok || gpu3d_ok) && !use_scroll[e],
+                                                (dirty_on() || gpu_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
                                                 band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
@@ -2465,6 +2625,57 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                      * dots pass writes every verdict again */
                     dp->nx_flags = 0u;
                     dp->part &= ~(1u << 27);
+                }
+                if (e == 1 && b_win_ok) {
+                    /* PARTIAL2D step 3: one uniform page per window rect (the whole-window composes'
+                     * own origins in `part`, as the scroll strips' and the union's). The dots' copies
+                     * keep the step's flags -- a keep is sound inside the window, its verdicts and
+                     * pixels every window compose's -- except a window change's forced whole: every
+                     * dot composed, its verdicts and pixels made fresh */
+                    for (uint32_t k = 0; k < b_win_n; ++k) {
+                        const KhdaysGpu2dDirtyRect *const rq = &b_win[k];
+                        const uint32_t ro = (uint32_t)(rq->x0 / 8) | (uint32_t)(rq->y0 / 8) << 12;
+                        Compose2dParams rp = *dp;
+                        rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | ro;
+                        if (b_win_change) {
+                            rp.nx_flags = 0u;
+                        }
+                        memcpy(fixed + AT_RECT(e, 1, k), &rp, sizeof(rp));
+                        rp = *pix;
+                        rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | ro;
+                        memcpy(fixed + AT_RECT(e, 0, k), &rp, sizeof(rp));
+                    }
+                    ++b_win_composes;
+                    b_win_whole += use_dirty[e] == 0;
+                    b_win_forced += b_win_change != 0;
+                    b_win_rects += b_win_n;
+                    for (uint32_t k = 0; k < b_win_n; ++k) {
+                        b_win_dots += (uint32_t)(b_win[k].x1 - b_win[k].x0) * (uint32_t)(b_win[k].y1 - b_win[k].y0);
+                    }
+                }
+                /* PARTIAL2D step 5: the ab line's counts -- the dispatch below's own decision, its
+                 * bounded routes (the union's list, the window's rects) counted as partial with the
+                 * dots they cover; a scroll's strips and every full-grid compose are not this lever's */
+                ++ab2_of;
+                {
+                    uint32_t cov = (uint32_t)W * (uint32_t)H;
+                    if (use_dirty[e] && use_rects[e] && !use_scroll[e]) {
+                        cov = 0;
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            cov += (uint32_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                                   (uint32_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+                        }
+                    } else if (e == 1 && b_win_ok && !use_dirty[e] && !use_scroll[e]) {
+                        cov = 0;
+                        for (uint32_t k = 0; k < b_win_n; ++k) {
+                            cov += (uint32_t)(b_win[k].x1 - b_win[k].x0) *
+                                   (uint32_t)(b_win[k].y1 - b_win[k].y0);
+                        }
+                    }
+                    if (cov < (uint32_t)W * (uint32_t)H) {
+                        ++ab2_partial;
+                        ab2_dots += cov;
+                    }
                 }
                 refreshes[e] += step.keep3d && !keep3d;
                 idles[e] += idle[e];
@@ -2523,6 +2734,24 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                               (gpu3d_on[e] ? (uint32_t)(gpu3d_u[e].x0 / 8) | (uint32_t)(gpu3d_u[e].y0 / 8) << 12
                                            : origin);
                     memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                    if (use_rects[e]) {
+                        /* PARTIAL2D: one uniform page per rect of the union's list (AT_RECT), each
+                         * its own origin in `part`, dots and pixels apart -- the dispatch below binds
+                         * them one by one (the scroll strips' pattern). nx_flags 0 on both: every dot
+                         * in a rect composes again (a per-dot keep could keep a quad's old blend) */
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+                            const uint32_t rorig = (uint32_t)(rq->x0 / 8) | (uint32_t)(rq->y0 / 8) << 12;
+                            Compose2dParams rp = *(const Compose2dParams *)(fixed + AT_PARAMS +
+                                                                           (size_t)(2 + e) * 0x100u);
+                            rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | rorig;
+                            rp.nx_flags = 0u;
+                            memcpy(fixed + AT_RECT(e, 1, k), &rp, sizeof(rp));
+                            rp = *pix;
+                            rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | rorig;
+                            memcpy(fixed + AT_RECT(e, 0, k), &rp, sizeof(rp));
+                        }
+                    }
                 }
                 /* gpu2d_dirty3d's own census, counted where the bounded form is actually taken (the
                  * log must say bounded vs whole truthfully): "bounded" the composes whose passes the
@@ -2605,7 +2834,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             if (gl_done[e]) {
                 continue; /* the raster path composed this engine whole */
             }
-            const int noel_pick = split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u;
+            const int noel_pick =
+                split && p->desc2d[e][KD_ELEMENTS] == 0u && !band_used[e] && quads_made[e] == 0u &&
+                !(e == 1 && b_win_ok); /* PARTIAL2D: the window's rects dispatch over origins (part):
+                                        * the big compose reads it, the specialised ones are full-grid */
             const DkShader *pick[1] = {compose[0]};
             if (noel_pick) {
                 pick[0] = hd_any[e] ? (texels ? &nx.compose_noel_tex : &nx.compose_noel) : &nx.compose_plain;
@@ -2682,6 +2914,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
+            } else if (use_dirty[e] && use_rects[e]) {
+                /* PARTIAL2D: the union's rect list, one dispatch a rect (each its own origin in the
+                 * AT_RECT page the plan wrote), no barrier between them: a rect's compose writes only
+                 * its own dots and is idempotent, so any overlap is safe */
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                    const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+                    const uint32_t gw = rq->x1 > rq->x0 ? (uint32_t)(rq->x1 - rq->x0) / 8u : 0u;
+                    const uint32_t gh = rq->y1 > rq->y0 ? (uint32_t)(rq->y1 - rq->y0) / 8u : 0u;
+                    const DkBufExtents part_params = {fixed_gpu + AT_RECT(e, dots, k), 0x100};
+                    if (gw == 0u || gh == 0u) {
+                        continue;
+                    }
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
+                }
             } else if (use_dirty[e]) {
                 /* hd_2d_dirty: the rectangle alone (its origin in `part`), after the 3D-only dots pass */
                 const KhdaysDirty2dRect r = dirty_rect[e];
@@ -2712,6 +2960,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     }
                 } else if (gw != 0u && gh != 0u) {
                     const DkBufExtents part_params = {fixed_gpu + AT_DIRTY(e, dots ? 1 : 2), 0x100};
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
+                }
+            } else if (e == 1 && b_win_ok) {
+                /* PARTIAL2D step 3: engine B's one-screen window: only the pieces' rects compose (each
+                 * its own origin in its AT_RECT page), the dots outside keeping theirs -- the
+                 * composition never shows them */
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                for (uint32_t k = 0; k < b_win_n; ++k) {
+                    const KhdaysGpu2dDirtyRect *const rq = &b_win[k];
+                    const uint32_t gw = rq->x1 > rq->x0 ? (uint32_t)(rq->x1 - rq->x0) / 8u : 0u;
+                    const uint32_t gh = rq->y1 > rq->y0 ? (uint32_t)(rq->y1 - rq->y0) / 8u : 0u;
+                    const DkBufExtents part_params = {fixed_gpu + AT_RECT(e, dots, k), 0x100};
+                    if (gw == 0u || gh == 0u) {
+                        continue;
+                    }
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
@@ -3492,6 +3756,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         nx.scale, dotted != 0 ? (double)dots / 614400.0 / (double)dotted : 0.0, dotted,
                         gpu2d_split_on() ? "on" : "off", screen_rows_on() ? "on" : "off",
                         gpu2d_hoists_on() ? "on" : "off", nx.psplit_empty && gpu2d_empty_on() ? "on" : "off");
+            /* PARTIAL2D step 3: engine B's one-screen window (the log's one pieces line) */
+            if (b_win_composes != 0u) {
+                log_present("gpu2d_partial pieces: engine B window %u composes (%u whole window, %u "
+                            "forced by a window change), mean %.1f rects, mean %.0f%% of screen",
+                            b_win_composes, b_win_whole, b_win_forced,
+                            (double)b_win_rects / (double)b_win_composes,
+                            100.0 * (double)b_win_dots / (double)b_win_composes / (double)(W * H));
+                b_win_composes = b_win_whole = b_win_forced = 0;
+                b_win_rects = b_win_dots = 0;
+            }
             if (khdays_switch_settings()->gpu2d_dirty) {
                 /* gpu2d_dirty's own: this window's mode (the ab turns at the boundary below, so every
                  * partial compose above ran in one mode) and what its rectangles covered. The counts by
@@ -3614,6 +3888,19 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
+            if (khdays_switch_settings()->gpu2d_partial == 2) {
+                /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the
+                 * boundary below), the 2D's own GPU ms each (the "GPU's own time" above's measure) and
+                 * how often the lever's bounded rects took the compose instead of the full grid */
+                const double ms2 = at_n != 0u ? (double)ticks[1] / 614400.0 / (double)at_n
+                                              : (double)ticks[0] / 614400.0 / (double)(composed - at_n);
+                log_present("gpu2d_partial ab: %s, %.2f ms 2D each, partial %u of %u composes, "
+                            "mean rect %.0f%% of screen",
+                            gpu2d_partial_on() ? "on" : "off", ms2, ab2_partial, ab2_of,
+                            ab2_partial != 0u ? 100.0 * (double)ab2_dots / (double)ab2_partial / (double)(W * H)
+                                              : 0.0);
+            }
+            ab2_of = ab2_partial = ab2_dots = 0; /* the next window's counts, printed or not */
             for (int e = 0; e < 2; ++e) {
                 static const char *const whys[WHYS] = {"reused whole",
                                                        "at a still picture",

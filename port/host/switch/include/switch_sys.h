@@ -322,6 +322,12 @@ typedef struct {
     int gpu2d_scroll;     /* gpu2d: an engine whose only change is the BG scroll registers has its last composed
                              image moved by the delta (gpu2d_scroll.h's rule) and only the exposed edge strips
                              composed; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */
+    int gpu2d_partial;    /* gpu2d_partial (PARTIAL2D): the bounded partial composes correct with the over-picture
+                             quads on (the quads' screen rectangles -- this frame's and the compose before's --
+                             join the changed elements' in the dirty union: one rect per run of touched 8-dot
+                             groups, gpu2d_dirty.h's khdays_gpu2d_dirty_rects) and engine B's one-screen mode
+                             composing only the HUD pieces' source rects instead of the whole screen;
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0); 1: on; 0: as before */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

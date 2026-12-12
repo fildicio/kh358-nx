@@ -1672,6 +1672,9 @@ static uint32_t b_win_next_n;
 static int b_win_next_ok;
 /* step 3's census, the log's gpu2d_partial pieces line */
 static uint32_t b_win_composes, b_win_whole, b_win_forced, b_win_rects, b_win_dots;
+/* step 5's ab line's counts, this 300-compose window's: of the engine composes that ran, those that
+ * dispatched the lever's bounded rects (the union's list or the window's) and the dots they covered */
+static uint32_t ab2_of, ab2_partial, ab2_dots;
 
 void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
                                   const int *group, int n, int whole)
@@ -2648,6 +2651,30 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     b_win_rects += b_win_n;
                     for (uint32_t k = 0; k < b_win_n; ++k) {
                         b_win_dots += (uint32_t)(b_win[k].x1 - b_win[k].x0) * (uint32_t)(b_win[k].y1 - b_win[k].y0);
+                    }
+                }
+                /* PARTIAL2D step 5: the ab line's counts -- the dispatch below's own decision, its
+                 * bounded routes (the union's list, the window's rects) counted as partial with the
+                 * dots they cover; a scroll's strips and every full-grid compose are not this lever's */
+                ++ab2_of;
+                {
+                    uint32_t cov = (uint32_t)W * (uint32_t)H;
+                    if (use_dirty[e] && use_rects[e] && !use_scroll[e]) {
+                        cov = 0;
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            cov += (uint32_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                                   (uint32_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+                        }
+                    } else if (e == 1 && b_win_ok && !use_dirty[e] && !use_scroll[e]) {
+                        cov = 0;
+                        for (uint32_t k = 0; k < b_win_n; ++k) {
+                            cov += (uint32_t)(b_win[k].x1 - b_win[k].x0) *
+                                   (uint32_t)(b_win[k].y1 - b_win[k].y0);
+                        }
+                    }
+                    if (cov < (uint32_t)W * (uint32_t)H) {
+                        ++ab2_partial;
+                        ab2_dots += cov;
                     }
                 }
                 refreshes[e] += step.keep3d && !keep3d;
@@ -3861,6 +3888,19 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
+            if (khdays_switch_settings()->gpu2d_partial == 2) {
+                /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the
+                 * boundary below), the 2D's own GPU ms each (the "GPU's own time" above's measure) and
+                 * how often the lever's bounded rects took the compose instead of the full grid */
+                const double ms2 = at_n != 0u ? (double)ticks[1] / 614400.0 / (double)at_n
+                                              : (double)ticks[0] / 614400.0 / (double)(composed - at_n);
+                log_present("gpu2d_partial ab: %s, %.2f ms 2D each, partial %u of %u composes, "
+                            "mean rect %.0f%% of screen",
+                            gpu2d_partial_on() ? "on" : "off", ms2, ab2_partial, ab2_of,
+                            ab2_partial != 0u ? 100.0 * (double)ab2_dots / (double)ab2_partial / (double)(W * H)
+                                              : 0.0);
+            }
+            ab2_of = ab2_partial = ab2_dots = 0; /* the next window's counts, printed or not */
             for (int e = 0; e < 2; ++e) {
                 static const char *const whys[WHYS] = {"reused whole",
                                                        "at a still picture",

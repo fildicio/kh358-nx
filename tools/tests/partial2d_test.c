@@ -328,6 +328,49 @@ int main(void)
         }
     }
 
+    /* 8. step 3's window change rule: the dots a grown window brings in have no compose before (the
+     * stale garbage outside the old window) -- the change forces the whole window's compose */
+    {
+        const char *what = "engine B window change (whole window forced)";
+        float x0[2] = {3, 100}, x1a[2] = {21, 132}, x1b[2] = {40, 132};
+        float y0[2] = {5, 80}, y1[2] = {13, 96};
+        int g[2] = {0, 1};
+        KhdaysGpu2dDirtyRect wa[64], wb[64];
+        uint32_t na, nb;
+        KhdaysGpu2dDirtyEl els[2];
+        for (int k = 0; k < 2; ++k) {
+            els[k] = (KhdaysGpu2dDirtyEl)EL(4 + k, 1, x0[k], y0[k], x1a[k] - x0[k], y1[k] - y0[k]);
+        }
+        if (khdays_gpu2d_pieces_rects(x0, x1a, y0, y1, g, 2, wa, 64, &na) != 0 ||
+            khdays_gpu2d_pieces_rects(x0, x1b, y0, y1, g, 2, wb, 64, &nb) != 0) {
+            fail(what, "expected the two windows' rects");
+        } else {
+            memset(part, 0xa5, sizeof(part));
+            compose_rects(els, 2, NULL, 0, wa, na, part); /* the old window's compose */
+            for (int k = 0; k < 2; ++k) {                 /* the piece grows: the new window */
+                els[k] = (KhdaysGpu2dDirtyEl)EL(4 + k, 2, x0[k], y0[k], x1b[k] - x0[k], y1[k] - y0[k]);
+            }
+            compose_rects(els, 2, NULL, 0, wb, nb, part); /* the rule: the whole new window composes */
+            {
+                int broke = 0;
+                for (uint32_t r = 0; r < nb && !broke; ++r) {
+                    for (int y = wb[r].y0; y < wb[r].y1 && !broke; ++y) {
+                        for (int x = wb[r].x0; x < wb[r].x1; ++x) {
+                            if (part[y * W + x] != dot_value(els, 2, x, y)) {
+                                fail(what, "a grown window's dot stayed stale (the whole window must compose)");
+                                broke = 1;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (!broke) {
+                    printf("ok   %s: the new window's dots all composed\n", what);
+                }
+            }
+        }
+    }
+
     if (fails != 0) {
         printf("partial2d_test: %d FAILED\n", fails);
         return 1;

@@ -29,6 +29,16 @@ void khdays_compose2d_nx_largest(int scale);
  * from the frame's own composition (onescreen_switch.c, after khdays_onescreen_prepare). */
 void khdays_compose2d_nx_whole_a(int on);
 
+/* PARTIAL2D (gpu2d_partial) step 3: engine B's one-screen window -- the composition shows only the
+ * HUD pieces' source rects of its image (onescreen_switch.c's hud_pieces: each piece's polygons'
+ * boxes in DS dots, one group a piece), so only those rects need composing; the dots outside keep
+ * theirs (stale is invisible there). `x0..y1`/`group` are hud_pieces' own arrays, `n` its polygon
+ * count; `whole` (lower_whole, the lower screen shown whole -- or no pieces) composes the whole
+ * screen as before. One submit's worth: the next submit without a fresh call composes whole. Set
+ * before each submit from the frame's own package (onescreen_switch.c). */
+void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
+                                  const int *group, int n, int whole);
+
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */

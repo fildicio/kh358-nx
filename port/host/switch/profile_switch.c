@@ -200,6 +200,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_dirty3d: the whole3d passes' full screen, until the Switch times the 3D's rectangle */
     0,   /* gpu2d_scroll: the whole 2D composed at every change, until the Switch shows the shifted strips' picture */
     0,   /* gpu2d_partial: today's partial composes (the quads still whole-screen), until the Switch times the union's rects */
+    0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
     0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
@@ -921,6 +922,12 @@ static void read_setting(const char *key, char *value)
             settings.gpu2d_partial = 2;
         } else {
             read_switch(key, value, &settings.gpu2d_partial);
+        }
+    } else if (strcasecmp(key, "file_cache") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.file_cache = 2;
+        } else {
+            read_switch(key, value, &settings.file_cache);
         }
     } else if (strcasecmp(key, "load_boost") == 0) {
         read_switch(key, value, &settings.load_boost);

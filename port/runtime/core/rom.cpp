@@ -23,6 +23,9 @@ void khdays_camp_preload(int language); // host/screens/camp_look.c
 
 extern "C" {
 #include <windows.h> // GlobalMemoryStatusEx (the Switch shim is C)
+#ifdef KHDAYS_SWITCH
+#include "../../host/switch/include/switch_sys.h" // khdays_switch_settings: the file_cache lever
+#endif
 }
 
 #include <algorithm>
@@ -283,7 +286,8 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
     return f;
 }
 
-void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
+// The card's reads served as they were; read_region below adds the file_cache step 0's measurement.
+void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
 {
     const u32 at = offset - r.start;
     switch (r.kind) {
@@ -356,6 +360,43 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
         fail(message);
     }
     }
+}
+
+#ifdef KHDAYS_SWITCH
+// FILECACHE step 0's measurement: what each file's reads cost while settings.ini's file_cache is on
+// (or ab), summed over the 300-frame window and printed there (khdays_rom_load_stats_log): which
+// loads really cost the stalls -- per file, the loads, the bytes and the milliseconds off the SD.
+// Counted under the setting alone: with it off this wrapper is serve_region and nothing else.
+struct LoadStat {
+    unsigned long long loads = 0, bytes = 0, game = 0;
+    double ms = 0;
+};
+std::vector<LoadStat> load_stats;
+std::mutex load_stats_lock;
+#endif
+
+void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
+{
+#ifdef KHDAYS_SWITCH
+    if (r.kind == GAME_FILE && khdays_switch_settings()->file_cache != 0) {
+        const auto began = std::chrono::steady_clock::now();
+        serve_region(reader, r, offset, out, size);
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        std::lock_guard<std::mutex> held(load_stats_lock);
+        if (load_stats.size() <= static_cast<std::size_t>(r.index))
+            load_stats.resize(static_cast<std::size_t>(r.index) + 1);
+        LoadStat &stat = load_stats[static_cast<std::size_t>(r.index)];
+        ++stat.loads;
+        stat.bytes += size;
+        stat.ms += ms;
+        if (&reader == &card_reader) /* the game thread's own reader (khdays_rom_read); the sound
+                                      * thread's is its own (khdays_rom_reader_read) */
+            ++stat.game;
+        return;
+    }
+#endif
+    serve_region(reader, r, offset, out, size);
 }
 
 } // namespace
@@ -752,6 +793,52 @@ extern "C" unsigned long long khdays_rom_reads(unsigned long long *bytes)
         *bytes = switch_rom_bytes;
     }
     return switch_rom_reads;
+}
+
+// FILECACHE step 0: the window's per-file reads (read_region's sums), one line each by cost: the
+// loads, the bytes and the milliseconds they took. Once per 300 frames, behind the setting.
+extern "C" void khdays_rom_load_stats_log(const char *label)
+{
+    void log_present(const char *format, ...); /* host/switch's present thread's */
+    std::vector<LoadStat> window;
+    {
+        std::lock_guard<std::mutex> held(load_stats_lock);
+        window.swap(load_stats);
+    }
+    std::vector<std::size_t> ids;
+    unsigned long long loads = 0, game = 0, bytes = 0;
+    double ms = 0;
+    for (std::size_t id = 0; id < window.size(); ++id) {
+        const LoadStat &s = window[id];
+        if (s.loads == 0)
+            continue;
+        ids.push_back(id);
+        loads += s.loads;
+        game += s.game;
+        bytes += s.bytes;
+        ms += s.ms;
+    }
+    std::sort(ids.begin(), ids.end(),
+              [&window](std::size_t a, std::size_t b) { return window[a].ms > window[b].ms; });
+    log_present("file_cache %s: %u files read, %llu loads (%llu the game's thread), %.1f MB, %.1f ms "
+                "in the window that just ran",
+                label, (unsigned)ids.size(), loads, game, (double)bytes / 1048576.0, ms);
+    for (std::size_t n = 0; n < ids.size(); ++n) {
+        if (n == 24) {
+            unsigned long long rest_loads = 0;
+            double rest_ms = 0;
+            for (std::size_t k = n; k < ids.size(); ++k) {
+                rest_loads += window[ids[k]].loads;
+                rest_ms += window[ids[k]].ms;
+            }
+            log_present("file_cache: and %u more files: %llu loads, %.1f ms",
+                        (unsigned)(ids.size() - n), rest_loads, rest_ms);
+            break;
+        }
+        const LoadStat &s = window[ids[n]];
+        log_present("file_cache: %s: %llu loads (%llu the game's), %llu bytes, %.2f ms",
+                    game_paths[ids[n]].c_str(), s.loads, s.game, s.bytes, s.ms);
+    }
 }
 #endif
 

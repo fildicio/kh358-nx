@@ -328,6 +328,11 @@ typedef struct {
                              groups, gpu2d_dirty.h's khdays_gpu2d_dirty_rects) and engine B's one-screen mode
                              composing only the HUD pieces' source rects instead of the whole screen;
                              ab: on and off in turn every 300 frames (lever_turn's bit 0); 1: on; 0: as before */
+    int file_cache;       /* file_cache (FILECACHE): the game's files' bytes read off the SD kept in an in-RAM
+                             cache, a repeated load of the same bytes answered from memory instead of the card
+                             (runtime/core/file_cache.h); ab: on and off in turn every 300 frames (lever_turn's
+                             bit 0), each window's mode in the file_cache line; 1: on; 0: as before (every load
+                             read off the SD, byte for byte today) */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

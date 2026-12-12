@@ -3889,6 +3889,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
+            if (khdays_switch_settings()->file_cache != 0) {
+                /* FILECACHE step 0: what the card's reads cost per file in the window that just ran
+                 * (runtime/core/rom.cpp), once per 300 frames behind the setting */
+                void khdays_rom_load_stats_log(const char *label); /* runtime/core/rom.h */
+                khdays_rom_load_stats_log("on");
+            }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the
                  * boundary below), the 2D's own GPU ms each (the "GPU's own time" above's measure) and

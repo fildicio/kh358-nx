@@ -328,6 +328,17 @@ unsigned long long khdays_waits_ticks(void)
     return (unsigned long long)now.QuadPart;
 }
 
+double khdays_waits_ms(unsigned long long ticks)
+{
+    static double per_tick; /* the host tick's milliseconds, read once */
+    if (per_tick == 0.0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        per_tick = 1000.0 / (double)f.QuadPart;
+    }
+    return (double)ticks * per_tick;
+}
+
 static u64 waits_thread_now(void)
 {
 #ifdef KHDAYS_SWITCH

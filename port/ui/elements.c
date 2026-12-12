@@ -8,6 +8,7 @@
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
 #include "../runtime/core/phases.h"
+#include "../runtime/core/waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */
 
 #include <math.h>
 #include <stdio.h>
@@ -203,8 +204,7 @@ static unsigned part_versions[KHDAYS_UI_PARTS];
 static int (*probes[KHDAYS_UI_PARTS])(void);
 static int alike_on = -1;
 
-/* --- cpu_trim: the window's keeps, said once per 300 frames (compose2d_deko3d.c's cpu_trim line) ---
- * The counts run always; their ms need KHDAYS_PROFILE (khdays_phase_start is 0 without it). */
+/* --- cpu_trim: the window's keeps, said once per 300 frames (compose2d_deko3d.c's cpu_trim line) --- */
 static unsigned long long trim_collects, trim_replayed, trim_emits, trim_emit_ticks;
 static int trim_tutorial, trim_movie;
 
@@ -225,7 +225,7 @@ void khdays_ui_replay_stats_log(const char *label)
 {
     void log_present(const char *format, ...); /* host/switch's present thread's */
     const unsigned long long collects = trim_collects, replayed = trim_replayed, emits = trim_emits;
-    const double ms = khdays_phase_ms(trim_emit_ticks);
+    const double ms = khdays_waits_ms(trim_emit_ticks);
     trim_collects = trim_replayed = trim_emits = trim_emit_ticks = 0;
 #ifdef KHDAYS_SWITCH
     log_present("cpu_trim: ui: %llu of %llu part collects replayed in the window that just ran; "
@@ -935,11 +935,11 @@ void khdays_ui_collect(int wide_margin, int upper)
                 memcpy(before_captured, captured_cells, sizeof(before_captured));
                 memcpy(before_captured_layers, captured_layers, sizeof(before_captured_layers));
                 const int first = entry_count;
-                const unsigned long long emit_at = khdays_phase_start();
+                const unsigned long long emit_at = khdays_waits_ticks();
                 emitters[part]();
                 save_part(part, first);
                 ++trim_emits;
-                trim_emit_ticks += khdays_phase_start() - emit_at;
+                trim_emit_ticks += khdays_waits_ticks() - emit_at;
             }
             if (at != 0) {
                 part_ticks[part] += khdays_phase_start() - at;

@@ -1,7 +1,6 @@
 /* Work the game's thread splits with a helper thread (split.h). */
 #include "split.h"
-#include "phases.h" /* cpu_trim's window's ms (khdays_phase_ms) */
-#include "waits.h"
+#include "waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */
 
 #ifdef KHDAYS_SWITCH
 #include <pthread.h>
@@ -11,17 +10,20 @@
 
 int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 void khdays_switch_sys_raise(int steps, const char *who);
+int khdays_switch_cpu_trim_on(void); /* host/switch/compose2d_deko3d.c: cpu_trim's ab turn */
 
 /* One job at a time, numbered from 1. The helper joins a job by taking its number from `open_job`;
  * the caller, its own pieces done, takes it back if the helper never came (then nothing waits on a
  * helper still asleep or busy with the compose), else waits for `finished_job`: a piece at most. */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t go = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t done_cv = PTHREAD_COND_INITIALIZER; /* cpu_trim's wait (below) */
 static struct {
     KhdaysSplitFn fn;
     void *ctx;
     int n, grain;
     unsigned id;
+    int signal; /* cpu_trim: the helper ends this job with a done_cv signal, not a yield-spin */
 } job;
 static atomic_int next_piece;
 static atomic_uint open_job, finished_job;
@@ -51,7 +53,7 @@ static void *helper_main(void *unused)
     for (;;) {
         KhdaysSplitFn fn;
         void *ctx;
-        int n, grain;
+        int n, grain, signal;
         unsigned id;
         pthread_mutex_lock(&lock);
         while (posted == seen) {
@@ -62,6 +64,7 @@ static void *helper_main(void *unused)
         ctx = job.ctx;
         n = job.n;
         grain = job.grain;
+        signal = job.signal;
         id = job.id;
         pthread_mutex_unlock(&lock);
         unsigned expected = id;
@@ -69,6 +72,13 @@ static void *helper_main(void *unused)
                                                     memory_order_relaxed)) {
             run_pieces(fn, ctx, n, grain);
             atomic_store_explicit(&finished_job, id, memory_order_release);
+            if (signal) {
+                /* cpu_trim's wait (below): the caller may be on done_cv -- wake it. The store above
+                 * comes before the lock, so the caller either sees it before waiting or gets this */
+                pthread_mutex_lock(&lock);
+                pthread_cond_broadcast(&done_cv);
+                pthread_mutex_unlock(&lock);
+            }
         }
     }
     return NULL;
@@ -76,7 +86,7 @@ static void *helper_main(void *unused)
 
 /* CPU_TRIM's window's numbers (khdays_split_stats_log below): the helper waits, and how the caller
  * waited for them (a yield-spin today, a condvar wait behind cpu_trim) */
-static unsigned long long split_stat_waits, split_stat_spun, split_stat_ticks;
+static unsigned long long split_stat_waits, split_stat_spun, split_stat_ticks, split_stat_cv, split_stat_cv_ticks;
 
 void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
 {
@@ -107,6 +117,12 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
     job.n = n;
     job.grain = grain;
     job.id = id;
+    /* cpu_trim's cut (done_cv above): waited on instead of yield-spun -- the spin burns the game
+     * thread's whole quantum until the helper's chunk lands; the wait burns none. Same results:
+     * the same pieces, the same finish, only how the caller sleeps until it. The helper is told
+     * once here, per job, so the two sides of a window's flip can never disagree (a wait with no
+     * signal coming would hang the game) */
+    job.signal = khdays_switch_cpu_trim_on() ? 1 : 0;
     atomic_store_explicit(&next_piece, 0, memory_order_relaxed);
     atomic_store_explicit(&open_job, id, memory_order_release);
     ++posted;
@@ -122,15 +138,28 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
     {
         const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: a halt's `split helper' piece */
         const unsigned long long span_at = khdays_waits_ticks();
-        int spun = 0;
-        while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
-            spun = 1;
-            sched_yield();
+        if (job.signal) {
+#ifdef CPU_TRIM_SPLIT_SABOTAGE
+            /* the careless cut: nobody waits -- the caller runs on while the helper's chunk is
+             * still out (cpu_split_test.sh must catch the half-done pieces) */
+#else
+            pthread_mutex_lock(&lock);
+            while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
+                pthread_cond_wait(&done_cv, &lock);
+            }
+            pthread_mutex_unlock(&lock);
+#endif
+            ++split_stat_cv;
+            split_stat_cv_ticks += khdays_waits_ticks() - span_at;
+        } else {
+            while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
+                sched_yield();
+            }
+            ++split_stat_spun;
+            split_stat_ticks += khdays_waits_ticks() - span_at;
         }
         khdays_waits_end(KHDAYS_WAITS_SPLIT, wait_at);
         ++split_stat_waits; /* cpu_trim's window's numbers */
-        split_stat_spun += (unsigned long long)spun;
-        split_stat_ticks += khdays_waits_ticks() - span_at;
     }
     atomic_flag_clear_explicit(&in_use, memory_order_release);
 }
@@ -138,12 +167,13 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
 void khdays_split_stats_log(const char *label)
 {
     void log_present(const char *format, ...); /* host/switch's present thread's */
-    const unsigned long long waits = split_stat_waits, spun = split_stat_spun;
-    const double ms = khdays_phase_ms(split_stat_ticks);
-    split_stat_waits = split_stat_spun = split_stat_ticks = 0;
-    log_present("cpu_trim: split: %llu helper waits in the window that just ran, %llu of them yield-spun "
-                "(%.2f ms of the game thread's CPU) [%s]",
-                waits, spun, ms, label);
+    const unsigned long long waits = split_stat_waits, spun = split_stat_spun, cv = split_stat_cv;
+    const double spin_ms = khdays_waits_ms(split_stat_ticks), cv_ms = khdays_waits_ms(split_stat_cv_ticks);
+    split_stat_waits = split_stat_spun = split_stat_ticks = split_stat_cv = split_stat_cv_ticks = 0;
+    log_present("cpu_trim: split: %llu helper waits in the window that just ran: %llu yield-spun "
+                "(%.2f ms of the game thread's CPU burned), %llu waited on the condition "
+                "(%.2f ms slept, that much of the game thread's CPU kept) [%s]",
+                waits, spun, spin_ms, cv, cv_ms, label);
 }
 
 /* The tasks: a ring the worker takes from in order, `taken` and `done` counting up to `queued`. */

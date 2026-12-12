@@ -54,6 +54,14 @@ typedef struct KhdaysDirty2dRect {
 /* DIRTY2D_PART with *rect the dots that can change (possibly empty), or the reason the whole screen must */
 int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect);
 
+/* BGPART (gpu2d_bgpart): the changed BG dots' rects of a BG-pages-only change (the two built
+ * descriptions byte-identical: only the BG memory's bytes or their HD tile words differ) -- one rect
+ * per run of changed 8-dot groups per band, tighter than khdays_dirty2d_rect's one box. `groups` and
+ * `box` are always written (step 0's census: how much of the BG changes). Returns DIRTY2D_PART with
+ * runs_n (0 = no dot changes), or a refusal code keeping the compose whole (too many runs: the same). */
+int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs, uint32_t runs_max,
+                           uint32_t *runs_n, uint32_t *groups, KhdaysDirty2dRect *box);
+
 /* hd_2d_reuse and hd_2d_dirty both keep the compose before's pixels; each KHDAYS_DIRTY2D_FULL_EVERY'th
  * compose of an engine composes every dot again (khdays_dirty2d_step's true whole compose). hd_2d_reuse's kept dots are compared at their first
  * place only, so that whole compose is what bounds a wrongly kept pixel: it must not be done in part. */

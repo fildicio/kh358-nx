@@ -341,6 +341,165 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     return DIRTY2D_PART;
 }
 
+/* BGPART (gpu2d_bgpart): the changed BG dots' rects when the BG pages are the ONLY change -- the two
+ * built descriptions byte-identical (checked here), only bg_was/bg_now (and their HD words) differing.
+ * One rect per run of changed 8-dot groups per 8-row band (tighter than the finder's whole box: a map
+ * change in one corner of the screen composes that corner), the mosaic dilation as the finder's.
+ * `groups` and `box` always come out (step 0's census: how much of the BG changes when its pages do).
+ * Refused as the finder is (non-PART returns keep the compose whole, always safe) and on too many runs
+ * (over runs_max: DIRTY2D_SHAPE). runs_n == 0 with DIRTY2D_PART is "the pages differ but no dot does". */
+int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs, uint32_t runs_max,
+                           uint32_t *runs_n, uint32_t *groups, KhdaysDirty2dRect *box)
+{
+    static uint32_t bg_set[0x80000u / 32u / 32u];
+    static uint32_t dots[DH * (DW / 32u)];
+    uint32_t cell_set[4][KE_CELLS / 32u];
+    const uint32_t *now = in->now;
+    Box b = {0, 0, 0, 0};
+    uint32_t n = 0, g = 0;
+    *runs_n = 0;
+    *groups = 0;
+    box->x0 = box->y0 = box->x1 = box->y1 = 0;
+    if (in->words < KHDAYS_DESC_WORDS + PAL_WORDS) {
+        return DIRTY2D_SHAPE;
+    }
+    if (in->other_changed || in->obj_pages_changed != 0u ||
+        memcmp(in->was, in->now, in->words * 4u) != 0) {
+        return DIRTY2D_OTHER; /* not a BG-pages-only change */
+    }
+    if ((now[KD_FLAGS] & KDF_DISPLAY_MASK) != 1u) {
+        return DIRTY2D_BG_KIND;
+    }
+    const uint32_t bg_mask = (now[KD_FLAGS] & KDF_ENGINE_B) ? 0x17fffu : 0x7ffffu;
+    const int bg_any = units_changed(bg_set, bg_mask + 1u, in->bg_pages_changed, in->bg_was, in->bg_now,
+                                     in->bg_hd_was, in->bg_hd_now);
+    memset(dots, 0, sizeof(dots));
+    memset(cell_set, 0, sizeof(cell_set));
+    /* the layers: the finder's text-layer walk (map entry or tile bytes changed, followed to the
+     * screen through its scroll) marking the dots instead of one box */
+    for (uint32_t l = 0; l < 4u && bg_any; ++l) {
+        const uint32_t base = KD_LAYERS + l * KD_LAYER_WORDS, kind = now[base + KDL_KIND], k = kind & 0xffu;
+        if (k == KDK_NONE || k == KDK_3D) {
+            continue;
+        }
+        if (k != KDK_TEXT) {
+            return DIRTY2D_BG_KIND; /* a changed byte under a rotated layer: the whole compose */
+        }
+        const uint32_t w = now[base + KDL_WIDTH], h = now[base + KDL_HEIGHT];
+        const uint32_t map = now[base + KDL_MAP], chars = now[base + KDL_CHARS];
+        const uint32_t tile_bytes = (kind & KDL_256COLOURS) ? 64u : 32u;
+        if (w < 8u || h < 8u || w > 512u || h > 512u || (w & (w - 1u)) != 0u || (h & (h - 1u)) != 0u) {
+            return DIRTY2D_BG_KIND;
+        }
+        for (uint32_t cy = 0; cy < h / 8u; ++cy) {
+            const uint32_t y = cy * 8u;
+            const uint32_t screen = map + (y >> 8) * (w > 256u ? 2u : 1u) * 0x800u + ((y >> 3) & 31u) * 64u;
+            for (uint32_t cx = 0; cx < w / 8u; ++cx) {
+                const uint32_t sx = cx * 8u;
+                const uint32_t at = (screen + (sx >> 8) * 0x800u + ((sx >> 3) & 31u) * 2u) & bg_mask & ~1u;
+                const uint32_t e_was = (uint32_t)in->bg_was[at] | (uint32_t)in->bg_was[at + 1u] << 8;
+                const uint32_t e_now = (uint32_t)in->bg_now[at] | (uint32_t)in->bg_now[at + 1u] << 8;
+                const uint32_t tile_at = chars + (e_now & 0x3ffu) * tile_bytes;
+                if (e_was != e_now || range_changed(bg_set, tile_at, tile_bytes, bg_mask)) {
+                    cell_set[l][(cy * 64u + cx) >> 5] |= 1u << ((cy * 64u + cx) & 31u);
+                }
+            }
+        }
+        /* to the dots: row r reads map row (r + vofs) & (h - 1), dot x column (x + hofs) & (w - 1) */
+        const uint32_t hofs = now[base + KDL_HOFS], vofs = now[base + KDL_VOFS];
+        for (int row = 0; row < DH; ++row) {
+            const uint32_t y = ((uint32_t)row + vofs) & (h - 1u);
+            int x = 0;
+            while (x < DW) {
+                const uint32_t sx = ((uint32_t)x + hofs) & (w - 1u);
+                const int run = (int)(8u - (sx & 7u));
+                const uint32_t c = (y >> 3) * 64u + (sx >> 3);
+                if (bit(cell_set[l], c)) {
+                    for (int dx = 0; dx < run; ++dx) {
+                        dots[row * (DW / 32u) + (uint32_t)(x + dx) / 32u] |= 1u << ((x + dx) & 31);
+                    }
+                }
+                x += run;
+            }
+        }
+    }
+    /* the 8-dot group grid: a group whose dots any changed dot touches (the union's rect form) */
+    uint32_t grp[DH / 8u];
+    for (uint32_t gy = 0; gy < DH / 8u; ++gy) {
+        uint32_t row = 0;
+        for (int dy = 0; dy < 8; ++dy) {
+            for (int x = 0; x < DW; ++x) {
+                if ((dots[(gy * 8u + (uint32_t)dy) * (DW / 32u) + (uint32_t)x / 32u] >> (x & 31)) & 1u) {
+                    row |= 1u << (x >> 3);
+                }
+            }
+        }
+        grp[gy] = row;
+    }
+    /* the layers' mosaic reads the dot at its block's corner: a change reaches the block's other dots
+     * (16 dots = 2 groups each way -- a superset of any 16-dot mosaic block, as the finder's box) */
+    if ((now[KD_MOSAIC] & 0x1f1fu) != 0u) {
+        int mosaic = 0;
+        for (uint32_t l = 0; l < 4u; ++l) {
+            mosaic |= (now[KD_LAYERS + l * KD_LAYER_WORDS + KDL_KIND] & KDL_MOSAIC) != 0u;
+        }
+        if (mosaic) {
+            uint32_t wide[DH / 8u];
+            for (uint32_t gy = 0; gy < DH / 8u; ++gy) {
+                uint32_t row = 0;
+                for (int gx = 0; gx < (int)(DW / 8u); ++gx) {
+                    for (int dy = -2; dy <= 2; ++dy) {
+                        const int gy2 = (int)gy + dy;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            const int gx2 = gx + dx;
+                            if (gy2 >= 0 && gy2 < (int)(DH / 8u) && gx2 >= 0 && gx2 < (int)(DW / 8u) &&
+                                ((grp[gy2] >> gx2) & 1u)) {
+                                row |= 1u << gx;
+                            }
+                        }
+                    }
+                }
+                wide[gy] = row;
+            }
+            memcpy(grp, wide, sizeof(grp));
+        }
+    }
+    /* the runs: per band the runs of changed groups, one rect each (8-dot groups: the union's form) */
+    for (uint32_t gy = 0; gy < DH / 8u; ++gy) {
+        int gx = 0;
+        while (gx < (int)(DW / 8u)) {
+            if (((grp[gy] >> gx) & 1u) == 0u) {
+                ++gx;
+                continue;
+            }
+            int gx1 = gx;
+            while (gx1 < (int)(DW / 8u) && ((grp[gy] >> gx1) & 1u)) {
+                ++gx1;
+            }
+            if (n >= runs_max) {
+                return DIRTY2D_SHAPE; /* too many runs for the union's list: the whole compose */
+            }
+            runs[n].x0 = gx * 8;
+            runs[n].y0 = (int)gy * 8;
+            runs[n].x1 = gx1 * 8;
+            runs[n].y1 = (int)(gy + 1u) * 8;
+            ++n;
+            g += (uint32_t)(gx1 - gx);
+            box_add(&b, gx * 8, (int)gy * 8, gx1 * 8, (int)(gy + 1u) * 8);
+            gx = gx1;
+        }
+    }
+    *runs_n = n;
+    *groups = g;
+    if (b.x1 > b.x0) {
+        box->x0 = b.x0;
+        box->y0 = b.y0;
+        box->x1 = b.x1;
+        box->y1 = b.y1;
+    }
+    return DIRTY2D_PART;
+}
+
 uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, int *part, int *keep3d)
 {
     /* the true whole compose owed: due by age, or now that nothing changes (a still picture would keep

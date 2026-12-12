@@ -37,6 +37,13 @@ int khdays_ui_element_direct(const KhdaysUiElement *element);
 
 /* For a part drawn from the port's own state (the pause's Retry cursor): when that state changes, the
  * next VBlank composes the frame again even if the game's picture is the same. */
+/* cpu_trim: the situation the collects run in (display.c's ui_frame) -- 1 while neither a tutorial
+ * nor a movie, the only frames a cut may keep pictures or waits on -- and the window's keeps
+ * (khdays_ui_replay_stats_log: compose2d_deko3d.c's cpu_trim line, once per 300 frames). */
+void khdays_ui_situation(int tutorial, int movie);
+int khdays_ui_situation_plain(void);
+void khdays_ui_replay_stats_log(const char *label);
+
 void khdays_ui_changed(void);
 int khdays_ui_take_changed(void);
 /* The same, per part: a part marks its own state wherever it calls khdays_ui_changed

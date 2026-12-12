@@ -362,6 +362,10 @@ typedef struct {
                              word 0's own message-2 run) instead of at the periodic tick up to 5.21 ms
                              later; the tick's sequencer/channel steps unchanged (arm7_fast.h);
                              ab: on and off in turn every 300 frames; 0: as before */
+    int cpu_trim;         /* cpu_trim (CPU_TRIM): the per-frame CPU kept where it is provably the same
+                             picture and the same results (ui/elements.c's replay, core/split.c's wait);
+                             2 (ab): on and off in turn every 300 frames (lever_turn's bit 0), each
+                             window's numbers in the log's cpu_trim lines; 1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

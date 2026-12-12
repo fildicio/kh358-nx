@@ -173,6 +173,13 @@ int khdays_switch_file_cache_on(void)
     const int setting = khdays_switch_settings()->file_cache;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+
+int khdays_switch_cpu_trim_on(void)
+{
+    /* cpu_trim's way this frame (cpu_trim.h's rule, lever_turn's bit 0 like file_cache above) */
+    const int setting = khdays_switch_settings()->cpu_trim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -4140,6 +4147,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_dirty == 2 ||
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
+                khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
@@ -4195,6 +4203,18 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
                                               ? (khdays_switch_file_cache_on() ? "off" : "on")
                                               : "on");
+            }
+            if (khdays_switch_settings()->cpu_trim != 0) {
+                /* CPU_TRIM: what each cut kept in the window that just ran, once per 300 frames behind
+                 * the setting -- and its ab label, the mode that window ran in (printed after the turn
+                 * flipped: the window that just ran, file_cache's idiom above) */
+                void khdays_ui_replay_stats_log(const char *label); /* ui/elements.h */
+                void khdays_split_stats_log(const char *label);     /* runtime/core/split.h */
+                const char *label = khdays_switch_settings()->cpu_trim == 2
+                                        ? (khdays_switch_cpu_trim_on() ? "off" : "on")
+                                        : "on";
+                khdays_ui_replay_stats_log(label);
+                khdays_split_stats_log(label);
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

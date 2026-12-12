@@ -1,5 +1,6 @@
 /* Work the game's thread splits with a helper thread (split.h). */
 #include "split.h"
+#include "phases.h" /* cpu_trim's window's ms (khdays_phase_ms) */
 #include "waits.h"
 
 #ifdef KHDAYS_SWITCH
@@ -73,6 +74,10 @@ static void *helper_main(void *unused)
     return NULL;
 }
 
+/* CPU_TRIM's window's numbers (khdays_split_stats_log below): the helper waits, and how the caller
+ * waited for them (a yield-spin today, a condvar wait behind cpu_trim) */
+static unsigned long long split_stat_waits, split_stat_spun, split_stat_ticks;
+
 void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
 {
     unsigned id, expected;
@@ -116,12 +121,29 @@ void khdays_split(KhdaysSplitFn fn, void *ctx, int n, int grain)
     }
     {
         const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: a halt's `split helper' piece */
+        const unsigned long long span_at = khdays_waits_ticks();
+        int spun = 0;
         while (atomic_load_explicit(&finished_job, memory_order_acquire) != id) {
+            spun = 1;
             sched_yield();
         }
         khdays_waits_end(KHDAYS_WAITS_SPLIT, wait_at);
+        ++split_stat_waits; /* cpu_trim's window's numbers */
+        split_stat_spun += (unsigned long long)spun;
+        split_stat_ticks += khdays_waits_ticks() - span_at;
     }
     atomic_flag_clear_explicit(&in_use, memory_order_release);
+}
+
+void khdays_split_stats_log(const char *label)
+{
+    void log_present(const char *format, ...); /* host/switch's present thread's */
+    const unsigned long long waits = split_stat_waits, spun = split_stat_spun;
+    const double ms = khdays_phase_ms(split_stat_ticks);
+    split_stat_waits = split_stat_spun = split_stat_ticks = 0;
+    log_present("cpu_trim: split: %llu helper waits in the window that just ran, %llu of them yield-spun "
+                "(%.2f ms of the game thread's CPU) [%s]",
+                waits, spun, ms, label);
 }
 
 /* The tasks: a ring the worker takes from in order, `taken` and `done` counting up to `queued`. */

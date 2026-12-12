@@ -21,6 +21,7 @@
 #include <deko3d.h>
 #include <switch.h>
 
+#include <math.h> /* PARTIAL2D: floorf/ceilf, the quads' rects to dots */
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -489,6 +490,14 @@ static int once_on(void)
 #define QUAD_HEAD 2u
 #define QUAD_WORDS 9u
 #define QUADS_MAX ((DESC_ROOM / 4u - QUAD_AT - QUAD_HEAD) / QUAD_WORDS)
+/* PARTIAL2D (gpu2d_partial): the most one partial compose's rect list holds (gpu2d_dirty.h's
+ * khdays_gpu2d_dirty_rects falls back to the whole screen past it), and per engine the quads' screen
+ * rectangles of this frame and the compose before's -- the union needs both: a kept pixel under a
+ * new quad keeps a blend the compose before baked in (double-blended) and one under a vanished quad
+ * its ghost. Every quad and band record has one (their rects read from the list at QUAD_AT, words
+ * 0-3), room for all the list can hold so none can be left out */
+#define PARTIAL2D_RECTS 64
+#define PARTIAL2D_QRECTS QUADS_MAX
 /* B2 (the menus' elements under text as band images): the bands' head in the description -- the atlas'
  * N (0: none this frame), the four BG slots' blocks as nibbles (0xf: the slot keeps the walk), then
  * each slot's drawn rectangle in atlas texels, x1/y1 one past the last. The band records themselves
@@ -557,12 +566,20 @@ enum {
     AT_PARAMS = 0, /* engine A's, then B's, 0x100 apart; then their PASS_DOTS's (hd_2d_once) */
     AT_DESCRIPTORS = 0x400,
     AT_SAMPLERS = 0x700, /* hd_2d_texcache's one sampler, past the descriptors (HD_TEXELS + 1 of them) */
-    AT_CMD = 0x2200, /* past the Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
+    /* PARTIAL2D: the partial compose's per-rect uniform pages (one a rect's dispatch: its own origin
+     * in `part`), dots and pixels apart, engine A's then B's -- PARTIAL2D_RECTS of each, past the
+     * Cover and the bands' aligned pages (AT_BAND_BASE(8) ends at 0x2200) */
+    AT_RECTS = 0x2200,
+    AT_CMD = AT_RECTS + 4u * PARTIAL2D_RECTS * 0x100u,
     AT_DUMPCMD = AT_CMD + CMD_BYTES, /* hd_2d_dump: the copy's own list; the compose's stays as the GPU read it */
     AT_LAYER3D = AT_DUMPCMD + DUMP_CMD_BYTES,
     AT_DESC = AT_LAYER3D + SCREEN_BYTES, /* engine A's, then B's, DESC_ROOM apart */
     AT_AREAS = AT_DESC + 2 * DESC_ROOM,
 };
+
+/* PARTIAL2D: engine e's rect `k`'s uniform page for its dots (dots) or pixels pass */
+#define AT_RECT(e, dots, k)                                                                                            \
+    (AT_RECTS + (((uint32_t)(e) * 2u + ((dots) ? 1u : 0u)) * PARTIAL2D_RECTS + (uint32_t)(k)) * 0x100u)
 
 static struct {
     int state; /* 0 not tried, 1 ready, -1 given up */
@@ -1608,6 +1625,39 @@ enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_LEVER, REF_OTHER, REF_CO
 static uint32_t gpu_refused[REF_COUNT];
 static int gpu_rect_why[2];
 static int hd_candidate[2]; /* this compose: only the elements' pictures changed (engine_same's hd_only) */
+
+/* PARTIAL2D (gpu2d_partial): the rect list's own state. `rect_list` is gpu_dirty_prepare's union for
+ * this compose (the changed elements' runs of 8-dot groups and every quad's screen rectangle, this
+ * frame's and the compose before's), `use_rects[e]` marks the compose that dispatches it (a fresh
+ * mark every compose, as gpu_rect_ok's: a stale list would compose a picture that no longer
+ * follows). `quads_prev` is the compose before's quads' (and bands') rects -- kept at made[e]'s
+ * update whether the lever is on or not, so a turn's first partial compose has them. */
+static int gpu2d_partial_on(void)
+{
+    /* gpu2d_partial = ab: the union's rects on in odd 300-frame turns (the ab levers' turn bit 0),
+     * today's whole composes in the even ones (gpu2d_dirty's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_partial;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static KhdaysGpu2dDirtyRect rect_list[2][PARTIAL2D_RECTS];
+static uint32_t rect_n[2];
+static int use_rects[2];
+static KhdaysGpu2dDirtyRect quads_prev[2][PARTIAL2D_QRECTS];
+static uint32_t quads_prev_n[2];
+
+/* the quads' (and bands') screen rects a description's list holds (their records at QUAD_AT, each's
+ * place in words 0-3: x0/y0/x1/y1 as floats, one past the last), floored/ceiled out to dots */
+static void quads_rects_read(const uint32_t *words, uint32_t n, KhdaysGpu2dDirtyRect *out)
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        float r[4];
+        memcpy(r, words + QUAD_AT + QUAD_HEAD + k * QUAD_WORDS, sizeof(r));
+        out[k].x0 = (int)floorf(r[0]);
+        out[k].y0 = (int)floorf(r[1]);
+        out[k].x1 = (int)ceilf(r[2]);
+        out[k].y1 = (int)ceilf(r[3]);
+    }
+}
 static uint32_t gpu_dirty_on_n, gpu_dirty_off_n; /* this lever's partial composes, by the state it read */
 static uint32_t gpu_dirty_area;
 static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dirty3d's 3D rectangles */
@@ -1696,6 +1746,8 @@ static int gpu_dirty_prepare(int e)
     const uint32_t count = d[KD_ELEMENTS];
     gpu_rect_ok[e] = 0;
     gpu_rect_why[e] = 0;
+    use_rects[e] = 0;
+    rect_n[e] = 0;
     if (!khdays_switch_settings()->hd_2d_precise || /* not trusting the fills' attribution */
         made[e].fills_n != count || count > GPU2D_DIRTY_ELS || /* the snapshot covers every element */
         made[e].hd_layout != khdays_hd_nx_layout()) { /* pictures moved: an image or a tile may read others */
@@ -1718,6 +1770,45 @@ static int gpu_dirty_prepare(int e)
         for (int l = 0; l < 4; ++l) {
             mosaic |= (d[KD_LAYERS + l * KD_LAYER_WORDS + KDL_KIND] & KDL_MOSAIC) != 0u;
         }
+    }
+    if (gpu2d_partial_on()) {
+        /* PARTIAL2D: the union's rect list (gpu2d_dirty.h's khdays_gpu2d_dirty_rects): the changed
+         * elements' runs of 8-dot groups AND every quad's screen rectangle -- this frame's and the
+         * compose before's (quads_prev). The quads blend over the pixels under them every compose
+         * (the fix pass then the two draws), so a kept pixel under a new quad would keep a blend the
+         * compose before baked in (double-blended) and one under a vanished quad its ghost: both
+         * places recomposed, no shader or draw change needed */
+        static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
+        const uint32_t now_quads = quads_made[e] + bands_made[e];
+        uint32_t quads_n = 0;
+        if (now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
+            gpu_rect_why[e] = 1;
+            return 0;
+        }
+        quads_rects_read((const uint32_t *)built, now_quads, quads);
+        quads_n = now_quads + quads_prev_n[e];
+        memcpy(quads + now_quads, quads_prev[e], quads_prev_n[e] * sizeof(quads[0]));
+        if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, mosaic, rect_list[e],
+                                    PARTIAL2D_RECTS, &rect_n[e]) != 0) {
+            gpu_rect_why[e] = 1; /* over 60%, a place not a number or too many runs: the whole screen */
+            return 0;
+        }
+        use_rects[e] = 1;
+        if (rect_n[e] == 0u) {
+            gpu_rect_why[e] = 2; /* no visible dot in the change: counted as a refusal (nothing to bound) */
+            gpu_rect_ok[e] = 1;
+            return 1;
+        }
+        gpu_rect[e] = rect_list[e][0]; /* the list's bounding box: the step's bookkeeping and the census' */
+        for (uint32_t k = 1; k < rect_n[e]; ++k) {
+            const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+            if (rq->x0 < gpu_rect[e].x0) gpu_rect[e].x0 = rq->x0;
+            if (rq->y0 < gpu_rect[e].y0) gpu_rect[e].y0 = rq->y0;
+            if (rq->x1 > gpu_rect[e].x1) gpu_rect[e].x1 = rq->x1;
+            if (rq->y1 > gpu_rect[e].y1) gpu_rect[e].y1 = rq->y1;
+        }
+        gpu_rect_ok[e] = 1;
+        return 1;
     }
     if (khdays_gpu2d_dirty_rect(was, count, now, count, mosaic, &gpu_rect[e]) != 0) {
         gpu_rect_why[e] = 1;
@@ -1904,6 +1995,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
                                  * (the 18:07 run's leak: "off" windows composing in part) */
+            use_rects[e] = 0;   /* PARTIAL2D: the rect list alike (the ab-leak lesson, every compose) */
+            rect_n[e] = 0;
             if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
                 gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
             }
@@ -1925,6 +2018,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
             made[e].quads = quads_made[e]; /* B2: the band state kept for engine_same's test */
             made[e].bands = bands_made[e];
+            /* PARTIAL2D: the quads' (and bands') screen rects as this compose drew them -- the next
+             * partial compose's `was` (kept on every compose, lever on or not: a turn's first needs it) */
+            quads_prev_n[e] = quads_made[e] + bands_made[e];
+            quads_rects_read((const uint32_t *)built, quads_prev_n[e], quads_prev[e]);
             memcpy(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u);
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
             if (quads_any) {
@@ -2357,7 +2454,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             /* clean's tests without `once`: gpu2d_dirty3d's bounded 3D-only form composes at whole_a
              * too (once off there by design) and keeps the compose before's pixels outside the 3D's
              * rectangle just as safely -- `once` only earns the dots pass's per-dot keeps */
-            const int clean_soft = !gl_done[e] && nx.dump == NULL && (text || quads_made[e] == 0u);
+            /* PARTIAL2D: with the lever on and the union's rect list built, the quads' presence no
+             * longer forces the whole screen -- the list covers their rects (this frame's and the
+             * compose before's), so a kept pixel outside it is never under a quad (the same text
+             * clause as before: the text draws are the quads' path too when text is on) */
+            const int clean_soft =
+                !gl_done[e] && nx.dump == NULL &&
+                (text || quads_made[e] == 0u || (gpu2d_partial_on() && use_rects[e]));
             const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
@@ -2523,6 +2626,24 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                               (gpu3d_on[e] ? (uint32_t)(gpu3d_u[e].x0 / 8) | (uint32_t)(gpu3d_u[e].y0 / 8) << 12
                                            : origin);
                     memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                    if (use_rects[e]) {
+                        /* PARTIAL2D: one uniform page per rect of the union's list (AT_RECT), each
+                         * its own origin in `part`, dots and pixels apart -- the dispatch below binds
+                         * them one by one (the scroll strips' pattern). nx_flags 0 on both: every dot
+                         * in a rect composes again (a per-dot keep could keep a quad's old blend) */
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+                            const uint32_t rorig = (uint32_t)(rq->x0 / 8) | (uint32_t)(rq->y0 / 8) << 12;
+                            Compose2dParams rp = *(const Compose2dParams *)(fixed + AT_PARAMS +
+                                                                           (size_t)(2 + e) * 0x100u);
+                            rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | rorig;
+                            rp.nx_flags = 0u;
+                            memcpy(fixed + AT_RECT(e, 1, k), &rp, sizeof(rp));
+                            rp = *pix;
+                            rp.part = (rp.part & ~(0xffffffu | 1u << 27)) | rorig;
+                            memcpy(fixed + AT_RECT(e, 0, k), &rp, sizeof(rp));
+                        }
+                    }
                 }
                 /* gpu2d_dirty3d's own census, counted where the bounded form is actually taken (the
                  * log must say bounded vs whole truthfully): "bounded" the composes whose passes the
@@ -2676,6 +2797,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     const uint32_t at = rr == 0 ? (dots ? AT_DIRTY(e, 1) : AT_DIRTY(e, 2))
                                                 : (dots ? AT_DIRTY(e, 0) : AT_SCROLL_PIX(e));
                     const DkBufExtents part_params = {fixed_gpu + at, 0x100};
+                    if (gw == 0u || gh == 0u) {
+                        continue;
+                    }
+                    dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                    dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
+                }
+            } else if (use_dirty[e] && use_rects[e]) {
+                /* PARTIAL2D: the union's rect list, one dispatch a rect (each its own origin in the
+                 * AT_RECT page the plan wrote), no barrier between them: a rect's compose writes only
+                 * its own dots and is idempotent, so any overlap is safe */
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                    const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+                    const uint32_t gw = rq->x1 > rq->x0 ? (uint32_t)(rq->x1 - rq->x0) / 8u : 0u;
+                    const uint32_t gh = rq->y1 > rq->y0 ? (uint32_t)(rq->y1 - rq->y0) / 8u : 0u;
+                    const DkBufExtents part_params = {fixed_gpu + AT_RECT(e, dots, k), 0x100};
                     if (gw == 0u || gh == 0u) {
                         continue;
                     }

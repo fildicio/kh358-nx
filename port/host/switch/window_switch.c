@@ -17,7 +17,6 @@
 #include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
-#include "../../runtime/mods/installed.h"
 #include "../../runtime/movies/movie_hd.h"
 #include "../../runtime/movies/scene_trace.h"
 
@@ -420,13 +419,14 @@ static void *window_thread(void *unused)
             leave_when_asked();
         }
         now = seconds_now();
-        { /* the theater's music (movies/theater_music.c): its log lines and the Menu Overhaul's
-             ways with it, as the PC's window.c sets at its first redraw */
+        { /* the theater's music's log lines (movies/theater_music.c), as the PC's window.c sets at
+             its first redraw -- but NOT the Menu Overhaul's ways here: khdays_mod_installed caches
+             its first answer and this thread starts before the game's khdays_mods_scan, so it is
+             asked where a video opens (movie_hd_switch.c's khdays_hd_open_part) */
             static int logging;
             if (!logging) {
                 logging = 1;
                 khdays_theater_music_log_to(theater_music_line);
-                khdays_theater_music_overhaul(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL));
             }
         }
         khdays_theater_music_poll(); /* the theater's music kept for a next scene's video, or let go */

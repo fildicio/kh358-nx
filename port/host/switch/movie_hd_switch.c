@@ -10,6 +10,7 @@
 
 #include "../movies/movie_hd.h"
 #include "../movies/theater_music.h"
+#include "../../runtime/mods/installed.h" /* khdays_mod_installed: the Menu Overhaul's ways, asked at each video's open */
 
 #ifdef __SWITCH__
 #include "switch_sys.h"
@@ -1169,6 +1170,11 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
     }
     *info = hd.info;
     atomic_store(&sound_track.on, 0); /* its sound waits for the start */
+    /* the Menu Overhaul's ways with the music (theater_music.c): asked here, long after the game's
+     * thread has run khdays_mods_scan (rom.cpp) -- khdays_mod_installed caches its first answer
+     * (installed.c), so no thread may ask it before the scan. The PC's window.c asks at its first
+     * redraw, which there is after the scan; this is the Switch's own equivalent. */
+    khdays_theater_music_overhaul(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL));
     /* the theater's music, from the schedule beside the video (music/<stem>.txt); the path the
      * reader opened (keep_path's) names its folder, so the card's own is found whatever the
      * caller's path spelled. As the PC: the music kept from the video before goes on here. */

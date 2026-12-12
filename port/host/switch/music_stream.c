@@ -11,6 +11,7 @@
 
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -39,13 +40,23 @@ struct SDL_AudioStream {
     int scratch_room;  /* stereo frames it holds */
     float ring[RING_FRAMES * 2];
     unsigned write, read; /* stereo frames, wrapped on RING_FRAMES */
-    float gain;
+    _Atomic float gain;   /* the sound thread's read of it: cheap and never behind a lock */
     int paused;
     int quit; /* SDL_DestroyAudioStream: the feed's thread ends */
     pthread_t feeder;
     int feeder_up;
     unsigned long long dropped; /* frames a put found no room for (the feed asked too much) */
 };
+
+/* What the Switch does to a feed thread when it starts (sound_output_switch.c: pinned to the
+ * sound's core): the Switch's own choice, held here so this file knows no libnx. Set once at
+ * start-up, before any stream is opened. */
+static void (*feed_thread_init)(void);
+
+void khdays_music_stream_set_thread_init(void (*init)(void))
+{
+    feed_thread_init = init;
+}
 
 /* Every open stream, as the mix walks them (a handful; opened and destroyed with the videos). */
 static pthread_mutex_t streams_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -102,6 +113,9 @@ static void feed_wait(SDL_AudioStream *s, int ms)
 static void *feed_run(void *data)
 {
     SDL_AudioStream *s = (SDL_AudioStream *)data;
+    if (feed_thread_init != NULL) {
+        feed_thread_init(); /* the Switch pins it to the sound's core (sound_output_switch.c) */
+    }
     for (;;) {
         int frames, request;
         unsigned was;
@@ -158,7 +172,7 @@ SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_Au
     s->userdata = userdata;
     s->channels = spec->channels > 2 ? 2 : spec->channels;
     s->step = spec->freq > 0 ? (double)spec->freq / (double)STREAM_RATE : 1.0;
-    s->gain = 1.0f;
+    atomic_store(&s->gain, 1.0f);
     s->paused = 1; /* SDL3's streams open paused: SDL_ResumeAudioStreamDevice plays them */
     if (!streams_add(s)) {
         SDL_DestroyAudioStream(s);
@@ -185,10 +199,14 @@ SDL_bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int le
 {
     SDL_AudioStream *s = stream;
     const float *in = (const float *)buf;
-    int frames = len / (s->channels * (int)sizeof(float));
     long long total, used;
     double pos;
-    if (s == NULL || buf == NULL || frames <= 0) {
+    int frames;
+    if (s == NULL || buf == NULL || len <= 0) { /* the NULL check first: nothing is read before it */
+        return SDL_FALSE;
+    }
+    frames = len / (s->channels * (int)sizeof(float));
+    if (frames <= 0) {
         return SDL_FALSE;
     }
     pthread_mutex_lock(&s->lock);
@@ -240,6 +258,9 @@ SDL_bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int le
             memcpy(s->carry[at], kept[at], sizeof(s->carry[0]));
         }
         s->carried = keep;
+#ifdef MUSIC_SABOTAGE
+        s->carried = 0; /* SABOTAGE: the frame kept between puts is dropped -- the tests must catch it */
+#endif
     }
     s->position = pos - (double)used;
     pthread_cond_signal(&s->wake);
@@ -252,9 +273,7 @@ SDL_bool SDL_SetAudioStreamGain(SDL_AudioStream *stream, float gain)
     if (stream == NULL) {
         return SDL_FALSE;
     }
-    pthread_mutex_lock(&stream->lock);
-    stream->gain = gain;
-    pthread_mutex_unlock(&stream->lock);
+    atomic_store(&stream->gain, gain); /* an atomic float: the sound thread's read is never behind a lock */
     return SDL_TRUE;
 }
 
@@ -308,22 +327,27 @@ void khdays_music_stream_mix(int16_t *out, int frames)
     pthread_mutex_lock(&streams_lock);
     for (int i = 0; i < (int)(sizeof(streams) / sizeof(streams[0])); ++i) {
         SDL_AudioStream *s = streams[i];
+        float gain;
         if (s == NULL) {
             continue;
         }
-        pthread_mutex_lock(&s->lock);
+        gain = atomic_load(&s->gain);
+        /* The sound thread waits for nothing: if the feed's thread holds the stream's lock (it
+         * resamples its put under it), this buffer plays without that stream -- a 5 ms gap of
+         * music beats a gap of the game's whole sound (the review's trylock). The feed fills on
+         * whatever cadence it finds; no wake is sent from here. */
+        if (pthread_mutex_trylock(&s->lock) != 0) {
+            continue;
+        }
         if (!s->paused) {
             int n = 0;
             while (n < frames && s->read != s->write) {
                 for (int c = 0; c < 2; ++c) { /* gained and added, saturated (as movie_hd_switch.c's track_mix) */
-                    const double v = (double)out[2 * n + c] + (double)s->ring[s->read * 2 + c] * (double)s->gain * 32767.0;
+                    const double v = (double)out[2 * n + c] + (double)s->ring[s->read * 2 + c] * (double)gain * 32767.0;
                     out[2 * n + c] = (int16_t)(v <= -32768.0 ? -32768 : v >= 32767.0 ? 32767 : v);
                 }
                 s->read = (s->read + 1u) & (RING_FRAMES - 1u);
                 ++n;
-            }
-            if (n != 0) {
-                pthread_cond_signal(&s->wake); /* the room it made */
             }
         }
         pthread_mutex_unlock(&s->lock);

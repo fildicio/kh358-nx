@@ -120,8 +120,17 @@ static void put_lead(int buffers)
     }
 }
 
+/* The theater's music's feed threads (music_stream.h) when they start: pinned beside the sound
+ * thread on core 2 (HANDOFF "Threads": sound and the compose helper) -- the Ogg decode must not
+ * run on the game's core 0, and music_stream.c itself knows no libnx. */
+static void music_feed_thread_init(void)
+{
+    khdays_switch_sys_pin(2, "the music's feed");
+}
+
 void khdays_sound_output_open(void)
 {
+    khdays_music_stream_set_thread_init(music_feed_thread_init);
     /* the device is opened by khdays_host_sound_start's thread */
 }
 

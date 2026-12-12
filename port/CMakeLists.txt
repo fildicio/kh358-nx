@@ -1081,6 +1081,21 @@ target_compile_options(khdays-secondary-rest PRIVATE /W4 /std:c++20 /EHsc)
 add_executable(khdays-music-schedule-test tests/music_schedule_test.c host/movies/music_schedule.c)
 target_compile_options(khdays-music-schedule-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-music-schedule COMMAND khdays-music-schedule-test)
+# ... and the theater's music over the video itself (movies/theater_music.c played on
+# host/switch/music_stream.c's streams, the Switch's SDL shapes): the cue at the video's clock,
+# the pause's hold, the loop, the carry-over between videos. Pthreads and the fake decoder
+# (tests/theater_music_fake) make it a POSIX host's test: tools/tests/theater_music_test.sh builds
+# it and its -DMUSIC_SABOTAGE build; registered here where the other tests are.
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(khdays-theater-music-test tests/theater_music_test.c host/switch/music_stream.c
+                   host/movies/theater_music.c host/movies/music_schedule.c)
+    target_include_directories(khdays-theater-music-test PRIVATE host/switch/include host/switch
+                               tests/theater_music_fake)
+    target_compile_options(khdays-theater-music-test PRIVATE -Wall)
+    target_link_libraries(khdays-theater-music-test PRIVATE Threads::Threads)
+    add_test(NAME khdays-theater-music COMMAND khdays-theater-music-test)
+endif()
 # ... and its decoder on one of the player's files, when they are there.
 add_executable(khdays-movie-hd-decode-test tests/movie_hd_decode_test.c host/movies/movie_hd_win.c
                host/movies/theater_music.c host/movies/music_schedule.c)

@@ -236,12 +236,160 @@ static void stream_identity_check(void)
     SDL_DestroyAudioStream(s);
 }
 
+/* The resample to the ring's 48 kHz (the review's two rates): a rising ramp put in ONE put must
+ * come out of the mix exactly as the same frames put in cuts of odd sizes -- no frame lost or
+ * twice at a cut (the frame the resample keeps between puts is the delicate one) -- and rise at
+ * every step up to its peak and fall to silence after (a frame twice would flat, one lost jump). */
+static void resample_roundtrip(int rate)
+{
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, rate};
+    static float in[480 * 2];
+    static int16_t one[1024 * 2], cuts[1024 * 2];
+    static const int odd[] = {7, 5, 3, 11, 1, 13, 5, 9, 2, 17};
+    SDL_AudioStream *s;
+    int differing = 0, at = 0, rising = 1, peak = 0;
+    for (int i = 0; i < 480; ++i) {
+        in[i * 2] = in[i * 2 + 1] = (float)(i + 1) / 1024.0f;
+    }
+    /* one put of it all, then a put of zeros only to flush the frame kept between puts */
+    s = SDL_OpenAudioDeviceStream(0, &spec, NULL, NULL);
+    CHECK(s != NULL);
+    if (s == NULL) {
+        return;
+    }
+    SDL_SetAudioStreamGain(s, 1.0f);
+    SDL_ResumeAudioStreamDevice(s);
+    CHECK(SDL_PutAudioStreamData(s, in, 480 * 2 * (int)sizeof(float)));
+    {
+        static const float flush[4] = {0, 0, 0, 0};
+        SDL_PutAudioStreamData(s, flush, 2 * 2 * (int)sizeof(float));
+    }
+    memset(one, 0, sizeof(one));
+    khdays_music_stream_mix(one, 1024);
+    SDL_DestroyAudioStream(s);
+    /* the same frames in cuts of odd sizes, the same flush */
+    s = SDL_OpenAudioDeviceStream(0, &spec, NULL, NULL);
+    CHECK(s != NULL);
+    if (s == NULL) {
+        return;
+    }
+    SDL_SetAudioStreamGain(s, 1.0f);
+    SDL_ResumeAudioStreamDevice(s);
+    for (int i = 0; i < 480;) {
+        int n = odd[at % (int)(sizeof(odd) / sizeof(odd[0]))];
+        ++at;
+        if (n > 480 - i) {
+            n = 480 - i;
+        }
+        CHECK(SDL_PutAudioStreamData(s, in + i * 2, n * 2 * (int)sizeof(float)));
+        i += n;
+    }
+    {
+        static const float flush[4] = {0, 0, 0, 0};
+        SDL_PutAudioStreamData(s, flush, 2 * 2 * (int)sizeof(float));
+    }
+    memset(cuts, 0, sizeof(cuts));
+    khdays_music_stream_mix(cuts, 1024);
+    SDL_DestroyAudioStream(s);
+    for (int i = 0; i < 1024 * 2; ++i) {
+        if (one[i] != cuts[i]) {
+            ++differing;
+        }
+    }
+    CHECK(differing == 0);
+    for (int j = 0; j < 1023; ++j) { /* up to the peak, then down to the zeros: never flat in between */
+        const int here = one[2 * j], next = one[2 * j + 2];
+        if (!peak && next > here) {
+            continue;
+        }
+        if (!peak) {
+            peak = 1;
+        }
+        if (next > here) {
+            rising = 0;
+        }
+    }
+    CHECK(rising);
+}
+
+/* Pause stops the mix where it stands and resume plays on from there -- the frames of a ramp
+ * coming out 1,2,3, (held), 4,5,6: no restart, no frame twice or lost across the hold. */
+static void pause_resume_check(void)
+{
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
+    SDL_AudioStream *s = SDL_OpenAudioDeviceStream(0, &spec, NULL, NULL);
+    static float in[8 * 2];
+    static int16_t out[6 * 2];
+    CHECK(s != NULL);
+    if (s == NULL) {
+        return;
+    }
+    SDL_SetAudioStreamGain(s, 1.0f);
+    SDL_ResumeAudioStreamDevice(s);
+    for (int i = 0; i < 8; ++i) {
+        in[i * 2] = in[i * 2 + 1] = (float)(i + 1) / 64.0f;
+    }
+    CHECK(SDL_PutAudioStreamData(s, in, 8 * 2 * (int)sizeof(float)));
+    memset(out, 0, sizeof(out));
+    khdays_music_stream_mix(out, 3);
+    CHECK(out[0] == (int)(1.0f / 64.0f * 32767.0f) && out[2] == (int)(2.0f / 64.0f * 32767.0f) &&
+          out[4] == (int)(3.0f / 64.0f * 32767.0f));
+    SDL_PauseAudioStreamDevice(s);
+    memset(out, 0, sizeof(out));
+    khdays_music_stream_mix(out, 3);
+    CHECK(out[0] == 0 && out[2] == 0 && out[4] == 0);
+    SDL_ResumeAudioStreamDevice(s);
+    memset(out, 0, sizeof(out));
+    khdays_music_stream_mix(out, 3);
+    CHECK(out[0] == (int)(4.0f / 64.0f * 32767.0f) && out[2] == (int)(5.0f / 64.0f * 32767.0f) &&
+          out[4] == (int)(6.0f / 64.0f * 32767.0f));
+    SDL_DestroyAudioStream(s);
+}
+
+/* Destroyed while its feed is mid-callback: the destroy waits for the feed's thread (it joins it)
+ * and must come back at once after -- no deadlock, no crash. */
+static void slow_feed(void *userdata, SDL_AudioStream *stream, int additional_amount, int total_amount)
+{
+    static const float frame[2] = {0.25f, 0.25f};
+    (void)userdata;
+    (void)additional_amount;
+    (void)total_amount;
+    usleep(30 * 1000); /* the destroy lands in here */
+    SDL_PutAudioStreamData(stream, frame, 2 * (int)sizeof(float));
+}
+
+static void destroy_mid_feed_check(void)
+{
+    SDL_AudioSpec spec = {SDL_AUDIO_F32, 2, 48000};
+    SDL_AudioStream *s = SDL_OpenAudioDeviceStream(0, &spec, slow_feed, NULL);
+    struct timespec from, until;
+    long ms;
+    CHECK(s != NULL);
+    if (s == NULL) {
+        return;
+    }
+    SDL_ResumeAudioStreamDevice(s);
+    usleep(5 * 1000); /* the feed's thread is inside the callback by now */
+    clock_gettime(CLOCK_MONOTONIC, &from);
+    SDL_DestroyAudioStream(s); /* joined from inside the callback's sleep: must come back */
+    clock_gettime(CLOCK_MONOTONIC, &until);
+    ms = (until.tv_sec - from.tv_sec) * 1000 + (until.tv_nsec - from.tv_nsec) / 1000000;
+    CHECK(ms < 500);
+    CHECK(mixed_peak(240) == 0); /* and the mix walks no stream that is gone */
+}
+
 int main(void)
 {
     mkdir("theater_music_test_dir", 0777);
     mkdir("theater_music_test_dir/music", 0777);
 
+    /* the streams alone first (no music stream is open yet): the resample's frame-exactness at
+     * both rates and cuts, the hold of a pause, and a destroy from inside the feed's callback */
     stream_identity_check();
+    resample_roundtrip(48000);
+    resample_roundtrip(44100);
+    pause_resume_check();
+    destroy_mid_feed_check();
 
     /* hd001.mp4's music: one cue at the frames 30 to 300 (30 a second), its track looping back to
      * its sample 1000, the level ramped from 100% to 50% over the frames 30 to 60 */
@@ -345,11 +493,28 @@ int main(void)
     CHECK(said("hd002: closed (the end"));
     CHECK(said("fades out"));
 
-    /* a video with no music of its own: nothing scheduled, nothing played (the default unchanged) */
-    khdays_theater_music_open("theater_music_test_dir/hd003.mp4");
-    CHECK(said("hd003: opened, no music schedule"));
-    khdays_theater_music_tick(10.0, 1, 0);
-    CHECK(fake_opened == 1);
+    /* a video with no music of its own: nothing scheduled, nothing played (the default unchanged):
+     * the track's decoder is not opened again, nothing is seeked, and the output goes silent (the
+     * previous music's fade finishes first) and stays that way */
+    {
+        const int seeks_before = fake_seek_count;
+        int quiet_streak = 0;
+        khdays_theater_music_open("theater_music_test_dir/hd003.mp4");
+        CHECK(said("hd003: opened, no music schedule"));
+        khdays_theater_music_tick(10.0, 1, 0);
+        CHECK(fake_opened == 1);
+        CHECK(fake_seek_count == seeks_before);
+        for (int tries = 0; tries < 1000 && quiet_streak < 10; ++tries) {
+            if (mixed_peak(240) == 0) {
+                ++quiet_streak; /* ten quiet windows together: hd002's fade is done for good */
+            } else {
+                quiet_streak = 0;
+                usleep(2 * 1000); /* hd002's fade-out still going */
+            }
+        }
+        CHECK(quiet_streak == 10);
+        CHECK(mixed_peak(240) == 0); /* and still silent */
+    }
 
     if (failures == 0) {
         printf("theater_music_test: all checks passed\n");

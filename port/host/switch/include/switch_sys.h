@@ -343,6 +343,12 @@ typedef struct {
                              new BG contents, the scroll registers' change keeping the whole compose) joins the
                              dirty union with the quads' rectangles; ab: on and off in turn every 300 frames
                              (lever_turn's bit 0); 1: on; 0: as before (byte-for-byte today) */
+    int gpu3d_trim;       /* gpu3d_trim (CUT3D): the 3D and the picture pass reused while every input they read
+                             is byte for byte the frame before's (gpu3d_trim.h's exact-equality guard: the list,
+                             the 3D's registers, the texture pages' counts, the replacements' versions, the skin
+                             batch, the picture's own state) -- the passes skipped, their last pixels kept;
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in
+                             the gpu3d_trim line; 1: on; 0: as before (every pass runs, byte-for-byte today) */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

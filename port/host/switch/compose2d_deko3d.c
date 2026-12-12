@@ -173,6 +173,16 @@ int khdays_switch_file_cache_on(void)
     const int setting = khdays_switch_settings()->file_cache;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+
+/* CUT3D: the cache's own way this frame, for the 3D and picture passes outside this file
+ * (gpu3d_trim.c reads it before every pass): gpu3d_trim = ab turns with lever_turn's bit 0, the
+ * passes reused in one 300-frame window and run in the next, so the log's gpu3d_trim windows
+ * compare pair by pair. */
+int khdays_switch_gpu3d_trim_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu3d_trim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -4141,6 +4151,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "

@@ -203,6 +203,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
     0,   /* gpu2d_bgpart: today's whole compose at a BG-pages-only change, until the Switch times the BG rectangle */
+    0,   /* gpu3d_trim: every 3D and picture pass runs as before, until the Switch times the reused frames (CUT3D) */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
     0,   /* load_boost: the stock clocks during loads too, until the Switch times the boost */
     0,   /* hd_hw_tex: the software texel read until the Switch has run the texture unit's */
@@ -429,6 +430,7 @@ static const char settings_default_file[] =
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
+   "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "autosave = on          # on: after a cleared mission the camp writes file 99 (the autosave); off: only your own saves\n"
     "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
@@ -942,6 +944,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_bgpart);
         }
+    } else if (strcasecmp(key, "gpu3d_trim") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu3d_trim = 2;
+        } else {
+            read_switch(key, value, &settings.gpu3d_trim);
+        }
     } else if (strcasecmp(key, "load_boost") == 0) {
         read_switch(key, value, &settings.load_boost);
     } else if (strcasecmp(key, "mod_weld") == 0) {
@@ -1226,6 +1234,8 @@ void khdays_switch_settings_load(void)
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);
+        log_present("settings: gpu3d_trim=%s",
+                    settings.gpu3d_trim == 2 ? "ab" : settings.gpu3d_trim ? "on" : "off");
         log_present("settings: pic_fold=%s pic_buckets=%s",
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
                     settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");

@@ -44,6 +44,7 @@ typedef struct KhdaysTrimPicInputs {
     uint32_t params_len;
     int window;
     int largest; /* dynres's texture-replacement scale the picture is drawn at */
+    int has3d_images; /* 1: the draw is given the 3D's images (khdays_raster3d_nx_image) */
     const void *settings;
     uint32_t settings_len;
 } KhdaysTrimPicInputs;

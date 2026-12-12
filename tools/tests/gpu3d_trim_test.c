@@ -111,6 +111,8 @@ static void build(void)
     ((uint8_t *)p.wide)[8] = 0x88;
     ((uint8_t *)p.wide_piece)[4] = 0x77;
     memset(&p.situation, 0x21, sizeof p.situation);
+    p.situation.tutorial = 0; /* only a real tutorial's page may set these (the ghost lesson) */
+    p.situation.movie = 0;
     ((uint8_t *)p.info)[13] = 3;
 
     box(&polys[0], &verts[0], 20, 20, 40, 40, 0xff0000);
@@ -474,8 +476,7 @@ int main(void)
         KhdaysTrimPicInputs ip;
         inputs3d(&in);
         inputspic(&ip);
-        in.columns = 257;
-        if (khdays_gpu3d_trim_3d_same(&in)) {
+        in.columns = 257;        if (khdays_gpu3d_trim_3d_same(&in)) {
             fail("3D: columns", "the guard kept the 3D at another width");
         }
         inputs3d(&in);
@@ -493,6 +494,36 @@ int main(void)
         if (khdays_gpu3d_trim_pic_same(&ip)) {
             fail("picture: largest", "the guard kept the picture at another largest");
         }
+        inputspic(&ip);
+        ip.has3d_images = 1;
+        if (khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("picture: has3d_images", "the guard kept the picture with other 3D images given");
+        }
+    }
+    {
+        /* a tutorial's page or the game's movie: both passes always run (today's behaviour) */
+        KhdaysTrim3dInputs in;
+        KhdaysTrimPicInputs ip;
+        p.situation.tutorial = 5;
+        inputs3d(&in);
+        inputspic(&ip);
+        if (khdays_gpu3d_trim_3d_same(&in)) {
+            fail("tutorial", "the guard kept the 3D on a tutorial's page");
+        }
+        if (khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("tutorial", "the guard kept the picture on a tutorial's page");
+        }
+        p.situation.tutorial = 0;
+        p.situation.movie = 1;
+        inputs3d(&in);
+        inputspic(&ip);
+        if (khdays_gpu3d_trim_3d_same(&in)) {
+            fail("movie", "the guard kept the 3D while the game's movie plays");
+        }
+        if (khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("movie", "the guard kept the picture while the game's movie plays");
+        }
+        p.situation.movie = 0;
     }
 
     if (fails != 0) {

@@ -124,6 +124,9 @@ int khdays_gpu3d_trim_3d_same(const KhdaysTrim3dInputs *in)
     KhdaysG3dList scalars;
     TexId ids[1024];
     int nids = 0;
+    if (in->p->situation.tutorial != 0 || in->p->situation.movie != 0) {
+        return 0; /* a tutorial's page or the game's movie: today's behaviour (the ghost lesson) */
+    }
     if (!k3.have || k3.window != in->window || in->columns != k3.columns || in->origin != k3.origin ||
         in->scale != k3.scale) {
         return 0;
@@ -175,7 +178,7 @@ void khdays_gpu3d_trim_3d_keep(const KhdaysTrim3dInputs *in)
 /* ---- the picture's inputs ---- */
 
 static struct {
-    int have, window, drew3d, largest;
+    int have, window, drew3d, largest, has3d_images;
     KhdaysOneScreenDraw one; /* the scalars (its pointers zeroed: their bytes are the keeps) */
     TexId tex_ids[1024];
     int ntex_ids;
@@ -200,8 +203,11 @@ int khdays_gpu3d_trim_pic_same(const KhdaysTrimPicInputs *in)
     KhdaysOneScreenDraw one;
     TexId ids[1024];
     int nids = 0;
+    if (p->situation.tutorial != 0 || p->situation.movie != 0) {
+        return 0; /* a tutorial's page or the game's movie: today's behaviour (the ghost lesson) */
+    }
     if (!kp.have || kp.window != in->window || kp.drew3d || kp.largest != in->largest ||
-        in->params_len != kp.params.want) {
+        kp.has3d_images != in->has3d_images || in->params_len != kp.params.want) {
         return 0;
     }
     one_scalars(&one, in->one);
@@ -241,6 +247,7 @@ void khdays_gpu3d_trim_pic_keep(const KhdaysTrimPicInputs *in)
     one_scalars(&kp.one, in->one);
     kp.window = in->window;
     kp.largest = in->largest;
+    kp.has3d_images = in->has3d_images;
     kp.drew3d = 0;
     keep(&kp.settings, in->settings, in->settings_len);
     keep(&kp.wants, &p->wants, (uint32_t)sizeof p->wants);

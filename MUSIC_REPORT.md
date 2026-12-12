@@ -3,6 +3,32 @@
 Branch `fix-theater-music` — the HD cutscenes' own music (`music/hdNNN.txt`'s cues and the
 `bgm_NNN.ogg` beside them on the SD) now plays on the Switch as it already does on the PC.
 
+## The architect's review (12 Dec): fixes and the options taken
+
+- **Point 1 (the mods cache).** `khdays_mod_installed` caches its first answer (`installed.c`), and
+  the window thread's first loop iteration runs before the game's `khdays_mods_scan` (rom.cpp) —
+  a look there would cache "not installed" for the whole session. **Option taken: ask where a video
+  opens** (`khdays_hd_open_part`, just before `khdays_theater_music_open`), which runs long after
+  the scan. The other option (re-evaluate in the poll once the scan is done) needs a scan-done
+  signal that `installed.c` does not expose; this one touches no runtime code and keeps the PC's
+  timing semantics (set up before the first video, never before the scan).
+- **Point 2 (the sound thread must not block).** The sound thread carries the whole game's audio;
+  the feeder thread holds the stream's lock while it resamples a put (thousands of frames). **Option
+  taken: `pthread_mutex_trylock` in `khdays_music_stream_mix`** — a stream whose feed is mid-put is
+  skipped for that buffer (a 5 ms gap of music, the review's own trade) and the gain is an atomic
+  float read outside any lock. The lock-free SPSC ring was the alternative; the trylock is the
+  smallest change that removes every blocking path from the sound thread, and the skip window is
+  only the resample's few hundred µs once per ring refill. The feeder is also pinnable now:
+  `khdays_music_stream_set_thread_init` (music_stream.h) runs at the head of the feed thread and
+  `sound_output_switch.c` sets it to `khdays_switch_sys_pin(2, ...)` — the Ogg decode lands beside
+  the sound thread on core 2, never on the game's core 0 (HANDOFF "Threads").
+- **Point 3 (NULL dereference).** `SDL_PutAudioStreamData` read `s->channels` before its NULL check;
+  the check now comes first (concept: validate before you dereference).
+- **Point 4 (the test).** Extended, see "Test" below; it also compiles against the Switch's SDL shim
+  header, not real SDL, and the `-DMUSIC_SABOTAGE` build (the frame kept between puts dropped) must
+  be caught — `tools/tests/theater_music_test.sh` gates both, and the test is registered in the
+  CTest list (`khdays-theater-music`) beside `khdays-music-schedule-test`.
+
 ## Root cause
 
 Nothing on the Switch drove it. The music is one portable file (`port/host/movies/theater_music.c`,
@@ -21,11 +47,13 @@ bookkeeping uses).
 | `port/host/movies/theater_music.c` | one line: the cue-start message, now `hdNNN cue <track> at frame N (%.1f s into it)` |
 | `port/host/switch/include/SDL3/SDL.h` | `SDL_CompareAndSwapAtomicPointer`; the audio-stream surface (`SDL_OpenAudioDeviceStream`, `SDL_PutAudioStreamData`, `SDL_SetAudioStreamGain`, pause/resume/destroy) |
 | `port/host/switch/music_stream.c`, `music_stream.h` | **new**: those streams over the sound thread's mix — a feeder thread per stream decoding into a ring of 48 kHz stereo (resampled as the samples are put in), `khdays_music_stream_mix` adding every open ring to each buffer with its gain |
-| `port/host/switch/movie_hd_switch.c` | drives the music as `movie_hd_win.c` does: `khdays_theater_music_tick(clock_now(), started, paused)` in the player loop, `khdays_theater_music_close(next_follows)` first in `close_video`, `khdays_theater_music_open(hd.path)` after a successful open |
-| `port/host/switch/window_switch.c` | its log lines (`theater music: …` in the session log), the Menu Overhaul's behaviour at start-up, and `khdays_theater_music_poll()` per frame |
-| `port/host/switch/sound_output_switch.c` | `khdays_music_stream_mix` in the sound thread's mix (after the video's own sound and the menu cues); `khdays_sound_output_set` now forwards the volume categories as the PC's does (nothing calls it yet — the Switch has no volume settings — so behaviour is unchanged) |
+| `port/host/switch/movie_hd_switch.c` | drives the music as `movie_hd_win.c` does: `khdays_theater_music_tick(clock_now(), started, paused)` in the player loop, `khdays_theater_music_close(next_follows)` first in `close_video`, `khdays_theater_music_open(hd.path)` after a successful open — and `khdays_theater_music_overhaul(khdays_mod_installed(...))` just before it (review point 1) |
+| `port/host/switch/window_switch.c` | its log lines (`theater music: …` in the session log) and `khdays_theater_music_poll()` per frame — no `khdays_mod_installed` here (review point 1) |
+| `port/host/switch/sound_output_switch.c` | `khdays_music_stream_mix` in the sound thread's mix (after the video's own sound and the menu cues); the music feed threads pinned to core 2 via `khdays_music_stream_set_thread_init`; `khdays_sound_output_set` now forwards the volume categories as the PC's does (nothing calls it yet — the Switch has no volume settings — so behaviour is unchanged) |
 | `port/switch/CMakeLists.txt` | `../host/movies/theater_music.c`, `../host/movies/music_schedule.c`, `../host/switch/music_stream.c` |
-| `port/tests/theater_music_test.c`, `port/tests/theater_music_fake/stb_vorbis.c` | **new**: the host test and its fake decoder |
+| `port/tests/theater_music_test.c`, `port/tests/theater_music_fake/stb_vorbis.c` | the host test and its fake decoder (extended per review point 4) |
+| `tools/tests/theater_music_test.sh` | the host test's runner: the plain build must PASS, `-DMUSIC_SABOTAGE` must FAIL |
+| `port/CMakeLists.txt` | `khdays-theater-music` in the CTest list beside `khdays-music-schedule-test` (POSIX hosts) |
 
 Nothing else changed: `music_schedule.c` (the cue parser) is the PC's own, and the decoding is the
 stb_vorbis already linked through `khdays-sound` — no new library.
@@ -65,17 +93,25 @@ its seeks): the cue starting at its frame 33 and the seek its late start owes (4
 44100 for 3 frames of 30 fps), the ramp's 75 % level showing in the mixed samples, the pause's
 silence and the resume, the track looping back to its sample 1000, `to field` → `from field`
 carrying the same track into the next video with no new seek, the fade-out at the end, and a video
-with no schedule playing nothing. A first check mixes a known ramp through a stream alone — put
-cut in two, so the frames the resample keeps between puts must come out in order — because a flat
-test tone cannot show a frame-order fault. All checks pass.
+with no schedule playing nothing — with the output silent afterwards. A first check mixes a known
+ramp through a stream alone — put cut in two, so the frames the resample keeps between puts must
+come out in order — because a flat test tone cannot show a frame-order fault. Per review point 4
+the stream checks grew: the resample round-trip at **44.1 kHz and 48 kHz** (one put vs cuts of odd
+sizes must mix sample-for-sample equal, and the ramp rise then fall), pause/resume continuing the
+sequence (1,2,3, hold, 4,5,6 — no restart), and a destroy from **inside** the feed's callback
+returning within 500 ms. `tools/tests/theater_music_test.sh` builds it plain (must pass) and with
+`-DMUSIC_SABOTAGE` — which drops the frame the resample keeps between puts (the class of bug the
+flat tone hid) — and requires the test to fail it (it does: 3 checks, every run). The test is also
+in the CTest list as `khdays-theater-music`. All checks pass.
 
 ## Risks
 
-- **CPU**: the Ogg decode runs on the music's own thread. The threads are pinned (game core 0,
-  window core 1, sound core 2, video decoder core 3), so the feed thread lands wherever the OS
-  takes it and can cost a little of a busy core. Vorbis at 44.1 kHz stereo is a small load on a
-  1 GHz A57, and one track plays at a time, but a stutter under a heavy scene would come from
-  here — see the log's timing notes below.
+- **CPU**: the Ogg decode runs on the music's own thread, pinned beside the sound thread on core 2
+  (`khdays_music_stream_set_thread_init` → `khdays_switch_sys_pin`) so it never lands on the game's
+  core 0. Core 2 also carries the compose helper, so a heavy scene could make the feed late — the
+  ring's 0.7 s of margin covers that, and if the sound thread finds a feed mid-put it simply skips
+  that stream for one 5 ms buffer (review point 2's trylock: a gap of music, never of the game's
+  sound).
 - **Memory**: one stream is 32768 × 2 ch × 4 B ≈ 256 KB, plus the decoder's own buffers (stb_vorbis
   asks for some MB only while a track is open). At most 4 streams exist at once (the table in
   `music_stream.c`) but the schedules use one or two.

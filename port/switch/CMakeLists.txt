@@ -505,6 +505,7 @@ add_executable(khdays_nro
     ../runtime/core/game_heap.c
     ../runtime/core/overlays.c
     ../runtime/core/rom.cpp
+    ../runtime/core/file_cache.c
     ../runtime/core/text_patches.cpp
     ../runtime/core/runtime.c
     ../runtime/core/origin.c

@@ -370,7 +370,7 @@ int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs
     if ((now[KD_FLAGS] & KDF_DISPLAY_MASK) != 1u) {
         return DIRTY2D_BG_KIND;
     }
-    const uint32_t bg_mask = (now[KD_FLAGS] & KDF_ENGINE_B) ? 0x17fffu : 0x7ffffu;
+    const uint32_t bg_mask = (now[KD_FLAGS] & KDF_ENGINE_B) ? 0x1ffffu : 0x7ffffu;
     const int bg_any = units_changed(bg_set, bg_mask + 1u, in->bg_pages_changed, in->bg_was, in->bg_now,
                                      in->bg_hd_was, in->bg_hd_now);
     memset(dots, 0, sizeof(dots));
@@ -400,7 +400,12 @@ int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs
                 const uint32_t e_was = (uint32_t)in->bg_was[at] | (uint32_t)in->bg_was[at + 1u] << 8;
                 const uint32_t e_now = (uint32_t)in->bg_now[at] | (uint32_t)in->bg_now[at + 1u] << 8;
                 const uint32_t tile_at = chars + (e_now & 0x3ffu) * tile_bytes;
+#ifdef BGPART2D_SABOTAGE
+                /* sabotage: the map entries' changes ignored -- a remapped cell's dots ghost */
+                if (range_changed(bg_set, tile_at, tile_bytes, bg_mask)) {
+#else
                 if (e_was != e_now || range_changed(bg_set, tile_at, tile_bytes, bg_mask)) {
+#endif
                     cell_set[l][(cy * 64u + cx) >> 5] |= 1u << ((cy * 64u + cx) & 31u);
                 }
             }

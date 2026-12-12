@@ -3,6 +3,7 @@
 // the end, the FAT patched); gaps read 0xff; the three ranges the extraction drops stop the process.
 #include "rom.h"
 #include "enemy_overlays.h"
+#include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
 #include "text_patches.h"
 
 extern "C" {
@@ -23,6 +24,9 @@ void khdays_camp_preload(int language); // host/screens/camp_look.c
 
 extern "C" {
 #include <windows.h> // GlobalMemoryStatusEx (the Switch shim is C)
+#ifdef KHDAYS_SWITCH
+#include "../../host/switch/include/switch_sys.h" // khdays_switch_settings: the file_cache lever
+#endif
 }
 
 #include <algorithm>
@@ -283,7 +287,76 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
     return f;
 }
 
-void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_file_cache_on(void); /* host/switch/compose2d_deko3d.c: the ab turn */
+
+// FILECACHE: the cache itself (file_cache.h), one for every reader: its budget the setting's
+// file_cache_mb, its lock the gate below (the game's thread and the sound's read the same kept
+// bytes). Made on first use -- the settings are read before the first load but not necessarily
+// before this file's own start.
+std::mutex file_cache_gate;
+KhdaysFileCache *file_cache;
+
+void cache_lock(void *gate)
+{
+    static_cast<std::mutex *>(gate)->lock();
+}
+
+void cache_unlock(void *gate)
+{
+    static_cast<std::mutex *>(gate)->unlock();
+}
+
+KhdaysFileCache *file_cache_instance(void)
+{
+    static std::mutex making;
+    std::lock_guard<std::mutex> held(making);
+    if (file_cache == nullptr) {
+        file_cache = khdays_file_cache_new((size_t)khdays_switch_settings()->file_cache_mb << 20);
+        if (file_cache != nullptr)
+            khdays_file_cache_set_lock(file_cache, cache_lock, cache_unlock, &file_cache_gate);
+    }
+    return file_cache;
+}
+
+// The SD behind the cache: the same open stream the direct read walks (handle), so a miss costs
+// exactly what today's read costs and answers the same bytes (the bytes past the file's end
+// left alone, as the stream leaves them).
+struct StreamSource {
+    KhdaysRomReader *reader;
+    int id;
+};
+
+size_t stream_size(void *self)
+{
+    return files[static_cast<StreamSource *>(self)->id].size;
+}
+
+size_t stream_read(void *self, size_t offset, unsigned char *out, size_t size)
+{
+    StreamSource *s = static_cast<StreamSource *>(self);
+    OpenFile &f = handle(*s->reader, s->id);
+    f.in.clear();
+    f.in.seekg(static_cast<std::streamoff>(offset));
+    f.in.read(reinterpret_cast<char *>(out), static_cast<std::streamsize>(size));
+    f.at = ~0u;
+    return static_cast<size_t>(f.in.gcount());
+}
+
+void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
+{
+    StreamSource source = {&reader, id};
+    KhdaysFileCacheSource through;
+    through.size = stream_size;
+    through.read = stream_read;
+    through.write = nullptr; /* the card is read-only; the host's writes drop what is kept */
+    through.self = &source;
+    khdays_file_cache_read(file_cache_instance(), game_paths[id].c_str(), at, out, size, &through);
+}
+#endif
+
+// The card's reads served as they were; read_region below adds the file_cache step 0's measurement.
+void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
 {
     const u32 at = offset - r.start;
     switch (r.kind) {
@@ -303,6 +376,15 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
                     std::memcpy(out, kept + at, std::min(size, have - at)); // past the end: as the stream read it
                 return;
             }
+        }
+#endif
+#ifdef KHDAYS_SWITCH
+        if (khdays_switch_file_cache_on() != 0) {
+            /* FILECACHE: the kept bytes first, the SD behind them (file_cache.h); with the
+             * setting off (or in file_cache = ab's off window) this is today's block cache and
+             * stream, below, untouched */
+            read_cached(reader, r.index, at, out, size);
+            return;
         }
 #endif
         OpenFile &f = handle(reader, r.index);
@@ -356,6 +438,43 @@ void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, 
         fail(message);
     }
     }
+}
+
+#ifdef KHDAYS_SWITCH
+// FILECACHE step 0's measurement: what each file's reads cost while settings.ini's file_cache is on
+// (or ab), summed over the 300-frame window and printed there (khdays_rom_load_stats_log): which
+// loads really cost the stalls -- per file, the loads, the bytes and the milliseconds off the SD.
+// Counted under the setting alone: with it off this wrapper is serve_region and nothing else.
+struct LoadStat {
+    unsigned long long loads = 0, bytes = 0, game = 0;
+    double ms = 0;
+};
+std::vector<LoadStat> load_stats;
+std::mutex load_stats_lock;
+#endif
+
+void read_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
+{
+#ifdef KHDAYS_SWITCH
+    if (r.kind == GAME_FILE && khdays_switch_settings()->file_cache != 0) {
+        const auto began = std::chrono::steady_clock::now();
+        serve_region(reader, r, offset, out, size);
+        const double ms =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        std::lock_guard<std::mutex> held(load_stats_lock);
+        if (load_stats.size() <= static_cast<std::size_t>(r.index))
+            load_stats.resize(static_cast<std::size_t>(r.index) + 1);
+        LoadStat &stat = load_stats[static_cast<std::size_t>(r.index)];
+        ++stat.loads;
+        stat.bytes += size;
+        stat.ms += ms;
+        if (&reader == &card_reader) /* the game thread's own reader (khdays_rom_read); the sound
+                                      * thread's is its own (khdays_rom_reader_read) */
+            ++stat.game;
+        return;
+    }
+#endif
+    serve_region(reader, r, offset, out, size);
 }
 
 } // namespace
@@ -753,7 +872,64 @@ extern "C" unsigned long long khdays_rom_reads(unsigned long long *bytes)
     }
     return switch_rom_reads;
 }
+
+// FILECACHE step 0: the window's per-file reads (read_region's sums), one line each by cost: the
+// loads, the bytes and the milliseconds they took. Once per 300 frames, behind the setting.
+extern "C" void khdays_rom_load_stats_log(const char *label)
+{
+    void log_present(const char *format, ...); /* host/switch's present thread's */
+    std::vector<LoadStat> window;
+    {
+        std::lock_guard<std::mutex> held(load_stats_lock);
+        window.swap(load_stats);
+    }
+    std::vector<std::size_t> ids;
+    unsigned long long loads = 0, game = 0, bytes = 0;
+    double ms = 0;
+    for (std::size_t id = 0; id < window.size(); ++id) {
+        const LoadStat &s = window[id];
+        if (s.loads == 0)
+            continue;
+        ids.push_back(id);
+        loads += s.loads;
+        game += s.game;
+        bytes += s.bytes;
+        ms += s.ms;
+    }
+    std::sort(ids.begin(), ids.end(),
+              [&window](std::size_t a, std::size_t b) { return window[a].ms > window[b].ms; });
+    log_present("file_cache %s: %u files read, %llu loads (%llu the game's thread), %.1f MB, %.1f ms "
+                "in the window that just ran",
+                label, (unsigned)ids.size(), loads, game, (double)bytes / 1048576.0, ms);
+    for (std::size_t n = 0; n < ids.size(); ++n) {
+        if (n == 24) {
+            unsigned long long rest_loads = 0;
+            double rest_ms = 0;
+            for (std::size_t k = n; k < ids.size(); ++k) {
+                rest_loads += window[ids[k]].loads;
+                rest_ms += window[ids[k]].ms;
+            }
+            log_present("file_cache: and %u more files: %llu loads, %.1f ms",
+                        (unsigned)(ids.size() - n), rest_loads, rest_ms);
+            break;
+        }
+        const LoadStat &s = window[ids[n]];
+        log_present("file_cache: %s: %llu loads (%llu the game's), %llu bytes, %.2f ms",
+                    game_paths[ids[n]].c_str(), s.loads, s.game, s.bytes, s.ms);
+    }
+}
 #endif
+
+extern "C" void khdays_rom_file_cache_written(const char *path)
+{
+#ifdef KHDAYS_SWITCH
+    if (file_cache != nullptr) {
+        khdays_file_cache_drop(file_cache, path);
+        return;
+    }
+#endif
+    (void)path;
+}
 
 extern "C" KhdaysRomReader *khdays_rom_reader_new(void)
 {

@@ -32,6 +32,7 @@
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
+#include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -220,13 +221,18 @@ static int gl2d_dump_due; /* hd_2d_dump: the last submit had the raster path com
 /* hd_2d census: why an engine's image could not be reused whole, the first failed test of engine_same
  * (engine A's from the test that leaves the 3D out, two_d_same), counted per 300 composes. WHY_STILL:
  * the compose ran only because a true whole was owed as the picture went still (nothing changed --
- * combo3 showed every "only its 3D" was one of these, so it is its own reason now, not WHY_3D) */
-enum { WHY_SAME, WHY_STILL, WHY_SHAPE, WHY_3D, WHY_HD, WHY_BG_PAGES, WHY_OBJ_PAGES, WHY_OTHER_PAGES, WHY_HD_PAGES, WHY_BANDS,
-       WHY_DESC_HEAD, WHY_DESC_LAYERS, WHY_DESC_WINDOWS, WHY_DESC_SPRITES, WHY_DESC_REST, WHYS };
+ * combo3 showed every "only its 3D" was one of these, so it is its own reason now, not WHY_3D).
+ * The WHY_* enum and the verdict are reuse_verdict.h's (the host test's) */
 static int same_why;
 static int same_hd_only; /* gpu2d_dirty: WHY_HD the first and ONLY failed test (shape, pages, bands and
                           * the description all the same: only the elements' pictures changed) */
 static uint32_t why_sum[2][WHYS];
+/* PARTIAL2D's step 0 census: every failed test of the last engine_same, one bit per test (1u << WHY_*),
+ * not only the first -- the caller saves it before any later engine_same call overwrites it. The mask's
+ * combinations counted per 300 composes (why_all): "HD only" against "HD+pages" and so on, the classes
+ * of recompose a partial compose could and could not serve. */
+static uint32_t same_fail_all;
+static uint16_t why_all[2][1u << 15];
 
 /* hd_2d census: the dots pass's verdicts (`pre`) copied out on two composes running every CENSUS_EVERY,
  * counted at the wait -- how much of the 2D the pixels pass composes at each place, and how much of
@@ -1464,19 +1470,32 @@ static uint64_t elements_fills(const KhdaysFramePackage *p, int e)
 
 /* Whether engine `e`'s image, composed from made[e], is what package `p` composes (its description
  * buffer already in `built`, `bytes` long). */
+/* PARTIAL2D step 0 (census): every failed test counted, not only the first -- the failed ones collected
+ * in the order the early returns ran them (first = same_why) and the verdict decided by the pure
+ * function the host test checks (reuse_verdict.h). The result and same_why are exactly the early
+ * returns': not reusable if ANY test failed. */
+#define SAME_FAIL(why)                                                                                               \
+    do {                                                                                                             \
+        const int why_ = (why);                                                                                      \
+        if ((mask & (1u << why_)) == 0u) {                                                                           \
+            fails[nf++] = why_;                                                                                      \
+            mask |= 1u << why_;                                                                                      \
+        }                                                                                                            \
+    } while (0)
+
 static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int layer3d_same, int scale)
 {
-    same_hd_only = 0;
-    if (!made[e].valid || made[e].scale != scale || made[e].bytes != bytes) {
-        same_why = WHY_SHAPE;
-        return 0;
+    int fails[WHYS];
+    int nf = 0;
+    uint32_t mask = 0u;
+    const int shape_ok = made[e].valid && made[e].scale == scale && made[e].bytes == bytes;
+    if (!shape_ok) {
+        SAME_FAIL(WHY_SHAPE);
     }
     if (e == 0 && !layer3d_same) {
-        same_why = WHY_3D;
-        return 0;
+        SAME_FAIL(WHY_3D);
     }
     int hd_used = p->desc2d[e][KD_ELEMENTS] != 0;
-    int hd_fail = 0;
     for (int k = 0; k < 2; ++k) {
         const int a = engine_areas[e][k];
         for (int n = 0; n < area[a].pages; ++n) {
@@ -1489,23 +1508,16 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
     if (hd_used && (khdays_switch_settings()->hd_2d_precise
                         ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
                         : made[e].hd_changes != khdays_hd_nx_changes())) {
-        same_why = WHY_HD;
-        hd_fail = 1;
+        SAME_FAIL(WHY_HD);
     }
     for (int k = 0; k < 5; ++k) {
         const int a = engine_areas[e][k];
         for (int n = 0; n < area[a].pages; ++n) {
             if (made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n]) {
-                if (!hd_fail) {
-                    same_why = k == 0 ? WHY_BG_PAGES : k == 1 ? WHY_OBJ_PAGES : WHY_OTHER_PAGES;
-                }
-                return 0;
+                SAME_FAIL(k == 0 ? WHY_BG_PAGES : k == 1 ? WHY_OBJ_PAGES : WHY_OTHER_PAGES);
             }
             if (a <= BOBJ && made[e].hd_pages[area[a].first + n] != p->hd2d_version[area[a].first + n]) {
-                if (!hd_fail) {
-                    same_why = WHY_HD_PAGES;
-                }
-                return 0;
+                SAME_FAIL(WHY_HD_PAGES);
             }
         }
     }
@@ -1514,35 +1526,35 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
      * engine (write_desc's count == 0) still publishes a head, the "no bands" one, with the same
      * front bytes as a frame that bands everything (KD_ELEMENTS 0 both ways); without this test
      * the first such frame's head sticks, the compose after it reads no bands, and the banded
-     * elements show from neither the walk (they left it) nor the atlas (the head names none). */
-    if (made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
-        memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0) {
-        if (!hd_fail) {
-            same_why = WHY_BANDS;
+     * elements show from neither the walk (they left it) nor the atlas (the head names none).
+     * The shape test failed (valid/scale/bytes differ): the desc's memcmp would compare `bytes`
+     * bytes of a differently shaped image (feedback #2) -- the two tests are not evaluated then
+     * (the census's mask leaves their bits out; they cannot make the image reusable anyway). */
+    if (shape_ok) {
+        if (made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
+            memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0) {
+            SAME_FAIL(WHY_BANDS);
         }
-        return 0;
-    }
-    if (memcmp(made[e].desc, built, bytes) != 0) {
-        const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
-        uint32_t w = 0;
-        while (w < bytes / 4u && was[w] == now[w]) {
-            ++w;
+        if (memcmp(made[e].desc, built, bytes) != 0) {
+            const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
+            uint32_t w = 0;
+            while (w < bytes / 4u && was[w] == now[w]) {
+                ++w;
+            }
+            SAME_FAIL(w < KD_LAYERS ? WHY_DESC_HEAD
+                      : w < KD_WINY ? WHY_DESC_LAYERS
+                      : w < KD_SPRITES ? WHY_DESC_WINDOWS
+                      : w < KD_SPRITES + 128u * KD_SPRITE_WORDS ? WHY_DESC_SPRITES
+                                                                : WHY_DESC_REST);
         }
-        if (!hd_fail) {
-            same_why = w < KD_LAYERS ? WHY_DESC_HEAD
-                       : w < KD_WINY ? WHY_DESC_LAYERS
-                       : w < KD_SPRITES ? WHY_DESC_WINDOWS
-                       : w < KD_SPRITES + 128u * KD_SPRITE_WORDS ? WHY_DESC_SPRITES
-                                                                 : WHY_DESC_REST;
-        }
-        return 0;
     }
-    if (hd_fail) { /* gpu2d_dirty: only the pictures changed -- the rectangle of their elements */
-        same_hd_only = 1;
-        return 0;
-    }
-    same_why = WHY_SAME;
-    return 1;
+    /* the verdict (reuse_verdict.h, tools/tests/reuse_verdict_test.c): not reusable if ANY test
+     * failed, why the first failure's, same_hd_only only when WHY_HD is the only one */
+    const KhdaysReuseVerdict v = khdays_reuse_verdict(fails, nf);
+    same_fail_all = v.fail_mask;
+    same_why = v.why;
+    same_hd_only = v.hd_only;
+    return v.same;
 }
 
 /* hd_2d_dirty: per engine, the BG and sprite memories (and their HD tiles' maps) as its last compose read
@@ -1587,6 +1599,15 @@ static int gpu2d_dirty3d_on(void)
  * dirty_prepare). The log's: partial composes and their rectangles' dots, per 300-compose window. */
 static int gpu_rect_ok[2];
 static KhdaysGpu2dDirtyRect gpu_rect[2];
+/* PARTIAL2D step 0's refusal census: a hd_candidate compose (only the elements' pictures changed) that
+ * took no bounded partial compose, counted per standing reason (the log's gpu2d_dirty refused line).
+ * gpu_rect_why[e] is gpu_dirty_prepare's outcome: 0 the rectangle found, 1 over 60% or an element it
+ * cannot follow, 2 empty (the change has no visible dot), 3 not followed (precise off, the fills or
+ * the layout not covered). */
+enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_LEVER, REF_OTHER, REF_COUNT };
+static uint32_t gpu_refused[REF_COUNT];
+static int gpu_rect_why[2];
+static int hd_candidate[2]; /* this compose: only the elements' pictures changed (engine_same's hd_only) */
 static uint32_t gpu_dirty_on_n, gpu_dirty_off_n; /* this lever's partial composes, by the state it read */
 static uint32_t gpu_dirty_area;
 static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dirty3d's 3D rectangles */
@@ -1674,9 +1695,11 @@ static int gpu_dirty_prepare(int e)
     const uint32_t *const d = (const uint32_t *)built;
     const uint32_t count = d[KD_ELEMENTS];
     gpu_rect_ok[e] = 0;
+    gpu_rect_why[e] = 0;
     if (!khdays_switch_settings()->hd_2d_precise || /* not trusting the fills' attribution */
         made[e].fills_n != count || count > GPU2D_DIRTY_ELS || /* the snapshot covers every element */
         made[e].hd_layout != khdays_hd_nx_layout()) { /* pictures moved: an image or a tile may read others */
+        gpu_rect_why[e] = 3;
         return 0;
     }
     const uint32_t *const wr = (const uint32_t *)(made[e].desc + DESC_BYTES);
@@ -1697,7 +1720,11 @@ static int gpu_dirty_prepare(int e)
         }
     }
     if (khdays_gpu2d_dirty_rect(was, count, now, count, mosaic, &gpu_rect[e]) != 0) {
+        gpu_rect_why[e] = 1;
         return 0;
+    }
+    if (gpu_rect[e].x1 <= gpu_rect[e].x0 || gpu_rect[e].y1 <= gpu_rect[e].y0) {
+        gpu_rect_why[e] = 2; /* no visible dot in the change: counted as a refusal (nothing to bound) */
     }
     gpu_rect_ok[e] = 1;
     return 1;
@@ -1837,6 +1864,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
         const int same = engine_same(p, e, desc_bytes[e], layer3d_same, scale);
+        const uint32_t fail_mask = same_fail_all; /* step 0: every failed test (two_d_same's call below overwrites) */
         /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
          * whole (khdays_dirty2d_owed) */
         idle[e] = same && khdays_dirty2d_owed(&runs[e]);
@@ -1844,6 +1872,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
+            ++why_all[e][fail_mask];
             if ((want & (1u << e)) != 0) {
                 frame_reused = 1; /* its compose skipped, its image reused */
             }
@@ -1865,6 +1894,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
              * changes were 0; WHY_STILL names it, WHY_3D means the 3D again) */
             why = same ? (idle[e] ? WHY_STILL : WHY_SAME) : (e == 0 && two_d_same ? WHY_3D : same_why);
             ++why_sum[e][why];
+            ++why_all[e][fail_mask];
+            hd_candidate[e] = why == WHY_HD && hd_only; /* gpu2d_dirty's partial candidate (step 0's refusals) */
             dispatch |= 1u << e;
             *current |= 1u << e;
             if (dirty_on()) {
@@ -2361,6 +2392,37 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y0 = gpu_rect[e].y0;
                     dirty_rect[e].x1 = gpu_rect[e].x1;
                     dirty_rect[e].y1 = gpu_rect[e].y1;
+                }
+                /* PARTIAL2D step 0's census: a pictures-only compose (hd_candidate) that no bounded
+                 * partial served, each standing reason counted (a compose may stand refused for
+                 * several; an empty rectangle counts even when its 0-area partial ran -- there was
+                 * nothing to bound) */
+                if (hd_candidate[e] && (!gpu_ok || gpu_rect_why[e] == 2)) {
+                    int stood = 0;
+                    if (!gpu2d_dirty_on()) {
+                        ++gpu_refused[REF_LEVER];
+                        stood = 1;
+                    } else {
+                        if (quads_made[e] != 0u && !text) {
+                            ++gpu_refused[REF_QUADS];
+                            stood = 1;
+                        }
+                        if (band_used[e]) {
+                            ++gpu_refused[REF_BANDS];
+                            stood = 1;
+                        }
+                        if (gpu_rect_why[e] == 1) {
+                            ++gpu_refused[REF_OVER60];
+                            stood = 1;
+                        }
+                        if (gpu_rect_why[e] == 2) {
+                            ++gpu_refused[REF_EMPTY];
+                            stood = 1;
+                        }
+                    }
+                    if (!stood) {
+                        ++gpu_refused[REF_OTHER]; /* not followed, a true whole owed, the scroll's, a probe */
+                    }
                 }
                 /* gpu2d_dirty3d: engine A's 3D layer the only change left (two_d_same: every 2D input
                  * byte-identical, the census's genuine WHY_3D) takes the bounded whole3d form: the
@@ -3440,6 +3502,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             gpu2d_dirty_on() ? "on" : "off", parts, gpu_dirty_on_n, gpu_dirty_off_n,
                             parts != 0u ? 100.0 * (double)gpu_dirty_area / (double)parts / (double)(W * H)
                                         : 0.0);
+                /* PARTIAL2D step 0: why a pictures-only compose took no bounded partial (each refused
+                 * compose per standing reason) */
+                log_present("gpu2d_dirty refused: quads present %u, bands %u, rect over 60%% %u, empty rect %u, "
+                            "lever off %u, other %u",
+                            gpu_refused[REF_QUADS], gpu_refused[REF_BANDS], gpu_refused[REF_OVER60],
+                            gpu_refused[REF_EMPTY], gpu_refused[REF_LEVER], gpu_refused[REF_OTHER]);
                 for (int e = 0; e < 2; ++e) {
                     /* where the window's GPU time went: the engine's own dots and pixels pass, a rect
                      * compose (its dispatch over the rectangle alone) from a whole one and from
@@ -3565,6 +3633,69 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                     log_present("gpu2d census: engine %c's composes, why not reused (first failed test): %s", 'A' + e,
                                 line);
                 }
+                /* PARTIAL2D step 0: every failed test of each compose together -- the mask's classes
+                 * (why_all), the window's top 8 combinations */
+                {
+                    static const char *const why_names[WHYS] = {
+                        "reused whole", "still", "new shape", "3D", "HD", "BG pages", "OBJ pages", "ext/VRAM pages",
+                        "HD pages", "bands", "desc head", "desc layers", "desc windows", "desc sprites",
+                        "desc rest"};
+                    int top_m[8];
+                    uint32_t top_n[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                    char line2[420];
+                    int at2 = 0;
+                    for (int k = 0; k < 8; ++k) {
+                        top_m[k] = -1;
+                    }
+                    for (uint32_t m = 0; m < (1u << WHYS); ++m) {
+                        const uint32_t n = why_all[e][m];
+                        int k;
+                        if (n == 0u) {
+                            continue;
+                        }
+                        for (k = 0; k < 8 && n <= top_n[k]; ++k) {
+                        }
+                        if (k == 8) {
+                            continue;
+                        }
+                        for (int j = 7; j > k; --j) {
+                            top_n[j] = top_n[j - 1];
+                            top_m[j] = top_m[j - 1];
+                        }
+                        top_n[k] = n;
+                        top_m[k] = (int)m;
+                    }
+                    for (int k = 0; k < 8 && top_m[k] >= 0; ++k) {
+                        char label[96];
+                        int la = 0, named = 0;
+                        if (top_m[k] == 0) {
+                            la = snprintf(label, sizeof(label), "%s", why_names[WHY_SAME]);
+                        } else {
+                            label[0] = '\0';
+                            for (int w = 0; w < WHYS && la < (int)sizeof(label) - 16; ++w) {
+                                if ((top_m[k] >> w & 1) == 0) {
+                                    continue;
+                                }
+                                la += snprintf(label + la, sizeof(label) - (size_t)la, "%s%s", named ? "+" : "",
+                                               why_names[w]);
+                                ++named;
+                            }
+                            if (named == 1) {
+                                la += snprintf(label + la, sizeof(label) - (size_t)la, " only");
+                            }
+                        }
+                        (void)la;
+                        at2 += snprintf(line2 + at2, sizeof(line2) - (size_t)at2, "%s%s %u", at2 ? ", " : "", label,
+                                        top_n[k]);
+                        if (at2 >= (int)sizeof(line2) - 24) {
+                            break;
+                        }
+                    }
+                    if (at2 != 0) {
+                        log_present("gpu2d census all: engine %c's every failed test counted (top combinations): %s",
+                                    'A' + e, line2);
+                    }
+                }
                 if (census_frames[e] != 0u) {
                     const double all = (double)census_frames[e] * W * H;
                     log_present("gpu2d census: engine %c's DS dots (%u frames): kept %.1f%%, once %.1f%%, nothing "
@@ -3608,6 +3739,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 memset(dirty_whys[e], 0, sizeof(dirty_whys[e]));
             }
             memset(why_sum, 0, sizeof(why_sum));
+            memset(why_all, 0, sizeof(why_all));
+            memset(gpu_refused, 0, sizeof(gpu_refused));
             memset(census_sum, 0, sizeof(census_sum));
             census_frames[0] = census_frames[1] = census_pairs[0] = census_pairs[1] = 0;
             dots = 0;

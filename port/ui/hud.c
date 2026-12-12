@@ -12,6 +12,7 @@
 #include "character_portraits.h"
 #include "badges.h"
 #include "minimap.h"
+#include "hud_window.h" /* cpu_trim: the window-limited probe compare */
 #include "kh2_mission_panel.h"
 #include "crowns.h"
 #include "autosave_notice.h"
@@ -645,6 +646,10 @@ static uint32_t hud_probe_palette[2], hud_probe_dispcnt[2];
 static int hud_probe_there[2][4];
 static KhdaysBgLayer hud_probe_layer[2][4];
 static uint8_t *hud_probe_map[2][4];
+/* cpu_trim (hud_window.h): the tiles' bytes beside the map, for the narrow compare's window */
+static uint8_t *hud_probe_chars[2][4];
+extern int khdays_switch_cpu_trim_on(void); /* host/switch/compose2d_deko3d.c: cpu_trim's ab turn */
+int khdays_ui_situation_plain(void);        /* ui/elements.h: a tutorial's or a movie's frames keep today's compare */
 static uint8_t hud_probe_oam[2][0x400];
 
 /* An OBJ the HUD did not use last time may since have moved into one of its pieces, and then it
@@ -753,8 +758,22 @@ static int hud_probe(void)
             }
             if (there) {
                 const uint8_t *map = khdays_bg_memory(e, l.map);
-                if (map == NULL ||
-                    memcmp(map, hud_probe_map[e][bg], (size_t)l.wt * (size_t)l.ht * 2u) != 0) {
+                int same;
+                if (khdays_switch_cpu_trim_on() && khdays_ui_situation_plain()) {
+                    /* cpu_trim's cut (hud_window.h): the window of entries the pieces read at this
+                     * scroll, and the tiles those entries point at -- a write anywhere else in the
+                     * layer cannot change what a piece emits and must not cost the emit. A
+                     * tutorial's or a movie's frames take today's compare below */
+                    const uint8_t *chars = khdays_bg_memory(e, l.chars);
+                    same = map != NULL && chars != NULL && hud_probe_map[e][bg] != NULL &&
+                           hud_probe_chars[e][bg] != NULL &&
+                           khdays_hud_window_same(hud_probe_map[e][bg], map, l.wt, l.ht, l.hofs, l.vofs,
+                                                  hud_probe_chars[e][bg], chars, KHDAYS_HUD_CHARS_SPAN);
+                } else {
+                    same = map != NULL &&
+                           memcmp(map, hud_probe_map[e][bg], (size_t)l.wt * (size_t)l.ht * 2u) == 0;
+                }
+                if (!same) {
                     if (hud_profiling()) {
                         static int said_map;
                         if (!said_map) {
@@ -793,6 +812,23 @@ static void hud_probe_take(void)
             }
             hud_probe_map[e][bg] = grown;
             memcpy(hud_probe_map[e][bg], map, bytes);
+            /* cpu_trim's narrow compare also holds the tiles' bytes (hud_window.h); only kept while
+             * the cut runs (the save costs 64 KB a layer), so a window that starts with the lever's
+             * ab turn takes today's compare until the first re-emit keeps them */
+            if (khdays_switch_cpu_trim_on() && khdays_ui_situation_plain()) {
+                const uint8_t *chars = khdays_bg_memory(e, hud_probe_layer[e][bg].chars);
+                uint8_t *grown_chars = chars != NULL ? (uint8_t *)realloc(hud_probe_chars[e][bg], KHDAYS_HUD_CHARS_SPAN) : NULL;
+                if (grown_chars != NULL) {
+                    hud_probe_chars[e][bg] = grown_chars;
+                    memcpy(hud_probe_chars[e][bg], chars, KHDAYS_HUD_CHARS_SPAN);
+                } else {
+                    free(hud_probe_chars[e][bg]);
+                    hud_probe_chars[e][bg] = NULL;
+                }
+            } else {
+                free(hud_probe_chars[e][bg]);
+                hud_probe_chars[e][bg] = NULL;
+            }
         }
     }
 }

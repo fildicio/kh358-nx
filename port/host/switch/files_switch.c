@@ -22,6 +22,7 @@
 
 /* present_deko3d.cpp: on the Switch stderr reaches no console, this reaches the SD card */
 void log_present(const char *format, ...);
+void khdays_rom_file_cache_written(const char *path); /* runtime/core/rom.cpp: the file cache */
 
 /* Creates the folders above `path` that are missing. */
 static void make_folders(const char *path)
@@ -134,6 +135,7 @@ int khdays_host_write_file_atomic(const char *path, const void *data, size_t siz
         /* the FAT keeps what it changed in its folders until the card is told: a save's name and
          * length are on the card before the game is told it is saved */
         fsdevCommitDevice("sdmc");
+        khdays_rom_file_cache_written(path); /* FILECACHE: a written file is never read kept */
     }
     if (!ok) {
         remove(temp);

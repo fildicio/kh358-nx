@@ -3,6 +3,7 @@
 // the end, the FAT patched); gaps read 0xff; the three ranges the extraction drops stop the process.
 #include "rom.h"
 #include "enemy_overlays.h"
+#include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
 #include "text_patches.h"
 
 extern "C" {
@@ -286,6 +287,72 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
     return f;
 }
 
+#ifdef KHDAYS_SWITCH
+// FILECACHE: the cache itself (file_cache.h), one for every reader: its budget the setting's
+// file_cache_mb, its lock the gate below (the game's thread and the sound's read the same kept
+// bytes). Made on first use -- the settings are read before the first load but not necessarily
+// before this file's own start.
+std::mutex file_cache_gate;
+KhdaysFileCache *file_cache;
+
+void cache_lock(void *gate)
+{
+    static_cast<std::mutex *>(gate)->lock();
+}
+
+void cache_unlock(void *gate)
+{
+    static_cast<std::mutex *>(gate)->unlock();
+}
+
+KhdaysFileCache *file_cache_instance(void)
+{
+    static std::mutex making;
+    std::lock_guard<std::mutex> held(making);
+    if (file_cache == nullptr) {
+        file_cache = khdays_file_cache_new((size_t)khdays_switch_settings()->file_cache_mb << 20);
+        if (file_cache != nullptr)
+            khdays_file_cache_set_lock(file_cache, cache_lock, cache_unlock, &file_cache_gate);
+    }
+    return file_cache;
+}
+
+// The SD behind the cache: the same open stream the direct read walks (handle), so a miss costs
+// exactly what today's read costs and answers the same bytes (the bytes past the file's end
+// left alone, as the stream leaves them).
+struct StreamSource {
+    KhdaysRomReader *reader;
+    int id;
+};
+
+size_t stream_size(void *self)
+{
+    return files[static_cast<StreamSource *>(self)->id].size;
+}
+
+size_t stream_read(void *self, size_t offset, unsigned char *out, size_t size)
+{
+    StreamSource *s = static_cast<StreamSource *>(self);
+    OpenFile &f = handle(*s->reader, s->id);
+    f.in.clear();
+    f.in.seekg(static_cast<std::streamoff>(offset));
+    f.in.read(reinterpret_cast<char *>(out), static_cast<std::streamsize>(size));
+    f.at = ~0u;
+    return static_cast<size_t>(f.in.gcount());
+}
+
+void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
+{
+    StreamSource source = {&reader, id};
+    KhdaysFileCacheSource through;
+    through.size = stream_size;
+    through.read = stream_read;
+    through.write = nullptr; /* the card is read-only; the host's writes drop what is kept */
+    through.self = &source;
+    khdays_file_cache_read(file_cache_instance(), game_paths[id].c_str(), at, out, size, &through);
+}
+#endif
+
 // The card's reads served as they were; read_region below adds the file_cache step 0's measurement.
 void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out, u32 size)
 {
@@ -307,6 +374,14 @@ void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out,
                     std::memcpy(out, kept + at, std::min(size, have - at)); // past the end: as the stream read it
                 return;
             }
+        }
+#endif
+#ifdef KHDAYS_SWITCH
+        if (khdays_switch_settings()->file_cache != 0) {
+            /* FILECACHE: the kept bytes first, the SD behind them (file_cache.h); with the
+             * setting off this is today's block cache and stream, below, untouched */
+            read_cached(reader, r.index, at, out, size);
+            return;
         }
 #endif
         OpenFile &f = handle(reader, r.index);
@@ -841,6 +916,17 @@ extern "C" void khdays_rom_load_stats_log(const char *label)
     }
 }
 #endif
+
+extern "C" void khdays_rom_file_cache_written(const char *path)
+{
+#ifdef KHDAYS_SWITCH
+    if (file_cache != nullptr) {
+        khdays_file_cache_drop(file_cache, path);
+        return;
+    }
+#endif
+    (void)path;
+}
 
 extern "C" KhdaysRomReader *khdays_rom_reader_new(void)
 {

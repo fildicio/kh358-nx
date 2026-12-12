@@ -674,6 +674,7 @@ add_executable(khdays-native
     runtime/core/memory.c
     runtime/core/game_heap.c          # the game's two heaps over the port's region
     runtime/core/overlays.c
+    runtime/core/file_cache.c          # FILECACHE: kept file bytes behind settings.ini's file_cache
     runtime/core/rom.cpp
     runtime/core/text_patches.cpp       # the game's DS wording in the port's
     runtime/core/runtime.c

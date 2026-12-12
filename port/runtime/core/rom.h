@@ -43,6 +43,10 @@ unsigned long long khdays_rom_reads(unsigned long long *bytes);
 void khdays_rom_load_stats_log(const char *label);
 #endif
 
+/* A file written outside the ROM's reads (a save): nothing kept for it in the file cache stands
+ * (file_cache.h's writes-bypass rule). A no-op with the cache never made. */
+void khdays_rom_file_cache_written(const char *path);
+
 /* A file of the game's filesystem by its path ("/snd/sound_data.sdat", as
  * the FNT names it; a leading / is the root): where the ROM holds it -- the
  * FAT the game reads, a moved mod file's place. 0 if there is none. */

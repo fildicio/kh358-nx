@@ -7,6 +7,7 @@
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
 #include "../movies/movie_hd.h"
+#include "../movies/theater_music.h"
 #include "../settings/settings_sample.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
@@ -16,6 +17,7 @@
 #include "../../runtime/core/events.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/display/frame_package.h"
+#include "../../runtime/mods/installed.h"
 #include "../../runtime/movies/movie_hd.h"
 #include "../../runtime/movies/scene_trace.h"
 
@@ -394,6 +396,12 @@ static void hang_trap(double now)
     }
 }
 
+/* The theater's music's lines (movies/theater_music.c) in the session log, as the PC's window.c's. */
+static void theater_music_line(const char *line)
+{
+    log_present("theater music: %s", line);
+}
+
 static void *window_thread(void *unused)
 {
     unsigned waits = 0, presents = 0;
@@ -412,6 +420,16 @@ static void *window_thread(void *unused)
             leave_when_asked();
         }
         now = seconds_now();
+        { /* the theater's music (movies/theater_music.c): its log lines and the Menu Overhaul's
+             ways with it, as the PC's window.c sets at its first redraw */
+            static int logging;
+            if (!logging) {
+                logging = 1;
+                khdays_theater_music_log_to(theater_music_line);
+                khdays_theater_music_overhaul(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL));
+            }
+        }
+        khdays_theater_music_poll(); /* the theater's music kept for a next scene's video, or let go */
         if (now - beat_at >= 5.0) {
             char line[512];
             beat_at = now;

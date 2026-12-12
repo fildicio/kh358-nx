@@ -601,6 +601,10 @@ add_executable(khdays_nro
     ../host/screens/kh2_seq.cpp
     # the HD videos' subtitles (movies/movie_subtitles.c), drawn over the video by screens_deko3d.cpp
     ../host/movies/movie_subtitles.c
+    # ... and the theater's music over the video's sound (movies/theater_music.c), driven from
+    # movie_hd_switch.c as the PC's movie_hd_win.c drives it
+    ../host/movies/theater_music.c
+    ../host/movies/music_schedule.c
     ../host/net/net_stub.c
     # ui: the port's own presentation, described here and composed by the CPU compose
     ../ui/elements.c
@@ -697,6 +701,7 @@ add_executable(khdays_nro
     ../host/switch/sound_output_switch.c
     ../host/switch/menu_cue_mix.c
     ../host/switch/menu_cue_switch.cpp
+    ../host/switch/music_stream.c     # the theater's music's SDL streams over the sound thread
     ../host/settings/menu_cue_load.cpp
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c

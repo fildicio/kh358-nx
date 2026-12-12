@@ -164,6 +164,15 @@ static int gl_on(void)
     const int setting = khdays_switch_settings()->hd_2d_gl;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+/* FILECACHE: the cache's own way this frame, for the loads outside this file (rom.cpp reads it
+ * before every card read): file_cache = ab turns with lever_turn's bit 0, the loads served kept
+ * in one 300-frame window and straight off the SD in the next, so the log's file_cache windows
+ * compare pair by pair. */
+int khdays_switch_file_cache_on(void)
+{
+    const int setting = khdays_switch_settings()->file_cache;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -3844,6 +3853,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
                 khdays_switch_settings()->gpu2d_dirty == 2 ||
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
+                khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -3890,10 +3900,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 ++ab_turn;
             }
             if (khdays_switch_settings()->file_cache != 0) {
-                /* FILECACHE step 0: what the card's reads cost per file in the window that just ran
-                 * (runtime/core/rom.cpp), once per 300 frames behind the setting */
+                /* FILECACHE: what the card's reads cost per file in the window that just ran
+                 * (runtime/core/rom.cpp), once per 300 frames behind the setting -- and its ab
+                 * label, the mode that window ran in (printed after the turn flipped: the window
+                 * that just ran, gpu2d_partial's line below's rule) */
                 void khdays_rom_load_stats_log(const char *label); /* runtime/core/rom.h */
-                khdays_rom_load_stats_log("on");
+                khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
+                                              ? (khdays_switch_file_cache_on() ? "off" : "on")
+                                              : "on");
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

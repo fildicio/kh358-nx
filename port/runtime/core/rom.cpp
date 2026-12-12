@@ -288,6 +288,8 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
 }
 
 #ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_file_cache_on(void); /* host/switch/compose2d_deko3d.c: the ab turn */
+
 // FILECACHE: the cache itself (file_cache.h), one for every reader: its budget the setting's
 // file_cache_mb, its lock the gate below (the game's thread and the sound's read the same kept
 // bytes). Made on first use -- the settings are read before the first load but not necessarily
@@ -377,9 +379,10 @@ void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out,
         }
 #endif
 #ifdef KHDAYS_SWITCH
-        if (khdays_switch_settings()->file_cache != 0) {
+        if (khdays_switch_file_cache_on() != 0) {
             /* FILECACHE: the kept bytes first, the SD behind them (file_cache.h); with the
-             * setting off this is today's block cache and stream, below, untouched */
+             * setting off (or in file_cache = ab's off window) this is today's block cache and
+             * stream, below, untouched */
             read_cached(reader, r.index, at, out, size);
             return;
         }

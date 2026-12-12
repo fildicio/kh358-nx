@@ -19,6 +19,9 @@ extern "C" {
  * cannot pass (no GPU set-up, a GPU that did not finish) it always returns 0. */
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out);
+/* CUT3D (gpu3d_trim): 1: this frame's 3D pass was skipped, its kept pixels are the frame's (the
+ * picture pass's guard reads it: a kept 3D leaves the picture's sampled images unchanged) */
+int khdays_raster3d_nx_kept(void);
 
 /* 1 after the GPU's 3D was given up (the CPU's draws no mod's model). */
 /* The draw in two halves, so the CPU works while the GPU draws: the list submitted (one at a time), then

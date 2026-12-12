@@ -57,26 +57,33 @@ static int kept_same(const Bytes *b, const void *src, uint32_t n)
 }
 
 /* The texture ids whose versions the pixels read: the polygons' replacements (each a
- * runtime/mods/textures.h id, or a bank's / none) */
-static void ids_of(const KhdaysG3dList *list, uint32_t *out, int *nout)
+ * runtime/mods/textures.h id, or a bank's / none) -- the version kept with the id at keep time,
+ * never read live on both sides (a bump must move one side only: the memcmp lesson) */
+typedef struct TexId {
+    uint32_t id, version;
+} TexId;
+
+static void ids_of(const KhdaysG3dList *list, TexId *out, int *nout)
 {
     int n = 0;
     for (int i = 0; i < list->npolys && i < KHDAYS_G3D_DS_POLYS; ++i) {
         const int32_t id = list->polys[i].replacement;
         if (id >= 0 && n < 1024) {
-            out[n++] = (uint32_t)id;
+            out[n].id = (uint32_t)id;
+            out[n].version = khdays_textures_version(id);
+            ++n;
         }
     }
     *nout = n;
 }
 
-static int ids_same(const uint32_t *a, int na, const uint32_t *b, int nb)
+static int ids_same(const TexId *a, int na, const TexId *b, int nb)
 {
     if (na != nb) {
         return 0;
     }
     for (int i = 0; i < na; ++i) {
-        if (a[i] != b[i] || khdays_textures_version((int)a[i]) != khdays_textures_version((int)b[i])) {
+        if (a[i].id != b[i].id || a[i].version != b[i].version) {
             return 0;
         }
     }
@@ -90,10 +97,10 @@ static struct {
     int window, columns, origin, scale;
     float skin_place[3];
     KhdaysG3dList list; /* the scalars (pointers and slots zeroed: the arrays are the keeps) */
-    uint32_t tex_ids[1024];
+    TexId tex_ids[1024];
     int ntex_ids;
     Bytes settings, io3d, disp3dcnt, tex_version, texpal_version, sequence3d_images;
-    Bytes polys, verts, pre, pre_info, pre_verts, skin, skin_place_b;
+    Bytes polys, verts, pre, pre_info, pre_verts, skin;
 } k3;
 
 static void list_scalars(KhdaysG3dList *out, const KhdaysG3dList *in)
@@ -115,7 +122,7 @@ int khdays_gpu3d_trim_3d_same(const KhdaysTrim3dInputs *in)
 {
     const KhdaysG3dList *l = in->list;
     KhdaysG3dList scalars;
-    uint32_t ids[1024];
+    TexId ids[1024];
     int nids = 0;
     if (!k3.have || k3.window != in->window || in->columns != k3.columns || in->origin != k3.origin ||
         in->scale != k3.scale) {
@@ -138,7 +145,6 @@ int khdays_gpu3d_trim_3d_same(const KhdaysTrim3dInputs *in)
            kept_same(&k3.pre_verts, l->pre_verts,
                      (uint32_t)l->npre_verts * (uint32_t)sizeof(KhdaysG3dPreVertex)) &&
            kept_same(&k3.skin, in->skin, in->skin_len) &&
-           kept_same(&k3.skin_place_b, in->skin_place, in->skin_place != NULL ? 3u * 4u : 0u) &&
            ids_same(k3.tex_ids, k3.ntex_ids, ids, nids);
 }
 
@@ -162,7 +168,6 @@ void khdays_gpu3d_trim_3d_keep(const KhdaysTrim3dInputs *in)
     keep(&k3.pre_info, l->pre_info, (uint32_t)l->npre * (uint32_t)sizeof(KhdaysG3dPreInfo));
     keep(&k3.pre_verts, l->pre_verts, (uint32_t)l->npre_verts * (uint32_t)sizeof(KhdaysG3dPreVertex));
     keep(&k3.skin, in->skin, in->skin_len);
-    keep(&k3.skin_place_b, in->skin_place, in->skin_place != NULL ? 3u * 4u : 0u);
     ids_of(l, k3.tex_ids, &k3.ntex_ids);
     k3.have = 1;
 }
@@ -170,9 +175,9 @@ void khdays_gpu3d_trim_3d_keep(const KhdaysTrim3dInputs *in)
 /* ---- the picture's inputs ---- */
 
 static struct {
-    int have, window, drew3d;
+    int have, window, drew3d, largest;
     KhdaysOneScreenDraw one; /* the scalars (its pointers zeroed: their bytes are the keeps) */
-    uint32_t tex_ids[1024];
+    TexId tex_ids[1024];
     int ntex_ids;
     Bytes settings, params, shapes, pieces, keys, backdrop;
     Bytes wants, upper, situation, info, wide_columns, wide_pieces;
@@ -193,9 +198,9 @@ int khdays_gpu3d_trim_pic_same(const KhdaysTrimPicInputs *in)
 {
     const KhdaysFramePackage *p = in->p;
     KhdaysOneScreenDraw one;
-    uint32_t ids[1024];
+    TexId ids[1024];
     int nids = 0;
-    if (!kp.have || kp.window != in->window || !in->three_d_kept || kp.drew3d ||
+    if (!kp.have || kp.window != in->window || kp.drew3d || kp.largest != in->largest ||
         in->params_len != kp.params.want) {
         return 0;
     }
@@ -219,7 +224,7 @@ int khdays_gpu3d_trim_pic_same(const KhdaysTrimPicInputs *in)
            kept_same(&kp.params, in->params, in->params_len) &&
            kept_same(&kp.shapes, in->one->shapes, (uint32_t)in->one->shape_count * 20u * 4u) &&
            kept_same(&kp.pieces, in->one->pieces, (uint32_t)in->one->piece_count * 128u) &&
-           kept_same(&kp.keys, in->one->keys, (uint32_t)in->one->key_count * 64u) &&
+           kept_same(&kp.keys, in->one->keys, (uint32_t)in->one->key_count * 4u) &&
            kept_same(&kp.backdrop, in->one->backdrop,
                      (uint32_t)(in->one->backdrop_w * in->one->backdrop_h) * 4u) &&
            kept_same(&kp.elements0, p->elements[0].records, p->elements[0].count * KE_WORDS * 4u) &&
@@ -235,6 +240,7 @@ void khdays_gpu3d_trim_pic_keep(const KhdaysTrimPicInputs *in)
     const KhdaysFramePackage *p = in->p;
     one_scalars(&kp.one, in->one);
     kp.window = in->window;
+    kp.largest = in->largest;
     kp.drew3d = 0;
     keep(&kp.settings, in->settings, in->settings_len);
     keep(&kp.wants, &p->wants, (uint32_t)sizeof p->wants);
@@ -253,7 +259,7 @@ void khdays_gpu3d_trim_pic_keep(const KhdaysTrimPicInputs *in)
     keep(&kp.params, in->params, in->params_len);
     keep(&kp.shapes, in->one->shapes, (uint32_t)in->one->shape_count * 20u * 4u);
     keep(&kp.pieces, in->one->pieces, (uint32_t)in->one->piece_count * 128u);
-    keep(&kp.keys, in->one->keys, (uint32_t)in->one->key_count * 64u);
+    keep(&kp.keys, in->one->keys, (uint32_t)in->one->key_count * 4u);
     keep(&kp.backdrop, in->one->backdrop, (uint32_t)(in->one->backdrop_w * in->one->backdrop_h) * 4u);
     keep(&kp.elements0, p->elements[0].records, p->elements[0].count * KE_WORDS * 4u);
     keep(&kp.elements1, p->elements[1].records, p->elements[1].count * KE_WORDS * 4u);
@@ -271,34 +277,23 @@ void khdays_gpu3d_trim_3d_drew(void)
 
 /* ---- the windows' counters and line ---- */
 
-static uint32_t frames, kept3d_n, keeppic_n, ran3d_n, ranpic_n;
-static double ms3d, mspic;
+static uint32_t frames3d, kept3d_n, framespic, keeppic_n;
 
-void khdays_gpu3d_trim_note(int kept3d, int keeppic)
+void khdays_gpu3d_trim_note_3d(int kept)
 {
-    ++frames;
-    kept3d_n += kept3d != 0;
-    keeppic_n += keeppic != 0;
-    ran3d_n += kept3d == 0;
-    ranpic_n += keeppic == 0;
+    ++frames3d;
+    kept3d_n += kept != 0;
 }
 
-void khdays_gpu3d_trim_3d_ms(double ms)
+void khdays_gpu3d_trim_note_pic(int kept)
 {
-    ms3d += ms;
-}
-
-void khdays_gpu3d_trim_pic_ms(double ms)
-{
-    mspic += ms;
+    ++framespic;
+    keeppic_n += kept != 0;
 }
 
 void khdays_gpu3d_trim_stats_log(const char *label)
 {
-    log_present("gpu3d_trim: %s, 3D kept %u of %u frames, picture kept %u, 3D %.2f ms, picture %.2f ms "
-                "(CUT3D)",
-                label, kept3d_n, frames, keeppic_n,
-                ran3d_n > 0 ? ms3d / (double)ran3d_n : 0.0, ranpic_n > 0 ? mspic / (double)ranpic_n : 0.0);
-    frames = kept3d_n = keeppic_n = ran3d_n = ranpic_n = 0;
-    ms3d = mspic = 0.0;
+    log_present("gpu3d_trim: %s, 3D kept %u of %u frames, picture kept %u of %u (CUT3D)",
+                label, kept3d_n, frames3d, keeppic_n, framespic);
+    frames3d = kept3d_n = framespic = keeppic_n = 0;
 }

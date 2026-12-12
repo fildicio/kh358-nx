@@ -27,11 +27,10 @@ typedef struct KhdaysTrim3dInputs {
     const KhdaysFramePackage *p;
     const KhdaysG3dList *list;
     int columns, origin, scale;
-    int window;          /* khdays_switch_gpu3d_trim_on(): a flip invalidates the kept snapshot */
+    int window;          /* khdays_switch_ab_turn(): any ab-lever flip invalidates the kept snapshot */
     const void *settings; /* khdays_switch_settings()'s bytes: any change (a reload) invalidates */
     uint32_t settings_len;
-    const float *skin_place; /* skin_deko3d.c's placement (3 floats), NULL: none */
-    const void *skin;    /* the skin batch's content, NULL with len 0: no batch */
+    const void *skin;    /* khdays_skin_nx_batch_bytes's stream (its placement last), NULL/0: no batch */
     uint32_t skin_len;
 } KhdaysTrim3dInputs;
 
@@ -44,7 +43,7 @@ typedef struct KhdaysTrimPicInputs {
     const void *params; /* KhdaysOneScreenNxParams as built this frame */
     uint32_t params_len;
     int window;
-    int three_d_kept; /* 1: no 3D drawn since the kept picture (its images unchanged) */
+    int largest; /* dynres's texture-replacement scale the picture is drawn at */
     const void *settings;
     uint32_t settings_len;
 } KhdaysTrimPicInputs;
@@ -64,10 +63,9 @@ void khdays_gpu3d_trim_pic_keep(const KhdaysTrimPicInputs *in);
 void khdays_gpu3d_trim_3d_drew(void);
 
 /* The window's counters and its gpu3d_trim line (printed with the label of the window that just
- * ran, the ab-lever lesson): how many frames kept each pass, and the ms the passes that ran cost */
-void khdays_gpu3d_trim_note(int kept3d, int keeppic);
-void khdays_gpu3d_trim_3d_ms(double ms);
-void khdays_gpu3d_trim_pic_ms(double ms);
+ * ran, the ab-lever lesson): how many frames kept each pass */
+void khdays_gpu3d_trim_note_3d(int kept);
+void khdays_gpu3d_trim_note_pic(int kept);
 void khdays_gpu3d_trim_stats_log(const char *label);
 
 /* tools/tests/gpu3d_trim_test.c only: route every byte compare through this (NULL: memcmp) */

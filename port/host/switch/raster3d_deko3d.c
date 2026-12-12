@@ -32,11 +32,74 @@
 #include "overlap_switch.h"
 #include "native3d_deko3d.h"
 #include "skin_deko3d.h"
+#include "gpu3d_trim.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 #include "dynres.h"
 #include "raster3d_work.h"
 #include "sequence_switch.h"
+
+/* CUT3D (gpu3d_trim): the frame whose 3D inputs are byte for byte the kept one's would draw the same
+ * pixels again, so its pass is skipped and its last output handed back. The guard (gpu3d_trim.c)
+ * compares every input; this file builds its view of them (the skin batch's bytes included) and
+ * owns the kept pixels. */
+extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
+
+static int trim_kept;         /* this frame's 3D kept (khdays_raster3d_nx_kept): the pixels handed back */
+static uint32_t *trim_pixels; /* the last collected output (columns x H), kept for the frames that skip */
+static uint32_t trim_room, trim_columns;
+static uint8_t *trim_skin; /* the skin batch's bytes scratch (khdays_skin_nx_batch_bytes) */
+static uint32_t trim_skin_room;
+
+static void trim_inputs(KhdaysTrim3dInputs *in, const KhdaysFramePackage *p, const KhdaysG3dList *list,
+                        int columns, int origin, int scale)
+{
+    memset(in, 0, sizeof *in);
+    in->p = p;
+    in->list = list;
+    in->columns = columns;
+    in->origin = origin;
+    in->scale = scale;
+    in->window = khdays_switch_ab_turn();
+    in->settings = khdays_switch_settings();
+    in->settings_len = (uint32_t)sizeof *khdays_switch_settings();
+    if (khdays_switch_settings()->gpu_skinning != 0) {
+        const uint32_t need = khdays_skin_nx_batch_bytes(p->list3d_serial, NULL, 0);
+        if (need > 0 && need <= 8u * 1024u * 1024u) {
+            if (need > trim_skin_room) {
+                void *grown = realloc(trim_skin, need);
+                if (grown != NULL) {
+                    trim_skin = grown;
+                    trim_skin_room = need;
+                }
+            }
+            if (trim_skin != NULL && need <= trim_skin_room) {
+                khdays_skin_nx_batch_bytes(p->list3d_serial, trim_skin, need);
+                in->skin = trim_skin;
+                in->skin_len = need;
+            }
+        }
+    }
+}
+
+/* the kept pixels handed back (1: the frame is drawn from them), or none kept (0: the caller draws) */
+static int trim_kept_pixels(uint32_t *out, int columns)
+{
+    if (!trim_kept || trim_pixels == NULL || trim_columns != columns) {
+        return 0;
+    }
+    if (out != NULL) {
+        memcpy(out, trim_pixels, (size_t)columns * H * 4u);
+    }
+    khdays_gpu3d_trim_note_3d(1);
+    return 1;
+}
+
+int khdays_raster3d_nx_kept(void)
+{
+    return trim_kept;
+}
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -804,8 +867,7 @@ static int cache_texels(void)
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
 {
-    const int tiles_x = (columns + TILE - 1) / TILE;
-    const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
+    const int tiles_x = (columns + TILE - 1) / TILE;    const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
     const uint32_t vert_bytes = (uint32_t)list->nverts * (uint32_t)sizeof(KhdaysG3dVertex);
     const uint32_t sequence_bytes = (uint32_t)sizeof(p->sequence3d_images);
     /* what raster3d.hlsl leaves out (left_out): the native 3D leaves it out too */
@@ -827,10 +889,22 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
+    trim_kept = 0;
     if (nx.state < 0 || inflight_columns != 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 ||
         list->nverts < 0 || scale < 1 || (scale > 1 && !unfinished)) {
         return 0;
     }
+    if (khdays_switch_gpu3d_trim_on()) { /* CUT3D: the same 3D again: skip the pass, keep its pixels */
+        KhdaysTrim3dInputs in;
+        trim_inputs(&in, p, list, columns, origin, scale);
+        if (khdays_gpu3d_trim_3d_same(&in)) {
+            trim_kept = 1;
+            trim_columns = columns;
+            return 0; /* nothing in flight: the caller takes the kept pixels */
+        }
+        khdays_gpu3d_trim_3d_keep(&in);
+    }
+    khdays_gpu3d_trim_3d_drew(); /* a 3D draws now: the picture's kept image cannot survive it */
     if (nx.state == 0) {
         if (!open_nx()) {
             give_up("the GPU's 3D would not set up");
@@ -1442,6 +1516,21 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     if (out != NULL && !unfinished) {
         memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+        if (khdays_switch_gpu3d_trim_on()) { /* CUT3D: this frame's pixels, for the frames that skip */
+            const uint32_t bytes = (uint32_t)columns * H * 4u;
+            if (bytes > trim_room) {
+                void *grown = realloc(trim_pixels, bytes);
+                if (grown != NULL) {
+                    trim_pixels = grown;
+                    trim_room = bytes;
+                }
+            }
+            if (trim_pixels != NULL && bytes <= trim_room) {
+                memcpy(trim_pixels, out, bytes);
+                trim_columns = columns;
+            }
+        }
+        khdays_gpu3d_trim_note_3d(0);
     }
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
@@ -1572,7 +1661,10 @@ DkFence *khdays_raster3d_nx_fence(void)
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out)
 {
-    return khdays_raster3d_nx_submit(p, list, columns, origin, 1) && khdays_raster3d_nx_collect(out);
+    if (!khdays_raster3d_nx_submit(p, list, columns, origin, 1)) {
+        return trim_kept_pixels(out, columns); /* the skipped pass's kept pixels, or 0 as before */
+    }
+    return khdays_raster3d_nx_collect(out);
 }
 
 int khdays_raster3d_nx_slow_at_n(void)

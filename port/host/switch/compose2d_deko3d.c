@@ -3897,7 +3897,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                               : (double)ticks[0] / 614400.0 / (double)(composed - at_n);
                 log_present("gpu2d_partial ab: %s, %.2f ms 2D each, partial %u of %u composes, "
                             "mean rect %.0f%% of screen",
-                            gpu2d_partial_on() ? "on" : "off", ms2, ab2_partial, ab2_of,
+                            gpu2d_partial_on() ? "off" : "on", /* printed after the turn flipped: the window that just ran */ ms2, ab2_partial, ab2_of,
                             ab2_partial != 0u ? 100.0 * (double)ab2_dots / (double)ab2_partial / (double)(W * H)
                                               : 0.0);
             }

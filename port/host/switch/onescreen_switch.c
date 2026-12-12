@@ -602,7 +602,8 @@ static int hud_pieces(const KhdaysG3dList *list, int origin_x, int over_2d)
 static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
 {
     int n = 0;
-    if (!whole && !lower_whole && p->upper == 0 && hud_pieces_for(p->list3d.npolys)) {
+    if (!whole && !lower_whole && p->upper == 0 && !p->situation.tutorial && !p->situation.movie &&
+        hud_pieces_for(p->list3d.npolys)) { /* the tutorial's panel is no HUD piece: whole screen */
         n = hud_pieces(&p->list3d, columns > W ? -((columns - W) / 2) : 0, 1);
     }
     khdays_compose2d_nx_b_pieces(hud_x0, hud_x1, hud_y0, hud_y1, hud_group, n, whole || n == 0);

@@ -203,7 +203,7 @@ static Track *track_start(const KhdaysMusicCue *cue, double frame)
         track_free(t);
         return NULL;
     }
-    say("%s: the music %s from frame %d (%.1f s into it)", video, cue->track, (int)frame, (double)sample / t->rate);
+    say("%s cue %s at frame %d (%.1f s into it)", video, cue->track, (int)frame, (double)sample / t->rate);
     return t;
 }
 

@@ -7,6 +7,7 @@
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
 #include "../movies/movie_hd.h"
+#include "../movies/theater_music.h"
 #include "../settings/settings_sample.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
@@ -394,6 +395,12 @@ static void hang_trap(double now)
     }
 }
 
+/* The theater's music's lines (movies/theater_music.c) in the session log, as the PC's window.c's. */
+static void theater_music_line(const char *line)
+{
+    log_present("theater music: %s", line);
+}
+
 static void *window_thread(void *unused)
 {
     unsigned waits = 0, presents = 0;
@@ -412,6 +419,17 @@ static void *window_thread(void *unused)
             leave_when_asked();
         }
         now = seconds_now();
+        { /* the theater's music's log lines (movies/theater_music.c), as the PC's window.c sets at
+             its first redraw -- but NOT the Menu Overhaul's ways here: khdays_mod_installed caches
+             its first answer and this thread starts before the game's khdays_mods_scan, so it is
+             asked where a video opens (movie_hd_switch.c's khdays_hd_open_part) */
+            static int logging;
+            if (!logging) {
+                logging = 1;
+                khdays_theater_music_log_to(theater_music_line);
+            }
+        }
+        khdays_theater_music_poll(); /* the theater's music kept for a next scene's video, or let go */
         if (now - beat_at >= 5.0) {
             char line[512];
             beat_at = now;

@@ -49,6 +49,8 @@ int SDL_AddAtomicInt(SDL_AtomicInt *a, int value);
 SDL_bool SDL_CompareAndSwapAtomicInt(SDL_AtomicInt *a, int old_value, int new_value);
 #define SDL_GetAtomicPointer(a) (*(void *volatile *)(a))
 #define SDL_SetAtomicPointer(a, value) (*(void *volatile *)(a) = (value))
+#define SDL_CompareAndSwapAtomicPointer(a, old_value, new_value)                                                       \
+    (__sync_bool_compare_and_swap((void *volatile *)(a), (old_value), (new_value)) ? SDL_TRUE : SDL_FALSE)
 
 /* --- Init states (SDL_ShouldInit / SDL_SetInitialized) --- */
 typedef struct SDL_InitState {
@@ -120,6 +122,34 @@ typedef struct SDL_PathInfo {
 const char *SDL_GetBasePath(void);
 SDL_bool SDL_GetPathInfo(const char *path, SDL_PathInfo *info);
 void *SDL_LoadFile(const char *path, size_t *size);
+
+/* --- Audio streams: the theater's music (host/movies/theater_music.c) plays each track on a
+ * stream of its own, as the PC's SDL3 does on a device. Here the streams are their own small
+ * shape (music_stream.c): each stream's feed callback decodes on a thread of its own -- never
+ * the sound thread -- and the sound thread adds what the streams hold to every buffer it makes
+ * (khdays_music_stream_mix, sound_output_switch.c), as it adds the HD video's own sound. A
+ * stream opens paused, as SDL3's do, and runs on SDL_ResumeAudioStreamDevice. Only interleaved
+ * floats (SDL_AUDIO_F32) of one or two channels are taken; they are resampled to the device's
+ * 48 kHz stereo as they are put in, so the mix is one gain and an add per frame. */
+typedef Uint32 SDL_AudioFormat;
+#define SDL_AUDIO_F32 ((SDL_AudioFormat)0x1220u) /* 32-bit floats, interleaved */
+typedef Uint32 SDL_AudioDeviceID;
+#define SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK ((SDL_AudioDeviceID)0xFFFFFFFFu)
+typedef struct SDL_AudioSpec {
+    SDL_AudioFormat format;
+    int channels;
+    int freq;
+} SDL_AudioSpec;
+typedef struct SDL_AudioStream SDL_AudioStream;
+typedef void (SDLCALL *SDL_AudioStreamCallback)(void *userdata, SDL_AudioStream *stream, int additional_amount,
+                                                int total_amount);
+SDL_AudioStream *SDL_OpenAudioDeviceStream(SDL_AudioDeviceID devid, const SDL_AudioSpec *spec,
+                                           SDL_AudioStreamCallback callback, void *userdata);
+SDL_bool SDL_PutAudioStreamData(SDL_AudioStream *stream, const void *buf, int len);
+SDL_bool SDL_SetAudioStreamGain(SDL_AudioStream *stream, float gain);
+SDL_bool SDL_PauseAudioStreamDevice(SDL_AudioStream *stream);
+SDL_bool SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream);
+void SDL_DestroyAudioStream(SDL_AudioStream *stream);
 
 /* --- Shared objects: the Switch loads no libraries (native plugins are built in or off) --- */
 typedef void *SDL_SharedObject;

@@ -641,7 +641,8 @@ const DkShader *khdays_compose2d_quad_shader(int frag)
 #define GPU2D_DIRTY_ELS 512u /* gpu2d_dirty: elements followed for the pictures' rectangle (past: whole) */
 static struct {
     int valid, scale;
-    uint32_t bytes, hd_changes, hd_layout;
+    uint32_t bytes, hd_changes, hd_layout, hd_entries; /* hd_entries: BGPART's guard (the pictures' count
+                                                        * the BG HD words were kept at) */
     uint64_t hd_fills; /* its elements' images' fills (elements_fills) */
     uint32_t fills[GPU2D_DIRTY_ELS]; /* gpu2d_dirty: each element's picture's fills (khdays_hd_nx_fills) as
                                       * this compose drew it -- the ones that changed are next compose's
@@ -1676,6 +1677,51 @@ static uint32_t b_win_composes, b_win_whole, b_win_forced, b_win_rects, b_win_do
  * dispatched the lever's bounded rects (the union's list or the window's) and the dots they covered */
 static uint32_t ab2_of, ab2_partial, ab2_dots;
 
+/* BGPART (gpu2d_bgpart): a compose whose only change is the BG pages (reuse_verdict.h's
+ * khdays_bgpart_verdict: fail_mask exactly WHY_BG_PAGES, not the tutorial or a movie scene) may join
+ * the dirty union with the changed BG dots' rectangle (dirty_prepare's finder answer) beside the
+ * quads'. `bg_candidate` is the verdict's, `bg_ok` the dispatch's decision (below). The census (step
+ * 0) measures every candidate whatever the turn: how much of the BG actually changes when its pages
+ * change (a few tiles or a whole page rewritten), per 300 composes. */
+static int gpu2d_bgpart_on(void)
+{
+    /* gpu2d_bgpart = ab: the BG rectangle's unions on in odd 300-frame turns (the ab levers' turn
+     * bit 0), today's composes in the even ones (gpu2d_partial's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_bgpart;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int bg_candidate[2]; /* this compose: only the BG pages changed (khdays_bgpart_verdict) */
+static int bg_why_not[2];   /* its verdict's decline (0 the rectangle may join the union) */
+/* step 0's census, this 300-compose window's: the candidates' changed 32-byte units of BG memory,
+ * the finder's rectangle in 8-dot groups and percent of screen, and why a candidate stayed whole */
+static uint32_t bg_m_frames[2], bg_m_bounded[2], bg_m_empty[2], bg_m_whys[2][DIRTY2D_WHYS];
+static uint64_t bg_m_units[2], bg_m_groups[2], bg_m_area[2];
+/* step 3's ab line's counts: of the candidates, those the union's rects bounded, and their dots */
+static uint32_t bg_of, bg_partial, bg_dots, bg_leak;
+static int bg_rect_ok[2]; /* bgpart_prepare's answer this compose: the union's list is rect_list[e] */
+static KhdaysGpu2dDirtyRect bg_rect[2]; /* the union list's bounding box (the step's bookkeeping) */
+static int bg_snap_ok[2];               /* snap[e].bg kept by bgpart_prepare (hd_2d_dirty off): the baseline */
+
+/* the BG memory's changed 32-byte units between the compose before's snapshot (snap[e].bg) and this
+ * package's -- step 0's "how much of the BG changes", the pages whose versions moved alone walked */
+static uint64_t bg_changed_units(const KhdaysFramePackage *p, int e)
+{
+    const int bg_a = e ? BBG : ABG;
+    uint64_t units = 0;
+    for (int n = 0; n < area[bg_a].pages; ++n) {
+        const int pg = area[bg_a].first + n;
+        if (made[e].pages[pg] == p->mem2d_version[pg] && made[e].hd_pages[pg] == p->hd2d_version[pg]) {
+            continue;
+        }
+        for (uint32_t u = 0; u < PAGE / 32u; ++u) {
+            const uint8_t *was = snap[e].bg + (size_t)n * PAGE + u * 32u;
+            const uint8_t *now = p->mem2d + (size_t)pg * PAGE + u * 32u;
+            units += memcmp(was, now, 32u) != 0;
+        }
+    }
+    return units;
+}
+
 void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
                                   const int *group, int n, int whole)
 {
@@ -1850,6 +1896,199 @@ static int gpu_dirty_prepare(int e)
     }
     gpu_rect_ok[e] = 1;
     return 1;
+}
+
+/* BGPART (gpu2d_bgpart) steps 0-1: a compose whose only change is the BG pages (khdays_bgpart_verdict)
+ * in a turn that takes the bounded form: the changed BG dots' runs (dirty2d.h's khdays_dirty2d_bg_runs
+ * over the compose before's snapshot and this package's) join the union's rect list beside the quads'
+ * rectangles (this frame's and the compose before's -- the quads blend over the pixels under them every
+ * compose, PARTIAL2D's rule). Declines keep the whole compose: engine B's window mode, the pictures'
+ * count moved since the compose before (made[e].hd_entries), the runs' finder refusing, no visible dot
+ * changed, too many runs or the union's area over 60% of the screen. Step 0's census (per 300 composes)
+ * measures every candidate whatever the turn: how much of the BG memory and how many 8-dot groups
+ * change when its pages do. The snapshot (snap[e].bg) is kept here only when hd_2d_dirty is off --
+ * dirty_prepare keeps it when on, and copying before it ran would empty its own diff. */
+static int bgpart_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
+{
+    const int bg_a = e ? BBG : ABG;
+    const uint32_t hd_words = KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    static uint32_t tick;
+    static char refused[96];
+    uint32_t bg_pages = 0;
+    int base = (snap[e].mem_ok || bg_snap_ok[e]) && made[e].valid;
+    KhdaysDirty2dInput in;
+    KhdaysDirty2dRect box;
+    uint32_t n = 0, groups = 0;
+    for (int n2 = 0; n2 < area[bg_a].pages; ++n2) { /* kept needs it too: the pages moved since `made` */
+        const int pg = area[bg_a].first + n2;
+        if (made[e].pages[pg] != p->mem2d_version[pg] || made[e].hd_pages[pg] != p->hd2d_version[pg]) {
+            bg_pages |= 1u << n2;
+        }
+    }
+    bg_rect_ok[e] = 0;
+    use_rects[e] = 0;
+    rect_n[e] = 0;
+    if (!bg_candidate[e]) {
+        goto keep;
+    }
+    ++bg_m_frames[e];
+    if (!base) {
+        ++bg_m_whys[e][DIRTY2D_OTHER]; /* no compose before's BG to compare against: this one whole */
+        goto keep;
+    }
+    memset(&in, 0, sizeof(in));
+    in.was = (const uint32_t *)made[e].desc;
+    in.now = (const uint32_t *)built;
+    in.words = bytes / 4u;
+    in.bg_was = snap[e].bg;
+    in.bg_now = p->mem2d + (size_t)area[bg_a].first * PAGE;
+    in.bg_hd_was = snap[e].bg_hd;
+    in.bg_hd_now = p->hd2d + (size_t)area[bg_a].first * hd_words;
+    in.bg_pages_changed = bg_pages;
+    /* the census runs whatever the turn (step 0), into the list only in the turn's on (step 1) */
+    {
+        const uint32_t budget = gpu2d_bgpart_on() && !(e == 1 && b_win_ok) &&
+                                        made[e].hd_entries == khdays_hd_nx_entries()
+                                    ? (uint32_t)(PARTIAL2D_RECTS - rect_n[e])
+                                    : 0u;
+        static KhdaysDirty2dRect runs[PARTIAL2D_RECTS];
+        const int why = khdays_dirty2d_bg_runs(&in, runs, budget > 0u ? budget : PARTIAL2D_RECTS, &n, &groups,
+                                               &box);
+        if (why != DIRTY2D_PART) {
+            ++bg_m_whys[e][why];
+            goto keep;
+        }
+        bg_m_units[e] += bg_changed_units(p, e);
+        bg_m_groups[e] += groups;
+        bg_m_empty[e] += n == 0u;
+        if (budget == 0u) {
+            goto keep; /* measured, not this turn's (or declined): the compose as before */
+        }
+        if (n == 0u) {
+            ++bg_m_whys[e][DIRTY2D_SHAPE]; /* pages differ but no dot does: nothing to bound (a refusal) */
+            goto keep;
+        }
+    }
+    /* the quads' rectangles first (this frame's and the compose before's), the BG runs behind them */
+    {
+        static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
+        static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
+        const uint32_t *const d = (const uint32_t *)built;
+        const uint32_t count = d[KD_ELEMENTS];
+        const uint32_t *const nr = (const uint32_t *)(built + DESC_BYTES);
+        const uint32_t now_quads = quads_made[e] + bands_made[e];
+        uint32_t quads_n;
+        if (count > GPU2D_DIRTY_ELS || now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
+            ++bg_m_whys[e][DIRTY2D_SHAPE];
+            goto keep;
+        }
+        for (uint32_t k = 0; k < count; ++k) { /* the elements do not change (the verdict's rule) */
+            now[k].image = nr[k * KE_WORDS + KE_IMAGE];
+            now[k].fills = khdays_hd_nx_fills(nr[k * KE_WORDS + KE_IMAGE]);
+            memcpy(&now[k].x, &nr[k * KE_WORDS + KE_X], 4 * sizeof(float));
+            was[k] = now[k];
+        }
+        quads_rects_read((const uint32_t *)built, now_quads, quads);
+        quads_n = now_quads + quads_prev_n[e];
+        memcpy(quads + now_quads, quads_prev[e], quads_prev_n[e] * sizeof(quads[0]));
+        if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, 0, rect_list[e],
+                                    PARTIAL2D_RECTS, &rect_n[e]) != 0) {
+            ++bg_m_whys[e][DIRTY2D_SHAPE];
+            rect_n[e] = 0;
+            goto keep;
+        }
+    }
+    /* the BG runs behind the quads' (the list's budget was left open for them above) */
+    {
+        static KhdaysDirty2dRect runs[PARTIAL2D_RECTS];
+        uint32_t budget = (uint32_t)(PARTIAL2D_RECTS - rect_n[e]);
+        uint32_t dummy = 0;
+        if (khdays_dirty2d_bg_runs(&in, runs, budget, &n, &dummy, &box) != DIRTY2D_PART) {
+            ++bg_m_whys[e][DIRTY2D_SHAPE];
+            rect_n[e] = 0;
+            goto keep;
+        }
+        for (uint32_t k = 0; k < n; ++k) {
+            KhdaysGpu2dDirtyRect *const rq = &rect_list[e][rect_n[e] + k]; /* the rect types are their own:
+                                                                           * fields, not a struct copy */
+            rq->x0 = runs[k].x0;
+            rq->y0 = runs[k].y0;
+            rq->x1 = runs[k].x1;
+            rq->y1 = runs[k].y1;
+        }
+        rect_n[e] += n;
+    }
+    /* the union's own bound: its total area under 60% of the screen (as khdays_gpu2d_dirty_rects') */
+    {
+        uint64_t area_sum = 0;
+        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+            area_sum += (uint64_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                        (uint64_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+        }
+        if (area_sum * 10u >= 6u * 256u * 192u) {
+            ++bg_m_whys[e][DIRTY2D_SHAPE]; /* over 60%: the whole screen */
+            rect_n[e] = 0;
+            goto keep;
+        }
+        bg_rect[e] = rect_list[e][0]; /* the list's bounding box: the step's bookkeeping */
+        for (uint32_t k = 1; k < rect_n[e]; ++k) {
+            const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+            if (rq->x0 < bg_rect[e].x0) bg_rect[e].x0 = rq->x0;
+            if (rq->y0 < bg_rect[e].y0) bg_rect[e].y0 = rq->y0;
+            if (rq->x1 > bg_rect[e].x1) bg_rect[e].x1 = rq->x1;
+            if (rq->y1 > bg_rect[e].y1) bg_rect[e].y1 = rq->y1;
+        }
+    }
+    bg_m_bounded[e] += 1;
+    bg_m_area[e] += (uint64_t)(box.x1 - box.x0) * (uint64_t)(box.y1 - box.y0);
+    use_rects[e] = 1;
+    bg_rect_ok[e] = 1;
+
+keep:
+    if (!dirty_on()) {
+        /* the snapshot kept here when hd_2d_dirty is off (dirty_prepare keeps it when on): the pages
+         * whose versions moved, every page the first time */
+        const uint32_t moved = bg_snap_ok[e] ? bg_pages : ~0u;
+        for (int n2 = 0; n2 < area[bg_a].pages; ++n2) {
+            if ((moved >> n2) & 1u) {
+                const int pg = area[bg_a].first + n2;
+                memcpy(snap[e].bg + (size_t)n2 * PAGE, p->mem2d + (size_t)pg * PAGE, PAGE);
+                memcpy(snap[e].bg_hd + (size_t)n2 * hd_words, p->hd2d + (size_t)pg * hd_words, hd_words * 4u);
+            }
+        }
+        bg_snap_ok[e] = 1;
+    }
+    /* step 0's census line per 300 composes (only a window with candidates says anything) */
+    if ((++tick % 300u) == 0u) {
+        uint32_t frames = bg_m_frames[0] + bg_m_frames[1], bounded = bg_m_bounded[0] + bg_m_bounded[1];
+        if (frames != 0u) {
+            snprintf(refused, sizeof(refused),
+                     "shape %u kind %u other %u",
+                     bg_m_whys[0][DIRTY2D_SHAPE] + bg_m_whys[1][DIRTY2D_SHAPE],
+                     bg_m_whys[0][DIRTY2D_BG_KIND] + bg_m_whys[1][DIRTY2D_BG_KIND],
+                     bg_m_whys[0][DIRTY2D_OTHER] + bg_m_whys[1][DIRTY2D_OTHER]);
+            log_present("gpu2d bgpart: %u composes changed the BG pages alone of 300, %u bounded (this turn), "
+                        "%u with no dot changed; %llu 32-byte units and %llu 8-dot groups, the rect a mean "
+                        "%.1f%% of the screen; refused: %s",
+                        frames, bounded,
+                        bg_m_empty[0] + bg_m_empty[1],
+                        (unsigned long long)(bg_m_units[0] + bg_m_units[1]),
+                        (unsigned long long)(bg_m_groups[0] + bg_m_groups[1]),
+                        bounded != 0u
+                            ? (double)(bg_m_area[0] + bg_m_area[1]) * 100.0 / (double)bounded /
+                                  (256.0 * 192.0)
+                            : 0.0,
+                        refused);
+        }
+        memset(bg_m_frames, 0, sizeof(bg_m_frames));
+        memset(bg_m_bounded, 0, sizeof(bg_m_bounded));
+        memset(bg_m_empty, 0, sizeof(bg_m_empty));
+        memset(bg_m_units, 0, sizeof(bg_m_units));
+        memset(bg_m_groups, 0, sizeof(bg_m_groups));
+        memset(bg_m_area, 0, sizeof(bg_m_area));
+        memset(bg_m_whys, 0, sizeof(bg_m_whys));
+    }
+    return bg_rect_ok[e];
 }
 
 /* --- gpu2d_scroll: a scroll-only change shifted into place, its strips composed ------------------------------- *
@@ -2030,16 +2269,27 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             ++why_sum[e][why];
             ++why_all[e][fail_mask];
             hd_candidate[e] = why == WHY_HD && hd_only; /* gpu2d_dirty's partial candidate (step 0's refusals) */
+            /* BGPART's trigger (reuse_verdict.h's khdays_bgpart_verdict): only the BG pages changed,
+             * not the tutorial or a movie scene (their panels and frames are no HUD pieces) */
+            {
+                const KhdaysBgpartVerdict bv =
+                    khdays_bgpart_verdict(fail_mask, p->situation.tutorial, p->situation.movie);
+                bg_why_not[e] = bv.why_not;
+                bg_candidate[e] = bv.candidate && !(e == 1 && b_win_ok);
+            }
             dispatch |= 1u << e;
             *current |= 1u << e;
-            if (dirty_on()) {
-                dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
-            }
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
                                  * (the 18:07 run's leak: "off" windows composing in part) */
             use_rects[e] = 0;   /* PARTIAL2D: the rect list alike (the ab-leak lesson, every compose) */
             rect_n[e] = 0;
+            if (khdays_switch_settings()->gpu2d_bgpart != 0) {
+                bgpart_prepare(p, e, desc_bytes[e]); /* before dirty_prepare: the same snapshot's `was` */
+            }
+            if (dirty_on()) {
+                dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
+            }
             if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
                 gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
             }
@@ -2049,6 +2299,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             made[e].bytes = desc_bytes[e];
             made[e].hd_changes = khdays_hd_nx_changes();
             made[e].hd_layout = khdays_hd_nx_layout();
+            made[e].hd_entries = khdays_hd_nx_entries();
             made[e].hd_fills = elements_fills(p, e);
             /* gpu2d_dirty: the fills its elements' pictures have now -- the next compose's `was` */
             made[e].fills_n = ((const uint32_t *)built)[KD_ELEMENTS];
@@ -2510,7 +2761,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
              * clause as before: the text draws are the quads' path too when text is on) */
             const int clean_soft =
                 !gl_done[e] && nx.dump == NULL &&
-                (text || quads_made[e] == 0u || (gpu2d_partial_on() && use_rects[e]));
+                (text || quads_made[e] == 0u ||
+                 ((gpu2d_partial_on() || gpu2d_bgpart_on()) && use_rects[e]));
             const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
@@ -2552,6 +2804,21 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y0 = gpu_rect[e].y0;
                     dirty_rect[e].x1 = gpu_rect[e].x1;
                     dirty_rect[e].y1 = gpu_rect[e].y1;
+                }
+                /* BGPART: a BG-pages-only change composes only its rect list (bgpart_prepare's: the
+                 * quads' rectangles and the changed BG dots' runs) as gpu2d_dirty's rectangle does --
+                 * the same step's plan (a true whole every KHDAYS_DIRTY2D_FULL_EVERY'th repays a wrong
+                 * keep). The lever is re-read here as gpu2d_dirty's is: gating the trigger alone left
+                 * rectangles live through the ab's "off" windows (the 18:07 run's leak) */
+                const int bg_ok =
+                    bg_candidate[e] && gpu2d_bgpart_on() && bg_rect_ok[e] && !refresh_due && !use_scroll[e] &&
+                    clean && !band_used[e] && !idle[e] && !win_force;
+                if (bg_ok) {
+                    dirty_why[e] = DIRTY2D_PART;
+                    dirty_rect[e].x0 = bg_rect[e].x0;
+                    dirty_rect[e].y0 = bg_rect[e].y0;
+                    dirty_rect[e].x1 = bg_rect[e].x1;
+                    dirty_rect[e].y1 = bg_rect[e].y1;
                 }
                 /* PARTIAL2D step 0's census: a pictures-only compose (hd_candidate) that no bounded
                  * partial served, each standing reason counted (a compose may stand refused for
@@ -2608,7 +2875,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y1 = dirty3d.y1;
                 }
                 const KhdaysDirty2dStep step = {clean || gpu3d_ok, khdays_switch_settings()->hd_2d_reuse,
-                                                (dirty_on() || gpu_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
+                                                (dirty_on() || gpu_ok || bg_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
                                                 band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
@@ -2675,6 +2942,25 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     if (cov < (uint32_t)W * (uint32_t)H) {
                         ++ab2_partial;
                         ab2_dots += cov;
+                    }
+                }
+                /* BGPART step 3's ab line's counts: the candidates (only the BG pages changed) and the
+                 * bounded ones (the union's rects dispatched) with the dots they covered; one in an
+                 * "off" window is the leak detector (the 18:07 lesson) -- it must stay 0 */
+                if (bg_candidate[e]) {
+                    ++bg_of;
+                    if (use_dirty[e] && use_rects[e] && !use_scroll[e]) {
+                        uint32_t cov = 0;
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            cov += (uint32_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                                   (uint32_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+                        }
+                        if (gpu2d_bgpart_on()) {
+                            ++bg_partial;
+                            bg_dots += cov;
+                        } else {
+                            ++bg_leak;
+                        }
                     }
                 }
                 refreshes[e] += step.keep3d && !keep3d;
@@ -3844,6 +4130,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
                 khdays_switch_settings()->gpu2d_dirty == 2 ||
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
+                khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -3901,6 +4188,18 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             ab2_partial != 0u ? 100.0 * (double)ab2_dots / (double)ab2_partial / (double)(W * H)
                                               : 0.0);
             }
+            if (khdays_switch_settings()->gpu2d_bgpart == 2) {
+                /* BGPART step 3: the ab line -- the mode this window ran (the label after the turn
+                 * flipped, gpu2d_partial's idiom: it names the window that just ran), the candidates
+                 * and the bounded ones; `leaked` is the leak detector, it must stay 0 */
+                log_present("gpu2d_bgpart ab: %s, bounded %u of %u composes changed the BG pages alone, "
+                            "mean rect %.0f%% of screen, leaked %u",
+                            gpu2d_bgpart_on() ? "off" : "on", bg_partial, bg_of,
+                            bg_partial != 0u ? 100.0 * (double)bg_dots / (double)bg_partial / (double)(W * H)
+                                             : 0.0,
+                            bg_leak);
+            }
+            bg_of = bg_partial = bg_dots = bg_leak = 0; /* the next window's counts, printed or not */
             ab2_of = ab2_partial = ab2_dots = 0; /* the next window's counts, printed or not */
             for (int e = 0; e < 2; ++e) {
                 static const char *const whys[WHYS] = {"reused whole",

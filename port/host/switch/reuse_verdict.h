@@ -65,4 +65,24 @@ static inline KhdaysReuseVerdict khdays_reuse_verdict(const int *fails, int n)
     return v;
 }
 
+/* BGPART (gpu2d_bgpart): the trigger as pure C (tools/tests/bgpart2d_test.c's): only the BG pages
+ * changed -- fail_mask exactly WHY_BG_PAGES (the shape, the 3D, the pictures, every other page and
+ * the description's words all the same: only the BG memory's versions moved) -- in a scene that may
+ * take a bounded compose. The tutorial and the movie scenes compose whole whatever changes (their
+ * panels and frames are no HUD pieces; 06ce62f7's lesson, kept by this test). `why_not` names the
+ * decline: 0 the rectangle may join the dirty union, 1 not a BG-pages-only change, 2 the tutorial,
+ * 3 a movie. */
+typedef struct KhdaysBgpartVerdict {
+    int candidate;
+    int why_not;
+} KhdaysBgpartVerdict;
+
+static inline KhdaysBgpartVerdict khdays_bgpart_verdict(uint32_t fail_mask, int tutorial, int movie)
+{
+    KhdaysBgpartVerdict v;
+    v.why_not = fail_mask != (1u << WHY_BG_PAGES) ? 1 : tutorial ? 2 : movie ? 3 : 0;
+    v.candidate = v.why_not == 0;
+    return v;
+}
+
 #endif

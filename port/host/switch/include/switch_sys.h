@@ -337,6 +337,12 @@ typedef struct {
                              keep, the least recently used gone first; a small budget falls back on the LRU,
                              never on more memory (default 64: a fraction of the free memory the boot's
                              "rom:" line prints, no texture or heap budget touched) */
+    int gpu2d_bgpart;     /* gpu2d_bgpart (BGPART): a compose whose only change is the BG pages (engine_same's
+                             WHY_BG_PAGES the first and only failed test) takes the bounded partial compose --
+                             the changed BG dots' rectangle (dirty2d.h's khdays_dirty2d_rect over the old and
+                             new BG contents, the scroll registers' change keeping the whole compose) joins the
+                             dirty union with the quads' rectangles; ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0); 1: on; 0: as before (byte-for-byte today) */
     int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
                              at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
                              pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8

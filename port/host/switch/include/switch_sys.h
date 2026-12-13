@@ -466,6 +466,9 @@ typedef struct {
                              composed only in the 8 x 8 tiles the picture's shapes read (shown2d.h), not the whole
                              lower screen; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as
                              before (the whole screen) */
+    int hitch_text;       /* hitch_text (ui/hitch_text.h): HD text off the game thread's hot path -- painted tiles
+                             and font-scope strings cached, the KH2 HUD art decoded ahead on a thread; ab: on and off
+                             in turn every 300 frames (lever_turn's bit 0); 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

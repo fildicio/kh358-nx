@@ -1465,7 +1465,7 @@ int khdays_camp_screen(int *story)
     return KHDAYS_CAMP_NONE;
 }
 
-void khdays_camp_font_scope(uint32_t font, char *scope, int size)
+static void font_scope_format(uint32_t font, char *scope, int size)
 {
     if (size <= 0)
         return;
@@ -1506,6 +1506,73 @@ void khdays_camp_font_scope(uint32_t font, char *scope, int size)
             (font - context - 0x9680u) % 12u == 0)
             snprintf(scope, (size_t)size, "camp.save");
     }
+}
+
+/* hitch_text: the scope string of the same shop / camp screen / mode is formatted once (font lookups ask
+ * for it on every measured line). The key is what the formatting reads, so the string is the same. */
+volatile int khdays_camp_scope_memo; /* hitch_text's (ui/hitch_text.c's frame tick sets it and reads the counts) */
+unsigned khdays_camp_scope_hits, khdays_camp_scope_misses;
+
+void khdays_camp_font_scope(uint32_t font, char *scope, int size)
+{
+    static struct {
+        int kind, story, screen;
+        u32 mode;
+        char text[80];
+        int valid;
+    } memo;
+    if (!khdays_camp_scope_memo || size < 80) {
+        font_scope_format(font, scope, size);
+        return;
+    }
+    /* what font_scope_format would pick, as numbers */
+    int kind = 0, story = 0, screen = 0;
+    u32 mode = 0;
+    {
+        const struct {
+            int overlay;
+            u32 global;
+        } shops[] = {{8, 0x02090facu}, {26, 0x02091368u}};
+        for (int i = 0; i < 2 && !kind; ++i) {
+            if (!khdays_overlay_loaded(shops[i].overlay))
+                continue;
+            const u32 context = rd32(shops[i].global);
+            if (in_ram(context) && font >= context + 0xc13cu && font <= context + 0xc154u &&
+                (font - context - 0xc13cu) % 12u == 0)
+                kind = 1;
+        }
+        for (int i = 0; i < CAMPS && !kind; ++i) {
+            if (!khdays_overlay_loaded(camps[i].overlay))
+                continue;
+            const u32 context = rd32(camps[i].camp + 4);
+            if (!in_ram(context) || font < context + 0x9680u || font > context + 0x96a4u ||
+                (font - context - 0x9680u) % 12u != 0)
+                continue;
+            kind = 2;
+            story = camps[i].story;
+            screen = (int)rd32(camps[i].screen_index);
+            mode = screen == 7 ? rd32(context + 0x9768u) : 0;
+        }
+        if (!kind && khdays_overlay_loaded(9)) {
+            const u32 context = rd32(0x020563e8u);
+            if (in_ram(context) && font >= context + 0x9680u && font <= context + 0x96a4u &&
+                (font - context - 0x9680u) % 12u == 0)
+                kind = 3;
+        }
+    }
+    if (memo.valid && memo.kind == kind && memo.story == story && memo.screen == screen && memo.mode == mode) {
+        snprintf(scope, (size_t)size, "%s", memo.text);
+        ++khdays_camp_scope_hits;
+        return;
+    }
+    font_scope_format(font, scope, size);
+    memo.kind = kind;
+    memo.story = story;
+    memo.screen = screen;
+    memo.mode = mode;
+    snprintf(memo.text, sizeof(memo.text), "%s", scope);
+    memo.valid = 1;
+    ++khdays_camp_scope_misses;
 }
 
 /* ---- The Preferences page's buttons ----------------------------------------------------------- */

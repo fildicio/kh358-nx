@@ -11,6 +11,8 @@
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
 void khdays_display_set_hud_slow_every(int every);
+extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's (its header is plain C; declared here as khdays_ui_blocky is) */
+extern void khdays_tile_cache_clear(void);
 extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pulls the runtime's types) */ /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
@@ -238,6 +240,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* hud_slow_every: the not-live HUD pictures drawn every frame, as before (HUDSLOW) */
     0,   /* gpu2d_blocky: every element pixel composed place by place, as before (BLOCKY) */
     0,   /* gpu2d_shown: engine B's whole screen composed, until the Switch times the shown tiles (ONESCREEN) */
+    0,   /* hitch_text: HD text painted and KH2 art read as before (ui/hitch_text.h) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -488,6 +491,7 @@ static const char settings_default_file[] =
     "cpu_census = off      # on (CPU2): per-thread CPU time for every thread (game, window, helpers, HUD, shop, sound, file, imports) every 300 frames next to the cpu: line -- name, core, busy ms per frame, share of 33.3, the critical path and the idle cores; off: as before\n"
     "cpu2 = off            # on (CPU2): the mission panel marks the text collect only when its picture can still change (its inputs moved, its clip plays, its outro closes), so unchanged frames replay the collect instead of redoing it; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line; off: as before (marked every frame)\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
+   "hitch_text = off      # on: HD text off the game thread's hot path -- painted text tiles and font-scope strings cached, the KH2 HUD art (portraits, reticles) decoded ahead on a thread instead of read from the SD at first use; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_text ab line, hitch_text: stats every 300 frames; off: as before\n"
    "gpu2d_shown = off      # on (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen engine B's 2D is composed only in the 8 x 8 dot tiles the picture's shapes read (their source rectangles, a dot wider each side), not the whole lower screen; a change in that tile set composes it whole once; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's gpu2d_shown line; off: as before\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
@@ -1051,6 +1055,14 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.gpu2d_blocky);
         }
         khdays_ui_blocky = settings.gpu2d_blocky == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "hitch_text") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_text = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_text);
+        }
+        khdays_hitch_text = settings.hitch_text == 1; /* ab: compose2d's turn sets it */
+        khdays_tile_cache_clear();
     } else if (strcasecmp(key, "hud_slow_every") == 0) { /* HUDSLOW */
         read_number(key, value, 1, 8, &settings.hud_slow_every);
         khdays_display_set_hud_slow_every(settings.hud_slow_every);
@@ -1421,10 +1433,11 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
         log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
-        log_present("settings: hud_map_every=%d hud_slow_every=%d gpu2d_blocky=%s gpu2d_shown=%s",
+        log_present("settings: hud_map_every=%d hud_slow_every=%d gpu2d_blocky=%s gpu2d_shown=%s hitch_text=%s",
                     settings.hud_map_every, settings.hud_slow_every,
                     settings.gpu2d_blocky == 2 ? "ab" : settings.gpu2d_blocky ? "on" : "off",
-                    settings.gpu2d_shown == 2 ? "ab" : settings.gpu2d_shown ? "on" : "off");
+                    settings.gpu2d_shown == 2 ? "ab" : settings.gpu2d_shown ? "on" : "off",
+                    settings.hitch_text == 2 ? "ab" : settings.hitch_text ? "on" : "off");
         log_present("settings: gpu2d_slice=%s",
                     settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",

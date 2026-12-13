@@ -23,6 +23,8 @@
 #include "../../ui/hud.h"
 #include "../../ui/kh2_hp_hud.h"
 #include "../../ui/kh2_portrait_hud.h"
+#include "../../ui/kh2_preload.h"
+#include "../../ui/hitch_text.h"
 #include "../../ui/kh2_party_hud.h"
 #include "../../ui/kh2_hud_labels.h"
 #include "../../ui/kh2_enemy_hud.h"
@@ -1892,6 +1894,8 @@ void khdays_display_vblank(u32 frame)
     khdays_ui_kh2_mission_2d_frame(frame);
     khdays_ui_kh2_party_frame(frame);
     khdays_ui_kh2_labels_frame(frame);
+    khdays_ui_kh2_preload_poll(frame);
+    khdays_hitch_text_frame();
     khdays_ui_kh2_portrait_frame(frame);
     khdays_ui_autosave_notice_frame(frame);
     khdays_phase_end(KHDAYS_PHASE_CAP_UI, ui_at);

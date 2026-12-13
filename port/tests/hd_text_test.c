@@ -184,6 +184,8 @@ int khdays_hd_font_mappings_enabled(void)
 {
     return font_available() && test_mappings;
 }
+volatile int khdays_camp_scope_memo; /* hitch_text.c reads these from the real camp.c */
+unsigned khdays_camp_scope_hits, khdays_camp_scope_misses;
 void khdays_camp_font_scope(uint32_t font, char *scope, int size)
 {
     (void)font;

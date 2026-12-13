@@ -4555,7 +4555,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 if (khdays_switch_settings()->hd_2d_reuse && reuse_frames[e] != 0u) {
                     log_present("gpu2d: hd_2d_reuse: engine %c's dots pass compared with the compose before in %u of "
                                 "%u composes (each %uth composes every dot; census 'kept' = dots kept)",
-                                'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
+                                'A' + e, reuse_sum[e], reuse_frames[e], khdays_dirty2d_full_every);
                 }
                 if ((khdays_switch_settings()->hd_2d_reuse || dirty_on()) && reuse_frames[e] != 0u) {
                     log_present("gpu2d: kept pixels' whole compose: engine %c %u in place of the 3D-only form, "

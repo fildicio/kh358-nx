@@ -2708,7 +2708,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* PARTIAL2D step 3: a window change is composed even when the image is "the same": the dots
          * the new window brought in have no compose before (they would show whatever they held) */
         const int skip = same && khdays_switch_settings()->reuse2d && !idle[e] &&
-                         !(e == 1 && b_win_ok && b_win_change) && slice_flight[e] == 0; /* gpu2d_slice:
+                         !(e == 1 && b_win_change) && slice_flight[e] == 0; /* PHOLE: any window change, a window's END too */ /* gpu2d_slice:
                           * a half image is never the reused one: the slice completes this frame */
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
@@ -3261,8 +3261,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 /* PARTIAL2D step 3: engine B's window change composes the whole window (the dots it
                  * brought in have no compose before to keep), and a scroll shift sits the window out
                  * (it would move never-composed dots from outside it into view) */
-                const int win_force = e == 1 && b_win_ok && b_win_change;
-                if (use_scroll[e] && (refresh_due || (e == 1 && b_win_ok))) {
+                /* PHOLE (13 Dec, the architect's): the window's END forces too. An image composed for a window
+                 * holds only the window's dots; the next submit without one (b_win_ok 0: the setter's window is
+                 * one submit's alone -- a room change, a whole lower screen) was reused (skip) or composed in
+                 * part (the dirty rects, the scroll shift) over it, keeping the never-composed dots outside the
+                 * old window: the INFORMATION panel stuck, then the panel and the mission gauge gone after a
+                 * room change (the 13 Dec run, gpu2d_partial on). With no window, win_force is a whole compose. */
+                const int win_force = e == 1 && b_win_change;
+                if (use_scroll[e] && (refresh_due || (e == 1 && (b_win_ok || b_win_change)))) {
                     use_scroll[e] = 0;
                     --scroll_parts[e]; /* log truth: counted when it runs (gpu2d_scroll_prepare's census) */
                 }

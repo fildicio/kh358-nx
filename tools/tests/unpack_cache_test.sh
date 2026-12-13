@@ -13,6 +13,12 @@ core="$root/port/runtime/core"
 start=$(grep -n 'MI_ReadUncompLZ8 (func_02004484)' "$root/port/hal/sdk_mi.c" | head -1 | cut -d: -f1)
 [ -n "$start" ] || { echo "unpack_cache_test.sh: the decoder's comment is gone from sdk_mi.c"; exit 1; }
 tail -n +"$start" "$root/port/hal/sdk_mi.c" >"$out/lz.inc"
+# the decoder before the cache (the commit before the hook), built apart under another name
+base=$(git -C "$root" log --format=%H -n1 --diff-filter=A -- port/runtime/core/unpack_cache.c)
+git -C "$root" show "$base^:port/hal/sdk_mi.c" | awk '/MI_ReadUncompLZ8 \(func_02004484\)/{p=1} p' |
+    sed 's/func_02004484/base_func_02004484/g' >"$out/base_body.inc"
+{ printf 'typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef int s32;\n'
+  cat "$out/base_body.inc"; } >"$out/unpack_cache_base.c"
 # sabotage: the key is the chunk's length alone and a "found" chunk is never compared
 sed -e 's|return hash_bytes(h, data, len);|return mix(h, len);|' \
     -e 's|if (len != 0 \&\& memcmp(n->in, data, len) != 0)|if (0)|' "$core/unpack_cache.c" >"$out/unpack_sab.c"
@@ -21,8 +27,8 @@ if cmp -s "$core/unpack_cache.c" "$out/unpack_sab.c"; then
     exit 1
 fi
 cflags="-O2 -std=gnu11 -Wall -Wno-unused-label -DLZ_INC=\"$out/lz.inc\" -I$core"
-cc $cflags -o "$out/run" "$root/tools/tests/unpack_cache_test.c" "$core/unpack_cache.c" -lpthread || exit 1
-cc $cflags -o "$out/run_sab" "$root/tools/tests/unpack_cache_test.c" "$out/unpack_sab.c" -I"$core" -lpthread || exit 1
+cc $cflags -o "$out/run" "$root/tools/tests/unpack_cache_test.c" "$out/unpack_cache_base.c" "$core/unpack_cache.c" -lpthread || exit 1
+cc $cflags -o "$out/run_sab" "$root/tools/tests/unpack_cache_test.c" "$out/unpack_cache_base.c" "$out/unpack_sab.c" -I"$core" -lpthread || exit 1
 if ! "$out/run"; then
     echo "unpack_cache_test.sh: the plain build FAILED (it must PASS)"
     exit 1

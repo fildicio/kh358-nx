@@ -480,6 +480,8 @@ typedef struct {
                              bytes, state and result); ab: on and off in turn every 300 frames (lever_turn's bit 0);
                              0: as before (every sector decoded) */
     int unpack_cache_mb;  /* unpack_cache's byte budget in MB (inputs + outputs kept; LRU), 1..512 */
+    int dump_graphics;    /* dump_graphics (TEXDUMP): every DS texture the 3D shows written once as a PNG under
+                             saves/dump/graphics (textures.c's dump, the PC's "Dump graphics"); 0: off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

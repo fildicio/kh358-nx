@@ -870,6 +870,9 @@ int khdays_host_graphics_flags(void)
     /* the mods' models and textures: only raster3d_deko3d.c draws them (gpu3d.c leaves a mod's model
      * out), so only while the one-screen picture's 3D is the GPU's */
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (settings->dump_graphics) {
+        flags |= KHDAYS_HOST_DUMP_GRAPHICS; /* TEXDUMP: textures.c writes each named texture once */
+    }
     if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
         flags |= KHDAYS_HOST_HD_GRAPHICS;
     }

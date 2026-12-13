@@ -249,6 +249,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hitch_text: HD text painted and KH2 art read as before (ui/hitch_text.h) */
     0,   /* unpack_cache: every sector of a packed file decoded as before, until the Switch times the cache (UNPACK_CACHE) */
     32,  /* unpack_cache_mb: 32 MB of kept unpacked results (the least recently used gone first) */
+    0,   /* dump_graphics: no texture dump */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -518,6 +519,7 @@ static const char settings_default_file[] =
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
     "unpack_cache = off     # on (UNPACK_CACHE): the game's unpacking of its packed (.z) files kept -- a sector of input unpacked before, in the same stream position, is answered by copying the bytes it gave (the same bytes, state and result; the game sees no change), so a file loaded again costs the copy instead of the decoder; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's unpack_cache lines; off: as before, every sector decoded\n"
     "unpack_cache_mb = 32   # with unpack_cache: how many MB of unpacked results (and the inputs they are checked against) may be kept, the least recently used gone first (1-512), apart from file_cache_mb\n"
+    "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -1148,6 +1150,8 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.unpack_cache);
         }
         khdays_unpack_cache = settings.unpack_cache == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "dump_graphics") == 0) { /* TEXDUMP */
+        read_switch(key, value, &settings.dump_graphics);
     } else if (strcasecmp(key, "unpack_cache_mb") == 0) {
         read_number(key, value, 1, 512, &settings.unpack_cache_mb);
         khdays_unpack_cache_mb = settings.unpack_cache_mb;

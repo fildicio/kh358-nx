@@ -73,6 +73,15 @@ int khdays_savelist_available(int language);
  * asks before it draws (overhaul_camp_screen.c). */
 int khdays_savelist_title_load_page(void);
 
+/* The title's load list is in the picture being presented (title-load-flash2): the present draws
+ * the load page over it or, while the page cannot draw, a black cover -- the game's own DS list
+ * must never reach the screen while hd_save_list is on. `khdays_savelist_title_load_cover` says
+ * what shows over that picture given whether the page drew (`page_drew`): 2 the page, 1 the black
+ * cover, 0 nothing over the picture. Both ask hd_save_list's own turn (its `ab` windows: 0, as
+ * before). */
+int khdays_savelist_title_load_in_picture(void);
+int khdays_savelist_title_load_cover(int page_drew);
+
 /* Milliseconds since the title's Load was chosen (its list's context first seen; 0 before that):
  * the clock the flash's measurement lines carry (docs/ai-tasks/title-load-flash2.md), read on the
  * game's thread and the window's alike (GetTickCount64). */

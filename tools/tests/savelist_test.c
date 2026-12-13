@@ -8,9 +8,10 @@
  * game's slot 1), cur:N (the port's cursor), cursor:N (the game's own cursor moved by the port),
  * hand:xyz (the buttons that reached the game that frame), played:N (the file being played),
  * saved:N / del:N (the fake game wrote/deleted file N), entries:N / prompt:N (the camp's redraw
- * back to its slots), sfx:N, redraw. And draw:page / draw:game: the title scenario's visible screen
- * -- who draws the list (khdays_savelist_title_load_page): the port's load page whole over the
- * present (draw:page) or the game's own list (draw:game, the ab off turn among them). The expected
+ * back to its slots), sfx:N, redraw. And draw:page / draw:cover / draw:game: the title scenario's
+ * visible screen -- who draws over the list's picture (khdays_savelist_title_load_cover): the
+ * port's load page whole (draw:page), black over the game's own list while the page cannot draw
+ * (draw:cover, title-load-flash2) or nothing (draw:game, the ab off turn among them). The expected
  * strings below are the spec: any drift in who
  * owns the D-pad, in the steering, or in the slot the game sees fails here first.
  *
@@ -23,7 +24,10 @@
  *   tools/tests/savelist_test.sh
  * Sabotage (must FAIL, exit 1): the same with -DSAVELIST_SABOTAGE (savelist.c shows the file next
  * to the cursor's to the game: load would write the wrong slot), and with -DTITLELOAD_SABOTAGE
- * (khdays_savelist_title_load_page names the wrong list: the title's load page would not draw).
+ * (khdays_savelist_title_load_page names the wrong list: the title's load page would not draw),
+ * and with -DFLASH_SABOTAGE (khdays_savelist_frame_done a no-op: the view a game frame late) and
+ * with -DFLASH2_SABOTAGE (khdays_savelist_title_load_cover's cover gone: the game's own DS list
+ * shows whenever the port's page is not ready -- title-load-flash2).
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -658,8 +662,10 @@ static void fake_game(u16 out)
 /* ---- One frame ---------------------------------------------------------------------------------- */
 
 static int last_cursor = -999;
-static int last_draw = -1; /* who draws the list this frame (khdays_savelist_title_load_page) */
+static int last_draw = -1; /* who draws the list this frame (khdays_savelist_title_load_cover) */
 static int draw_each;      /* the flash scenarios: who draws logged every frame, not just on change */
+static int page_ready = 1; /* the port's page could draw this frame (its pieces there): the
+                            * "page not ready for N frames" scenario drops it (title-load-flash2) */
 
 static void frame(u16 buttons)
 {
@@ -692,14 +698,17 @@ static void frame(u16 buttons)
     fake_game(out);
     khdays_savelist_frame_done(); /* the game's step is done: the view as the picture just drawn */
     {
-        /* this frame's picture / who draws: draw:page (the port's load page whole over the
-         * present) or draw:game (the port draws nothing: the game's own list). The present asks
-         * after the frame is done (window_switch.c), so the probe sits here: the flash of the DS
-         * list is a draw:game on a frame whose picture holds that list */
-        const int draw = khdays_savelist_title_load_page();
-        if (draw != last_draw || draw_each) {
-            ev(draw ? "draw:page" : "draw:game");
-            last_draw = draw;
+        /* this frame's picture / who draws over it: draw:page (the port's load page whole over the
+         * present), draw:cover (black over the game's own list while the page cannot draw: its
+         * pieces not there yet -- title-load-flash2) or draw:game (the port draws nothing: the
+         * game's own list). The present asks after the frame is done (window_switch.c), so the
+         * probe sits here: the flash of the DS list is a draw:game on a frame whose picture holds
+         * that list */
+        const int who =
+            khdays_savelist_title_load_cover(khdays_savelist_title_load_page() && page_ready);
+        if (who != last_draw || draw_each) {
+            ev(who == 2 ? "draw:page" : who == 1 ? "draw:cover" : "draw:game");
+            last_draw = who;
         }
     }
     ++vblank;
@@ -724,6 +733,7 @@ static void scenario(const char *name)
     last_cursor = -999;
     last_draw = -1;
     draw_each = 0;
+    page_ready = 1;
     reset_slots();
     setting_on = 1;
     overhaul = 1;
@@ -923,6 +933,50 @@ static void test_title_close(void)
          "the page leaves with the picture that replaces the list");
 }
 
+/* The page not ready for N frames (title-load-flash2): the game's own list is in the picture but
+ * the port's page cannot draw yet (its pieces still loading) -- the present must show black over
+ * it (draw:cover), never the game's list (draw:game). The sabotage build
+ * (khdays_savelist_title_load_cover's cover gone) is exactly that flash and must be caught. */
+static void test_title_cover(void)
+{
+    scenario("title cover");
+    set_field(states[0], 0, 9, 3);
+    fstate[0] = KHDAYS_SLOT_SAVED;
+    title_menu();
+    draw_each = 1;
+    page_ready = 0;        /* the page's pieces not there yet */
+    frame(0);              /* the title's own menu: the game draws */
+    press(KHDAYS_KEY_A);   /* the game opens its list: its DS list is drawn THIS frame */
+    frame(0);              /* still not ready */
+    page_ready = 1;        /* the pieces land */
+    frame(0);              /* the page draws */
+    draw_each = 0;
+    same("played:-1 view:1 draw:game hand:a draw:cover cur:0 draw:cover draw:cover draw:page",
+         "the game's list is covered in black while the page is not ready, never shown");
+}
+
+/* The port's list cannot take the picture yet (the words' pieces not found): the game's own list
+ * is in the picture and the view never publishes -- the cover must hold there too
+ * (khdays_savelist_title_load_in_picture is asked before khdays_savelist_available). */
+static void test_title_cannot(void)
+{
+    scenario("title cannot");
+    set_field(states[0], 0, 9, 3);
+    fstate[0] = KHDAYS_SLOT_SAVED;
+    title_menu();
+    frame(0);              /* the title's own menu */
+    mod_file = 0;          /* layouts/save/en/save.txt not found: the port's list cannot take it */
+    draw_each = 1;
+    press(KHDAYS_KEY_A);   /* the game opens its list */
+    frame(0);
+    mod_file = 1;          /* the pieces found */
+    frame(0);              /* the page draws */
+    frame(0);
+    draw_each = 0;
+    same("played:-1 view:1 draw:game page:0 hand:a draw:cover draw:cover draw:cover cur:0 draw:page draw:page",
+         "the cover holds while the port's list cannot take the picture, never the game's list");
+}
+
 int main(void)
 {
     khdays_window = (unsigned char *)calloc(1, 0x02500000u);
@@ -943,11 +997,13 @@ int main(void)
     test_flip();
     test_title_flash();
     test_title_close();
+    test_title_cover();
+    test_title_cannot();
     if (failures != 0) {
         fprintf(stderr, "savelist_test: %d FAILURES\n", failures);
         return 1;
     }
     printf("savelist_test: PASS (cursor, paging, slot choose, delete, guest, camp save, guard, flip, "
-           "title flash)\n");
+           "title flash, title cover)\n");
     return 0;
 }

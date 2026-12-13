@@ -3013,6 +3013,18 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
     return 1;
 }
 
+/* Black over the whole window: what shows instead of the game's own DS list while the port's page
+ * cannot draw over the title's load-list picture (title-load-flash2). The layout's own fills paint
+ * only the letterbox bars (khdays_layout_begin_over keeps what is under the picture), so this one
+ * paints everything. */
+static int load_cover_draw(SDL_Renderer *renderer)
+{
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderFillRect(renderer, NULL);
+    return 1;
+}
+
 /* ---- Enemy Profiles' model viewer --------------------------------------------------------------- */
 
 /* X on a met enemy: the game draws its model (runtime/menus/enemy_viewer.c) and the one-screen picture
@@ -4708,8 +4720,12 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             list_seen = 0;
         }
         sp.drawn = 0;
-        if (!got && khdays_savelist_title_load_page()) {
-            return load_page_draw(renderer, &list, now); /* the title's load list */
+        if (!got && khdays_savelist_title_load_in_picture()) {
+            /* the title's load list (title-load-flash2): the port's page over the picture, or a
+             * black cover while the page cannot draw -- the game's own DS list never shows */
+            const int drew = khdays_savelist_title_load_page() && load_page_draw(renderer, &list, now);
+            const int over = khdays_savelist_title_load_cover(drew);
+            return over == 1 ? load_cover_draw(renderer) : over == 2;
         }
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
             /* the save screen without the port's list: the game's own (and its pieces) */

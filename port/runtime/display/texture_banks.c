@@ -10,6 +10,7 @@
 #include "../core/window.h"
 #include "../mods/names.h"
 #include "../mods/textures.h"
+#include "../mods/decode_ahead.h"
 #include "../../gpu/texdecode.h"
 #include "../core/bytes.h"
 
@@ -238,6 +239,10 @@ void khdays_texture_banks_close(void *file, void *tex, int allocated)
                        : b->uploads[1].file ? b->uploads[1].file
                                             : "a file",
                        tex_size, c4_size, pltt_size, number);
+            /* DECODE_AHEAD: the mod's HD replacement PNGs for these textures decoded on a worker
+             * now, at the file's load, not at each texture's first draw (mods/decode_ahead.h) */
+            khdays_decode_ahead_file(b->uploads[0].file);
+            khdays_decode_ahead_file(b->uploads[1].file);
         }
     }
     if (!allocated) {

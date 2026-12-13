@@ -205,6 +205,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_partial_b: engine B's one-screen pieces window runs (PARTIALFIX's bisect: 1 holds it back) */
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
+    0,   /* decode_ahead: every HD replacement picture decoded at its first draw, as before (DECODE_AHEAD) */
+    16,  /* decode_ahead_mb: 16 MB of pictures decoded ahead of their first draw at most */
     0,   /* gpu2d_bgpart: today's whole compose at a BG-pages-only change, until the Switch times the BG rectangle */
     0,   /* gpu3d_trim: every 3D and picture pass runs as before, until the Switch times the reused frames (CUT3D) */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
@@ -275,6 +277,12 @@ int khdays_switch_room_preload(void)
 int khdays_switch_room_preload_first(void)
 {
     return settings.room_preload_first;
+}
+
+/* decode_ahead.cpp's byte cap (the runtime does not include switch_sys.h) */
+int khdays_switch_decode_ahead_mb(void)
+{
+    return settings.decode_ahead_mb;
 }
 
 /* room_preload.cpp's room_early */
@@ -436,6 +444,8 @@ static const char settings_default_file[] =
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
+    "decode_ahead = off    # on (DECODE_AHEAD): the mod's HD pictures drawn instead of the game's 3D textures decoded on a worker when their file's textures load (a character's or room's file arriving), not at each texture's first draw, where their 17-52 ms decodes were the 30 fps tail's bursts -- the draw gets the same bytes (png_io's kept picture), the game sees no change; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's decode_ahead line; off: as before, every picture decoded at its first draw\n"
+    "decode_ahead_mb = 16  # with decode_ahead: how many MB of pictures it may decode ahead of their first draw whole-run; a picture past the budget is left to its first draw as before\n"
     "cpu_trim = off        # on (CPU_TRIM): the per-frame CPU cut where it is provably the same picture and the same results -- the UI parts whose inputs have not moved replay their elements (ui/elements.c), the game's split helper is waited on instead of yield-spun (core/split.c); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's kept ms in the log's cpu_trim lines; off: as before\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
@@ -972,6 +982,14 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "file_cache_mb") == 0) {
         read_number(key, value, 1, 512, &settings.file_cache_mb);
+    } else if (strcasecmp(key, "decode_ahead") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.decode_ahead = 2;
+        } else {
+            read_switch(key, value, &settings.decode_ahead);
+        }
+    } else if (strcasecmp(key, "decode_ahead_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.decode_ahead_mb);
     } else if (strcasecmp(key, "cpu_trim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.cpu_trim = 2;

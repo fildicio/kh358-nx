@@ -345,6 +345,15 @@ typedef struct {
                              keep, the least recently used gone first; a small budget falls back on the LRU,
                              never on more memory (default 64: a fraction of the free memory the boot's
                              "rom:" line prints, no texture or heap budget touched) */
+    int decode_ahead;     /* DECODE_AHEAD: 1: the mod's HD replacement PNGs (a 3D texture drawn instead of
+                             the game's, textures.c) decoded on a worker when their game file's textures
+                             load (texture_banks.c), not at each texture's first draw where their 17-52 ms
+                             decodes were the 30 fps tail's bursts; ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0), each window's mode in the decode_ahead line; 0: as before
+                             (every picture decoded at its first draw, byte for byte today) */
+    int decode_ahead_mb;  /* decode_ahead's byte budget (mods/decode_ahead.cpp): how many MB of pictures it
+                             may decode ahead whole-run; a picture past the budget is left to its first draw
+                             as before (default 16) */
     int gpu2d_bgpart;     /* gpu2d_bgpart (BGPART): a compose whose only change is the BG pages (engine_same's
                              WHY_BG_PAGES the first and only failed test) takes the bounded partial compose --
                              the changed BG dots' rectangle (dirty2d.h's khdays_dirty2d_rect over the old and

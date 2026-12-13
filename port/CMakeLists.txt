@@ -752,6 +752,7 @@ add_executable(khdays-native
     runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
     runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
+    runtime/mods/decode_ahead.cpp       # DECODE_AHEAD: the HD replacement PNGs decoded at a texture file's load
     runtime/mods/import_cache.cpp       # ... its file's import kept beside it (room_cache, the Switch's)
     runtime/mods/model_lod.cpp          # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt

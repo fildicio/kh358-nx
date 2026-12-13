@@ -32,7 +32,7 @@ const unsigned char *khdays_pad_icon_png(const char *name, unsigned *size)
     return NULL;
 }
 
-const char *khdays_pad_input_from_name(const char *name)
+int khdays_pad_input_from_name(const char *name) /* profile.h's type: an input's number, -1 for none */
 {
     (void)name;
     return -1; /* no profile is read from a file: the bindings are devices_switch.c's own */

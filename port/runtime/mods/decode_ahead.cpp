@@ -33,9 +33,9 @@ extern "C" int khdays_switch_decode_ahead_on(void); /* host/switch/compose2d_dek
 extern "C" int khdays_switch_decode_ahead_mb(void); /* host/switch/profile_switch.c: the byte cap */
 
 #ifdef KHDAYS_SWITCH
-extern "C" void khdays_switch_sys_pin(int core, const char *name);
-extern "C" void khdays_switch_sys_raise(int by, const char *name);
-void log_present(const char *format, ...); /* host/switch's present thread's line to the SD */
+extern "C" int khdays_switch_sys_pin(int core, const char *who);        /* switch_sys.c */
+extern "C" void khdays_switch_sys_raise(int steps, const char *who);      /* switch_sys.c */
+extern "C" void log_present(const char *format, ...); /* host/switch's present thread's line to the SD (C linkage: a C++ declaration would not link) */
 #endif
 
 namespace {

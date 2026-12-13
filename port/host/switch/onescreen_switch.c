@@ -1321,12 +1321,21 @@ void khdays_onescreen_switch_flush(void)
 
 /* Makes the one picture's sources (`columns` x 192): the two split-composed from the package (the GPU's,
  * handed by stage_package when `submitted`; else the CPU's), the 3D rasterized at the same width, and
- * the pass's inputs. The pass itself is left pending. */
-static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns, int submitted)
+ * the pass's inputs. The pass itself is left pending. gpu2d_slice: 1 returned when the picture is held
+ * (a half-composed 2D in flight: the last complete picture stays shown, no job, no pass). */
+static int compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns, int submitted)
 {
     const int upper = p->upper;
     const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
     const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
+    if (khdays_compose2d_nx_slice_hold()) {
+        /* TAIL2D's gpu2d_slice: the picture held -- a half-updated picture is never made (the machine's
+         * ghost lesson). The band's dispatch is waited (the next submit rewrites what it reads) */
+        if (submitted) {
+            khdays_compose2d_nx_wait(split[0], split[1]);
+        }
+        return 1;
+    }
 
     package_pages(p);
     split_upper = upper;
@@ -1371,6 +1380,7 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     job.frame_colour = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower, p->io3d);
     pass_shapes = one->shapes;
     pass_keys = one->keys;
+    return 0;
 }
 
 /* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): each on its own core ---------------- */
@@ -1778,6 +1788,17 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     hd_unsettled_2d = 1;
     HD_SPLIT(3);
+    if (khdays_compose2d_nx_slice_hold()) {
+        /* TAIL2D's gpu2d_slice: a half-composed 2D is in flight -- the picture is held (the last
+         * complete one stays shown: never a half-updated one) until next frame's submit completes the
+         * slice. The band's dispatch is waited here (the next submit rewrites the fixed pool it reads)
+         * and the 3D raster and the present sit out: next frame redraws both */
+        const double at_hold = seconds_now();
+        khdays_compose2d_nx_wait(split[0], split[1]);
+        hd_unsettled_2d = 0;
+        hd_wait_2d_ms += seconds_now() - at_hold;
+        return 1;
+    }
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
@@ -2076,7 +2097,10 @@ static void switch_frame(const KhdaysFramePackage *p)
             b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
-        compose_picture(p, &draw, columns, submitted);
+        if (compose_picture(p, &draw, columns, submitted)) {
+            one_made = 1;
+            return; /* gpu2d_slice: the picture held -- the last complete one stays shown */
+        }
         one_made = 1;
         pending = 1;
         if (!khdays_switch_settings()->gpu2d || hd_on()) {

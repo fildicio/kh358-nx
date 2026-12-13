@@ -208,6 +208,11 @@ typedef struct {
                              ground copy, pic_fast.h's khdays_pic_rest_full_anim; docs/ai-tasks/pic-slim-anim.md);
                              2 (ab): on and off in turn with the ab turn, each window timed in the
                              pic_slim_anim line (the window that just ran); 0: as before */
+    int pic_raster;       /* 1: the picture's lean tiles (ground + plain shapes) drawn as rasterised quads
+                             (picquad.vert/frag) instead of the lean compute pass, the rest of the tiles as
+                             before (docs/ai-tasks/pic-raster-design.md); 2 (ab): on and off in turn with the
+                             ab turn, each window timed in the pic_raster line (the window that just ran);
+                             0: as before */
     int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says

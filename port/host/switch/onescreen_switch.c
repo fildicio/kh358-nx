@@ -2068,6 +2068,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     }
     prepare_at = seconds_now();
     khdays_onescreen_prepare(p, columns, &composition, &draw);
+    draw.no_quads = p->situation.tutorial || p->situation.movie; /* PICRASTER: these scenes keep today's pass */
     hd_split_ms[8] += seconds_now() - prepare_at;
     /* the HUD's place on this frame's picture: the composition's 3D shapes, and the package's own
      * native 3D sequence images (a placed image's anchor is its box) */

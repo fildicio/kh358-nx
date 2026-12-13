@@ -24,12 +24,16 @@
 #include "onescreen_rest_comp_dksh.h"
 #include "pic_buckets.h"
 #include "pic_fast.h"
+#include "picquad_frag_dksh.h"
+#include "picquad_vert_dksh.h"
 #include "switch_sys.h"
+#include "../../gfx/onescreen_raster.h"
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
 extern int khdays_switch_pic_fast_on(void); /* compose2d_deko3d.c: lever_turn's bit 0 (pic_fast ab) */
 extern int khdays_switch_pic_slim_anim_on(void); /* ... and pic_slim_anim's (PICSLIM ab) */
+extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTER ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -58,6 +62,8 @@ enum {
                                      * to sample (an animated picture's ground is the flat Params.backdrop) */
     AT_PARAMS_SLIM = 0x600,         /* pic_fast: the generated shader's rest dispatch copy of AT_PARAMS with
                                      * split_full past the slim's sub-bucket (its tiles start after it) */
+    AT_QUAD_BASE = 0x700,           /* pic_raster: the quad draw's Base uniform -- the records' first word
+                                     * in the lists buffer (picquad.vert.glsl) */
     AT_CMD = 0x1000,
     FIXED_BYTES = AT_CMD + CMD_BYTES,
 };
@@ -108,6 +114,14 @@ static struct {
     uint64_t fast_win_ticks;                /* PIC2 ab: the pic_fast window's own GPU ticks (its pictures') */
     uint32_t fast_win_pics;                 /* ... how many pictures the window timed ... */
     uint64_t fast_win_slim;                 /* ... and their rest tiles the slim shader drew */
+    DkShader quad_vert, quad_frag; /* pic_raster: picquad.vert/frag, the lean tiles' quads */
+    int quad_ready;                /* ... they loaded (pic_raster) */
+    uint32_t *raster_scratch;      /* ... the records' build's marks (one word a shape) */
+    uint32_t raster_scratch_room;
+    uint64_t raster_win_ticks;  /* PICRASTER ab: the pic_raster window's own GPU ticks (its pictures') */
+    uint32_t raster_win_pics;   /* ... how many pictures the window timed ... */
+    uint64_t raster_win_quads;  /* ... their quads ... */
+    uint64_t raster_win_tiles;  /* ... and their tiles the compute dispatches drew over the quads */
     int said_bins;
 } nx = {.slot = -1};
 
@@ -152,6 +166,20 @@ static int image_layout(DkImageLayout *layout, DkImageFormat format, uint32_t w,
     return 1;
 }
 
+/* pic_raster's pictures: the quads render into them and the compute passes load and store them (gl2d's
+ * own images' flags, gl2d_switch.c) */
+static int image_layout_target(DkImageLayout *layout, DkImageFormat format, uint32_t w, uint32_t h)
+{
+    DkImageLayoutMaker maker;
+    dkImageLayoutMakerDefaults(&maker, nx.device);
+    maker.flags = DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore;
+    maker.format = format;
+    maker.dimensions[0] = w;
+    maker.dimensions[1] = h;
+    dkImageLayoutInitialize(layout, &maker);
+    return 1;
+}
+
 static uint32_t layout_bytes(const DkImageLayout *layout)
 {
     return ALIGN((uint32_t)dkImageLayoutGetSize(layout), dkImageLayoutGetAlignment(layout));
@@ -168,17 +196,25 @@ static int open_nx(int largest)
         return 0;
     }
     dkQueueMakerDefaults(&queue, nx.device);
-    queue.flags = DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
-    queue.perWarpScratchMemorySize = 8 * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* onescreen.comp's 2 KB, with room */
+    /* pic_raster's quads need the graphics pipe and picquad.frag's scratch; off, the queue is today's exactly
+     * (the architect's review: off must be byte-identical) */
+    const int raster_queue = khdays_switch_settings()->pic_raster != 0;
+    queue.flags = (raster_queue ? DkQueueFlags_Graphics : 0) | DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
+    queue.perWarpScratchMemorySize = (raster_queue ? 16 : 8) * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* onescreen.comp's
+        2 KB, with room (16: picquad.frag's finish, the lean's algebra compiled for the graphics pipe) */
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
     const int walk = khdays_switch_settings()->hd_pic_walk;
     const int pic_fast = khdays_switch_settings()->pic_fast;
+    const int pic_raster = khdays_switch_settings()->pic_raster;
     nx.code = khdays_nx_make_block(nx.device,
                                    onescreen_comp_dksh_size + onescreen_lean_comp_dksh_size +
                                        (walk ? onescreen_walk_comp_dksh_size : 0u) + 3u * DK_SHADER_CODE_ALIGNMENT +
-                                       (pic_fast ? onescreen_rest_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT : 0u),
+                                       (pic_fast ? onescreen_rest_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT : 0u) +
+                                       (pic_raster ? picquad_vert_dksh_size + picquad_frag_dksh_size +
+                                                         2u * DK_SHADER_CODE_ALIGNMENT
+                                                   : 0u),
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
@@ -202,6 +238,13 @@ static int open_nx(int largest)
         log_present("hd: pic_fast's shader (onescreen_rest.comp, %u bytes) %s", onescreen_rest_comp_dksh_size,
                     nx.rest_ready ? "ready" : "would not load: onescreen.comp draws the rest tiles");
     }
+    if (pic_raster) {
+        nx.quad_ready =
+            khdays_nx_load_shader(nx.code, picquad_vert_dksh, picquad_vert_dksh_size, &nx.quad_vert, &code_at) &&
+            khdays_nx_load_shader(nx.code, picquad_frag_dksh, picquad_frag_dksh_size, &nx.quad_frag, &code_at);
+        log_present("hd: pic_raster's shaders (picquad.vert %u, picquad.frag %u bytes) %s", picquad_vert_dksh_size,
+                    picquad_frag_dksh_size, nx.quad_ready ? "ready" : "would not load: the lean compute draws");
+    }
     memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
     {
         DkSampler sampler;
@@ -211,7 +254,9 @@ static int open_nx(int largest)
     }
 
     /* the two pictures at the largest scale asked; the stand-ins for a missing 3D, HUD or backdrop */
-    image_layout(&picture, DkImageFormat_RGBA8_Unorm, (uint32_t)(MAX_COLUMNS * largest), (uint32_t)(H * largest));
+    (raster_queue ? image_layout_target : image_layout)(&picture, DkImageFormat_RGBA8_Unorm,
+                                                        (uint32_t)(MAX_COLUMNS * largest),
+                        (uint32_t)(H * largest));
     image_layout(&word, DkImageFormat_R32_Uint, 8, 8);
     image_layout(&rgba, DkImageFormat_RGBA8_Unorm, 8, 8);
     picture_bytes = layout_bytes(&picture);
@@ -337,6 +382,8 @@ int khdays_onescreen_nx_idle(void)
         ++nx.fast_win_pics;
         nx.sanim_win_ticks += stamp[3] - stamp[1]; /* PICSLIM ab: the pic_slim_anim window's own */
         ++nx.sanim_win_pics;
+        nx.raster_win_ticks += stamp[3] - stamp[1]; /* PICRASTER ab: the pic_raster window's own */
+        ++nx.raster_win_pics;
         if (++nx.pictures_timed == 300) {
             const int split = khdays_switch_settings()->hd_pic_split;
             const int fast = khdays_switch_settings()->hd_pic_fast;
@@ -457,6 +504,25 @@ void khdays_onescreen_nx_sanim_log(const char *label)
     nx.sanim_win_ticks = 0;
     nx.sanim_win_pics = 0u;
     nx.sanim_win_slim = 0;
+}
+
+/* PICRASTER: the pic_raster ab line compose2d_deko3d.c prints at the ++lever_turn boundary, right after
+ * the flip -- `label` names the window that JUST ran (pic_fast.h's khdays_pic_fast_ab_says). What the
+ * window's pictures cost on the GPU (the stamps' own time), how many quads their lean tiles drew and how
+ * many tiles the compute passes drew over the quads: the ab pair's whole comparison. The counters cover
+ * the pictures waited since the line before (a window's last one or two may land in the next -- the noise
+ * floor). */
+void khdays_onescreen_nx_raster_log(const char *label)
+{
+    log_present("pic_raster %s: picture %.2f ms, quads %.0f, compute tiles %.0f", label,
+                nx.raster_win_pics != 0u ? (double)nx.raster_win_ticks / GPU_TICKS_PER_MS / (double)nx.raster_win_pics
+                                         : 0.0,
+                nx.raster_win_pics != 0u ? (double)nx.raster_win_quads / (double)nx.raster_win_pics : 0.0,
+                nx.raster_win_pics != 0u ? (double)nx.raster_win_tiles / (double)nx.raster_win_pics : 0.0);
+    nx.raster_win_ticks = 0;
+    nx.raster_win_pics = 0u;
+    nx.raster_win_quads = 0;
+    nx.raster_win_tiles = 0;
 }
 
 /* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
@@ -779,7 +845,18 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         ++nx.fold_pics; /* pic_fold's log truth (fbb24989): pictures the fold actually took -- its tag below
                          * says the state it ran at, not the ab knob's */
     }
-    const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u;
+    /* PICRASTER (settings.ini pic_raster, port/gfx/onescreen_raster.h): the lean tiles' quads this picture
+     * -- record 0's ground quad writes the whole picture first, each lean tile's plain shape one quad over
+     * it; the walk and rest tiles' compute dispatches draw over them after (their whole tiles), so a quad
+     * reaching into a tile the quads do not own is overwritten there. Only with the split's lists (a lean
+     * tile to draw), the shaders loaded, and never the tutorial's or the movies' scenes (one->no_quads) */
+    const int raster_set = khdays_switch_settings()->pic_raster;
+    int raster_on = split_words_n != 0u && nx.quad_ready && !one->no_quads &&
+                    (raster_set == 1 || (raster_set == 2 && khdays_switch_pic_raster_on()));
+    uint32_t quads_n = 0u;
+    const uint32_t records_at = only_shape_bytes / 4u + bin_words + split_words_n;
+    const uint32_t shape_bytes =
+        only_shape_bytes + (bin_words + split_words_n) * 4u + (raster_on ? (1u + split_lean) * 4u : 0u);
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
     const uint32_t piece_bytes = (uint32_t)(one->pieces != NULL ? one->piece_count : 0) * PIECE_BYTES;
     const uint32_t keys_at = ALIGN(shape_bytes, 0x100u), pieces_at = ALIGN(keys_at + key_bytes, 0x100u);
@@ -823,6 +900,28 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         if (piece_bytes != 0) {
             memcpy(lists + pieces_at, one->pieces, piece_bytes);
         }
+        if (raster_on) {
+            /* the quad records after the split's words (the shapes' SSBO covers them): the ground, then
+             * each lean tile's plain shape once, the shape list backwards (onescreen_raster.h) */
+            const uint32_t marks = (uint32_t)(one->shapes != NULL ? one->shape_count : 0);
+            if (marks > nx.raster_scratch_room) {
+                uint32_t *grown = (uint32_t *)realloc(nx.raster_scratch, (size_t)marks * sizeof(uint32_t));
+                if (grown == NULL) {
+                    raster_on = 0;
+                } else {
+                    nx.raster_scratch = grown;
+                    nx.raster_scratch_room = marks;
+                }
+            }
+            if (raster_on) {
+                quads_n = khdays_onescreen_raster_records(bins, (uint32_t)tiles_x, split_words, split_lean, marks,
+                                                          nx.raster_scratch,
+                                                          (uint32_t *)(lists + records_at * 4u), 1u + split_lean);
+                if (quads_n == 0u) {
+                    raster_on = 0; /* no records: the lean compute draws, as before */
+                }
+            }
+        }
     }
     backdrop = backdrop_image(one, &upload);
     slot = nx.next;
@@ -843,6 +942,10 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         to->split_lean = split_words_n != 0 ? only_shape_bytes / 4u + bin_words : 0u;
         to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean + split_walk : 0u;
         to->walk = split_walk != 0u ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
+        if (raster_on) {
+            /* the quad draw's Base uniform: the records' first word (picquad.vert.glsl) */
+            *(uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_QUAD_BASE) = records_at;
+        }
         if (pic_slim && split_slim != 0u && split_rest_full != 0u) {
             /* pic_fast's mixed rest: the generated shader's sub-bucket starts past the slim's */
             KhdaysOneScreenNxParams *shift =
@@ -857,6 +960,10 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             nx.split_slim_tiles += pic_slim ? split_slim : 0u;
             nx.fast_win_slim += pic_slim ? split_slim : 0u; /* PIC2 ab: the window's own truth */
             nx.sanim_win_slim += pic_slim ? split_slim : 0u; /* PICSLIM ab: the window's own truth */
+            if (raster_on) {
+                nx.raster_win_quads += quads_n;                    /* PICRASTER ab: the window's own truth */
+                nx.raster_win_tiles += split_words_n - split_lean; /* the tiles the compute drew over the quads */
+            }
             ++nx.why[KHDAYS_PIC_WHY_SPLIT];
         } else {
             ++nx.why[khdays_pic_split_why(nx.lean_ready, bin_words != 0u, split_on, split_animated)];
@@ -927,6 +1034,79 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                                                      dkMakeTextureHandle(DESCRIPTORS + 1, 0)};
             dkCmdBufBindTextures(nx.cmdbuf, DkStage_Compute, 0, text, TEXT_TEXTURES);
         }
+        if (raster_on) {
+            /* PICRASTER: the picture's quads into the picture the compute passes write -- the ground over
+             * the whole picture, then each lean tile's plain shape (the records at AT_QUAD_BASE's word).
+             * quads2d's draw block (compose2d_deko3d.c) for the state: the vertex stage finds the quads
+             * itself (gl_VertexID), its attrib and buffer a dummy; blend off -- a shape's fragment IS its
+             * texel where it shows and discards where it does not, so what an earlier-drawn quad wrote
+             * stands (onescreen_raster.h). The folded animated picture's flat ground copy (AT_PARAMS_FLAT,
+             * the lean dispatch's own) is the quads' params too */
+            DkImageView view;
+            DkImageView const *targets[1];
+            DkRasterizerState raster;
+            DkDepthStencilState depth;
+            DkColorState color;
+            DkBlendState blend;
+            DkColorWriteState write;
+            DkViewport viewport;
+            DkScissor scissor;
+            const DkShader *quad_sh[2] = {&nx.quad_vert, &nx.quad_frag};
+            const DkBufExtents shapes_in = {lists_gpu, shape_bytes};
+            const DkBufExtents quad_base = {fixed_gpu + AT_QUAD_BASE, 4u};
+            const DkBufExtents flat_u = {fixed_gpu + AT_PARAMS_FLAT, 0x100};
+            const DkBufExtents *quad_u = split_animated != 0 ? &flat_u : &uniforms;
+            const DkVtxAttribState attrib = {0, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0};
+            const DkVtxBufferState vbuf = {16, 0};
+            dkImageViewDefaults(&view, &nx.picture[slot]);
+            targets[0] = &view;
+            dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
+            dkRasterizerStateDefaults(&raster);
+            raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing */
+            dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
+            memset(&depth, 0, sizeof(depth)); /* no depth target: every test off */
+            dkCmdBufBindDepthStencilState(nx.cmdbuf, &depth);
+            dkColorStateDefaults(&color);
+            dkCmdBufBindColorState(nx.cmdbuf, &color);
+            dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_GraphicsMask, quad_sh, 2);
+            dkCmdBufBindVtxBuffers(nx.cmdbuf, 0, &shapes_in, 1);
+            dkCmdBufBindVtxAttribState(nx.cmdbuf, &attrib, 1);
+            dkCmdBufBindVtxBufferState(nx.cmdbuf, &vbuf, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Vertex, 0, &shapes_in, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Fragment, 0, &shapes_in, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 0, &quad_base, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 1, quad_u, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Fragment, 0, quad_u, 1);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Fragment, 0, images, DESCRIPTORS);
+            {
+                const DkResHandle quad_text[TEXT_TEXTURES] = {dkMakeTextureHandle(DESCRIPTORS, 0),
+                                                              dkMakeTextureHandle(DESCRIPTORS + 1, 0)};
+                dkCmdBufBindTextures(nx.cmdbuf, DkStage_Fragment, 0, quad_text, TEXT_TEXTURES);
+            }
+            dkBlendStateDefaults(&blend); /* replace, never blend: the fragment writes its texel whole */
+            dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+            dkColorWriteStateDefaults(&write);
+            dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);
+            dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+            viewport.x = 0.0f;
+            viewport.y = 0.0f;
+            viewport.width = (float)params->width;
+            viewport.height = (float)params->height;
+            viewport.near = 0.0f;
+            viewport.far = 1.0f;
+            dkCmdBufSetViewports(nx.cmdbuf, 0, &viewport, 1);
+            scissor.x = 0;
+            scissor.y = 0;
+            scissor.width = params->width;
+            scissor.height = params->height;
+            dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
+            dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * quads_n, 1u, 0u, 0u);
+            /* the 29 Nov lesson (compose2d_deko3d.c's bands, its note): the render target comes off the
+             * 3D engine and the draws' texels are handed over with the TILED barrier before the compute
+             * dispatches imageStore their tiles on top of the quads' */
+            dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL);
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
+        }
         if (split_words_n != 0) {
             /* each tile 8N x 8N texels, (N, N) groups of 8 x 8; both write their own tiles, so no barrier between */
             const DkShader *lean_shaders[] = {&nx.lean};
@@ -935,7 +1115,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 const DkBufExtents flat_u = {fixed_gpu + AT_PARAMS_FLAT, 0x100};
                 dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &flat_u, 1);
             }
-            if (split_lean != 0) {
+            if (split_lean != 0 && !raster_on) {
+                /* pic_raster on: the quads drew these tiles above (raster_on), never both */
                 dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, lean_shaders, 1);
                 dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_lean);
             }

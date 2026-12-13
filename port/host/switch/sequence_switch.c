@@ -1077,7 +1077,8 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
     if (++seq_frames == 300) {
         if (seq_all_texels != 0) {
             log_present("seq: partial redraws: %.1f%% of the redrawn pictures' texels drawn again%s",
-                        100.0 * (double)seq_texels / (double)seq_all_texels, memo_off ? " (turned off)" : "");
+                        100.0 * (double)seq_texels / (double)seq_all_texels,
+                        khdays_seq_memo_off(&memo_set) ? " (turned off)" : "");
         }
         seq_texels = seq_all_texels = 0;
         log_present("seq: the HUD's own pictures: %u of the calls drew again (%u skipped), the whole pass "

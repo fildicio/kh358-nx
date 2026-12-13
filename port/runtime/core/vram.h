@@ -13,8 +13,14 @@ void khdays_vram_reset(void);
 void khdays_vram_control_written(void);
 
 /* The remap census: out = {remaps, banks moved, bytes saved to store, cleared, loaded, left out by
- * hitch_vram, nanoseconds}; reset != 0 zeroes it. */
-void khdays_vram_remap_stats(unsigned long long out[7], int reset);
+ * hitch_vram, nanoseconds, parked round trips (no copy), parked banks materialised because another bank
+ * was mapped over them / because they moved to another window / because hitch_vram went off, bytes
+ * actually copied or cleared}; reset != 0 zeroes it. */
+void khdays_vram_remap_stats(unsigned long long out[12], int reset);
+
+/* Lazy VRAM (hitch_vram on) leaves a bank that left a CPU window for a window-less place parked in that
+ * window; this saves every parked bank to store and clears its window (the eager state). */
+void khdays_vram_materialise_all(void);
 
 /* What the display hardware reads (the page tables of the current mapping). */
 const KhdaysVramPages *khdays_vram_pages(void);

@@ -20,6 +20,7 @@
 #define khdays_vram_mark_all_dirty R(khdays_vram_mark_all_dirty)
 #define khdays_vram_mark_range_dirty R(khdays_vram_mark_range_dirty)
 #define khdays_vram_remap_stats R(khdays_vram_remap_stats)
+#define khdays_vram_materialise_all R(khdays_vram_materialise_all)
 #define khdays_hitch_vram_on R(khdays_hitch_vram_on)
 #define khdays_window R(khdays_window)
 #define khdays_io_host R(khdays_io_host)
@@ -29,11 +30,12 @@
 
 #ifdef BASE_FILE /* the file before the lever has no flag and no census: the test still names them */
 volatile int khdays_hitch_vram_on;
-void khdays_vram_remap_stats(unsigned long long out[7], int reset)
+void khdays_vram_remap_stats(unsigned long long out[12], int reset)
 {
     (void)reset;
-    memset(out, 0, 7 * sizeof(out[0]));
+    memset(out, 0, 12 * sizeof(out[0]));
 }
+void khdays_vram_materialise_all(void) {}
 #endif
 
 unsigned char *khdays_window;
@@ -48,3 +50,4 @@ void khdays_display_vram_remapped(void)
 int R(remaps)(void) { return remaps_seen; }
 const u8 *R(store_bytes)(void) { return store; }
 const u8 *R(current_cnt)(void) { return current; }
+void R(clear_store)(void) { memset(store, 0, sizeof(store)); } /* a fresh run: the store is static, so seeds would share it */

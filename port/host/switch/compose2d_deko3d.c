@@ -103,7 +103,7 @@ static unsigned probe_turn;
 /* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
 static unsigned lever_turn;
 extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's */
-void khdays_vram_remap_stats(unsigned long long out[7], int reset); /* runtime/core/vram.c's (its header pulls hal.h) */
+void khdays_vram_remap_stats(unsigned long long out[12], int reset); /* runtime/core/vram.c's (its header pulls hal.h) */
 
 static int fast_on(void)
 {
@@ -4834,12 +4834,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             {
                 /* HITCHVRAM's census, always counted: the VRAM remaps of the last 300 frames */
-                unsigned long long vs[7];
+                unsigned long long vs[12];
                 khdays_vram_remap_stats(vs, 1);
                 log_present("vram remaps: %llu (%llu banks moved), saved %llu KB, cleared %llu KB, loaded %llu KB, "
-                            "left out %llu KB, %.2f ms",
+                            "left out %llu KB, %.2f ms; lazy: %llu parked round trips, materialised %llu (overlap) + "
+                            "%llu (moved) + %llu (off), %llu KB actually copied",
                             vs[0], vs[1], vs[2] / 1024, vs[3] / 1024, vs[4] / 1024, vs[5] / 1024,
-                            (double)vs[6] / 1e6);
+                            (double)vs[6] / 1e6, vs[7], vs[8], vs[9], vs[10], vs[11] / 1024);
             }
             for (int e = 0; e < 2; ++e) {
                 /* gpu2d_scroll: what this window's composes changed (the finer census, always counted),
@@ -5109,8 +5110,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             }
             if (khdays_switch_settings()->hitch_vram == 2) {
                 khdays_hitch_vram_on = (int)(lever_turn & 1u); /* HITCHVRAM: the next window's mode */
-                log_present("hitch_vram ab: %s (the window that just ran; on = the VRAM remaps left out the "
-                            "clears and copies that cannot change a byte)",
+                log_present("hitch_vram ab: %s (the window that just ran; on = lazy VRAM: banks that leave a "
+                            "CPU window for a texture slot stay parked in it)",
                             khdays_hitch_vram_on ? "off" : "on");
             }
             if (khdays_switch_settings()->hitch_io != 0) {

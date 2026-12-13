@@ -873,6 +873,15 @@ extern "C" unsigned long long khdays_rom_reads(unsigned long long *bytes)
     return switch_rom_reads;
 }
 
+// The mem: report's file_cache numbers (memory_switch.c's consumers line, evidence/PLAN.md's
+// step 0): what the cache keeps now, and the budget it keeps it under (settings.ini's
+// file_cache_mb). 0/0 with file_cache off: the cache is made on the first cached load.
+extern "C" void khdays_rom_file_cache_bytes(unsigned long long *used, unsigned long long *cap)
+{
+    *used = file_cache != nullptr ? (unsigned long long)khdays_file_cache_used(file_cache) : 0;
+    *cap = (unsigned long long)khdays_switch_settings()->file_cache_mb << 20;
+}
+
 // FILECACHE step 0: the window's per-file reads (read_region's sums), one line each by cost: the
 // loads, the bytes and the milliseconds they took. Once per 300 frames, behind the setting.
 extern "C" void khdays_rom_load_stats_log(const char *label)

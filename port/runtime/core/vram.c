@@ -10,6 +10,36 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+
+/* hitch_vram (profile_switch.c's setting, ab: compose2d's turn): 1 = the remap skips the clears and the
+ * reloads whose result cannot differ (see control_written); 0 = every moving bank saved, cleared, loaded. */
+volatile int khdays_hitch_vram_on;
+
+/* The remap's own census (logged every 300 frames by compose2d): calls that moved a bank, banks moved,
+ * bytes saved to store / cleared / loaded, bytes the hitch_vram path left out, nanoseconds spent. */
+static unsigned long long stat_remaps, stat_banks, stat_saved, stat_cleared, stat_loaded, stat_skipped, stat_ns;
+
+static unsigned long long now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
+}
+
+void khdays_vram_remap_stats(unsigned long long out[7], int reset)
+{
+    out[0] = stat_remaps;
+    out[1] = stat_banks;
+    out[2] = stat_saved;
+    out[3] = stat_cleared;
+    out[4] = stat_loaded;
+    out[5] = stat_skipped;
+    out[6] = stat_ns;
+    if (reset) {
+        stat_remaps = stat_banks = stat_saved = stat_cleared = stat_loaded = stat_skipped = stat_ns = 0;
+    }
+}
 
 static u8 store[KHDAYS_VRAM_TOTAL];
 static u8 current[KHDAYS_VRAM_BANKS]; /* the VRAMCNT values in effect */
@@ -185,15 +215,83 @@ void khdays_vram_control_written(void)
             break;
         }
     }
-    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        if ((moved & (1u << bank)) && place[bank].cpu != 0) {
-            memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(place[bank].cpu),
-                   khdays_vram_bank_size[bank]);
+    const unsigned long long t0 = now_ns();
+    const int hitch = khdays_hitch_vram_on;
+    /* hitch_vram, what is left out and why the bytes cannot differ:
+     *  - a bank whose window stays where it is and shares no byte with another moving bank's old or new
+     *    window: its save to store stays (store is read back), but clearing the window and copying the
+     *    same bytes back is a no-op, so both go;
+     *  - a cleared old window's bytes that a moving bank's new window covers: the load below overwrites
+     *    every one of them (loads run after all clears, whole bank each), so clearing them first is dead. */
+    unsigned still = 0;
+    if (hitch) {
+        for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+            if (!(moved & (1u << bank)) || place[bank].cpu == 0 || place[bank].cpu != to[bank].cpu) {
+                continue;
+            }
+            int alone = 1;
+            for (int m = 0; m < KHDAYS_VRAM_BANKS && alone; ++m) {
+                if (m != bank && (moved & (1u << m)) &&
+                    (windows_overlap(bank, place[bank].cpu, m, place[m].cpu) ||
+                     windows_overlap(bank, place[bank].cpu, m, to[m].cpu))) {
+                    alone = 0;
+                }
+            }
+            if (alone) {
+                still |= 1u << bank;
+            }
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
         if ((moved & (1u << bank)) && place[bank].cpu != 0) {
-            memset((void *)KHDAYS_W(place[bank].cpu), 0, khdays_vram_bank_size[bank]);
+            memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(place[bank].cpu),
+                   khdays_vram_bank_size[bank]);
+            stat_saved += khdays_vram_bank_size[bank];
+        }
+        if (moved & (1u << bank)) {
+            ++stat_banks;
+        }
+    }
+    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        if (!((moved & (1u << bank)) && place[bank].cpu != 0)) {
+            continue;
+        }
+        const u32 size = khdays_vram_bank_size[bank];
+        if (!hitch) {
+            memset((void *)KHDAYS_W(place[bank].cpu), 0, size);
+            stat_cleared += size;
+            continue;
+        }
+        if (still & (1u << bank)) {
+            stat_skipped += size;
+            continue;
+        }
+        u32 pos = place[bank].cpu;
+        const u32 end = pos + size;
+        while (pos < end) {
+            u32 next = end; /* the next byte a covering window starts at, or the end */
+            u32 covered_to = 0;
+            for (int m = 0; m < KHDAYS_VRAM_BANKS; ++m) {
+                if (!(moved & (1u << m)) || to[m].cpu == 0) {
+                    continue;
+                }
+                const u32 lo = to[m].cpu, hi = to[m].cpu + khdays_vram_bank_size[m];
+                if (lo <= pos && pos < hi) {
+                    if (hi > covered_to) {
+                        covered_to = hi;
+                    }
+                } else if (lo > pos && lo < next) {
+                    next = lo;
+                }
+            }
+            if (covered_to != 0) {
+                stat_skipped += (covered_to < end ? covered_to : end) - pos;
+                pos = covered_to;
+            } else {
+                memset((void *)KHDAYS_W(pos), 0, next - pos);
+                stat_cleared += next - pos;
+                pos = next;
+            }
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
@@ -211,11 +309,18 @@ void khdays_vram_control_written(void)
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
         if ((moved & (1u << bank)) && place[bank].cpu != 0) {
+            if (still & (1u << bank)) {
+                stat_skipped += khdays_vram_bank_size[bank];
+                continue;
+            }
             memcpy((void *)KHDAYS_W(place[bank].cpu), store + khdays_vram_bank_offset[bank],
                    khdays_vram_bank_size[bank]);
+            stat_loaded += khdays_vram_bank_size[bank];
         }
     }
     rebuild_pages();
+    ++stat_remaps;
+    stat_ns += now_ns() - t0;
 }
 
 const KhdaysVramPages *khdays_vram_pages(void)

@@ -12,6 +12,10 @@ void khdays_vram_reset(void);
  * mapping changed. */
 void khdays_vram_control_written(void);
 
+/* The remap census: out = {remaps, banks moved, bytes saved to store, cleared, loaded, left out by
+ * hitch_vram, nanoseconds}; reset != 0 zeroes it. */
+void khdays_vram_remap_stats(unsigned long long out[7], int reset);
+
 /* What the display hardware reads (the page tables of the current mapping). */
 const KhdaysVramPages *khdays_vram_pages(void);
 

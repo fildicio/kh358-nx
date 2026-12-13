@@ -466,6 +466,9 @@ typedef struct {
                              composed only in the 8 x 8 tiles the picture's shapes read (shown2d.h), not the whole
                              lower screen; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as
                              before (the whole screen) */
+    int hitch_vram;       /* hitch_vram (HITCHVRAM): a VRAMCNT remap (texture uploads' bank moves) leaves out the
+                             clears and the copies whose result is byte for byte the same (runtime/core/vram.c);
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

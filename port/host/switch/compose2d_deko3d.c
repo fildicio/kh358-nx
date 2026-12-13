@@ -102,6 +102,8 @@ static int rows_on(void)
 static unsigned probe_turn;
 /* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
 static unsigned lever_turn;
+extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's */
+void khdays_vram_remap_stats(unsigned long long out[7], int reset); /* runtime/core/vram.c's (its header pulls hal.h) */
 
 static int fast_on(void)
 {
@@ -4822,6 +4824,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                                 : 0.0);
                 gpu_dirty3d_n = gpu_dirty3d_whole = gpu_dirty3d_area = 0u;
             }
+            {
+                /* HITCHVRAM's census, always counted: the VRAM remaps of the last 300 frames */
+                unsigned long long vs[7];
+                khdays_vram_remap_stats(vs, 1);
+                log_present("vram remaps: %llu (%llu banks moved), saved %llu KB, cleared %llu KB, loaded %llu KB, "
+                            "left out %llu KB, %.2f ms",
+                            vs[0], vs[1], vs[2] / 1024, vs[3] / 1024, vs[4] / 1024, vs[5] / 1024,
+                            (double)vs[6] / 1e6);
+            }
             for (int e = 0; e < 2; ++e) {
                 /* gpu2d_scroll: what this window's composes changed (the finer census, always counted),
                  * and how many the shift-and-strips took in place of the whole compose */
@@ -4868,6 +4879,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_slim_anim == 2 || /* and for PICSLIM's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_raster == 2 || /* and for PICRASTER's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
+                khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
@@ -5084,6 +5096,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("gpu2d_partial_b ab: %s (the window that just ran; on = engine B's pieces "
                             "window held back, the whole screen)",
                             partial_b_hold() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->hitch_vram == 2) {
+                khdays_hitch_vram_on = (int)(lever_turn & 1u); /* HITCHVRAM: the next window's mode */
+                log_present("hitch_vram ab: %s (the window that just ran; on = the VRAM remaps left out the "
+                            "clears and copies that cannot change a byte)",
+                            khdays_hitch_vram_on ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_blocky == 2) {
                 khdays_ui_blocky = gpu2d_blocky_on(); /* BLOCKY: the next turn's records */

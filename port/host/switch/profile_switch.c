@@ -11,6 +11,7 @@
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
 void khdays_display_set_hud_slow_every(int every);
+extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's (its header pulls hal.h); ab: compose2d's turn sets it */
 extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pulls the runtime's types) */ /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
@@ -238,6 +239,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* hud_slow_every: the not-live HUD pictures drawn every frame, as before (HUDSLOW) */
     0,   /* gpu2d_blocky: every element pixel composed place by place, as before (BLOCKY) */
     0,   /* gpu2d_shown: engine B's whole screen composed, until the Switch times the shown tiles (ONESCREEN) */
+    0,   /* hitch_vram: every VRAM remap saves, clears and loads in full, until the Switch times the saving (HITCHVRAM) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -489,6 +491,7 @@ static const char settings_default_file[] =
     "cpu2 = off            # on (CPU2): the mission panel marks the text collect only when its picture can still change (its inputs moved, its clip plays, its outro closes), so unchanged frames replay the collect instead of redoing it; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line; off: as before (marked every frame)\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
    "gpu2d_shown = off      # on (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen engine B's 2D is composed only in the 8 x 8 dot tiles the picture's shapes read (their source rectangles, a dot wider each side), not the whole lower screen; a change in that tile set composes it whole once; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's gpu2d_shown line; off: as before\n"
+    "hitch_vram = off      # on (HITCHVRAM): a VRAM bank remap (the texture uploads' LCDC swaps) skips the clears and copies whose result is byte for byte the same -- a bank whose window stays put is not cleared and refilled, a cleared window the next load overwrites is not cleared first; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_vram line; off: as before. The log's vram remaps line counts the remaps either way\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "autosave = on          # on: after a cleared mission the camp writes file 99 (the autosave); off: only your own saves\n"
@@ -1116,6 +1119,13 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_shown);
         }
+    } else if (strcasecmp(key, "hitch_vram") == 0) { /* HITCHVRAM */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_vram = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_vram);
+        }
+        khdays_hitch_vram_on = settings.hitch_vram == 1; /* ab: compose2d's turn sets it */
     } else if (strcasecmp(key, "gpu3d_trim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu3d_trim = 2;

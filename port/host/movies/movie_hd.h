@@ -26,6 +26,13 @@ int khdays_hd_open(const char *path, KhdaysHdInfo *info, char *why, size_t size)
  * as if the file began and ended there; its clock reads the file's own time. */
 int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInfo *info, char *why, size_t size);
 
+/* hitch_io (the Switch's): khdays_hd_open_part split so the caller need not wait. _begin closes the
+ * video before and starts the opening (1, or 0 with `why`); _poll then answers 0 while it is still
+ * opening, 1 when it is open (as khdays_hd_open_part returned 1, `info` filled), -1 when it could not
+ * be (`why` filled, the video closed). Only the Switch's host (movie_hd_switch.c) has them. */
+int khdays_hd_open_begin(const char *path, double from, double until, char *why, size_t size);
+int khdays_hd_open_poll(KhdaysHdInfo *info, char *why, size_t size);
+
 /* Fades for the next video opened only: in from black and silence over `in` seconds, out over the
  * last `out` seconds (of its part); 0 for none. */
 void khdays_hd_fades(double in, double out);

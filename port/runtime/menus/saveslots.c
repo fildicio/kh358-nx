@@ -1,6 +1,7 @@
 /* The save files beyond the DS's three (saveslots.h). */
 #include "saveslots.h"
 
+#include "../core/savequeue.h"
 #include "../core/session_log.h"
 #include "../core/sha1.h"
 #include "../../host/app/files.h"
@@ -16,6 +17,7 @@
 static u8 *chip;
 static u32 chip_size;
 static char folder[256];
+static char attached_folder[256]; /* the folder the files were read from ("" before the first attach) */
 static int port_view;
 static int chosen = -1; /* the file game slot 0 was in the port's view, -1 before one */
 static int page = -1;   /* the page view's first file, -1 when it is not on */
@@ -50,6 +52,7 @@ static void read_file(int f)
 {
     char path[320];
     long read;
+    khdays_save_sync(); /* hitch_io: a write still queued is the file this reads */
     free(files[f]);
     files[f] = NULL;
     changed[f] = 0;
@@ -58,6 +61,7 @@ static void read_file(int f)
     if (files[f] == NULL) {
         return;
     }
+    ++khdays_hitch_slot_read;
     read = khdays_host_read_file(path, files[f], KHDAYS_SLOT_BYTES);
     if (read <= 0) {
         free(files[f]);
@@ -80,8 +84,16 @@ void khdays_slots_attach(u8 *bytes, u32 size, const char *where)
     memset(blank, 0, 0x20);
     memset(blank + KHDAYS_SLOT_COPY, 0, 0x20);
     for (int f = 0; f < PORT_FILES; ++f) {
+        /* hitch_io: the card is read once. This module is the only writer of these files, and what it
+         * holds is what it wrote (or read); only a file the game changed and did not commit is read
+         * again, as before (the revert), so the picture of the slots is the same */
+        if (khdays_hitch_io == 1 && attached_folder[0] != '\0' && strcmp(attached_folder, folder) == 0 && !changed[f]) {
+            ++khdays_hitch_slot_cached;
+            continue;
+        }
         read_file(f);
     }
+    snprintf(attached_folder, sizeof(attached_folder), "%s", folder);
     for (int g = 0; g < KHDAYS_GAME_SLOTS; ++g) {
         view[g] = g;
     }
@@ -166,7 +178,7 @@ int khdays_slots_commit(void)
             continue;
         }
         file_path(f + KHDAYS_GAME_SLOTS, path, sizeof(path));
-        if (khdays_host_write_file_atomic(path, files[f], KHDAYS_SLOT_BYTES)) {
+        if (khdays_save_write(path, files[f], KHDAYS_SLOT_BYTES)) { /* hitch_io: queued (a copy) */
             changed[f] = 0;
             khdays_log("save files: %s written whole", path);
         } else {

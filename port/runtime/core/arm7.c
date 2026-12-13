@@ -7,6 +7,7 @@
 #include "io.h"
 #include "pxi.h"
 #include "runtime.h"
+#include "savequeue.h"
 #include "session_log.h"
 #include "window.h"
 #include "../sound/sound_bridge.h"
@@ -343,6 +344,7 @@ static void backup_identify(u32 type)
     }
     /* never written: the chip as it leaves the factory, all ones */
     memset(backup, 0xff, backup_size);
+    khdays_save_sync(); /* hitch_io: a write still queued is the file this reads */
     read = khdays_host_read_file(SAVE_FILE, backup, backup_size);
     backup_extent = read > 0 ? (u32)read : 0;
     /* the format half saved: its signature's write was, its slot heads' were not (the Switch's
@@ -387,7 +389,7 @@ int khdays_backup_commit(void)
         return 1;
     }
     start = khdays_clock_cycles();
-    ok = khdays_host_write_file_atomic(SAVE_FILE, backup, backup_extent);
+    ok = khdays_save_write(SAVE_FILE, backup, backup_extent); /* hitch_io: queued, the backup the game reads is whole already */
     if (!ok) {
         fprintf(stderr, "arm7: %s could not be written; the game is told its save failed\n", SAVE_FILE);
         fflush(stderr);

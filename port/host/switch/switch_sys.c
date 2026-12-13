@@ -638,6 +638,24 @@ void *khdays_switch_sys_event_create(void)
     return khdays_switch_event_create(0);
 }
 
+/* HITCH_IO: a save queued (runtime/core/savequeue.c) reaches the card before the console takes the
+ * focus (the home menu, a sleep: the process may be closed from there and never run again). libnx
+ * calls the hook on the thread of appletMainLoop (the window's) at each focus change. */
+void khdays_save_sync(void);
+static AppletHookCookie save_hook;
+static void save_focus_hook(AppletHookType type, void *param)
+{
+    (void)param;
+    if (type == AppletHookType_OnFocusState && appletGetFocusState() != AppletFocusState_InFocus) {
+        khdays_save_sync();
+    }
+}
+
+void khdays_switch_sys_save_hooks(void)
+{
+    appletHook(&save_hook, save_focus_hook, NULL);
+}
+
 /* The console's word on whether the game goes on (libnx's appletMainLoop): 0 once it asked the
  * application to leave -- the home menu's close, the power menu's turn-off -- which is the
  * application's to honour; a thread of its own that never comes back to its frame cannot. */

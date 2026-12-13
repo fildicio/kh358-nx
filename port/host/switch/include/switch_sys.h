@@ -466,6 +466,9 @@ typedef struct {
                              composed only in the 8 x 8 tiles the picture's shapes read (shown2d.h), not the whole
                              lower screen; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as
                              before (the whole screen) */
+    int hitch_io;         /* hitch_io (HITCH_IO): the save's file written by a writer thread (runtime/core/savequeue.c)
+                             and a scene's first HD video opened while the game fades, not waited for; ab: on and
+                             off in turn every 300 frames (lever_turn's bit 0); 0: as before (both on the game's thread) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */
@@ -476,6 +479,8 @@ void khdays_switch_sys_log_clocks(void);
  * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
 void khdays_switch_sys_load_boost_init(void);
 void khdays_switch_sys_load_boost_poll(void);
+/* HITCH_IO: the queued save's file flushed to the card when the console takes the focus (applet hook) */
+void khdays_switch_sys_save_hooks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

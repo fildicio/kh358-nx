@@ -407,6 +407,7 @@ add_executable(khdays_nro
     $<TARGET_OBJECTS:khdays-mobiclip>
     # runtime: the DS's hardware and firmware, the port's own game side
     ../runtime/core/arm7.c
+    ../runtime/core/savequeue.c
     ../runtime/core/pxi.c
     ../runtime/core/boot.c
     ../runtime/core/card.c

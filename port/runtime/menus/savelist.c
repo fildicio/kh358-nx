@@ -435,14 +435,13 @@ static void move_cursor(u16 buttons, u32 repeat, int rows_in)
 
 /* ---- The title's list ------------------------------------------------------------------------ */
 
-static u16 title_buttons(u32 ctx, u16 buttons)
+/* The list's own state when its context is first seen (its cursor's start, its rows made), and the
+ * rows again after a file changes. The frame's publish (khdays_savelist_frame_done) runs this too:
+ * the picture of the step the list is created in already shows the game's own list, so the page
+ * drawn over that picture must have its rows (title-load-flash). */
+static void title_start(u32 ctx)
 {
     const int state = (int)rd32(ctx + STATE);
-    const u16 pressed = (u16)(buttons & ~held);
-    const int guest = (*(volatile u8 *)KHDAYS_W(ctx + GUEST_SHOWN)) != 0;
-    const int rows_in = KHDAYS_SLOT_COUNT + (guest ? 1 : 0);
-    const u32 title = title_context();
-    u16 give = 0;
     if (active != KHDAYS_SAVELIST_LOAD) {
         active = KHDAYS_SAVELIST_LOAD;
         cursor = khdays_slots_shown();
@@ -453,6 +452,17 @@ static u16 title_buttons(u32 ctx, u16 buttons)
     } else if (state == 2 && khdays_slots_generation() != rows_generation) {
         make_rows(&title_counting); /* a file deleted */
     }
+}
+
+static u16 title_buttons(u32 ctx, u16 buttons)
+{
+    const int state = (int)rd32(ctx + STATE);
+    const u16 pressed = (u16)(buttons & ~held);
+    const int guest = (*(volatile u8 *)KHDAYS_W(ctx + GUEST_SHOWN)) != 0;
+    const int rows_in = KHDAYS_SLOT_COUNT + (guest ? 1 : 0);
+    const u32 title = title_context();
+    u16 give = 0;
+    title_start(ctx);
     if (state != 2 || (short)rd32(ctx + CARD_ERROR) != 0) {
         /* the game's questions, its reading and deleting, its fades: its buttons */
         handed = 0;
@@ -1071,6 +1081,36 @@ int khdays_savelist_title_load_page(void)
     return v.screen == KHDAYS_SAVELIST_SAVE; /* the wrong list takes the present: tools/tests catches it */
 #else
     return v.screen == KHDAYS_SAVELIST_LOAD;
+#endif
+}
+
+/* The game's frame is done and its picture goes to the window (window_switch.c's
+ * khdays_host_frame_publish): the view published here, at the end of the step whose update ran,
+ * matches the picture being mailed. The pad sample's publish (khdays_savelist_buttons) is the
+ * step's start -- a game frame early: the frame that creates the title's list is presented with the
+ * view still NONE and the game's own DS list slips through before the page (title-load-flash). The
+ * same edge clears the view when the list is gone (only the page's own: the camp's save keeps the
+ * pad sample's cadence), so the page leaves with the picture that replaces the list. Nothing runs
+ * when the list's pieces are not there (hd_save_list off, ab's off turns): as before. */
+void khdays_savelist_frame_done(void)
+{
+#ifdef FLASH_SABOTAGE
+    return; /* the flash back: the view only at the pad sample, a game frame late (tools/tests) */
+#else
+    KhdaysSaveView v;
+    const u32 title = title_list();
+    if (!khdays_savelist_available(language())) {
+        return; /* off (the setting, ab's off turns): nothing runs here, as before */
+    }
+    if (title == 0) {
+        khdays_savelist_view(&v);
+        if (v.screen == KHDAYS_SAVELIST_LOAD) {
+            publish(0, 0);
+        }
+        return;
+    }
+    title_start(title);
+    publish(title, 0);
 #endif
 }
 

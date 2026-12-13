@@ -560,7 +560,17 @@ static void fake_game(u16 out)
         unsigned state = r32(CTX_TITLE + T_STATE);
         const int guest = *(volatile unsigned char *)KHDAYS_W(CTX_TITLE + T_GUEST_SHOWN) != 0;
         const unsigned places = guest ? 4u : 3u;
-        if (state == 2u) {
+        if (r32(KHDAYS_DS_data_ov000_0205ac24) == 0) {
+            /* the title's own menu, its list not open (Ov000_LoadScreenInit not run yet): A on
+             * "Load Game" opens the game's own list, its first state the fade out -- from this
+             * frame its DS list is what the picture holds */
+            if (out & KHDAYS_KEY_A) {
+                w32(KHDAYS_DS_data_ov000_0205ac24, CTX_TITLE);
+                w32(CTX_TITLE + T_STATE, 0u);
+            }
+        } else if (state == 0u || state == 1u) {
+            w32(CTX_TITLE + T_STATE, state + 1u); /* the fade out, the fade in */
+        } else if (state == 2u) {
             if (out & KHDAYS_KEY_UP) {
                 w32(CTX_TITLE + T_PAGE, (r32(CTX_TITLE + T_PAGE) + places - 1u) % places);
             }
@@ -572,6 +582,9 @@ static void fake_game(u16 out)
             }
             if (out & KHDAYS_KEY_X) {
                 w32(CTX_TITLE + T_STATE, 5u); /* its delete question */
+            }
+            if (out & KHDAYS_KEY_B) {
+                w32(CTX_TITLE + T_STATE, 7u); /* leaving: its list still drawn while it fades */
             }
         } else if (state == 3u) {
             if (out & KHDAYS_KEY_A) {
@@ -595,6 +608,11 @@ static void fake_game(u16 out)
             }
         } else if (state == 6u) {
             w32(CTX_TITLE + T_STATE, 2u);
+        } else if (state == 7u) {
+            w32(CTX_TITLE + T_STATE, 8u); /* done */
+        } else if (state == 8u) {
+            /* the screen closed: the title's menu draws from this frame (the context freed) */
+            w32(KHDAYS_DS_data_ov000_0205ac24, 0u);
         }
     } else if (mode == MODE_CAMP) {
         const int phase = (int)r32(MENU_CAMP + M_PHASE);
@@ -633,6 +651,7 @@ static void fake_game(u16 out)
 
 static int last_cursor = -999;
 static int last_draw = -1; /* who draws the list this frame (khdays_savelist_title_load_page) */
+static int draw_each;      /* the flash scenarios: who draws logged every frame, not just on change */
 
 static void frame(u16 buttons)
 {
@@ -646,15 +665,6 @@ static void frame(u16 buttons)
         }
     } else {
         last_cursor = -999;
-    }
-    {
-        /* the title scenario's visible screen / who draws: draw:page (the port's load page whole
-         * over the present) or draw:game (the port draws nothing: the game's own list) */
-        const int draw = khdays_savelist_title_load_page();
-        if (draw != last_draw) {
-            ev(draw ? "draw:page" : "draw:game");
-            last_draw = draw;
-        }
     }
     if (out != 0) {
         static const char names[] = "abstlrudxyRL";
@@ -672,6 +682,18 @@ static void frame(u16 buttons)
         ev("hand:%s", held);
     }
     fake_game(out);
+    khdays_savelist_frame_done(); /* the game's step is done: the view as the picture just drawn */
+    {
+        /* this frame's picture / who draws: draw:page (the port's load page whole over the
+         * present) or draw:game (the port draws nothing: the game's own list). The present asks
+         * after the frame is done (window_switch.c), so the probe sits here: the flash of the DS
+         * list is a draw:game on a frame whose picture holds that list */
+        const int draw = khdays_savelist_title_load_page();
+        if (draw != last_draw || draw_each) {
+            ev(draw ? "draw:page" : "draw:game");
+            last_draw = draw;
+        }
+    }
     ++vblank;
 }
 
@@ -692,6 +714,7 @@ static void scenario(const char *name)
     events_at = 0;
     last_cursor = -999;
     last_draw = -1;
+    draw_each = 0;
     reset_slots();
     setting_on = 1;
     overhaul = 1;
@@ -703,13 +726,21 @@ static void scenario(const char *name)
 
 /* ---- The scenarios ------------------------------------------------------------------------------ */
 
-static void title_open(unsigned page)
+/* The title scene with its own menu up (no list yet: the game's list's context not written). */
+static void title_menu(void)
 {
     overlay_mask = 1u << 0; /* the title's overlay */
     mode = MODE_TITLE;
     w32(KHDAYS_DS_gSceneCtl + 0x8u, 1u); /* SCENE_CURRENT: TITLE_SCENE */
     w32(KHDAYS_DS_gSceneCtl + 0x0u, 0x02002000u);
     w32(0x02002000u + 0x20u, TITLE_CTX); /* OBJECT_HEAP: the title's own context */
+    w32(KHDAYS_DS_data_ov000_0205ac24, 0u);
+}
+
+/* The title's list open on its files (state 2). */
+static void title_open(unsigned page)
+{
+    title_menu();
     w32(KHDAYS_DS_data_ov000_0205ac24, CTX_TITLE);
     w32(CTX_TITLE + T_STATE, 2u);
     w32(CTX_TITLE + T_PAGE, page);
@@ -844,6 +875,45 @@ static void test_flip(void)
     same("played:-1 view:1 cur:0 draw:page page:0 draw:game draw:page cur:1", "the ab flip between the two lists");
 }
 
+/* The flash (docs/ai-tasks/title-load-flash.md): the game opens its list in the middle of a frame
+ * (its update, after the pad sample) and draws its DS list that very frame -- the page must already
+ * draw over that picture. A draw:game on a frame whose picture holds the game's list is the flash;
+ * the sabotage build (khdays_savelist_frame_done a no-op) is exactly that and must be caught. */
+static void test_title_flash(void)
+{
+    scenario("title flash");
+    set_field(states[0], 0, 9, 3); /* file 1: day 3 (a save) */
+    fstate[0] = KHDAYS_SLOT_SAVED;
+    title_menu();
+    draw_each = 1;
+    frame(0);            /* the title's own menu: the game draws */
+    press(KHDAYS_KEY_A); /* the game opens its list (its fade out): its DS list is drawn THIS frame */
+    frame(0);            /* its fade in */
+    frame(0);            /* the files */
+    draw_each = 0;
+    same("played:-1 view:1 draw:game hand:a draw:page cur:0 draw:page draw:page draw:page",
+         "the list's first frame is the page's, never the DS list");
+}
+
+/* Its mirror: the page holds while the game's own list still draws (its leaving states 7 and 8) and
+ * leaves the frame the title's menu draws again -- no frame of the DS list when the page closes,
+ * and no page over the menu. */
+static void test_title_close(void)
+{
+    scenario("title close");
+    set_field(states[0], 0, 9, 3);
+    fstate[0] = KHDAYS_SLOT_SAVED;
+    title_open(0);
+    draw_each = 1;
+    frame(0);            /* the list on its files: the page */
+    press(KHDAYS_KEY_B); /* the game leaves (7, 8): its list still drawn while it fades */
+    frame(0);            /* the screen closes: the title's menu draws from this frame */
+    frame(0);
+    draw_each = 0;
+    same("played:-1 view:1 cur:0 draw:page hand:b draw:page draw:page draw:game draw:game",
+         "the page leaves with the picture that replaces the list");
+}
+
 int main(void)
 {
     khdays_window = (unsigned char *)calloc(1, 0x02500000u);
@@ -862,10 +932,13 @@ int main(void)
     test_pages();
     test_guard();
     test_flip();
+    test_title_flash();
+    test_title_close();
     if (failures != 0) {
         fprintf(stderr, "savelist_test: %d FAILURES\n", failures);
         return 1;
     }
-    printf("savelist_test: PASS (cursor, paging, slot choose, delete, guest, camp save, guard, flip)\n");
+    printf("savelist_test: PASS (cursor, paging, slot choose, delete, guest, camp save, guard, flip, "
+           "title flash)\n");
     return 0;
 }

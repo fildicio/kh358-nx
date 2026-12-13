@@ -10,7 +10,7 @@
 
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
-#include "../../runtime/display/display.h" /* HUDSLOW: khdays_display_set_hud_slow_every */
+void khdays_display_set_hud_slow_every(int every); /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
 #include <stdlib.h>

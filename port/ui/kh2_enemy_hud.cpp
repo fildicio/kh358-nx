@@ -17,6 +17,7 @@ extern "C" {
 #include "../host/screens/ui_text.h"
 int khdays_settings_game_language(void);
 int khdays_overlay_loaded(int);
+int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
 }
 #include <algorithm>
 #include <cmath>
@@ -36,6 +37,11 @@ KhdaysSequenceImage program{};
 bool tried = false, valid = false, reference = true;
 unsigned previous_frame = 0, previous_context = 0;
 int atlas = -1, image = -1, width = 0, height = 0, image_scale = 0;
+/* UIFIXES's mark gate: the frame the gauge's clips stop moving at (kh2_enemy_gauge.cpp's timeline()
+ * clamps a loop==1 clip at its end-1), and whether one of them loops -- its picture then cycles with
+ * sample.frame and never settles. */
+float gauge_moving = 0;
+bool gauge_cycles = false;
 constexpr unsigned context_address = 0x0207f618; // Ov002_InitGaugeScene.
 unsigned word(unsigned at)
 {
@@ -69,6 +75,19 @@ void load()
         // Validate every clip, including a depleted tank and both sides of a partial initial bar.
         gauge::evaluate_enemy_gauge(asset->sequence, {250, 375, 375, 250, 0, 0}, config.style);
         gauge::evaluate_enemy_gauge(asset->sequence, {375, 375, 375, 250, 0, 100}, config.style);
+        /* UIFIXES: when this gauge's own picture stops moving (the mark gate's) */
+        gauge_cycles = false;
+        gauge_moving = 0;
+        for (const std::size_t clip : {config.style.background, config.style.preview, config.style.bar_background,
+                                       config.style.cap, config.style.fill, config.style.tank_full,
+                                       config.style.tank_empty}) {
+            if (asset->sequence.clips.at(clip).loop != 1) {
+                gauge_cycles = true;
+                continue;
+            }
+            const float end = float(khdays::assets::kh2::sequence_frame_count(asset->sequence, clip));
+            gauge_moving = end > gauge_moving ? end : gauge_moving;
+        }
         texels.resize(asset->texture.rgba.size() / 4);
         std::memcpy(texels.data(), asset->texture.rgba.data(), asset->texture.rgba.size());
         atlas = khdays_textures_add_info("kh2:enemy:atlas", asset->texture.width, asset->texture.height, texels.data(),
@@ -87,6 +106,7 @@ extern "C" void khdays_ui_kh2_enemy_frame(unsigned frame)
 {
     load();
     const bool was = valid;
+    bool reset_seen = false; /* UIFIXES's mark gate: a reset redraws even with the same numbers */
     valid = false;
     if (khdays_hud_setting(KHDAYS_OPT_ENEMY_HP) && khdays_textures_hd() && asset &&
         khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_ON && khdays_overlay_loaded(2) && khdays_link_scene(nullptr) == 2) {
@@ -102,6 +122,7 @@ extern "C" void khdays_ui_kh2_enemy_frame(unsigned frame)
                                    maximum != sample.max_hp || capacity != sample.bar_capacity ||
                                    (hp != sample.hp && !word(context + 0x144) && !word(context + 0x160) &&
                                     half(context + 0x12e) == target && half(context + 0x14a) == target);
+                reset_seen = reset_seen || reset;
                 if (reset) {
                     sample = {hp, maximum, hp, capacity, 0, 100};
                 } else {
@@ -121,10 +142,28 @@ extern "C" void khdays_ui_kh2_enemy_frame(unsigned frame)
             }
         }
     }
-    if (was || valid) {
+    if (was || valid)
         khdays_ui_changed();
+    /* KHDAYS_UI_ALIKE: the mark fires only when what its draw reads changed (UIFIXES; off or
+     * tutorial/movie, today's every frame): the sample's numbers or a reset's jump, or the gauge still
+     * moving -- its damage flash under 100, its ghost bar out, or sample.frame before its clips settle. */
+    static int marked[5] = {-1, -1, -1, -1, -1};
+    const int now[5] = {valid, valid ? int(sample.hp) : 0, valid ? int(sample.max_hp) : 0,
+                        valid ? sample.bar_capacity : 0, valid ? int(sample.previous_hp) : 0};
+    int changed = reset_seen;
+    for (int i = 0; i < 5; ++i)
+        changed |= now[i] != marked[i];
+    int animating = valid && !khdays_link_paused() &&
+                    (sample.previous_hp > sample.hp || sample.damage_frame < 100.0f || gauge_cycles ||
+                     sample.frame < gauge_moving);
+#ifdef UI_FIXES_SABOTAGE
+    /* the sabotage: the moving gauge ignored -- a damage flash never marks */
+    animating = 0;
+#endif
+    if (khdays_switch_ui_fixes_on() ? (changed || animating) : (was || valid))
         khdays_ui_part_mark(KHDAYS_UI_HUD);
-    }
+    for (int i = 0; i < 5; ++i)
+        marked[i] = now[i];
     previous_frame = frame;
 }
 

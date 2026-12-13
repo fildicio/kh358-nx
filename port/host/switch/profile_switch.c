@@ -215,6 +215,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* arm7_fast_reply: the sound command lists run at the driver's periodic tick, as before */
     0,   /* cpu_trim: the per-frame CPU kept as it is until the Switch times the kept pictures and waits (CPU_TRIM) */
     0,   /* hd_save_list: the game's own lists page through the files as before; the port's list behind the setting */
+    0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -446,6 +447,7 @@ static const char settings_default_file[] =
     "frame_skip = off       # on: a game step whose VBlank comes while the frame before is still being drawn or presented steps anyway and its picture is dropped (the next capture shows it instead), so in busy scenes the game's time follows the console's instead of slowing with the picture; ab: on and off in turn every 300 frames, each counted in the log's frameskip line; off: as before\n"
     "frame_skip_max = 2     # frame_skip's cap: never more than this many pictures dropped in a row, so the screen always updates and the picture trails the game by at most this many steps (1-8)\n"
     "arm7_fast_reply = off  # on: a sound command list the game sends runs in the sound driver at once (the wake word 0's own run) instead of waiting for the driver's periodic tick up to 5.21 ms later, so the command's result reaches the game when it is sent; the tick's sequencer and channel steps are unchanged (sound timing as before, commands landing sooner); ab: on and off in turn every 300 frames, each counted in the log's arm7 line; off: as before\n"
+    "ui_fixes = off         # on (UIFIXES): the text hitch and the heart counter's lag fixed -- an identical font reload keeps its parsed glyphs and canvases instead of rebuilding them (same bytes, same picture), and a 3D sequence whose quads changed redraws just those quads' rows instead of the whole canvas; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's ui_fixes line; off: as before, every reload reparsed and every change drawn whole\n"
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
@@ -907,6 +909,12 @@ static void read_setting(const char *key, char *value)
             settings.arm7_fast_reply = 2;
         } else {
             read_switch(key, value, &settings.arm7_fast_reply);
+        }
+    } else if (strcasecmp(key, "ui_fixes") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.ui_fixes = 2;
+        } else {
+            read_switch(key, value, &settings.ui_fixes);
         }
     } else if (strcasecmp(key, "gpu2d_empty") == 0) {
         if (strcasecmp(value, "ab") == 0) {

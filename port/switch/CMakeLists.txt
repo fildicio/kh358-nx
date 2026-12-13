@@ -699,6 +699,7 @@ add_executable(khdays_nro
     ../host/switch/overlap_switch.c     # gpu_overlap's rule: what the picture in flight reads
     ../host/switch/onescreen_switch.c
     ../host/switch/bench_switch.c
+    ../host/switch/seq_memo.c         # the sequence programs' partial redraws' memory (UIFIXES): 2D and 3D alike
     ../host/switch/sequence_switch.c
     ../host/switch/sound_output_switch.c
     ../host/switch/menu_cue_mix.c

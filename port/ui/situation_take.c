@@ -174,6 +174,9 @@ static void trace_change(const char *name, uint64_t was, uint64_t now, uint32_t 
     }
 }
 
+/* The last take's tutorial/movie answer (the getter below): kept here so the fill can record it. */
+static int tutorial_or_movie;
+
 void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
 {
     memset(in, 0, sizeof(*in));
@@ -302,4 +305,13 @@ void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
         }
         traced = *in;
     }
+    tutorial_or_movie = in->tutorial != 0 || in->movie != 0;
+}
+
+/* UIFIXES: the tutorial's panel and a movie keep today's UI behaviour (evidence/TASK.md's ghost
+ * lesson). The ui_fixes lever asks this before any fix runs (compose2d_deko3d.c's
+ * khdays_switch_ui_fixes_on); a stubbed khdays_situation_take leaves the answer off. */
+int khdays_situation_tutorial_or_movie(void)
+{
+    return tutorial_or_movie;
 }

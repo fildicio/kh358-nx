@@ -663,6 +663,7 @@ add_executable(khdays_nro
     ../ui/pause.cpp
     ../ui/text.c
     ../ui/button_icons.c
+    ../ui/sheet_buttons.c
     ../ui/situation.c
     ../ui/situation_take.c
     ../ui/situation_decide.c

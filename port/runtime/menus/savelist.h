@@ -59,11 +59,12 @@ void khdays_savelist_view(KhdaysSaveView *out);
 int khdays_savelist_available(int language);
 
 /* Whether the title's load list is the port's page to draw whole (the save page's load look,
- * overhaul_camp_screen.c's load_page_draw): 1 only while the state machine holds that list
- * (hd_save_list on and the pieces there -- off, the view is NONE and this is 0: the game's own
- * list, as before). The present asks before it runs the overlay pass over the two screens
- * (present_deko3d.cpp's khdays_present_frame_side); the screen asks before it draws
- * (overhaul_camp_screen.c). */
+ * overhaul_camp_screen.c's load_page_draw): 1 only while the state machine holds that list and
+ * hd_save_list's own turn is on (its `ab` windows: in the off turns the game's own list shows --
+ * the view alone is not enough, the buttons' path skips its publish there). Off entirely the view
+ * is NONE and this is 0: the game's own list, as before. The present asks before it runs the
+ * overlay pass over the two screens (present_deko3d.cpp's khdays_present_frame_side); the screen
+ * asks before it draws (overhaul_camp_screen.c). */
 int khdays_savelist_title_load_page(void);
 
 /* The [save] settings (host/app/profile.h KhdaysSave) for the game's thread: whether the game's own

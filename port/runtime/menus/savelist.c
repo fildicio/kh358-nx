@@ -1058,6 +1058,14 @@ void khdays_savelist_view(KhdaysSaveView *out)
 int khdays_savelist_title_load_page(void)
 {
     KhdaysSaveView v;
+#ifdef KHDAYS_SWITCH
+    /* the off turn of `ab` (khdays_switch_hd_save_list_on is the turn's answer): the game's own
+     * list shows there -- khdays_savelist_buttons skips its publish in those turns, so the view
+     * alone would stay LOAD and the page would never leave */
+    if (!khdays_switch_hd_save_list_on()) {
+        return 0;
+    }
+#endif
     khdays_savelist_view(&v);
 #ifdef TITLELOAD_SABOTAGE
     return v.screen == KHDAYS_SAVELIST_SAVE; /* the wrong list takes the present: tools/tests catches it */

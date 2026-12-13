@@ -2043,6 +2043,62 @@ static uint64_t named_fills_sum(const KhdaysFramePackage *p, int e)
     return sum;
 }
 
+/* LAYERCACHE census (13 Dec, the architect's: does caching whole layers pay?): per engine compose, against the
+ * image last composed (made[e]), which parts' inputs are EXACTLY unchanged -- the same version counters
+ * engine_same reads, per part instead of per screen. A layer is "still" when its own description words, the
+ * mosaic word, the engine's layer memory pages (plain and HD map), its extended palettes, the palettes and the
+ * HD tiles' pictures' fills are all unchanged (conservative: any page of the engine's layer memory moving
+ * counts against every layer); "words" counts the layers whose own words held whatever the memory did (the
+ * upper bound finer page tracking could reach). Sprites and elements are a group each. Counted only, never
+ * acted on: the line `layer census` each 300 composes. */
+static uint32_t lc_composes, lc_layers, lc_still, lc_words, lc_sprites_still, lc_elements_still, lc_elements_on;
+static void layer_census(const KhdaysFramePackage *p, int e, uint32_t bytes, int scale)
+{
+    const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
+    const int shape_ok = made[e].valid && made[e].scale == scale && made[e].bytes == bytes;
+    int bg_mem = shape_ok, obj_mem = shape_ok;
+    ++lc_composes;
+    for (int k = 0; k < 5 && shape_ok; ++k) {
+        const int a = engine_areas[e][k];
+        if (a == VRAM) {
+            continue; /* the 3D's and the bitmaps' banks: not the text layers' */
+        }
+        for (int n = 0; n < area[a].pages; ++n) {
+            const int pg = area[a].first + n;
+            const int moved = made[e].pages[pg] != p->mem2d_version[pg] ||
+                              (a <= BOBJ && made[e].hd_pages[pg] != p->hd2d_version[pg]);
+            if (moved && (k == 0 || k == 2)) {
+                bg_mem = 0; /* the layers' memory or their extended palettes */
+            } else if (moved) {
+                obj_mem = 0; /* the sprites' memory or theirs */
+            }
+        }
+    }
+    const int palettes = shape_ok && memcmp(made[e].desc + KHDAYS_DESC_WORDS * 4u, built + KHDAYS_DESC_WORDS * 4u,
+                                            0x400u) == 0;
+    const int hd_ok = shape_ok && made[e].hd_layout == khdays_hd_nx_layout() &&
+                      made[e].named_fills_sum == named_fills_sum(p, e);
+    const int mosaic = shape_ok && was[KD_MOSAIC] == now[KD_MOSAIC];
+    for (int b = 0; b < 4; ++b) {
+        if (((now[KD_FLAGS] >> (KDF_BG_ON_SHIFT + b)) & 1u) == 0u) {
+            continue; /* not shown */
+        }
+        ++lc_layers;
+        const int words = shape_ok && memcmp(was + KD_LAYERS + b * KD_LAYER_WORDS, now + KD_LAYERS + b * KD_LAYER_WORDS,
+                                             KD_LAYER_WORDS * 4u) == 0;
+        lc_words += (uint32_t)words;
+        lc_still += (uint32_t)(words && bg_mem && palettes && hd_ok && mosaic);
+    }
+    lc_sprites_still += (uint32_t)(shape_ok && obj_mem && palettes &&
+                                   memcmp(was + KD_SPRITES, now + KD_SPRITES, 128u * KD_SPRITE_WORDS * 4u) == 0);
+    if (now[KD_ELEMENTS] != 0u) {
+        ++lc_elements_on;
+        lc_elements_still += (uint32_t)(shape_ok && bytes > DESC_BYTES && made[e].hd_fills == elements_fills(p, e) &&
+                                        made[e].hd_layout == khdays_hd_nx_layout() &&
+                                        memcmp(made[e].desc + DESC_BYTES, built + DESC_BYTES, bytes - DESC_BYTES) == 0);
+    }
+}
+
 static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
 {
     static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
@@ -2519,6 +2575,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             slice_give_up(1);
             return 0; /* more elements than the room: the CPU composes this frame */
         }
+        layer_census(p, e, desc_bytes[e], scale); /* LAYERCACHE: counted only */
         /* RASTER2D: the step-1 gate's census asked of every engine's frame (PLAN2: evaluated even
          * with gpu2d_raster = off -- the gate is evaluated, the draws are not) */
         {
@@ -4601,6 +4658,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         r2d_refused[KHR2D_REF_SPRITE], r2d_refused[KHR2D_REF_HD], r2d_refused[KHR2D_REF_OTHER]);
             r2d_frames = r2d_taken = 0u;
             memset(r2d_refused, 0, sizeof(r2d_refused));
+            /* LAYERCACHE census (layer_census): how much of each compose a per-layer cache could reuse */
+            log_present("layer census: %u composes, layers shown %u: still %u (%.0f%%), own words held %u (%.0f%%); "
+                        "sprites still %u (%.0f%%); elements on %u, still %u (%.0f%%)",
+                        lc_composes, lc_layers, lc_still, lc_layers ? 100.0 * lc_still / lc_layers : 0.0, lc_words,
+                        lc_layers ? 100.0 * lc_words / lc_layers : 0.0, lc_sprites_still,
+                        lc_composes ? 100.0 * lc_sprites_still / lc_composes : 0.0, lc_elements_on, lc_elements_still,
+                        lc_elements_on ? 100.0 * lc_elements_still / lc_elements_on : 0.0);
+            lc_composes = lc_layers = lc_still = lc_words = lc_sprites_still = lc_elements_still = lc_elements_on = 0u;
             memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {

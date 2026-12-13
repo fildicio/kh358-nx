@@ -19,6 +19,9 @@ typedef int32_t s32;
 #include "unpack_cache.h"
 #include LZ_INC
 
+/* the decoder as it was before the cache (base commit's sdk_mi.c, built apart: unpack_cache_base.c) */
+s32 base_func_02004484(MIUncompContextLZ *context, const u8 *data, u32 len);
+
 static uint64_t rng_state = 88172645463325252ull;
 static uint32_t rnd(void)
 {
@@ -163,8 +166,8 @@ static int fails;
     } while (0)
 
 typedef struct {
-    u8 *buf, *ref_buf;
-    MIUncompContextLZ ref, tst;
+    u8 *buf, *ref_buf, *base_buf;
+    MIUncompContextLZ ref, tst, base;
     size_t pos;
     u32 size;
     int done;
@@ -176,12 +179,13 @@ static void run_init(Run *r, u32 size, int ex, u32 seed)
     size_t total = PAD + (size_t)size + SLACK;
     r->buf = (u8 *)malloc(total);
     r->ref_buf = (u8 *)malloc(total);
+    r->base_buf = (u8 *)malloc(total);
     uint64_t g = 0x9E3779B97F4A7C15ull * (seed + 1);
     for (size_t i = 0; i < total; ++i) {
         g ^= g << 13;
         g ^= g >> 7;
         g ^= g << 17;
-        r->buf[i] = r->ref_buf[i] = (u8)(g >> 24);
+        r->buf[i] = r->ref_buf[i] = r->base_buf[i] = (u8)(g >> 24);
     }
     memset(&r->ref, 0, sizeof(r->ref));
     r->ref.destp = r->ref_buf + PAD;
@@ -190,6 +194,8 @@ static void run_init(Run *r, u32 size, int ex, u32 seed)
     r->ref.exFormat = (u8)ex;
     r->tst = r->ref;
     r->tst.destp = r->buf + PAD;
+    r->base = r->ref;
+    r->base.destp = r->base_buf + PAD;
     r->pos = 0;
     r->size = size;
     r->done = 0;
@@ -210,7 +216,13 @@ static void feed(Run *r, const u8 *data, u32 len, int serial)
     memcpy(copy, data, len);
     s32 a = lz_feed(&r->ref, copy, len);
     s32 b = func_02004484(&r->tst, copy, len);
+    s32 c = base_func_02004484(&r->base, copy, len);
     free(copy);
+    if (c != b || r->base.destCount != r->tst.destCount || r->base.length != r->tst.length ||
+        r->base.flags != r->tst.flags || r->base.flagIndex != r->tst.flagIndex ||
+        r->base.lengthFlg != r->tst.lengthFlg || r->base.exFormat != r->tst.exFormat ||
+        r->base.destp - r->base_buf != r->tst.destp - r->buf)
+        FAIL("stream %d: the pre-cache decoder and the wrapper differ (result %d vs %d)", serial, (int)c, (int)b);
     if (a != b)
         FAIL("stream %d: result %d vs %d", serial, (int)a, (int)b);
     if (!ctx_equal(r))
@@ -228,8 +240,11 @@ static void run_finish(Run *r, int serial)
             ++i;
         FAIL("stream %d: destination differs at %zu (stream byte %zd) size %u ref %02x tst %02x", serial, i, (ssize_t)i - (ssize_t)PAD, r->size, r->ref_buf[i], r->buf[i]);
     }
+    if (memcmp(r->buf, r->base_buf, total) != 0)
+        FAIL("stream %d: destination differs from the pre-cache decoder's", serial);
     free(r->buf);
     free(r->ref_buf);
+    free(r->base_buf);
 }
 
 static unsigned st_hit, st_dec, st_kept, st_unc, st_ev;

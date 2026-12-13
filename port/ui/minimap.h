@@ -18,6 +18,9 @@ void khdays_minimap_emit(void);
 int khdays_minimap_cell(int engine, int bg, unsigned entry);
 void khdays_minimap_commands(KhdaysSequenceImage *out);
 void khdays_minimap_radar_commands(KhdaysSequenceImage *out);
+/* MAPEVERY (hud_map_every): the icons and the radar drawn again each `every`th frame, the last picture shown
+ * between (1: every frame) */
+void khdays_minimap_set_every(int every);
 #ifdef __cplusplus
 }
 #endif

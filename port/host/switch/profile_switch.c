@@ -9,6 +9,7 @@
 #include "switch_sys.h"
 
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
+#include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -231,6 +232,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
     0,   /* cpu_census: no per-thread CPU census until the user asks (CPU2's measure; default off) */
     0,   /* cpu2: the mission panel marks as before until the Switch times the gate (CPU2's part 2) */
+    1,   /* hud_map_every: the minimap drawn every frame, as before (MAPEVERY) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -1036,6 +1038,9 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_raster);
         }
+    } else if (strcasecmp(key, "hud_map_every") == 0) { /* MAPEVERY */
+        read_number(key, value, 1, 8, &settings.hud_map_every);
+        khdays_minimap_set_every(settings.hud_map_every);
     } else if (strcasecmp(key, "gpu2d_full_every") == 0) {
         read_number(key, value, 1, 256, &settings.gpu2d_full_every);
         khdays_dirty2d_set_full_every((uint32_t)settings.gpu2d_full_every);
@@ -1394,6 +1399,7 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
         log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
+        log_present("settings: hud_map_every=%d", settings.hud_map_every);
         log_present("settings: gpu2d_slice=%s",
                     settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",

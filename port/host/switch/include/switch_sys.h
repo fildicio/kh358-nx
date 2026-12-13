@@ -475,11 +475,6 @@ typedef struct {
     int hitch_text;       /* hitch_text (ui/hitch_text.h): HD text off the game thread's hot path -- painted tiles
                              and font-scope strings cached, the KH2 HUD art decoded ahead on a thread; ab: on and off
                              in turn every 300 frames (lever_turn's bit 0); 0: as before */
-    int unpack_cache;     /* unpack_cache (UNPACK_CACHE, runtime/core/unpack_cache.h): the game's LZ unpacking of a
-                             file's sectors answered from RAM when that exact input was unpacked before (the same
-                             bytes, state and result); ab: on and off in turn every 300 frames (lever_turn's bit 0);
-                             0: as before (every sector decoded) */
-    int unpack_cache_mb;  /* unpack_cache's byte budget in MB (inputs + outputs kept; LRU), 1..512 */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

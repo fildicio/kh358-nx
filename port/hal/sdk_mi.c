@@ -6,7 +6,6 @@
 #include "../runtime/core/io.h"
 #include "../runtime/core/origin.h"
 #include "../runtime/core/runtime.h"
-#include "../runtime/core/unpack_cache.h"
 
 extern unsigned int khdays_ui_text_copy_owner(const void *source, const void *destination, unsigned int size);
 extern void khdays_ui_text_memory_copy(const void *source, void *destination, unsigned int size, unsigned int owner);
@@ -239,11 +238,9 @@ typedef struct {
     u8 padding;
 } MIUncompContextLZ;
 
-static s32 lz_feed(MIUncompContextLZ *context, const u8 *data, u32 len)
+s32 func_02004484(MIUncompContextLZ *context, const u8 *data, u32 len)
 {
     u8 *dest = context->destp;
-    const u8 *const dest_entry = dest;
-    s32 reach = 0; /* how far before this call's first byte a back-reference read (unpack_cache.h) */
     s32 destCount = context->destCount;
     u32 flags = context->flags;
     u32 flagIndex = context->flagIndex;
@@ -313,8 +310,6 @@ l24:
     length >>= 4; /* asr */
     if (length == 0)
         goto l26;
-    if ((s32)offset - (s32)(dest - dest_entry) > reach)
-        reach = (s32)offset - (s32)(dest - dest_entry);
     do {
         const u8 value = *(dest - offset);
         --destCount;
@@ -341,28 +336,5 @@ l29:
     context->length = length;
     context->lengthFlg = (u8)lengthFlg;
     context->exFormat = (u8)exFormat;
-    khdays_unpack_reach(reach);
     return destCount;
-}
-
-/* The game's decoder entry: the unpack cache (unpack_cache.h) answers a chunk it has unpacked before -- the same
- * bytes to the same place, the same state and result -- else lz_feed runs as ever and the cache keeps the call. */
-s32 func_02004484(MIUncompContextLZ *context, const u8 *data, u32 len)
-{
-    u8 *const dest = context->destp;
-    s32 result;
-    if (khdays_unpack_enter(context, dest, data, len, context->destCount, context->flags, context->flagIndex,
-                            context->length, context->lengthFlg, context->exFormat)) {
-        context->destp = dest + khdays_unpack_out(0);
-        context->destCount = khdays_unpack_out(1);
-        context->flags = (u8)khdays_unpack_out(2);
-        context->flagIndex = (u8)khdays_unpack_out(3);
-        context->length = khdays_unpack_out(4);
-        context->lengthFlg = (u8)khdays_unpack_out(5);
-        return khdays_unpack_out(6);
-    }
-    result = lz_feed(context, data, len);
-    khdays_unpack_leave(context, dest, data, len, context->destCount, context->flags, context->flagIndex,
-                        context->length, context->lengthFlg, result);
-    return result;
 }

@@ -4347,11 +4347,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_ui_replay_stats_log(label);
                 khdays_split_stats_log(label);
             }
-            if (khdays_switch_settings()->gpu3d_trim == 2) {
-                /* CUT3D: the ab line -- the mode the window that just ran ran in (printed after the
-                 * turn flipped: the window that just ran, gpu2d_partial's rule above) */
+            if (khdays_switch_settings()->gpu3d_trim != 0) {
+                /* CUT3D: the line (also when simply on: how many frames the skip kept) -- the mode the
+                 * window that just ran ran in (printed after the turn flipped: the window that just
+                 * ran, gpu2d_partial's rule above) */
                 void khdays_gpu3d_trim_stats_log(const char *label); /* gpu3d_trim.h */
-                khdays_gpu3d_trim_stats_log(khdays_switch_gpu3d_trim_on() ? "off" : "on");
+                khdays_gpu3d_trim_stats_log(khdays_switch_settings()->gpu3d_trim == 2
+                                                ? (khdays_switch_gpu3d_trim_on() ? "off" : "on")
+                                                : "on");
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

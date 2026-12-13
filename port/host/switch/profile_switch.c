@@ -207,6 +207,8 @@ static KhdaysSwitchSettings settings = {
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
     0,   /* decode_ahead: every HD replacement picture decoded at its first draw, as before (DECODE_AHEAD) */
     16,  /* decode_ahead_mb: 16 MB of pictures decoded ahead of their first draw at most */
+    0,   /* ram_preload: nothing primed before the game asks, until the Switch times the primed bytes (RAM_PRELOAD) */
+    32,  /* ram_preload_mb: 32 MB may be primed (sdat's 16 MB head, the fonts, the small archives) */
     0,   /* gpu2d_bgpart: today's whole compose at a BG-pages-only change, until the Switch times the BG rectangle */
     0,   /* gpu3d_trim: every 3D and picture pass runs as before, until the Switch times the reused frames (CUT3D) */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
@@ -446,6 +448,8 @@ static const char settings_default_file[] =
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
     "decode_ahead = off    # on (DECODE_AHEAD): the mod's HD pictures drawn instead of the game's 3D textures decoded on a worker when their file's textures load (a character's or room's file arriving), not at each texture's first draw, where their 17-52 ms decodes were the 30 fps tail's bursts -- the draw gets the same bytes (png_io's kept picture), the game sees no change; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's decode_ahead line; off: as before, every picture decoded at its first draw\n"
     "decode_ahead_mb = 16  # with decode_ahead: how many MB of pictures it may decode ahead of their first draw whole-run; a picture past the budget is left to its first draw as before\n"
+    "ram_preload = off     # on (RAM_PRELOAD): the loads the evidence log shows costing the stalls -- snd/sound_data.sdat's bank index (17.6 s of SD seeks in the boot/title window alone), the fonts and the small UI archives -- read into the kept file bytes before the game asks, and the HD fonts' and camp pictures' preloads run even when the data set is over the whole-file preload's 768 MB; ab: the kept bytes answered in one 300-frame window and the loads read on demand in the next (lever_turn's bit 0), each window's mode in the log's ram_preload line; off: as before (byte for byte)\n"
+    "ram_preload_mb = 32   # with ram_preload: the primer's hard cap in MB -- sdat's first 16 MB and the small files fit under 32; past the cap the loads read on demand as before. Keep it at or under file_cache_mb\n"
     "cpu_trim = off        # on (CPU_TRIM): the per-frame CPU cut where it is provably the same picture and the same results -- the UI parts whose inputs have not moved replay their elements (ui/elements.c), the game's split helper is waited on instead of yield-spun (core/split.c); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's kept ms in the log's cpu_trim lines; off: as before\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
@@ -990,6 +994,14 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "decode_ahead_mb") == 0) {
         read_number(key, value, 1, 512, &settings.decode_ahead_mb);
+    } else if (strcasecmp(key, "ram_preload") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.ram_preload = 2;
+        } else {
+            read_switch(key, value, &settings.ram_preload);
+        }
+    } else if (strcasecmp(key, "ram_preload_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.ram_preload_mb);
     } else if (strcasecmp(key, "cpu_trim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.cpu_trim = 2;
@@ -1305,6 +1317,9 @@ void khdays_switch_settings_load(void)
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);
+        log_present("settings: ram_preload=%s ram_preload_mb=%d",
+                    settings.ram_preload == 2 ? "ab" : settings.ram_preload ? "on" : "off",
+                    settings.ram_preload_mb);
         log_present("settings: gpu3d_trim=%s",
                     settings.gpu3d_trim == 2 ? "ab" : settings.gpu3d_trim ? "on" : "off");
         log_present("settings: pic_fold=%s pic_buckets=%s",

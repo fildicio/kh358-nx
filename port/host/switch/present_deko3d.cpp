@@ -404,6 +404,24 @@ extern "C" DkDevice khdays_present_device(void)
     return present.device;
 }
 
+/* The mem: report's gpu pools (memory_switch.c's consumers line, evidence/PLAN.md's step 0): what
+ * the named deko3d memory blocks hold together -- the swapchain's images, the staging/vertices/
+ * descriptors/commands, the two .dksh modules and the GPU timestamps. The HD texture
+ * replacements and the pictures' own blocks are not here (they have no counter yet). */
+extern "C" unsigned long long khdays_present_pools_bytes(void)
+{
+    unsigned long long bytes = 0;
+    if (present.pool_images)
+        bytes += present.pool_images.getSize();
+    if (present.pool_data)
+        bytes += present.pool_data.getSize();
+    if (present.pool_code)
+        bytes += present.pool_code.getSize();
+    if (present.stamps)
+        bytes += present.stamps.getSize();
+    return bytes;
+}
+
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h)
 {
     /* One screen: the window holds the composed picture, not the two screens, and the touch panel

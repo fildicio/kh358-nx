@@ -354,6 +354,17 @@ typedef struct {
     int decode_ahead_mb;  /* decode_ahead's byte budget (mods/decode_ahead.cpp): how many MB of pictures it
                              may decode ahead whole-run; a picture past the budget is left to its first draw
                              as before (default 16) */
+    int ram_preload;      /* ram_preload (RAM_PRELOAD): the loads the evidence log shows costing the stalls
+                             (snd/sound_data.sdat's bank index, the fonts, the small UI archives) primed into
+                             the file cache's kept bytes before the game asks (runtime/core/ram_preload.h),
+                             and the HD fonts' and camp pictures' preloads run even when the data set is over
+                             the whole-file preload's 768 MB; ab: the kept bytes answered in one 300-frame
+                             window and the loads read on demand in the next (lever_turn's bit 0), the
+                             window's mode in the log's ram_preload line; 1: on; 0: as before (byte for byte
+                             today) */
+    int ram_preload_mb;   /* ram_preload's hard cap (ram_preload.h): how many MB the primer may prime; past
+                             it, and for any file it does not reach, the loads read on demand as before.
+                             Keep it at or under file_cache_mb (the kept bytes live in that budget) */
     int gpu2d_bgpart;     /* gpu2d_bgpart (BGPART): a compose whose only change is the BG pages (engine_same's
                              WHY_BG_PAGES the first and only failed test) takes the bounded partial compose --
                              the changed BG dots' rectangle (dirty2d.h's khdays_dirty2d_rect over the old and

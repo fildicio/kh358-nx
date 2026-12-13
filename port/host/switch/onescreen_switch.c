@@ -1755,6 +1755,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     HD_SPLIT(0);
     khdays_bench_frame();
+    void khdays_mem_tick(void); /* memory_switch.c: the mem: line every 5 minutes (step 0) */
+    khdays_mem_tick();
     hd_timeline_take(); /* the frame before's 2D and 3D: their fences waited (hd_settle) */
     if (!overlap) {
         hd_timeline(); /* and its picture's */

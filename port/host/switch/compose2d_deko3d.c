@@ -184,6 +184,29 @@ int khdays_switch_decode_ahead_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* RAM_PRELOAD: the primer's own way this frame (rom.cpp reads it before every game-file read):
+ * ram_preload = ab turns with lever_turn's bit 0, the kept bytes answered in one 300-frame
+ * window and the loads read on demand in the next, so the log's ram_preload windows compare
+ * pair by pair. */
+int khdays_switch_ram_preload_on(void)
+{
+    const int setting = khdays_switch_settings()->ram_preload;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* The kept file bytes' way this frame (rom.cpp's serve gate before every game-file read):
+ * ram_preload's lever when that setting is set (its ab pair supersedes file_cache's own turn --
+ * the kept bytes are one store either way), else file_cache's own answer as before. With
+ * ram_preload = off this is exactly khdays_switch_file_cache_on() and nothing changes. */
+int khdays_switch_keep_reads_on(void)
+{
+    const int ram = khdays_switch_settings()->ram_preload;
+    if (ram != 0) {
+        return ram == 2 ? (int)(lever_turn & 1u) : 1;
+    }
+    return khdays_switch_file_cache_on();
+}
+
 int khdays_switch_cpu_trim_on(void)
 {
     /* cpu_trim's way this frame (cpu_trim.h's rule, lever_turn's bit 0 like file_cache above) */
@@ -4321,6 +4344,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_partial_b == 2 ||
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
+                khdays_switch_settings()->ram_preload == 2 || /* RAM_PRELOAD: and for this one */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
@@ -4378,15 +4402,27 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
-            if (khdays_switch_settings()->file_cache != 0) {
+            if (khdays_switch_settings()->file_cache != 0 || khdays_switch_settings()->ram_preload != 0) {
                 /* FILECACHE: what the card's reads cost per file in the window that just ran
                  * (runtime/core/rom.cpp), once per 300 frames behind the setting -- and its ab
                  * label, the mode that window ran in (printed after the turn flipped: the window
-                 * that just ran, gpu2d_partial's line below's rule) */
+                 * that just ran, gpu2d_partial's line below's rule). RAM_PRELOAD: the one call
+                 * serves both levers (the sums are the window's, swapped out by the call), the
+                 * label the lever that owns the kept bytes -- ram_preload when it is set */
                 void khdays_rom_load_stats_log(const char *label); /* runtime/core/rom.h */
-                khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
-                                              ? (khdays_switch_file_cache_on() ? "off" : "on")
-                                              : "on");
+                const int ram = khdays_switch_settings()->ram_preload;
+                khdays_rom_load_stats_log(ram != 0 ? (ram == 2 ? (khdays_switch_ram_preload_on() ? "off" : "on")
+                                                               : "on")
+                                                   : (khdays_switch_settings()->file_cache == 2
+                                                          ? (khdays_switch_file_cache_on() ? "off" : "on")
+                                                          : "on"));
+            }
+            if (khdays_switch_settings()->ram_preload == 2) {
+                /* RAM_PRELOAD's ab line -- the mode the window that just ran ran in (printed after
+                 * the turn flipped: the window that just ran, file_cache's idiom above) */
+                log_present("ram_preload: the kept bytes %s in the window that just ran "
+                            "(the primed loads answered from RAM, or read on demand)",
+                            khdays_switch_ram_preload_on() ? "off" : "on");
             }
             if (khdays_switch_settings()->decode_ahead != 0) {
                 /* DECODE_AHEAD: what it decoded ahead in the window that just ran, once per 300

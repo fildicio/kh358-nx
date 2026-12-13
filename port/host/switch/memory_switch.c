@@ -41,6 +41,138 @@ void *virtmemAddReservation(void *mem, size_t size);
 #include "../../runtime/core/enemy_overlays.h"
 #include "include/switch_sys.h"
 
+/* The mem: report (evidence/PLAN.md's step 0) is below; its two window helpers are at the end of
+ * this file, where WINDOW_SIZE and lean/lean_mapped are known. */
+
+/* ---- The mem: report (evidence/PLAN.md step 0) ---------------------------------------------------
+ * What the app's memory looks like on the console: logged at boot and every 5 minutes
+ * (khdays_mem_tick, called from the frame in onescreen_switch.c). It only logs -- nothing about
+ * play changes -- so it runs whatever settings.ini says. Each number and what it means:
+ *  - applet: appletGetAppletType: 0 = Application (full memory: hbmenu's title takeover), 2 =
+ *    LibraryApplet (applet mode, a few hundred MB -- the port is not to be started this way);
+ *  - process memory: svcGetInfo(InfoType_TotalMemorySize / UsedMemorySize) on CUR_PROCESS_HANDLE:
+ *    the app's real total memory limit on Horizon, what it has taken of it, and the free rest;
+ *  - physical limit: the process's ResourceLimit (svcGetInfo(InfoType_ResourceLimit)'s handle)
+ *    read with svcGetResourceLimitLimitValue/CurrentValue for LimitableResource_Memory -- "how
+ *    much memory a process can map", the plan's physical-memory budget. Both are privileged
+ *    syscalls (0x30/0x31), asked only when envIsSyscallHinted says the loader grants them;
+ *  - heap: newlib's mallinfo over the C heap every allocation here comes from (the game's flat
+ *    window is its first big block): arena = what the heap took from the kernel, allocated =
+ *    uordblks given out, free = fordblks left inside. Its fields are int bytes, shown as
+ *    unsigned (they wrap at 2 GiB; the heap has not reached that);
+ *  - consumers, by name where a counter exists: the game's memory window (this file's
+ *    WINDOW_SIZE, flat or lean_memory's mapped MB), file_cache's kept bytes now and their
+ *    budget (rom.cpp's accessor over runtime/core/file_cache.h), the bytes the game has read
+ *    off the SD since boot (rom.cpp's counter), and the present path's deko3d memory blocks
+ *    (present_deko3d.cpp: the swapchain's images, the data/code pools, the timestamps).
+ * What has no counter of its own yet (the HD texture replacements, the mods' PNG atlases, the
+ * sound's buffers) is the difference left between process used / heap arena and these named
+ * ones; MEM_REPORT.md says how to read the lines on hardware. */
+void log_present(const char *format, ...); /* present_deko3d.cpp's queue, as window_switch.c asks */
+unsigned long long khdays_rom_reads(unsigned long long *bytes);            /* runtime/core/rom.cpp */
+void khdays_rom_file_cache_bytes(unsigned long long *used, unsigned long long *cap); /* rom.cpp */
+unsigned long long khdays_present_pools_bytes(void);                       /* present_deko3d.cpp */
+/* The window's own numbers (the definitions are at this file's end, after the window is known). */
+static double mem_window_mb(void);
+static void mem_window_kind(char *out, size_t size);
+
+/* libnx's own (svc.h, env.h, applet.h), declared here as above: <switch.h>'s u64 clashes with the
+ * runtime's. A Result is 0 on success. */
+uint32_t svcGetInfo(uint64_t *out, uint32_t id0, uint32_t handle, uint64_t id1);
+uint32_t svcGetResourceLimitLimitValue(int64_t *out, uint32_t reslimit, uint32_t which);
+uint32_t svcGetResourceLimitCurrentValue(int64_t *out, uint32_t reslimit, uint32_t which);
+uint64_t svcGetSystemTick(void);
+int envIsSyscallHinted(unsigned svc);
+int appletGetAppletType(void); /* AppletType: 0 application, 2 library applet (applet mode) */
+
+#define MEM_CUR_PROCESS_HANDLE 0xFFFF8001u /* libnx's CUR_PROCESS_HANDLE */
+#define MEM_INFO_TOTAL 6u        /* InfoType_TotalMemorySize: what the process may have */
+#define MEM_INFO_USED 7u         /* InfoType_UsedMemorySize: what it has taken */
+#define MEM_INFO_RES_LIMIT 9u    /* InfoType_ResourceLimit: its ResourceLimit's handle */
+#define MEM_LIMITABLE_MEMORY 0u  /* LimitableResource_Memory (libnx's name for the plan's
+                                  * LimitableResource_PhysicalMemory): the map-able budget */
+#define MEM_SVC_RES_LIMIT 0x30u  /* svcGetResourceLimitLimitValue (0x31: ...CurrentValue) */
+#define MEM_MB (1048576.0)
+
+static uint32_t mem_reslimit; /* the process's ResourceLimit handle, asked once. Not closed: the
+                               * kernel's answer is the process's own limit, not a new reference
+                               * to give back. 0 = not (or not yet) answered. */
+
+void khdays_mem_report(const char *when)
+{
+    const int applet = appletGetAppletType();
+    log_present("mem: %s: applet %d (%s)", when, applet,
+                applet == 0    ? "application: full memory"
+                : applet == 2  ? "library applet: applet mode, few hundred MB"
+                : applet == -2 ? "none"
+                : applet == -1 ? "default"
+                : applet == 1  ? "system applet"
+                : applet == 3  ? "overlay applet"
+                : applet == 4  ? "system application"
+                               : "unknown");
+    uint64_t total = 0, used = 0;
+    const uint32_t rt = svcGetInfo(&total, MEM_INFO_TOTAL, MEM_CUR_PROCESS_HANDLE, 0);
+    const uint32_t ru = svcGetInfo(&used, MEM_INFO_USED, MEM_CUR_PROCESS_HANDLE, 0);
+    if (rt == 0 && ru == 0) {
+        log_present("mem: %s: process memory: %.1f MB total, %.1f MB used, %.1f MB free", when,
+                    total / MEM_MB, used / MEM_MB, (total - used) / MEM_MB);
+    } else {
+        log_present("mem: %s: process memory: svcGetInfo would not answer (0x%x, 0x%x)", when, rt, ru);
+    }
+    if (mem_reslimit == 0u) {
+        uint64_t handle = 0;
+        if (svcGetInfo(&handle, MEM_INFO_RES_LIMIT, MEM_CUR_PROCESS_HANDLE, 0) == 0) {
+            mem_reslimit = (uint32_t)handle;
+        }
+    }
+    if (mem_reslimit != 0u && envIsSyscallHinted(MEM_SVC_RES_LIMIT) &&
+        envIsSyscallHinted(MEM_SVC_RES_LIMIT + 1u)) {
+        int64_t cap = 0, now = 0;
+        if (svcGetResourceLimitLimitValue(&cap, mem_reslimit, MEM_LIMITABLE_MEMORY) == 0 &&
+            svcGetResourceLimitCurrentValue(&now, mem_reslimit, MEM_LIMITABLE_MEMORY) == 0) {
+            log_present("mem: %s: physical limit: %.1f MB cap, %.1f MB now", when, cap / MEM_MB,
+                        now / MEM_MB);
+        } else {
+            log_present("mem: %s: physical limit: the resource limit would not answer", when);
+        }
+    } else {
+        log_present("mem: %s: physical limit: n/a (no handle, or the two syscalls are not the loader's)",
+                    when);
+    }
+    struct mallinfo mi = mallinfo(); /* <malloc.h>: newlib's heap numbers (int bytes) */
+    log_present("mem: %s: newlib heap: %.1f MB arena, %.1f MB allocated, %.1f MB free", when,
+                (unsigned)mi.arena / MEM_MB, (unsigned)mi.uordblks / MEM_MB,
+                (unsigned)mi.fordblks / MEM_MB);
+    unsigned long long cache_used = 0, cache_cap = 0, rom_bytes = 0;
+    char window_kind[48];
+    khdays_rom_file_cache_bytes(&cache_used, &cache_cap);
+    khdays_rom_reads(&rom_bytes);
+    mem_window_kind(window_kind, sizeof(window_kind));
+    log_present("mem: %s: consumers: window %.1f MB (%s), file_cache %.1f/%.1f MB, "
+                "rom read %.1f MB, gpu pools %.1f MB",
+                when, mem_window_mb(), window_kind, cache_used / MEM_MB,
+                cache_cap / MEM_MB, rom_bytes / MEM_MB, khdays_present_pools_bytes() / MEM_MB);
+}
+
+/* The 5-minute tick (19.2 MHz system ticks), counted from the first call: the frame asks
+ * (onescreen_switch.c), the boot's own line comes from khdays_memory_map below. */
+#define MEM_REPORT_TICKS (5ull * 60ull * 19200000ull)
+static uint64_t mem_report_next;
+
+void khdays_mem_tick(void)
+{
+    const uint64_t now = svcGetSystemTick();
+    if (mem_report_next == 0ull) {
+        mem_report_next = now + MEM_REPORT_TICKS;
+        return;
+    }
+    if (now < mem_report_next) {
+        return;
+    }
+    mem_report_next = now + MEM_REPORT_TICKS;
+    khdays_mem_report("5 min");
+}
+
 #define GRANULE 0x10000u
 
 /* The stacks area: 256 MB, each stack after a granule the next stack starts above. */
@@ -265,5 +397,22 @@ int khdays_memory_map(void)
     khdays_context_stack_source(window_stack, window_stack_release);
     khdays_io_host = at(KHDAYS_IO_VIEW);
     khdays_io2_host = at(KHDAYS_IO2_VIEW);
+    khdays_mem_report("boot"); /* the mem: report's boot line (step 0): the window just mapped */
     return 1;
+}
+
+/* The mem: report's window numbers, defined here where WINDOW_SIZE and lean/lean_mapped are
+ * known (the report itself is at the top of this file). */
+static double mem_window_mb(void)
+{
+    return (double)WINDOW_SIZE / MEM_MB;
+}
+
+static void mem_window_kind(char *out, size_t size)
+{
+    if (lean) {
+        snprintf(out, size, "lean, %.1f MB mapped", lean_mapped / MEM_MB);
+    } else {
+        snprintf(out, size, "flat");
+    }
 }

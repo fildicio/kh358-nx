@@ -285,6 +285,13 @@ int khdays_switch_decode_ahead_mb(void)
     return settings.decode_ahead_mb;
 }
 
+/* decode_ahead.cpp's setting itself: 0 when the lever is off (byte for byte today then -- not even
+ * its funnel counts run), 1 on, 2 ab (khdays_switch_decode_ahead_on is the window's way) */
+int khdays_switch_decode_ahead_setting(void)
+{
+    return settings.decode_ahead;
+}
+
 /* room_preload.cpp's room_early */
 int khdays_switch_room_early(void)
 {

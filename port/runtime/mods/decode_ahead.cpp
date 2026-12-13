@@ -31,6 +31,7 @@ extern "C" int khdays_textures_hd(void); /* mods/textures.h (C's own decl, taken
 
 extern "C" int khdays_switch_decode_ahead_on(void); /* host/switch/compose2d_deko3d.c: the ab turn */
 extern "C" int khdays_switch_decode_ahead_mb(void); /* host/switch/profile_switch.c: the byte cap */
+extern "C" int khdays_switch_decode_ahead_setting(void); /* profile_switch.c: 0 when the lever is off */
 
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_sys_pin(int core, const char *who);        /* switch_sys.c */
@@ -42,6 +43,12 @@ namespace {
 
 /* The window's counts (compose2d_deko3d.c's 300-frame line): each is zeroed as it is printed. */
 std::atomic<unsigned long long> done{0}, done_bytes{0}, capped{0};
+/* The funnel (the same line, whole run, never zeroed): where the warm drops when it queues
+ * nothing -- the hook's calls (files seen), the names listed, the forms found by mods_find, the
+ * skips (already queued, past the cap) and the pictures queued and decoded. Counted whenever the
+ * lever exists at all (ab's off windows count too: their files are seen but not queued). */
+std::atomic<unsigned long long> fn_calls{0}, fn_nofile{0}, fn_offwindow{0}, fn_files{0}, fn_names{0},
+    fn_found{0}, fn_taken{0}, fn_capped{0}, fn_queued{0}, fn_decoded{0};
 /* Workers still running (khdays_decode_ahead_flush waits on it) and the files/paths already taken */
 std::atomic<int> working{0};
 std::mutex taken_gate;
@@ -51,6 +58,7 @@ unsigned long long reserved; /* the bytes queued ahead whole run (never released
 
 struct Job {
     std::vector<std::string> paths;
+    std::vector<std::string> palettes; /* the file's palette names (the "@..." suffixes the draw asks) */
 };
 
 /* The PNG's texels' bytes from its header alone (IHDR is the first chunk: bytes 16-23 the width and
@@ -81,18 +89,18 @@ unsigned long long png_bytes(const char *path)
     return w * h * 4u;
 }
 
-/* One texture name of the file (khdays_names_file_textures's each): the mod's PNG for it, as
- * replacement_for's own fallback names it ("graphics/<name>.png" without the palette's "@..."), is
- * queued when the cap has room. */
-void each_name(void *ctx, const char *name)
+/* One name form of a texture (the mod's PNG for it as `relative` names it): resolved and queued
+ * when the cap has room. replacement_for (textures.c) asks "graphics/<name>@<palette>.png" first
+ * -- the form the dump writes and mods ship -- and falls back to "graphics/<name>.png"; the warm
+ * queues every form a mod has, so the first draw takes the kept picture whatever the mod ships. */
+void queue_form(Job *job, const char *relative)
 {
-    Job *job = (Job *)ctx;
-    char relative[256], path[512];
+    char path[512];
     unsigned long long bytes;
-    snprintf(relative, sizeof(relative), "graphics/%s.png", name);
     if (!khdays_mods_find(relative, path, sizeof(path))) {
-        return; /* no mod replaces this texture: nothing to decode */
+        return; /* no mod replaces this name: nothing to decode */
     }
+    fn_found.fetch_add(1, std::memory_order_relaxed);
     bytes = png_bytes(path);
     if (bytes == 0) {
         return;
@@ -100,12 +108,14 @@ void each_name(void *ctx, const char *name)
     {
         std::lock_guard<std::mutex> held(taken_gate);
         if (!taken_paths.insert(path).second) {
+            fn_taken.fetch_add(1, std::memory_order_relaxed);
             return; /* queued for another file already */
         }
         /* the budget: never exceeded whole-run (a picture larger than all of it is left to its
          * first draw) */
         if (reserved + bytes > (unsigned long long)khdays_switch_decode_ahead_mb() << 20) {
             capped.fetch_add(1, std::memory_order_relaxed);
+            fn_capped.fetch_add(1, std::memory_order_relaxed);
             return;
         }
         reserved += bytes;
@@ -119,11 +129,39 @@ void each_name(void *ctx, const char *name)
 #endif
 }
 
+/* One texture name of the file (khdays_names_file_textures's each), in the palette-free form:
+ * with each of the file's palette names as well (khdays_names_file_palettes), since that is what
+ * textures.c's replacement_for asks first. */
+void each_name(void *ctx, const char *name)
+{
+    Job *job = (Job *)ctx;
+    char relative[256];
+#ifndef DECODE_AHEAD_NAMES_SABOTAGE
+    /* the name-form sabotage the test must catch: the palette-free form only, so a mod's
+     * "<texture>@<palette>.png" (the form the dump writes) is never warmed */
+    for (const std::string &palette : job->palettes) {
+        snprintf(relative, sizeof(relative), "graphics/%s@%s.png", name, palette.c_str());
+        queue_form(job, relative);
+    }
+#endif
+    snprintf(relative, sizeof(relative), "graphics/%s.png", name);
+    queue_form(job, relative);
+}
+
+/* One palette name of the file (khdays_names_file_palettes's each): kept to suffix the texture
+ * names with (each_name). */
+void each_palette(void *ctx, const char *name)
+{
+    Job *job = (Job *)ctx;
+    job->palettes.push_back(name);
+}
+
 void run(Job &job)
 {
     for (const std::string &path : job.paths) {
         khdays_png_preload(path.c_str());
         done.fetch_add(1, std::memory_order_relaxed);
+        fn_decoded.fetch_add(1, std::memory_order_relaxed);
         done_bytes.fetch_add(png_bytes(path.c_str()), std::memory_order_relaxed);
     }
     working.fetch_sub(1, std::memory_order_release);
@@ -146,8 +184,17 @@ void *decode_main(void *arg)
 
 extern "C" void khdays_decode_ahead_file(const char *file)
 {
-    if (file == NULL || !khdays_switch_decode_ahead_on() || !khdays_textures_hd()) {
-        return;
+    if (khdays_switch_decode_ahead_setting() == 0) {
+        return; /* off: byte for byte today, not even the funnel is counted */
+    }
+    fn_calls.fetch_add(1, std::memory_order_relaxed);
+    if (file == NULL) {
+        fn_nofile.fetch_add(1, std::memory_order_relaxed);
+        return; /* the hook saw a file it could not name (origin.c has no span for it) */
+    }
+    if (!khdays_switch_decode_ahead_on() || !khdays_textures_hd()) {
+        fn_offwindow.fetch_add(1, std::memory_order_relaxed);
+        return; /* ab's off window, or HD graphics off: seen but not queued */
     }
     {
         std::lock_guard<std::mutex> held(taken_gate);
@@ -155,11 +202,15 @@ extern "C" void khdays_decode_ahead_file(const char *file)
             return; /* this file's textures queued before */
         }
     }
+    fn_files.fetch_add(1, std::memory_order_relaxed);
     std::unique_ptr<Job> job(new Job);
-    khdays_names_file_textures(file, each_name, job.get());
+    khdays_names_file_palettes(file, each_palette, job.get());
+    fn_names.fetch_add((unsigned long long)khdays_names_file_textures(file, each_name, job.get()),
+                       std::memory_order_relaxed);
     if (job->paths.empty()) {
         return;
     }
+    fn_queued.fetch_add(job->paths.size(), std::memory_order_relaxed);
     working.fetch_add(1, std::memory_order_release);
 #ifdef KHDAYS_SWITCH
     {
@@ -189,13 +240,31 @@ extern "C" void khdays_decode_ahead_stats_log(const char *label)
     const unsigned long long n = done.exchange(0, std::memory_order_relaxed);
     const unsigned long long bytes = done_bytes.exchange(0, std::memory_order_relaxed);
     const unsigned long long over = capped.exchange(0, std::memory_order_relaxed);
+    /* the funnel, whole run (never zeroed): where the warm drops if it queues nothing */
+    const unsigned long long calls = fn_calls.load(std::memory_order_relaxed);
+    const unsigned long long nofile = fn_nofile.load(std::memory_order_relaxed);
+    const unsigned long long offwindow = fn_offwindow.load(std::memory_order_relaxed);
+    const unsigned long long files = fn_files.load(std::memory_order_relaxed);
+    const unsigned long long names = fn_names.load(std::memory_order_relaxed);
+    const unsigned long long found = fn_found.load(std::memory_order_relaxed);
+    const unsigned long long taken = fn_taken.load(std::memory_order_relaxed);
+    const unsigned long long past = fn_capped.load(std::memory_order_relaxed);
+    const unsigned long long queued = fn_queued.load(std::memory_order_relaxed);
+    const unsigned long long decoded = fn_decoded.load(std::memory_order_relaxed);
 #ifdef KHDAYS_SWITCH
     log_present("decode_ahead: %s: %llu pictures (%.1f MB) decoded ahead, %llu past decode_ahead_mb left "
-                "to their first draw",
-                label != NULL ? label : "on", n, (double)bytes / 1048576.0, over);
+                "to their first draw -- funnel (whole run): %llu hook calls (%llu without a file, %llu in "
+                "off windows), %llu files, %llu names, %llu found by mods_find, %llu queued (%llu already "
+                "queued, %llu past the cap), %llu decoded",
+                label != NULL ? label : "on", n, (double)bytes / 1048576.0, over, calls, nofile, offwindow,
+                files, names, found, queued, taken, past, decoded);
 #else
-    fprintf(stderr, "decode_ahead: %s: %llu pictures (%.1f MB) decoded ahead, %llu past decode_ahead_mb\n",
-            label != NULL ? label : "on", n, (double)bytes / 1048576.0, over);
+    fprintf(stderr,
+            "decode_ahead: %s: %llu pictures (%.1f MB) decoded ahead, %llu past decode_ahead_mb -- funnel "
+            "(whole run): %llu hook calls (%llu without a file, %llu in off windows), %llu files, %llu names, "
+            "%llu found by mods_find, %llu queued (%llu already queued, %llu past the cap), %llu decoded\n",
+            label != NULL ? label : "on", n, (double)bytes / 1048576.0, over, calls, nofile, offwindow, files,
+            names, found, queued, taken, past, decoded);
 #endif
 }
 

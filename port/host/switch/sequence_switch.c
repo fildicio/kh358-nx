@@ -573,121 +573,26 @@ static Pic face_copy(uint32_t id, uint32_t **buffer, size_t *cap)
     return out;
 }
 
-/* Partial redraws (the worker's): each output's last drawing, its program and its inputs' versions. A texel
- * depends only on the quads whose box holds it, the header's words and the inputs; when only some quads changed
- * (the INFORMATION bar's blinking "?"), the texels outside the old and new boxes of the changed quads are the
- * last drawing's, so only that box is drawn again. */
-enum { MEMOS = 8 };
-typedef struct {
-    uint32_t output; /* 0xffffffff: unused */
-    int width, height;
-    uint32_t versions[5];
-    uint32_t words[KSI_WORDS];
-    int boxes[KSI_MAX_QUADS][4];
-    uint32_t *pixels, *scratch;
-    size_t pixels_cap, scratch_cap;
-    unsigned checks;
-} Memo;
-static Memo memos[MEMOS];
-static unsigned memo_next;
-static int memo_off;
+/* Partial redraws (the worker's): each output's last drawing, its program and its inputs' versions
+ * kept in seq_memo.c's memos -- its box logic is pure C, shared by the 2D and 3D pictures and driven
+ * on the host by tools/tests/seq_memo_test.sh with vanishing and moving quads. */
+#include "seq_memo.h"
+static KhdaysSeqMemoSet memo_set;
 
-static Memo *memo_for(uint32_t output)
-{
-    for (int i = 0; i < MEMOS; ++i) {
-        if (memos[i].pixels != NULL && memos[i].output == output) {
-            return &memos[i];
-        }
-    }
-    Memo *m = &memos[memo_next++ % MEMOS];
-    m->output = 0xffffffffu;
-    m->width = 0;
-    return m;
-}
+int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
 
-/* the box of the changed quads into rows.x0..y1: 1 if a partial redraw is right, 0 to draw it whole */
-static int memo_box(const Memo *m, const uint32_t *words, const uint32_t *versions, int width, int height)
+/* The proof's whole draw: the same rows into the memo's scratch, the job's pixels to come back to
+ * (draw_rows reads rows.out and rows.part). */
+static void memo_draw_whole(void *ctx, uint32_t *out)
 {
-    const uint32_t count = words[KSI_COUNT];
-    if (memo_off || m->output != words[KSI_OUTPUT] || m->width != width || m->height != height ||
-        memcmp(m->versions, versions, sizeof(m->versions)) != 0) {
-        return 0;
-    }
-    for (uint32_t i = 0; i < KSI_HEADER; ++i) {
-        if (i != KSI_CLEAR && i != KSI_ANCHOR_X && i != KSI_ANCHOR_Y && i != KSI_ANCHORED &&
-            i != KSI_PANEL_ANCHOR && words[i] != m->words[i]) {
-            return 0; /* where and how everything draws, the text, the faces: all of it */
-        }
-    }
-    int x0 = width, y0 = height, x1 = 0, y1 = 0;
-    for (uint32_t q = 0; q < count; ++q) {
-        const uint32_t base = KSI_HEADER + q * KSI_QUAD_WORDS;
-        if (memcmp(&words[base], &m->words[base], KSI_QUAD_WORDS * 4u) == 0) {
-            continue;
-        }
-        const int boxes[2][4] = {{m->boxes[q][0], m->boxes[q][1], m->boxes[q][2], m->boxes[q][3]},
-                                 {quads[q].x0, quads[q].y0, quads[q].x1, quads[q].y1}};
-        for (int b = 0; b < 2; ++b) {
-            if (boxes[b][0] > boxes[b][2]) {
-                continue; /* an empty quad (sample() never draws it) */
-            }
-            x0 = boxes[b][0] < x0 ? boxes[b][0] : x0;
-            y0 = boxes[b][1] < y0 ? boxes[b][1] : y0;
-            x1 = boxes[b][2] + 1 > x1 ? boxes[b][2] + 1 : x1;
-            y1 = boxes[b][3] + 1 > y1 ? boxes[b][3] + 1 : y1;
-        }
-    }
-    rows.x0 = x0 < 0 ? 0 : x0;
-    rows.y0 = y0 < 0 ? 0 : y0;
-    rows.x1 = x1 > width ? width : x1;
-    rows.y1 = y1 > height ? height : y1;
-    if (rows.x0 >= rows.x1 || rows.y0 >= rows.y1) {
-        rows.x0 = rows.y0 = rows.x1 = rows.y1 = 0; /* nothing changed that draws: the last drawing as it is */
-    }
-    return 1;
-}
-
-static void memo_keep(Memo *m, const uint32_t *words, const uint32_t *versions, const uint32_t *pixels, int width,
-                      int height)
-{
-    const uint32_t count = words[KSI_COUNT];
-    if (memo_off || !room_for(&m->pixels, &m->pixels_cap, (size_t)width * (size_t)height)) {
-        m->output = 0xffffffffu;
-        return;
-    }
-    memcpy(m->pixels, pixels, (size_t)width * (size_t)height * 4u);
-    memcpy(m->words, words, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u);
-    memcpy(m->versions, versions, sizeof(m->versions));
-    for (uint32_t q = 0; q < count; ++q) {
-        m->boxes[q][0] = quads[q].x0;
-        m->boxes[q][1] = quads[q].y0;
-        m->boxes[q][2] = quads[q].x1;
-        m->boxes[q][3] = quads[q].y1;
-    }
-    m->output = words[KSI_OUTPUT];
-    m->width = width;
-    m->height = height;
-}
-
-/* The proof, while playing: the first 16 partial redraws of each output, then every 64th, are drawn whole too
- * and compared. 1 if they differ. */
-static int memo_check(Memo *m, const Job *j, int width, int height)
-{
-    const unsigned n = m->checks++;
-    if (n >= 16u && n % 64u != 0u) {
-        return 0;
-    }
-    if (!room_for(&m->scratch, &m->scratch_cap, (size_t)width * (size_t)height)) {
-        return 0;
-    }
+    Job *j = (Job *)ctx;
     const int x0 = rows.x0, y0 = rows.y0, x1 = rows.x1, y1 = rows.y1;
-    rows.out = m->scratch;
+    rows.out = out;
     rows.part = 0;
     draw_rows(0, 1);
     rows.out = j->pixels;
     rows.part = 1;
     rows.x0 = x0, rows.y0 = y0, rows.x1 = x1, rows.y1 = y1;
-    return memcmp(m->scratch, j->pixels, (size_t)width * (size_t)height * 4u) != 0;
 }
 
 /* seq_3d: a 3D sequence program (the reaction/examine mark) is drawn by raster3d.comp, every quad at every
@@ -728,7 +633,41 @@ static void draw_3d_job(Job *j, double at)
     rows.part = 0;
     rows.half = half;
     rows.shrink = half;
+    /* UIFIXES (ui_fixes = on|ab): draw_job's partial redraw for these pictures too. The counter's
+     * programs change one quad at a time and every change drew the whole picture (5.17 ms each in
+     * the Day-72 log); one changed box is drawn again now. The memo's boxes are the full program
+     * space's (draw_rows' own), the kept picture half size when big: its texels are the 2x2 blocks'
+     * even samples, so the box covers them all. */
+    int boxes[KSI_MAX_QUADS][4];
+    for (uint32_t q = 0; q < words[KSI_COUNT]; ++q) {
+        boxes[q][0] = quads[q].x0;
+        boxes[q][1] = quads[q].y0;
+        boxes[q][2] = quads[q].x1;
+        boxes[q][3] = quads[q].y1;
+    }
+    const uint32_t versions[5] = {0, 0, version_of(words[KSI_ATLAS]), 0, 0}; /* its faces and mask are white */
+    KhdaysSeqMemo *m = NULL;
+    int partial = 0;
+    if (khdays_switch_ui_fixes_on()) {
+        int box[4];
+        m = khdays_seq_memo_for(&memo_set, j->output);
+        partial = khdays_seq_memo_box(&memo_set, m, j->output, words, versions, boxes, width, height, full_w, full_h,
+                                      box);
+        if (partial) {
+            memcpy(j->pixels, m->pixels, (size_t)width * (size_t)height * 4u);
+            rows.part = 1;
+            rows.x0 = box[0], rows.y0 = box[1], rows.x1 = box[2], rows.y1 = box[3];
+        }
+    }
     draw_rows(0, 1);
+    if (m && partial && khdays_seq_memo_check(&memo_set, m, j->pixels, width, height, memo_draw_whole, j)) {
+        khdays_seq_memo_disable(&memo_set); /* never again: every later drawing is whole, as before */
+        log_present("seq: a partial seq_3d redraw (program %u, box %d,%d-%d,%d) differed from the whole one: "
+                    "partial redraws turned off",
+                    j->output & ~SEQ3D_TAG, rows.x0, rows.y0, rows.x1, rows.y1);
+    }
+    if (m)
+        khdays_seq_memo_keep(&memo_set, m, j->output, words, versions, boxes, j->pixels, width, height);
     rows.shrink = 0;
     j->width = width;
     j->height = height;
@@ -775,23 +714,34 @@ static void draw_job(Job *j)
     /* seq_half: the wide bars (INFORMATION, the reaction/examine bar: 1119x129) at half resolution, a quarter
      * of the work; the minimap (288x288) stays whole */
     rows.half = khdays_switch_settings()->seq_half && width * height > SEQ_HALF_TEXELS;
-    Memo *m = memo_for(output);
+    int boxes[KSI_MAX_QUADS][4]; /* the quads' boxes as draw_rows sees them, the memo keeps its own */
+    for (uint32_t q = 0; q < count; ++q) {
+        boxes[q][0] = quads[q].x0;
+        boxes[q][1] = quads[q].y0;
+        boxes[q][2] = quads[q].x1;
+        boxes[q][3] = quads[q].y1;
+    }
+    KhdaysSeqMemo *m = khdays_seq_memo_for(&memo_set, output);
     const uint32_t versions[5] = {version_of(face_id), version_of(words[KSI_HD_FACE]), version_of(words[KSI_ATLAS]),
                                   version_of(rows.radar - 1u), version_of(words[KSI_RADAR_ICONS])};
-    const int partial = memo_box(m, words, versions, width, height);
+    int box[4];
+    const int partial =
+        khdays_seq_memo_box(&memo_set, m, output, words, versions, boxes, width, height, width, height, box);
     if (partial) {
         memcpy(j->pixels, m->pixels, (size_t)width * (size_t)height * 4u);
         rows.part = 1;
+        rows.x0 = box[0], rows.y0 = box[1], rows.x1 = box[2], rows.y1 = box[3];
     }
     draw_rows(0, 1);
     j->texels = rows.part ? (uint32_t)((rows.x1 - rows.x0) * (rows.y1 - rows.y0)) : (uint32_t)(width * height);
     j->all_texels = (uint32_t)(width * height);
-    if (partial && memo_check(m, j, width, height)) {
-        memo_off = 1; /* never again: every later drawing is whole, as before */
+    if (partial && khdays_seq_memo_check(&memo_set, m, j->pixels, width, height, memo_draw_whole, j)) {
+        khdays_seq_memo_disable(&memo_set); /* never again: every later drawing is whole, as before */
         log_present("seq: a partial HUD redraw (output %u, box %d,%d-%d,%d) differed from the whole one: "
-                    "partial redraws turned off", output, rows.x0, rows.y0, rows.x1, rows.y1);
+                    "partial redraws turned off",
+                    output, rows.x0, rows.y0, rows.x1, rows.y1);
     }
-    memo_keep(m, words, versions, j->pixels, width, height);
+    khdays_seq_memo_keep(&memo_set, m, output, words, versions, boxes, j->pixels, width, height);
     j->width = width;
     j->height = height;
     j->drew = seq_now() - at;

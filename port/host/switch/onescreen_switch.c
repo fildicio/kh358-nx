@@ -1503,6 +1503,72 @@ static void tally_log(int group)
                 m[0], m[1], m[2], m[3]);
 }
 
+/* SPIKES (13 Dec, the architect's): what makes the slow frames. GPU side (tally): a frame whose three passes sum
+ * over 40 ms, counted under the pass that took the most, the worst kept. Wall side (switch_frame): a gap over 50 ms
+ * between two game frames, counted as GPU-led (the last tallied frame's sum over 33 ms), at a scene change (the
+ * scene id moved in the last 30 frames), in a movie or the pause, or else CPU/other. One `spikes` line each 300
+ * frames; counted only. */
+static unsigned spk_gpu[3], spk_gpu_n, spk_frames;
+static double spk_gpu_worst[4], spk_last_sum;
+static unsigned spk_wall_n, spk_wall_gpu, spk_wall_scene, spk_wall_movie, spk_wall_cpu;
+static double spk_wall_worst, spk_wall_sum, spk_last_at;
+static int32_t spk_scene = -1;
+static unsigned spk_scene_age = 1000u;
+static void spikes_gpu(const double *out)
+{
+    spk_last_sum = out[3];
+    if (out[3] <= 40.0) {
+        return;
+    }
+    ++spk_gpu_n;
+    ++spk_gpu[out[0] >= out[1] && out[0] >= out[2] ? 0 : out[1] >= out[2] ? 1 : 2];
+    if (out[3] > spk_gpu_worst[3]) {
+        memcpy(spk_gpu_worst, out, sizeof(spk_gpu_worst));
+    }
+}
+static void spikes_frame(const KhdaysFramePackage *p)
+{
+    const double now = seconds_now();
+    if (p->situation.scene != spk_scene) {
+        spk_scene = p->situation.scene;
+        spk_scene_age = 0u;
+    } else if (spk_scene_age < 1000u) {
+        ++spk_scene_age;
+    }
+    if (spk_last_at > 0.0) {
+        const double gap = (now - spk_last_at) * 1000.0;
+        if (gap > 50.0) {
+            ++spk_wall_n;
+            spk_wall_sum += gap;
+            if (gap > spk_wall_worst) {
+                spk_wall_worst = gap;
+            }
+            if (spk_scene_age < 30u) {
+                ++spk_wall_scene;
+            } else if (p->situation.movie != 0 || p->situation.pause_mode != 0) {
+                ++spk_wall_movie;
+            } else if (spk_last_sum > 33.0) {
+                ++spk_wall_gpu;
+            } else {
+                ++spk_wall_cpu;
+            }
+        }
+    }
+    spk_last_at = now;
+    if (++spk_frames >= 300u) {
+        log_present("spikes: of 300 frames, GPU over 40 ms %u (2D-led %u, 3D-led %u, picture-led %u; worst 2D %.1f 3D %.1f "
+                    "picture %.1f = %.1f ms); wall gaps over 50 ms %u (mean %.0f, worst %.0f ms): GPU-led %u, scene change "
+                    "%u, movie/pause %u, CPU/other %u",
+                    spk_gpu_n, spk_gpu[0], spk_gpu[1], spk_gpu[2], spk_gpu_worst[0], spk_gpu_worst[1], spk_gpu_worst[2],
+                    spk_gpu_worst[3], spk_wall_n, spk_wall_n ? spk_wall_sum / spk_wall_n : 0.0, spk_wall_worst, spk_wall_gpu,
+                    spk_wall_scene, spk_wall_movie, spk_wall_cpu);
+        spk_frames = spk_gpu_n = spk_wall_n = spk_wall_gpu = spk_wall_scene = spk_wall_movie = spk_wall_cpu = 0u;
+        memset(spk_gpu, 0, sizeof(spk_gpu));
+        memset(spk_gpu_worst, 0, sizeof(spk_gpu_worst));
+        spk_wall_worst = spk_wall_sum = 0.0;
+    }
+}
+
 static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
 {
     const int group = reused ? 1 : 0;
@@ -1515,6 +1581,7 @@ static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d
     out[1] = (double)(d3[1] - d3[0]) / HD_GPU_TICKS_PER_MS;
     out[2] = (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     out[3] = out[0] + out[1] + out[2];
+    spikes_gpu(out); /* SPIKES: counted only */
     if (tl_tally_n[0] + tl_tally_n[1] >= TALLY) {
         log_present("gpu frame: 300 frames tallied (%d composes ran, %d reuse2d skipped), the two groups below",
                     tl_tally_n[0], tl_tally_n[1]);
@@ -2017,6 +2084,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
     ++tl_window_frame;
+    spikes_frame(p); /* SPIKES: counted only */
     frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
                            * (the HD picture path never stages a package, so this is the one place that sees
                            * every game frame) */

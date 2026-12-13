@@ -209,6 +209,9 @@ static int repeat_dir; /* the direction held: -1 up, 1 down, 0 none */
 static u32 repeat_from, repeat_count;
 static KhdaysSaveRow rows[KHDAYS_SLOT_COUNT];
 static u32 rows_changed, rows_generation;
+static ULONGLONG load_chosen_at; /* the title's menu's A (GetTickCount64): the clock the flash's
+                                  * lines carry (title-load-flash2); 0 never */
+static int logged_state;        /* the title's list's state its lines last named (title-load-flash2) */
 
 static int in_ram(u32 address)
 {
@@ -239,6 +242,14 @@ int khdays_savelist_available(int lang)
 #endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));
+}
+
+/* Milliseconds since the title's Load was chosen (its menu's A; 0 when not seen): the clock the
+ * flash's lines carry (docs/ai-tasks/title-load-flash2.md), on the game's thread and the window's
+ * alike. */
+unsigned long long khdays_savelist_load_ms(void)
+{
+    return load_chosen_at != 0 ? (unsigned long long)(GetTickCount64() - load_chosen_at) : 0;
 }
 
 static int in_title(void)
@@ -316,9 +327,11 @@ static u16 level_of(const Counting *c, const u8 *state, KhdaysRef work)
 /* Every file's row made again. */
 static void make_rows(const Counting *c)
 {
+    const ULONGLONG at = GetTickCount64();
     const int type = c->type(0);
     const int dbs[] = {type, 0x15, 0x1b, 0x14, 0x13}; /* the grid's message databases, loaded once */
     int loaded[5] = {0};
+    int saved = 0;
     KhdaysRef work = 0;
     rows_generation = khdays_slots_generation();
     for (int f = 0; f < KHDAYS_SLOT_COUNT; ++f) {
@@ -329,6 +342,7 @@ static void make_rows(const Counting *c)
         if (r->state != KHDAYS_SLOT_SAVED) {
             continue;
         }
+        ++saved;
         if (work == 0) {
             for (int d = 0; d < 5; ++d) {
                 if (!MsgDb_IsLoaded(dbs[d])) {
@@ -356,6 +370,10 @@ static void make_rows(const Counting *c)
         }
     }
     ++rows_changed;
+    /* why one second (title-load-flash2): the rows' own cost at each making, and where it lands on
+     * the Load's clock (docs/ai-tasks/title-load-flash2.md) */
+    khdays_log("save list: the rows made in %llu ms (t+%llu ms, %d files of %d)",
+               (unsigned long long)(GetTickCount64() - at), khdays_savelist_load_ms(), saved, KHDAYS_SLOT_COUNT);
 }
 
 /* The direction the port's cursor takes this frame: a press, then the game's repeat (the
@@ -444,6 +462,9 @@ static void title_start(u32 ctx)
     const int state = (int)rd32(ctx + STATE);
     if (active != KHDAYS_SAVELIST_LOAD) {
         active = KHDAYS_SAVELIST_LOAD;
+        load_chosen_at = GetTickCount64(); /* the Load's clock starts here (title-load-flash2) */
+        logged_state = -1;
+        khdays_log("save list: the title's context first seen (state %d) at t+0 ms", state);
         cursor = khdays_slots_shown();
         handed = 0;
         steer_field = 0;
@@ -451,6 +472,10 @@ static void title_start(u32 ctx)
         make_rows(&title_counting);
     } else if (state == 2 && khdays_slots_generation() != rows_generation) {
         make_rows(&title_counting); /* a file deleted */
+    }
+    if (state != logged_state) { /* the list's own state at each change (title-load-flash2) */
+        khdays_log("save list: the title's state %d at t+%llu ms", state, khdays_savelist_load_ms());
+        logged_state = state;
     }
 }
 
@@ -1105,6 +1130,8 @@ void khdays_savelist_frame_done(void)
     if (title == 0) {
         khdays_savelist_view(&v);
         if (v.screen == KHDAYS_SAVELIST_LOAD) {
+            khdays_log("save list: the title's list left at t+%llu ms", khdays_savelist_load_ms());
+            load_chosen_at = 0;
             publish(0, 0);
         }
         return;

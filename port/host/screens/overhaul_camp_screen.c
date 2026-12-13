@@ -2967,12 +2967,34 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
 {
     KhdaysCampView v;
     KhdaysLayoutFrame fr;
+    /* the flash's measurement (title-load-flash2): the page's cost and why it is not drawn, on the
+     * Load's clock (khdays_savelist_load_ms), the lines only at each change */
+    static unsigned long long seen; /* the Load's clock at the last line */
+    static int logged;              /* 1 the page waiting named, 2 its first draw named */
+    const unsigned long long t = khdays_savelist_load_ms();
+    if (t < seen) {
+        logged = 0; /* a new Load (the clock starts again) */
+    }
+    seen = t;
     if (renderer != s.layout.renderer || sl->language != s.tried) {
+        const unsigned long long at = SDL_GetTicks();
         s.tried = sl->language;
         s.ok = load(renderer, sl->language);
+        khdays_log("save list: the page's pieces loaded in %llu ms at t+%llu ms (%s)",
+                   (unsigned long long)(SDL_GetTicks() - at), t, s.ok ? "ok" : "incomplete");
+        logged = 0;
     }
     if (!s.ok || !save_ready()) {
+        if (logged != 1) {
+            khdays_log("save list: the page not drawn at t+%llu ms (%s)", t,
+                       !s.ok ? "its pieces not loaded" : "the save page's pieces not loaded");
+            logged = 1;
+        }
         return 0;
+    }
+    if (logged != 2) {
+        khdays_log("save list: the page first drawn at t+%llu ms", t);
+        logged = 2;
     }
     memset(&v, 0, sizeof(v));
     v.language = sl->language;

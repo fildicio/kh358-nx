@@ -328,6 +328,14 @@ void khdays_log(const char *format, ...)
     (void)format;
 }
 
+/* the flash's lines' clock (savelist.c's GetTickCount64 -> the shim's tick): a frame's worth per
+ * frame(), settable when a scenario cares (title-load-flash2) */
+static unsigned long long tick_ms = 1000;
+unsigned long long khdays_switch_tick_count_ms(void)
+{
+    return tick_ms;
+}
+
 void khdays_autosave_set_mode(int mode)
 {
     (void)mode;
@@ -695,6 +703,7 @@ static void frame(u16 buttons)
         }
     }
     ++vblank;
+    tick_ms += 16;
 }
 
 static void press(u16 key)

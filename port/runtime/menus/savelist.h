@@ -73,6 +73,11 @@ int khdays_savelist_available(int language);
  * asks before it draws (overhaul_camp_screen.c). */
 int khdays_savelist_title_load_page(void);
 
+/* Milliseconds since the title's Load was chosen (its list's context first seen; 0 before that):
+ * the clock the flash's measurement lines carry (docs/ai-tasks/title-load-flash2.md), read on the
+ * game's thread and the window's alike (GetTickCount64). */
+unsigned long long khdays_savelist_load_ms(void);
+
 /* The [save] settings (host/app/profile.h KhdaysSave) for the game's thread: whether the game's own
  * lists page through the 99 files (without the list's pieces) or show the DS's three, and the
  * autosave's mode (KHDAYS_AUTOSAVE_*'s values). The window's thread gives them at its start and when

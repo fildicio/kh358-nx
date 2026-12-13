@@ -6,6 +6,37 @@ character or room appeared (measured from `evidence/run-1213-alllevers.log`, ran
 `docs/ai-tasks/decode-bursts.md`: `phases: ... HD decode 52.17 ms (3, 17.389 ms each), model load
 2.56 ms ...` right after `stall: sample 66 ... the game's frame 790`; up to 1.6 frames lost).
 
+## Hardware result: the warm queued NOTHING -- which step yields zero (task 2's measurement)
+
+Measured from `evidence/run-1213-decode-test.log` (the last boot; `decode_ahead = ab`,
+`decode_ahead_mb = 16`, HD mods on): 12 windows, every `decode_ahead:` line says
+`0 pictures (0.0 MB) decoded ahead, 0 past decode_ahead_mb left to their first draw`, while the
+game thread still paid the first-draw bursts -- `phases: ... HD decode 12.64 ms (2, 6.321 ms each)`
+(line 867), `29.95 ms (3, 9.982 each)` (1469), `12.90 ms (1, 12.903 each)` (7000),
+`30.79 ms (1, 30.787 each)` (8142). Seven decodes through textures.c's `replacement_for ->
+khdays_png_read`, zero warmed. Code-traced where the funnel drops:
+
+- **The bursts are bank/seen textures, not model/glTF art**: `grep -rn khdays_png_read port/` shows
+  the `KHDAYS_PHASE_HD_DECODE` seam is only textures.c's `replacement_for`, reached only from
+  `khdays_textures_mod_replacement` (texture_banks.c `mod_texture`) and `khdays_textures_shown`'s
+  seen table. model_load/glTF never touches it. Both paths name textures through
+  `khdays_names_texture`: `"<label>/tex/<texture>@<palette>"`.
+- **THE zero (name-form mismatch)**: `replacement_for` (textures.c 480-491) asks
+  `graphics/<name>@<palette>.png` **first** and falls back to `graphics/<name>.png`. The dump
+  writes the full name `"<name>@<palette>.png"` (textures.c `dump()`), so that is the form the
+  mods ship -- and the warm queued **only the fallback form** (`decode_ahead.cpp` `each_name`).
+  `khdays_mods_find` therefore missed every palette-suffixed PNG: the exact `0 pictures` in every
+  window while first draws kept decoding. (The task-1 report's assumption "the fallback name is
+  what mods ship" was wrong.)
+- **A second zero behind it**: the warm ran only inside `khdays_texture_banks_close`'s
+  bank-allocation success branch, with `uploads[i].file` (set only when `origin.c` resolved the
+  upload's source). A file whose bank fails to allocate -- or whose upload origin is unknown --
+  never warmed, although its textures still decode at first draw via the seen table.
+- **What to switch on to name the 4 decodes**: `KHDAYS_TRACE_TEXTURES=1` (textures.c's `trace`:
+  `textures: <name> drawn instead from <path>` at each replacement) plus `KHDAYS_TRACE_ORIGIN=1`
+  for the origin spans. The run had neither: the log holds only the startup `textures: entry ...`
+  lines, and `texture memory:` (khdays_log) goes to the session log, not this one.
+
 ## The lever
 
 `decode_ahead = off|on|ab` (default **off**), `decode_ahead_mb = 16` (the cap).

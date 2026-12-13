@@ -119,6 +119,84 @@ static int union_rects(const KhdaysGpu2dDirtyEl *was, uint32_t wn, const KhdaysG
     return khdays_gpu2d_dirty_rects(was, wn, now, nn, qs, qn, 0, rects, 64, rn);
 }
 
+/* ---- the HD-picture/tile case (the mission panel's bug): a picture that SHOWS SOMEWHERE OTHER
+ * THAN ITS ELEMENT'S RECT ----
+ * A DS text canvas (the mission panel's "Learn about reconnaissance 0/1", its MISSION GAUGE bar and
+ * markers -- compose2d_deko3d.c's `ui text: text_diag: canvas ... hd 1` lines) is a run of BG tiles
+ * whose texels come from an HD picture (p->hd2d's tile maps name it). When the game redraws the
+ * panel the PICTURE is refilled (hd_deko3d.c's fill: ++fills[id]) while the tiles' maps and every
+ * element record stay byte-identical -- so the reuse verdict sees only the pictures' test (WHY_HD,
+ * engine_same) and gpu_dirty_prepare builds its union from the ELEMENTS' fills alone. The element
+ * sharing the picture takes "its rectangle only" (PARTIAL2D_REPORT step 2) -- the canvas' dots are
+ * in nobody's rectangle, are not composed, and keep the previous pixels: the panel's content is
+ * missing while its background band (a plain element, its fills marked) draws. This is exactly the
+ * 13 Dec shots: shot-2146-panel-bg-without-content.jpg (background band, no text/gauge) and
+ * shot-2348-mission-panel-missing.jpg (all of it gone), never with the lever off (the whole compose
+ * rewrites every dot). The model: a Canvas is a rectangle whose dots show a picture (image + fills,
+ * as dot_value's elements do) -- it is not an element and not a quad; production's union knows only
+ * those two, so today's wiring leaves its changed dots kept. */
+typedef struct {
+    int x0, y0, x1, y1; /* where its tiles show on screen, dots */
+    uint32_t image;     /* the picture its texels come from */
+    uint32_t fills;     /* that picture's fills count (a refill bumps it) */
+} Canvas;
+
+/* a dot's value with the canvases in: the topmost element as dot_value, and a canvas' picture over
+ * the dots its tiles cover (the DS's BG tiles sampled from the picture, as the elements' are) */
+static uint32_t dot_value2(const KhdaysGpu2dDirtyEl *els, uint32_t n, const Canvas *cs, int cn, int x, int y)
+{
+    uint32_t v = dot_value(els, n, x, y);
+    for (int k = 0; k < cn; ++k) {
+        if (x >= cs[k].x0 && x < cs[k].x1 && y >= cs[k].y0 && y < cs[k].y1) {
+            v = cs[k].image * 2654435761u + cs[k].fills * 40503u + (uint32_t)x * 17u + (uint32_t)y * 131u;
+        }
+    }
+    return v;
+}
+
+static void compose_whole2(const KhdaysGpu2dDirtyEl *els, uint32_t n, const Canvas *cs, int cn,
+                           const Quad *qs, int qn, uint32_t *out)
+{
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            out[y * W + x] = dot_value2(els, n, cs, cn, x, y);
+        }
+    }
+    draw_quads(out, qs, qn);
+}
+
+static void compose_rects2(const KhdaysGpu2dDirtyEl *els, uint32_t n, const Canvas *cs, int cn,
+                           const Quad *qs, int qn, const KhdaysGpu2dDirtyRect *rects, uint32_t rn,
+                           uint32_t *out)
+{
+    for (uint32_t r = 0; r < rn; ++r) {
+        for (int y = rects[r].y0; y < rects[r].y1; ++y) {
+            for (int x = rects[r].x0; x < rects[r].x1; ++x) {
+                out[y * W + x] = dot_value2(els, n, cs, cn, x, y);
+            }
+        }
+    }
+    draw_quads(out, qs, qn);
+}
+
+/* gpu_dirty_prepare's decision for a pictures-only change (WHY_HD): it builds the union of the
+ * changed elements' and the quads' rectangles and dispatches their rects. A canvas (a picture shown
+ * through the tile maps) is not an element: a change to its picture is invisible to this union.
+ * TODAY'S behaviour (this model) dispatches anyway -- the failing tests 9-12 show it. The fix (next
+ * commit) refuses the bounded form when a canvas changed and composes whole (the conservative case
+ * the task allows). */
+static int hd_union_or_whole(const KhdaysGpu2dDirtyEl *was, uint32_t wn, const KhdaysGpu2dDirtyEl *now,
+                             uint32_t nn, const Canvas *was_c, const Canvas *now_c, int cn,
+                             const Quad *cur, int cn_q, const Quad *prev, int pn,
+                             KhdaysGpu2dDirtyRect *rects, uint32_t *rn)
+{
+    (void)was_c;
+    (void)now_c;
+    (void)cn;
+    /* as gpu_dirty_prepare reports: nonzero = the rects are ready, 0 = declined to whole */
+    return union_rects(was, wn, now, nn, cur, cn_q, prev, pn, rects, rn) == 0 ? 1 : 0;
+}
+
 static int same(const char *what, const uint32_t *a, const uint32_t *b, int x0, int y0, int x1, int y1)
 {
     static const char *said;
@@ -368,6 +446,89 @@ int main(void)
                     printf("ok   %s: the new window's dots all composed\n", what);
                 }
             }
+        }
+    }
+
+    /* 9. the mission panel's bug (the 13 Dec shots): the panel's content (text canvas, gauge bar)
+     * shows through BG tiles whose texels come from a picture, over its background element. the game
+     * redrew the content: the PICTURE is refilled (hd_deko3d.c: fill, ++fills[id]) while every
+     * element record and the quads stay identical. the union from the ELEMENTS' rectangles alone
+     * cannot cover the canvas' dots: the content keeps its old dots (shot-2146: the background band
+     * draws, the text/gauge do not) */
+    {
+        const char *what = "hd canvas refill (panel content recomposed)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 56.0f, 35.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 4, 56, 36, 7, 3}}, now_c[1] = {{4, 4, 56, 36, 7, 4}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part)); /* refused: the caller composes whole (the fix's case) */
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
+        }
+    }
+
+    /* 10. the panel content APPEARING (its picture first filled) over an unchanged background: the
+     * same contract, the other direction */
+    {
+        const char *what = "hd canvas appearing (panel content recomposed)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 56.0f, 35.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 4, 56, 36, 7, 0}}, now_c[1] = {{4, 4, 56, 36, 7, 1}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part));
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
+        }
+    }
+
+    /* 11. the content DISAPPEARING (the panel closes: its tiles fall back to the blank picture):
+     * its dots must go back to the background's, everywhere the canvas covered */
+    {
+        const char *what = "hd canvas disappearing (panel content recomposed)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 56.0f, 35.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 4, 56, 36, 7, 1}}, now_c[1] = {{4, 4, 56, 36, 7, 0}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part));
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
+        }
+    }
+
+    /* 12. the canvas' tiles MOVED (its box scrolled): the old place's dots must be redrawn too */
+    {
+        const char *what = "hd canvas moved (old place recomposed)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 56.0f, 35.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 4, 56, 36, 7, 1}}, now_c[1] = {{5, 6, 57, 39, 7, 1}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part));
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
         }
     }
 

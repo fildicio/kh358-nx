@@ -15,6 +15,7 @@
 #include <switch.h>
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "../../gfx/elements.h"
@@ -254,6 +255,50 @@ static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint
     table()[EMPTY_SUMS + id] = at;
 }
 
+/* REFILLS (13 Dec, the architect's): which pictures are refilled how often -- each refill of a picture the 2D
+ * shows makes that engine's next compose a whole one when partial cannot bound it (the INFORMATION banner and the
+ * mission panel the suspects). Counted per picture; every 300 syncs the `picture refills` line names the six
+ * refilled most, with their sizes. Counted only. */
+static uint32_t rf_count[TABLE];
+static uint32_t rf_syncs, rf_total;
+static void refills_log(void)
+{
+    char line[600];
+    int at = 0;
+    uint32_t used[6] = {0};
+    int n_used = 0;
+    at += snprintf(line + at, sizeof line - (size_t)at, "picture refills: %u in 300 frames; most:", rf_total);
+    for (int k = 0; k < 6; ++k) {
+        uint32_t best = 0, best_n = 0;
+        for (uint32_t id = 0; id < TABLE; ++id) {
+            int taken = 0;
+            for (int j = 0; j < n_used; ++j) {
+                taken |= used[j] == id;
+            }
+            if (!taken && rf_count[id] > best_n) {
+                best_n = rf_count[id];
+                best = id;
+            }
+        }
+        if (best_n == 0) {
+            break;
+        }
+        used[n_used++] = best;
+        const char *name = khdays_textures_name((int)best);
+        const KhdaysTextureReplacement *r = khdays_textures_replacement((int)best);
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u x%u %dx%d %.60s;", best, best_n,
+                       r != NULL ? r->width : 0, r != NULL ? r->height : 0, name != NULL ? name : "?");
+        if (at >= (int)sizeof line - 100) {
+            break;
+        }
+    }
+    for (int from = 0; from < at; from += 200) {
+        log_present("%s%.200s", from == 0 ? "" : "picture refills+: ", line + from);
+    }
+    memset(rf_count, 0, sizeof(rf_count));
+    rf_total = 0;
+}
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
@@ -266,6 +311,8 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
     ++hd.changes;
     ++fills[id];
+    ++rf_count[id]; /* REFILLS: counted only */
+    ++rf_total;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
     if (fmts[id] >= 8) {
@@ -471,6 +518,10 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
 
 int khdays_hd_nx_sync(const KhdaysFramePackage *p)
 {
+    if (++rf_syncs >= 300u) { /* REFILLS: the line each 300 syncs */
+        rf_syncs = 0u;
+        refills_log();
+    }
     static uint32_t said;
     const int count = khdays_textures_replacements();
     const uint32_t entries = count < 0 ? 0u : (uint32_t)count < TABLE ? (uint32_t)count : TABLE;

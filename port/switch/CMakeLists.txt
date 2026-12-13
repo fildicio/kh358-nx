@@ -705,6 +705,7 @@ add_executable(khdays_nro
     ../host/switch/gpu3d_trim.c
     ../host/switch/skin_deko3d.c
     ../host/switch/compose2d_deko3d.c
+    ../host/switch/raster2d.c
     ../host/switch/dirty2d.c
     ../host/switch/gpu2d_dirty.c
     ../host/switch/gpu2d_slice.c

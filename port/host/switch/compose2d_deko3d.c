@@ -2043,6 +2043,20 @@ static uint64_t named_fills_sum(const KhdaysFramePackage *p, int e)
     return sum;
 }
 
+/* SPIKE2D (13 Dec, the architect's): what the slow 2D composes have that the others do not. Each submit's
+ * inputs are noted as it is built (sk_now), and when its fence is waited (khdays_compose2d_nx_wait) its own GPU
+ * time sorts it: slow (over 25 ms) or normal. One `2d spikes` line each 300 composes compares the two groups'
+ * means: engines composed, elements, quads, bands, bounded composes, the HD pictures' bytes uploaded since the
+ * submit before. Counted only. */
+static struct {
+    uint32_t el[2], q[2], b[2];
+    uint64_t filled;
+} sk_now;
+static uint64_t sk_filled_prev;
+static double sk_sum[2][8]; /* group (0 normal, 1 slow): ms, engines, A el, B el, quads, bands, rect composes, MB */
+static uint32_t sk_n[2];
+static double sk_worst;
+
 /* LAYERCACHE census (13 Dec, the architect's: does caching whole layers pay?): per engine compose, against the
  * image last composed (made[e]), which parts' inputs are EXACTLY unchanged -- the same version counters
  * engine_same reads, per part instead of per screen. A layer is "still" when its own description words, the
@@ -2665,6 +2679,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             return 0; /* more elements than the room: the CPU composes this frame */
         }
         layer_census(p, e, desc_bytes[e], scale); /* LAYERCACHE: counted only */
+        sk_now.el[e] = ((const uint32_t *)built)[KD_ELEMENTS]; /* SPIKE2D: this submit's inputs */
+        sk_now.q[e] = quads_made[e];
+        sk_now.b[e] = bands_made[e];
+        if (e == 0) {
+            const uint64_t filled = khdays_hd_nx_filled_bytes();
+            sk_now.filled = filled - sk_filled_prev;
+            sk_filled_prev = filled;
+        }
         /* RASTER2D: the step-1 gate's census asked of every engine's frame (PLAN2: evaluated even
          * with gpu2d_raster = off -- the gate is evaluated, the draws are not) */
         {
@@ -4542,6 +4564,41 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         static uint32_t composed, at_n, dotted;
         const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
         ticks[nx.scale > 1] += stamp[3] - stamp[1];
+        {
+            /* SPIKE2D: this submit's own time sorts its inputs (slow over 25 ms) */
+            const double ms = (double)(stamp[3] - stamp[1]) / 614400.0;
+            const int g = ms > 25.0;
+            double *const v = sk_sum[g];
+            v[0] += ms;
+            for (int e = 0; e < 2; ++e) {
+                if ((nx.dispatched >> e) & 1u) {
+                    v[1] += 1.0;
+                    v[2 + e] += sk_now.el[e];
+                    v[4] += sk_now.q[e];
+                    v[5] += sk_now.b[e];
+                    v[6] += ((nx.kind_bits >> (4 + 2 * e)) & 3u) != 0u;
+                }
+            }
+            v[7] += (double)sk_now.filled / 1048576.0;
+            ++sk_n[g];
+            if (ms > sk_worst) {
+                sk_worst = ms;
+            }
+            if (sk_n[0] + sk_n[1] >= 300u) {
+                const double n0 = sk_n[0] ? sk_n[0] : 1, n1 = sk_n[1] ? sk_n[1] : 1;
+                log_present("2d spikes: %u slow composes (over 25 ms) of %u, worst %.1f ms; means slow vs normal: ms "
+                            "%.1f/%.1f, engines %.2f/%.2f, A elements %.1f/%.1f, B elements %.1f/%.1f, quads %.1f/%.1f, "
+                            "bands %.1f/%.1f, bounded %.2f/%.2f, HD MB uploaded %.2f/%.2f",
+                            sk_n[1], sk_n[0] + sk_n[1], sk_worst, sk_sum[1][0] / n1, sk_sum[0][0] / n0,
+                            sk_sum[1][1] / n1, sk_sum[0][1] / n0, sk_sum[1][2] / n1, sk_sum[0][2] / n0,
+                            sk_sum[1][3] / n1, sk_sum[0][3] / n0, sk_sum[1][4] / n1, sk_sum[0][4] / n0,
+                            sk_sum[1][5] / n1, sk_sum[0][5] / n0, sk_sum[1][6] / n1, sk_sum[0][6] / n0,
+                            sk_sum[1][7] / n1, sk_sum[0][7] / n0);
+                memset(sk_sum, 0, sizeof(sk_sum));
+                sk_n[0] = sk_n[1] = 0u;
+                sk_worst = 0.0;
+            }
+        }
         at_n += nx.scale > 1;
         if (nx.scale > 1 && stamp[5] > stamp[1] && stamp[5] < stamp[3]) {
             dots += stamp[5] - stamp[1]; /* hd_2d_once's first pass, its DS dots */

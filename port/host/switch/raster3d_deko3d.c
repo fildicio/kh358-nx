@@ -90,7 +90,7 @@ static int trim_kept_pixels(uint32_t *out, int columns)
         return 0;
     }
     if (out != NULL) {
-        memcpy(out, trim_pixels, (size_t)columns * H * 4u);
+        memcpy(out, trim_pixels, (size_t)columns * KHDAYS_FRAME_H * 4u);
     }
     khdays_gpu3d_trim_note_3d(1);
     return 1;

@@ -171,6 +171,25 @@ static void test_next_turn(void)
     }
 }
 
+static void test_ab_label(void)
+{
+    /* PIC2's ab line's label names the window that JUST ran: the line prints right after the flip, so
+     * the label is the inversion of the lever's post-flip answer (khdays_pic_fast_ab_says). Simulate the
+     * ++lever_turn boundary's order -- window runs, flip, label -- for many windows and compare the label
+     * bit for bit with the mode the window really ran at */
+    char truth[8];
+    int turn = 0;
+    for (int w = 0; w < 64; ++w) {
+        const int ran_on = turn & 1;              /* the window that just ran (the pre-flip turn) */
+        turn ^= 1;                                /* ++lever_turn's flip at the boundary */
+        snprintf(truth, sizeof(truth), "%s", ran_on ? "on" : "off");
+        CHECK(strcmp(khdays_pic_fast_ab_says(turn), truth) == 0); /* the label is the just-ran window's */
+    }
+    /* and the setting's own words off the ab path: not this function's -- it speaks only for = ab */
+    CHECK(strcmp(khdays_pic_fast_ab_says(0), "on") == 0);
+    CHECK(strcmp(khdays_pic_fast_ab_says(1), "off") == 0);
+}
+
 int main(void)
 {
     test_active();
@@ -180,10 +199,12 @@ int main(void)
     test_hist();
     test_swap_both_ways();
     test_next_turn();
+    test_ab_label();
     if (failures != 0) {
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;
     }
-    printf("PASS: pic_fast's way, the piece, animated and flag rules (swap both ways) and the turn cadence\n");
+    printf("PASS: pic_fast's way, the piece, animated and flag rules (swap both ways), the turn cadence"
+           " and the ab line's just-ran label\n");
     return 0;
 }

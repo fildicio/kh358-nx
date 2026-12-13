@@ -34,6 +34,7 @@
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
+#include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
@@ -188,6 +189,16 @@ int khdays_switch_cpu_trim_on(void)
 int khdays_switch_gpu3d_trim_on(void)
 {
     const int setting = khdays_switch_settings()->gpu3d_trim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PIC2: pic_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c reads
+ * it before every picture): pic_fast = ab turns with lever_turn's bit 0, the slim rest shader's tiles on
+ * in one 300-compose window and the generated shader's in the next, so the log's pic_fast windows
+ * compare pair by pair. */
+int khdays_switch_pic_fast_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_fast;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
@@ -4280,6 +4291,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -4352,6 +4364,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * turn flipped: the window that just ran, gpu2d_partial's rule above) */
                 void khdays_gpu3d_trim_stats_log(const char *label); /* gpu3d_trim.h */
                 khdays_gpu3d_trim_stats_log(khdays_switch_gpu3d_trim_on() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->pic_fast == 2) {
+                /* PIC2: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran, gpu3d_trim's rule above). The label's
+                 * inversion is pic_fast.h's khdays_pic_fast_ab_says, so its truth is host-tested. */
+                void khdays_onescreen_nx_fast_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_fast_log(khdays_pic_fast_ab_says(khdays_switch_pic_fast_on()));
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

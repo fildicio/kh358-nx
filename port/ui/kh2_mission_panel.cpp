@@ -25,6 +25,7 @@ int GetLanguage(void);
 int GameState_GetField(int field, int bits);
 int khdays_settings_game_language(void);
 }
+extern "C" int khdays_switch_cpu2_on(void); /* host/switch/compose2d_deko3d.c's cpu2 lever (CPU2 part 2) */
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -439,6 +440,7 @@ struct Status {
     int total = 0, done = 0, goal = 0, displayed = 0, beads = 0, beads_done = 0;
     int chest_total = 0, chest_found = 0, rank_total = 0, rank_found = 0, unity_total = 0, unity_found = 0;
     bool day = false, gauge = false, complete = false, highlight = false;
+    bool operator==(const Status &) const = default; // CPU2's mark gate compares whole snapshots
 };
 Status last_status;
 Status snapshot()
@@ -531,16 +533,16 @@ std::u16string counter(int a, int b)
     auto s = std::to_string(a) + "/" + std::to_string(b);
     return std::u16string(s.begin(), s.end());
 }
-float loop_frame(int clip)
+float loop_frame(int clip, float at)
 {
     auto &d = asset->sequence;
     float end = float(seq::sequence_frame_count(d, clip));
     const auto &c = d.clips[clip];
-    if (age < end)
-        return age;
+    if (at < end)
+        return at;
     if (c.restart >= unsigned(end))
         return end - 1;
-    return float(c.restart) + std::fmod(age - end, end - float(c.restart));
+    return float(c.restart) + std::fmod(at - end, end - float(c.restart));
 }
 void draw(const Status &s)
 {
@@ -577,7 +579,7 @@ void draw(const Status &s)
             pose.scale_x = (config.bar_end_x - config.bar_start_x) / (b.x1 - b.x0);
             pose.x -= (b.x0 - .5f) * pose.scale_x;
         }
-        auto f = seq::evaluate_sequence(d, clip, loop_frame(clip), pose);
+        auto f = seq::evaluate_sequence(d, clip, loop_frame(clip, age), pose);
         if (fraction >= 0) {
             float edge = x + dx + .5f + (config.bar_end_x - config.bar_start_x) * fraction;
             for (auto &q : f.quads) {
@@ -745,11 +747,72 @@ void draw(const Status &s)
     }
     khdays_ui_emit(KHDAYS_UI_HUD, &e);
 }
+/* CPU2's mark gate (UIFIXES 2B's shape, behind the cpu2 lever): the frame's KHDAYS_UI_TEXT mark fires
+ * only while the panel's picture can still change. What emit and draw read that does not move with
+ * time -- the situation it places itself in (enabled, allowed, its pause spot, whether the native
+ * panel shows), the status it paints, its config and scale, its player's clip -- is compared field by
+ * field against the frame before; what moves with time alone -- the player's frame and each counter
+ * loop's frame at loop_frame's age -- is compared as the whole frames draw() would evaluate (its
+ * truncate), predicted at the state this frame's own delta leaves. Off or tutorial/movie, today's
+ * mark every frame. */
+struct Mark {
+    unsigned epoch = 0, generation = 0;
+    int scale = 0, pause_mode = -1;
+    bool enabled = false, allowed = false, shown = false, hidden = false, paused = false, active = false,
+         closing = false;
+    ui::MissionPanelConfig config;
+    Status status;
+    std::size_t clip = 0;
+    bool operator==(const Mark &) const = default;
+};
+struct Drawn {
+    bool any = false;
+    std::array<float, 17> frames{}; /* [0] the panel's own, the rest each loop's */
+    int count = 0;
+    bool operator==(const Drawn &) const = default;
+};
+Mark marked;
+Drawn marked_drawn;
+bool marked_seen = false, reference_valid = false;
+/* the whole frames draw() would evaluate this frame (evaluate_sequence truncates to whole frames):
+ * the panel's clip at the player -- advanced on a copy exactly as emit's advance would move it --
+ * and each loop's clip at loop_frame, at the age this frame's delta leaves. Recording exactly the
+ * clips draw() uses (its counters, bar and beads). */
+Drawn drawn_frames(float delta, float at, const Status &s)
+{
+    Drawn out;
+    if (!asset || !active || (pause_only() && !context.pause_mode))
+        return out;
+    const auto &d = asset->sequence;
+    auto whole = [](float v) { return float(static_cast<int>(v)); };
+    auto record = [&](int clip) {
+        if (out.count < int(out.frames.size()))
+            out.frames[out.count++] = whole(loop_frame(clip, at));
+    };
+    out.any = true;
+    seq::SequencePlayer next = player;
+    next.advance(d, delta);
+    out.frames[out.count++] = whole(next.frame());
+    for (const auto &[clip, total] : {std::pair{config.chest, s.chest_total}, {config.unity, s.unity_total},
+                                      {config.rank, s.rank_total}})
+        if (total)
+            record(clip);
+    if (s.gauge) {
+        record(config.track);
+        record(s.displayed == 224 ? config.full_fill : s.complete ? config.ready_fill : config.fill);
+        record(s.complete ? config.complete_heading : config.heading);
+        record(config.full_marker);
+        if (s.goal != s.total)
+            record(config.minimum_marker);
+    } else if (s.day && s.beads > 0) {
+        record(config.bead_full);
+        record(config.bead_empty);
+    }
+    return out;
+}
 } // namespace
 extern "C" void khdays_ui_mission_panel_frame(unsigned frame)
 {
-    owns = false;
-    program = {};
     static unsigned settings_generation;
     if (settings_generation != khdays_hud_settings_generation()) {
         settings_generation = khdays_hud_settings_generation();
@@ -771,9 +834,65 @@ extern "C" void khdays_ui_mission_panel_frame(unsigned frame)
         last_text.clear();
     }
     epoch = e;
-    if (enabled() && (active || (allowed && visible()))) {
-        khdays_ui_changed();
-        khdays_ui_part_mark(KHDAYS_UI_TEXT);
+    const bool on = enabled();
+    const bool shown = on && (active || (allowed && visible()));
+    bool skip = false;
+    if (shown && khdays_switch_cpu2_on() && !context.tutorial && !context.movie) {
+        try {
+            const Status probe = snapshot();
+            const bool paused = khdays_link_paused() != 0;
+            const bool hidden = pause_only() && !context.pause_mode;
+            Mark mark{epoch, khdays_hud_settings_generation(), khdays_ui_scale(), int(context.pause_mode),
+                      on,    allowed,
+                      visible(), hidden,
+                      paused, active,
+                      closing, config,
+                      probe,  player.clip()};
+#ifdef CPU2_SABOTAGE
+            /* the sabotage: the painted status ignored -- a found chest or a new day's text never
+             * marks, the replay keeps drawing the old counters (the host test must catch this) */
+            mark.status = marked.status;
+#endif
+            const bool changed = !marked_seen || !(mark == marked);
+            marked = mark;
+            marked_seen = true;
+            /* this frame's own delta (emit's rule exactly), so the predicted frames are the ones
+             * this frame's emit would draw */
+            const float delta = paused || now < previous ? 0.f : float(now - previous) * config.frames_per_tick;
+            const Drawn drawn = drawn_frames(delta, age + delta, probe);
+            bool steps = !reference_valid || !(drawn == marked_drawn);
+            if (changed || closing) {
+                reference_valid = false; /* a transition moves age or the player under the frames;
+                                          * the next frame's compare resyncs the reference */
+            } else {
+                marked_drawn = drawn;
+                reference_valid = true;
+            }
+            skip = !changed && !steps && !closing;
+        } catch (const std::exception &) {
+            skip = false; /* emit's own try turns the panel off exactly as today */
+        }
+    }
+    if (skip) {
+        /* the emit the replay skips would have moved the panel's state exactly so (its own delta
+         * rule): keeping that here keeps age and the player bit-for-bit with the always-mark run and
+         * the next emit's delta one frame again */
+        const bool hidden = pause_only() && !context.pause_mode;
+        if (active && !hidden) {
+            const float delta =
+                khdays_link_paused() || now < previous ? 0.f : float(now - previous) * config.frames_per_tick;
+            age += delta;
+            if (asset)
+                player.advance(asset->sequence, delta);
+        }
+        previous = now;
+    } else {
+        owns = false;
+        program = {};
+        if (shown) {
+            khdays_ui_changed();
+            khdays_ui_part_mark(KHDAYS_UI_TEXT);
+        }
     }
 }
 extern "C" void khdays_ui_mission_panel_emit(void)

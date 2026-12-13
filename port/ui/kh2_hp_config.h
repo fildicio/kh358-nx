@@ -125,6 +125,7 @@ struct MissionPanelConfig final {
     float beads_x = 30, beads_y = 45, bead_spacing = 16;
     float bar_start_x = 23, bar_end_x = 252, bar_y = 50;
     float heading_x = 23, heading_y = 40, full_marker_x = 254, full_marker_y = 50, minimum_marker_y = 50;
+    bool operator==(const MissionPanelConfig &) const = default; // CPU2's mark gate compares whole configs
 };
 MissionPanelConfig load_mission_panel_config(const std::filesystem::path &path);
 struct HudPresentationConfig final {

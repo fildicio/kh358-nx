@@ -10,7 +10,7 @@ KhdaysSituationInputs test_context{};
 KhdaysUiElement test_element{};
 bool test_paused = false, test_visible = true, test_tall_font = false;
 bool test_font_observing = false, test_font_available = false;
-int test_uploads = 0, test_cells = 0;
+int test_uploads = 0, test_cells = 0, test_marks = 0, test_cpu2 = 0;
 unsigned test_epoch = 1, test_tick = 0;
 std::filesystem::path test_config;
 std::filesystem::path temp_config; // this run's own: ctest runs the test's four ways at once
@@ -443,6 +443,14 @@ int khdays_ui_mode(int)
     return KHDAYS_UI_ON;
 }
 void khdays_ui_changed(void) {}
+void khdays_ui_part_mark(int) /* ui/elements.c's, outside this unit's link */
+{
+    ++test_marks;
+}
+int khdays_switch_cpu2_on(void) /* host/switch/compose2d_deko3d.c's lever, stubbed (CPU2 part 2) */
+{
+    return test_cpu2;
+}
 void khdays_log(const char *, ...) {}
 int khdays_link_paused(void)
 {

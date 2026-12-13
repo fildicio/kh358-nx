@@ -164,6 +164,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* pic_fold: an animated picture's tiles unsplit until the Switch times the fold (ab: timed) */
     0,   /* pic_buckets: the pic: line's per-bucket numbers, off in play */
     0,   /* pic_fast: the generated onescreen.comp draws the rest tiles, until the Switch shows the slim one right */
+    0,   /* pic_slim_anim: an animated picture's tiles stay the generated shader's (rule (2)), until the Switch shows the flat-ground slim right */
     0,   /* gpu2d_screen_rows: the elements by their screen rows (with gpu2d_split), off until the Switch tries it */
     0,   /* hd_bc: the mod textures' BC blocks off until the bench measures it (staged .kbc beside the PNGs) */
     0,   /* gpu2d_hoists: the walks' per-dot work once per dot (with gpu2d_split), off until the Switch times it */
@@ -424,6 +425,7 @@ static const char settings_default_file[] =
     "pic_fold = off         # on (with hd_pic_split): an animated picture's tiles fold into the split's buckets too -- a tile any piece can reach drawn by the generated shader's own per-tile lists (the same picture: the piece walk it draws unsplit), the piece-free tiles by their class with the flat ground; ab: on and off in turn every 300 pictures, each timed in the pic: line (keep hd_pic_split = on; never ab both); off: an animated picture unsplit, as before\n"
     "pic_buckets = off      # diagnostic: on: the log's pic line gains the tiles each picture's dispatches drew and the pictures hd_pic_split left out with why; ab: the numbers in turn every 300 pictures; off: as before\n"
     "pic_fast = off         # on (with hd_pic_split): the picture's piece-free rest tiles (see-through map and panels, KH2 HUD images, 3D, round and repeated shapes) drawn by a slim shader (no shared memory, no spills) instead of the generated one -- a tile any piece can reach stays the generated shader's, piece walk and all (pic_fast.h); the same picture; ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_fast line, labelled with the window that just ran; off: as before\n"
+    "pic_slim_anim = off    # on (with pic_fast): the slim shader draws an animated picture's piece-free, wholly-unflagged rest tiles too -- its ground is the flat word the slim's backdrop_at returns with no backdrop to sample (the same flat copy pic_fold gives the lean/walk tiles); a tile any piece can reach, or any flagged one (KOF_LOWER/KOF_3D/KOF_IMAGE/unnamed), stays the generated shader's (pic_fast.h, docs/ai-tasks/pic-slim-anim.md); ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_slim_anim line, labelled with the window that just ran; off: as before\n"
     "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take their own small shader (onescreen_walk.comp) instead of the full one (the same picture); off: as before\n"    "hd_2d_dirty = off      # on: the 2D compose runs only over the part of the screen whose 2D changed since the last one (the rest kept, the same picture); off: the whole screen each time\n"
 
 
@@ -795,6 +797,12 @@ static void read_setting(const char *key, char *value)
             settings.pic_fast = 2;
         } else {
             read_switch(key, value, &settings.pic_fast);
+        }
+    } else if (strcasecmp(key, "pic_slim_anim") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_slim_anim = 2;
+        } else {
+            read_switch(key, value, &settings.pic_slim_anim);
         }
     } else if (strcasecmp(key, "movies") == 0) {
         if (strcasecmp(value, "hd") == 0) {
@@ -1380,9 +1388,10 @@ void khdays_switch_settings_load(void)
                     settings.ram_preload_mb);
         log_present("settings: gpu3d_trim=%s",
                     settings.gpu3d_trim == 2 ? "ab" : settings.gpu3d_trim ? "on" : "off");
-        log_present("settings: pic_fold=%s pic_buckets=%s",
+        log_present("settings: pic_fold=%s pic_buckets=%s pic_slim_anim=%s",
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
-                    settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");
+                    settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off",
+                    settings.pic_slim_anim == 2 ? "ab" : settings.pic_slim_anim ? "on" : "off");
         log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
                     settings.frame_skip_max,

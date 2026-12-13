@@ -123,6 +123,38 @@ static inline int khdays_pic_rest_full(uint32_t placed, int animated, int flagge
 #endif
 }
 
+/* pic_slim_anim (settings.ini): rule (2) as a lever -- 0 off (default, byte-identical: an animated picture's
+ * tiles are the generated shader's), 1 on, 2 ab (`turn` this turn's: 1 on). On, an animated picture's tiles
+ * are classified by rules (1) and (3) alone: khdays_pic_rest_full_anim below. Their slim dispatch binds the
+ * flat params copy (onescreen_deko3d.c's AT_PARAMS_FLAT), so the slim's backdrop_at returns the flat
+ * Params.backdrop word -- on a piece-free tile that IS the animated picture's ground (animated_at's piece
+ * loop is the only thing drawn over the flat word and the tile's piece list is empty). The analysis and the
+ * bug classes: docs/ai-tasks/pic-slim-anim.md. */
+static inline int khdays_pic_slim_anim_active(int setting, int turn)
+{
+#ifdef PIC_SLIM_ANIM_SABOTAGE
+    (void)turn;
+    return setting != 0; /* the ab never turns: one mode forever (the ab lesson's lie) */
+#else
+    return setting == 1 || (setting == 2 && turn != 0);
+#endif
+}
+
+/* Rule (2) behind pic_slim_anim: khdays_pic_rest_full with its animated term lifted when the lever lets the
+ * slim draw the picture's tiles (`slim_anim`) -- rules (1) (a piece can reach) and (3) (a flagged shape) still
+ * block, whatever the lever says. slim_anim 0 IS khdays_pic_rest_full: the default off is byte-identical. */
+static inline int khdays_pic_rest_full_anim(uint32_t placed, int animated, int flagged, int slim_anim)
+{
+#ifdef PIC_SLIM_ANIM_SABOTAGE
+    (void)placed;
+    (void)animated;
+    (void)slim_anim;
+    return flagged != 0; /* the bug classes back: piece tiles and animated ones in the slim's slice even off */
+#else
+    return khdays_pic_rest_full(placed, animated && !slim_anim, flagged);
+#endif
+}
+
 /* The ab line's label for the window that JUST ran. `turn_on`: the lever's answer AFTER the flip
  * (khdays_switch_pic_fast_on() at the ++lever_turn boundary), so a label naming the window that just
  * ran is the INVERSION of it -- the file_cache/gpu3d_trim idiom, here as the tested truth. */

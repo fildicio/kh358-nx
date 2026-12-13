@@ -203,6 +203,11 @@ typedef struct {
                              stays the generated shader's -- only it walks pieces); 2 (ab): on and off in turn
                              with the ab turn (lever_turn, every 300 frames), each window timed in the
                              pic_fast line (the window that just ran); 0: as before */
+    int pic_slim_anim;    /* 1 (with pic_fast): the slim shader draws an animated picture's piece-free,
+                             wholly-unflagged rest tiles too (rule (2) lifted: its dispatch binds the flat
+                             ground copy, pic_fast.h's khdays_pic_rest_full_anim; docs/ai-tasks/pic-slim-anim.md);
+                             2 (ab): on and off in turn with the ab turn, each window timed in the
+                             pic_slim_anim line (the window that just ran); 0: as before */
     int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says

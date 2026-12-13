@@ -173,6 +173,19 @@ int khdays_switch_file_cache_on(void)
     const int setting = khdays_switch_settings()->file_cache;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+/* UIFIXES: the text-hitch and heart-counter fixes' own way this frame (ui/text.c's font cache,
+ * sequence_switch.c's draw_3d_job memo): ui_fixes = ab turns with lever_turn's bit 0, one 300-frame
+ * window with the fixes and one without, so the log's ui_fixes windows compare pair by pair. The
+ * tutorial's panel and a movie keep today's behaviour (evidence/TASK.md's ghost lesson), so there
+ * the answer is off whatever the lever says. */
+int khdays_situation_tutorial_or_movie(void); /* ui/situation_take.c's */
+int khdays_switch_ui_fixes_on(void)
+{
+    const int setting = khdays_switch_settings()->ui_fixes;
+    if (khdays_situation_tutorial_or_movie())
+        return 0;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -4141,7 +4154,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
-                khdays_switch_settings()->gpu2d_scroll == 2) {
+                khdays_switch_settings()->gpu2d_scroll == 2 ||
+                khdays_switch_settings()->ui_fixes == 2) { /* UIFIXES: the ab turn must advance for this lever too */
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
                                 "frame: engine A %.1f, B %.1f",
@@ -4150,6 +4164,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 }
                 ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
                                  composes */
+                if (khdays_switch_settings()->ui_fixes == 2) {
+                    /* UIFIXES: logged after the flip, so this labels the window that JUST RAN -- the
+                     * reading is inverted (the new window's lever is the old window's answer) */
+                    log_present("ui_fixes: the last 300 frames ran with ui_fixes %s",
+                                khdays_switch_ui_fixes_on() ? "off" : "on");
+                }
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;

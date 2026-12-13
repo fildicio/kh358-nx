@@ -143,6 +143,10 @@ enum { KHDAYS_TITLE_HIDDEN, KHDAYS_TITLE_WHITE, KHDAYS_TITLE_SHOWN };
  * the session log). */
 void khdays_situation_take(KhdaysSituationInputs *inputs, uint32_t frame);
 
+/* The last take's tutorial/movie answer (situation_take.c's): 1 while the tutorial's panel or a
+ * movie is up, where the ui_fixes lever must keep today's behaviour (evidence/TASK.md). */
+int khdays_situation_tutorial_or_movie(void);
+
 /* Called for every update an object runs (Obj_UpdateAll's check, runtime/core/diag.c), with its
  * native address: marks it if the decision watches it. */
 void khdays_situation_update_ran(uintptr_t update);

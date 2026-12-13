@@ -362,6 +362,13 @@ typedef struct {
                              word 0's own message-2 run) instead of at the periodic tick up to 5.21 ms
                              later; the tick's sequencer/channel steps unchanged (arm7_fast.h);
                              ab: on and off in turn every 300 frames; 0: as before */
+    int ui_fixes;         /* UIFIXES: the text-hitch and heart-counter fixes (docs/ai-tasks/ui-bugs-diagnosis.md):
+                             the identical font reload keeps its parsed state and canvases (text.c's font cache
+                             keyed by the bytes' content, not the block's address) and a changed 3D sequence redraws
+                             only the changed quads' rows (sequence_switch.c's draw_3d_job memo); the same picture,
+                             only the repeats skipped; ab: on and off in turn every 300 frames (lever_turn's bit 0),
+                             each window's mode in the log's ui_fixes line; 1: on; 0: as before (every reload
+                             reparsed and every changed sequence drawn whole, byte for byte today) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -19,6 +19,7 @@ build() {
     dir="$out/$1"
     sab=
     [ "$1" = sab ] && sab=-DDECODE_AHEAD_SABOTAGE
+    [ "$1" = names-sab ] && sab=-DDECODE_AHEAD_NAMES_SABOTAGE
     mkdir -p "$dir"
     $cc $cflags -c "$root/port/host/render/png_io.c" -o "$dir/png_io.o" || exit 1
     $cc $cflags -c "$root/tools/tests/decode_ahead_test.c" -o "$dir/test.o" || exit 1
@@ -28,6 +29,7 @@ build() {
 
 build plain || exit 1
 build sab || exit 1
+build names-sab || exit 1
 if ! "$out/plain/test"; then
     echo "decode_ahead_test.sh: the plain build FAILED (it must PASS)"
     exit 1
@@ -36,4 +38,8 @@ if "$out/sab/test" > "$out/sab.log" 2>&1; then
     echo "decode_ahead_test.sh: the sabotage build PASSED (the test must catch it)"
     exit 1
 fi
-echo "decode_ahead_test.sh: PASS (plain passes, sabotage caught)"
+if "$out/names-sab/test" > "$out/names-sab.log" 2>&1; then
+    echo "decode_ahead_test.sh: the name-form sabotage build PASSED (the test must catch it)"
+    exit 1
+fi
+echo "decode_ahead_test.sh: PASS (plain passes, both sabotages caught)"

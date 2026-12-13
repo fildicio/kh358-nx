@@ -4,10 +4,14 @@
  *   - the picture is decoded at the warm (before the file can change on disk), not at first draw;
  *   - past decode_ahead_mb the picture is left to its first draw (the cap is never exceeded);
  *   - with decode_ahead off nothing runs (byte for byte today);
- *   - a file's names are queued once.
+ *   - a file's names are queued once;
+ *   - the REAL name forms are warmed (cases 6-7): a packed entry's label ("...#3"), "/tex/", the
+ *     mod's "@<palette>" PNG (the dump's form, replacement_for's first try) and the plain fallback.
  * The -DDECODE_AHEAD_SABOTAGE build of decode_ahead.cpp queues the pictures under their relative
  * names, so khdays_png_read of the resolved path takes nothing and decodes at first draw: case 2
- * FAILs, exit 1. Expects nothing of the environment but cc/c++.     tools/tests/decode_ahead_test.c */
+ * FAILs, exit 1. The -DDECODE_AHEAD_NAMES_SABOTAGE build warms the palette-free form only (the
+ * name-form mismatch the hardware run showed): case 6 FAILs, exit 1. Expects nothing of the
+ * environment but cc/c++.     tools/tests/decode_ahead_test.c */
 #include "../../port/runtime/mods/decode_ahead.h"
 #include "../../port/host/render/png_io.h"
 #include "decode_ahead_stub/stb_image.h"
@@ -32,12 +36,15 @@ static void check(int ok, const char *what)
 
 static char root[512]; /* the fixtures' directory: khdays_mods_find resolves under it */
 static const char *names[8]; /* what khdays_names_file_textures gives for any file */
+static const char *pnames[8]; /* what khdays_names_file_palettes gives for any file (the "@..." suffixes) */
 static int names_calls; /* how often the file's names were asked (case 5) */
 static int on = 1; /* khdays_switch_decode_ahead_on's answer */
 static int mb = 16; /* khdays_switch_decode_ahead_mb's answer */
+static int setting = 1; /* khdays_switch_decode_ahead_setting's answer (0: the lever is off) */
 
 int khdays_switch_decode_ahead_on(void) { return on; }
 int khdays_switch_decode_ahead_mb(void) { return mb; }
+int khdays_switch_decode_ahead_setting(void) { return setting; }
 int khdays_textures_hd(void) { return 1; }
 
 int khdays_mods_find(const char *relative, char *path, int size)
@@ -53,6 +60,17 @@ int khdays_names_file_textures(const char *file, void (*each)(void *ctx, const c
     (void)file;
     ++names_calls;
     for (const char **p = names; *p != NULL; ++p) {
+        each(ctx, *p);
+        ++given;
+    }
+    return given;
+}
+
+int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    int given = 0;
+    (void)file;
+    for (const char **p = pnames; *p != NULL; ++p) {
         each(ctx, *p);
         ++given;
     }
@@ -220,6 +238,7 @@ int main(void)
     mb = 16;
 
     /* case 4: with decode_ahead off nothing runs (byte for byte today) */
+    setting = 0;
     on = 0;
     names[0] = "lab/tex/t4";
     names[1] = NULL;
@@ -233,6 +252,7 @@ int main(void)
           "with the lever off nothing is decoded ahead (the first draw decodes as before)");
     free(got);
     free(want);
+    setting = 1;
     on = 1;
 
     /* case 5: a file's names are queued once */
@@ -245,6 +265,51 @@ int main(void)
     khdays_decode_ahead_file("fileE");
     khdays_decode_ahead_flush();
     check(names_calls == 1, "a file's textures are enumerated once (no repeat decode)");
+
+    /* case 6: the REAL name forms -- a packed entry's label ("...#3"), /tex/, and the mod's PNG
+     * under its palette-suffixed name ("...@PAL1.png"): the form the dump writes and textures.c's
+     * replacement_for asks FIRST. The -DDECODE_AHEAD_NAMES_SABOTAGE build (the palette-free form
+     * only, the old name-form mismatch) leaves it to its first draw: FAILs here. */
+    names[0] = "mi/wd/wd_tt#3/tex/Wall";
+    names[1] = NULL;
+    pnames[0] = "PAL1";
+    pnames[1] = NULL;
+    make_png("mi/wd/wd_tt#3/tex/Wall@PAL1.png", 24, 16, 66);
+    khdays_decode_ahead_file("fileF");
+    khdays_decode_ahead_flush();
+    overwrite("mi/wd/wd_tt#3/tex/Wall@PAL1.png", 24, 16, 77);
+    got = read_png("mi/wd/wd_tt#3/tex/Wall@PAL1.png", &w, &h);
+    want = expected(24, 16, 66);
+    check(got != NULL && w == 24 && h == 16 && memcmp(got, want, 24 * 16 * 4) == 0,
+          "a palette-suffixed PNG (the dump's form, replacement_for's first try) is warmed");
+    free(got);
+    free(want);
+
+    /* case 7: both forms of one texture, both warmed -- the fallback name serves the palettes
+     * that have no "@..." art of their own */
+    names[0] = "mi/wd/wd_tt#3/tex/Door";
+    names[1] = NULL;
+    pnames[0] = "PAL1";
+    pnames[1] = NULL;
+    make_png("mi/wd/wd_tt#3/tex/Door@PAL1.png", 8, 8, 12);
+    make_png("mi/wd/wd_tt#3/tex/Door.png", 8, 8, 13);
+    khdays_decode_ahead_file("fileG");
+    khdays_decode_ahead_flush();
+    overwrite("mi/wd/wd_tt#3/tex/Door@PAL1.png", 8, 8, 81);
+    overwrite("mi/wd/wd_tt#3/tex/Door.png", 8, 8, 82);
+    got = read_png("mi/wd/wd_tt#3/tex/Door@PAL1.png", &w, &h);
+    want = expected(8, 8, 12);
+    check(got != NULL && memcmp(got, want, 8 * 8 * 4) == 0,
+          "the palette-suffixed form is warmed even when the fallback exists too");
+    free(got);
+    free(want);
+    got = read_png("mi/wd/wd_tt#3/tex/Door.png", &w, &h);
+    want = expected(8, 8, 13);
+    check(got != NULL && memcmp(got, want, 8 * 8 * 4) == 0,
+          "the fallback form is warmed alongside it (other palettes draw from it)");
+    free(got);
+    free(want);
+    pnames[0] = NULL;
 
     if (failures != 0) {
         printf("decode_ahead_test: %d FAIL\n", failures);

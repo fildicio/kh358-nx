@@ -912,3 +912,16 @@ extern "C" int khdays_names_file_textures(const char *file, void (*each)(void *c
     }
     return given;
 }
+
+extern "C" int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    if (file == nullptr || each == nullptr)
+        return 0;
+    const FileNames &pal = names_of(file);
+    int given = 0;
+    for (const auto &p : pal.palettes) {
+        each(ctx, p.name.c_str());
+        ++given;
+    }
+    return given;
+}

@@ -2105,7 +2105,8 @@ static void layer_census(const KhdaysFramePackage *p, int e, uint32_t bytes, int
  * by a quad's words (covered: every quad's rectangle is), by the engine's tile maps (should be
  * impossible: named_fills_sum refuses first) -- or by nothing this code can see ("unseen": a picture
  * shown some other way, whose dots the bounded compose keeps stale). Counted per 300 composes and the
- * first few culprits named (id, size) on the `partial check` line. Only with gpu2d_partial set. */
+ * first few culprits named (id, size) on the `partial check` line. Only with gpu2d_partial set.
+ * Any uncovered picture now refuses the bounded form (gpu_dirty_prepare): the whole compose. */
 #define PM_TABLE 32768u
 static uint32_t pm_fills[2][PM_TABLE];
 static uint32_t pm_bounded, pm_missed, pm_unseen, pm_tile, pm_quad;
@@ -2117,7 +2118,7 @@ static void partial_snapshot(int e)
         pm_fills[e][id] = khdays_hd_nx_fills(id);
     }
 }
-static void partial_check(const KhdaysFramePackage *p, int e, const KhdaysGpu2dDirtyEl *was,
+static int partial_check(const KhdaysFramePackage *p, int e, const KhdaysGpu2dDirtyEl *was,
                           const KhdaysGpu2dDirtyEl *now, uint32_t count, uint32_t quads_n)
 {
     const uint32_t entries = khdays_hd_nx_entries() < PM_TABLE ? khdays_hd_nx_entries() : PM_TABLE;
@@ -2165,7 +2166,7 @@ static void partial_check(const KhdaysFramePackage *p, int e, const KhdaysGpu2dD
         missed = 1;
         int known = 0;
         for (uint32_t i = 0; i < pm_ids_n; ++i) {
-            known |= pm_ids[i] == id;
+            known |= (pm_ids[i] & 0x3fffffffu) == id;
         }
         if (!known && pm_ids_n < 4u) {
             uint32_t bytes = 0, w = 0, h = 0;
@@ -2177,6 +2178,7 @@ static void partial_check(const KhdaysFramePackage *p, int e, const KhdaysGpu2dD
         }
     }
     pm_missed += (uint32_t)missed;
+    return missed;
 }
 
 static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
@@ -2267,7 +2269,13 @@ static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
             gpu_rect_why[e] = 1; /* over 60%, a place not a number or too many runs: the whole screen */
             return 0;
         }
-        partial_check(p, e, was, now, count, now_quads); /* PARTIALMISS: counted only */
+        /* PARTIALMISS's fix: a picture refilled that no element record or quad of this compose names is
+         * shown some way the union cannot bound (the 13 Dec run: about half the bounded composes had one,
+         * the gauge's loss) -- the whole compose then: never wrong, only slower */
+        if (partial_check(p, e, was, now, count, now_quads)) {
+            gpu_rect_why[e] = 4;
+            return 0;
+        }
         use_rects[e] = 1;
         if (rect_n[e] == 0u) {
             gpu_rect_why[e] = 2; /* no visible dot in the change: counted as a refusal (nothing to bound) */
@@ -4752,7 +4760,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
             lc_composes = lc_layers = lc_still = lc_words = lc_sprites_still = lc_elements_still = lc_elements_on = 0u;
             if (khdays_switch_settings()->gpu2d_partial != 0) {
                 /* PARTIALMISS: the bounded composes and the changed pictures nobody's rectangle covered */
-                log_present("partial check: bounded composes %u, with an uncovered changed picture %u "
+                log_present("partial check: bounded composes %u, refused for an uncovered changed picture %u "
                             "(unseen %u, tile-named %u; quad-covered %u ok); culprits: "
                             "%s%u:%ux%u%s %s%u:%ux%u%s %s%u:%ux%u%s %s%u:%ux%u%s",
                             pm_bounded, pm_missed, pm_unseen, pm_tile, pm_quad,

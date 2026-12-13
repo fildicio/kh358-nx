@@ -214,6 +214,16 @@ int khdays_switch_cpu_trim_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* CPU2: the mission panel's own way this frame, for the mark gate outside this file
+ * (kh2_mission_panel.cpp reads it every frame): cpu2 = ab turns with lever_turn's bit 0, the marks
+ * gated in one 300-frame window and left every frame in the next, so the log's cpu2 windows
+ * compare pair by pair. */
+int khdays_switch_cpu2_on(void)
+{
+    const int setting = khdays_switch_settings()->cpu2;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* CUT3D: the cache's own way this frame, for the 3D and picture passes outside this file
  * (gpu3d_trim.c reads it before every pass): gpu3d_trim = ab turns with lever_turn's bit 0, the
  * passes reused in one 300-frame window and run in the next, so the log's gpu3d_trim windows
@@ -4346,6 +4356,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
                 khdays_switch_settings()->ram_preload == 2 || /* RAM_PRELOAD: and for this one */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
+                khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
@@ -4453,6 +4464,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                         : "on";
                 khdays_ui_replay_stats_log(label);
                 khdays_split_stats_log(label);
+            }
+            if (khdays_switch_settings()->cpu2 != 0) {
+                /* CPU2 part 2: the mission panel mark gate's own line -- the mode the window that just
+                 * ran ran in (printed after the turn flipped: the window that just ran, cpu_trim's
+                 * rule above). With ab the label inverts (the helper answers for the window ahead). */
+                log_present("cpu2: the mission panel's mark gate was %s in the window that just ran",
+                            khdays_switch_settings()->cpu2 == 2 ? (khdays_switch_cpu2_on() ? "off" : "on") : "on");
             }
             if (khdays_switch_settings()->gpu3d_trim != 0) {
                 /* CUT3D: the line (also when simply on: how many frames the skip kept) -- the mode the

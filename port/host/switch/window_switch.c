@@ -351,6 +351,7 @@ static void *log_committer(void *unused)
         nanosleep(&tenth, NULL);
         khdays_present_log_commit(0);
         khdays_switch_sys_cores_report();
+        khdays_switch_sys_census(khdays_input_game_frames()); /* CPU2: every 300 frames, beside the cpu: line */
     }
     return NULL;
 }

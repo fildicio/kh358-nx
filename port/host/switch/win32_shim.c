@@ -593,6 +593,8 @@ struct KhdaysSwitchThread {
 static void *thread_run(void *data)
 {
     struct KhdaysSwitchThread *thread = (struct KhdaysSwitchThread *)data;
+    void khdays_switch_sys_thread_watch(const char *who); /* switch_sys.c: CPU2's census row */
+    khdays_switch_sys_thread_watch("a game thread (win32)");
     thread->entry(thread->parameter);
     return NULL;
 }

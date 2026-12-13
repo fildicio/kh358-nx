@@ -29,8 +29,11 @@
  * ko_backdrop (so the whole 3D finish -- has3d/hide3d/finished3d/over3d, the "windows" class -- is
  * untested), and the unnamed bits are unknown by definition.
  *
- * ab: on and off in turn every KHDAYS_PIC_TURN pictures (idle's 300-picture counter: the _Static_assert in
- * onescreen_deko3d.c pins the two together -- frame bit 0's flip, the settings.ini line's promise). */
+ * ab: on and off in turn with lever_turn's bit 0 (compose2d_deko3d.c's ++lever_turn gate, every 300
+ * composes -- the ab lesson: the pic_fast == 2 entry is in that gate's list, so the turn always
+ * advances). The window's own line prints right after the flip and names the window that JUST ran
+ * (khdays_pic_fast_ab_says's inversion). KHDAYS_PIC_TURN's counter is still pic_fold's / pic_buckets's
+ * turn (they flip at idle's 300 pictures). */
 #ifndef KHDAYS_PIC_FAST_H
 #define KHDAYS_PIC_FAST_H
 
@@ -117,6 +120,18 @@ static inline int khdays_pic_rest_full(uint32_t placed, int animated, int flagge
     return 0; /* all three bug classes back: piece, animated and flagged tiles in the slim's slice */
 #else
     return animated || placed != 0u || flagged != 0;
+#endif
+}
+
+/* The ab line's label for the window that JUST ran. `turn_on`: the lever's answer AFTER the flip
+ * (khdays_switch_pic_fast_on() at the ++lever_turn boundary), so a label naming the window that just
+ * ran is the INVERSION of it -- the file_cache/gpu3d_trim idiom, here as the tested truth. */
+static inline const char *khdays_pic_fast_ab_says(int turn_on)
+{
+#ifdef PIC_FAST_SABOTAGE
+    return turn_on ? "on" : "off"; /* the label names the window that STARTS now -- the ab lesson's lie */
+#else
+    return turn_on ? "off" : "on";
 #endif
 }
 

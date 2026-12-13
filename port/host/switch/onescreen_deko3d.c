@@ -28,6 +28,7 @@
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
+extern int khdays_switch_pic_fast_on(void); /* compose2d_deko3d.c: lever_turn's bit 0 (pic_fast ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -40,7 +41,8 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 #define DUMMY_BYTES 0x100u
 #define WAIT_NS 100000000ll
 #define GPU_TICKS_PER_MS 614400.0
-/* pic_fast ab's turns flip where idle below counts 300 pictures (KHDAYS_PIC_TURN): keep them together */
+/* pic_fold / pic_buckets ab's turns flip where idle below counts 300 pictures (KHDAYS_PIC_TURN): keep
+ * them together. (pic_fast's ab turns with lever_turn's bit 0 instead -- its gate, the ab lesson.) */
 _Static_assert(KHDAYS_PIC_TURN == 300, "idle turns at 300 pictures; pic_fast.h's KHDAYS_PIC_TURN must match");
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
@@ -95,6 +97,9 @@ static struct {
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
     int pic_turn;                           /* pic_fold / pic_buckets ab: this turn's 300 pictures on (1) */
+    uint64_t fast_win_ticks;                /* PIC2 ab: the pic_fast window's own GPU ticks (its pictures') */
+    uint32_t fast_win_pics;                 /* ... how many pictures the window timed ... */
+    uint64_t fast_win_slim;                 /* ... and their rest tiles the slim shader drew */
     int said_bins;
 } nx = {.slot = -1};
 
@@ -320,6 +325,8 @@ int khdays_onescreen_nx_idle(void)
         nx.waited = 1; /* the stamps now the waited picture's own, until one is drawn again */
         khdays_overlap_settled(); /* gpu_overlap: nothing in flight reads the HD buffer or the 2D's and 3D's images */
         nx.ticks += stamp[3] - stamp[1];
+        nx.fast_win_ticks += stamp[3] - stamp[1]; /* PIC2 ab: the pic_fast window's own */
+        ++nx.fast_win_pics;
         if (++nx.pictures_timed == 300) {
             const int split = khdays_switch_settings()->hd_pic_split;
             const int fast = khdays_switch_settings()->hd_pic_fast;
@@ -328,7 +335,7 @@ int khdays_onescreen_nx_idle(void)
             const char *const fast_mode = fast == 2 ? (nx.fast_turn ? "ab: on" : "ab: off") : fast ? "on" : "off";
             const int picfast = khdays_switch_settings()->pic_fast;
             const char *const picfast_mode =
-                picfast == 2 ? (nx.pic_turn ? "ab: on" : "ab: off") : picfast ? "on" : "off";
+                picfast == 2 ? "ab (the pic_fast windows below name each mode)" : picfast ? "on" : "off";
             const char *const picfast_note = picfast != 0 && !nx.rest_ready ? " (its shader would not load)" : "";
             char fold_s[40] = "", bucket_s[384] = "";
             if (fold != 0) {
@@ -387,6 +394,24 @@ int khdays_onescreen_nx_idle(void)
         }
     }
     return 1;
+}
+
+/* PIC2: the ab line compose2d_deko3d.c prints at the ++lever_turn boundary, right after the flip --
+ * `label` names the window that JUST ran (pic_fast.h's khdays_pic_fast_ab_says). What the window's
+ * pictures cost on the GPU (the stamps' own time, the pic: line's measure) and how many of their rest
+ * tiles the slim shader drew: the ab pair's whole comparison. The counters cover the pictures waited
+ * since the line before (a window's last one or two may land in the next -- the noise floor). */
+void khdays_onescreen_nx_fast_log(const char *label)
+{
+    log_present("pic_fast %s: the picture %.2f ms each (%u pictures), the slim drew %.0f of the rest "
+                "tiles a picture",
+                label,
+                nx.fast_win_pics != 0u ? (double)nx.fast_win_ticks / GPU_TICKS_PER_MS / (double)nx.fast_win_pics
+                                       : 0.0,
+                nx.fast_win_pics, nx.fast_win_pics != 0u ? (double)nx.fast_win_slim / (double)nx.fast_win_pics : 0.0);
+    nx.fast_win_ticks = 0;
+    nx.fast_win_pics = 0u;
+    nx.fast_win_slim = 0;
 }
 
 /* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
@@ -671,7 +696,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     const int pic_slim =
         split_words_n != 0u &&
         khdays_pic_fast_slim(
-            khdays_pic_fast_active(khdays_switch_settings()->pic_fast, nx.pic_turn, nx.rest_ready),
+            khdays_pic_fast_active(khdays_switch_settings()->pic_fast, khdays_switch_pic_fast_on(),
+                                   nx.rest_ready),
             rest_needs_full);
     if (fold && split_animated && split_words_n != 0u) {
         ++nx.fold_pics; /* pic_fold's log truth (fbb24989): pictures the fold actually took -- its tag below
@@ -753,6 +779,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             nx.split_lean_tiles += split_lean;
             nx.split_walk_tiles += split_walk;
             nx.split_slim_tiles += pic_slim ? split_slim : 0u;
+            nx.fast_win_slim += pic_slim ? split_slim : 0u; /* PIC2 ab: the window's own truth */
             ++nx.why[KHDAYS_PIC_WHY_SPLIT];
         } else {
             ++nx.why[khdays_pic_split_why(nx.lean_ready, bin_words != 0u, split_on, split_animated)];

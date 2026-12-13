@@ -1487,6 +1487,7 @@ static void voice_file(const char *file, int nth)
 static void *voice_run(void *unused)
 {
     (void)unused;
+    khdays_switch_sys_thread_watch("the movie's voice"); /* CPU2's census row (switch_sys.h) */
     for (int i = 0; i < voice.count && !atomic_load_explicit(&voice.stop, memory_order_acquire); ++i) {
         voice_file(voice.files[i], i);
     }

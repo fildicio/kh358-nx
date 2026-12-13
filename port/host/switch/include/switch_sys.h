@@ -61,6 +61,13 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
 int khdays_switch_sys_pin(int core, const char *who);
 /* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
 void khdays_switch_sys_cores_report(void);
+/* cpu_census (CPU2): per-thread CPU time for every thread we create or know (docs/ai-tasks/cpu-census.md).
+ * thread_watch registers the calling thread (no pin; the core observed now) -- for threads no pin covers;
+ * pinned threads register through khdays_switch_sys_pin. No-op when settings cpu_census is off. */
+void khdays_switch_sys_thread_watch(const char *who);
+/* prints the census every 300 game frames (the caller passes khdays_input_game_frames()), beside the
+ * cpu: line: name, core, busy ms per frame, share of 33.3, then the critical path and the cores' busy */
+void khdays_switch_sys_census(unsigned frames);
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
@@ -386,6 +393,10 @@ typedef struct {
                              own lists in pages in turn every 300 frames (lever_turn's bit 0), each
                              window's mode in the log's save list line; 0: the game's own lists page
                              through the files, as before (byte-for-byte today) */
+    int cpu_census;       /* cpu_census (CPU2): per-thread CPU time for every thread we create or know,
+                              printed every 300 frames next to the cpu: line (switch_sys.c's census); the
+                              OS thread CPU clock (svcGetInfo InfoType_ThreadTickCount) -- CLOCK_THREAD_CPUTIME_ID
+                              does not exist on the Switch; 1: on; 0: as before (no census, no extra reads) */
     int ui_fixes;         /* UIFIXES: the text-hitch and heart-counter fixes (docs/ai-tasks/ui-bugs-diagnosis.md):
                              the identical font reload keeps its parsed state and canvases (text.c's font cache
                              keyed by the bytes' content, not the block's address) and a changed 3D sequence redraws

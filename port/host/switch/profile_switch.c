@@ -216,6 +216,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* cpu_trim: the per-frame CPU kept as it is until the Switch times the kept pictures and waits (CPU_TRIM) */
     0,   /* hd_save_list: the game's own lists page through the files as before; the port's list behind the setting */
     0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
+    0,   /* cpu_census: no per-thread CPU census until the user asks (CPU2's measure; default off) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -437,6 +438,7 @@ static const char settings_default_file[] =
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
     "cpu_trim = off        # on (CPU_TRIM): the per-frame CPU cut where it is provably the same picture and the same results -- the UI parts whose inputs have not moved replay their elements (ui/elements.c), the game's split helper is waited on instead of yield-spun (core/split.c); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's kept ms in the log's cpu_trim lines; off: as before\n"
+    "cpu_census = off      # on (CPU2): per-thread CPU time for every thread (game, window, helpers, HUD, shop, sound, file, imports) every 300 frames next to the cpu: line -- name, core, busy ms per frame, share of 33.3, the critical path and the idle cores; off: as before\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
@@ -978,6 +980,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.cpu_trim);
         }
+    } else if (strcasecmp(key, "cpu_census") == 0) {
+        read_switch(key, value, &settings.cpu_census);
     } else if (strcasecmp(key, "gpu2d_bgpart") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_bgpart = 2;
@@ -1200,7 +1204,9 @@ void khdays_switch_settings_load(void)
         }
         start[size] = '\0';
         read_text(start);
-        log_present("settings: cpu_trim=%s", settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off");
+        log_present("settings: cpu_trim=%s cpu_census=%s",
+                    settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off",
+                    settings.cpu_census ? "on" : "off");
         log_present("settings: %s: screens=%s pad_layout=%s diagnostics=%s camera_speed=%d camera_invert_x=%s "
                     "camera_invert_y=%s camera_dead_zone=%d",
                     settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",

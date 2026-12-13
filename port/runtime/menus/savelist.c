@@ -28,6 +28,9 @@ extern int GetFrameRateMode(void);
 int khdays_overlay_loaded(int id); /* overlays.c */
 int khdays_language_wanted(void);  /* language.c */
 u32 khdays_events_vblank_count(void);
+#ifdef KHDAYS_SWITCH
+int khdays_switch_hd_save_list_on(void); /* host/switch/compose2d_deko3d.c: hd_save_list's ab turn */
+#endif
 
 extern void NNS_FndInitList(KhdaysRef list, unsigned short offset);
 extern KhdaysRef NNS_FndAllocFromDefaultExpHeapEx(unsigned int size, int align);
@@ -225,9 +228,14 @@ int khdays_savelist_available(int lang)
         return 0;
     }
 #ifdef KHDAYS_SWITCH
-    /* the Switch does not draw the list's pieces (host/screens/save_screen.c is SDL's): with them the
-     * port's hidden cursor took the D-pad; the game's own list pages through the files instead */
-    return 0;
+    /* Once the Switch did not draw the list's pieces (host/screens/save_screen.c is SDL's): with
+     * them the port's hidden cursor took the D-pad, so the list stayed off and the game's own list
+     * paged through the files. The pieces draw now (screens_deko3d.cpp's SDL-renderer shim calls
+     * khdays_save_screen_draw), so the port's list may take the buttons again -- behind hd_save_list
+     * (off, the default: as before; ab: in its turns, compose2d_deko3d.c's khdays_switch_hd_save_list_on) */
+    if (!khdays_switch_hd_save_list_on()) {
+        return 0;
+    }
 #endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));
@@ -474,7 +482,11 @@ static u16 title_buttons(u32 ctx, u16 buttons)
             PlaySound(0, 4); /* as the game does on an empty slot */
         } else {
             /* the file under the game's slot 1, its record told what the file holds, its cursor there */
+#ifdef SAVELIST_SABOTAGE
+            khdays_slots_show(cursor + 1); /* the wrong file under the slot: tools/tests/savelist_test.c catches it */
+#else
             khdays_slots_show(cursor);
+#endif
             wr32(ctx + RECORDS + RECORD_HOLDS, rows[cursor].state);
             start_steer(ctx + PAGE, 0, button);
             return steer(GUEST_PAGE + (guest ? 1 : 0), 0);
@@ -615,7 +627,11 @@ static u16 camp_buttons(const Camp *camp, u32 ctx, u32 menu, u16 buttons)
     if (pressed & KHDAYS_KEY_A) {
         /* the file under the game's slot 1, its entry told what the file holds (the question:
          * overwrite or create), the game's cursor there */
+#ifdef SAVELIST_SABOTAGE
+        khdays_slots_show(cursor + 1); /* the wrong file under the slot: tools/tests/savelist_test.c catches it */
+#else
         khdays_slots_show(cursor);
+#endif
         wr32(menu + SAVE_ENTRIES + SAVE_ENTRY_HOLDS, rows[cursor].state);
         start_steer(menu + SAVE_SLOT, 0, KHDAYS_KEY_A);
         return steer(3, 1);

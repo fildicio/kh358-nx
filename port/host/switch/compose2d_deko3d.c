@@ -265,7 +265,7 @@ static uint32_t bands_made[2];
  * written by nothing else (no quads drawn into it, not the raster path's, no dump echo), and how many
  * composes in a row kept pixels -- each REUSE_FULL_EVERY'th composes every dot, so a pixel wrongly kept
  * (only the first place's colour is compared) stays stale a few frames at most */
-#define REUSE_FULL_EVERY KHDAYS_DIRTY2D_FULL_EVERY
+/* REUSE_FULL_EVERY is a setting now (gpu2d_full_every): khdays_dirty2d_full_every's live value */
 static KhdaysDirty2dRun runs[2]; /* and hd_2d_dirty's: dirty2d.h's khdays_dirty2d_step */
 static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */

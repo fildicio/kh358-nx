@@ -336,6 +336,9 @@ typedef struct {
                              bounded partial at a pictures' change); ab: in turn; 0: as before */
     int gpu2d_partial_b;   /* PARTIALFIX's bisect: 1 holds engine B's one-screen pieces window back (the whole
                              screen composes as before the lever); ab: in turn; 0: as before */
+    int gpu2d_full_every; /* FULL_EVERY: the kept pixels' owed true whole compose's interval (dirty2d.h's
+                             khdays_dirty2d_full_every): one each N composes (8: as today); larger N spikes
+                             less often but a wrongly kept pixel may stand that much longer (1..256) */
     int file_cache;       /* file_cache (FILECACHE): the game's files' bytes read off the SD kept in an in-RAM
                              cache, a repeated load of the same bytes answered from memory instead of the card
                              (runtime/core/file_cache.h); ab: on and off in turn every 300 frames (lever_turn's

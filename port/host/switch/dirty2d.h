@@ -67,6 +67,13 @@ int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs
  * place only, so that whole compose is what bounds a wrongly kept pixel: it must not be done in part. */
 #define KHDAYS_DIRTY2D_FULL_EVERY 8u
 
+/* FULL_EVERY (gpu2d_full_every): the true-whole interval as a setting -- the default above (byte for
+ * byte today), a longer one spiking less often at the price of a wrongly kept pixel standing longer
+ * (that whole compose is what bounds it). The Switch sets it from settings.ini (profile_switch.c);
+ * the host tests set it too. Clamped to at least 1 (0 would keep pixels forever). */
+extern uint32_t khdays_dirty2d_full_every;
+void khdays_dirty2d_set_full_every(uint32_t n);
+
 /* One engine's run of composes (zeroed: nothing kept yet) */
 typedef struct KhdaysDirty2dRun {
     int reuse_ok, reuse_scale; /* pre and out hold one compose's verdicts and pixels at reuse_scale */
@@ -101,7 +108,7 @@ uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, 
  * frame out (compose2d_deko3d.c's gpu2d_scroll's shift, which would move the wrongly kept pixel on) */
 static inline int khdays_dirty2d_refresh_due(const KhdaysDirty2dRun *run, int idle)
 {
-    return run->owed && (idle || run->owed_age + 1u >= KHDAYS_DIRTY2D_FULL_EVERY);
+    return run->owed && (idle || run->owed_age + 1u >= khdays_dirty2d_full_every);
 }
 
 /* Whether the engine's image is owed a true whole compose: then a compose that would be skipped (its

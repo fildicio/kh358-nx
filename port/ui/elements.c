@@ -8,6 +8,7 @@
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
 #include "../runtime/core/phases.h"
+#include "../runtime/core/session_log.h"
 #include "../runtime/core/waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */
 
 #include <math.h>
@@ -38,7 +39,12 @@ typedef struct Image {
      * from its own engine's palettes (made again when it or they changed) */
     int direct; /* that image, -1: none yet */
     uint32_t direct_version, direct_palettes;
+    const void *maker; /* HUDWHY: the code that got it last (a return address) */
 } Image;
+
+/* HUDWHY: the picture `i` got by the code at `maker`: logged when it changes hands, with this function's own address
+ * so the build's map names the maker (address - anchor + nm's khdays_ui_image_get) */
+static void image_maker(int i, int w, int h, const void *maker);
 
 static Image *images;
 static int image_count, image_room;
@@ -58,6 +64,7 @@ int khdays_ui_image_get(int width, int height)
             memset(texels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
             khdays_ui_image_end(i);
             images[i].used = 1;
+            image_maker(i, width, height, __builtin_return_address(0));
             return i;
         }
     }
@@ -85,7 +92,18 @@ int khdays_ui_image_get(int width, int height)
     images[image_count].used = 1;
     images[image_count].version = 0;
     images[image_count].direct = -1;
+    images[image_count].maker = NULL;
+    image_maker(image_count, width, height, __builtin_return_address(0));
     return image_count++;
+}
+
+static void image_maker(int i, int w, int h, const void *maker)
+{
+    if (images[i].maker != maker) {
+        images[i].maker = maker;
+        khdays_log("ui image %d %dx%d got by %p (anchor khdays_ui_image_get %p)", i, w, h, maker,
+                   (const void *)&khdays_ui_image_get);
+    }
 }
 
 void khdays_ui_image_put(int image)

@@ -124,6 +124,81 @@ typedef struct Shown {
 
 static Shown shown[PIECE_COUNT][4];
 
+/* HUDWHY (13 Dec, the architect's): why each HUD piece's picture is made again -- its map's entries changed
+ * (the game showed other tiles), its tiles' bytes changed (the game wrote new graphics, an animation), a mod
+ * tile, or its size; its sprites' attributes or pixels -- with the game file the first changed tile came from
+ * and the picture's number (the `picture refills` line's ui:image:N). The `hud why` line each 300 frames.
+ * Counted only. */
+enum { HW_ENTRY, HW_CHARS, HW_HD, HW_SIZE, HW_SP_ATTR, HW_SP_PIX, HW_KINDS };
+static uint32_t hw_count[PIECE_COUNT][HW_KINDS];
+static int hw_image[PIECE_COUNT][2]; /* the bg picture's and a sprite's last picture number */
+static char hw_origin[PIECE_COUNT][72];
+static uint32_t hw_frames;
+/* HUDWHY: the screens' turned (affine) sprites -- the DS turns them itself, so the port's 2D draws them each frame
+ * from OAM: per OAM slot, the frames its turn (its parameter group's matrix) or its tile changed */
+static uint32_t aff_turned[2][128], aff_tile[2][128], aff_seen[2][128], aff_last_m[2][128], aff_last_t[2][128];
+static int aff_x[2][128], aff_y[2][128], aff_w[2][128], aff_h[2][128];
+static void affine_census(void)
+{
+    static const uint8_t ow[3][4] = {{8, 16, 32, 64}, {16, 32, 32, 64}, {8, 8, 16, 32}};
+    static const uint8_t oh[3][4] = {{8, 16, 32, 64}, {8, 8, 16, 32}, {16, 32, 32, 64}};
+    for (int e = 0; e < 2; ++e) {
+        const uint8_t *oam = (const uint8_t *)KHDAYS_W(0x07000000u + (uint32_t)e * 0x400u);
+        for (int i = 0; i < 128; ++i) {
+            const uint32_t a0 = (uint32_t)(oam[8 * i] | oam[8 * i + 1] << 8);
+            const uint32_t a1 = (uint32_t)(oam[8 * i + 2] | oam[8 * i + 3] << 8);
+            const uint32_t a2 = (uint32_t)(oam[8 * i + 4] | oam[8 * i + 5] << 8);
+            if (!(a0 & 0x100u) || (a0 >> 14) == 3u) {
+                continue; /* not turned */
+            }
+            const uint32_t g = (a1 >> 9) & 31u;
+            uint32_t m = 0x811c9dc5u;
+            for (int k = 0; k < 4; ++k) { /* the group's four parameters: attr3 of OAM entries 4g..4g+3 */
+                const uint32_t v = (uint32_t)(oam[8 * (4 * g + (uint32_t)k) + 6] | oam[8 * (4 * g + (uint32_t)k) + 7] << 8);
+                m = (m ^ v) * 16777619u;
+            }
+            if (aff_seen[e][i]++ > 0u) {
+                aff_turned[e][i] += m != aff_last_m[e][i];
+                aff_tile[e][i] += (a2 & 0x3ffu) != aff_last_t[e][i];
+            }
+            aff_last_m[e][i] = m, aff_last_t[e][i] = a2 & 0x3ffu;
+            int x = (int)(a1 & 511u), y = (int)(a0 & 255u);
+            aff_x[e][i] = x >= 256 ? x - 512 : x, aff_y[e][i] = y >= 192 ? y - 256 : y;
+            aff_w[e][i] = ow[a0 >> 14][a1 >> 14] * ((a0 & 0x200u) ? 2 : 1);
+            aff_h[e][i] = oh[a0 >> 14][a1 >> 14] * ((a0 & 0x200u) ? 2 : 1);
+        }
+    }
+}
+
+static void hud_why_log(void)
+{
+    for (int e = 0; e < 2; ++e) {
+        for (int i = 0; i < 128; ++i) {
+            if (aff_seen[e][i] > 30u) {
+                khdays_log("hud why: turned sprite screen %d slot %d at %d,%d size %dx%d shown %u of 300 frames, "
+                           "its turn changed %u, its tile %u",
+                           e, i, aff_x[e][i], aff_y[e][i], aff_w[e][i], aff_h[e][i], aff_seen[e][i],
+                           aff_turned[e][i], aff_tile[e][i]);
+            }
+        }
+    }
+    memset(aff_seen, 0, sizeof(aff_seen));
+    memset(aff_turned, 0, sizeof(aff_turned));
+    memset(aff_tile, 0, sizeof(aff_tile));
+    for (int n = 0; n < PIECE_COUNT; ++n) {
+        const uint32_t *c = hw_count[n];
+        if (c[HW_ENTRY] + c[HW_CHARS] + c[HW_HD] + c[HW_SIZE] + c[HW_SP_ATTR] + c[HW_SP_PIX] == 0u) {
+            continue;
+        }
+        khdays_log("hud why: %s bg picture ui:image:%d remade by map %u, tiles %u, mod %u, size %u; sprite "
+                   "ui:image:%d remade by attrs %u, pixels %u (of 300 frames); new tiles from %s",
+                   pieces_table[n].id, hw_image[n][0], c[HW_ENTRY], c[HW_CHARS], c[HW_HD], c[HW_SIZE],
+                   hw_image[n][1], c[HW_SP_ATTR], c[HW_SP_PIX], hw_origin[n][0] ? hw_origin[n] : "-");
+    }
+    memset(hw_count, 0, sizeof(hw_count));
+    memset(hw_origin, 0, sizeof(hw_origin));
+}
+
 /* The screen's cells, 33 x 25 so that a layer's fine scroll is covered: cell
  * (i, j) is the map cell under screen point (i * 8 - hofs % 8,
  * j * 8 - vofs % 8). */
@@ -207,7 +282,9 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
     if (!there || !grow(sh, w * h)) {
         return 0;
     }
+    int why_entry = 0, why_chars = 0, why_hd = 0, why_size = 0;
     if (sh->cells_x != i0 || sh->cells_y != j0 || sh->w != w || sh->h != h) {
+        why_size = 1;
         sh->cells_x = i0, sh->cells_y = j0, sh->w = w, sh->h = h;
         memset(sh->entries, 0xff, (size_t)w * (size_t)h * sizeof(uint32_t));
         memset(sh->hd, 0, (size_t)w * (size_t)h * sizeof(uint32_t));
@@ -240,6 +317,16 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
             }
             if (sh->entries[j * w + i] != entry || sh->hd[j * w + i] != hd ||
                 memcmp(sh->chars + (size_t)(j * w + i) * 64u, ch, 64) != 0) {
+                /* HUDWHY: which of the three changed */
+                why_entry |= sh->entries[j * w + i] != entry;
+                why_hd |= sh->hd[j * w + i] != hd;
+                if (sh->entries[j * w + i] == entry && memcmp(sh->chars + (size_t)(j * w + i) * 64u, ch, 64) != 0) {
+                    if (!why_chars && entry != 0xffffffffu && hw_origin[index][0] == '\0') {
+                        const char *o = khdays_bg_origin(piece->screen, l->chars + (entry & 0x3ffu) * (uint32_t)size);
+                        snprintf(hw_origin[index], sizeof(hw_origin[index]), "%s", o != NULL ? o : "?");
+                    }
+                    why_chars = 1;
+                }
                 sh->entries[j * w + i] = entry;
                 sh->hd[j * w + i] = hd;
                 memcpy(sh->chars + (size_t)(j * w + i) * 64u, ch, 64);
@@ -257,6 +344,11 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
         return 0;
     }
     if (changed) {
+        hw_count[index][HW_ENTRY] += (uint32_t)why_entry; /* HUDWHY */
+        hw_count[index][HW_CHARS] += (uint32_t)why_chars;
+        hw_count[index][HW_HD] += (uint32_t)why_hd;
+        hw_count[index][HW_SIZE] += (uint32_t)(why_size && !why_entry && !why_chars && !why_hd);
+        hw_image[index][0] = sh->image;
         const int tw = w * 8 * scale, th = h * 8 * scale;
         uint32_t *texels, *colours = NULL;
         int coloured = 0;
@@ -518,7 +610,9 @@ static void emit_sprites(int index, int there)
             sp->room = w * h;
             changed = 1;
         }
+        int why_attr = 0;
         if (sp->w != w || sp->h != h || sp->attrs != ((a0 & ~0xffu) | (a1 & ~0x1ffu) << 16) || sp->attr2 != a2) {
+            why_attr = 1;
             sp->w = w, sp->h = h;
             sp->attrs = (a0 & ~0xffu) | (a1 & ~0x1ffu) << 16;
             sp->attr2 = a2;
@@ -572,6 +666,8 @@ static void emit_sprites(int index, int there)
             continue;
         }
         if (changed) {
+            ++hw_count[index][why_attr ? HW_SP_ATTR : HW_SP_PIX]; /* HUDWHY */
+            hw_image[index][1] = sp->image;
             uint32_t *texels = khdays_ui_image_begin(sp->image);
             const uint32_t pal = a2 >> 12;
             if (texels == NULL) {
@@ -835,6 +931,11 @@ static void hud_probe_take(void)
 
 static void emit(void)
 {
+    affine_census();
+    if (++hw_frames >= 300u) { /* HUDWHY: the lines each 300 frames */
+        hw_frames = 0u;
+        hud_why_log();
+    }
     memset(hud_used_obj, 0, sizeof(hud_used_obj)); /* rebuilt below; the probe reads it */
     khdays_minimap_emit();
     khdays_ui_kh2_enemy_emit();

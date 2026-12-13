@@ -1,5 +1,6 @@
 /* Reading and writing PNG files (see png_io.h). stb's code is compiled here
  * with its warnings turned off, since it is not the port's code. */
+#include "../../runtime/core/stall_parts.h"
 #include "png_io.h"
 
 #if defined(_MSC_VER)
@@ -51,7 +52,15 @@ void khdays_png_preload(const char *path)
     SDL_UnlockSpinlock(&kept_lock);
 }
 
+static uint8_t *png_read_body(const char *path, int *width, int *height, const char **error);
 uint8_t *khdays_png_read(const char *path, int *width, int *height, const char **error)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
+    uint8_t *pixels = png_read_body(path, width, height, error);
+    khdays_stall_part_add(KHDAYS_STALL_PNG, at);
+    return pixels;
+}
+static uint8_t *png_read_body(const char *path, int *width, int *height, const char **error)
 {
     int channels = 0;
     KeptPng *found = NULL;
@@ -77,7 +86,15 @@ uint8_t *khdays_png_read(const char *path, int *width, int *height, const char *
     return pixels;
 }
 
+static uint8_t *png_read_memory_body(const uint8_t *png, int size, int *width, int *height, const char **error);
 uint8_t *khdays_png_read_memory(const uint8_t *png, int size, int *width, int *height, const char **error)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
+    uint8_t *pixels = png_read_memory_body(png, size, width, height, error);
+    khdays_stall_part_add(KHDAYS_STALL_PNG, at);
+    return pixels;
+}
+static uint8_t *png_read_memory_body(const uint8_t *png, int size, int *width, int *height, const char **error)
 {
     int channels = 0;
     uint8_t *pixels = stbi_load_from_memory(png, size, width, height, &channels, 4);

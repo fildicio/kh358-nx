@@ -917,7 +917,7 @@ static int queue_job(const KhdaysSequenceImage *image, uint32_t output, uint64_t
 static void draw_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
-    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS || image->words[KSI_HELD]) {
         ++seq_skipped;
         return;
     }
@@ -1174,7 +1174,7 @@ static int held(uint32_t id)
 static int gpu_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
-    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS || image->words[KSI_HELD]) {
         return 1;
     }
     const int replacements = khdays_textures_replacements();
@@ -1292,7 +1292,7 @@ static void check_input(const char *what, uint32_t id)
 static void check_image(const KhdaysSequenceImage *image)
 {
     const uint32_t count = image->words[KSI_COUNT], output = image->words[KSI_OUTPUT];
-    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS) {
+    if ((count == 0 && !image->words[KSI_CLEAR]) || count > KSI_MAX_QUADS || image->words[KSI_HELD]) {
         return;
     }
     const int replacements = khdays_textures_replacements();

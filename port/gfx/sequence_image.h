@@ -45,6 +45,8 @@
 #define KSI_RADAR_SCALE 34u
 #define KSI_RADAR_ALPHA 35u
 #define KSI_PANEL_ANCHOR 36u /* 0: native placement; 1..9: row-major screen anchors, top-left to bottom-right */
+#define KSI_HELD 39u /* HUDSLOW/MAPEVERY: not drawn this frame (the picture keeps its last drawing); the header still
+                        says where and how it shows, for the layout */
 /* A quad: four x,y,u,v,RGBA vertices, then flags (test/write/colour/texture/filter), depth, blend. */
 #ifndef KSI_SHADER
 typedef struct KhdaysSequenceImage {

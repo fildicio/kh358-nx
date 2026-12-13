@@ -614,8 +614,8 @@ extern "C" void khdays_minimap_emit(void)
         }
         if (output < 0)
             throw std::runtime_error("could not allocate icon layer");
-        // MAPEVERY: between the drawn frames no program (the GPU skips an empty one): the pictures keep the last
-        // drawing and the 2D sees them unchanged
+        // MAPEVERY: between the drawn frames the programs are marked held (KSI_HELD): not drawn, the pictures keep
+        // the last drawing and the 2D sees them unchanged, while the layout still reads their headers
         const bool draw_now = !map_drawn || map_every <= 1 || ++map_tick >= unsigned(map_every);
         if (draw_now)
             map_tick = 0;
@@ -624,7 +624,7 @@ extern "C" void khdays_minimap_emit(void)
         for (const auto &d : draws)
             quads.push_back(sprite_quad(d));
         size_t batches = std::max(size_t(1), (quads.size() + KSI_MAX_QUADS - 1) / KSI_MAX_QUADS);
-        for (size_t i = 0; i < batches && draw_now; ++i) {
+        for (size_t i = 0; i < batches; ++i) {
             auto &p = programs[i];
             auto *w = p.words;
             w[KSI_OUTPUT] = unsigned(khdays_ui_image_replacement(output));
@@ -643,6 +643,7 @@ extern "C" void khdays_minimap_emit(void)
             std::memcpy(w + KSI_SCALE, &factor, 4);
             size_t first = i * KSI_MAX_QUADS, n = std::min(size_t(KSI_MAX_QUADS), quads.size() - first);
             khdays::render::kh2::encode_sequence_quads(p, std::span<const seq::SequenceQuad>(quads).subspan(first, n));
+            w[KSI_HELD] = draw_now ? 0u : 1u; // MAPEVERY: the layout still reads the header
         }
         KhdaysUiElement e{"hud.minimap_icons",
                           1,
@@ -656,8 +657,8 @@ extern "C" void khdays_minimap_emit(void)
         owns = true;
         map_drawn = true;
         try {
-            if (draw_now)
-                radar(resolution);
+            radar(resolution);
+            radar_program.words[KSI_HELD] = draw_now ? 0u : 1u; // MAPEVERY: the layout reads its mask and clear
         } catch (const std::exception &error) {
             radar_program = {};
             khdays_log("minimap: %s; retaining existing map presentation", error.what());

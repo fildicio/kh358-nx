@@ -1,6 +1,7 @@
 /* The 3D's textures by name, and the textures drawn instead (textures.h): a polygon's texture and
  * palette slots, their bank, the bank's origin (origin.c) and the names there (names.cpp); looked up
  * once per slot place, format and palette, and again only after its bank changed. */
+#include "../core/stall_parts.h"
 #include "textures.h"
 #include "../core/phases.h"
 #include "../../gfx/character_shadow.h"
@@ -462,7 +463,15 @@ static int blocks_for(const char *name, u32 param)
 
 /* The replacement a mod has for `name` (mods/<Mod>/graphics/<name>.png),
  * read once. -1 if there is none, or it cannot be read. */
+static int replacement_for_body(const char *name, u32 param);
 static int replacement_for(const char *name, u32 param)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
+    const int id = replacement_for_body(name, param);
+    khdays_stall_part_add(KHDAYS_STALL_MOD, at);
+    return id;
+}
+static int replacement_for_body(const char *name, u32 param)
 {
     char relative[200], path[MAX_PATH];
     const char *error = NULL;
@@ -807,7 +816,15 @@ static int decode_rgba(const KhdaysVramPages *pages, u32 param, u32 pltt, u8 *rg
     return 1;
 }
 
+static uint32_t *decode_pages_body(const KhdaysVramPages *pages, uint32_t param, uint32_t pltt);
 uint32_t *khdays_textures_decode_pages(const KhdaysVramPages *pages, uint32_t param, uint32_t pltt)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
+    uint32_t *rgba = decode_pages_body(pages, param, pltt);
+    khdays_stall_part_add(KHDAYS_STALL_DSTEX, at);
+    return rgba;
+}
+static uint32_t *decode_pages_body(const KhdaysVramPages *pages, uint32_t param, uint32_t pltt)
 {
     int width, height;
     u8 *rgba;

@@ -1092,8 +1092,8 @@ static void ui_check(const KhdaysFramePackage *p, const KhdaysGpuInput *in, int 
 
 /* HUDSLOW (hud_slow_every, 13 Dec): the HUD pictures that need not be live -- INFORMATION, the obtained and
  * notification pop-ups, the mission panel, the allies' gauges, the player labels -- drawn each Nth frame. On the
- * frames between, a picture's program is held back (the GPU skips an empty one: the picture keeps its last
- * drawing, and the 2D sees it unchanged); the latest held program runs at the next drawn frame, so a change is
+ * frames between, a picture's program is marked held (KSI_HELD: not drawn, the picture keeps its last drawing and
+ * the 2D sees it unchanged; its header stays, for the layout that reads it -- emptying it flashed the map); the latest held program runs at the next drawn frame, so a change is
  * late by at most N-1 frames, never lost. Live, every frame: the player's HP, the enemy's, the face, the
  * commands; the minimap has its own (hud_map_every). 1: every frame, as before. */
 static int hud_slow_every_n = 1;
@@ -1112,13 +1112,13 @@ static void hud_slow_one(KhdaysSequenceImage *s, int slot, int draw)
         if (!empty) {
             hud_held[slot] = *s;
             hud_has[slot] = 1;
-            s->words[KSI_COUNT] = 0u;
-            s->words[KSI_CLEAR] = 0u;
+            s->words[KSI_HELD] = 1u; /* not drawn; its header stays for the layout */
         }
         return;
     }
     if (empty && hud_has[slot]) {
         *s = hud_held[slot];
+        s->words[KSI_HELD] = 0u;
     }
     hud_has[slot] = 0;
 }

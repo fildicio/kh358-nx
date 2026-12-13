@@ -181,18 +181,34 @@ static void compose_rects2(const KhdaysGpu2dDirtyEl *els, uint32_t n, const Canv
 
 /* gpu_dirty_prepare's decision for a pictures-only change (WHY_HD): it builds the union of the
  * changed elements' and the quads' rectangles and dispatches their rects. A canvas (a picture shown
- * through the tile maps) is not an element: a change to its picture is invisible to this union.
- * TODAY'S behaviour (this model) dispatches anyway -- the failing tests 9-12 show it. The fix (next
- * commit) refuses the bounded form when a canvas changed and composes whole (the conservative case
- * the task allows). */
+ * through the tile maps) is not an element: a change to its picture is invisible to this union. The
+ * fix (production: gpu_dirty_prepare's named_fills_sum guard) refuses the bounded form when a
+ * tile-named picture's fills moved or the maps' pages moved under it and composes whole -- the
+ * conservative case the task allows. The sabotage build compiles the refusal out (today's wiring)
+ * and must fail cases 9-13. Returns nonzero as gpu_dirty_prepare does: the rects are ready, 0 =
+ * declined to whole. */
 static int hd_union_or_whole(const KhdaysGpu2dDirtyEl *was, uint32_t wn, const KhdaysGpu2dDirtyEl *now,
                              uint32_t nn, const Canvas *was_c, const Canvas *now_c, int cn,
                              const Quad *cur, int cn_q, const Quad *prev, int pn,
                              KhdaysGpu2dDirtyRect *rects, uint32_t *rn)
 {
+#ifndef PARTIAL2D_SABOTAGE
+    for (int k = 0; k < cn; ++k) {
+        /* a canvas' picture refilled or its showing changed: its dots are not in any element's
+         * rectangle -- the bounded form cannot cover them all, so this compose is whole. This holds
+         * even when an element SHARES the picture (its fills marks its rectangle only): the canvas'
+         * dots outside it stay stale */
+        if (was_c[k].image != now_c[k].image || was_c[k].fills != now_c[k].fills ||
+            was_c[k].x0 != now_c[k].x0 || was_c[k].y0 != now_c[k].y0 ||
+            was_c[k].x1 != now_c[k].x1 || was_c[k].y1 != now_c[k].y1) {
+            return 0;
+        }
+    }
+#else
     (void)was_c;
     (void)now_c;
     (void)cn;
+#endif
     /* as gpu_dirty_prepare reports: nonzero = the rects are ready, 0 = declined to whole */
     return union_rects(was, wn, now, nn, cur, cn_q, prev, pn, rects, rn) == 0 ? 1 : 0;
 }
@@ -521,6 +537,53 @@ int main(void)
         Canvas was_c[1] = {{4, 4, 56, 36, 7, 1}}, now_c[1] = {{5, 6, 57, 39, 7, 1}};
         Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
         memcpy(now, was, sizeof(was));
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part));
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
+        }
+    }
+
+    /* 13. the SHARED picture: an element's image IS the canvas' picture. the refill marks the
+     * element's rectangle (fills attribution, PARTIAL2D_REPORT step 2) but the canvas shows the
+     * picture elsewhere -- outside that rectangle its dots keep. the fix refuses to the whole
+     * compose whenever the canvas' picture moved, shared or not */
+    {
+        const char *what = "shared picture (element and canvas, old dots outside kept)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 20.0f, 15.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 20, 56, 48, 7, 3}}, now_c[1] = {{4, 20, 56, 48, 7, 4}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        now[0].image = 7;  /* the element shares the canvas' picture ... */
+        now[0].fills = 4;  /* ... and the refill marks it (its rect joins the union) */
+        was[0].image = 7;
+        was[0].fills = 3;
+        compose_whole2(was, 2, was_c, 1, qs, 1, part);
+        compose_whole2(now, 2, now_c, 1, qs, 1, whole);
+        if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {
+            memcpy(part, whole, sizeof(part));
+            printf("ok   %s: refused to the whole compose\n", what);
+        } else {
+            compose_rects2(now, 2, now_c, 1, qs, 1, rects, rn, part);
+            same(what, part, whole, 0, 0, W, H);
+        }
+    }
+
+    /* 14. no over-declining: the canvas UNCHANGED and an element changing -- the bounded form runs
+     * and must equal the whole compose (the canvas' kept dots are genuinely unchanged) */
+    {
+        const char *what = "unchanged canvas, changed element (bounded still sound)";
+        KhdaysGpu2dDirtyEl was[2] = {EL(2, 3, 2.0f, 3.0f, 56.0f, 35.0f), EL(5, 7, 100.0f, 2.0f, 29.0f, 18.0f)};
+        KhdaysGpu2dDirtyEl now[2];
+        Canvas was_c[1] = {{4, 4, 56, 36, 7, 3}}, now_c[1] = {{4, 4, 56, 36, 7, 3}};
+        Quad qs[1] = {{200, 50, 240, 90, 0x40u}};
+        memcpy(now, was, sizeof(was));
+        now[1].fills = 8; /* the element's picture refilled: its rect is in the union */
         compose_whole2(was, 2, was_c, 1, qs, 1, part);
         compose_whole2(now, 2, now_c, 1, qs, 1, whole);
         if (hd_union_or_whole(was, 2, now, 2, was_c, now_c, 1, qs, 1, qs, 1, rects, &rn) == 0) {

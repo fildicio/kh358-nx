@@ -653,6 +653,7 @@ static struct {
     uint32_t bytes, hd_changes, hd_layout, hd_entries; /* hd_entries: BGPART's guard (the pictures' count
                                                         * the BG HD words were kept at) */
     uint64_t hd_fills; /* its elements' images' fills (elements_fills) */
+    uint64_t named_fills_sum; /* PARTIALFIX: the HD tiles' named pictures' fills summed (named_fills_sum) */
     uint32_t fills[GPU2D_DIRTY_ELS]; /* gpu2d_dirty: each element's picture's fills (khdays_hd_nx_fills) as
                                       * this compose drew it -- the ones that changed are next compose's
                                       * rectangle (khdays_gpu2d_dirty_rect's `was`) */
@@ -1630,8 +1631,8 @@ static KhdaysGpu2dDirtyRect gpu_rect[2];
  * took no bounded partial compose, counted per standing reason (the log's gpu2d_dirty refused line).
  * gpu_rect_why[e] is gpu_dirty_prepare's outcome: 0 the rectangle found, 1 over 60% or an element it
  * cannot follow, 2 empty (the change has no visible dot), 3 not followed (precise off, the fills or
- * the layout not covered). */
-enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_LEVER, REF_OTHER, REF_COUNT };
+ * the layout not covered), 4 a tile-named picture refilled (PARTIALFIX: its dots no rectangle covers). */
+enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_TILES, REF_LEVER, REF_OTHER, REF_COUNT };
 static uint32_t gpu_refused[REF_COUNT];
 static int gpu_rect_why[2];
 static int hd_candidate[2]; /* this compose: only the elements' pictures changed (engine_same's hd_only) */
@@ -1825,7 +1826,43 @@ static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
  * the whole screen. The elements as its last compose drew them (made[e].desc and the fills its pictures
  * had then) and as this one will (built and their fills now), the changed ones' two places. Runs before
  * made[e] becomes this compose's (as dirty_prepare); the pictures' fills are hd_2d_precise's to trust. */
-static int gpu_dirty_prepare(int e)
+/* PARTIALFIX: the fills of every picture the HD tile maps name, summed over every map word's picture
+ * (a word names a picture: its bits 20+ are the entry +1, as the upload's own word test reads it).
+ * The tiles can show a picture NO element record names -- a DS text canvas (the mission panel's
+ * content: `ui text: ... canvas ... hd` in the logs): its refill moves dots no element's rectangle
+ * covers, so the bounded form cannot keep them. The sum is the exact test: with the maps' pages
+ * unchanged (the guard in gpu_dirty_prepare) the named set is fixed and the fills only count up, so
+ * the sum moving since this engine's compose before means a tile-named picture refilled and only a
+ * whole compose is safe. Words the upload skips (the hd_2d_probe's no-HD-tiles, or an entry past
+ * khdays_hd_nx_entries) are skipped here too: the GPU shows no tile from them. The areas are exactly
+ * the engine's own (engine_areas, the ones engine_same's page tests walk): the other engine's map
+ * churn must not decline this one's compose. */
+static uint64_t named_fills_sum(const KhdaysFramePackage *p, int e)
+{
+    const uint32_t entries = khdays_hd_nx_entries();
+    const int off = probe_kind() == PROBE_NO_HD_TILES;
+    uint64_t sum = 0;
+    for (int k = 0; k < 5; ++k) {
+        const int a = engine_areas[e][k];
+        if (a > BOBJ) {
+            continue;
+        }
+        for (int n = 0; n < area[a].pages; ++n) {
+            const uint32_t *const words =
+                p->hd2d + (size_t)(area[a].first + n) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+            for (uint32_t w = 0; w < KHDAYS_FRAME_HD2D_PAGE_WORDS; ++w) {
+                const uint32_t word = words[w];
+                if (off || word == 0u || (word >> 20) - 1u >= entries) {
+                    continue;
+                }
+                sum += khdays_hd_nx_fills((word >> 20) - 1u);
+            }
+        }
+    }
+    return sum;
+}
+
+static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
 {
     static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
     const uint32_t *const d = (const uint32_t *)built;
@@ -1836,8 +1873,30 @@ static int gpu_dirty_prepare(int e)
     rect_n[e] = 0;
     if (!khdays_switch_settings()->hd_2d_precise || /* not trusting the fills' attribution */
         made[e].fills_n != count || count > GPU2D_DIRTY_ELS || /* the snapshot covers every element */
-        made[e].hd_layout != khdays_hd_nx_layout()) { /* pictures moved: an image or a tile may read others */
+        made[e].hd_layout != khdays_hd_nx_layout() || /* pictures moved: an image or a tile may read others */
+        made[e].hd_entries != khdays_hd_nx_entries()) { /* PARTIALFIX: an entry appeared (BGPART's guard
+                                                         * already had this: a tile naming it shows the
+                                                         * table's empty entry before any fill) */
         gpu_rect_why[e] = 3;
+        return 0;
+    }
+    /* PARTIALFIX: a picture the HD tile maps name refilled since the compose before (named_fills_sum),
+     * or the maps' pages moved under the sum's own words (the per-page test above the areas' own cannot
+     * see: engine_same walks the same areas, this is the belt's braces): its dots are in no element's
+     * rectangle -- the bounded form would keep them stale (the mission panel's content disappearing,
+     * its background band drawn). The whole compose then: never wrong, only slower */
+    for (int k = 0; k < 5; ++k) {
+        const int a = engine_areas[e][k];
+        for (int n = 0; a <= BOBJ && n < area[a].pages; ++n) {
+            const int page = area[a].first + n;
+            if (made[e].hd_pages[page] != p->hd2d_version[page]) {
+                gpu_rect_why[e] = 4;
+                return 0;
+            }
+        }
+    }
+    if (named_fills_sum(p, e) != made[e].named_fills_sum) {
+        gpu_rect_why[e] = 4;
         return 0;
     }
     const uint32_t *const wr = (const uint32_t *)(made[e].desc + DESC_BYTES);
@@ -2300,7 +2359,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
             }
             if (gpu2d_dirty_on() && why == WHY_HD && hd_only) {
-                gpu_dirty_prepare(e); /* the pictures' rectangle, before made[e] becomes this compose's */
+                gpu_dirty_prepare(p, e); /* the pictures' rectangle, before made[e] becomes this compose's */
             }
             gpu2d_scroll_prepare(p, e, desc_bytes[e], layer3d_same, scale, text);
             made[e].valid = 1;
@@ -2319,6 +2378,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
+            made[e].named_fills_sum = named_fills_sum(p, e); /* PARTIALFIX: the tiles' pictures as this
+                                                              * compose drew them -- the next bounded
+                                                              * compose's `was` */
             made[e].quads = quads_made[e]; /* B2: the band state kept for engine_same's test */
             made[e].bands = bands_made[e];
             /* PARTIAL2D: the quads' (and bands') screen rects as this compose drew them -- the next
@@ -2853,6 +2915,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         }
                         if (gpu_rect_why[e] == 2) {
                             ++gpu_refused[REF_EMPTY];
+                            stood = 1;
+                        }
+                        if (gpu_rect_why[e] == 4) {
+                            ++gpu_refused[REF_TILES]; /* PARTIALFIX: a tiles' picture refilled */
                             stood = 1;
                         }
                     }
@@ -4074,9 +4140,10 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 /* PARTIAL2D step 0: why a pictures-only compose took no bounded partial (each refused
                  * compose per standing reason) */
                 log_present("gpu2d_dirty refused: quads present %u, bands %u, rect over 60%% %u, empty rect %u, "
-                            "lever off %u, other %u",
+                            "tiles' picture %u, lever off %u, other %u",
                             gpu_refused[REF_QUADS], gpu_refused[REF_BANDS], gpu_refused[REF_OVER60],
-                            gpu_refused[REF_EMPTY], gpu_refused[REF_LEVER], gpu_refused[REF_OTHER]);
+                            gpu_refused[REF_EMPTY], gpu_refused[REF_TILES], gpu_refused[REF_LEVER],
+                            gpu_refused[REF_OTHER]);
                 for (int e = 0; e < 2; ++e) {
                     /* where the window's GPU time went: the engine's own dots and pixels pass, a rect
                      * compose (its dispatch over the rectangle alone) from a whole one and from

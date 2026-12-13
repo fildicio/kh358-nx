@@ -534,6 +534,7 @@ add_executable(khdays_nro
     ../runtime/mods/models.cpp
     ../runtime/mods/room_preload.cpp
     ../runtime/mods/model_load.cpp
+    ../runtime/mods/decode_ahead.cpp    # DECODE_AHEAD: the HD replacement PNGs decoded at a texture file's load
     ../runtime/mods/import_cache.cpp    # ... its file's import kept beside it (room_cache)
     ../runtime/mods/model_lod.cpp       # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     ../runtime/mods/model_bones.cpp

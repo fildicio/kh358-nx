@@ -898,3 +898,17 @@ extern "C" int khdays_names_texture(const char *file, u32 offset, int format, co
     std::memcpy(out, name.c_str(), name.size() + 1);
     return 1;
 }
+
+extern "C" int khdays_names_file_textures(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    if (file == nullptr || each == nullptr)
+        return 0;
+    const FileNames &tex = names_of(file);
+    int given = 0;
+    for (const auto &t : tex.textures) {
+        const std::string name = tex.label + "/tex/" + t.name;
+        each(ctx, name.c_str());
+        ++given;
+    }
+    return given;
+}

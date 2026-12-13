@@ -175,6 +175,15 @@ int khdays_switch_file_cache_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* DECODE_AHEAD: the lever's own way this frame, for the decode worker outside this file
+ * (mods/decode_ahead.cpp reads it when a texture file loads): decode_ahead = ab turns with
+ * lever_turn's bit 0 like file_cache above */
+int khdays_switch_decode_ahead_on(void)
+{
+    const int setting = khdays_switch_settings()->decode_ahead;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 int khdays_switch_cpu_trim_on(void)
 {
     /* cpu_trim's way this frame (cpu_trim.h's rule, lever_turn's bit 0 like file_cache above) */
@@ -4311,6 +4320,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_partial_hud == 2 ||
                 khdays_switch_settings()->gpu2d_partial_b == 2 ||
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
+                khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
@@ -4377,6 +4387,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
                                               ? (khdays_switch_file_cache_on() ? "off" : "on")
                                               : "on");
+            }
+            if (khdays_switch_settings()->decode_ahead != 0) {
+                /* DECODE_AHEAD: what it decoded ahead in the window that just ran, once per 300
+                 * frames behind the setting -- and its ab label, the mode that window ran in
+                 * (printed after the turn flipped: the window that just ran, file_cache's idiom
+                 * above) */
+                void khdays_decode_ahead_stats_log(const char *label); /* mods/decode_ahead.h */
+                khdays_decode_ahead_stats_log(khdays_switch_settings()->decode_ahead == 2
+                                                  ? (khdays_switch_decode_ahead_on() ? "off" : "on")
+                                                  : "on");
             }
             if (khdays_switch_settings()->hd_save_list == 2) {
                 /* the save list's ab label: the window that JUST ran (this line prints after the flip

@@ -94,6 +94,12 @@ int khdays_textures_mod_replacement(const char *name, uint32_t param)
     return -1;
 }
 
+/* DECODE_AHEAD's queue (mods/decode_ahead.cpp): not this test's subject */
+void khdays_decode_ahead_file(const char *file)
+{
+    (void)file;
+}
+
 /* The replacements: by name, the first texels kept (textures.c's add). */
 static KhdaysTextureReplacement added[16];
 static char added_names[16][64];

@@ -1055,6 +1055,17 @@ void khdays_savelist_view(KhdaysSaveView *out)
     ReleaseSRWLockShared(&lock);
 }
 
+int khdays_savelist_title_load_page(void)
+{
+    KhdaysSaveView v;
+    khdays_savelist_view(&v);
+#ifdef TITLELOAD_SABOTAGE
+    return v.screen == KHDAYS_SAVELIST_SAVE; /* the wrong list takes the present: tools/tests catches it */
+#else
+    return v.screen == KHDAYS_SAVELIST_LOAD;
+#endif
+}
+
 uint16_t khdays_savelist_buttons(uint16_t buttons)
 {
     const int available = khdays_savelist_available(language());

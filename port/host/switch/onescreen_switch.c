@@ -1889,6 +1889,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         in.settings = khdays_switch_settings();
         in.settings_len = (uint32_t)sizeof *khdays_switch_settings();
         in.has3d_images = drawn != 0;
+        in.hd_changes = khdays_hd_nx_changes();
+        in.hd_layout = khdays_hd_nx_layout();
         if (khdays_switch_gpu3d_trim_on() && trim_made_ok && khdays_gpu3d_trim_pic_same(&in)) {
             made = trim_made;
             kept_pic = 1;

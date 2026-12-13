@@ -45,6 +45,12 @@ typedef struct KhdaysTrimPicInputs {
     int window;
     int largest; /* dynres's texture-replacement scale the picture is drawn at */
     int has3d_images; /* 1: the draw is given the 3D's images (khdays_raster3d_nx_image) */
+    /* the HD pictures' own state (hd_deko3d.c): khdays_hd_nx_changes() moves when any picture is placed,
+     * refilled in place or moved, khdays_hd_nx_layout() when the table moves. A picture refilled in place
+     * (the mission panel's tiles, a text canvas, the heart counter) leaves every package record, quad
+     * and version byte for byte the same while the 2D and the picture read new texels: without these
+     * the skip kept a stale HUD (the gpu2d_partial lesson). */
+    uint32_t hd_changes, hd_layout;
     const void *settings;
     uint32_t settings_len;
 } KhdaysTrimPicInputs;

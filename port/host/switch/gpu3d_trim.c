@@ -179,6 +179,7 @@ void khdays_gpu3d_trim_3d_keep(const KhdaysTrim3dInputs *in)
 
 static struct {
     int have, window, drew3d, largest, has3d_images;
+    uint32_t hd_changes, hd_layout;
     KhdaysOneScreenDraw one; /* the scalars (its pointers zeroed: their bytes are the keeps) */
     TexId tex_ids[1024];
     int ntex_ids;
@@ -207,7 +208,8 @@ int khdays_gpu3d_trim_pic_same(const KhdaysTrimPicInputs *in)
         return 0; /* a tutorial's page or the game's movie: today's behaviour (the ghost lesson) */
     }
     if (!kp.have || kp.window != in->window || kp.drew3d || kp.largest != in->largest ||
-        kp.has3d_images != in->has3d_images || in->params_len != kp.params.want) {
+        kp.has3d_images != in->has3d_images || in->params_len != kp.params.want ||
+        kp.hd_changes != in->hd_changes || kp.hd_layout != in->hd_layout) {
         return 0;
     }
     one_scalars(&one, in->one);
@@ -248,6 +250,8 @@ void khdays_gpu3d_trim_pic_keep(const KhdaysTrimPicInputs *in)
     kp.window = in->window;
     kp.largest = in->largest;
     kp.has3d_images = in->has3d_images;
+    kp.hd_changes = in->hd_changes;
+    kp.hd_layout = in->hd_layout;
     kp.drew3d = 0;
     keep(&kp.settings, in->settings, in->settings_len);
     keep(&kp.wants, &p->wants, (uint32_t)sizeof p->wants);

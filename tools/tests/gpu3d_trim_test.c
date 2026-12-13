@@ -258,6 +258,8 @@ static void inputs3d(KhdaysTrim3dInputs *in)
     in->skin_len = sizeof skin_buf;
 }
 
+static uint32_t hd_changes_now, hd_layout_now; /* hd_deko3d.c's counters (khdays_hd_nx_changes/_layout) */
+
 static void inputspic(KhdaysTrimPicInputs *in)
 {
     memset(in, 0, sizeof *in);
@@ -269,6 +271,8 @@ static void inputspic(KhdaysTrimPicInputs *in)
     in->largest = 1;
     in->settings = settings_buf;
     in->settings_len = sizeof settings_buf;
+    in->hd_changes = hd_changes_now;
+    in->hd_layout = hd_layout_now;
 }
 
 static void mutate(const char *name, void *at, int what) /* what: 0: 3D, 1: picture */
@@ -455,6 +459,27 @@ int main(void)
     mutate("picture: wide_piece", &((uint8_t *)p.wide_piece)[4], 1);
     mutate("picture: one scalars", &one.frame, 1);
     mutate("picture: settings", &settings_buf[3], 1);
+    {
+        /* the HD pictures refilled in place (the mission panel's tiles, a text canvas, the heart counter):
+         * every package byte the same, only the pictures' change counter / layout moved -> remake */
+        KhdaysTrimPicInputs ip;
+        inputspic(&ip);
+        if (!khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("picture: hd counters", "the unchanged picture was not kept (the control case)");
+        }
+        ++hd_changes_now;
+        inputspic(&ip);
+        if (khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("picture: hd changes", "the guard kept the picture after an HD picture was refilled in place");
+        }
+        khdays_gpu3d_trim_pic_keep(&ip);
+        ++hd_layout_now;
+        inputspic(&ip);
+        if (khdays_gpu3d_trim_pic_same(&ip)) {
+            fail("picture: hd layout", "the guard kept the picture after the HD pictures' table moved");
+        }
+        khdays_gpu3d_trim_pic_keep(&ip);
+    }
     {
         /* the replacements' versions (the async DDS load's hole): a bump says "different" */
         KhdaysTrim3dInputs in;

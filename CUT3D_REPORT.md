@@ -130,3 +130,6 @@ gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs 
 ```
 
 `gpu3d_trim = ab` is the line to time with. `off` (the default) is byte-for-byte today.
+
+## Fix 1 (13 Dec, architect review): HD pictures refilled in place
+The picture-skip guard compared the package bytes and versions but not the HD pictures' own state. A picture refilled in place (mission panel tiles, text canvases, the heart counter) leaves every package record byte-identical while the 2D and the picture read new texels, so a kept picture would have frozen the HUD (same class as the gpu2d_partial mission-panel bug). Fix: `hd_changes` (khdays_hd_nx_changes) and `hd_layout` (khdays_hd_nx_layout) are inputs of the picture guard and the kept snapshot, wired in onescreen_switch.c. Test: gpu3d_trim_test.c has a control case plus the two counters; without the fix the test fails on both ("hd changes", "hd layout"). The 3D guard needs no counter: the 3D reads textures through tex_version/texpal_version (already compared, the replacements' async loads bump them). Cost: a frame where any HD picture changed remakes the picture (honest: fewer kept frames while the HUD animates).

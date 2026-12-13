@@ -200,6 +200,9 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_dirty3d: the whole3d passes' full screen, until the Switch times the 3D's rectangle */
     0,   /* gpu2d_scroll: the whole 2D composed at every change, until the Switch shows the shifted strips' picture */
     0,   /* gpu2d_partial: today's partial composes (the quads still whole-screen), until the Switch times the union's rects */
+    0,   /* gpu2d_partial_quads: the quads' rects part runs (PARTIALFIX's bisect: 1 holds it back to whole) */
+    0,   /* gpu2d_partial_hud: the HUD pictures' rectangle-only part runs (PARTIALFIX's bisect: 1 holds it back) */
+    0,   /* gpu2d_partial_b: engine B's one-screen pieces window runs (PARTIALFIX's bisect: 1 holds it back) */
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
     0,   /* gpu2d_bgpart: today's whole compose at a BG-pages-only change, until the Switch times the BG rectangle */
@@ -427,6 +430,7 @@ static const char settings_default_file[] =
     "gpu2d_dirty3d = off    # on (with gpu2d_dirty): a compose whose engine's 3D layer also changed composes only the 3D's changed rectangle (and the elements' rectangle where there is one), not the full screen -- the partial compose's 3D-only dots pass and full-grid pixels pass, and the whole_a compose whose 2D is all the same (the story card's engine A whole: every dot outside the rectangle reads byte-identical inputs and keeps the compose before's pixels, the 3D re-blended in them); a camera's move makes the 3D rect near full: it composes whole then (the log's gpu2d_dirty3d line says bounded vs whole and the rectangle's mean); ab: on in odd 300-frame turns; off: as before\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
+    "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
     "cpu_trim = off        # on (CPU_TRIM): the per-frame CPU cut where it is provably the same picture and the same results -- the UI parts whose inputs have not moved replay their elements (ui/elements.c), the game's split helper is waited on instead of yield-spun (core/split.c); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's kept ms in the log's cpu_trim lines; off: as before\n"
@@ -930,6 +934,24 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_partial);
         }
+    } else if (strcasecmp(key, "gpu2d_partial_quads") == 0) { /* PARTIALFIX's bisect settings */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_partial_quads = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_partial_quads);
+        }
+    } else if (strcasecmp(key, "gpu2d_partial_hud") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_partial_hud = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_partial_hud);
+        }
+    } else if (strcasecmp(key, "gpu2d_partial_b") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_partial_b = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_partial_b);
+        }
     } else if (strcasecmp(key, "file_cache") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.file_cache = 2;
@@ -1232,6 +1254,10 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_dirty3d == 2 ? "ab" : settings.gpu2d_dirty3d ? "on" : "off",
                     settings.gpu2d_partial == 2 ? "ab" : settings.gpu2d_partial ? "on" : "off",
                     settings.gpu2d_bgpart == 2 ? "ab" : settings.gpu2d_bgpart ? "on" : "off");
+        log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
+                    settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
+                    settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
+                    settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);

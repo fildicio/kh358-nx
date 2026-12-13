@@ -373,6 +373,12 @@ typedef struct {
                              picture and the same results (ui/elements.c's replay, core/split.c's wait);
                              2 (ab): on and off in turn every 300 frames (lever_turn's bit 0), each
                              window's numbers in the log's cpu_trim lines; 1: on; 0: as before */
+    int hd_save_list;     /* hd_save_list: 1: the port's HD save/load list takes the save screens
+                             (runtime/menus/savelist.c, layouts/save's pieces) with the game's own list
+                             hidden under it steered to the file; 2 (ab): the port's list and the game's
+                             own lists in pages in turn every 300 frames (lever_turn's bit 0), each
+                             window's mode in the log's save list line; 0: the game's own lists page
+                             through the files, as before (byte-for-byte today) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

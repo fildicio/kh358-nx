@@ -28,6 +28,9 @@ extern int GetFrameRateMode(void);
 int khdays_overlay_loaded(int id); /* overlays.c */
 int khdays_language_wanted(void);  /* language.c */
 u32 khdays_events_vblank_count(void);
+#ifdef KHDAYS_SWITCH
+int khdays_switch_hd_save_list_on(void); /* host/switch/compose2d_deko3d.c: hd_save_list's ab turn */
+#endif
 
 extern void NNS_FndInitList(KhdaysRef list, unsigned short offset);
 extern KhdaysRef NNS_FndAllocFromDefaultExpHeapEx(unsigned int size, int align);
@@ -225,9 +228,14 @@ int khdays_savelist_available(int lang)
         return 0;
     }
 #ifdef KHDAYS_SWITCH
-    /* the Switch does not draw the list's pieces (host/screens/save_screen.c is SDL's): with them the
-     * port's hidden cursor took the D-pad; the game's own list pages through the files instead */
-    return 0;
+    /* Once the Switch did not draw the list's pieces (host/screens/save_screen.c is SDL's): with
+     * them the port's hidden cursor took the D-pad, so the list stayed off and the game's own list
+     * paged through the files. The pieces draw now (screens_deko3d.cpp's SDL-renderer shim calls
+     * khdays_save_screen_draw), so the port's list may take the buttons again -- behind hd_save_list
+     * (off, the default: as before; ab: in its turns, compose2d_deko3d.c's khdays_switch_hd_save_list_on) */
+    if (!khdays_switch_hd_save_list_on()) {
+        return 0;
+    }
 #endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));

@@ -180,6 +180,15 @@ int khdays_switch_cpu_trim_on(void)
     const int setting = khdays_switch_settings()->cpu_trim;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+
+int khdays_switch_hd_save_list_on(void)
+{
+    /* hd_save_list's way this frame (runtime/menus/savelist.c asks before it takes the save screens'
+     * buttons; lever_turn's bit 0 like file_cache above): the port's HD save list, or the game's own
+     * lists in pages */
+    const int setting = khdays_switch_settings()->hd_save_list;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -4261,6 +4270,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
+                khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -4315,6 +4325,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
                                               ? (khdays_switch_file_cache_on() ? "off" : "on")
                                               : "on");
+            }
+            if (khdays_switch_settings()->hd_save_list == 2) {
+                /* the save list's ab label: the window that JUST ran (this line prints after the flip
+                 * above, so the helper's answer is the next window's -- the label inverts, as
+                 * file_cache's line does) */
+                log_present("save list: hd_save_list %s in the window that just ran (the port's list, "
+                            "or the game's own lists in pages)",
+                            khdays_switch_hd_save_list_on() ? "off" : "on");
             }
             if (khdays_switch_settings()->cpu_trim != 0) {
                 /* CPU_TRIM: what each cut kept in the window that just ran, once per 300 frames behind

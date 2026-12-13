@@ -213,6 +213,7 @@ static KhdaysSwitchSettings settings = {
     2,   /* frame_skip_max: two pictures dropped in a row at most */
     0,   /* arm7_fast_reply: the sound command lists run at the driver's periodic tick, as before */
     0,   /* cpu_trim: the per-frame CPU kept as it is until the Switch times the kept pictures and waits (CPU_TRIM) */
+    0,   /* hd_save_list: the game's own lists page through the files as before; the port's list behind the setting */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -437,6 +438,7 @@ static const char settings_default_file[] =
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "autosave = on          # on: after a cleared mission the camp writes file 99 (the autosave); off: only your own saves\n"
+    "hd_save_list = off     # on: the port's HD save/load list takes the save screens (the layouts/save pieces the mods add; the camp's save page draws it in the camp's look), the game's own list hidden under it steered to the file the cursor is on; ab: the port's list and the game's own lists in pages in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's save list line; off: the game's own lists page through the files (as today)\n"
     "load_boost = off       # on: Nintendo's own CPU boost (CPU 1785 MHz, the GPU down to 76.8) only while the game is held up by a load (a room waited for, the game's thread 200 ms without a frame), back to normal after it or after 5 s; never with fast_clocks; off: stock clocks\n"
     "hd_hw_tex = off        # on (with hd_3d_slim): the 3D's HD textures read by the GPU's texture unit from images of their own (hardware BC decode, tiled; faster 3D? BC1/BC3 colours may differ by a step); ab: on and off in turn every 300 frames, each timed in the log; off: the software read\n"
     "frame_skip = off       # on: a game step whose VBlank comes while the frame before is still being drawn or presented steps anyway and its picture is dropped (the next capture shows it instead), so in busy scenes the game's time follows the console's instead of slowing with the picture; ab: on and off in turn every 300 frames, each counted in the log's frameskip line; off: as before\n"
@@ -999,6 +1001,14 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &autosave);
         khdays_savelist_set_settings(1, autosave ? 1 : 0); /* 1: file 99 after a cleared mission (the default) */
         log_present("settings: autosave=%s", autosave ? "on (file 99)" : "off");
+    } else if (strcasecmp(key, "hd_save_list") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_save_list = 2;
+        } else {
+            read_switch(key, value, &settings.hd_save_list);
+        }
+        log_present("settings: hd_save_list=%s",
+                    settings.hd_save_list == 2 ? "ab" : settings.hd_save_list != 0 ? "on" : "off");
     } else if (strcasecmp(key, "hd_pic_walk") == 0) {
         read_switch(key, value, &settings.hd_pic_walk);
     } else if (strcasecmp(key, "gpu_skin_needed") == 0) {

@@ -35,6 +35,7 @@
 #include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
+#include "raster2d.h"      /* RASTER2D's gpu2d_raster gate (PLAN2's census, asked every frame) */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
@@ -2395,6 +2396,14 @@ static void gpu2d_scroll_prepare(const KhdaysFramePackage *p, int e, uint32_t de
      * templates are current (this runs before they are written) */
 }
 
+/* RASTER2D step 1's gate census (PLAN2's line): khdays_raster2d_layers is asked of every engine's
+ * frame description -- evaluated whatever gpu2d_raster is set to (the gate is evaluated, the draws
+ * are not) -- and the verdicts counted per 300-compose window, printed as the gpu2d_raster gate
+ * line: how much of real play the step-1 slice would cover and what refuses the rest. The counts
+ * are layers kept in the walk under their first failing test (raster2d.h's KhdaysRaster2dRef);
+ * layers taken + the refusals = the layers the engines showed. */
+static uint32_t r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_KINDS];
+
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
@@ -2491,6 +2500,16 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             slice_give_up(0); /* gpu2d_slice: and no band's half image left in flight */
             slice_give_up(1);
             return 0; /* more elements than the room: the CPU composes this frame */
+        }
+        /* RASTER2D: the step-1 gate's census asked of every engine's frame (PLAN2: evaluated even
+         * with gpu2d_raster = off -- the gate is evaluated, the draws are not) */
+        {
+            int r2_layers[4], r2_why[KHR2D_REF_KINDS];
+            r2d_taken += (uint32_t)khdays_raster2d_layers((const uint32_t *)built, r2_layers, r2_why);
+            ++r2d_frames;
+            for (int i = 0; i < KHR2D_REF_KINDS; ++i) {
+                r2d_refused[i] += (uint32_t)r2_why[i];
+            }
         }
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
@@ -4495,6 +4514,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
+                khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -4550,6 +4570,17 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             (double)band_sum / 300.0);
                 band_sum = 0;
             }
+            /* RASTER2D step 1's gate census (PLAN2's line): the frames the slice would take and why
+             * the rest keeps the walk -- printed whatever gpu2d_raster is set to (the gate is
+             * evaluated even with the lever off). The counts are layers kept in the walk under their
+             * first failing test; layers taken + the refusals = the layers the engines showed. */
+            log_present("gpu2d_raster gate: frames %u, layers taken %u, refused by: elements %u, window %u, "
+                        "brightness %u, blend %u, mosaic %u, sprite-priority %u, hd %u (should be 0 now), other %u",
+                        r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_ELEMENTS], r2d_refused[KHR2D_REF_WINDOW],
+                        r2d_refused[KHR2D_REF_BRIGHTNESS], r2d_refused[KHR2D_REF_BLEND], r2d_refused[KHR2D_REF_MOSAIC],
+                        r2d_refused[KHR2D_REF_SPRITE], r2d_refused[KHR2D_REF_HD], r2d_refused[KHR2D_REF_OTHER]);
+            r2d_frames = r2d_taken = 0u;
+            memset(r2d_refused, 0, sizeof(r2d_refused));
             memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {

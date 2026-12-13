@@ -54,6 +54,12 @@ uint16_t khdays_savelist_buttons(uint16_t buttons);
 /* The list for the window's thread: a copy. Its screen NONE when none shows. */
 void khdays_savelist_view(KhdaysSaveView *out);
 
+/* The game's frame is done and its picture goes to the window (window_switch.c's
+ * khdays_host_frame_publish, the game's thread): the view published as that picture shows it -- the
+ * pad sample's publish alone is a game frame early and the game's own DS list flashes before the
+ * page (docs/ai-tasks/title-load-flash.md). Also clears the view when the title's list is gone. */
+void khdays_savelist_frame_done(void);
+
 /* Whether the list's pieces are there for `language` (1-5): a mod's
  * layouts/save/<lang>/save.txt. */
 int khdays_savelist_available(int language);

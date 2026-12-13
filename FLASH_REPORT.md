@@ -87,3 +87,111 @@ hd_save_list = on
 
 in `settings.ini` (default `off`). The fix changes nothing about who draws; it only makes the
 page and the picture agree on the same frame.
+
+---
+
+# Round 2 -- title-load-flash2: the one SECOND (task: evidence/PLAN2.md)
+
+Hardware after round 1 (13 Dec, evidence/run-1213-flash-test2.log): the flash is no longer a few
+frames but **about one second** of the game's own DS save list between the title's Load and the HD
+page. Step 0 (logging/analysis, committed alone): docs/ai-tasks/title-load-flash2.md.
+
+## The cause (what the evidence proves)
+
+- Not a stall: the only `game: %u ms without a wait` lines are 170/73/114/121/111 ms, the worst
+  `present60` gap near the flash is 76.1 ms, and presents kept coming (4352 -> 4434 across the
+  window). The window's compose cost jumps exactly at the list's opening (`beat2: ... file 83
+  UI/load/lrd_en.s.z`, line 3447): 0.7 ms each (line 3267) -> 5.4 ms, worst 73.5 (line 3448) ->
+  33.3 ms, worst 74.3 (line 3677).
+- The flash is the port **drawing nothing** over the picture that holds the game's list: either
+  `load_page_draw` returns 0 (`!s.ok || !save_ready()` -- its pieces/words not there yet) and the
+  present shows the raw picture, or `khdays_savelist_frame_done` early-returns while
+  `khdays_savelist_available(language())` is false (the words' pieces not found yet), which leaves
+  the view unpublished and the overlay pass gated off entirely. Which input is late on hardware is
+  named by the new lines in one boot (see Gain).
+
+## The fix
+
+`port/runtime/menus/savelist.c` (+ `.h`): the picture's flag `list_in_picture` is set at the
+frame-publish edge (as the view is, before the mailbox swap) **before** the `available()` ask;
+`khdays_savelist_title_load_in_picture()` (hd_save_list's own turn + the flag) and
+`khdays_savelist_title_load_cover(page_drew)` (2 the page, 1 black, 0 nothing; `FLASH2_SABOTAGE`
+removes the cover). `port/host/screens/overhaul_camp_screen.c`: the title-load branch draws the
+page or opaque black over the whole window (`load_cover_draw`) -- the DS list is never on screen
+while `hd_save_list` is on, whatever makes the page late. `port/host/switch/present_deko3d.cpp`:
+the overlay pass now also runs for the cover (`khdays_savelist_title_load_page() ||
+khdays_savelist_title_load_in_picture()`, `extern "C"`). The camp save page is unchanged;
+`hd_save_list` off is byte-identical (both helpers are 0 there).
+
+## Files changed (round 2)
+
+- `port/runtime/menus/savelist.c` -- the Load's clock (`khdays_savelist_load_ms`), the measurement
+  lines, `list_in_picture`, the two helpers, `FLASH2_SABOTAGE`.
+- `port/runtime/menus/savelist.h` -- the three declarations.
+- `port/host/screens/overhaul_camp_screen.c` -- the page-or-cover branch, `load_cover_draw`, the
+  page's measurement lines in `load_page_draw`.
+- `port/host/switch/present_deko3d.cpp` -- the widened overlay gate + one `extern "C"`.
+- `tools/tests/savelist_test.c` / `.sh` -- `draw:cover` in the probe, the two new scenarios, the
+  `-DFLASH2_SABOTAGE` build, the `GetTickCount64` clock stub.
+- `tools/tests/titleload_wiring_check.sh` -- the new gate, the cover fold, the flag's order before
+  the `available()` ask, the `FLASH2_SABOTAGE` hook.
+- `docs/ai-tasks/title-load-flash2.md` -- step 0's analysis (new; a doc, not a C file -- no
+  `port/switch/CMakeLists.txt` change needed, no new .c/.cpp).
+
+## Tests (host, LP64, macOS -- no Switch build, per the rules)
+
+- `sh tools/tests/savelist_test.sh` -- **PASS**: the plain build passes its 11 scenarios (round 1's
+  nine plus **title cover** -- the "page not ready for N frames" case: `draw:cover` on the A frame
+  and the frames after, never `draw:game`, then `draw:page` when the pieces land -- and **title
+  cannot** -- the port's list cannot take the picture yet: the cover holds through the
+  `available()` gap) and all four sabotage builds are **caught** (FAIL, the script exits 1 if one
+  passes): `-DSAVELIST_SABOTAGE`, `-DTITLELOAD_SABOTAGE`, `-DFLASH_SABOTAGE`, and
+  `-DFLASH2_SABOTAGE` (the cover gone: the two new scenarios see `draw:game` exactly where
+  `draw:cover` is the spec).
+- `sh tools/tests/titleload_wiring_check.sh` -- **PASS** (6 checks: the widened gate wrapping
+  `khdays_screens_overlay`, the branch's two asks, the flag's order, both sabotage hooks).
+- `sh tools/tests/savelist_ab_check.sh` -- **PASS** (unchanged: no new setting, no new
+  `lever_turn`).
+
+## Gain
+
+Expected: **zero frames of the DS list** (was ~1 s of it): whenever the picture holds the game's
+list, the present shows the page or black under it. Measured on the next hardware run with the
+new lines (all on the Load's clock, `t+0` = the list's first frame in the picture):
+
+- `save list: the title's list in the picture (state %d) at t+0 ms` -- the anchor.
+- `save list: the page first drawn at t+%llu ms` -- `t+` here is the flash's old length; with the
+  cover it is the length of the black wait instead.
+- `save list: the page not drawn at t+%llu ms (its pieces not loaded|the save page's pieces not
+  loaded)` -- each covered stretch and why.
+- `save list: the page's pieces loaded in %llu ms at t+%llu ms (ok|incomplete)` -- the page's own
+  cost; a line EVERY frame with `incomplete` is `load()` retried per frame (the 33.3 ms composes)
+  and names the late input for the preload follow-up.
+- `save list: the port's list cannot take it yet (lang %d) at t+%llu ms` -- the `available()`
+  gap, if that was the door.
+- `save list: the rows made in %llu ms (t+%llu ms, ...)` and `save list: the title's state %d ...`
+  -- candidates (a) and (b), settled or killed.
+
+## Risks / notes
+
+- **Detection-late case (open)**: if the game draws its DS list *before* `data_ov000_0205ac24`
+  holds the list's context, no flag can cover that stretch. The lines settle it: no "in the
+  picture" line during the visible DS list means the gate must widen (follow-up).
+- **`hd_save_list` on + the mod's `layouts/save/<lang>/save.txt` missing** now shows black over
+  the load list instead of the paged DS-list fallback (PLAN2's spec: the DS list never shows
+  while on). Install the HD CAMP & SAVE pieces or set `hd_save_list = off`.
+- The residual sub-frame race from round 1 is unchanged (deferred; needs a view stamp in
+  `KhdaysFramePackage`).
+- While the cover is up, a failing `load()` may retry every frame (CPU cost, hidden). The preload
+  follow-up (PLAN2 candidate (d)) is intentionally deferred until `the page's pieces loaded ...
+  (incomplete)` names the late input on hardware -- premature before that.
+- The page/cover draw only in the one-screen present (`khdays_present_one_picture`), as before.
+
+## The setting (unchanged)
+
+```
+hd_save_list = on
+```
+
+in `settings.ini` (default `off`). Round 2 changes nothing about who draws the list -- only that
+the game's own DS list never reaches the screen while the port's page is not there.

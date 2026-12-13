@@ -209,6 +209,12 @@ static int repeat_dir; /* the direction held: -1 up, 1 down, 0 none */
 static u32 repeat_from, repeat_count;
 static KhdaysSaveRow rows[KHDAYS_SLOT_COUNT];
 static u32 rows_changed, rows_generation;
+static ULONGLONG load_chosen_at; /* the title's menu's A (GetTickCount64): the clock the flash's
+                                  * lines carry (title-load-flash2); 0 never */
+static int logged_state;        /* the title's list's state its lines last named (title-load-flash2) */
+static int logged_cannot;       /* the "cannot take it" line said for this Load (title-load-flash2) */
+static volatile LONG list_in_picture; /* the picture being mailed holds the game's own list
+                                       * (title-load-flash2): set at the frame-publish edge */
 
 static int in_ram(u32 address)
 {
@@ -239,6 +245,14 @@ int khdays_savelist_available(int lang)
 #endif
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
     return khdays_mods_find(relative, path, (int)sizeof(path));
+}
+
+/* Milliseconds since the title's Load was chosen (its menu's A; 0 when not seen): the clock the
+ * flash's lines carry (docs/ai-tasks/title-load-flash2.md), on the game's thread and the window's
+ * alike. */
+unsigned long long khdays_savelist_load_ms(void)
+{
+    return load_chosen_at != 0 ? (unsigned long long)(GetTickCount64() - load_chosen_at) : 0;
 }
 
 static int in_title(void)
@@ -316,9 +330,11 @@ static u16 level_of(const Counting *c, const u8 *state, KhdaysRef work)
 /* Every file's row made again. */
 static void make_rows(const Counting *c)
 {
+    const ULONGLONG at = GetTickCount64();
     const int type = c->type(0);
     const int dbs[] = {type, 0x15, 0x1b, 0x14, 0x13}; /* the grid's message databases, loaded once */
     int loaded[5] = {0};
+    int saved = 0;
     KhdaysRef work = 0;
     rows_generation = khdays_slots_generation();
     for (int f = 0; f < KHDAYS_SLOT_COUNT; ++f) {
@@ -329,6 +345,7 @@ static void make_rows(const Counting *c)
         if (r->state != KHDAYS_SLOT_SAVED) {
             continue;
         }
+        ++saved;
         if (work == 0) {
             for (int d = 0; d < 5; ++d) {
                 if (!MsgDb_IsLoaded(dbs[d])) {
@@ -356,6 +373,10 @@ static void make_rows(const Counting *c)
         }
     }
     ++rows_changed;
+    /* why one second (title-load-flash2): the rows' own cost at each making, and where it lands on
+     * the Load's clock (docs/ai-tasks/title-load-flash2.md) */
+    khdays_log("save list: the rows made in %llu ms (t+%llu ms, %d files of %d)",
+               (unsigned long long)(GetTickCount64() - at), khdays_savelist_load_ms(), saved, KHDAYS_SLOT_COUNT);
 }
 
 /* The direction the port's cursor takes this frame: a press, then the game's repeat (the
@@ -1084,6 +1105,36 @@ int khdays_savelist_title_load_page(void)
 #endif
 }
 
+/* The title's load list is in the picture being presented (title-load-flash2): the present draws
+ * the port's load page over it, or a black cover while the page cannot draw -- the game's own DS
+ * list must never reach the screen while hd_save_list is on. Set at the frame-publish edge
+ * (khdays_savelist_frame_done, before the mailbox swap, as the view is), before its available()
+ * ask: while the words or the pieces are not there yet the picture still holds the game's list.
+ * 0 in hd_save_list's off turns (the game's own list, as before). */
+int khdays_savelist_title_load_in_picture(void)
+{
+#ifdef KHDAYS_SWITCH
+    if (!khdays_switch_hd_save_list_on()) {
+        return 0;
+    }
+#endif
+    return list_in_picture != 0;
+}
+
+/* What the present shows over that picture (title-load-flash2), given whether the port's page drew
+ * (`page_drew`): 2 the page, 1 a black cover over the game's own DS list while the page could not
+ * draw (its pieces or its words not there yet), 0 nothing over the picture (no load list in it, or
+ * hd_save_list off). */
+int khdays_savelist_title_load_cover(int page_drew)
+{
+#ifdef FLASH2_SABOTAGE
+    return page_drew ? 2 : 0; /* the cover gone: the DS list flashes when the page is late
+                               * (tools/tests/savelist_test.c catches it) */
+#else
+    return khdays_savelist_title_load_in_picture() ? (page_drew ? 2 : 1) : 0;
+#endif
+}
+
 /* The game's frame is done and its picture goes to the window (window_switch.c's
  * khdays_host_frame_publish): the view published here, at the end of the step whose update ran,
  * matches the picture being mailed. The pad sample's publish (khdays_savelist_buttons) is the
@@ -1099,12 +1150,40 @@ void khdays_savelist_frame_done(void)
 #else
     KhdaysSaveView v;
     const u32 title = title_list();
+    if (title != 0) {
+        /* the flash's lines (title-load-flash2), before the available() ask below: the clock and
+         * the first line are there even while the port's list cannot take the picture yet */
+        const int state = (int)rd32(title + STATE);
+        if (!list_in_picture) {
+            load_chosen_at = GetTickCount64(); /* the Load's clock starts here */
+            logged_state = -1;
+            logged_cannot = 0;
+            khdays_log("save list: the title's list in the picture (state %d) at t+0 ms", state);
+        }
+        if (state != logged_state) {
+            khdays_log("save list: the title's state %d at t+%llu ms", state, khdays_savelist_load_ms());
+            logged_state = state;
+        }
+    }
+    InterlockedExchange(&list_in_picture, title != 0); /* as the view: the picture being mailed */
     if (!khdays_savelist_available(language())) {
+        const int lang = language();
+        if (title != 0 && lang >= 1 && lang <= 5 && !logged_cannot
+#ifdef KHDAYS_SWITCH
+            && khdays_switch_hd_save_list_on()
+#endif
+        ) {
+            khdays_log("save list: the port's list cannot take it yet (lang %d) at t+%llu ms", lang,
+                       khdays_savelist_load_ms());
+            logged_cannot = 1;
+        }
         return; /* off (the setting, ab's off turns): nothing runs here, as before */
     }
     if (title == 0) {
         khdays_savelist_view(&v);
         if (v.screen == KHDAYS_SAVELIST_LOAD) {
+            khdays_log("save list: the title's list left at t+%llu ms", khdays_savelist_load_ms());
+            load_chosen_at = 0;
             publish(0, 0);
         }
         return;

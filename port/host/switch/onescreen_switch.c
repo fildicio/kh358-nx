@@ -1796,7 +1796,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
          * slice. The band's dispatch is waited here (the next submit rewrites the fixed pool it reads)
          * and the 3D raster and the present sit out: next frame redraws both */
         const double at_hold = seconds_now();
-        khdays_compose2d_nx_wait(split[0], split[1]);
+        khdays_compose2d_nx_wait(NULL, NULL); /* (hd_frame's `split` is its timing variable, not the CPU's two sources) */
         hd_unsettled_2d = 0;
         hd_wait_2d_ms += seconds_now() - at_hold;
         return 1;

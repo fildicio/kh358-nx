@@ -457,6 +457,8 @@ typedef struct {
                              1: on; 0: as before (marked every frame, byte for byte today) */
     int hud_map_every;    /* hud_map_every (MAPEVERY): the minimap's icons and radar drawn again each Nth frame
                              (the last picture kept between); 1: every frame, as before */
+    int hud_slow_every;   /* hud_slow_every (HUDSLOW): INFORMATION, the pop-ups, the mission panel, the allies'
+                             gauges and the labels drawn each Nth frame; 1: every frame, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

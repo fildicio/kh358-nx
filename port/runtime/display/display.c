@@ -1090,6 +1090,64 @@ static void ui_check(const KhdaysFramePackage *p, const KhdaysGpuInput *in, int 
     }
 }
 
+/* HUDSLOW (hud_slow_every, 13 Dec): the HUD pictures that need not be live -- INFORMATION, the obtained and
+ * notification pop-ups, the mission panel, the allies' gauges, the player labels -- drawn each Nth frame. On the
+ * frames between, a picture's program is held back (the GPU skips an empty one: the picture keeps its last
+ * drawing, and the 2D sees it unchanged); the latest held program runs at the next drawn frame, so a change is
+ * late by at most N-1 frames, never lost. Live, every frame: the player's HP, the enemy's, the face, the
+ * commands; the minimap has its own (hud_map_every). 1: every frame, as before. */
+static int hud_slow_every_n = 1;
+void khdays_display_set_hud_slow_every(int every)
+{
+    hud_slow_every_n = every < 1 ? 1 : every;
+}
+enum { HUD_SLOW_SLOTS = 2 + 1 + 3 + 1 + 3 + 5 };
+static KhdaysSequenceImage hud_held[HUD_SLOW_SLOTS];
+static unsigned char hud_has[HUD_SLOW_SLOTS];
+static unsigned hud_tick;
+static void hud_slow_one(KhdaysSequenceImage *s, int slot, int draw)
+{
+    const int empty = s->words[KSI_COUNT] == 0u && s->words[KSI_CLEAR] == 0u;
+    if (!draw) {
+        if (!empty) {
+            hud_held[slot] = *s;
+            hud_has[slot] = 1;
+            s->words[KSI_COUNT] = 0u;
+            s->words[KSI_CLEAR] = 0u;
+        }
+        return;
+    }
+    if (empty && hud_has[slot]) {
+        *s = hud_held[slot];
+    }
+    hud_has[slot] = 0;
+}
+static void hud_slow(KhdaysFramePackage *p)
+{
+    if (hud_slow_every_n <= 1) {
+        return;
+    }
+    const int draw = ++hud_tick >= (unsigned)hud_slow_every_n;
+    if (draw) {
+        hud_tick = 0u;
+    }
+    int slot = 0;
+    for (int i = 0; i < 2; ++i) {
+        hud_slow_one(&p->information_images[i], slot++, draw);
+    }
+    hud_slow_one(&p->obtained_image, slot++, draw);
+    for (int i = 0; i < 3; ++i) {
+        hud_slow_one(&p->notification_images[i], slot++, draw);
+    }
+    hud_slow_one(&p->mission_panel_image, slot++, draw);
+    for (int i = 0; i < 3; ++i) {
+        hud_slow_one(&p->party_images[i], slot++, draw);
+    }
+    for (int i = 0; i < 5; ++i) {
+        hud_slow_one(&p->label_images[i], slot++, draw);
+    }
+}
+
 /* Puts this frame's elements into the package. Where the reference drew the
  * screens (the game's picture), the port's composition of them replaces it;
  * under check, the two are compared. */
@@ -1123,6 +1181,7 @@ static void ui_frame(KhdaysFramePackage *p, const KhdaysGpuInput *in, int refere
     khdays_ui_command_image_commands(&p->command_image_image);
     khdays_minimap_commands(p->minimap_images);
     khdays_minimap_radar_commands(&p->radar_image);
+    hud_slow(p);
     khdays_phase_end(KHDAYS_PHASE_CAP_COMMANDS, commands_at);
     p->mission_panel_state = khdays_ui_mission_panel_state();
     p->mission_panel_backdrop = khdays_ui_mission_panel_backdrop();

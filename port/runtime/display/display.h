@@ -7,6 +7,8 @@
 /* Reads KHDAYS_SHOTS ("FRAME FRAME ...": save both screens of those frames
  * as KHDAYS_SHOT_DIR/frame_NNNNN.bmp, default directory "shots"). */
 void khdays_display_init(void);
+/* HUDSLOW: the not-live HUD pictures drawn each Nth frame (1: every frame) */
+void khdays_display_set_hud_slow_every(int every);
 
 /* F12 (the window's thread): the frame two VBlanks on saved to <saves>/marks/ with engine A's
  * layer registers and the pause's pieces in the session log. */

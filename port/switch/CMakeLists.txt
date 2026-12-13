@@ -506,6 +506,7 @@ add_executable(khdays_nro
     ../runtime/core/overlays.c
     ../runtime/core/rom.cpp
     ../runtime/core/file_cache.c
+    ../runtime/core/ram_preload.c
     ../runtime/core/text_patches.cpp
     ../runtime/core/runtime.c
     ../runtime/core/origin.c

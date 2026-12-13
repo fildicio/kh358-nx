@@ -1,6 +1,6 @@
 /* The PC's overlay screens that the Switch build has not drawn yet, each stubbed at its own
  * header's contract: the pause-picture hooks answer "not ready" (the game's own pause stays),
- * the pad's input names answer NULL (the DS's own words are used), the theater's subtitles and
+ * the pad's icon PNGs come from the NRO's embedded Kenney set, the theater's subtitles and
  * the update check do nothing. Each of these is a real screen to port, not a permanent shape;
  * PORTING_PLAN.md Phase 3 lists the settings menu as the first of them. */
 #include "../app/profile.h"
@@ -8,33 +8,34 @@
 #include "../screens/game_pause.h"
 #include "../settings/settings_ui.h"
 
-/* The pad icons are the settings menu's embedded PNGs (settings_menu.cpp); the HD text draws
- * its own prompts without them, so they answer NULL, which every caller takes. */
+#include <string.h>
+
+/* The pad icons are the settings menu's embedded PNGs: Kenney's, in the NRO exactly as the PC
+ * build embeds them in its executable (port/switch/CMakeLists.txt, pad_icons.h), reachable here
+ * for the prompts (ui/button_icons.c, layout_screen.c); the names are devices_switch.c's. */
+#include "pad_icons.h"
+
 const unsigned char *khdays_pad_icon_png(const char *name, unsigned *size)
 {
-    (void)name;
+    unsigned i;
+    for (i = 0; i < sizeof(khdays_pad_icons) / sizeof(khdays_pad_icons[0]); ++i) {
+        if (strcmp(khdays_pad_icons[i].name, name) == 0) {
+            if (size != NULL) {
+                *size = khdays_pad_icons[i].size;
+            }
+            return khdays_pad_icons[i].png;
+        }
+    }
     if (size != NULL) {
         *size = 0;
     }
     return NULL;
 }
 
-const char *khdays_pad_icon_name(int input)
-{
-    (void)input;
-    return NULL;
-}
-
-const char *khdays_pad_input_name(int input)
-{
-    (void)input;
-    return NULL; /* no profile's bindings: the game's own words name the inputs */
-}
-
-int khdays_pad_input_from_name(const char *name)
+const char *khdays_pad_input_from_name(const char *name)
 {
     (void)name;
-    return -1;
+    return -1; /* no profile is read from a file: the bindings are devices_switch.c's own */
 }
 
 const char *khdays_mouse_input_name(int input)

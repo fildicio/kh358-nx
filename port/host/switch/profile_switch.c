@@ -5,6 +5,7 @@
  * net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
  * PC's settings menu stood-in for by the file itself (see switch_sys.h). */
 #include "../app/host.h"
+#include "../app/profile.h"
 #include "switch_sys.h"
 
 #include <stdio.h>
@@ -72,6 +73,7 @@ static const char settings_path[] = "sdmc:/switch/khdays/settings.ini";
 static KhdaysSwitchSettings settings = {
     0,   /* two_screens: the one-screen compose */
     0,   /* ds_layout: the PC's KH2 preset by position */
+    0,   /* button_icons: KHDAYS_ICONS_AUTO, the pad played's own family */
     0,   /* diagnostics */
     100, /* camera_speed: the game's own turn rate */
     0,   /* camera_invert_x */
@@ -297,6 +299,9 @@ const KhdaysSwitchSettings *khdays_switch_settings(void)
 /* present_deko3d.cpp's channel to the card (files_switch.c declares it the same way). */
 void log_present(const char *format, ...);
 
+/* button_icons's words in settings.ini and the boot line (KhdaysButtonIcons's order). */
+static const char *const button_icon_words[KHDAYS_ICONS_COUNT] = {"auto", "generic", "xbox", "playstation", "switch"};
+
 /* The file written when the card has none: the defaults, one line each with its comment (the
  * parser takes a '#' the PC's way, with a space on each side of it). */
 static const char settings_default_file[] =
@@ -308,6 +313,7 @@ static const char settings_default_file[] =
     "\n"
     "screens = one          # one: the one-screen present; two: the reference's own two\n"
     "pad_layout = kh2       # kh2: the PC's KH2 preset by position; ds: the DS's own\n"
+    "button_icons = auto    # the buttons the prompts show: auto, generic, xbox, playstation or switch\n"
     "diagnostics = off      # on: the hang trap, the stall sampler, the script traces\n"
     "camera_speed = 100     # the camera's rate, percent of the game's own, 25..200\n"
     "camera_invert_x = off  # on: the camera stick's left looks right\n"
@@ -575,6 +581,17 @@ static void read_setting(const char *key, char *value)
             settings.ds_layout = 1;
         } else {
             log_present("settings: pad_layout: \"%s\" should be kh2 or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "button_icons") == 0) {
+        int i;
+        for (i = 0; i < KHDAYS_ICONS_COUNT && strcasecmp(value, button_icon_words[i]) != 0; ++i) {
+        }
+        if (i < KHDAYS_ICONS_COUNT) {
+            settings.button_icons = i;
+        } else {
+            log_present("settings: button_icons: \"%s\" should be auto, generic, xbox, playstation or switch; "
+                        "the default is kept",
+                        value);
         }
     } else if (strcasecmp(key, "diagnostics") == 0) {
         read_switch(key, value, &settings.diagnostics);
@@ -1201,11 +1218,12 @@ void khdays_switch_settings_load(void)
         start[size] = '\0';
         read_text(start);
         log_present("settings: cpu_trim=%s", settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off");
-        log_present("settings: %s: screens=%s pad_layout=%s diagnostics=%s camera_speed=%d camera_invert_x=%s "
-                    "camera_invert_y=%s camera_dead_zone=%d",
+        log_present("settings: %s: screens=%s pad_layout=%s button_icons=%s diagnostics=%s camera_speed=%d "
+                    "camera_invert_x=%s camera_invert_y=%s camera_dead_zone=%d",
                     settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
-                    settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
-                    settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
+                    button_icon_words[settings.button_icons], settings.diagnostics ? "on" : "off", settings.camera_speed,
+                    settings.camera_invert_x ? "on" : "off", settings.camera_invert_y ? "on" : "off",
+                    settings.camera_dead_zone);
         log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s native3d=%s gpu_front_to_back=%s fast_clocks=%s session_log=%s",
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.gpu_front_to_back ? "on" : "off",

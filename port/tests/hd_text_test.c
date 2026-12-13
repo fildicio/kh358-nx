@@ -301,6 +301,17 @@ int khdays_ui_mode(int part)
 }
 static int mapping_ready = 1, mapping_count;
 static uint32_t mapped_codes[4];
+static int ui_fixes_on; /* UIFIXES: the ui_fixes lever's stub, flipped by its own scenario */
+unsigned khdays_ui_part_version(int part) /* ui/elements.c's, outside this unit's link */
+{
+    (void)part;
+    return 0;
+}
+void khdays_ui_register_probe(int part, int (*probe)(void))
+{
+    (void)part;
+    (void)probe;
+}
 int khdays_hd_font_map_ready(const char *path)
 {
     (void)path;
@@ -1668,8 +1679,88 @@ static void live_font_switch(void)
     khdays_hud_settings_publish(preferences);
 }
 
+int khdays_switch_ui_fixes_on(void) /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
+{
+    return ui_fixes_on;
+}
+
+/* UIFIXES's synthetic NFTR: an info block (glyphs + cmap blocks' addresses), a two-glyph cells
+   block holding the codes font_codes reads, a method-2 cmap, and the font object, all at the given
+   addresses in the fake DS memory: the same bytes can be reloaded at other addresses. */
+static void synth_nftr(uint32_t obj_at, uint32_t info_at, uint32_t glyphs_at, uint32_t map_at, uint32_t code0,
+                       uint32_t code1)
+{
+    memset(ram + info_at, 0, 32);
+    memset(ram + glyphs_at - 4, 0, 52);
+    memset(ram + map_at, 0, 32);
+    *(uint32_t *)(ram + info_at + 8) = glyphs_at;
+    *(uint32_t *)(ram + info_at + 16) = map_at;
+    *(uint32_t *)(ram + glyphs_at - 4) = 16 + 2 * 16; /* the block's bytes: header + two 16-byte cells */
+    ram[glyphs_at + 0] = 8;                           /* cell width */
+    ram[glyphs_at + 1] = 8;                           /* glyphWidth */
+    ram[glyphs_at + 2] = 16;                          /* cell stride */
+    *(uint32_t *)(ram + glyphs_at + 12) = code0;
+    *(uint32_t *)(ram + glyphs_at + 28) = code1;
+    /* The cmap header is fixed whatever the codes: it is the head word glyph_button's cache keys
+       on, so a changed block sharing it is exactly what the stale-table sabotage must be caught
+       on (the pair codes below stay the codes' own). */
+    *(uint16_t *)(ram + map_at + 0) = 0x3322u;
+    *(uint16_t *)(ram + map_at + 2) = 0x3349u;
+    *(uint16_t *)(ram + map_at + 4) = 2; /* method: code/index pairs */
+    *(uint16_t *)(ram + map_at + 12) = 2;
+    *(uint16_t *)(ram + map_at + 14) = (uint16_t)code0;
+    *(uint16_t *)(ram + map_at + 16) = 0;
+    *(uint16_t *)(ram + map_at + 18) = (uint16_t)code1;
+    *(uint16_t *)(ram + map_at + 20) = 1;
+    *(uint32_t *)(ram + obj_at) = info_at;
+}
+
+/* UIFIXES: a text box open reloads the same NFTR into another block (the game frees and reloads
+   it): the button table built from its bytes must be found by content and kept, with the same
+   glyph answers as before (bit-exact), not rebuilt per glyph; changed bytes must rebuild it --
+   the sabotage build (a changed block served the stale table) fails here. */
+static void ui_fixes_scenario(void)
+{
+    khdays_window = ram; /* setup()'s own start, skipped when this runs alone */
+    for (int lever = 0; lever <= 1; ++lever) {
+        ui_fixes_on = lever;
+        for (int i = 0; i < button_font_count; ++i)
+            free(button_fonts[i].buttons);
+        button_font_count = 0; /* this unit includes text.c: the pass starts on no tables */
+        synth_nftr(6500, 6000, 6100, 6300, 0x3322u, 0x3349u); /* glyph 0 X, glyph 1 A */
+        int piece = -1;
+        CHECK(glyph_button(ram + 6500, 0, &piece) == KHDAYS_BUTTON_X && piece == 0);
+        CHECK(glyph_button(ram + 6500, 1, &piece) == KHDAYS_BUTTON_A && piece == 0);
+        CHECK(button_font_count == 1);
+        const uint8_t *built = button_fonts[0].buttons;
+        CHECK(built != NULL && built[0] == KHDAYS_BUTTON_X && built[1] == KHDAYS_BUTTON_A);
+        /* The same bytes at another block: kept as they are (never rebuilt, never a new entry
+           on), with exactly the answers the first build gave. */
+        synth_nftr(7500, 7000, 7100, 7300, 0x3322u, 0x3349u);
+        CHECK(glyph_button(ram + 7500, 0, &piece) == KHDAYS_BUTTON_X && piece == 0);
+        CHECK(glyph_button(ram + 7500, 1, &piece) == KHDAYS_BUTTON_A && piece == 0);
+        CHECK(button_fonts[0].buttons == built); /* the very table, not a copy */
+        CHECK(button_font_count == (lever ? 1 : 2)); /* on: one entry serves both blocks */
+        /* Changed bytes (the same head and glyph count, other codes): rebuilt into their own
+           entry with the new answers -- the stale table would answer X and A here. */
+        synth_nftr(8500, 8000, 8100, 8300, 0x3349u, 0x334du); /* glyph 0 A, glyph 1 Y */
+        CHECK(glyph_button(ram + 8500, 0, &piece) == KHDAYS_BUTTON_A && piece == 0);
+        CHECK(glyph_button(ram + 8500, 1, &piece) == KHDAYS_BUTTON_Y && piece == 0);
+        CHECK(button_font_count == (lever ? 2 : 3));
+    }
+    ui_fixes_on = 0;
+    for (int i = 0; i < button_font_count; ++i)
+        free(button_fonts[i].buttons);
+    button_font_count = 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && strcmp(argv[1], "--ui-fixes-only") == 0) { /* tools/tests/ui_fixes_text_test.sh's */
+        ui_fixes_scenario();
+        printf("UIFIXES font state: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
+        return failures ? 1 : 0;
+    }
     graphics_replacements();
     native_planes();
     if (argc > 1 && strcmp(argv[1], "--graphics-only") == 0) {
@@ -2701,6 +2792,11 @@ int main(int argc, char **argv)
     submission_count = 0;
     emit();
     CHECK(c->bg == 2 && submitted_hd_pixel(15, 11, tint ^ slot_tint[2]));
+    /* UIFIXES: a text box open reloads the same NFTR into another block (the game frees and
+       reloads it): the button table built from its bytes must be found by content and kept, with
+       the same glyph answers as before (bit-exact), not rebuilt per glyph; changed bytes must
+       rebuild it -- the sabotage build (a changed block served the stale table) fails here. */
+    ui_fixes_scenario();
     while (canvas_count)
         forget(&canvases[0]);
     free(canvases);

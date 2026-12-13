@@ -944,6 +944,33 @@ static uint32_t *font_codes(const void *font, uint32_t *count_out)
     return codes;
 }
 
+/* UIFIXES: the glyph codes font_codes reads from the cells, as one hash plus the glyph count: the
+   key the built button table is kept by, so the same bytes reloaded into another block match it
+   (the content font_codes consumes -- the cells' stride and their codes -- never the block's
+   address). 0 when the tables cannot be read (font_codes' answer would be NULL there too). */
+static uint64_t font_codes_hash(const uint32_t *finf, uint32_t *count_out)
+{
+    *count_out = 0;
+    if (finf[2] < 8 || !finf[4])
+        return 0;
+    const uint8_t *cell = (const uint8_t *)KHDAYS_W(finf[2]);
+    const uint32_t stride = cell[2] | (uint32_t)cell[3] << 8;
+    const uint32_t bytes = *(const uint32_t *)(cell - 4);
+    if (stride < 16 || bytes < 16 || (bytes - 16) / stride > 16384)
+        return 0;
+    const uint32_t count = (bytes - 16) / stride;
+    if (!count)
+        return 0;
+    uint64_t h = 1099511628211ull; /* FNV-1a, as hash_of */
+    for (uint32_t g = 0; g < count; ++g) {
+        const uint32_t code = *(const uint32_t *)(cell + 12 + g * stride);
+        for (int byte = 0; byte < 4; ++byte)
+            h = (h ^ (uint8_t)(code >> (8 * byte))) * 1099511628211ull;
+    }
+    *count_out = count;
+    return h;
+}
+
 /* FINF/CMAP index identity is independent of the replacement atlas order. */
 static void bind_charmap(const char *path, const void *font)
 {
@@ -956,12 +983,15 @@ static void bind_charmap(const char *path, const void *font)
     free(codes);
 }
 
+int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
+
 /* The DS buttons the game's fonts' glyphs draw (button_icons.h), by font (its tables' places and its
    first CMAP block's range and method: another font loaded where one was differs there): for each
    glyph its button and piece (button | piece << 5), 0 for the others; `buttons` NULL when its tables
    were unreadable. */
 typedef struct ButtonFont {
     uint32_t info, glyphs, map, head, count;
+    uint64_t hash; /* UIFIXES: the glyph codes' content (font_codes_hash), the key an identical reload matches by */
     uint8_t *buttons;
 } ButtonFont;
 static ButtonFont *button_fonts;
@@ -1002,6 +1032,28 @@ static int glyph_button(const void *font, int glyph, int *piece)
     for (int i = 0; i < button_font_count && !f; ++i)
         if (button_fonts[i].info == info && button_fonts[i].glyphs == finf[2] && button_fonts[i].map == finf[4])
             f = &button_fonts[i];
+    /* UIFIXES: the same bytes reloaded into another block keep the table they built -- the content
+     * (head, glyph count, glyph-codes hash) matches, never the block's address (a reload lands in a
+     * fresh allocation: today every one rebuilt the table and grew this list for ever). */
+    if (!f && khdays_switch_ui_fixes_on()) {
+        uint32_t count = 0;
+        const uint64_t hash = font_codes_hash(finf, &count);
+        if (hash != 0)
+            for (int i = 0; i < button_font_count && !f; ++i) {
+                ButtonFont *e = &button_fonts[i];
+#ifdef UI_FIXES_SABOTAGE
+                if (e->head == head && e->count == count) /* the sabotage: a real change served stale */
+#else
+                if (e->head == head && e->count == count && e->hash == hash)
+#endif
+                    f = e;
+            }
+        if (f) { /* the content's key rewound to the block holding those bytes now */
+            f->info = info;
+            f->glyphs = finf[2];
+            f->map = finf[4];
+        }
+    }
     if (!f) {
         if (button_font_count == button_font_room) {
             const int room = button_font_room ? button_font_room * 2 : 8;
@@ -1022,6 +1074,8 @@ static int glyph_button(const void *font, int glyph, int *piece)
         f->glyphs = finf[2];
         f->map = finf[4];
         f->head = head;
+        uint32_t hashed = 0;
+        f->hash = font_codes_hash(finf, &hashed); /* UIFIXES: the content key an identical reload matches (0 unreadable) */
         uint32_t *codes = font_codes(font, &f->count);
         if (codes && (f->buttons = (uint8_t *)calloc(f->count, 1)) != NULL)
             for (uint32_t g = 0; g < f->count; ++g) {

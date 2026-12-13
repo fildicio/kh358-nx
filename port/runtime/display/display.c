@@ -1106,6 +1106,7 @@ static void ui_frame(KhdaysFramePackage *p, const KhdaysGpuInput *in, int refere
         p->hud_options &= ~KHDAYS_HUD_KEEP_INFORMATION;
     khdays_ui_kh2_enemy_reference(reference);
     const unsigned long long collect_at = khdays_phase_start();
+    khdays_ui_situation(p->situation.tutorial != 0, p->situation.movie != 0); /* cpu_trim: tutorial/movie keep today's behaviour */
     khdays_ui_collect((p->wants & KHDAYS_WANT_SITUATION) ? 0 : (int)p->desc2d[0][KD_WIDE], p->upper);
     khdays_phase_end(KHDAYS_PHASE_CAP_COLLECT, collect_at);
     const unsigned long long commands_at = khdays_phase_start();

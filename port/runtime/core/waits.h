@@ -41,6 +41,10 @@ typedef enum KhdaysWaitCause {
 /* A tick now (armGetSystemTick on the Switch, the PC's counter otherwise). */
 unsigned long long khdays_waits_ticks(void);
 
+/* What a span of those ticks came to in milliseconds (the host tick rate read once), for waits a
+ * split's caller counts beside the halts (core/split.c's cpu_trim line). */
+double khdays_waits_ms(unsigned long long ticks);
+
 /* The tick a wait began at, or 0 when no halt span is open on this thread (then
  * khdays_waits_end adds nothing): the call sites cost no measuring when the game runs. */
 unsigned long long khdays_waits_begin(void);

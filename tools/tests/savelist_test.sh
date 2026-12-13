@@ -3,9 +3,11 @@
 # against a scripted button stream, bit for bit vs the expected slot sequence (the cursor and its
 # wrap, the game's own lists in pages when hd_save_list is off, the slot choose on both lists, the
 # delete with X, the guest's row, the camp's save and its return to the slots) -- and the plain
-# build must PASS its own run while the -DSAVELIST_SABOTAGE build (savelist.c puts the file next to
-# the cursor's under the game's slot 1: load and save would write the wrong slot) must be CAUGHT
-# (FAIL, exit 1). Expects nothing of the environment but cc.     tools/tests/savelist_test.sh
+# build must PASS its own run while the sabotage builds must be CAUGHT (FAIL, exit 1):
+# -DSAVELIST_SABOTAGE (savelist.c puts the file next to the cursor's under the game's slot 1: load
+# and save would write the wrong slot) and -DTITLELOAD_SABOTAGE (khdays_savelist_title_load_page
+# names the wrong list: the title's load page would not draw over the present). Expects nothing of
+# the environment but cc.     tools/tests/savelist_test.sh
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/build/tests/savelist"
@@ -23,12 +25,18 @@ cflags="-O2 -std=c11 -DKHDAYS_SWITCH -I $root/port/host/switch/include -I $out/i
 cc $cflags -o "$out/test" "$root/tools/tests/savelist_test.c" "$root/port/runtime/menus/savelist.c" || exit 1
 cc $cflags -DSAVELIST_SABOTAGE -o "$out/sab" "$root/tools/tests/savelist_test.c" \
     "$root/port/runtime/menus/savelist.c" || exit 1
+cc $cflags -DTITLELOAD_SABOTAGE -o "$out/sab-title" "$root/tools/tests/savelist_test.c" \
+    "$root/port/runtime/menus/savelist.c" || exit 1
 if ! "$out/test"; then
     echo "savelist_test.sh: the plain build FAILED (it must PASS)"
     exit 1
 fi
 if "$out/sab"; then
-    echo "savelist_test.sh: the sabotage build PASSED (the test must catch it)"
+    echo "savelist_test.sh: the SAVELIST_SABOTAGE build PASSED (the test must catch it)"
     exit 1
 fi
-echo "savelist_test.sh: PASS (plain passes, sabotage caught)"
+if "$out/sab-title"; then
+    echo "savelist_test.sh: the TITLELOAD_SABOTAGE build PASSED (the test must catch it)"
+    exit 1
+fi
+echo "savelist_test.sh: PASS (plain passes, both sabotages caught)"

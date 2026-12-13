@@ -8,7 +8,10 @@
  * game's slot 1), cur:N (the port's cursor), cursor:N (the game's own cursor moved by the port),
  * hand:xyz (the buttons that reached the game that frame), played:N (the file being played),
  * saved:N / del:N (the fake game wrote/deleted file N), entries:N / prompt:N (the camp's redraw
- * back to its slots), sfx:N, redraw. The expected strings below are the spec: any drift in who
+ * back to its slots), sfx:N, redraw. And draw:page / draw:game: the title scenario's visible screen
+ * -- who draws the list (khdays_savelist_title_load_page): the port's load page whole over the
+ * present (draw:page) or the game's own list (draw:game, the ab off turn among them). The expected
+ * strings below are the spec: any drift in who
  * owns the D-pad, in the steering, or in the slot the game sees fails here first.
  *
  * The fake game behind the state machine keeps its own list in step (the hidden DS list): its
@@ -19,7 +22,8 @@
  * Build and run (the host's cc; no game data, no GPU), from the repository root:
  *   tools/tests/savelist_test.sh
  * Sabotage (must FAIL, exit 1): the same with -DSAVELIST_SABOTAGE (savelist.c shows the file next
- * to the cursor's to the game: load would write the wrong slot).
+ * to the cursor's to the game: load would write the wrong slot), and with -DTITLELOAD_SABOTAGE
+ * (khdays_savelist_title_load_page names the wrong list: the title's load page would not draw).
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -628,6 +632,7 @@ static void fake_game(u16 out)
 /* ---- One frame ---------------------------------------------------------------------------------- */
 
 static int last_cursor = -999;
+static int last_draw = -1; /* who draws the list this frame (khdays_savelist_title_load_page) */
 
 static void frame(u16 buttons)
 {
@@ -641,6 +646,15 @@ static void frame(u16 buttons)
         }
     } else {
         last_cursor = -999;
+    }
+    {
+        /* the title scenario's visible screen / who draws: draw:page (the port's load page whole
+         * over the present) or draw:game (the port draws nothing: the game's own list) */
+        const int draw = khdays_savelist_title_load_page();
+        if (draw != last_draw) {
+            ev(draw ? "draw:page" : "draw:game");
+            last_draw = draw;
+        }
     }
     if (out != 0) {
         static const char names[] = "abstlrudxyRL";
@@ -677,6 +691,7 @@ static void scenario(const char *name)
     }
     events_at = 0;
     last_cursor = -999;
+    last_draw = -1;
     reset_slots();
     setting_on = 1;
     overhaul = 1;
@@ -713,7 +728,8 @@ static void test_title_cursor(void)
     frame(0);            /* the steer's A */
     press(KHDAYS_KEY_A); /* its question's yes */
     frame(0);            /* loaded: follow_played names the file */
-    same("played:-1 view:1 cur:0 cur:1 cur:2 show:2 hand:d hand:a hand:a played:2", "title cursor + load");
+    same("played:-1 view:1 cur:0 draw:page cur:1 cur:2 show:2 hand:d hand:a hand:a played:2",
+         "title cursor + load");
 }
 
 static void test_title_delete(void)
@@ -727,7 +743,7 @@ static void test_title_delete(void)
     press(KHDAYS_KEY_DOWN);
     press(KHDAYS_KEY_X); /* file 2 (index 1): its delete question */
     press(KHDAYS_KEY_B); /* cancelled */
-    same("played:-1 view:1 cur:0 sfx:4 cur:1 show:1 hand:u hand:x hand:b", "title delete + B cancel");
+    same("played:-1 view:1 cur:0 draw:page sfx:4 cur:1 show:1 hand:u hand:x hand:b", "title delete + B cancel");
 }
 
 static void test_title_guest(void)
@@ -740,7 +756,7 @@ static void test_title_guest(void)
     frame(0);
     press(KHDAYS_KEY_A); /* the guest's question's yes */
     frame(0);
-    same("played:-1 view:1 cur:0 cur:99 hand:u hand:a hand:a played:-2", "title guest row (Y)");
+    same("played:-1 view:1 cur:0 draw:page cur:99 hand:u hand:a hand:a played:-2", "title guest row (Y)");
 }
 
 static void test_title_wrap(void)
@@ -750,7 +766,7 @@ static void test_title_wrap(void)
     frame(0);
     press(KHDAYS_KEY_UP);   /* the cursor wraps past the first file to the last (the rows scroll) */
     press(KHDAYS_KEY_DOWN); /* and back */
-    same("played:-1 view:1 cur:0 cur:98 cur:0", "title cursor wrap");
+    same("played:-1 view:1 cur:0 draw:page cur:98 cur:0", "title cursor wrap");
 }
 
 static void test_camp_save(void)
@@ -778,7 +794,7 @@ static void test_camp_save(void)
     frame(0);                /* saving */
     press(KHDAYS_KEY_A);     /* "saved": back to the slots (the Menu Overhaul's) */
     press(KHDAYS_KEY_B);     /* and out */
-    same("view:1 show:1 cur:1 cur:2 show:2 hand:u hand:u hand:a hand:a saved:2 entries:1 prompt:0 sfx:1 hand:b",
+    same("view:1 show:1 cur:1 draw:game cur:2 show:2 hand:u hand:u hand:a hand:a saved:2 entries:1 prompt:0 sfx:1 hand:b",
          "camp save + back to the slots");
 }
 
@@ -795,7 +811,7 @@ static void test_pages(void)
     press(KHDAYS_KEY_DOWN); /* inside the page: the game's own cursor moves */
     press(KHDAYS_KEY_DOWN);
     press(KHDAYS_KEY_DOWN); /* the next page */
-    same("played:-1 page:0 page:96 redraw cursor:2 page:0 redraw cursor:0 hand:d hand:d page:1 redraw",
+    same("played:-1 page:0 draw:game page:96 redraw cursor:2 page:0 redraw cursor:0 hand:d hand:d page:1 redraw",
          "the game's lists in pages");
 }
 
@@ -825,7 +841,7 @@ static void test_flip(void)
     setting_on = 1;
     frame(0); /* and back on */
     press(KHDAYS_KEY_DOWN);
-    same("played:-1 view:1 cur:0 page:0 cur:1", "the ab flip between the two lists");
+    same("played:-1 view:1 cur:0 draw:page page:0 draw:game draw:page cur:1", "the ab flip between the two lists");
 }
 
 int main(void)

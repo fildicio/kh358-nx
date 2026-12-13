@@ -47,6 +47,8 @@ typedef struct Image {
 static void image_maker(int i, int w, int h, const void *maker);
 
 static Image *images;
+/* BLOCKY: whether KES_BLOCKY reaches the records (the Switch's gpu2d_blocky sets it per compose turn) */
+volatile int khdays_ui_blocky = 1;
 static int image_count, image_room;
 
 int khdays_ui_image_get(int width, int height)
@@ -669,7 +671,13 @@ static void add_record(int screen, int list, const Entry *n)
     }
     record_ids[screen][list][record_count[screen][list]] = n->e.id;
     r = records[screen][list] + (size_t)record_count[screen][list]++ * KE_WORDS;
-    r[KE_SLOT] = n->e.slot;
+    /* BLOCKY holds for the size the image was made for (the UI scale's blocks); drawn at another size, or with
+     * the lever off (khdays_ui_blocky: the Switch's gpu2d_blocky), it is taken off */
+    r[KE_SLOT] = (n->e.slot & KES_BLOCKY) != 0u &&
+                         (!khdays_ui_blocky || (float)image->width != n->e.w * (float)khdays_ui_scale() ||
+                          (float)image->height != n->e.h * (float)khdays_ui_scale())
+                     ? n->e.slot & ~KES_BLOCKY
+                     : n->e.slot;
     r[KE_X] = float_bits(n->e.x);
     r[KE_Y] = float_bits(n->e.y);
     r[KE_W] = float_bits(n->e.w);

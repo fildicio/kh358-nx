@@ -10,7 +10,8 @@
 
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
-void khdays_display_set_hud_slow_every(int every); /* HUDSLOW: display.c (its header pulls hal.h's types) */
+void khdays_display_set_hud_slow_every(int every);
+extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pulls the runtime's types) */ /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -235,6 +236,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* cpu2: the mission panel marks as before until the Switch times the gate (CPU2's part 2) */
     1,   /* hud_map_every: the minimap drawn every frame, as before (MAPEVERY) */
     1,   /* hud_slow_every: the not-live HUD pictures drawn every frame, as before (HUDSLOW) */
+    0,   /* gpu2d_blocky: every element pixel composed place by place, as before (BLOCKY) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -1040,6 +1042,13 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_raster);
         }
+    } else if (strcasecmp(key, "gpu2d_blocky") == 0) { /* BLOCKY */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_blocky = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_blocky);
+        }
+        khdays_ui_blocky = settings.gpu2d_blocky == 1; /* ab: compose2d's turn sets it */
     } else if (strcasecmp(key, "hud_slow_every") == 0) { /* HUDSLOW */
         read_number(key, value, 1, 8, &settings.hud_slow_every);
         khdays_display_set_hud_slow_every(settings.hud_slow_every);
@@ -1404,7 +1413,9 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
         log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
-        log_present("settings: hud_map_every=%d hud_slow_every=%d", settings.hud_map_every, settings.hud_slow_every);
+        log_present("settings: hud_map_every=%d hud_slow_every=%d gpu2d_blocky=%s", settings.hud_map_every,
+                    settings.hud_slow_every,
+                    settings.gpu2d_blocky == 2 ? "ab" : settings.gpu2d_blocky ? "on" : "off");
         log_present("settings: gpu2d_slice=%s",
                     settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",

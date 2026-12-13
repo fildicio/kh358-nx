@@ -1873,6 +1873,13 @@ static uint32_t ab2_of, ab2_partial, ab2_dots;
  * quads'. `bg_candidate` is the verdict's, `bg_ok` the dispatch's decision (below). The census (step
  * 0) measures every candidate whatever the turn: how much of the BG actually changes when its pages
  * change (a few tiles or a whole page rewritten), per 300 composes. */
+extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's, set at each turn for gpu2d_blocky = ab */
+static int gpu2d_blocky_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu2d_blocky;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 static int gpu2d_bgpart_on(void)
 {
     /* gpu2d_bgpart = ab: the BG rectangle's unions on in odd 300-frame turns (the ab levers' turn
@@ -4751,6 +4758,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
@@ -4973,6 +4981,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("gpu2d_partial_b ab: %s (the window that just ran; on = engine B's pieces "
                             "window held back, the whole screen)",
                             partial_b_hold() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->gpu2d_blocky == 2) {
+                khdays_ui_blocky = gpu2d_blocky_on(); /* BLOCKY: the next turn's records */
+                log_present("gpu2d_blocky ab: %s (the window that just ran; on = the HUD's block pieces composed a "
+                            "DS pixel once)",
+                            gpu2d_blocky_on() ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_bgpart == 2) {
                 /* BGPART step 3: the ab line -- the mode this window ran (the label after the turn

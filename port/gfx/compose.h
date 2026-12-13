@@ -1095,7 +1095,14 @@ KD_FN uint kd_element_texel(uint e, int x, int row)
         return 0u;
     }
 #endif
-    KD_PLACE_USED();
+    /* BLOCKY: an image of DS pixels as whole blocks (KES_BLOCKY), or a texel a DS pixel, drawn on whole DS
+     * pixels at a whole number of texels a pixel the same across and down, gives every place of the DS pixel
+     * the same texel: the pixel need not be composed place by place for it */
+    if (!((float)(int)ex == ex && (float)(int)ey == ey && (float)(int)ew == ew && (float)(int)eh == eh && ew >= 1.0f &&
+          eh >= 1.0f && iw % (uint)ew == 0u && ih % (uint)eh == 0u && iw / (uint)ew == ih / (uint)eh &&
+          (iw == (uint)ew || (KD_ELEMENT(base + KE_SLOT) & KES_BLOCKY) != 0u))) {
+        KD_PLACE_USED();
+    }
 #ifdef KD_GPU2D_SCREEN_ROWS
     /* gpu2d_screen_rows (compose2d_split_rows.hlsl): each output row's elements as a mask
      * (KD_SCREEN_ROW, write_desc's screen-side twin of KD_ELEMENT_ROW). A miss is bit-identical

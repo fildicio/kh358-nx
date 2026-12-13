@@ -459,6 +459,9 @@ typedef struct {
                              (the last picture kept between); 1: every frame, as before */
     int hud_slow_every;   /* hud_slow_every (HUDSLOW): INFORMATION, the pop-ups, the mission panel, the allies'
                              gauges and the labels drawn each Nth frame; 1: every frame, as before */
+    int gpu2d_blocky;     /* gpu2d_blocky (BLOCKY): the HUD's pieces and sprites, DS pixels as whole blocks, compose
+                             a DS pixel once rather than at each of its places; ab: on and off in turn every 300
+                             frames (lever_turn's bit 0); 0: as before (every element pixel composed place by place) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

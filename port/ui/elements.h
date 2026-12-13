@@ -72,6 +72,8 @@ int khdays_ui_cell_taken(int screen, int layer, int cx, int cy);
  * image of that size given back earlier is used again. Its texels are
  * written between _begin and _end. */
 int khdays_ui_image_get(int width, int height);
+/* BLOCKY: KES_BLOCKY kept in the records (1) or taken off (0); the Switch's gpu2d_blocky lever sets it */
+extern volatile int khdays_ui_blocky;
 void khdays_ui_image_put(int image);
 uint32_t *khdays_ui_image_begin(int image);
 void khdays_ui_image_end(int image);

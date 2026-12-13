@@ -165,6 +165,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* pic_buckets: the pic: line's per-bucket numbers, off in play */
     0,   /* pic_fast: the generated onescreen.comp draws the rest tiles, until the Switch shows the slim one right */
     0,   /* pic_slim_anim: an animated picture's tiles stay the generated shader's (rule (2)), until the Switch shows the flat-ground slim right */
+    0,   /* pic_raster: the lean tiles stay the compute pass's, until the Switch shows the quad path right (docs/ai-tasks/pic-raster-design.md) */
     0,   /* gpu2d_screen_rows: the elements by their screen rows (with gpu2d_split), off until the Switch tries it */
     0,   /* hd_bc: the mod textures' BC blocks off until the bench measures it (staged .kbc beside the PNGs) */
     0,   /* gpu2d_hoists: the walks' per-dot work once per dot (with gpu2d_split), off until the Switch times it */
@@ -426,6 +427,7 @@ static const char settings_default_file[] =
     "pic_buckets = off      # diagnostic: on: the log's pic line gains the tiles each picture's dispatches drew and the pictures hd_pic_split left out with why; ab: the numbers in turn every 300 pictures; off: as before\n"
     "pic_fast = off         # on (with hd_pic_split): the picture's piece-free rest tiles (see-through map and panels, KH2 HUD images, 3D, round and repeated shapes) drawn by a slim shader (no shared memory, no spills) instead of the generated one -- a tile any piece can reach stays the generated shader's, piece walk and all (pic_fast.h); the same picture; ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_fast line, labelled with the window that just ran; off: as before\n"
     "pic_slim_anim = off    # on (with pic_fast): the slim shader draws an animated picture's piece-free, wholly-unflagged rest tiles too -- its ground is the flat word the slim's backdrop_at returns with no backdrop to sample (the same flat copy pic_fold gives the lean/walk tiles); a tile any piece can reach, or any flagged one (KOF_LOWER/KOF_3D/KOF_IMAGE/unnamed), stays the generated shader's (pic_fast.h, docs/ai-tasks/pic-slim-anim.md); ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_slim_anim line, labelled with the window that just ran; off: as before\n"
+    "pic_raster = off       # on (with hd_pic_split): the picture's lean tiles (the ground, and tiles one plain shape reaches) drawn as rasterised quads (picquad.vert/frag) instead of the lean compute pass -- the walk/rest tiles by today's shaders, drawn over the quads; tutorial and movie scenes unchanged (docs/ai-tasks/pic-raster-design.md); ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_raster line, labelled with the window that just ran; off: as before\n"
     "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take their own small shader (onescreen_walk.comp) instead of the full one (the same picture); off: as before\n"    "hd_2d_dirty = off      # on: the 2D compose runs only over the part of the screen whose 2D changed since the last one (the rest kept, the same picture); off: the whole screen each time\n"
 
 
@@ -803,6 +805,12 @@ static void read_setting(const char *key, char *value)
             settings.pic_slim_anim = 2;
         } else {
             read_switch(key, value, &settings.pic_slim_anim);
+        }
+    } else if (strcasecmp(key, "pic_raster") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_raster = 2;
+        } else {
+            read_switch(key, value, &settings.pic_raster);
         }
     } else if (strcasecmp(key, "movies") == 0) {
         if (strcasecmp(value, "hd") == 0) {
@@ -1392,6 +1400,8 @@ void khdays_switch_settings_load(void)
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
                     settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off",
                     settings.pic_slim_anim == 2 ? "ab" : settings.pic_slim_anim ? "on" : "off");
+        log_present("settings: pic_raster=%s",
+                    settings.pic_raster == 2 ? "ab" : settings.pic_raster ? "on" : "off");
         log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
                     settings.frame_skip_max,

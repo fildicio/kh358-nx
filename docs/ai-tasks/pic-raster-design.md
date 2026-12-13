@@ -169,7 +169,49 @@ lean shapes are not deduplicated per shape (they must be: one quad per unique sh
   uniforms over firstVertex semantics. New shaders only; the architect rebuilds shaders once per
   step. No resolution/scale change anywhere.
 
-## 7. Reuse (the parallel lever-quads agent, ~/Desktop/khdays-port-quads/docs/ai-tasks/2d-raster-design.md)
+## 7. The pack pass's removal (PLAN ADDENDUM, architect 13 Dec) -- design only, NOT step 1
+
+native3d_deko3d.c:1695-1705: after the native 3D's draws, `native3d_pack` / `pack_dyn` (compute)
+reads the 6 render targets (colour RGBA8, first, fog, ids, alpha, R32F depth -- `formats[]` at
+:111-114) and writes raster3d's two images (out_color, out_attr -- the r32ui words the picture
+pass's KO_X3D/KO_SOURCE x3d reads and finish3d read). Hardware: 3.1-6.5 ms a frame (`gpu3d:
+... native X (draws Y, pack Z)`). Can the picture-as-quads sample the native targets directly so
+the pack disappears?
+
+**Yes in principle -- as the quads' fragment algebra, not as "sampling" in the sampler sense.**
+The pack is a per-texel pure function of the 6 targets' words (native3d_pack.hlsl): each fragment
+of a picture quad could imageLoad the 6 native targets at its texel and evaluate the same algebra
+(the frag already imageLoads color3d/attr3d; the pack's would replace those two reads with six
+plus its per-fragment math, verbatim-extracted the way picquad.frag took the lean's). The two
+packed words would then never be written for the picture's sake.
+
+**What stops it being a pure win (the cost/risk):**
+1. **finish3d still needs the words.** The two packed images are shared: finish3d reads them too.
+   Killing the pack means either finish3d re-evaluates the same algebra from the 6 targets (its
+   own cost moves, not disappears) or the native draws write the words themselves -- and the
+   native draws are raster3d's existing shaders, which the rules forbid editing (new sources
+   could replace them: a whole new native 3D shader family = the 6-target MRT layout and every
+   draw's output rewritten, far beyond a picture-pass step).
+2. **A slimmer 2-target output** (the ADDENDUM's alternative) is the same edit: the native draws
+   would write the packed words as MRT outputs. R32UI colour targets are renderable on Tegra, but
+   the words are *computed from* the 6 targets per pixel (fog mix, id merge, alpha, depth-first
+   arbitration) -- that is the pack's algebra moved into every native draw's fragment shader.
+3. **Per-fragment repetition**: overlapping shape quads each re-evaluate the pack at their pixels
+   (today the walk reads x3d once a texel through the words; the quads would redo the 6-read +
+   algebra per covering quad). Typical overlaps are small; the win is still the whole 3.1-6.5 ms.
+4. **Exactness risk**: the words' bit packing (ids, alpha, fog, first-vs-depth arbitration) must
+   be reproduced verbatim; any drift shows as wrong KO_X3D sides, keys or native-fade colours and
+   the pack's own tests do not cover a second evaluator. The vanishing-box/host-fuzz harness would
+   need a pack-model twin -- doable (same KO_* model trick) but a real step of its own.
+
+**Recommendation**: a later step (its own lever), not step 1. The cheapest safe shape: keep the
+pack but *only* for finish3d's sake is not possible (it writes one shared pair), so the real
+option is "the picture quads re-evaluate the pack from the 6 targets AND finish3d gains its own
+6-target read" -- measure first: if pack is at the 3.1 ms end and the picture is already at 3-5
+ms, the sum still meets the budget and the pack removal is a separate ~6 ms prize with a
+shader-family-sized blast radius. Step 1 keeps the packed words exactly as they are.
+
+## 8. Reuse (the parallel lever-quads agent, ~/Desktop/khdays-port-quads/docs/ai-tasks/2d-raster-design.md)
 
 Read for ideas only (do not edit its files): vertex-buffer quad lists (this repo's own QUAD_AT
 pattern, compose2d_deko3d.c:606-612 + quads2d.vert.glsl/frag.glsl), draw ordering discipline, and

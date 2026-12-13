@@ -56,6 +56,10 @@ uint32_t khdays_skin_nx_scratch(void);
  * draws: `serial` is the frame package's list3d_serial, `stamp` a 16-byte GPU timestamp slot for the
  * skin's own span. */
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp);
+/* CUT3D (gpu3d_trim's guard): the bytes the record above would dispatch for `serial` (its requests'
+ * fields and data, the placement last) copied into out (room bytes), the bytes they need returned
+ * (the size call when out is NULL); 0: no batch */
+uint32_t khdays_skin_nx_batch_bytes(uint32_t serial, void *out, uint32_t room);
 
 /* The skin output arena, the whole run of rows the kernel writes (KHDAYS_G3D_SKINNED's `first` indexes
  * it; the native 3D binds it as its vertices for skinned draws, native3d_deko3d.c). 0 before the GPU

@@ -522,6 +522,59 @@ static void placed_viewport(const float in[4], float out[4], const float place[3
     out[3] = k * in[3];
 }
 
+/* CUT3D (gpu3d_trim's exact-equality guard): the bytes khdays_skin_nx_record would dispatch for
+ * `serial` -- each request's own fields and data (its params, palette and reference) in order, the
+ * placement last -- copied into out (room bytes), and the bytes they need returned (a size call
+ * when out is NULL). 0: there is no batch to dispatch. Field by field, never the struct as it
+ * lies: its padding holds whatever the allocator left (the memcmp lesson). */
+uint32_t khdays_skin_nx_batch_bytes(uint32_t serial, void *out, uint32_t room)
+{
+    SkinBatch *b = NULL;
+    uint32_t need = 0, i;
+    if (!skin.on) {
+        return 0;
+    }
+    lock();
+    for (i = 0; i < SKIN_BATCHES; ++i) {
+        if (skin.batches[i].serial == serial && skin.batches[i].count > 0) {
+            b = &skin.batches[i];
+            break;
+        }
+    }
+    if (b == NULL) {
+        unlock();
+        return 0;
+    }
+    for (i = 0; i < b->count; ++i) {
+        const SkinRequest *r = b->req[i];
+        const uint32_t data_bytes = SKIN_PARAMS_BYTES + (uint32_t)r->joints * SKIN_PALETTE_JOINT +
+                                    (r->ref_at != 0 ? (uint32_t)r->vertices * SKIN_CLIP_BYTES : 0u);
+        const uint32_t row_bytes = 9u * 4u + data_bytes;
+        if (out != NULL && need + row_bytes <= room) {
+            uint8_t *at = (uint8_t *)out + need;
+            uint32_t fields[9];
+            fields[0] = r->neutral_at;
+            fields[1] = r->indices_at;
+            fields[2] = (uint32_t)r->vertices;
+            fields[3] = (uint32_t)r->joints;
+            fields[4] = (uint32_t)r->triangles;
+            fields[5] = (uint32_t)r->ref_at;
+            fields[6] = r->clip_at;
+            fields[7] = r->out_cull_at;
+            fields[8] = (uint32_t)r->dispatched;
+            memcpy(at, fields, sizeof fields);
+            memcpy(at + sizeof fields, r->data, data_bytes);
+        }
+        need += row_bytes;
+    }
+    if (out != NULL && need + 3u * 4u <= room) {
+        memcpy((uint8_t *)out + need, skin_place, 3u * 4u);
+    }
+    need += 3u * 4u;
+    unlock();
+    return need;
+}
+
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
 {
     const DkShader *shaders[1];

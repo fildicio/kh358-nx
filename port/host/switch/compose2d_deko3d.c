@@ -180,6 +180,24 @@ int khdays_switch_cpu_trim_on(void)
     const int setting = khdays_switch_settings()->cpu_trim;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
+
+/* CUT3D: the cache's own way this frame, for the 3D and picture passes outside this file
+ * (gpu3d_trim.c reads it before every pass): gpu3d_trim = ab turns with lever_turn's bit 0, the
+ * passes reused in one 300-frame window and run in the next, so the log's gpu3d_trim windows
+ * compare pair by pair. */
+int khdays_switch_gpu3d_trim_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu3d_trim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* CUT3D: the ab levers' shared flip (lever_turn's bit 0). Every ab lever turns on it, so the trim
+ * guard keeps it as the window a kept snapshot belongs to: a flip says "different" (the draws'
+ * modes change), the first frame of each window runs its pass again. */
+int khdays_switch_ab_turn(void)
+{
+    return (int)(lever_turn & 1u);
+}
 static uint32_t probe_kind(void)
 {
     if (khdays_bench_step() != NULL) {
@@ -4261,6 +4279,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -4327,6 +4346,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                         : "on";
                 khdays_ui_replay_stats_log(label);
                 khdays_split_stats_log(label);
+            }
+            if (khdays_switch_settings()->gpu3d_trim == 2) {
+                /* CUT3D: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran, gpu2d_partial's rule above) */
+                void khdays_gpu3d_trim_stats_log(const char *label); /* gpu3d_trim.h */
+                khdays_gpu3d_trim_stats_log(khdays_switch_gpu3d_trim_on() ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

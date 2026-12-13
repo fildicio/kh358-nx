@@ -26,6 +26,7 @@
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
+#include "gpu3d_trim.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 
@@ -61,6 +62,13 @@ typedef uint32_t uint;
  * compose reads no 3D of this: the package carries the reference's own 256-wide layer3d. */
 static KhdaysGpu3d *gpu3d;
 static int gpu3d_columns = -1;
+/* CUT3D (gpu3d_trim): the kept picture (its image, slot and fences) re-presented on the frames the
+ * picture pass is skipped -- present60's re-present contract (present_deko3d.cpp) */
+extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
+static KhdaysOneScreenNxPicture trim_made;
+static int trim_made_ok;
+
 static uint32_t raster3d[MAX_COLUMNS * H];
 
 /* The two sources (kd_split's form) and the picture (0x00RRGGBB). */
@@ -1865,14 +1873,43 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
             op.backdrop = one->ground & 0xffffffu;
         }
     }
-    if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper), khdays_compose2d_nx_image(upper ^ 1),
-                                  drawn ? khdays_raster3d_nx_image(0) : NULL,
-                                  drawn ? khdays_raster3d_nx_image(1) : NULL, khdays_compose2d_nx_text(upper, scale),
-                                  khdays_compose2d_nx_text(upper ^ 1, scale), khdays_compose2d_nx_fence(),
-                                  drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
-        hd_settle();
-        ++hd_fallbacks;
-        return 0;
+    { /* CUT3D (gpu3d_trim): the picture remade only when an input moved; identical inputs take the
+       * kept picture's image, slot and fences back through the present (present60's re-present
+       * contract: the slot's `done` re-signals, the pass waits it before drawing there again) */
+        KhdaysOneScreenNxParams op_copy = op; /* the draw sets op.lists: the guard keeps the pre-draw bytes */
+        KhdaysTrimPicInputs in;
+        int kept_pic = 0;
+        memset(&in, 0, sizeof in);
+        in.p = p;
+        in.one = one;
+        in.params = &op_copy;
+        in.params_len = (uint32_t)sizeof op_copy;
+        in.window = khdays_switch_ab_turn();
+        in.largest = hd_largest();
+        in.settings = khdays_switch_settings();
+        in.settings_len = (uint32_t)sizeof *khdays_switch_settings();
+        in.has3d_images = drawn != 0;
+        in.hd_changes = khdays_hd_nx_changes();
+        in.hd_layout = khdays_hd_nx_layout();
+        if (khdays_switch_gpu3d_trim_on() && trim_made_ok && khdays_gpu3d_trim_pic_same(&in)) {
+            made = trim_made;
+            kept_pic = 1;
+        } else if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper),
+                                             khdays_compose2d_nx_image(upper ^ 1),
+                                             drawn ? khdays_raster3d_nx_image(0) : NULL,
+                                             drawn ? khdays_raster3d_nx_image(1) : NULL,
+                                             khdays_compose2d_nx_text(upper, scale),
+                                             khdays_compose2d_nx_text(upper ^ 1, scale), khdays_compose2d_nx_fence(),
+                                             drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
+            hd_settle();
+            ++hd_fallbacks;
+            return 0;
+        } else if (khdays_switch_gpu3d_trim_on()) {
+            trim_made = made;
+            trim_made_ok = 1;
+            khdays_gpu3d_trim_pic_keep(&in);
+        }
+        khdays_gpu3d_trim_note_pic(kept_pic);
     }
     HD_SPLIT(5);
     if (overlap) {

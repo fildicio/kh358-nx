@@ -1876,6 +1876,8 @@ static uint32_t ab2_of, ab2_partial, ab2_dots;
  * quads'. `bg_candidate` is the verdict's, `bg_ok` the dispatch's decision (below). The census (step
  * 0) measures every candidate whatever the turn: how much of the BG actually changes when its pages
  * change (a few tiles or a whole page rewritten), per 300 composes. */
+extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's, set at each turn for hitch_io = ab */
+int khdays_save_stats_line(char *line, size_t room);
 extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's, set at each turn for gpu2d_blocky = ab */
 static int gpu2d_blocky_on(void)
 {
@@ -4872,6 +4874,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
+                khdays_switch_settings()->hitch_io == 2 ||      /* and for HITCH_IO's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_shown == 2 ||   /* and for ONESCREEN's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
@@ -5102,6 +5105,20 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("hitch_vram ab: %s (the window that just ran; on = the VRAM remaps left out the "
                             "clears and copies that cannot change a byte)",
                             khdays_hitch_vram_on ? "off" : "on");
+            }
+            if (khdays_switch_settings()->hitch_io != 0) {
+                char line[512];
+                if (khdays_save_stats_line(line, sizeof(line))) {
+                    log_present("%s", line); /* the window that just ran: its mode is the line's start's below on ab */
+                }
+            }
+            if (khdays_switch_settings()->hitch_io == 2) {
+                /* ab: the queue is flushed by khdays_save_write's own sync before it goes direct, so a
+                 * window turning off meets no older write still queued */
+                khdays_hitch_io = (int)(lever_turn & 1u); /* the next window's: on in odd turns, as the others */
+                log_present("hitch_io ab: %s (the window that just ran; on = the save's file written by the "
+                            "writer thread, the scene's HD video opened behind the fade)",
+                            khdays_hitch_io ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_blocky == 2) {
                 khdays_ui_blocky = gpu2d_blocky_on(); /* BLOCKY: the next turn's records */

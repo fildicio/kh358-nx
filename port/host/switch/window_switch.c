@@ -406,11 +406,13 @@ static void *log_committer(void *unused)
  * The game's thread is not waited for: one still in its frame loop ends the frame it is on in the
  * half second the log's last lines take to the card (a save is written whole, a file at a time:
  * one cut short leaves the old file), and a stalled one (events.c's stall) needs none. */
+void khdays_save_sync(void); /* runtime/core/savequeue.c */
 static void leave_when_asked(void)
 {
     struct timespec moment = {0, 500 * 1000 * 1000};
 
     log_present("window: the console asks to leave, the game's frame %u", khdays_input_game_frames());
+    khdays_save_sync(); /* HITCH_IO: a save still queued reaches the card first */
     nanosleep(&moment, NULL);
     khdays_present_log_commit(1); /* the card before hbmenu's */
     exit(0);

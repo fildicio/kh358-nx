@@ -12,6 +12,7 @@
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
 void khdays_display_set_hud_slow_every(int every);
 extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's (its header pulls hal.h); ab: compose2d's turn sets it */
+extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's (its header pulls the runtime's types) */
 extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pulls the runtime's types) */ /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
@@ -240,6 +241,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_blocky: every element pixel composed place by place, as before (BLOCKY) */
     0,   /* gpu2d_shown: engine B's whole screen composed, until the Switch times the shown tiles (ONESCREEN) */
     0,   /* hitch_vram: every VRAM remap saves, clears and loads in full, until the Switch times the saving (HITCHVRAM) */
+    0,   /* hitch_io: the save written and the scene's HD video opened on the game's thread, as before (HITCH_IO) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -490,6 +492,7 @@ static const char settings_default_file[] =
     "cpu_census = off      # on (CPU2): per-thread CPU time for every thread (game, window, helpers, HUD, shop, sound, file, imports) every 300 frames next to the cpu: line -- name, core, busy ms per frame, share of 33.3, the critical path and the idle cores; off: as before\n"
     "cpu2 = off            # on (CPU2): the mission panel marks the text collect only when its picture can still change (its inputs moved, its clip plays, its outro closes), so unchanged frames replay the collect instead of redoing it; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line; off: as before (marked every frame)\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
+   "hitch_io = off         # on (HITCH_IO): the save file written to the card by a thread of its own (the game's save is in memory at once, the file follows whole, in order, the latest data winning; flushed at exit and when the console takes focus) and a scene's HD video opened while the game fades to black, not waited for by the game's thread; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_io lines; off: as before\n"
    "gpu2d_shown = off      # on (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen engine B's 2D is composed only in the 8 x 8 dot tiles the picture's shapes read (their source rectangles, a dot wider each side), not the whole lower screen; a change in that tile set composes it whole once; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's gpu2d_shown line; off: as before\n"
     "hitch_vram = off      # on (HITCHVRAM): a VRAM bank remap (the texture uploads' LCDC swaps) skips the clears and copies whose result is byte for byte the same -- a bank whose window stays put is not cleared and refilled, a cleared window the next load overwrites is not cleared first; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_vram line; off: as before. The log's vram remaps line counts the remaps either way\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
@@ -1113,6 +1116,13 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_bgpart);
         }
+    } else if (strcasecmp(key, "hitch_io") == 0) { /* HITCH_IO */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_io = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_io);
+        }
+        khdays_hitch_io = settings.hitch_io == 1; /* ab: compose2d's turn sets it */
     } else if (strcasecmp(key, "gpu2d_shown") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_shown = 2;
@@ -1296,6 +1306,7 @@ void khdays_switch_settings_load(void)
         return;
     }
     done = 1;
+    khdays_switch_sys_save_hooks(); /* HITCH_IO: the queued save flushed when the console takes the focus */
     file = fopen(settings_path, "rb");
     if (file == NULL) {
         /* no file yet: the card gets one with the defaults, the menu there to be edited */
@@ -1435,6 +1446,7 @@ void khdays_switch_settings_load(void)
                     settings.hud_map_every, settings.hud_slow_every,
                     settings.gpu2d_blocky == 2 ? "ab" : settings.gpu2d_blocky ? "on" : "off",
                     settings.gpu2d_shown == 2 ? "ab" : settings.gpu2d_shown ? "on" : "off");
+        log_present("settings: hitch_io=%s", settings.hitch_io == 2 ? "ab" : settings.hitch_io ? "on" : "off");
         log_present("settings: gpu2d_slice=%s",
                     settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",

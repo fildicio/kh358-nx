@@ -840,6 +840,71 @@ static void scene_begin(void)
     InterlockedExchange(&state, SCENE);
 }
 
+#ifdef __SWITCH__
+/* hitch_io (settings.ini, host/switch/profile_switch.c): a scene's first video is opened in the
+ * background while the game fades to black, not waited for by the game's thread in
+ * khdays_scene_target. The counters are runtime/core/savequeue.c's (its 300-frame log line). */
+extern volatile int khdays_hitch_io;
+extern volatile unsigned khdays_hitch_hd_waits, khdays_hitch_hd_hits;
+extern volatile double khdays_hitch_hd_wait_ms;
+static int scene_open_pending;     /* the first video is opening on its thread (SCENE_FADE) */
+static double scene_open_began;    /* seconds_now() when it began */
+static int scene_open_fade_done;   /* the fade was over before it opened: the game waits (black) */
+
+/* The background open's begin: the scene_open(0) of the course, without the wait. 1 = begun. */
+static int scene_open_begin(void)
+{
+    char file[1024], why[320];
+    khdays_movie_hd_scene_file(scene_stems[0], file, sizeof(file));
+    khdays_hd_fades(FADE_SECONDS, scene_count == 1 ? FADE_SECONDS : 0.0);
+    if (!khdays_hd_open_begin(file, scene_parts[0], scene_parts[1], why, sizeof(why))) {
+        khdays_log("scene %s: %s cannot be played (%s)", scene_key, file, why);
+        return 0;
+    }
+    scene_open_pending = 1;
+    scene_open_fade_done = 0;
+    scene_open_began = seconds_now();
+    return 1;
+}
+
+/* Under the lock, in SCENE_FADE: the opening's answer. 1 = open (the logs of scene_open written),
+ * 0 = still opening, -1 = it failed: the course is given up, the game's own scene plays and the game
+ * comes back up from black. */
+static int scene_open_check(void)
+{
+    char file[1024], why[320];
+    KhdaysHdInfo info;
+    int r;
+    if (!scene_open_pending) {
+        return 1;
+    }
+    r = khdays_hd_open_poll(&info, why, sizeof(why));
+    if (r == 0) {
+        return 0;
+    }
+    scene_open_pending = 0;
+    khdays_movie_hd_scene_file(scene_stems[0], file, sizeof(file));
+    if (r < 0) {
+        khdays_log("scene %s: %s cannot be played (%s); the game's scene plays", scene_key, file, why);
+        scene_finish("could not be opened");
+        return -1;
+    }
+    ++khdays_hitch_hd_waits;
+    khdays_hitch_hd_wait_ms += (seconds_now() - scene_open_began) * 1000.0;
+    if (!scene_open_fade_done) {
+        ++khdays_hitch_hd_hits; /* open before the fade was over: nothing waited for it */
+    }
+    khdays_log("scene %s: the HD video %s plays (%dx%d, %s)", scene_key, file, info.width, info.height,
+               info.channels > 0 ? "with its sound" : "no sound");
+    if (scene_parts[1] > 0.0) {
+        khdays_log("scene %s: %s from %.2f s to %.2f s", scene_key, scene_stems[0], scene_parts[0], scene_parts[1]);
+    } else if (scene_parts[0] > 0.0) {
+        khdays_log("scene %s: %s from %.2f s to its end", scene_key, scene_stems[0], scene_parts[0]);
+    }
+    return 1;
+}
+#endif
+
 static int scene_course(const char *key, uint32_t event_state, char *const *stems, const double *from,
                         const double *until, int count, int chapter)
 {
@@ -875,6 +940,9 @@ static int scene_course(const char *key, uint32_t event_state, char *const *stem
         scene_parts[2 * i] = from != NULL ? from[i] : 0.0;
         scene_parts[2 * i + 1] = until != NULL ? until[i] : 0.0;
     }
+#ifdef __SWITCH__
+    scene_open_pending = 0; /* (a course given up in SCENE_FADE may have left it) */
+#endif
     scene_count = count;
     scene_chapter = chapter;
     scene_player_skip = 0;
@@ -886,8 +954,40 @@ static int scene_course(const char *key, uint32_t event_state, char *const *stem
     skippable = 1;
     game_last = host_last = 0xffff; /* what is held now is no press */
     ReleaseSRWLockExclusive(&lock);
+#ifdef __SWITCH__
+    if (!chapter && khdays_hitch_io == 1) {
+        /* hitch_io: begun now, finished by khdays_movie_hd_poll while the game fades (no wait here) */
+        if (!scene_open_begin()) {
+            return 0;
+        }
+        AcquireSRWLockExclusive(&lock);
+        fade_began = seconds_now();
+        khdays_sound_bridge_hold_new_music(1);
+        InterlockedExchange(&state, SCENE_FADE);
+        khdays_log("scene %s: the game goes down to black first (its video opens meanwhile)", key);
+        ReleaseSRWLockExclusive(&lock);
+        khdays_host_wake();
+        return 1;
+    }
+#endif
     /* opened outside the lock: only this thread starts a course */
+#ifdef __SWITCH__
+    {
+        const double waited_from = seconds_now();
+        const int opened_now = scene_open(0);
+        ++khdays_hitch_hd_waits; /* the game's thread waited this long (hitch_io off) */
+        khdays_hitch_hd_wait_ms += (seconds_now() - waited_from) * 1000.0;
+        if (!opened_now) {
+            if (tell_once(key)) {
+                khdays_log("scene %s: the game's scene plays", key);
+            }
+            return 0;
+        }
+    }
+    if (0) {
+#else
     if (!scene_open(0)) {
+#endif
         if (tell_once(key)) {
             khdays_log("scene %s: the game's scene plays", key);
         }
@@ -1022,6 +1122,19 @@ void khdays_movie_hd_poll(void)
     }
     if (state_now() == SCENE_FADE) {
         AcquireSRWLockExclusive(&lock);
+#ifdef __SWITCH__
+        if (state_now() == SCENE_FADE && scene_open_pending && seconds_now() - fade_began >= FADE_SECONDS) {
+            scene_open_fade_done = 1;
+        }
+        if (state_now() == SCENE_FADE && scene_open_check() < 0) {
+            ReleaseSRWLockExclusive(&lock);
+            return;
+        }
+        if (state_now() == SCENE_FADE && scene_open_pending) {
+            ReleaseSRWLockExclusive(&lock);
+            return; /* still opening: the game waits, black, as the wait it had before (now not its thread's) */
+        }
+#endif
         if (state_now() == SCENE_FADE && seconds_now() - fade_began >= FADE_SECONDS) {
             scene_begin(); /* the game is black and silent: its videos now */
             khdays_log("scene %s: the game is down to black; its HD videos begin", scene_key);

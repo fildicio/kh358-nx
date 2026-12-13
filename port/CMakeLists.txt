@@ -570,6 +570,7 @@ add_executable(khdays-native
     $<TARGET_OBJECTS:khdays-game>
     $<TARGET_OBJECTS:khdays-mobiclip>
     runtime/core/arm7.c
+    runtime/core/savequeue.c           # hitch_io: the save file written off the game's thread (the Switch's)
     runtime/core/pxi.c
     runtime/core/boot.c
     runtime/core/card.c
@@ -1239,7 +1240,7 @@ add_executable(khdays-updates-test tests/updates_test.c host/app/release_version
 target_compile_options(khdays-updates-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-updates COMMAND khdays-updates-test)
 
-add_executable(khdays-saveslots-test tests/saveslots_test.c runtime/menus/saveslots.c runtime/core/sha1.c host/app/files_win.c)
+add_executable(khdays-saveslots-test tests/saveslots_test.c runtime/menus/saveslots.c runtime/core/savequeue.c runtime/core/sha1.c host/app/files_win.c)
 target_link_libraries(khdays-saveslots-test PRIVATE SDL3::SDL3)
 target_compile_options(khdays-saveslots-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-saveslots COMMAND khdays-saveslots-test)

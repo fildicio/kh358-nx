@@ -8,6 +8,8 @@
 #include "../app/profile.h"
 #include "switch_sys.h"
 
+#include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -205,6 +207,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_partial_quads: the quads' rects part runs (PARTIALFIX's bisect: 1 holds it back to whole) */
     0,   /* gpu2d_partial_hud: the HUD pictures' rectangle-only part runs (PARTIALFIX's bisect: 1 holds it back) */
     0,   /* gpu2d_partial_b: engine B's one-screen pieces window runs (PARTIALFIX's bisect: 1 holds it back) */
+    8,   /* gpu2d_full_every: a true whole compose each 8th (FULL_EVERY: as today; larger: less often) */
+    0,   /* gpu2d_slice: a whole compose in 2 bands over 2 frames (TAIL2D), until the Switch times it */
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
     0,   /* decode_ahead: every HD replacement picture decoded at its first draw, as before (DECODE_AHEAD) */
@@ -459,6 +463,8 @@ static const char settings_default_file[] =
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
+    "gpu2d_full_every = 8  # (FULL_EVERY) how far apart the kept pixels' owed true whole compose comes, in an engine's composes (8: as today); a bigger N makes that whole-compose spike rarer but a wrongly kept pixel may stand longer (1..256); no line: 8\n"
+    "gpu2d_slice = off    # on (TAIL2D, with gpu2d): a whole 2D compose composes the screen in 2 horizontal bands on consecutive frames (each band's rows dispatched on their own frame), the display keeping the last complete picture until the second band lands -- one whole-compose spike becomes two half ones; if the frame's inputs change between the bands the slice is abandoned and today's whole compose remakes the picture (never a half-updated one); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window in the gpu2d_slice line; off: as before\n"
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
     "decode_ahead = off    # on (DECODE_AHEAD): the mod's HD pictures drawn instead of the game's 3D textures decoded on a worker when their file's textures load (a character's or room's file arriving), not at each texture's first draw, where their 17-52 ms decodes were the 30 fps tail's bursts -- the draw gets the same bytes (png_io's kept picture), the game sees no change; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's decode_ahead line; off: as before, every picture decoded at its first draw\n"
@@ -1006,6 +1012,15 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_partial_b);
         }
+    } else if (strcasecmp(key, "gpu2d_full_every") == 0) {
+        read_number(key, value, 1, 256, &settings.gpu2d_full_every);
+        khdays_dirty2d_set_full_every((uint32_t)settings.gpu2d_full_every);
+    } else if (strcasecmp(key, "gpu2d_slice") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_slice = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_slice);
+        }
     } else if (strcasecmp(key, "file_cache") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.file_cache = 2;
@@ -1354,6 +1369,9 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
+        log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
+        log_present("settings: gpu2d_slice=%s",
+                    settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);

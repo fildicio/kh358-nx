@@ -32,6 +32,7 @@
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
+#include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
@@ -307,7 +308,7 @@ static uint32_t bands_made[2];
  * written by nothing else (no quads drawn into it, not the raster path's, no dump echo), and how many
  * composes in a row kept pixels -- each REUSE_FULL_EVERY'th composes every dot, so a pixel wrongly kept
  * (only the first place's colour is compared) stays stale a few frames at most */
-#define REUSE_FULL_EVERY KHDAYS_DIRTY2D_FULL_EVERY
+/* REUSE_FULL_EVERY is a setting now (gpu2d_full_every): khdays_dirty2d_full_every's live value */
 static KhdaysDirty2dRun runs[2]; /* and hd_2d_dirty's: dirty2d.h's khdays_dirty2d_step */
 static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */
@@ -1723,6 +1724,41 @@ static int gpu2d_dirty3d_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* TAIL2D's gpu2d_slice (gpu2d_slice.h): a whole 2D compose spread over 2 horizontal bands on
+ * consecutive frames -- the whole-compose spike becomes two half dispatches. `slice_flight[e]` is the
+ * half-composed image's state (1: band 0 landed, band 1 owed), khdays_gpu2d_slice_step its plan. A
+ * slice starts only at a full-screen compose whose gates all pass (no whole_a, text, quads, bands, a
+ * raster path, dump or probe, a true whole owed, a tutorial or a movie scene); an in-flight image
+ * always completes this frame -- the next band while its inputs held (engine_same's verdict), else
+ * today's whole compose -- and the picture is held to the last band (the hold below): a half image is
+ * never shown and (made[e].valid's) never reused. */
+enum { SLICE_BANDS = 2 };
+static int slice_flight[2], slice_band[2];
+static int slice_same[2];     /* engine_same's verdict, carried from the skip decision to the machine's call */
+static uint32_t slice_gw[2], slice_gh[2]; /* this compose's dispatch: the band's rows (0: not this compose's) */
+static int slice_win_out[2];  /* the in-flight image completes: the window's rects sit this compose out */
+static uint32_t slice_started, slice_banded, slice_abandoned; /* the census's, per 300 frames */
+
+static int gpu2d_slice_on(void)
+{
+    /* gpu2d_slice = ab: the bands on in odd 300-frame turns (the ab levers' turn bit 0), today's whole
+     * composes in the even ones (gpu2d_dirty's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_slice;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* This submit will not dispatch engine e (the GPU can't compose this frame): the half image is never
+ * reused -- the slice dropped, made[e] invalidated (a later compose remakes the image whole, from what
+ * it is made of again) */
+static void slice_give_up(int e)
+{
+    if (slice_flight[e] != 0) {
+        slice_flight[e] = 0;
+        ++slice_abandoned;
+        made[e].valid = 0;
+    }
+}
+
 /* gpu2d_dirty: engine e's rectangle of dots this compose must write again (gpu2d_dirty.h) -- the
  * elements whose pictures changed, at both places -- found before made[e] becomes this compose's (as
  * dirty_prepare). The log's: partial composes and their rectangles' dots, per 300-compose window. */
@@ -2372,6 +2408,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
     if (nx.state < 0 || hd.size == 0 || scale < 1) {
+        slice_give_up(0); /* gpu2d_slice: no dispatch this submit: the half image never reused */
+        slice_give_up(1);
         return 0;
     }
     {
@@ -2384,6 +2422,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (nx.state == 0) {
         if (!open_nx()) {
             give_up("the GPU's 2D would not set up");
+            slice_give_up(0);
+            slice_give_up(1);
             return 0;
         }
         nx.state = 1;
@@ -2392,12 +2432,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     }
     if (dkQueueIsInErrorState(nx.queue)) {
         queue_died(); /* a fault's queue: the submit at the end of this function is what aborts the game */
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     if (scale > nx.largest) {
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
@@ -2431,15 +2477,25 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (layer3d_valid && !layer3d_same && gpu2d_dirty3d_on()) {
         dirty3d_whole = khdays_gpu2d_dirty_rect3d(layer3d_made, p->layer3d, &dirty3d);
     }
+    /* TAIL2D's gpu2d_slice: an in-flight half image must complete THIS frame -- wanted whatever the
+     * frame planned (its skip below defeated too): a half image is never shown, never reused */
+    for (int e = 0; e < 2; ++e) {
+        if (slice_flight[e] != 0) {
+            want |= 1u << e;
+        }
+    }
     for (int e = 0; e < 2; ++e) {
         desc_bytes[e] = write_desc(p, e, scale, quads_any);
         if (desc_bytes[e] == 0) {
             made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
+            slice_give_up(0); /* gpu2d_slice: and no band's half image left in flight */
+            slice_give_up(1);
             return 0; /* more elements than the room: the CPU composes this frame */
         }
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
         const int same = engine_same(p, e, desc_bytes[e], layer3d_same, scale);
+        slice_same[e] = same; /* gpu2d_slice: the machine's own "the inputs held" (band or abandon) */
         const uint32_t fail_mask = same_fail_all; /* step 0: every failed test (two_d_same's call below overwrites) */
         /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
          * whole (khdays_dirty2d_owed) */
@@ -2447,7 +2503,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* PARTIAL2D step 3: a window change is composed even when the image is "the same": the dots
          * the new window brought in have no compose before (they would show whatever they held) */
         const int skip = same && khdays_switch_settings()->reuse2d && !idle[e] &&
-                         !(e == 1 && b_win_ok && b_win_change);
+                         !(e == 1 && b_win_ok && b_win_change) && slice_flight[e] == 0; /* gpu2d_slice:
+                          * a half image is never the reused one: the slice completes this frame */
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
@@ -3110,6 +3167,60 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dp->nx_flags = 0u;
                     dp->part &= ~(1u << 27);
                 }
+                /* TAIL2D's gpu2d_slice (gpu2d_slice.h): this whole compose's rows spread over 2 horizontal
+                 * bands on consecutive frames (the spike's two half dispatches), the picture held to the
+                 * last band. A slice starts only here at a whole compose whose gates pass; an in-flight
+                 * image completes THIS frame -- the next band while its inputs held (slice_same: reuse2d's
+                 * own verdict), else today's whole compose -- so the bands never mix two frames' inputs
+                 * (the ghost lesson's seam), and a half image is never shown (the hold) or reused */
+                {
+                    const int flight_before = slice_flight[e];
+                    if (flight_before != 0) {
+                        /* the half image completes now: never under a bounded form (its rectangle would
+                         * leave the rest of the screen half), the window's pieces rects alike -- the
+                         * whole compose, or the next band, remakes it */
+                        use_scroll[e] = 0;
+                        use_dirty[e] = 0;
+                        use_rects[e] = 0;
+                        rect_n[e] = 0;
+                    }
+                    slice_win_out[e] = flight_before != 0;
+                    const int whole_now = !use_scroll[e] && !use_dirty[e] &&
+                                          !((e == 1 && b_win_ok) && !flight_before) && !gl_done[e];
+                    const int eligible =
+                        gpu2d_slice_on() && !whole_a && !text && quads_made[e] == 0u && !band_used[e] &&
+                        nx.dump == NULL && probe_kind() == 0 && !idle[e] && !refresh_due &&
+                        !p->situation.tutorial && !p->situation.movie;
+                    const int action = khdays_gpu2d_slice_step(&slice_flight[e], SLICE_BANDS, &slice_band[e],
+                                                               (dispatch & (1u << e)) != 0, whole_now,
+                                                               slice_same[e], eligible);
+                    slice_gw[e] = slice_gh[e] = 0u;
+                    if (action == KHDAYS_GPU2D_SLICE_BAND0 || action == KHDAYS_GPU2D_SLICE_BAND) {
+                        int y0, y1;
+                        uint32_t origin;
+                        Compose2dParams cp;
+                        khdays_gpu2d_slice_band(slice_band[e], SLICE_BANDS, W, H, &y0, &y1);
+                        khdays_gpu2d_slice_groups(0, y0, W, y1, &slice_gw[e], &slice_gh[e]);
+                        origin = khdays_gpu2d_slice_origin(0, y0);
+                        /* the bounded forms' own pages pattern (the dirty rectangle's): the dots' and the
+                         * pixels' copy of the templates, the band's rows' origin in `part` -- every dot of
+                         * them composed again (bit 27 and the reuse's flags out): a band is bit for bit
+                         * the whole compose's rows, whatever the keeps' verdicts */
+                        cp = *dp;
+                        cp.part = (cp.part & ~(0xffffffu | 1u << 27)) | origin;
+                        cp.nx_flags = 0u;
+                        memcpy(fixed + AT_DIRTY(e, 1), &cp, sizeof(cp));
+                        cp = *pix;
+                        cp.part = (cp.part & ~0xffffffu) | origin;
+                        memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                        ++slice_banded;
+                    }
+                    if (action == KHDAYS_GPU2D_SLICE_BAND0) {
+                        ++slice_started;
+                    } else if (action == KHDAYS_GPU2D_SLICE_ABANDON) {
+                        ++slice_abandoned;
+                    }
+                }
                 if (e == 1 && b_win_ok) {
                     /* PARTIAL2D step 3: one uniform page per window rect (the whole-window composes'
                      * own origins in `part`, as the scroll strips' and the union's). The dots' copies
@@ -3466,7 +3577,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
-            } else if (e == 1 && b_win_ok) {
+            } else if (e == 1 && b_win_ok && !slice_win_out[e]) { /* gpu2d_slice: a completing slice sits
+                 * the window's rects out (its half image needs the whole, or the next band) */
                 /* PARTIAL2D step 3: engine B's one-screen window: only the pieces' rects compose (each
                  * its own origin in its AT_RECT page), the dots outside keeping theirs -- the
                  * composition never shows them */
@@ -3482,6 +3594,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
+            } else if (slice_gw[e] != 0u) {
+                /* TAIL2D's gpu2d_slice: this frame's band alone (its rows' origin in the AT_DIRTY(e, 1)/
+                 * (e, 2) pages the step block wrote) -- the whole compose's own passes over an origin,
+                 * the bounded forms' pattern */
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                const DkBufExtents part_params = {fixed_gpu + AT_DIRTY(e, dots ? 1 : 2), 0x100};
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                dkCmdBufDispatchCompute(nx.cmdbuf, slice_gw[e] * n, slice_gh[e] * n, 1);
             } else if (dots || (dot && !noel_pick)) { /* gpu2d_split: its thread is a DS dot (its places in the shader) */
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
@@ -3504,9 +3624,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         /* gpu2d_scroll: a whole dots pass wrote every dot's verdict again: pre is no longer stale
-         * from a shift (a whole compose after one is what rewrites the verdicts it moved under) */
+         * from a shift (a whole compose after one is what rewrites the verdicts it moved under).
+         * gpu2d_slice: never by a band's pass -- it wrote its rows' verdicts alone (the next band's
+         * completion, or the abandon's whole compose, clears it) */
         for (int e = 0; e < 2; ++e) {
-            if ((dispatch & (1u << e)) != 0 && !use_dirty[e] && !use_scroll[e] && once && !gl_done[e]) {
+            if ((dispatch & (1u << e)) != 0 && !use_dirty[e] && !use_scroll[e] && once && !gl_done[e] &&
+                slice_gw[e] == 0u) {
                 pre_stale[e] = 0;
             }
         }
@@ -4108,6 +4231,14 @@ static void drop_watch(double ms, int scale)
     }
 }
 
+/* gpu2d_slice (TAIL2D): a half-composed 2D is in flight -- this frame's picture is held (the last
+ * complete one stays shown) until the slice completes it. Read after khdays_compose2d_nx_submit: 1
+ * hold the picture (skip its pass and the present), 0 today's frame. */
+int khdays_compose2d_nx_slice_hold(void)
+{
+    return slice_flight[0] != 0 || slice_flight[1] != 0;
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;
@@ -4352,6 +4483,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * ab-lever lesson: without this gate the turn never advances and the windows never flip) */
                 khdays_switch_settings()->gpu2d_partial_hud == 2 ||
                 khdays_switch_settings()->gpu2d_partial_b == 2 ||
+                khdays_switch_settings()->gpu2d_slice == 2 || /* TAIL2D's (the ab-lever lesson: without
+                 * this gate the turn never advances and the windows never flip) */
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
                 khdays_switch_settings()->ram_preload == 2 || /* RAM_PRELOAD: and for this one */
@@ -4377,6 +4510,17 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                     log_present("ui_fixes: the last 300 frames ran with ui_fixes %s",
                                 khdays_switch_ui_fixes_on() ? "off" : "on");
                 }
+                if (khdays_switch_settings()->gpu2d_slice == 2) {
+                    /* TAIL2D: after the flip as UIFIXES': this labels the window that JUST RAN */
+                    log_present("gpu2d_slice ab: the last 300 frames ran with gpu2d_slice %s",
+                                gpu2d_slice_on() ? "off" : "on");
+                }
+            }
+            if (khdays_switch_settings()->gpu2d_slice != 0) {
+                log_present("gpu2d_slice: %u slices over %u bands, %u abandoned (the picture held each "
+                            "slice's first band)",
+                            slice_started, slice_banded, slice_abandoned);
+                slice_started = slice_banded = slice_abandoned = 0u;
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;
@@ -4629,7 +4773,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 if (khdays_switch_settings()->hd_2d_reuse && reuse_frames[e] != 0u) {
                     log_present("gpu2d: hd_2d_reuse: engine %c's dots pass compared with the compose before in %u of "
                                 "%u composes (each %uth composes every dot; census 'kept' = dots kept)",
-                                'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
+                                'A' + e, reuse_sum[e], reuse_frames[e], khdays_dirty2d_full_every);
                 }
                 if ((khdays_switch_settings()->hd_2d_reuse || dirty_on()) && reuse_frames[e] != 0u) {
                     log_present("gpu2d: kept pixels' whole compose: engine %c %u in place of the 3D-only form, "

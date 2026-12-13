@@ -44,6 +44,11 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
  * should compose, and does from now on). */
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
 
+/* gpu2d_slice (TAIL2D): a half-composed 2D is in flight after khdays_compose2d_nx_submit -- this
+ * frame's picture is held (the last complete one stays shown, never a half-updated one) until the
+ * next frame's submit completes the slice. 1: hold (skip the picture's pass and the present). */
+int khdays_compose2d_nx_slice_hold(void);
+
 /* Engine `e`'s image (RGBA8, 256 x 192 at the submit's N, the split form's words), for onescreen_deko3d.c to read once
  * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
 const DkImage *khdays_compose2d_nx_image(int e);

@@ -8,11 +8,16 @@
 #     draws the title's list).
 #  3. the predicate is hd_save_list's (its ab turn via khdays_switch_hd_save_list_on) and names
 #     the title's LOAD list, with the TITLELOAD_SABOTAGE hook the test's third build uses.
+#  4. khdays_host_frame_publish (the game's thread) runs khdays_savelist_frame_done before the
+#     mailbox swap -- the view as the picture being mailed shows it, or the frame that opens the
+#     title's list is presented with the page still off and the game's own DS list flashes
+#     (docs/ai-tasks/title-load-flash.md); with the FLASH_SABOTAGE hook the test's fourth build uses.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 present="$root/port/host/switch/present_deko3d.cpp"
 camp="$root/port/host/screens/overhaul_camp_screen.c"
 list="$root/port/runtime/menus/savelist.c"
+window="$root/port/host/switch/window_switch.c"
 fail=0
 
 if ! grep -q 'khdays_present_one_picture() && khdays_savelist_title_load_page()' "$present"; then
@@ -42,8 +47,24 @@ if ! grep -q 'TITLELOAD_SABOTAGE' "$list"; then
     echo "titleload_wiring_check.sh: FAIL -- the TITLELOAD_SABOTAGE hook is gone (the test's third build proves nothing)"
     fail=1
 fi
+# The flash fix (docs/ai-tasks/title-load-flash.md): the view publishes at the frame's publish too,
+# on the game's thread, or the frame that opens the list is presented a game frame before the page.
+if ! awk '/^void khdays_host_frame_publish\(/{inside=1} inside{print} inside && /^}/{exit}' "$window" |
+    grep -q 'khdays_savelist_frame_done()'; then
+    echo "titleload_wiring_check.sh: FAIL -- khdays_host_frame_publish no longer runs khdays_savelist_frame_done (the DS list flashes before the page)"
+    fail=1
+fi
+if ! awk '/^void khdays_host_frame_publish\(/{inside=1} inside{print} inside && /^}/{exit}' "$window" |
+    awk '/khdays_savelist_frame_done\(\)/{seen=1} /package_mailbox/{if(!seen) exit 1}'; then
+    echo "titleload_wiring_check.sh: FAIL -- the view publishes after the mailbox swap (the window can present the picture before the view is up)"
+    fail=1
+fi
+if ! grep -q 'FLASH_SABOTAGE' "$list"; then
+    echo "titleload_wiring_check.sh: FAIL -- the FLASH_SABOTAGE hook is gone (the test's fourth build proves nothing)"
+    fail=1
+fi
 
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi
-echo "titleload_wiring_check.sh: PASS (the pass runs over the two-screen present behind the gate, one predicate, hd_save_list's turn)"
+echo "titleload_wiring_check.sh: PASS (the pass runs over the two-screen present behind the gate, one predicate, hd_save_list's turn, the view at the frame's publish)"

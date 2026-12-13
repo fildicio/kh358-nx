@@ -19,6 +19,7 @@
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/movies/movie_hd.h"
 #include "../../runtime/movies/scene_trace.h"
+#include "../../runtime/menus/savelist.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -851,6 +852,7 @@ void khdays_host_frame_publish(KhdaysFramePackage *package)
     if (package != frame_packages[package_game]) {
         return;
     }
+    khdays_savelist_frame_done(); /* the view as this picture shows it (docs/ai-tasks/title-load-flash.md) */
     package_seq_of[package_game] = ++frame_seq; /* the number travels with the slot to the window */
     package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
     khdays_switch_sys_event_set(frame_ready);

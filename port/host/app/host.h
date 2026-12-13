@@ -60,6 +60,11 @@ int khdays_host_frame_scale(void);
 #define KHDAYS_HOST_MOVIES_HD 0x8   /* [video] movies = hd: the player's HD videos */
 #define KHDAYS_HOST_ONE_SCREEN 0x10 /* [video] screens = one */
 #define KHDAYS_HOST_NO_CULLING 0x20 /* [video] culling = off: a mod's models drawn whole */
+#define KHDAYS_HOST_HD_BC 0x40      /* hd_bc: a mod's 3D textures kept as BC1/BC3 blocks (.kbc beside their
+                                     * PNGs), the shaders decoding them (textures.c, bc_decode.hlsli) */
+#define KHDAYS_HOST_HD_BC_MORE 0x80 /* hd_bc_more (with hd_bc): a .kbc an opaque or cut-out material would refuse
+                                     * adapted instead (kbc_adapt.h), a KH2 model's HD pictures' .kbc taken, and
+                                     * each texture left RGBA8 logged once with why (model_load.cpp) */
 int khdays_host_graphics_flags(void);
 
 /* GPU skinning (the Switch's [graphics] gpu_skinning, port/host/switch/skin_deko3d.c): a mod model's
@@ -81,8 +86,36 @@ int khdays_host_graphics_flags(void);
 #define KHDAYS_HOST_SKIN_REFUSED_ARENA (-5)      /* the batch's part of the output arena is full */
 #define KHDAYS_HOST_SKIN_REFUSED_MEMORY (-6)     /* no memory for the request */
 int khdays_host_gpu_skinning(void);
+/* [graphics] gpu_skin_translucent (the Switch's, port/host/switch/profile_switch.c): 1 when a translucent
+ * mod mesh may be GPU-skinned too, its Y sort keys from the slim CPU pass (models.cpp,
+ * khdays_g3d_mod_skinned_keys). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_translucent(void);
+/* [graphics] gpu_skin_partial (the Switch's, port/host/switch/profile_switch.c): 1 when a mod mesh that
+ * fails only the safe box may be GPU-skinned per triangle (models.cpp,
+ * khdays_g3d_mod_skinned_partial). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_partial(void);
+/* [graphics] gpu_skin_guard (the Switch's): 1 when an opaque mod triangle crossing the view's sides (in front
+ * of the camera, within the guard band) may take the kernel's rows (g3d.h khdays_g3d_mod_skinned_guarded).
+ * 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_guard(void);
+/* [graphics] gpu_skin_chunks (the Switch's): 1 when a one-joint mod mesh split per triangle (gpu_skin_partial)
+ * leaves out its runs of triangles whose box lies wholly past a view side before placing their vertices on the
+ * CPU (model_parts.h Mesh::chunks). 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_chunks(void);
+/* [graphics] cull_frustum (the Switch's): 1 when a mod's meshes, their place-grouped cells (model_parts.h
+ * Mesh::cells) and triangles are left out past the view's true planes plus a small margin (model_parts.h
+ * kFrustumMargin) and its near plane, instead of past twice the view's sides alone. 0 everywhere but the
+ * Switch's settings. */
+int khdays_host_cull_frustum(void);
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles);
+/* A model's meshes gone (a room preloaded and dropped over its cap, room_preload.cpp): their
+ * registrations with them, so a mesh later placed at the same address can never answer an old one's.
+ * The game thread, as register. */
+void khdays_host_gpu_skin_forget(const void *mesh);
+/* The bytes still free in the GPU skinning's vertex arena (never given back: room_preload.cpp stops building
+ * ahead when it runs low, so the game's own models still fit). UINT32_MAX where there is no such arena. */
+uint32_t khdays_host_gpu_skin_room(void);
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
                              const void *proj, const void *material, const void *lights, float side_x, float side_y,
                              float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
@@ -103,6 +136,10 @@ KhdaysFramePackage *khdays_host_frame_begin(void);
  * show it. (The window always shows the newest it has; one it never got to
  * is dropped.) This never waits. */
 void khdays_host_frame_publish(KhdaysFramePackage *package);
+
+/* Whether the game's newest published frame is still being drawn or presented
+ * by the window (the frame_skip lever asks before each step's capture). */
+int khdays_host_frame_in_flight(void);
 
 /* The enhancement actions a snapshot can hold (KhdaysInputSnapshot.actions),
  * in the same order as their actions in host/app/profile.h. */

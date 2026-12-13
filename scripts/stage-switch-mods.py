@@ -11,6 +11,13 @@
   skeletons, so it needs no GPU drawing.
 - Roxas Portrait, HUD (data/mods/<name>): graphics mods the Switch draws today -- the KH2 animated HUD
   portraits (docs/KH2_PORTRAITS.md) and the HD 2D sheets (tiles2d.c) -- copied as they are.
+- Twilight Town (data/mods/Twilight Town): its files/ and graphics/ (never studio/, the editor's own).
+  Every 3D model texture (graphics/**/mdl/*.png) is also written as BC1/BC3 blocks beside its PNG
+  (<name>.kbc, bc_encode.py), which hd_bc reads instead of the PNG: about a quarter of the RGBA8
+  texels' bytes in the HD buffer, decoded by the shaders (port/shaders/bc_decode.hlsli).
+- KH2 models' HD pictures (the HD PACK's Roxas and keyblades: <model>/-<n>.dds beside <model>.mdlx) are
+  written as <model>/-<n>.kbc too (bc_encode.encode_dds; a DXT5's own blocks kept as the base), read only
+  with settings.ini hd_bc_more (model_load.cpp).
 - The HD PACK itself (data/mods/HD PACK): its layouts/ (the HD menus), fonts/ (the NFTR replacements)
   and graphics/ (the KH2 models and textures) now that the Switch draws the port's overlay screens on
   deko3d (screens_deko3d.cpp) and the 2D/3D paths are HD. The PRIZES are left out on purpose
@@ -31,16 +38,27 @@ the HD Keyblades are also simplified (meshoptimizer, KEYBLADE_SIMPLIFY) to about
 Left out until they are drawn: the prizes above. The KH2 prizes' days-mods marker and models stay
 in the pack's folder untouched.
 
-Usage: scripts/stage-switch-mods.py [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
+Welded models (optional, --mods-dir DIR): tools/mod_prep (build: tools/mod_prep/build.sh) writes lossless
+optimised copies of the staged glTFs (vertices welded, an index buffer, vertex cache/fetch order, a .bin beside
+each), about half the vertices and bytes and 2-4x faster to import. Run it on the staged package, then stage again
+with --mods-dir: each staged .gltf whose bytes still match DIR/mod_prep.json's source hash is replaced by DIR's
+copy and its .bin; a changed one is kept and reported as stale (run mod_prep again).
+    scripts/stage-switch-mods.py && build/mod_prep/mod_prep && scripts/stage-switch-mods.py --mods-dir out-mods
+
+Usage: scripts/stage-switch-mods.py [--mods-dir DIR] [--sd "/Volumes/SWITCH SD"]   (--sd also copies them to the card)
 Needs `flac` and `7zz` (or `7z`) on PATH."""
 import argparse
 import base64
 import json
+import os
 import shutil
 import struct
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bc_encode  # the .kbc writer (same folder): the 3D textures' BC1/BC3 blocks
 
 ROOT = Path(__file__).resolve().parent.parent
 MUSIC = ROOT / "data/mods/HD Music"
@@ -128,6 +146,88 @@ def stage_copy_mods():
         shutil.copytree(src, OUT / name, dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns(".DS_Store"))
         print(f"{name}: copied")
+
+
+def _kbc_one(path_str):
+    """One PNG's BC blocks (a staging worker): (path, size, format, flags, words kept). Deterministic:
+    bc_encode's search has no randomness, so the same PNG always gives the same .kbc."""
+    path = Path(path_str)
+    w, h, rgba = bc_encode.read_png_rgba(path)
+    fmt, flags, blocks = bc_encode.encode_rgba(bytes(rgba), w, h)
+    return path_str, w, h, fmt, flags, blocks
+
+
+def stage_twilight_town():
+    """Twilight Town (data/mods/Twilight Town): its files/ and graphics/, never studio/ (the editor's own).
+    Every graphics/**/mdl/*.png is a 3D model texture (the hd_at path): its BC1 (opaque) / BC3 (alpha)
+    blocks are written beside the PNG as <name>.kbc (bc_encode.py), the PNG kept as hd_bc's fallback.
+    The .kbc keeps about a quarter of the RGBA8 texels' bytes in the HD buffer and a quarter of their
+    reading, the shaders decoding the blocks (port/shaders/bc_decode.hlsli). Needs numpy."""
+    name = "Twilight Town"
+    src = ROOT / "data/mods" / name
+    if not src.is_dir():
+        print(f"skip {name}: {src} not found")
+        return
+    dest = OUT / name
+    for folder in ("files", "graphics"):
+        if (src / folder).is_dir():
+            shutil.copytree(src / folder, dest / folder, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns(".DS_Store", "._*"))
+    print(f"{name}: files/ + graphics/ copied (studio/ left out)")
+    compress_model_textures(dest, name)
+
+
+def compress_model_textures(dest: Path, name: str):
+    """A mod's 3D model textures (every **/mdl/*.png, the glTF models' own) as .kbc beside their PNGs:
+    model_load.cpp takes a .kbc for any model material when hd_bc is on (the 2D pictures have no BC path)."""
+    pngs = sorted(p for p in dest.rglob("*.png") if p.parent.name == "mdl")
+    if not pngs:
+        print(f"{name}: no **/mdl/*.png to compress")
+        return
+    from concurrent.futures import ProcessPoolExecutor
+
+    kbc = rgba = 0
+    kinds = {bc_encode.BC1: 0, bc_encode.BC3: 0}
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        done = pool.map(_kbc_one, (str(p) for p in pngs), chunksize=8)
+        for i, (path_str, w, h, fmt, flags, blocks) in enumerate(done):
+            bc_encode.write_kbc(Path(path_str).with_suffix(".kbc"), w, h, fmt, flags, blocks)
+            kbc += len(blocks) + 20  # the blocks and the .kbc header
+            rgba += sum(lw * lh for lw, lh in bc_encode.levels_of(w, h)) * 4  # the texels and their smaller copies
+            kinds[fmt] += 1
+            if (i + 1) % 128 == 0:
+                print(f"{name}: {i + 1}/{len(pngs)} textures compressed")
+    print(f"{name}: {len(pngs)} 3D textures as .kbc ({kinds[bc_encode.BC1]} BC1, {kinds[bc_encode.BC3]} BC3): "
+          f"{kbc / 1048576:.1f} MB against the RGBA8 texels' {rgba / 1048576:.1f} MB")
+
+
+def _kbc_dds_one(path_str):
+    """One KH2 model HD picture's .kbc (a staging worker): bc_encode.encode_dds's (path, w, h, fmt, flags, words)."""
+    return (path_str, *bc_encode.encode_dds(Path(path_str)))
+
+
+def compress_kh2_pictures(dest: Path, name: str):
+    """A mod's KH2 models' HD pictures (<model>/-<n>.dds beside <model>.mdlx: Roxas, his keyblades) as .kbc
+    beside them, for settings.ini hd_bc_more (model_load.cpp takes them only with it on; before, these were
+    decoded to RGBA8, 4 bytes a texel read by the 3D: Roxas alone ~15 MB). A DXT5's own blocks are kept as the
+    base (no second loss). Needs numpy."""
+    pics = sorted(p for p in dest.rglob("-*.dds")
+                  if not p.name.startswith("._") and (p.parent.parent / (p.parent.name + ".mdlx")).is_file())
+    if not pics:
+        print(f"{name}: no KH2 model HD pictures (<model>/-<n>.dds) to compress")
+        return
+    from concurrent.futures import ProcessPoolExecutor
+
+    kbc = rgba = 0
+    kinds = {bc_encode.BC1: 0, bc_encode.BC3: 0}
+    with ProcessPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        for path_str, w, h, fmt, flags, blocks in pool.map(_kbc_dds_one, (str(p) for p in pics)):
+            bc_encode.write_kbc(Path(path_str).with_suffix(".kbc"), w, h, fmt, flags, blocks)
+            kbc += len(blocks) + 20
+            rgba += sum(lw * lh for lw, lh in bc_encode.levels_of(w, h)) * 4
+            kinds[fmt] += 1
+    print(f"{name}: {len(pics)} KH2 model HD pictures as .kbc ({kinds[bc_encode.BC1]} BC1, "
+          f"{kinds[bc_encode.BC3]} BC3): {kbc / 1048576:.1f} MB against the RGBA8 texels' {rgba / 1048576:.1f} MB")
 
 
 COMPONENT = {5120: "b", 5121: "B", 5122: "h", 5123: "H", 5125: "I", 5126: "f"}
@@ -307,6 +407,7 @@ def stage_keyblades():
     print("HD Keyblades: copied")
     compact_models(dest, "HD Keyblades", KEYBLADE_SIMPLIFY)
     shrink_textures(dest, "HD Keyblades", KEYBLADE_TEXTURE)
+    compress_model_textures(dest, "HD Keyblades")
 
 
 def stage_hd_pack():
@@ -331,9 +432,39 @@ def stage_hd_pack():
         print(f"HD PACK: {prize.relative_to(dest)} left out (the prizes)")
 
 
+def fnv1a64(data: bytes) -> int:
+    h = 0xCBF29CE484222325
+    for c in data:
+        h = ((h ^ c) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def overlay_prepped(prepped: Path):
+    """Puts tools/mod_prep's copies (its mod_prep.json) over the staged glTFs they were made from."""
+    manifest = json.loads((prepped / "mod_prep.json").read_text())
+    used = stale = 0
+    for rel, entry in manifest["files"].items():
+        staged = OUT / rel
+        if not staged.is_file():
+            continue
+        if f"{fnv1a64(staged.read_bytes()):016x}" != entry["source_fnv1a64"]:
+            print(f"stale, kept the staged copy (run mod_prep again): {rel}")
+            stale += 1
+            continue
+        if entry.get("bin"):
+            shutil.copyfile(prepped / Path(rel).parent / entry["bin"], staged.parent / entry["bin"])
+        shutil.copyfile(prepped / rel, staged)
+        used += 1
+    print(f"mod_prep copies: {used} used, {stale} stale")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    p.add_argument("--mods-dir", type=Path, help="tools/mod_prep's output: use its welded glTFs where still current")
     p.add_argument("--sd", type=Path, help="the SD card's root: copy the staged mods to switch/khdays/mods")
+    p.add_argument("--room-cache", type=Path, metavar="TOOL",
+                   help="tools/room_cache_build.cpp built: make the glTF models' .kmc (settings.ini room_cache) "
+                        "beside them, so a room's first visit reads one file too")
     args = p.parse_args()
     if shutil.which("flac") is None:
         sys.exit("error: flac not found (brew install flac)")
@@ -341,9 +472,17 @@ def main():
     stage_sound_packs()
     stage_walk()
     stage_copy_mods()
+    stage_twilight_town()
     stage_hd_pack()
     compact_models(OUT / "HD PACK", "HD PACK")
+    compress_model_textures(OUT / "HD PACK", "HD PACK")
+    compress_kh2_pictures(OUT / "HD PACK", "HD PACK")
     stage_keyblades()
+    if args.mods_dir:
+        overlay_prepped(args.mods_dir)
+    if args.room_cache:
+        mods = [str(OUT / name) for name in ("Twilight Town", "HD PACK") if (OUT / name).is_dir()]
+        subprocess.run([str(args.room_cache), *mods], check=True)
     print(f"Staged in {OUT}")
     if args.sd:
         card = args.sd / "switch/khdays/mods"

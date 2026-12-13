@@ -1691,10 +1691,44 @@ int khdays_host_gpu_skinning(void)
     return 0;
 }
 
+int khdays_host_gpu_skin_translucent(void)
+{
+    return 0;
+}
+
+int khdays_host_gpu_skin_partial(void)
+{
+    return 0;
+}
+
+int khdays_host_gpu_skin_guard(void)
+{
+    return 0;
+}
+
+int khdays_host_gpu_skin_chunks(void)
+{
+    return 0;
+}
+
+int khdays_host_cull_frustum(void)
+{
+    return 0;
+}
+
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles)
 {
     return 0;
+}
+
+void khdays_host_gpu_skin_forget(const void *mesh)
+{
+}
+
+uint32_t khdays_host_gpu_skin_room(void)
+{
+    return UINT32_MAX;
 }
 
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,

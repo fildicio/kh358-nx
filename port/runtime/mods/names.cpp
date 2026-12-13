@@ -827,6 +827,35 @@ extern "C" int khdays_names_model(const char *file, u32 offset, char *out, int s
     return 0;
 }
 
+extern "C" int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file,
+                                                                        u32 offset), void *ctx)
+{
+    u32 top = 0, size = 0;
+    if (world == nullptr || each == nullptr || !khdays_rom_find(world, &top, &size) || size < 0x10) {
+        return 0;
+    }
+    // the P2 header as khdays_rom_file_data reads it: each member's place within the archive
+    std::vector<u8> head = read_rom(top, size < 0x2000 ? size : 0x2000);
+    if (head.size() < 0x10 || head[0] != 'P' || head[1] != '2') {
+        return 0;
+    }
+    const u32 count = le16(head, 2) & 0x1ff;
+    const u32 base = le32(head, 0xc);
+    u32 found = 0;
+    for (u32 entry = 0; entry < count; ++entry) {
+        // origin's name of the member: "<archive>@<offset within it>", the file the models' key names
+        char file[160];
+        std::snprintf(file, sizeof(file), "%s@%x", world, base + (le16(head, 0x10 + 2 * entry) << 9));
+        const FileNames &names = names_of(file); // its BMD0's models, read and parsed as a load's own
+        for (const auto &m : names.models) {
+            const std::string room = names.label + "/mdl/" + m.name;
+            each(ctx, room.c_str(), file, m.offset);
+            ++found;
+        }
+    }
+    return found;
+}
+
 extern "C" int khdays_names_animation(const char *file, u32 offset, char *out, int size)
 {
     const FileNames &names = names_of(file);

@@ -144,6 +144,31 @@ extern "C" void khdays_ui_kh2_hp_frame(unsigned frame)
             khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_ON && khdays_overlay_loaded(2) &&
             khdays_link_scene(nullptr) == 2 && khdays_game_ram(read_word(gauge_context)) &&
             khdays_link_player_hp(&hp, &maximum) && maximum > 0;
+    {
+        /* why the KH2 gauge is hidden, logged each time the reason changes */
+        static int last_reason = -1;
+        int reason = 0;
+        if (!khdays_hud_setting(KHDAYS_OPT_PARTY_HP)) reason = 1;
+        else if (!khdays_textures_hd()) reason = 2;
+        else if (!asset) reason = 3;
+        else if (khdays_ui_mode(KHDAYS_UI_HUD) != KHDAYS_UI_ON) reason = 4;
+        else if (!khdays_overlay_loaded(2)) reason = 5;
+        else if (khdays_link_scene(nullptr) != 2) reason = 6;
+        else if (!khdays_game_ram(read_word(gauge_context))) reason = 7;
+        else if (!valid) reason = 8;
+        else {
+            const int s = Ov002_GetSeatHpGauge(int(Session_GetLocalPlayerIndex()));
+            reason = s >= 0 && s < 4 ? 0 : 10;
+        }
+        if (reason != last_reason) {
+            static const char *const why[] = {"shown", "party_hp off", "textures not HD", "no gauge.json",
+                                              "HUD part not on", "field overlay not loaded", "not the field scene",
+                                              "no gauge context", "no player actor or max HP 0", "-",
+                                              "no HP gauge seat"};
+            khdays_log("kh2 HUD gauge: %s (hp %d/%d)", why[reason], hp, maximum);
+            last_reason = reason;
+        }
+    }
     if (!valid) {
         gauge_slot = -1;
         if (was) {

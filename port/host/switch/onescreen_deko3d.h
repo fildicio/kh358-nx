@@ -33,10 +33,15 @@ typedef struct KhdaysOneScreenNxParams {
     uint32_t piece_cache; /* 1 (piece_cache): the piece walk's rectangles read once for the tile
                            * (onescreen.hlsl's piece_walk/piece_rect); the same picture */
     uint32_t key_cache;   /* 1 (key_cache): the tile's shapes' colour keys read once (key_words); same picture */
+    uint32_t fast;        /* 1 (hd_pic_fast): ko_pixel_fast's lazy ground (gfx/onescreen.h): the 3D's texel and
+                           * the backdrop read where the walk needs them, not before it; the same picture */
     uint32_t text; /* Params.unused7, set by khdays_onescreen_nx_draw: hd_2d_text's overlays,
                     * bit 1 the upper's, bit 2 the lower's */
     uint32_t split_lean, split_full; /* hd_pic_split (set by khdays_onescreen_nx_draw): the plain tiles' list and
                                       * the rest's, word offsets in the shapes' buffer; split_full 0: no split */
+    uint32_t walk; /* hd_pic_walk (set by khdays_onescreen_nx_draw): the walked tiles' list, a word offset in the
+                    * shapes' buffer, 0 none (onescreen_walk.comp.glsl's ko_pixel_walk); onescreen.comp's and
+                    * onescreen_lean.comp's Params end at split_full and ignore it */
 } KhdaysOneScreenNxParams;
 
 #ifdef __cplusplus
@@ -45,7 +50,7 @@ typedef struct KhdaysOneScreenNxParams {
 #define KHDAYS_STATIC_ASSERT(cond, msg) _Static_assert(cond, msg)
 #endif
 
-/* The struct is the cbuffer word for word: it is uploaded as 51 uint32s and the shader reads its own
+/* The struct is the cbuffer word for word: it is uploaded as 55 uint32s and the shader reads its own
  * order. A field reordered or inserted here silently corrupts another's value (shape_cache once sat
  * after `text` and turned the cache on from hd_2d_text's bits). So every field is pinned to its
  * cbuffer word: any drift fails the build instead. Update the numbers only together with the
@@ -74,9 +79,10 @@ KHDAYS_PARAM_WORD(height3d, 42);    KHDAYS_PARAM_WORD(smooth3d, 43);
 KHDAYS_PARAM_WORD(hud3d, 44);       KHDAYS_PARAM_WORD(list_tiles_x, 45);
 KHDAYS_PARAM_WORD(over2d, 46);      KHDAYS_PARAM_WORD(shape_cache, 47);
 KHDAYS_PARAM_WORD(piece_cache, 48); KHDAYS_PARAM_WORD(key_cache, 49);
-KHDAYS_PARAM_WORD(text, 50);        KHDAYS_PARAM_WORD(split_lean, 51);
-KHDAYS_PARAM_WORD(split_full, 52);
-_Static_assert(sizeof(KhdaysOneScreenNxParams) == 53 * 4u, "the cbuffer is 53 words");
+KHDAYS_PARAM_WORD(fast, 50);        KHDAYS_PARAM_WORD(text, 51);
+KHDAYS_PARAM_WORD(split_lean, 52);  KHDAYS_PARAM_WORD(split_full, 53);
+KHDAYS_PARAM_WORD(walk, 54);
+_Static_assert(sizeof(KhdaysOneScreenNxParams) == 55 * 4u, "the cbuffer is 55 words");
 #undef KHDAYS_PARAM_WORD
 
 /* What a made picture is: its image (RGBA8, params->width x params->height of it), the descriptor slot the

@@ -41,6 +41,9 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_P_COMPOSE,     /* of prepare: khdays_composition_for */
     KHDAYS_PHASE_P_MODEL,       /* of prepare: the camp menu's model window */
     KHDAYS_PHASE_P_IMAGES,      /* of prepare: the shop window, the orb and khdays_onescreen_images */
+    KHDAYS_PHASE_SK_PARTIAL,    /* of skin: a mesh split per triangle (gpu_skin_partial), slim pass and records */
+    KHDAYS_PHASE_SK_RECORDS,    /* of skin: a GPU-skinned mesh's key pass and per-triangle records */
+    KHDAYS_PHASE_SK_CPU,        /* of skin: a mesh the CPU skins and records */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

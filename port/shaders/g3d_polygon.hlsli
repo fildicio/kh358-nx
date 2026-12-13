@@ -15,6 +15,10 @@
 #define HD_WORD4(byte) hd.Load4(byte)
 #endif
 
+// the BC1/BC3 blocks' decode (hd_bc_word, hd_next_first): the replacements kept compressed, the
+// entry's first block's word with the format in bits 28-29
+#include "bc_decode.hlsli"
+
 static const uint G3D_MOD = 4u; // gfx/g3d.h KHDAYS_G3D_MOD: a mod's model's polygon
 static const uint G3D_SKINNED = 0x10000000u; // gfx/g3d.h KHDAYS_G3D_SKINNED: its rows are the skin output's, placed by the kernel
 // gfx/g3d.h KHDAYS_G3D_EFFECT*: a KINGDOM HEARTS II effect's triangle, blended as the GS's ALPHA byte in its pltt
@@ -78,10 +82,13 @@ float wrapf(float c, float size, uint repeat, uint flip)
     return c - floor(c / size) * size;
 }
 
-// One of the replacement's texels: 6-bit RGB in xyz, alpha 0-31 in w.
+// One of the replacement's texels: 6-bit RGB in xyz, alpha 0-31 in w. A BC entry (the format 2 or 3
+// in its first's bits 28-29) keeps its texels in blocks: the block's texel decoded instead
+// (bc_decode.hlsli), the same answer as the packed word's own bytes would give.
 int4 hd_at(uint4 e, int x, int y)
 {
-    const uint c = HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
+    const uint c = (e.x >> 28) >= 2u ? hd_bc_word(e.x, e.y, x, y)
+                                     : HD_WORD((e.x + (uint)y * e.y + (uint)x) * 4u);
     const uint cut = fine != 0u ? 0u : 2u;
     return int4((int)((c & 255u) >> cut), (int)(((c >> 8) & 255u) >> cut), (int)(((c >> 16) & 255u) >> cut),
                 (int)((c >> 24) >> 3));
@@ -96,7 +103,7 @@ uint4 hd_level(uint4 e, int level)
 {
     uint first = e.x, w = e.y, h = e.z;
     for (int k = 0; k < level && (w > 1u || h > 1u); ++k) {
-        first += w * h;
+        first = hd_next_first(first, w, h);  // the texels' slots, or a BC entry's blocks' words
         w = max(w >> 1, 1u);
         h = max(h >> 1, 1u);
     }

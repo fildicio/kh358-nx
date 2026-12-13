@@ -418,16 +418,16 @@ static const char *const texts[TXT_COUNT][5] = {
          "nada más -- ni el cursor ni las listas de la baraja. Mueve la baraja con el menú de comandos en la "
          "cruceta. L con él sigue tomando los atajos."},
     /* %s: the game's words, "Config", "Command List" and "X Only". */
-    [TXT_ENH_MENU_NOTE] = {"In a field the gamepad's D-pad moves through the commands. With %s > %s: %s, "
-                           "only Down can.",
-                           "Sur le terrain, la croix de la manette parcourt les commandes. Avec %s > %s : "
-                           "%s, seul Bas fonctionne.",
-                           "Im Feld blättert das Steuerkreuz des Controllers durch die Befehle. Mit %s > %s: "
-                           "%s geht nur Unten.",
-                           "Sul campo la croce del controller scorre i comandi. Con %s > %s: %s, funziona "
-                           "solo Giù.",
-                           "En el campo, la cruceta del mando recorre los comandos. Con %s > %s: %s, solo "
-                           "funciona Abajo."},
+    [TXT_ENH_MENU_NOTE] = {"Left stick: move. D-pad: the command menu, no other button held. If only Down "
+                           "works, the game's %s > %s is set to %s: change it.",
+                           "Stick gauche : se déplacer. Croix : le menu de commandes, sans autre bouton. Si "
+                           "seul Bas fonctionne, %s > %s du jeu est sur %s : changez-le.",
+                           "Linker Stick: bewegen. Steuerkreuz: das Befehlsmenü, ohne weitere Taste. Geht nur "
+                           "Unten, steht %s > %s im Spiel auf %s: ändere es.",
+                           "Stick sinistro: muoversi. Croce: il menu comandi, senza altri tasti. Se funziona "
+                           "solo Giù, %s > %s del gioco è su %s: cambialo.",
+                           "Stick izquierdo: moverse. Cruceta: el menú de comandos, sin otro botón. Si solo "
+                           "funciona Abajo, %s > %s del juego está en %s: cámbialo."},
     [TXT_ENH_MOVEMENT] = {"Analog movement", "Déplacement analogique", "Analoge Bewegung", "Movimento analogico",
                           "Movimiento analógico"},
     [TXT_ENH_MOVEMENT_NOTE] = {"Move in any direction; push gently to walk.",

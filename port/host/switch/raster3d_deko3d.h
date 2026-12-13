@@ -19,6 +19,9 @@ extern "C" {
  * cannot pass (no GPU set-up, a GPU that did not finish) it always returns 0. */
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out);
+/* CUT3D (gpu3d_trim): 1: this frame's 3D pass was skipped, its kept pixels are the frame's (the
+ * picture pass's guard reads it: a kept 3D leaves the picture's sampled images unchanged) */
+int khdays_raster3d_nx_kept(void);
 
 /* 1 after the GPU's 3D was given up (the CPU's draws no mod's model). */
 /* The draw in two halves, so the CPU works while the GPU draws: the list submitted (one at a time), then
@@ -51,6 +54,11 @@ DkFence *khdays_raster3d_nx_fence(void);
 /* The 3D waited last's GPU start and end (its stamps, 614.4 MHz ticks; 0: not drawn), for
  * onescreen_switch.c's timeline once khdays_raster3d_nx_collect has returned 1. */
 void khdays_raster3d_nx_stamp(uint64_t *start, uint64_t *end);
+
+/* dyn_res (dynres.h): one frame's GPU span (its first pass's start to its picture's end, onescreen_switch.c's
+ * timeline) for the controller, with the last collected 3D's draws; logs `dyn_res:` every 5 s. Nothing without
+ * dyn_res. */
+void khdays_raster3d_nx_dyn_step(double span_ms);
 
 #ifdef __cplusplus
 }

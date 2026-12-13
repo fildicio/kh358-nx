@@ -18,7 +18,16 @@
 #include "../kh2_enemies/shell.h"
 extern "C" {
 #include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
+#include "../../gfx/character_shadow.h" // khdays_shadow_capturing (models.cpp's gpu_skin_translucent gate)
+#include "../core/clock.h"
 }
+#ifdef KHDAYS_SWITCH
+#include <unistd.h>
+extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
+extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
+extern "C" void khdays_switch_load_boost_poll(void);
+extern "C" void khdays_switch_load_boost_leave(void);
+#endif
 
 namespace khdays::model_parts {
 
@@ -208,20 +217,136 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
     return alpha > 0.0F;
 }
 
-// The view's sides a point in clip space lies past, a bit each: x past kx * w or -kx * w, y past ky * w or -ky * w
-// (khdays_g3d_mod_cull_sides). A piece or triangle whose corners all lie past one side is not seen.
-unsigned past_sides(float x, float y, float w, float kx, float ky)
+// Whether every vertex of a boxed mesh lands inside the box finish_mod_polygon would leave untouched
+// (g3d_geometry.c khdays_g3d_mod_skinned_inside): |x| and |y| by half the cull sides' margin of w, z
+// between -w and MOD_FAR * w. The kernel's finished rows are then exactly the CPU's (no clip pass runs,
+// the depth clamp is its own) and no triangle can lie wholly past a view side. A boxed mesh's vertices
+// all follow one joint's matrix (model_load.cpp box_meshes), so its box under that one image covers
+// every vertex (convexity).
+// guard (gpu_skin_guard, an opaque mesh): the guard band's predicate instead (khdays_g3d_mod_skinned_guarded):
+// the hardware clips what reaches past the sides, a triangle wholly past one is recorded where the CPU would
+// skip it (both take its one place in the ordinal stream) and the hardware draws nothing of it.
+// The view sides a box (low..high under s, then proj) lies wholly past, a bit each (khdays_g3d_mod_past_sides);
+// 0 when it reaches into the view. Every point of the box is a convex mix of its corners, so a side all eight
+// corners lie past is a side every vertex inside lies past.
+static unsigned box_past_sides(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                               const std::array<float, 3> &high, float side_x, float side_y)
 {
-    return (x > kx * w ? 1u : 0u) | (x < -kx * w ? 2u : 0u) | (y > ky * w ? 4u : 0u) | (y < -ky * w ? 8u : 0u);
+    unsigned past = 0xfu;
+    for (std::size_t c = 0; c < 8 && past != 0; ++c) {
+        const auto p = point(s, {(c & 1) != 0 ? high[0] : low[0], (c & 2) != 0 ? high[1] : low[1],
+                                 (c & 4) != 0 ? high[2] : low[2]});
+        past &= khdays_g3d_mod_past_sides(proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
+                                          proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
+                                          proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15], side_x, side_y);
+    }
+    return past;
 }
 
-// Whether every vertex of a boxed mesh lands inside the box finish_mod_polygon would leave untouched
-// (g3d_geometry.c): |x| and |y| by half the cull sides' margin of w, z between -w and MOD_FAR * w. The
-// kernel's finished rows are then exactly the CPU's (no clip pass runs, the depth clamp is its own) and
-// no triangle can lie wholly past a view side. A boxed mesh's vertices all follow one joint's matrix
-// (model_load.cpp box_meshes), so its box under that one image covers every vertex (convexity).
+unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side_x, float side_y,
+                     std::vector<unsigned char> &need, std::vector<unsigned char> &past)
+{
+    unsigned left = 0;
+    need.assign(mesh.vertices.size(), 0);
+    past.assign(mesh.vertices.size(), 0);
+    for (const Mesh::Chunk &chunk : mesh.chunks) {
+        const unsigned sides = box_past_sides(s, proj, chunk.low, chunk.high, side_x, side_y);
+        const std::uint32_t *at = mesh.indices.data() + static_cast<std::size_t>(chunk.first) * 3;
+        const std::uint32_t *end = at + static_cast<std::size_t>(chunk.count) * 3;
+        if (sides == 0) {
+            for (; at < end; ++at)
+                need[*at] = 1;
+        } else {
+            for (; at < end; ++at)
+                past[*at] = static_cast<unsigned char>(past[*at] | sides);
+            ++left;
+        }
+    }
+    return left;
+}
+
+CullFrustum cull_frustum(float side_x, float side_y)
+{
+    // side_x = KHDAYS_G3D_CULL_MARGIN * widen, side_y = KHDAYS_G3D_CULL_MARGIN (khdays_g3d_mod_cull_sides)
+    const float grow = 1.0F + kFrustumMargin;
+    return {side_x / KHDAYS_G3D_CULL_MARGIN * grow, side_y / KHDAYS_G3D_CULL_MARGIN * grow, grow};
+}
+
+unsigned frustum_past(const CullFrustum &f, float x, float y, float z, float w)
+{
+    // each a linear half-space (homogeneous: no division by w), so a box or a triangle whose corners all lie
+    // past one lies wholly past it; none meets the clip volume, whatever the sign of w (kx >= widen, ky and
+    // kz >= 1: a point within the volume has w >= 0 and then lies inside each)
+    return (x > f.kx * w ? 1u : 0u) | (x < -f.kx * w ? 2u : 0u) | (y > f.ky * w ? 4u : 0u) |
+           (y < -f.ky * w ? 8u : 0u) | (z + f.kz * w < 0.0F ? 16u : 0u);
+}
+
+unsigned box_frustum_past(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                          const std::array<float, 3> &high, const CullFrustum &f)
+{
+    unsigned past = 0x1fu;
+    for (std::size_t c = 0; c < 8 && past != 0; ++c) {
+        const auto p = point(s, {(c & 1) != 0 ? high[0] : low[0], (c & 2) != 0 ? high[1] : low[1],
+                                 (c & 4) != 0 ? high[2] : low[2]});
+        past &= frustum_past(f, proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
+                             proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
+                             proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14],
+                             proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15]);
+    }
+    return past;
+}
+
+unsigned mark_cells(const Mesh &mesh, const Mat &s, const Mat &proj, const CullFrustum &f,
+                    std::vector<unsigned char> &need, std::vector<unsigned char> &past,
+                    std::vector<unsigned char> *cell_left)
+{
+    unsigned left = 0;
+    need.assign(mesh.vertices.size(), 0);
+    past.assign(mesh.vertices.size(), 0);
+    if (cell_left != nullptr)
+        cell_left->assign(mesh.cells.size(), 0);
+    for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
+        const Mesh::Chunk &cell = mesh.cells[c];
+        const unsigned planes = box_frustum_past(s, proj, cell.low, cell.high, f);
+        const std::uint32_t *t = mesh.cell_triangles.data() + cell.first;
+        left += planes != 0 ? 1u : 0u;
+        if (cell_left != nullptr)
+            (*cell_left)[c] = planes != 0 ? 1 : 0;
+        for (std::uint32_t i = 0; i < cell.count; ++i)
+            for (std::uint32_t k = 0; k < 3; ++k) {
+                const std::uint32_t v = mesh.indices[static_cast<std::size_t>(t[i]) * 3 + k];
+                if (planes == 0)
+                    need[v] = 1;
+                else
+                    past[v] = static_cast<unsigned char>(past[v] | planes);
+            }
+    }
+    return left;
+}
+
+// cull_frustum: the planes a whole mesh lies past, under the joint boxes' skins as gpu_safe_box reads them (every
+// skinned vertex is a convex mix of points within its joints' transformed boxes, and a half-space is convex)
+static unsigned mesh_frustum_past(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned,
+                                  const Mat &proj, const CullFrustum &f)
+{
+    if (mesh.sky != 0)
+        return 0; // a sky's vertices are turned, not moved (skin_blend): its boxes say nothing of where it is
+    if (mesh.boxed)
+        return box_frustum_past(mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned, proj, mesh.box_low,
+                                mesh.box_high, f);
+    if (!mesh.weights_ok || mesh.joint_boxes.empty())
+        return 0;
+    unsigned past = 0x1fu;
+    for (const Mesh::JointBox &box : mesh.joint_boxes) {
+        past &= box_frustum_past(box.joint < skin.size() ? skin[box.joint] : unskinned, proj, box.low, box.high, f);
+        if (past == 0)
+            break;
+    }
+    return past;
+}
+
 static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
-                         float side_x, float side_y)
+                         float side_x, float side_y, bool guard)
 {
     if (!(side_x > 0.0F) || !(side_y > 0.0F))
         return false;
@@ -236,9 +361,10 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
             const float y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
             const float z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
             const float w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
-            if (!(std::fabs(x) <= side_x / 2.0F * w) || !(std::fabs(y) <= side_y / 2.0F * w) || !(z >= -w) ||
-                !(z <= 0.9999F * w))
-                return false; // also w <= 0: the inequalities cannot all hold behind the camera
+            // (a row behind the camera, w < 0: the inequalities cannot all hold there)
+            if (!(guard ? khdays_g3d_mod_skinned_guarded(x, y, z, w, side_x, side_y)
+                        : khdays_g3d_mod_skinned_inside(x, y, z, w, side_x, side_y)))
+                return false;
         }
         return true;
     };
@@ -264,6 +390,11 @@ extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: t
 static struct {
     unsigned model_draws, considered, held, unboxed, weights, no_sides, translucent, blended, sky, state, unsafe;
     unsigned sent, drew, triangles, refused, ref_args, ref_closed, ref_unreg, ref_batch, ref_arena, ref_memory;
+    unsigned left; /* meshes left out whole, past a side of the view (their boxes) */
+    unsigned partial, partial_rows, partial_polygons, partial_left; /* gpu_skin_partial's meshes and their
+                                                                     * triangles' split (kernel rows, CPU
+                                                                     * polygons, left out) */
+    unsigned chunks, chunks_left; /* gpu_skin_chunks: the split meshes' runs looked at, and left out by their boxes */
 } gpu_gates;
 
 static void gpu_gate_report(void)
@@ -273,13 +404,16 @@ static void gpu_gate_report(void)
     for (int twice = 0; twice < 2; ++twice) {
         void (*say)(const char *, ...) = twice == 0 ? khdays_log : log_present;
         say("models: gpu_skinning over %u model draws, %u mesh draws: held %u, no box %u, weights %u, "
-            "no view sides %u, translucent %u, blended %u, sky %u, draw state %u, safe box %u",
+            "no view sides %u, translucent %u, blended %u, sky %u, draw state %u, safe box %u, left out %u",
             t.model_draws, t.considered, t.held, t.unboxed, t.weights, t.no_sides, t.translucent, t.blended, t.sky,
-            t.state, t.unsafe);
+            t.state, t.unsafe, t.left);
         say("models: gpu_skinning sent %u (drew GPU rows: %u meshes, %u triangles), refused %u: args %u, closed %u, "
             "unregistered %u, no batch %u, arena %u, memory %u",
             t.sent, t.drew, t.triangles, t.refused, t.ref_args, t.ref_closed, t.ref_unreg, t.ref_batch, t.ref_arena,
             t.ref_memory);
+        say("models: gpu_skin_partial took %u mesh draws: %u triangles kernel rows, %u CPU polygons, %u left out; "
+            "chunks %u, %u left out by their boxes",
+            t.partial, t.partial_rows, t.partial_polygons, t.partial_left, t.chunks, t.chunks_left);
     }
     gpu_gates = {};
 }
@@ -585,51 +719,75 @@ static void draw_alike_key(std::vector<std::uint8_t> &key, const Model &m, const
     hold_bytes(key, &shadow_sprite, sizeof(shadow_sprite));
 }
 
+/* One neutral vertex's place after its joints: the weight blend of skin_vertices below, in one place. The
+ * translucent GPU-skinning key pass (draw() below) runs this alone for a mesh the kernel skins, and its
+ * rows must be bit for bit what the CPU's skin would write -- a triangle's backface rule (its det) and its
+ * Y sort keys are read from them, and the CPU's polygon's are read from skin_vertices' own. */
+static void skin_blend(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned,
+                       const khdays::assets::NeutralVertex &v, bool lit, std::array<float, 3> &p,
+                       std::array<float, 3> &nrm)
+{
+    p = {0, 0, 0};
+    nrm = {0, 0, 0};
+    float total = 0.0F;
+    for (int w = 0; w < 4; ++w) {
+        const float weight = v.weights[static_cast<std::size_t>(w)];
+        if (weight <= 0.0F)
+            continue;
+        const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
+        const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
+        // a sky stays around the camera: turned with the room, not moved
+        const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
+        for (int c = 0; c < 3; ++c)
+            p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
+        if (lit) {
+            const auto n = vec(s, v.normal);
+            for (int c = 0; c < 3; ++c)
+                nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
+        }
+        total += weight;
+    }
+    if (total <= 0.0F) {
+        p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
+        if (lit)
+            nrm = vec(unskinned, v.normal);
+    } else if (std::fabs(total - 1.0F) > 1e-4F) {
+        for (int c = 0; c < 3; ++c)
+            p[static_cast<std::size_t>(c)] /= total;
+    }
+}
+
+/* Its clip rows: the projection's four rows (models.cpp:489-492, skin.comp's own). Shared with the key
+ * pass for the same reason as skin_blend. */
+static void skin_clip(const Mat &proj, const std::array<float, 3> &p, KhdaysG3dClipVertex &o)
+{
+    o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
+    o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
+    o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
+    o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
+}
+
 /* The per-vertex skin, place and light of one mesh's vertices `from`..`to`: the contract the GPU skinning kernel
  * matches (docs/RENDERING.md, "GPU skinning") -- a neutral vertex and its skin matrices in, a clip-space vertex and
  * the view sides it lies past out. Split across the game's thread and its helper by khdays_split. Kept on the CPU as
  * the reference the kernel is checked against and the fallback for shadows, clip volumes and [graphics] gpu3d off. */
 static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const Mat &unskinned, const Mat &proj,
                           std::vector<KhdaysG3dClipVertex> &clip, std::vector<unsigned char> &clip_past, bool cull,
-                          float side_x, float side_y, const KhdaysG3dMaterial &material, bool lit,
+                          float side_x, float side_y, const CullFrustum *frustum, const KhdaysG3dMaterial &material,
+                          bool lit,
                           const float unlit_rgb[3], const std::array<float, 2> &offset, float tex_w, float tex_h,
                           std::size_t from, std::size_t to)
 {
     for (std::size_t i = from; i < to; ++i) {
         const auto &v = mesh.vertices[i];
         std::array<float, 3> p{0, 0, 0}, nrm{0, 0, 0};
-        float total = 0.0F;
-        for (int w = 0; w < 4; ++w) {
-            const float weight = v.weights[static_cast<std::size_t>(w)];
-            if (weight <= 0.0F)
-                continue;
-            const std::uint32_t jt = v.joints[static_cast<std::size_t>(w)];
-            const Mat &s = jt < skin.size() ? skin[jt] : unskinned;
-            // a sky stays around the camera: turned with the room, not moved
-            const auto q = mesh.sky != 0 ? vec(s, v.position) : point(s, v.position);
-            for (int c = 0; c < 3; ++c)
-                p[static_cast<std::size_t>(c)] += weight * q[static_cast<std::size_t>(c)];
-            if (lit) {
-                const auto n = vec(s, v.normal);
-                for (int c = 0; c < 3; ++c)
-                    nrm[static_cast<std::size_t>(c)] += weight * n[static_cast<std::size_t>(c)];
-            }
-            total += weight;
-        }
-        if (total <= 0.0F) {
-            p = mesh.sky != 0 ? vec(unskinned, v.position) : point(unskinned, v.position);
-            if (lit)
-                nrm = vec(unskinned, v.normal);
-        } else if (std::fabs(total - 1.0F) > 1e-4F) {
-            for (int c = 0; c < 3; ++c)
-                p[static_cast<std::size_t>(c)] /= total;
-        }
+        skin_blend(mesh, skin, unskinned, v, lit, p, nrm);
         KhdaysG3dClipVertex &o = clip[i];
-        o.x = proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12];
-        o.y = proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13];
-        o.z = proj[2] * p[0] + proj[6] * p[1] + proj[10] * p[2] + proj[14];
-        o.w = proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15];
-        clip_past[i] = cull ? static_cast<unsigned char>(past_sides(o.x, o.y, o.w, side_x, side_y)) : 0;
+        skin_clip(proj, p, o);
+        clip_past[i] = !cull ? 0
+                       : frustum != nullptr
+                           ? static_cast<unsigned char>(frustum_past(*frustum, o.x, o.y, o.z, o.w))
+                           : static_cast<unsigned char>(khdays_g3d_mod_past_sides(o.x, o.y, o.w, side_x, side_y));
         float rgb[3] = {unlit_rgb[0], unlit_rgb[1], unlit_rgb[2]};
         if (lit) {
             const float ln = length(nrm);
@@ -648,6 +806,34 @@ static void skin_vertices(const Mesh &mesh, const std::vector<Mat> &skin, const 
         o.t = (v.texcoord[1] + offset[1]) / tex_h * 1024.0F * 16.0F;
         o.a = mesh.vertex_alpha == VertexAlpha::blended ? static_cast<float>(v.color[3]) / 255.0F : 1.0F;
     }
+}
+
+// A mesh the GPU skins in part (khdays_g3d_mod_skinned_partial, gpu_skin_partial below): the full rows
+// its crossing triangles need, skinned lazily -- only the vertices those triangles use, once each --
+// by skin_vertices for one vertex, its own arithmetic, so the rows are bit for bit what the CPU's full
+// pass would write (the slim pass above has already placed every vertex's x/y/z/w).
+struct FullRows {
+    const Mesh *mesh;
+    const std::vector<Mat> *skin;
+    const Mat *unskinned, *proj;
+    bool lit;
+    const float *unlit_rgb;
+    const std::array<float, 2> *offset;
+    float tex_w, tex_h;
+    bool cull;
+    float side_x, side_y;
+    const CullFrustum *frustum; // cull_frustum's planes, nullptr off
+};
+static std::vector<std::uint8_t> full_row_done; // one byte a vertex: its full row is in `clip` already
+static void full_row_one(void *ctx, std::int32_t vertex)
+{
+    const auto i = static_cast<std::size_t>(vertex);
+    if (full_row_done[i])
+        return;
+    full_row_done[i] = 1;
+    const FullRows &f = *static_cast<const FullRows *>(ctx);
+    skin_vertices(*f.mesh, *f.skin, *f.unskinned, *f.proj, clip, clip_past, f.cull, f.side_x, f.side_y, f.frustum,
+                  material, f.lit, f.unlit_rgb, *f.offset, f.tex_w, f.tex_h, i, i + 1);
 }
 
 void draw(Model &m)
@@ -714,6 +900,14 @@ void draw(Model &m)
             node_results.erase(drawn_object);
     };
     if (first < 0) {
+        // no node of it was placed by the game's draw: nothing can be sent (the chest's case's other half)
+        if (tracing()) {
+            static std::string said;
+            if (said != m.name) {
+                said = m.name;
+                khdays_log("models: %s: the draw placed no node of it; nothing of it drawn", m.name.c_str());
+            }
+        }
         skipped();
         return;
     }
@@ -1291,6 +1485,9 @@ void draw(Model &m)
     float side_x = 0.0F, side_y = 0.0F;
     const int sides = khdays_g3d_mod_cull_sides(&side_x, &side_y);
     const bool cull = (khdays_host_graphics_flags() & KHDAYS_HOST_NO_CULLING) == 0 && sides != 0;
+    // cull_frustum: the view's true sides (plus kFrustumMargin) and its near plane instead of twice the sides
+    const CullFrustum planes = cull_frustum(side_x, side_y);
+    const CullFrustum *planes_on = cull && khdays_host_cull_frustum() != 0 ? &planes : nullptr;
     std::size_t left_out = 0;
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
@@ -1311,20 +1508,13 @@ void draw(Model &m)
             attr = (attr & ~(31u << 16)) | (31u << 16);
         // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's
         // pieces behind and beside the camera)
-        if (cull && mesh.boxed) {
+        if (cull && (mesh.boxed || planes_on != nullptr)) {
             const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
-            unsigned past = 0xfu;
-            for (std::size_t c = 0; c < 8 && past != 0; ++c) {
-                const auto p = point(s, {(c & 1) != 0 ? mesh.box_high[0] : mesh.box_low[0],
-                                         (c & 2) != 0 ? mesh.box_high[1] : mesh.box_low[1],
-                                         (c & 4) != 0 ? mesh.box_high[2] : mesh.box_low[2]});
-                past &= past_sides(proj[0] * p[0] + proj[4] * p[1] + proj[8] * p[2] + proj[12],
-                                   proj[1] * p[0] + proj[5] * p[1] + proj[9] * p[2] + proj[13],
-                                   proj[3] * p[0] + proj[7] * p[1] + proj[11] * p[2] + proj[15], side_x, side_y);
-            }
-            if (past != 0) {
+            if (planes_on != nullptr ? mesh_frustum_past(mesh, skin, unskinned, proj, planes) != 0
+                                     : box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x, side_y) != 0) {
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
+                ++gpu_gates.left;
                 continue;
             }
         }
@@ -1340,8 +1530,8 @@ void draw(Model &m)
         }
         // each vertex alone (its skin, place and light): the pieces split with the game's helper thread
         const auto place = [&](std::size_t from, std::size_t to) {
-            skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, material, lit, unlit_rgb,
-                          offset, tex_w, tex_h, from, to);
+            skin_vertices(mesh, skin, unskinned, proj, clip, clip_past, cull, side_x, side_y, planes_on, material, lit,
+                          unlit_rgb, offset, tex_w, tex_h, from, to);
         };
         // GPU skinning (host.h): a mesh whose state needs no CPU row (g3d.h khdays_g3d_mod_skinned_ok) and
         // whose every vertex's place is inside the safe box (gpu_safe_box: the kernel's finished rows are
@@ -1355,13 +1545,42 @@ void draw(Model &m)
         // keeps no draw whose records name kernel rows -- they would outlive their batch), so the draw
         // reaches here all the same
         const bool translucent = picture.translucent || mesh.vertex_alpha == VertexAlpha::blended;
-        const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky);
+        // a translucent mesh skins here too while [graphics] gpu_skin_translucent is on: its Y sort keys
+        // come from the slim CPU pass below (khdays_g3d_mod_skinned_keys), everything else from the
+        // kernel. Not while the character shadows capture (character_shadow.c): a CPU polygon of theirs
+        // can be drawn on by a shadow and a skinned record cannot (it has no positions), so those meshes
+        // keep the CPU's records and their shadows whatever the flag says
+        const int translucent_ok = khdays_host_gpu_skin_translucent() && !khdays_shadow_capturing();
+        const bool state = khdays_g3d_mod_skinned_ok(attr, translucent, mesh.sky, translucent_ok);
+        // the keys a translucent record sorts by must exist at record time (the sort runs at
+        // SwapBuffers, before the kernel has run): the slim pass computes them from the blend's position
+        // and the projection alone, exactly skin_vertices' arithmetic (skin_blend and skin_clip are its
+        // own steps)
+        const bool keys_needed = khdays_g3d_mod_translucent(attr, translucent ? 1 : 0);
         // gpu_safe_box is only asked when the mesh has a box (its one-joint box or its joint boxes) and
         // view sides (their meaning depends on both); gpu_wants folds the gates in gpu_gate_tally's order
         const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
+        // gpu_skin_guard: an opaque mesh in front of the camera within the guard band goes whole
+        const bool guard = gpu_mode == 1 && khdays_host_gpu_skin_guard() != 0 && !keys_needed;
         const bool safe =
-            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y);
+            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard);
         const bool gpu_wants = gpu_mode != 0 && safe;
+        // gpu_skin_partial (settings.ini): a mesh that fails only the safe box still goes to the kernel
+        // (host.h khdays_host_gpu_skin_partial). Per triangle (khdays_g3d_mod_skinned_partial): one
+        // whose corners all lie inside the safe box records the kernel's rows as the whole mesh's path
+        // does, one crossing a side, the near plane or MOD_FAR takes the CPU's full path alone (its
+        // vertices' full rows skinned lazily, finish_mod_polygon clips it exactly as before) and one
+        // wholly past a side of the view is left out as before -- the same polygons, order, keys and
+        // ordinal places as the CPU path. Off, and with validate (2), the mesh skins on the CPU as
+        // always
+        const bool partial_wants =
+            gpu_mode == 1 && khdays_host_gpu_skin_partial() != 0 && !safe && has_box && sides != 0 && state;
+        const bool wants = gpu_wants || partial_wants;
+        // the kernel's draw_attr: the material's cull bits plus the trust bit (0x100) while the CPU
+        // applies the backface rule itself (keys_needed, or a mesh split per triangle: its record set
+        // must be the CPU's det's alone): the kernel then never degenerates rows (skin.comp's
+        // backface_culled)
+        const uint32_t draw_attr = attr | ((keys_needed || partial_wants) ? 0x100u : 0u);
         const auto send = [&](const void *reference) -> std::int32_t {
             KhdaysG3dLights lights;
             float viewport[4];
@@ -1372,11 +1591,96 @@ void draw(Model &m)
                                         lit ? 1 : 0, cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
                                         mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb, reference,
                                         static_cast<int32_t>(mesh.vertices.size()),
-                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, attr);
+                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, draw_attr);
         };
+        // cull_frustum: the mesh's place-grouped cells tested before the kernel is asked: every cell past a plane
+        // leaves the whole mesh out (no rows skinned, no triangle drawn), and a cell past one is not drawn from
+        // the kernel's rows (the whole mesh's records below) nor are its corners placed (the partial path's)
+        static std::vector<unsigned char> chunk_need, chunk_past, cell_left;
+        const bool celled = planes_on != nullptr && wants && !validate && !mesh.cells.empty();
+        if (celled) {
+            const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+            const unsigned cells_left = mark_cells(mesh, s, proj, planes, chunk_need, chunk_past, &cell_left);
+            gpu_gates.chunks_left += cells_left;
+            gpu_gates.chunks += static_cast<unsigned>(mesh.cells.size());
+            if (cells_left == mesh.cells.size()) {
+                khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
+                ++left_out;
+                ++gpu_gates.left;
+                continue;
+            }
+        }
         std::int32_t gpu_rows = 0, sent_rows = 0;
-        if (gpu_wants && !validate)
+        if (wants && !validate)
             sent_rows = gpu_rows = send(nullptr);
+        if (gpu_rows > 0 && partial_wants) {
+            /* the mesh split per triangle (khdays_g3d_mod_skinned_partial). The slim pass first: every
+             * vertex's blend position and projection (the key pass's own skin_blend and skin_clip, bit
+             * for bit skin_vertices') and the view sides it lies past -- the classification reads these.
+             * The full rows come after, lazily: only the vertices the crossing triangles use
+             * (full_row_one), so a room piece crossing the screen edge pays for its edge alone */
+            const unsigned long long sk_at = khdays_phase_start();
+            // gpu_skin_chunks: a run of triangles whose box lies wholly past a side is left out before its
+            // corners are placed. A corner only such runs use takes the sides their boxes lie past (each is
+            // a side it truly lies past: it is inside those boxes), so its triangles are still classified
+            // wholly past a side, with the same skips and ordinal places, and its slim row is never read
+            const bool chunked =
+                celled || (cull && mesh.boxed && !mesh.chunks.empty() && khdays_host_gpu_skin_chunks() != 0);
+            if (chunked && !celled) {
+                const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
+                gpu_gates.chunks_left += mark_chunks(mesh, s, proj, side_x, side_y, chunk_need, chunk_past);
+                gpu_gates.chunks += static_cast<unsigned>(mesh.chunks.size());
+            }
+            // each vertex alone: split with the game's helper thread, as the CPU path's place
+            const auto slim_past = [&](std::size_t from, std::size_t to) {
+                for (std::size_t i = from; i < to; ++i) {
+                    if (chunked && chunk_need[i] == 0) {
+                        clip_past[i] = chunk_past[i];
+                        continue;
+                    }
+                    std::array<float, 3> p{}, nrm{};
+                    skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
+                    skin_clip(proj, p, clip[i]);
+                    clip_past[i] = !cull ? 0
+                                   : planes_on != nullptr
+                                       ? static_cast<unsigned char>(
+                                             frustum_past(planes, clip[i].x, clip[i].y, clip[i].z, clip[i].w))
+                                       : static_cast<unsigned char>(khdays_g3d_mod_past_sides(
+                                             clip[i].x, clip[i].y, clip[i].w, side_x, side_y));
+                }
+            };
+            khdays_split(
+                [](void *ctx, int from, int to) {
+                    (*static_cast<decltype(slim_past) *>(ctx))(static_cast<std::size_t>(from),
+                                                               static_cast<std::size_t>(to));
+                },
+                const_cast<void *>(static_cast<const void *>(&slim_past)), static_cast<int>(mesh.vertices.size()),
+                256);
+            static std::vector<std::uint32_t> tri_attrs; // triangle_attr's per triangle, 0 left out
+            tri_attrs.resize(mesh.indices.size() / 3);
+            for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+                std::uint32_t tri_attr;
+                tri_attrs[t / 3] = triangle_attr(mesh, t, attr, tri_attr) ? tri_attr : 0u;
+            }
+            full_row_done.assign(mesh.vertices.size(), 0);
+            const FullRows full{&mesh,   &skin,    &unskinned, &proj,      lit,
+                                unlit_rgb, &offset, tex_w,     tex_h,      cull,
+                                side_x,   side_y,  planes_on};
+            KhdaysG3dModPartial made{};
+            khdays_g3d_mod_skinned_partial(clip.data(), clip_past.data(), mesh.indices.data(), tri_attrs.data(),
+                                           static_cast<std::int32_t>(mesh.indices.size() / 3), gpu_rows, side_x,
+                                           side_y, attr, tex, picture.replacement, translucent ? 1 : 0, mesh.sky,
+                                           guard ? 1 : 0, full_row_one, const_cast<FullRows *>(&full), &made);
+            khdays_phase_end(KHDAYS_PHASE_SK_PARTIAL, sk_at);
+            ++gpu_gates.partial;
+            gpu_gates.partial_rows += static_cast<unsigned>(made.rows);
+            gpu_gates.partial_polygons += static_cast<unsigned>(made.polygons);
+            gpu_gates.partial_left += static_cast<unsigned>(made.left);
+            gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
+                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, wants, sent_rows,
+                           static_cast<unsigned>(made.rows));
+            continue;
+        }
         if (gpu_rows > 0) {
             // every 300th draw the CPU's skin+clip runs once more beside the kernel's, timed and thrown
             // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs
@@ -1391,17 +1695,68 @@ void draw(Model &m)
             // each drawn triangle its three rows at the request's base (3 a triangle), one record each --
             // the ordinals the CPU's khdays_g3d_mod_polygon would take, and none for the ones
             // triangle_attr leaves out (a wanted mesh's vertices all lie inside the safe box, so none is
-            // past a view side: no khdays_g3d_mod_skip breaks the ordinals either)
+            // past a view side: no khdays_g3d_mod_skip breaks the ordinals but the backface rule's below)
             unsigned drawn = 0;
+            const unsigned long long sk_at = khdays_phase_start();
+            if (keys_needed) {
+                /* the slim pass: the blend's position and the projection only -- skin_vertices does
+                 * these and the normals, light, colours and texcoords besides. Bit for bit its rows'
+                 * x/y/z/w (the same skin_blend and skin_clip), so a triangle's det and Y keys come out
+                 * exactly as its CPU polygon's would (khdays_g3d_mod_skinned_keys shares the arithmetic) */
+                const auto slim = [&](std::size_t from, std::size_t to) {
+                    for (std::size_t i = from; i < to; ++i) {
+                        std::array<float, 3> p{}, nrm{};
+                        skin_blend(mesh, skin, unskinned, mesh.vertices[i], false, p, nrm);
+                        skin_clip(proj, p, clip[i]);
+                    }
+                };
+                khdays_split(
+                    [](void *ctx, int from, int to) {
+                        (*static_cast<decltype(slim) *>(ctx))(static_cast<std::size_t>(from),
+                                                              static_cast<std::size_t>(to));
+                    },
+                    const_cast<void *>(static_cast<const void *>(&slim)), static_cast<int>(mesh.vertices.size()),
+                    256);
+            }
+            // cull_frustum: a triangle of a cell past a plane (its corners all past it, so the CPU's path would
+            // leave it out too) takes its place in the ordinal stream and no record
+            static std::vector<unsigned char> cell_out;
+            if (celled) {
+                cell_out.assign(mesh.indices.size() / 3, 0);
+                for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
+                    if (cell_left[c] == 0)
+                        continue;
+                    const std::uint32_t *tri = mesh.cell_triangles.data() + mesh.cells[c].first;
+                    for (std::uint32_t i = 0; i < mesh.cells[c].count; ++i)
+                        cell_out[tri[i]] = 1;
+                }
+            }
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
                 if (!triangle_attr(mesh, t, attr, tri_attr))
                     continue;
-                if (!khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
-                                            picture.replacement))
+                if (celled && cell_out[t / 3] != 0) {
+                    khdays_g3d_mod_skip(tri_attr, 1);
+                    continue;
+                }
+                float ymin = 0.0f, ymax = 192.0f;
+                if (keys_needed) {
+                    const KhdaysG3dClipVertex corner[3] = {clip[mesh.indices[t]], clip[mesh.indices[t + 1]],
+                                                           clip[mesh.indices[t + 2]]};
+                    if (!khdays_g3d_mod_skinned_keys(corner, tri_attr, &ymin, &ymax)) {
+                        // the CPU's finish would leave it out (its backface rule): no record, but its
+                        // place in the ordinal stream kept, exactly as the CPU path would leave it
+                        khdays_g3d_mod_skip(tri_attr, 1);
+                        continue;
+                    }
+                }
+                const int rec = khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
+                                                       picture.replacement, translucent ? 1 : 0, ymin, ymax);
+                if (rec < 0)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
-                ++drawn;
+                drawn += rec > 0 ? 1u : 0u;
             }
+            khdays_phase_end(KHDAYS_PHASE_SK_RECORDS, sk_at);
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
                            sent_rows, drawn);
@@ -1409,6 +1764,7 @@ void draw(Model &m)
         }
         /* gpu_rows <= 0 here (the GPU path continued above): the CPU skins -- as always, or as the
          * reference validate sends to the kernel beside it */
+        const unsigned long long sk_cpu_at = khdays_phase_start();
         khdays_split(
             [](void *ctx, int from, int to) {
                 (*static_cast<decltype(place) *>(ctx))(static_cast<std::size_t>(from), static_cast<std::size_t>(to));
@@ -1468,10 +1824,11 @@ void draw(Model &m)
         }
         if (past_view != 0)
             khdays_g3d_mod_skip(attr, past_view);
+        khdays_phase_end(KHDAYS_PHASE_SK_CPU, sk_cpu_at);
         if (gpu_mode != 0)
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
-                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,
-                           sent_rows, 0);
+                           mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, wants, sent_rows,
+                           0);
     }
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,
@@ -1493,23 +1850,6 @@ void draw(Model &m)
         }
         held_draw->valid = khdays_g3d_replay_take(&held_draw->replay);
     }
-}
-
-// Whether `path` (a mod's model replacing `name`, `mi/wd/wd_<code>#<member>/mdl/<model>`)
-// is in the mod that also replaces the world's archive (`files/mi/wd/wd_<code>`).
-bool room_of_replaced_world(const std::string &name, const char *path)
-{
-    const auto hash = name.find('#');
-    if (name.rfind("mi/wd/wd_", 0) != 0 || hash == std::string::npos)
-        return false;
-    char archive[260];
-    if (!khdays_mods_find(("files/" + name.substr(0, hash)).c_str(), archive, sizeof(archive)))
-        return false;
-    // mods/<Mod>/files/mi/wd/wd_<code>: the mod is four folders up
-    const std::filesystem::path mod = u8(archive).parent_path().parent_path().parent_path().parent_path();
-    std::error_code ec;
-    return std::filesystem::equivalent(mod / "graphics" / (u8(name).string() + u8(path).extension().string()), u8(path),
-                                       ec);
 }
 
 // The joint animations `render_obj` plays: NNSG3dRenderObj anmJnt (+0x10), each NNSG3dAnmObj's
@@ -1592,6 +1932,8 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         drawn_lately[KHDAYS_REF(render_obj)] = khdays_events_vblank_count();
     if (depth == 0) {
         forget_gone(khdays_events_vblank_count());
+        room_preload_poll(); /* a world's rooms built ahead (room_preload.cpp): the one finished kept, the
+                                 next queued one started while the worker is otherwise idle */
         begun_object = render_obj;
         khdays_g3d_draw_begin(resource); /* the polygons' key */
         lit = khdays_kh2_enemies_light(light_room, light_objects) != 0;
@@ -1680,6 +2022,9 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     char key[160];
     std::snprintf(key, sizeof(key), "%s@%x", file, offset);
     auto it = models.find(key);
+    if (it != models.end() && it->second != nullptr) {
+        room_preload_found(key, *it->second); /* a room built ahead, hit (room_preload.cpp) */
+    }
     if (it == models.end()) {
         char name[160], relative[200], path[260];
         std::unique_ptr<Model> loaded;
@@ -1702,11 +2047,46 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) {
                 std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
                 if (khdays_mods_find(relative, path, sizeof(path))) {
-                    if (!load_ahead(key, name, path, file, offset, loaded)) {
-                        importing = true;
-                        break;
+                    const bool replaced_world_room = room_of_replaced_world(name, path);
+                    /* room_early: the world's enumeration (a few file checks a room) after the game's own
+                     * build has started, not ahead of it */
+                    const bool begin_after = room_early_on();
+                    if (replaced_world_room) {
+                        /* this room's world replaced by the same mod: the game's own ask -- its other
+                         * rooms are built ahead from here (room_preload.cpp), once a world */
+                        room_preload_wanted(key);
+                        if (!begin_after)
+                            room_preload_begin(name, path, key);
                     }
-                    if (loaded && room_of_replaced_world(name, path)) {
+                    const bool ready = load_ahead(key, name, path, file, offset, loaded);
+                    if (replaced_world_room && begin_after)
+                        room_preload_begin(name, path, key);
+                    if (!ready) {
+#ifdef KHDAYS_SWITCH
+                        if (khdays_switch_room_wait() && replaced_world_room) {
+                            // the replaced archive's own room is a stand-in (grey slabs, 8 Dec: TT's scenes
+                            // opened on them for the 1.8-3.6 s a room takes): the game's time held meanwhile
+                            const auto began = std::chrono::steady_clock::now();
+                            khdays_clock_hold(KHDAYS_HOLD_MODEL, 1);
+                            khdays_switch_load_boost_enter("room_wait"); /* the frame waits on this build */
+                            while (!load_ahead(key, name, path, file, offset, loaded)) {
+                                usleep(2000);
+                                khdays_switch_load_boost_poll();
+                            }
+                            khdays_switch_load_boost_leave();
+                            khdays_clock_hold(KHDAYS_HOLD_MODEL, 0);
+                            khdays_log("models: %s waited for (room_wait), %.0f ms", name,
+                                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                                 began)
+                                           .count());
+                        } else
+#endif
+                        {
+                            importing = true;
+                            break;
+                        }
+                    }
+                    if (loaded && replaced_world_room) {
                         loaded->room = true;
                         khdays_log(
                             "models: %s drawn from %s, its world replaced by the same mod (with HD graphics on or off)",
@@ -2069,7 +2449,17 @@ extern "C" void khdays_models_draw_end(void)
     // number moves with every effect's
     if (active != nullptr && shapes > 0) {
         draw(*active);
-    } else if (active == nullptr) {
+    } else if (active != nullptr) {
+        // a draw it claimed that sent no shape lists: the game's own is hidden, so nothing of it shows (the
+        // chest's case: a one-line trace names the models it happens to; the draw's path, not the model, is it)
+        if (tracing()) {
+            static std::string said;
+            if (said != active->name) {
+                said = active->name;
+                khdays_log("models: %s: claimed a draw that sent no shapes; nothing drawn", active->name.c_str());
+            }
+        }
+    } else {
         node_results.erase(begun_object); /* drawn as the game's: what is attached to it reads the game's nodes */
     }
     khdays_g3d_draw_end();

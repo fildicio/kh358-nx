@@ -26,867 +26,876 @@ void main()
 {
     do
     {
-        uint _1937 = gl_GlobalInvocationID.y * 32u;
+        uint _1949 = gl_GlobalInvocationID.y * 32u;
         if (gl_GlobalInvocationID.y >= stage_1._data[0])
         {
             break;
         }
-        if (gl_GlobalInvocationID.x >= stage_1._data[int((_1937 + 56u) >> uint(2))])
+        if (gl_GlobalInvocationID.x >= stage_1._data[int((_1949 + 56u) >> uint(2))])
         {
             break;
         }
-        int _1961 = int((_1937 + 44u) >> uint(2));
-        uint _1963 = stage_1._data[_1961];
-        int _1967 = int((_1937 + 40u) >> uint(2));
-        vec2 _1986 = vec2(uintBitsToFloat(stage_1._data[int((_1963 + 476u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1963 + 480u) >> uint(2))]));
-        uint _1993 = stage_1._data[int((_1963 + 484u) >> uint(2))];
-        float _1994 = uintBitsToFloat(_1993);
-        uint _2001 = stage_1._data[int((_1963 + 488u) >> uint(2))];
-        float _2002 = uintBitsToFloat(_2001);
-        int _2007 = int((_1963 + 492u) >> uint(2));
-        int _2014 = int((_1963 + 500u) >> uint(2));
-        int _2021 = int((_1963 + 504u) >> uint(2));
-        uint _2023 = stage_1._data[_2021];
-        vec3 _2218 = vec3(uintBitsToFloat(stage_1._data[int((_1963 + 508u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1963 + 512u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1963 + 516u) >> uint(2))]));
-        int _2032 = int((_1937 + 60u) >> uint(2));
-        uint _2041 = stage_1._data[int((_1963 + 528u) >> uint(2))];
-        uint _2049 = stage_1._data[int((_1963 + 532u) >> uint(2))];
-        uint _2057 = stage_1._data[int((_1963 + 536u) >> uint(2))];
-        uint _2065 = stage_1._data[int((_1963 + 540u) >> uint(2))];
-        vec4 _2067 = vec4(uintBitsToFloat(_2041), uintBitsToFloat(_2049), uintBitsToFloat(_2057), uintBitsToFloat(_2065));
-        int _2072 = int((_1963 + 544u) >> uint(2));
-        uint _2074 = stage_1._data[_2072];
-        uint _2083 = stage_1._data[int((_1937 + 36u) >> uint(2))] + (gl_GlobalInvocationID.x * 12u);
-        int _2086 = int((32u + _1937) >> uint(2));
-        uint _2226 = stage_1._data[_2086] + (neutral_1._data[int(_2083 >> uint(2))] * 68u);
-        vec3 _2247 = vec3(uintBitsToFloat(neutral_1._data[int(_2226 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 8u) >> uint(2))]));
-        vec3 _2317 = vec3(uintBitsToFloat(neutral_1._data[int((_2226 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 32u) >> uint(2))]));
-        uint _2381 = stage_1._data[_2086] + (neutral_1._data[int((_2083 + 4u) >> uint(2))] * 68u);
-        vec3 _2402 = vec3(uintBitsToFloat(neutral_1._data[int(_2381 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 8u) >> uint(2))]));
-        vec3 _2472 = vec3(uintBitsToFloat(neutral_1._data[int((_2381 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 32u) >> uint(2))]));
-        uint _2536 = stage_1._data[_2086] + (neutral_1._data[int((_2083 + 8u) >> uint(2))] * 68u);
-        vec3 _2557 = vec3(uintBitsToFloat(neutral_1._data[int(_2536 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 8u) >> uint(2))]));
-        vec3 _2627 = vec3(uintBitsToFloat(neutral_1._data[int((_2536 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 32u) >> uint(2))]));
-        vec2 _15088 = vec2(uintBitsToFloat(neutral_1._data[int((_2226 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 16u) >> uint(2))]));
-        vec4 _15089 = vec4(float(neutral_1._data[int((_2226 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2226 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2226 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2226 + 20u) >> uint(2))] >> uint(24)) & 255u));
-        uvec4 _15091 = uvec4(neutral_1._data[int((_2226 + 36u) >> uint(2))], neutral_1._data[int((_2226 + 40u) >> uint(2))], neutral_1._data[int((_2226 + 44u) >> uint(2))], neutral_1._data[int((_2226 + 48u) >> uint(2))]);
-        vec4 _15092 = vec4(uintBitsToFloat(neutral_1._data[int((_2226 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2226 + 64u) >> uint(2))]));
-        vec2 _15108 = _1986;
-        vec3 _2684 = vec3(0.0);
-        float _15659;
-        vec3 _15662;
-        _15662 = vec3(0.0);
-        _15659 = 0.0;
-        float _15797;
-        vec3 _15798;
-        for (int _15658 = 0; _15658 < 4; _15662 = _15798, _15659 = _15797, _15658++)
+        int _1973 = int((_1949 + 44u) >> uint(2));
+        uint _1975 = stage_1._data[_1973];
+        int _1979 = int((_1949 + 40u) >> uint(2));
+        vec2 _1998 = vec2(uintBitsToFloat(stage_1._data[int((_1975 + 476u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1975 + 480u) >> uint(2))]));
+        uint _2005 = stage_1._data[int((_1975 + 484u) >> uint(2))];
+        float _2006 = uintBitsToFloat(_2005);
+        uint _2013 = stage_1._data[int((_1975 + 488u) >> uint(2))];
+        float _2014 = uintBitsToFloat(_2013);
+        int _2019 = int((_1975 + 492u) >> uint(2));
+        int _2026 = int((_1975 + 500u) >> uint(2));
+        int _2033 = int((_1975 + 504u) >> uint(2));
+        uint _2035 = stage_1._data[_2033];
+        vec3 _2230 = vec3(uintBitsToFloat(stage_1._data[int((_1975 + 508u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1975 + 512u) >> uint(2))]), uintBitsToFloat(stage_1._data[int((_1975 + 516u) >> uint(2))]));
+        int _2044 = int((_1949 + 60u) >> uint(2));
+        uint _2053 = stage_1._data[int((_1975 + 528u) >> uint(2))];
+        uint _2061 = stage_1._data[int((_1975 + 532u) >> uint(2))];
+        uint _2069 = stage_1._data[int((_1975 + 536u) >> uint(2))];
+        uint _2077 = stage_1._data[int((_1975 + 540u) >> uint(2))];
+        vec4 _2079 = vec4(uintBitsToFloat(_2053), uintBitsToFloat(_2061), uintBitsToFloat(_2069), uintBitsToFloat(_2077));
+        int _2084 = int((_1975 + 544u) >> uint(2));
+        uint _2095 = stage_1._data[int((_1949 + 36u) >> uint(2))] + (gl_GlobalInvocationID.x * 12u);
+        int _2098 = int((32u + _1949) >> uint(2));
+        uint _2238 = stage_1._data[_2098] + (neutral_1._data[int(_2095 >> uint(2))] * 68u);
+        vec3 _2259 = vec3(uintBitsToFloat(neutral_1._data[int(_2238 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 8u) >> uint(2))]));
+        vec3 _2329 = vec3(uintBitsToFloat(neutral_1._data[int((_2238 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 32u) >> uint(2))]));
+        uint _2393 = stage_1._data[_2098] + (neutral_1._data[int((_2095 + 4u) >> uint(2))] * 68u);
+        vec3 _2414 = vec3(uintBitsToFloat(neutral_1._data[int(_2393 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 8u) >> uint(2))]));
+        vec3 _2484 = vec3(uintBitsToFloat(neutral_1._data[int((_2393 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 32u) >> uint(2))]));
+        uint _2548 = stage_1._data[_2098] + (neutral_1._data[int((_2095 + 8u) >> uint(2))] * 68u);
+        vec3 _2569 = vec3(uintBitsToFloat(neutral_1._data[int(_2548 >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 4u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 8u) >> uint(2))]));
+        vec3 _2639 = vec3(uintBitsToFloat(neutral_1._data[int((_2548 + 24u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 28u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 32u) >> uint(2))]));
+        vec2 _15110 = vec2(uintBitsToFloat(neutral_1._data[int((_2238 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 16u) >> uint(2))]));
+        vec4 _15111 = vec4(float(neutral_1._data[int((_2238 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2238 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2238 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2238 + 20u) >> uint(2))] >> uint(24)) & 255u));
+        uvec4 _15113 = uvec4(neutral_1._data[int((_2238 + 36u) >> uint(2))], neutral_1._data[int((_2238 + 40u) >> uint(2))], neutral_1._data[int((_2238 + 44u) >> uint(2))], neutral_1._data[int((_2238 + 48u) >> uint(2))]);
+        vec4 _15114 = vec4(uintBitsToFloat(neutral_1._data[int((_2238 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2238 + 64u) >> uint(2))]));
+        vec2 _15130 = _1998;
+        vec3 _2696 = vec3(0.0);
+        float _15681;
+        vec3 _15684;
+        _15684 = vec3(0.0);
+        _15681 = 0.0;
+        float _15820;
+        vec3 _15821;
+        for (int _15680 = 0; _15680 < 4; _15684 = _15821, _15681 = _15820, _15680++)
         {
-            if (_15092[_15658] <= 0.0)
+            if (_15114[_15680] <= 0.0)
             {
-                _15798 = _15662;
-                _15797 = _15659;
+                _15821 = _15684;
+                _15820 = _15681;
                 continue;
             }
-            vec3 _2692 = _2247;
-            vec3 _2695 = _2247;
-            vec3 _3537 = vec3((((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15091[_15658] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2695.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2695.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2695.z)) + ((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2695.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2695.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2695.z)) + ((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2695.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2695.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2695.z)) + ((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _2750 = mix(_3537, vec3(((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15091[_15658] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2692.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2692.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2692.z), ((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2692.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2692.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2692.z), ((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2692.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2692.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2692.z)), bvec3(stage_1._data[_2014] != 0u));
-            _2684 += (_2750 * _15092[_15658]);
-            vec3 _15799;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _2704 = _2259;
+            vec3 _2707 = _2259;
+            vec3 _3549 = vec3((((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15113[_15680] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2707.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2707.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2707.z)) + ((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2707.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2707.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2707.z)) + ((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2707.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2707.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2707.z)) + ((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _2762 = mix(_3549, vec3(((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15113[_15680] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2704.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2704.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2704.z), ((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2704.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2704.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2704.z), ((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2704.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2704.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2704.z)), bvec3(stage_1._data[_2026] != 0u));
+            _2696 += (_2762 * _15114[_15680]);
+            vec3 _15822;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _2699 = _2317;
-                vec3 _2767 = vec3(((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15091[_15658] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2699.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2699.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2699.z), ((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2699.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2699.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2699.z), ((((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2699.x) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2699.y)) + (((_15091[_15658] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15091[_15658] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2699.z)) * _15092[_15658];
-                _15799 = _15662 + _2767;
+                vec3 _2711 = _2329;
+                vec3 _2779 = vec3(((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15113[_15680] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2711.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2711.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2711.z), ((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2711.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2711.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2711.z), ((((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2711.x) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2711.y)) + (((_15113[_15680] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15113[_15680] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2711.z)) * _15114[_15680];
+                _15822 = _15684 + _2779;
             }
             else
             {
-                _15799 = _15662;
+                _15822 = _15684;
             }
-            _15798 = _15799;
-            _15797 = _15659 + _15092[_15658];
+            _15821 = _15822;
+            _15820 = _15681 + _15114[_15680];
         }
-        vec3 _15660;
-        if (_15659 <= 0.0)
+        vec3 _15682;
+        if (_15681 <= 0.0)
         {
-            vec3 _2703 = _2247;
-            vec3 _2706 = _2247;
-            vec3 _4698 = vec3((((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2706.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2706.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2706.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2706.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2706.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2706.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2706.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2706.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2706.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _2797 = mix(_4698, vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2703.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2703.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2703.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2703.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2703.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2703.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2703.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2703.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2703.z)), bvec3(stage_1._data[_2014] != 0u));
-            _2684 = _2797;
-            vec3 _15661;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _2715 = _2259;
+            vec3 _2718 = _2259;
+            vec3 _4710 = vec3((((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2718.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2718.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2718.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2718.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2718.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2718.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2718.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2718.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2718.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _2809 = mix(_4710, vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2715.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2715.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2715.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2715.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2715.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2715.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2715.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2715.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2715.z)), bvec3(stage_1._data[_2026] != 0u));
+            _2696 = _2809;
+            vec3 _15683;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _2709 = _2317;
-                _15661 = vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _2709.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _2709.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _2709.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _2709.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _2709.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _2709.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _2709.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _2709.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _2709.z));
+                vec3 _2721 = _2329;
+                _15683 = vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _2721.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _2721.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _2721.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _2721.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _2721.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _2721.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _2721.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _2721.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _2721.z));
             }
             else
             {
-                _15661 = _15662;
+                _15683 = _15684;
             }
-            _15660 = _15661;
+            _15682 = _15683;
         }
         else
         {
-            if (abs(_15659 - 1.0) > 9.9999997473787516355514526367188e-05)
+            if (abs(_15681 - 1.0) > 9.9999997473787516355514526367188e-05)
             {
-                _2684 /= vec3(_15659);
+                _2696 /= vec3(_15681);
             }
-            _15660 = _15662;
+            _15682 = _15684;
         }
-        uint _2826 = stage_1._data[int((_1963 + 64u) >> uint(2))];
-        uint _2837 = stage_1._data[int((_1963 + 80u) >> uint(2))];
-        uint _2849 = stage_1._data[int((_1963 + 96u) >> uint(2))];
-        uint _2861 = stage_1._data[int((_1963 + 112u) >> uint(2))];
-        float _2863 = (((uintBitsToFloat(_2826) * _2684.x) + (uintBitsToFloat(_2837) * _2684.y)) + (uintBitsToFloat(_2849) * _2684.z)) + uintBitsToFloat(_2861);
-        uint _2871 = stage_1._data[int((_1963 + 68u) >> uint(2))];
-        uint _2882 = stage_1._data[int((_1963 + 84u) >> uint(2))];
-        uint _2894 = stage_1._data[int((_1963 + 100u) >> uint(2))];
-        uint _2906 = stage_1._data[int((_1963 + 116u) >> uint(2))];
-        float _2908 = (((uintBitsToFloat(_2871) * _2684.x) + (uintBitsToFloat(_2882) * _2684.y)) + (uintBitsToFloat(_2894) * _2684.z)) + uintBitsToFloat(_2906);
-        uint _2916 = stage_1._data[int((_1963 + 72u) >> uint(2))];
-        uint _2927 = stage_1._data[int((_1963 + 88u) >> uint(2))];
-        uint _2939 = stage_1._data[int((_1963 + 104u) >> uint(2))];
-        uint _2951 = stage_1._data[int((_1963 + 120u) >> uint(2))];
-        float _2953 = (((uintBitsToFloat(_2916) * _2684.x) + (uintBitsToFloat(_2927) * _2684.y)) + (uintBitsToFloat(_2939) * _2684.z)) + uintBitsToFloat(_2951);
-        uint _2961 = stage_1._data[int((_1963 + 76u) >> uint(2))];
-        uint _2972 = stage_1._data[int((_1963 + 92u) >> uint(2))];
-        uint _2984 = stage_1._data[int((_1963 + 108u) >> uint(2))];
-        uint _2996 = stage_1._data[int((_1963 + 124u) >> uint(2))];
-        float _2998 = (((uintBitsToFloat(_2961) * _2684.x) + (uintBitsToFloat(_2972) * _2684.y)) + (uintBitsToFloat(_2984) * _2684.z)) + uintBitsToFloat(_2996);
-        vec3 _2711 = _2218;
-        if (stage_1._data[_2007] != 0u)
+        uint _2838 = stage_1._data[int((_1975 + 64u) >> uint(2))];
+        uint _2849 = stage_1._data[int((_1975 + 80u) >> uint(2))];
+        uint _2861 = stage_1._data[int((_1975 + 96u) >> uint(2))];
+        uint _2873 = stage_1._data[int((_1975 + 112u) >> uint(2))];
+        float _2875 = (((uintBitsToFloat(_2838) * _2696.x) + (uintBitsToFloat(_2849) * _2696.y)) + (uintBitsToFloat(_2861) * _2696.z)) + uintBitsToFloat(_2873);
+        uint _2883 = stage_1._data[int((_1975 + 68u) >> uint(2))];
+        uint _2894 = stage_1._data[int((_1975 + 84u) >> uint(2))];
+        uint _2906 = stage_1._data[int((_1975 + 100u) >> uint(2))];
+        uint _2918 = stage_1._data[int((_1975 + 116u) >> uint(2))];
+        float _2920 = (((uintBitsToFloat(_2883) * _2696.x) + (uintBitsToFloat(_2894) * _2696.y)) + (uintBitsToFloat(_2906) * _2696.z)) + uintBitsToFloat(_2918);
+        uint _2928 = stage_1._data[int((_1975 + 72u) >> uint(2))];
+        uint _2939 = stage_1._data[int((_1975 + 88u) >> uint(2))];
+        uint _2951 = stage_1._data[int((_1975 + 104u) >> uint(2))];
+        uint _2963 = stage_1._data[int((_1975 + 120u) >> uint(2))];
+        float _2965 = (((uintBitsToFloat(_2928) * _2696.x) + (uintBitsToFloat(_2939) * _2696.y)) + (uintBitsToFloat(_2951) * _2696.z)) + uintBitsToFloat(_2963);
+        uint _2973 = stage_1._data[int((_1975 + 76u) >> uint(2))];
+        uint _2984 = stage_1._data[int((_1975 + 92u) >> uint(2))];
+        uint _2996 = stage_1._data[int((_1975 + 108u) >> uint(2))];
+        uint _3008 = stage_1._data[int((_1975 + 124u) >> uint(2))];
+        float _3010 = (((uintBitsToFloat(_2973) * _2696.x) + (uintBitsToFloat(_2984) * _2696.y)) + (uintBitsToFloat(_2996) * _2696.z)) + uintBitsToFloat(_3008);
+        vec3 _2723 = _2230;
+        if (stage_1._data[_2019] != 0u)
         {
-            float _3007 = length(_15660);
-            if (_3007 > 9.9999999747524270787835121154785e-07)
+            float _3019 = length(_15682);
+            if (_3019 > 9.9999999747524270787835121154785e-07)
             {
-                vec3 _2714 = _15660 / vec3(_3007);
-                vec3 _15699;
+                vec3 _2726 = _15682 / vec3(_3019);
+                vec3 _15721;
                 do
                 {
-                    int _5414 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_5414] & 15u) == 0u)
+                    int _5426 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_5426] & 15u) == 0u)
                     {
-                        _15699 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15721 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _5400 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15682 = 0; _15682 < 4; _15682++)
+                    vec3 _5412 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15704 = 0; _15704 < 4; _15704++)
                     {
-                        if ((stage_1._data[_5414] & (1u << uint(_15682))) == 0u)
+                        if ((stage_1._data[_5426] & (1u << uint(_15704))) == 0u)
                         {
                             continue;
                         }
-                        float _5545 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15682 * 3) * 4u)) >> uint(2))])) * _2714.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15682 * 3) + 1) * 4u)) >> uint(2))])) * _2714.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15682 * 3) + 2) * 4u)) >> uint(2))])) * _2714.z)) * (-0.000244140625);
-                        float _15697;
-                        if (_5545 < 0.0)
+                        float _5557 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15704 * 3) * 4u)) >> uint(2))])) * _2726.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15704 * 3) + 1) * 4u)) >> uint(2))])) * _2726.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15704 * 3) + 2) * 4u)) >> uint(2))])) * _2726.z)) * (-0.000244140625);
+                        float _15719;
+                        if (_5557 < 0.0)
                         {
-                            _15697 = 0.0;
+                            _15719 = 0.0;
                         }
                         else
                         {
-                            _15697 = _5545;
+                            _15719 = _5557;
                         }
-                        float _5604 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15682 * 3) * 4u)) >> uint(2))])) * _2714.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15682 * 3) + 1) * 4u)) >> uint(2))])) * _2714.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15682 * 3) + 2) * 4u)) >> uint(2))])) * _2714.z)) * (-0.000244140625);
-                        float _15684;
-                        if (_5604 < 0.0)
+                        float _5616 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15704 * 3) * 4u)) >> uint(2))])) * _2726.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15704 * 3) + 1) * 4u)) >> uint(2))])) * _2726.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15704 * 3) + 2) * 4u)) >> uint(2))])) * _2726.z)) * (-0.000244140625);
+                        float _15706;
+                        if (_5616 < 0.0)
                         {
-                            _15684 = 0.0;
-                        }
-                        else
-                        {
-                            _15684 = _5604;
-                        }
-                        float _5611 = _15684 * _15684;
-                        float _15685;
-                        if (_5611 > 1.0)
-                        {
-                            _15685 = 1.0;
+                            _15706 = 0.0;
                         }
                         else
                         {
-                            _15685 = _5611;
+                            _15706 = _5616;
                         }
-                        float _15692;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _5623 = _15706 * _15706;
+                        float _15707;
+                        if (_5623 > 1.0)
                         {
-                            int _5627 = int(_15685 * 4096.0) >> 5;
-                            int _5631 = (_5627 > 127) ? 127 : _5627;
-                            _15692 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_5631) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_5631) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15707 = 1.0;
                         }
                         else
                         {
-                            _15692 = _15685;
+                            _15707 = _5623;
                         }
-                        for (int _15686 = 0; _15686 < 3; _15686++)
+                        float _15714;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _5400[_15686] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15686) * 4u)) >> uint(2))])) * _15692) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15686) * 4u)) >> uint(2))])) * _15697)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15686) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15682 * 3) + _15686) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _5639 = int(_15707 * 4096.0) >> 5;
+                            int _5643 = (_5639 > 127) ? 127 : _5639;
+                            _15714 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_5643) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_5643) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15714 = _15707;
+                        }
+                        for (int _15708 = 0; _15708 < 3; _15708++)
+                        {
+                            _5412[_15708] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15708) * 4u)) >> uint(2))])) * _15714) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15708) * 4u)) >> uint(2))])) * _15719)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15708) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15704 * 3) + _15708) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15699 = (min(_5400, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15721 = (min(_5412, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _2711 = _15699;
+                _2723 = _15721;
             }
             else
             {
-                vec3 _2717 = vec3(0.0);
-                vec3 _15681;
+                vec3 _2729 = vec3(0.0);
+                vec3 _15703;
                 do
                 {
-                    int _5753 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_5753] & 15u) == 0u)
+                    int _5765 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_5765] & 15u) == 0u)
                     {
-                        _15681 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15703 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _5739 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15664 = 0; _15664 < 4; _15664++)
+                    vec3 _5751 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15686 = 0; _15686 < 4; _15686++)
                     {
-                        if ((stage_1._data[_5753] & (1u << uint(_15664))) == 0u)
+                        if ((stage_1._data[_5765] & (1u << uint(_15686))) == 0u)
                         {
                             continue;
                         }
-                        float _5884 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15664 * 3) * 4u)) >> uint(2))])) * _2717.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15664 * 3) + 1) * 4u)) >> uint(2))])) * _2717.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15664 * 3) + 2) * 4u)) >> uint(2))])) * _2717.z)) * (-0.000244140625);
-                        float _15679;
-                        if (_5884 < 0.0)
+                        float _5896 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15686 * 3) * 4u)) >> uint(2))])) * _2729.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15686 * 3) + 1) * 4u)) >> uint(2))])) * _2729.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15686 * 3) + 2) * 4u)) >> uint(2))])) * _2729.z)) * (-0.000244140625);
+                        float _15701;
+                        if (_5896 < 0.0)
                         {
-                            _15679 = 0.0;
+                            _15701 = 0.0;
                         }
                         else
                         {
-                            _15679 = _5884;
+                            _15701 = _5896;
                         }
-                        float _5943 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15664 * 3) * 4u)) >> uint(2))])) * _2717.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15664 * 3) + 1) * 4u)) >> uint(2))])) * _2717.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15664 * 3) + 2) * 4u)) >> uint(2))])) * _2717.z)) * (-0.000244140625);
-                        float _15666;
-                        if (_5943 < 0.0)
+                        float _5955 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15686 * 3) * 4u)) >> uint(2))])) * _2729.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15686 * 3) + 1) * 4u)) >> uint(2))])) * _2729.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15686 * 3) + 2) * 4u)) >> uint(2))])) * _2729.z)) * (-0.000244140625);
+                        float _15688;
+                        if (_5955 < 0.0)
                         {
-                            _15666 = 0.0;
-                        }
-                        else
-                        {
-                            _15666 = _5943;
-                        }
-                        float _5950 = _15666 * _15666;
-                        float _15667;
-                        if (_5950 > 1.0)
-                        {
-                            _15667 = 1.0;
+                            _15688 = 0.0;
                         }
                         else
                         {
-                            _15667 = _5950;
+                            _15688 = _5955;
                         }
-                        float _15674;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _5962 = _15688 * _15688;
+                        float _15689;
+                        if (_5962 > 1.0)
                         {
-                            int _5966 = int(_15667 * 4096.0) >> 5;
-                            int _5970 = (_5966 > 127) ? 127 : _5966;
-                            _15674 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_5970) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_5970) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15689 = 1.0;
                         }
                         else
                         {
-                            _15674 = _15667;
+                            _15689 = _5962;
                         }
-                        for (int _15668 = 0; _15668 < 3; _15668++)
+                        float _15696;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _5739[_15668] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15668) * 4u)) >> uint(2))])) * _15674) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15668) * 4u)) >> uint(2))])) * _15679)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15668) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15664 * 3) + _15668) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _5978 = int(_15689 * 4096.0) >> 5;
+                            int _5982 = (_5978 > 127) ? 127 : _5978;
+                            _15696 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_5982) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_5982) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15696 = _15689;
+                        }
+                        for (int _15690 = 0; _15690 < 3; _15690++)
+                        {
+                            _5751[_15690] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15690) * 4u)) >> uint(2))])) * _15696) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15690) * 4u)) >> uint(2))])) * _15701)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15690) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15686 * 3) + _15690) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15681 = (min(_5739, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15703 = (min(_5751, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _2711 = _15681;
+                _2723 = _15703;
             }
         }
-        float _3030 = (_2711.x * _15089.x) * 0.0039215688593685626983642578125;
-        float _3037 = (_2711.y * _15089.y) * 0.0039215688593685626983642578125;
-        float _3044 = (_2711.z * _15089.z) * 0.0039215688593685626983642578125;
-        float _3055 = ((_15088.x + _15108.x) / _1994) * 16384.0;
-        float _3066 = ((_15088.y + _15108.y) / _2002) * 16384.0;
-        float _3074 = (_2023 != 0u) ? (_15089.w * 0.0039215688593685626983642578125) : 1.0;
-        vec2 _15149 = vec2(uintBitsToFloat(neutral_1._data[int((_2381 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 16u) >> uint(2))]));
-        vec4 _15150 = vec4(float(neutral_1._data[int((_2381 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2381 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2381 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2381 + 20u) >> uint(2))] >> uint(24)) & 255u));
-        uvec4 _15152 = uvec4(neutral_1._data[int((_2381 + 36u) >> uint(2))], neutral_1._data[int((_2381 + 40u) >> uint(2))], neutral_1._data[int((_2381 + 44u) >> uint(2))], neutral_1._data[int((_2381 + 48u) >> uint(2))]);
-        vec4 _15153 = vec4(uintBitsToFloat(neutral_1._data[int((_2381 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2381 + 64u) >> uint(2))]));
-        vec2 _15169 = _1986;
-        vec3 _6076 = vec3(0.0);
-        float _15701;
-        vec3 _15704;
-        _15704 = vec3(0.0);
-        _15701 = 0.0;
-        float _15800;
-        vec3 _15801;
-        for (int _15700 = 0; _15700 < 4; _15704 = _15801, _15701 = _15800, _15700++)
+        float _3042 = (_2723.x * _15111.x) * 0.0039215688593685626983642578125;
+        float _3049 = (_2723.y * _15111.y) * 0.0039215688593685626983642578125;
+        float _3056 = (_2723.z * _15111.z) * 0.0039215688593685626983642578125;
+        float _3067 = ((_15110.x + _15130.x) / _2006) * 16384.0;
+        float _3078 = ((_15110.y + _15130.y) / _2014) * 16384.0;
+        float _3086 = (_2035 != 0u) ? (_15111.w * 0.0039215688593685626983642578125) : 1.0;
+        vec2 _15171 = vec2(uintBitsToFloat(neutral_1._data[int((_2393 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 16u) >> uint(2))]));
+        vec4 _15172 = vec4(float(neutral_1._data[int((_2393 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2393 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2393 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2393 + 20u) >> uint(2))] >> uint(24)) & 255u));
+        uvec4 _15174 = uvec4(neutral_1._data[int((_2393 + 36u) >> uint(2))], neutral_1._data[int((_2393 + 40u) >> uint(2))], neutral_1._data[int((_2393 + 44u) >> uint(2))], neutral_1._data[int((_2393 + 48u) >> uint(2))]);
+        vec4 _15175 = vec4(uintBitsToFloat(neutral_1._data[int((_2393 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2393 + 64u) >> uint(2))]));
+        vec2 _15191 = _1998;
+        vec3 _6088 = vec3(0.0);
+        float _15723;
+        vec3 _15726;
+        _15726 = vec3(0.0);
+        _15723 = 0.0;
+        float _15823;
+        vec3 _15824;
+        for (int _15722 = 0; _15722 < 4; _15726 = _15824, _15723 = _15823, _15722++)
         {
-            if (_15153[_15700] <= 0.0)
+            if (_15175[_15722] <= 0.0)
             {
-                _15801 = _15704;
-                _15800 = _15701;
+                _15824 = _15726;
+                _15823 = _15723;
                 continue;
             }
-            vec3 _6084 = _2402;
-            vec3 _6087 = _2402;
-            vec3 _6929 = vec3((((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15152[_15700] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6087.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6087.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6087.z)) + ((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6087.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6087.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6087.z)) + ((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6087.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6087.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6087.z)) + ((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _6142 = mix(_6929, vec3(((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15152[_15700] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6084.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6084.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6084.z), ((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6084.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6084.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6084.z), ((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6084.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6084.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6084.z)), bvec3(stage_1._data[_2014] != 0u));
-            _6076 += (_6142 * _15153[_15700]);
-            vec3 _15802;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _6096 = _2414;
+            vec3 _6099 = _2414;
+            vec3 _6941 = vec3((((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15174[_15722] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6099.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6099.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6099.z)) + ((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6099.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6099.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6099.z)) + ((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6099.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6099.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6099.z)) + ((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _6154 = mix(_6941, vec3(((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15174[_15722] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6096.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6096.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6096.z), ((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6096.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6096.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6096.z), ((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6096.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6096.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6096.z)), bvec3(stage_1._data[_2026] != 0u));
+            _6088 += (_6154 * _15175[_15722]);
+            vec3 _15825;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _6091 = _2472;
-                vec3 _6159 = vec3(((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15152[_15700] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6091.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6091.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6091.z), ((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6091.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6091.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6091.z), ((((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6091.x) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6091.y)) + (((_15152[_15700] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15152[_15700] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6091.z)) * _15153[_15700];
-                _15802 = _15704 + _6159;
+                vec3 _6103 = _2484;
+                vec3 _6171 = vec3(((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15174[_15722] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6103.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6103.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6103.z), ((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6103.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6103.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6103.z), ((((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6103.x) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6103.y)) + (((_15174[_15722] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15174[_15722] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6103.z)) * _15175[_15722];
+                _15825 = _15726 + _6171;
             }
             else
             {
-                _15802 = _15704;
+                _15825 = _15726;
             }
-            _15801 = _15802;
-            _15800 = _15701 + _15153[_15700];
+            _15824 = _15825;
+            _15823 = _15723 + _15175[_15722];
         }
-        vec3 _15702;
-        if (_15701 <= 0.0)
+        vec3 _15724;
+        if (_15723 <= 0.0)
         {
-            vec3 _6095 = _2402;
-            vec3 _6098 = _2402;
-            vec3 _8090 = vec3((((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6098.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6098.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6098.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6098.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6098.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6098.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6098.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6098.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6098.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _6189 = mix(_8090, vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6095.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6095.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6095.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6095.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6095.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6095.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6095.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6095.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6095.z)), bvec3(stage_1._data[_2014] != 0u));
-            _6076 = _6189;
-            vec3 _15703;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _6107 = _2414;
+            vec3 _6110 = _2414;
+            vec3 _8102 = vec3((((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6110.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6110.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6110.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6110.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6110.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6110.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6110.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6110.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6110.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _6201 = mix(_8102, vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6107.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6107.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6107.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6107.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6107.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6107.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6107.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6107.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6107.z)), bvec3(stage_1._data[_2026] != 0u));
+            _6088 = _6201;
+            vec3 _15725;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _6101 = _2472;
-                _15703 = vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _6101.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _6101.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _6101.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _6101.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _6101.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _6101.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _6101.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _6101.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _6101.z));
+                vec3 _6113 = _2484;
+                _15725 = vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _6113.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _6113.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _6113.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _6113.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _6113.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _6113.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _6113.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _6113.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _6113.z));
             }
             else
             {
-                _15703 = _15704;
+                _15725 = _15726;
             }
-            _15702 = _15703;
+            _15724 = _15725;
         }
         else
         {
-            if (abs(_15701 - 1.0) > 9.9999997473787516355514526367188e-05)
+            if (abs(_15723 - 1.0) > 9.9999997473787516355514526367188e-05)
             {
-                _6076 /= vec3(_15701);
+                _6088 /= vec3(_15723);
             }
-            _15702 = _15704;
+            _15724 = _15726;
         }
-        uint _6218 = stage_1._data[int((_1963 + 64u) >> uint(2))];
-        uint _6229 = stage_1._data[int((_1963 + 80u) >> uint(2))];
-        uint _6241 = stage_1._data[int((_1963 + 96u) >> uint(2))];
-        uint _6253 = stage_1._data[int((_1963 + 112u) >> uint(2))];
-        float _6255 = (((uintBitsToFloat(_6218) * _6076.x) + (uintBitsToFloat(_6229) * _6076.y)) + (uintBitsToFloat(_6241) * _6076.z)) + uintBitsToFloat(_6253);
-        uint _6263 = stage_1._data[int((_1963 + 68u) >> uint(2))];
-        uint _6274 = stage_1._data[int((_1963 + 84u) >> uint(2))];
-        uint _6286 = stage_1._data[int((_1963 + 100u) >> uint(2))];
-        uint _6298 = stage_1._data[int((_1963 + 116u) >> uint(2))];
-        float _6300 = (((uintBitsToFloat(_6263) * _6076.x) + (uintBitsToFloat(_6274) * _6076.y)) + (uintBitsToFloat(_6286) * _6076.z)) + uintBitsToFloat(_6298);
-        uint _6308 = stage_1._data[int((_1963 + 72u) >> uint(2))];
-        uint _6319 = stage_1._data[int((_1963 + 88u) >> uint(2))];
-        uint _6331 = stage_1._data[int((_1963 + 104u) >> uint(2))];
-        uint _6343 = stage_1._data[int((_1963 + 120u) >> uint(2))];
-        float _6345 = (((uintBitsToFloat(_6308) * _6076.x) + (uintBitsToFloat(_6319) * _6076.y)) + (uintBitsToFloat(_6331) * _6076.z)) + uintBitsToFloat(_6343);
-        uint _6353 = stage_1._data[int((_1963 + 76u) >> uint(2))];
-        uint _6364 = stage_1._data[int((_1963 + 92u) >> uint(2))];
-        uint _6376 = stage_1._data[int((_1963 + 108u) >> uint(2))];
-        uint _6388 = stage_1._data[int((_1963 + 124u) >> uint(2))];
-        float _6390 = (((uintBitsToFloat(_6353) * _6076.x) + (uintBitsToFloat(_6364) * _6076.y)) + (uintBitsToFloat(_6376) * _6076.z)) + uintBitsToFloat(_6388);
-        vec3 _6103 = _2218;
-        if (stage_1._data[_2007] != 0u)
+        uint _6230 = stage_1._data[int((_1975 + 64u) >> uint(2))];
+        uint _6241 = stage_1._data[int((_1975 + 80u) >> uint(2))];
+        uint _6253 = stage_1._data[int((_1975 + 96u) >> uint(2))];
+        uint _6265 = stage_1._data[int((_1975 + 112u) >> uint(2))];
+        float _6267 = (((uintBitsToFloat(_6230) * _6088.x) + (uintBitsToFloat(_6241) * _6088.y)) + (uintBitsToFloat(_6253) * _6088.z)) + uintBitsToFloat(_6265);
+        uint _6275 = stage_1._data[int((_1975 + 68u) >> uint(2))];
+        uint _6286 = stage_1._data[int((_1975 + 84u) >> uint(2))];
+        uint _6298 = stage_1._data[int((_1975 + 100u) >> uint(2))];
+        uint _6310 = stage_1._data[int((_1975 + 116u) >> uint(2))];
+        float _6312 = (((uintBitsToFloat(_6275) * _6088.x) + (uintBitsToFloat(_6286) * _6088.y)) + (uintBitsToFloat(_6298) * _6088.z)) + uintBitsToFloat(_6310);
+        uint _6320 = stage_1._data[int((_1975 + 72u) >> uint(2))];
+        uint _6331 = stage_1._data[int((_1975 + 88u) >> uint(2))];
+        uint _6343 = stage_1._data[int((_1975 + 104u) >> uint(2))];
+        uint _6355 = stage_1._data[int((_1975 + 120u) >> uint(2))];
+        float _6357 = (((uintBitsToFloat(_6320) * _6088.x) + (uintBitsToFloat(_6331) * _6088.y)) + (uintBitsToFloat(_6343) * _6088.z)) + uintBitsToFloat(_6355);
+        uint _6365 = stage_1._data[int((_1975 + 76u) >> uint(2))];
+        uint _6376 = stage_1._data[int((_1975 + 92u) >> uint(2))];
+        uint _6388 = stage_1._data[int((_1975 + 108u) >> uint(2))];
+        uint _6400 = stage_1._data[int((_1975 + 124u) >> uint(2))];
+        float _6402 = (((uintBitsToFloat(_6365) * _6088.x) + (uintBitsToFloat(_6376) * _6088.y)) + (uintBitsToFloat(_6388) * _6088.z)) + uintBitsToFloat(_6400);
+        vec3 _6115 = _2230;
+        if (stage_1._data[_2019] != 0u)
         {
-            float _6399 = length(_15702);
-            if (_6399 > 9.9999999747524270787835121154785e-07)
+            float _6411 = length(_15724);
+            if (_6411 > 9.9999999747524270787835121154785e-07)
             {
-                vec3 _6106 = _15702 / vec3(_6399);
-                vec3 _15741;
+                vec3 _6118 = _15724 / vec3(_6411);
+                vec3 _15763;
                 do
                 {
-                    int _8806 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_8806] & 15u) == 0u)
+                    int _8818 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_8818] & 15u) == 0u)
                     {
-                        _15741 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15763 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _8792 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15724 = 0; _15724 < 4; _15724++)
+                    vec3 _8804 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15746 = 0; _15746 < 4; _15746++)
                     {
-                        if ((stage_1._data[_8806] & (1u << uint(_15724))) == 0u)
+                        if ((stage_1._data[_8818] & (1u << uint(_15746))) == 0u)
                         {
                             continue;
                         }
-                        float _8937 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15724 * 3) * 4u)) >> uint(2))])) * _6106.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15724 * 3) + 1) * 4u)) >> uint(2))])) * _6106.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15724 * 3) + 2) * 4u)) >> uint(2))])) * _6106.z)) * (-0.000244140625);
-                        float _15739;
-                        if (_8937 < 0.0)
+                        float _8949 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15746 * 3) * 4u)) >> uint(2))])) * _6118.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15746 * 3) + 1) * 4u)) >> uint(2))])) * _6118.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15746 * 3) + 2) * 4u)) >> uint(2))])) * _6118.z)) * (-0.000244140625);
+                        float _15761;
+                        if (_8949 < 0.0)
                         {
-                            _15739 = 0.0;
+                            _15761 = 0.0;
                         }
                         else
                         {
-                            _15739 = _8937;
+                            _15761 = _8949;
                         }
-                        float _8996 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15724 * 3) * 4u)) >> uint(2))])) * _6106.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15724 * 3) + 1) * 4u)) >> uint(2))])) * _6106.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15724 * 3) + 2) * 4u)) >> uint(2))])) * _6106.z)) * (-0.000244140625);
-                        float _15726;
-                        if (_8996 < 0.0)
+                        float _9008 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15746 * 3) * 4u)) >> uint(2))])) * _6118.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15746 * 3) + 1) * 4u)) >> uint(2))])) * _6118.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15746 * 3) + 2) * 4u)) >> uint(2))])) * _6118.z)) * (-0.000244140625);
+                        float _15748;
+                        if (_9008 < 0.0)
                         {
-                            _15726 = 0.0;
-                        }
-                        else
-                        {
-                            _15726 = _8996;
-                        }
-                        float _9003 = _15726 * _15726;
-                        float _15727;
-                        if (_9003 > 1.0)
-                        {
-                            _15727 = 1.0;
+                            _15748 = 0.0;
                         }
                         else
                         {
-                            _15727 = _9003;
+                            _15748 = _9008;
                         }
-                        float _15734;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _9015 = _15748 * _15748;
+                        float _15749;
+                        if (_9015 > 1.0)
                         {
-                            int _9019 = int(_15727 * 4096.0) >> 5;
-                            int _9023 = (_9019 > 127) ? 127 : _9019;
-                            _15734 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_9023) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_9023) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15749 = 1.0;
                         }
                         else
                         {
-                            _15734 = _15727;
+                            _15749 = _9015;
                         }
-                        for (int _15728 = 0; _15728 < 3; _15728++)
+                        float _15756;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _8792[_15728] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15728) * 4u)) >> uint(2))])) * _15734) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15728) * 4u)) >> uint(2))])) * _15739)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15728) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15724 * 3) + _15728) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _9031 = int(_15749 * 4096.0) >> 5;
+                            int _9035 = (_9031 > 127) ? 127 : _9031;
+                            _15756 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_9035) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_9035) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15756 = _15749;
+                        }
+                        for (int _15750 = 0; _15750 < 3; _15750++)
+                        {
+                            _8804[_15750] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15750) * 4u)) >> uint(2))])) * _15756) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15750) * 4u)) >> uint(2))])) * _15761)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15750) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15746 * 3) + _15750) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15741 = (min(_8792, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15763 = (min(_8804, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _6103 = _15741;
+                _6115 = _15763;
             }
             else
             {
-                vec3 _6109 = vec3(0.0);
-                vec3 _15723;
+                vec3 _6121 = vec3(0.0);
+                vec3 _15745;
                 do
                 {
-                    int _9145 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_9145] & 15u) == 0u)
+                    int _9157 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_9157] & 15u) == 0u)
                     {
-                        _15723 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15745 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _9131 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15706 = 0; _15706 < 4; _15706++)
+                    vec3 _9143 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15728 = 0; _15728 < 4; _15728++)
                     {
-                        if ((stage_1._data[_9145] & (1u << uint(_15706))) == 0u)
+                        if ((stage_1._data[_9157] & (1u << uint(_15728))) == 0u)
                         {
                             continue;
                         }
-                        float _9276 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15706 * 3) * 4u)) >> uint(2))])) * _6109.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15706 * 3) + 1) * 4u)) >> uint(2))])) * _6109.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15706 * 3) + 2) * 4u)) >> uint(2))])) * _6109.z)) * (-0.000244140625);
-                        float _15721;
-                        if (_9276 < 0.0)
+                        float _9288 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15728 * 3) * 4u)) >> uint(2))])) * _6121.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15728 * 3) + 1) * 4u)) >> uint(2))])) * _6121.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15728 * 3) + 2) * 4u)) >> uint(2))])) * _6121.z)) * (-0.000244140625);
+                        float _15743;
+                        if (_9288 < 0.0)
                         {
-                            _15721 = 0.0;
+                            _15743 = 0.0;
                         }
                         else
                         {
-                            _15721 = _9276;
+                            _15743 = _9288;
                         }
-                        float _9335 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15706 * 3) * 4u)) >> uint(2))])) * _6109.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15706 * 3) + 1) * 4u)) >> uint(2))])) * _6109.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15706 * 3) + 2) * 4u)) >> uint(2))])) * _6109.z)) * (-0.000244140625);
-                        float _15708;
-                        if (_9335 < 0.0)
+                        float _9347 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15728 * 3) * 4u)) >> uint(2))])) * _6121.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15728 * 3) + 1) * 4u)) >> uint(2))])) * _6121.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15728 * 3) + 2) * 4u)) >> uint(2))])) * _6121.z)) * (-0.000244140625);
+                        float _15730;
+                        if (_9347 < 0.0)
                         {
-                            _15708 = 0.0;
-                        }
-                        else
-                        {
-                            _15708 = _9335;
-                        }
-                        float _9342 = _15708 * _15708;
-                        float _15709;
-                        if (_9342 > 1.0)
-                        {
-                            _15709 = 1.0;
+                            _15730 = 0.0;
                         }
                         else
                         {
-                            _15709 = _9342;
+                            _15730 = _9347;
                         }
-                        float _15716;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _9354 = _15730 * _15730;
+                        float _15731;
+                        if (_9354 > 1.0)
                         {
-                            int _9358 = int(_15709 * 4096.0) >> 5;
-                            int _9362 = (_9358 > 127) ? 127 : _9358;
-                            _15716 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_9362) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_9362) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15731 = 1.0;
                         }
                         else
                         {
-                            _15716 = _15709;
+                            _15731 = _9354;
                         }
-                        for (int _15710 = 0; _15710 < 3; _15710++)
+                        float _15738;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _9131[_15710] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15710) * 4u)) >> uint(2))])) * _15716) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15710) * 4u)) >> uint(2))])) * _15721)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15710) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15706 * 3) + _15710) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _9370 = int(_15731 * 4096.0) >> 5;
+                            int _9374 = (_9370 > 127) ? 127 : _9370;
+                            _15738 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_9374) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_9374) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15738 = _15731;
+                        }
+                        for (int _15732 = 0; _15732 < 3; _15732++)
+                        {
+                            _9143[_15732] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15732) * 4u)) >> uint(2))])) * _15738) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15732) * 4u)) >> uint(2))])) * _15743)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15732) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15728 * 3) + _15732) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15723 = (min(_9131, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15745 = (min(_9143, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _6103 = _15723;
+                _6115 = _15745;
             }
         }
-        vec2 _15210 = vec2(uintBitsToFloat(neutral_1._data[int((_2536 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 16u) >> uint(2))]));
-        vec4 _15211 = vec4(float(neutral_1._data[int((_2536 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2536 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2536 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2536 + 20u) >> uint(2))] >> uint(24)) & 255u));
-        uvec4 _15213 = uvec4(neutral_1._data[int((_2536 + 36u) >> uint(2))], neutral_1._data[int((_2536 + 40u) >> uint(2))], neutral_1._data[int((_2536 + 44u) >> uint(2))], neutral_1._data[int((_2536 + 48u) >> uint(2))]);
-        vec4 _15214 = vec4(uintBitsToFloat(neutral_1._data[int((_2536 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2536 + 64u) >> uint(2))]));
-        vec2 _15230 = _1986;
-        vec3 _9468 = vec3(0.0);
-        float _15743;
-        vec3 _15746;
-        _15746 = vec3(0.0);
-        _15743 = 0.0;
-        float _15803;
-        vec3 _15804;
-        for (int _15742 = 0; _15742 < 4; _15746 = _15804, _15743 = _15803, _15742++)
+        vec2 _15232 = vec2(uintBitsToFloat(neutral_1._data[int((_2548 + 12u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 16u) >> uint(2))]));
+        vec4 _15233 = vec4(float(neutral_1._data[int((_2548 + 20u) >> uint(2))] & 255u), float((neutral_1._data[int((_2548 + 20u) >> uint(2))] >> uint(8)) & 255u), float((neutral_1._data[int((_2548 + 20u) >> uint(2))] >> uint(16)) & 255u), float((neutral_1._data[int((_2548 + 20u) >> uint(2))] >> uint(24)) & 255u));
+        uvec4 _15235 = uvec4(neutral_1._data[int((_2548 + 36u) >> uint(2))], neutral_1._data[int((_2548 + 40u) >> uint(2))], neutral_1._data[int((_2548 + 44u) >> uint(2))], neutral_1._data[int((_2548 + 48u) >> uint(2))]);
+        vec4 _15236 = vec4(uintBitsToFloat(neutral_1._data[int((_2548 + 52u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 56u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 60u) >> uint(2))]), uintBitsToFloat(neutral_1._data[int((_2548 + 64u) >> uint(2))]));
+        vec2 _15252 = _1998;
+        vec3 _9480 = vec3(0.0);
+        float _15765;
+        vec3 _15768;
+        _15768 = vec3(0.0);
+        _15765 = 0.0;
+        float _15826;
+        vec3 _15827;
+        for (int _15764 = 0; _15764 < 4; _15768 = _15827, _15765 = _15826, _15764++)
         {
-            if (_15214[_15742] <= 0.0)
+            if (_15236[_15764] <= 0.0)
             {
-                _15804 = _15746;
-                _15803 = _15743;
+                _15827 = _15768;
+                _15826 = _15765;
                 continue;
             }
-            vec3 _9476 = _2557;
-            vec3 _9479 = _2557;
-            vec3 _10321 = vec3((((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15213[_15742] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9479.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9479.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9479.z)) + ((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9479.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9479.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9479.z)) + ((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9479.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9479.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9479.z)) + ((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _9534 = mix(_10321, vec3(((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15213[_15742] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9476.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9476.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9476.z), ((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9476.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9476.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9476.z), ((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9476.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9476.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9476.z)), bvec3(stage_1._data[_2014] != 0u));
-            _9468 += (_9534 * _15214[_15742]);
-            vec3 _15805;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _9488 = _2569;
+            vec3 _9491 = _2569;
+            vec3 _10333 = vec3((((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15235[_15764] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9491.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9491.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9491.z)) + ((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9491.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9491.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9491.z)) + ((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9491.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9491.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9491.z)) + ((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _9546 = mix(_10333, vec3(((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15235[_15764] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9488.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9488.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9488.z), ((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9488.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9488.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9488.z), ((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9488.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9488.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9488.z)), bvec3(stage_1._data[_2026] != 0u));
+            _9480 += (_9546 * _15236[_15764]);
+            vec3 _15828;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _9483 = _2627;
-                vec3 _9551 = vec3(((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (_15213[_15742] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9483.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9483.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9483.z), ((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9483.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9483.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9483.z), ((((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9483.x) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9483.y)) + (((_15213[_15742] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (_15213[_15742] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9483.z)) * _15214[_15742];
-                _15805 = _15746 + _9551;
+                vec3 _9495 = _2639;
+                vec3 _9563 = vec3(((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (_15235[_15764] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9495.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9495.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9495.z), ((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9495.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9495.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9495.z), ((((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9495.x) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9495.y)) + (((_15235[_15764] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (_15235[_15764] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9495.z)) * _15236[_15764];
+                _15828 = _15768 + _9563;
             }
             else
             {
-                _15805 = _15746;
+                _15828 = _15768;
             }
-            _15804 = _15805;
-            _15803 = _15743 + _15214[_15742];
+            _15827 = _15828;
+            _15826 = _15765 + _15236[_15764];
         }
-        vec3 _15744;
-        if (_15743 <= 0.0)
+        vec3 _15766;
+        if (_15765 <= 0.0)
         {
-            vec3 _9487 = _2557;
-            vec3 _9490 = _2557;
-            vec3 _11482 = vec3((((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9490.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9490.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9490.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 48u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9490.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9490.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9490.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 52u) >> uint(2))])), (((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9490.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9490.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9490.z)) + ((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 56u) >> uint(2))])));
-            vec3 _9581 = mix(_11482, vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9487.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9487.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9487.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9487.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9487.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9487.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9487.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9487.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9487.z)), bvec3(stage_1._data[_2014] != 0u));
-            _9468 = _9581;
-            vec3 _15745;
-            if (stage_1._data[_2007] != 0u)
+            vec3 _9499 = _2569;
+            vec3 _9502 = _2569;
+            vec3 _11494 = vec3((((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9502.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9502.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9502.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 48u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 48u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9502.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9502.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9502.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 52u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 52u) >> uint(2))])), (((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9502.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9502.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9502.z)) + ((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 56u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 56u) >> uint(2))])));
+            vec3 _9593 = mix(_11494, vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9499.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9499.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9499.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9499.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9499.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9499.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9499.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9499.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9499.z)), bvec3(stage_1._data[_2026] != 0u));
+            _9480 = _9593;
+            vec3 _15767;
+            if (stage_1._data[_2019] != 0u)
             {
-                vec3 _9493 = _2627;
-                _15745 = vec3(((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1963 >> uint(2))])) * _9493.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 16u) >> uint(2))])) * _9493.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 32u) >> uint(2))])) * _9493.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 4u) >> uint(2))])) * _9493.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 20u) >> uint(2))])) * _9493.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 36u) >> uint(2))])) * _9493.z), ((((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 8u) >> uint(2))])) * _9493.x) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 24u) >> uint(2))])) * _9493.y)) + (((stage_1._data[_2032] < stage_1._data[_2032]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1967] + (stage_1._data[_2032] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1963 + 40u) >> uint(2))])) * _9493.z));
+                vec3 _9505 = _2639;
+                _15767 = vec3(((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) >> uint(2))]) : uintBitsToFloat(stage_1._data[int(_1975 >> uint(2))])) * _9505.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 16u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 16u) >> uint(2))])) * _9505.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 32u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 32u) >> uint(2))])) * _9505.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 4u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 4u) >> uint(2))])) * _9505.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 20u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 20u) >> uint(2))])) * _9505.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 36u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 36u) >> uint(2))])) * _9505.z), ((((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 8u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 8u) >> uint(2))])) * _9505.x) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 24u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 24u) >> uint(2))])) * _9505.y)) + (((stage_1._data[_2044] < stage_1._data[_2044]) ? uintBitsToFloat(stage_1._data[int(((stage_1._data[_1979] + (stage_1._data[_2044] * 64u)) + 40u) >> uint(2))]) : uintBitsToFloat(stage_1._data[int((_1975 + 40u) >> uint(2))])) * _9505.z));
             }
             else
             {
-                _15745 = _15746;
+                _15767 = _15768;
             }
-            _15744 = _15745;
+            _15766 = _15767;
         }
         else
         {
-            if (abs(_15743 - 1.0) > 9.9999997473787516355514526367188e-05)
+            if (abs(_15765 - 1.0) > 9.9999997473787516355514526367188e-05)
             {
-                _9468 /= vec3(_15743);
+                _9480 /= vec3(_15765);
             }
-            _15744 = _15746;
+            _15766 = _15768;
         }
-        uint _9610 = stage_1._data[int((_1963 + 64u) >> uint(2))];
-        uint _9621 = stage_1._data[int((_1963 + 80u) >> uint(2))];
-        uint _9633 = stage_1._data[int((_1963 + 96u) >> uint(2))];
-        uint _9645 = stage_1._data[int((_1963 + 112u) >> uint(2))];
-        float _9647 = (((uintBitsToFloat(_9610) * _9468.x) + (uintBitsToFloat(_9621) * _9468.y)) + (uintBitsToFloat(_9633) * _9468.z)) + uintBitsToFloat(_9645);
-        uint _9655 = stage_1._data[int((_1963 + 68u) >> uint(2))];
-        uint _9666 = stage_1._data[int((_1963 + 84u) >> uint(2))];
-        uint _9678 = stage_1._data[int((_1963 + 100u) >> uint(2))];
-        uint _9690 = stage_1._data[int((_1963 + 116u) >> uint(2))];
-        float _9692 = (((uintBitsToFloat(_9655) * _9468.x) + (uintBitsToFloat(_9666) * _9468.y)) + (uintBitsToFloat(_9678) * _9468.z)) + uintBitsToFloat(_9690);
-        uint _9700 = stage_1._data[int((_1963 + 72u) >> uint(2))];
-        uint _9711 = stage_1._data[int((_1963 + 88u) >> uint(2))];
-        uint _9723 = stage_1._data[int((_1963 + 104u) >> uint(2))];
-        uint _9735 = stage_1._data[int((_1963 + 120u) >> uint(2))];
-        float _9737 = (((uintBitsToFloat(_9700) * _9468.x) + (uintBitsToFloat(_9711) * _9468.y)) + (uintBitsToFloat(_9723) * _9468.z)) + uintBitsToFloat(_9735);
-        uint _9745 = stage_1._data[int((_1963 + 76u) >> uint(2))];
-        uint _9756 = stage_1._data[int((_1963 + 92u) >> uint(2))];
-        uint _9768 = stage_1._data[int((_1963 + 108u) >> uint(2))];
-        uint _9780 = stage_1._data[int((_1963 + 124u) >> uint(2))];
-        float _9782 = (((uintBitsToFloat(_9745) * _9468.x) + (uintBitsToFloat(_9756) * _9468.y)) + (uintBitsToFloat(_9768) * _9468.z)) + uintBitsToFloat(_9780);
-        vec3 _9495 = _2218;
-        if (stage_1._data[_2007] != 0u)
+        uint _9622 = stage_1._data[int((_1975 + 64u) >> uint(2))];
+        uint _9633 = stage_1._data[int((_1975 + 80u) >> uint(2))];
+        uint _9645 = stage_1._data[int((_1975 + 96u) >> uint(2))];
+        uint _9657 = stage_1._data[int((_1975 + 112u) >> uint(2))];
+        float _9659 = (((uintBitsToFloat(_9622) * _9480.x) + (uintBitsToFloat(_9633) * _9480.y)) + (uintBitsToFloat(_9645) * _9480.z)) + uintBitsToFloat(_9657);
+        uint _9667 = stage_1._data[int((_1975 + 68u) >> uint(2))];
+        uint _9678 = stage_1._data[int((_1975 + 84u) >> uint(2))];
+        uint _9690 = stage_1._data[int((_1975 + 100u) >> uint(2))];
+        uint _9702 = stage_1._data[int((_1975 + 116u) >> uint(2))];
+        float _9704 = (((uintBitsToFloat(_9667) * _9480.x) + (uintBitsToFloat(_9678) * _9480.y)) + (uintBitsToFloat(_9690) * _9480.z)) + uintBitsToFloat(_9702);
+        uint _9712 = stage_1._data[int((_1975 + 72u) >> uint(2))];
+        uint _9723 = stage_1._data[int((_1975 + 88u) >> uint(2))];
+        uint _9735 = stage_1._data[int((_1975 + 104u) >> uint(2))];
+        uint _9747 = stage_1._data[int((_1975 + 120u) >> uint(2))];
+        float _9749 = (((uintBitsToFloat(_9712) * _9480.x) + (uintBitsToFloat(_9723) * _9480.y)) + (uintBitsToFloat(_9735) * _9480.z)) + uintBitsToFloat(_9747);
+        uint _9757 = stage_1._data[int((_1975 + 76u) >> uint(2))];
+        uint _9768 = stage_1._data[int((_1975 + 92u) >> uint(2))];
+        uint _9780 = stage_1._data[int((_1975 + 108u) >> uint(2))];
+        uint _9792 = stage_1._data[int((_1975 + 124u) >> uint(2))];
+        float _9794 = (((uintBitsToFloat(_9757) * _9480.x) + (uintBitsToFloat(_9768) * _9480.y)) + (uintBitsToFloat(_9780) * _9480.z)) + uintBitsToFloat(_9792);
+        vec3 _9507 = _2230;
+        if (stage_1._data[_2019] != 0u)
         {
-            float _9791 = length(_15744);
-            if (_9791 > 9.9999999747524270787835121154785e-07)
+            float _9803 = length(_15766);
+            if (_9803 > 9.9999999747524270787835121154785e-07)
             {
-                vec3 _9498 = _15744 / vec3(_9791);
-                vec3 _15783;
+                vec3 _9510 = _15766 / vec3(_9803);
+                vec3 _15805;
                 do
                 {
-                    int _12198 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_12198] & 15u) == 0u)
+                    int _12210 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_12210] & 15u) == 0u)
                     {
-                        _15783 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15805 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _12184 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15766 = 0; _15766 < 4; _15766++)
+                    vec3 _12196 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15788 = 0; _15788 < 4; _15788++)
                     {
-                        if ((stage_1._data[_12198] & (1u << uint(_15766))) == 0u)
+                        if ((stage_1._data[_12210] & (1u << uint(_15788))) == 0u)
                         {
                             continue;
                         }
-                        float _12329 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15766 * 3) * 4u)) >> uint(2))])) * _9498.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15766 * 3) + 1) * 4u)) >> uint(2))])) * _9498.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15766 * 3) + 2) * 4u)) >> uint(2))])) * _9498.z)) * (-0.000244140625);
-                        float _15781;
-                        if (_12329 < 0.0)
+                        float _12341 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15788 * 3) * 4u)) >> uint(2))])) * _9510.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15788 * 3) + 1) * 4u)) >> uint(2))])) * _9510.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15788 * 3) + 2) * 4u)) >> uint(2))])) * _9510.z)) * (-0.000244140625);
+                        float _15803;
+                        if (_12341 < 0.0)
                         {
-                            _15781 = 0.0;
+                            _15803 = 0.0;
                         }
                         else
                         {
-                            _15781 = _12329;
+                            _15803 = _12341;
                         }
-                        float _12388 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15766 * 3) * 4u)) >> uint(2))])) * _9498.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15766 * 3) + 1) * 4u)) >> uint(2))])) * _9498.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15766 * 3) + 2) * 4u)) >> uint(2))])) * _9498.z)) * (-0.000244140625);
-                        float _15768;
-                        if (_12388 < 0.0)
+                        float _12400 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15788 * 3) * 4u)) >> uint(2))])) * _9510.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15788 * 3) + 1) * 4u)) >> uint(2))])) * _9510.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15788 * 3) + 2) * 4u)) >> uint(2))])) * _9510.z)) * (-0.000244140625);
+                        float _15790;
+                        if (_12400 < 0.0)
                         {
-                            _15768 = 0.0;
-                        }
-                        else
-                        {
-                            _15768 = _12388;
-                        }
-                        float _12395 = _15768 * _15768;
-                        float _15769;
-                        if (_12395 > 1.0)
-                        {
-                            _15769 = 1.0;
+                            _15790 = 0.0;
                         }
                         else
                         {
-                            _15769 = _12395;
+                            _15790 = _12400;
                         }
-                        float _15776;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _12407 = _15790 * _15790;
+                        float _15791;
+                        if (_12407 > 1.0)
                         {
-                            int _12411 = int(_15769 * 4096.0) >> 5;
-                            int _12415 = (_12411 > 127) ? 127 : _12411;
-                            _15776 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_12415) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_12415) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15791 = 1.0;
                         }
                         else
                         {
-                            _15776 = _15769;
+                            _15791 = _12407;
                         }
-                        for (int _15770 = 0; _15770 < 3; _15770++)
+                        float _15798;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _12184[_15770] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15770) * 4u)) >> uint(2))])) * _15776) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15770) * 4u)) >> uint(2))])) * _15781)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15770) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15766 * 3) + _15770) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _12423 = int(_15791 * 4096.0) >> 5;
+                            int _12427 = (_12423 > 127) ? 127 : _12423;
+                            _15798 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_12427) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_12427) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15798 = _15791;
+                        }
+                        for (int _15792 = 0; _15792 < 3; _15792++)
+                        {
+                            _12196[_15792] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15792) * 4u)) >> uint(2))])) * _15798) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15792) * 4u)) >> uint(2))])) * _15803)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15792) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15788 * 3) + _15792) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15783 = (min(_12184, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15805 = (min(_12196, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _9495 = _15783;
+                _9507 = _15805;
             }
             else
             {
-                vec3 _9501 = vec3(0.0);
-                vec3 _15765;
+                vec3 _9513 = vec3(0.0);
+                vec3 _15787;
                 do
                 {
-                    int _12537 = int((_1963 + 128u) >> uint(2));
-                    if ((stage_1._data[_12537] & 15u) == 0u)
+                    int _12549 = int((_1975 + 128u) >> uint(2));
+                    if ((stage_1._data[_12549] & 15u) == 0u)
                     {
-                        _15765 = (vec3(float(int(stage_1._data[int((_1963 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
+                        _15787 = (vec3(float(int(stage_1._data[int((_1975 + 132u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 136u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 140u) >> uint(2))]))) * 63.0) * vec3(0.0322580635547637939453125);
                         break;
                     }
-                    vec3 _12523 = vec3(float(int(stage_1._data[int((_1963 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1963 + 188u) >> uint(2))])));
-                    for (int _15748 = 0; _15748 < 4; _15748++)
+                    vec3 _12535 = vec3(float(int(stage_1._data[int((_1975 + 180u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 184u) >> uint(2))])), float(int(stage_1._data[int((_1975 + 188u) >> uint(2))])));
+                    for (int _15770 = 0; _15770 < 4; _15770++)
                     {
-                        if ((stage_1._data[_12537] & (1u << uint(_15748))) == 0u)
+                        if ((stage_1._data[_12549] & (1u << uint(_15770))) == 0u)
                         {
                             continue;
                         }
-                        float _12668 = (((float(int(stage_1._data[int(((_1963 + 192u) + (uint(_15748 * 3) * 4u)) >> uint(2))])) * _9501.x) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15748 * 3) + 1) * 4u)) >> uint(2))])) * _9501.y)) + (float(int(stage_1._data[int(((_1963 + 192u) + (uint((_15748 * 3) + 2) * 4u)) >> uint(2))])) * _9501.z)) * (-0.000244140625);
-                        float _15763;
-                        if (_12668 < 0.0)
+                        float _12680 = (((float(int(stage_1._data[int(((_1975 + 192u) + (uint(_15770 * 3) * 4u)) >> uint(2))])) * _9513.x) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15770 * 3) + 1) * 4u)) >> uint(2))])) * _9513.y)) + (float(int(stage_1._data[int(((_1975 + 192u) + (uint((_15770 * 3) + 2) * 4u)) >> uint(2))])) * _9513.z)) * (-0.000244140625);
+                        float _15785;
+                        if (_12680 < 0.0)
                         {
-                            _15763 = 0.0;
+                            _15785 = 0.0;
                         }
                         else
                         {
-                            _15763 = _12668;
+                            _15785 = _12680;
                         }
-                        float _12727 = (((float(int(stage_1._data[int(((_1963 + 240u) + (uint(_15748 * 3) * 4u)) >> uint(2))])) * _9501.x) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15748 * 3) + 1) * 4u)) >> uint(2))])) * _9501.y)) + (float(int(stage_1._data[int(((_1963 + 240u) + (uint((_15748 * 3) + 2) * 4u)) >> uint(2))])) * _9501.z)) * (-0.000244140625);
-                        float _15750;
-                        if (_12727 < 0.0)
+                        float _12739 = (((float(int(stage_1._data[int(((_1975 + 240u) + (uint(_15770 * 3) * 4u)) >> uint(2))])) * _9513.x) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15770 * 3) + 1) * 4u)) >> uint(2))])) * _9513.y)) + (float(int(stage_1._data[int(((_1975 + 240u) + (uint((_15770 * 3) + 2) * 4u)) >> uint(2))])) * _9513.z)) * (-0.000244140625);
+                        float _15772;
+                        if (_12739 < 0.0)
                         {
-                            _15750 = 0.0;
-                        }
-                        else
-                        {
-                            _15750 = _12727;
-                        }
-                        float _12734 = _15750 * _15750;
-                        float _15751;
-                        if (_12734 > 1.0)
-                        {
-                            _15751 = 1.0;
+                            _15772 = 0.0;
                         }
                         else
                         {
-                            _15751 = _12734;
+                            _15772 = _12739;
                         }
-                        float _15758;
-                        if (stage_1._data[int((_1963 + 464u) >> uint(2))] != 0u)
+                        float _12746 = _15772 * _15772;
+                        float _15773;
+                        if (_12746 > 1.0)
                         {
-                            int _12750 = int(_15751 * 4096.0) >> 5;
-                            int _12754 = (_12750 > 127) ? 127 : _12750;
-                            _15758 = float((stage_1._data[int(((_1963 + 336u) + ((uint(_12754) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_12754) & 3u) * 8u)) & 255u) * 0.00390625;
+                            _15773 = 1.0;
                         }
                         else
                         {
-                            _15758 = _15751;
+                            _15773 = _12746;
                         }
-                        for (int _15752 = 0; _15752 < 3; _15752++)
+                        float _15780;
+                        if (stage_1._data[int((_1975 + 464u) >> uint(2))] != 0u)
                         {
-                            _12523[_15752] += (((((float(int(stage_1._data[int(((_1963 + 168u) + (uint(_15752) * 4u)) >> uint(2))])) * _15758) + (float(int(stage_1._data[int(((_1963 + 144u) + (uint(_15752) * 4u)) >> uint(2))])) * _15763)) + float(int(stage_1._data[int(((_1963 + 156u) + (uint(_15752) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1963 + 288u) + (uint((_15748 * 3) + _15752) * 4u)) >> uint(2))]))) * 0.03125);
+                            int _12762 = int(_15773 * 4096.0) >> 5;
+                            int _12766 = (_12762 > 127) ? 127 : _12762;
+                            _15780 = float((stage_1._data[int(((_1975 + 336u) + ((uint(_12766) >> uint(2)) * 4u)) >> uint(2))] >> ((uint(_12766) & 3u) * 8u)) & 255u) * 0.00390625;
+                        }
+                        else
+                        {
+                            _15780 = _15773;
+                        }
+                        for (int _15774 = 0; _15774 < 3; _15774++)
+                        {
+                            _12535[_15774] += (((((float(int(stage_1._data[int(((_1975 + 168u) + (uint(_15774) * 4u)) >> uint(2))])) * _15780) + (float(int(stage_1._data[int(((_1975 + 144u) + (uint(_15774) * 4u)) >> uint(2))])) * _15785)) + float(int(stage_1._data[int(((_1975 + 156u) + (uint(_15774) * 4u)) >> uint(2))]))) * float(int(stage_1._data[int(((_1975 + 288u) + (uint((_15770 * 3) + _15774) * 4u)) >> uint(2))]))) * 0.03125);
                         }
                     }
-                    _15765 = (min(_12523, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
+                    _15787 = (min(_12535, vec3(31.0)) * 63.0) * vec3(0.0322580635547637939453125);
                     break;
                 } while(false);
-                _9495 = _15765;
+                _9507 = _15787;
             }
         }
-        float _12907 = ((_2863 * ((_6300 * _9782) - (_9692 * _6390))) - (_6255 * ((_2908 * _9782) - (_9692 * _2998)))) + (_9647 * ((_2908 * _6390) - (_6300 * _2998)));
-        bool _12909 = _12907 > 0.0;
-        bool _12926 = (_12907 != 0.0) && ((_12909 && ((_2074 & 128u) == 0u)) || ((!_12909) && ((_2074 & 64u) == 0u)));
-        out_cull_1._data[int((stage_1._data[int((_1937 + 52u) >> uint(2))] + (gl_GlobalInvocationID.x * 4u)) >> uint(2))] = uint(_12926);
-        uint _2155 = stage_1._data[int((_1937 + 48u) >> uint(2))];
-        uint _2158 = _2155 + (gl_GlobalInvocationID.x * 120u);
-        if (_12926)
+        uint _15806;
+        do
         {
-            vec4 _15296 = _2067;
-            float _12937 = (_2998 != 0.0) ? _2998 : 0.000244140625;
-            float _15787;
-            if (_2953 > (_2998 * 0.99989998340606689453125))
+            if ((stage_1._data[_2084] & 256u) != 0u)
             {
-                _15787 = _2998 * 0.99989998340606689453125;
+                _15806 = 0u;
+                break;
+            }
+            float _12927 = ((_2875 * ((_6312 * _9794) - (_9704 * _6402))) - (_6267 * ((_2920 * _9794) - (_9704 * _3010)))) + (_9659 * ((_2920 * _6402) - (_6312 * _3010)));
+            bool _12929 = _12927 > 0.0;
+            _15806 = uint((_12927 != 0.0) && ((_12929 && ((stage_1._data[_2084] & 128u) == 0u)) || ((!_12929) && ((stage_1._data[_2084] & 64u) == 0u))));
+            break;
+        } while(false);
+        out_cull_1._data[int((stage_1._data[int((_1949 + 52u) >> uint(2))] + (gl_GlobalInvocationID.x * 4u)) >> uint(2))] = _15806;
+        uint _2167 = stage_1._data[int((_1949 + 48u) >> uint(2))];
+        uint _2170 = _2167 + (gl_GlobalInvocationID.x * 120u);
+        if (_15806 != 0u)
+        {
+            vec4 _15318 = _2079;
+            float _12959 = (_3010 != 0.0) ? _3010 : 0.000244140625;
+            float _15810;
+            if (_2965 > (_3010 * 0.99989998340606689453125))
+            {
+                _15810 = _3010 * 0.99989998340606689453125;
             }
             else
             {
-                _15787 = _2953;
+                _15810 = _2965;
             }
-            float _12963 = (((_2863 + _12937) * _15296.z) / (2.0 * _12937)) + _15296.x;
-            float _12978 = 192.0 - ((((_2908 + _12937) * _15296.w) / (2.0 * _12937)) + _15296.y);
-            float _12983 = _15787 / _12937;
-            float _12986 = _12937 * 4096.0;
-            out_rows_1._data[int(_2158 >> uint(2))] = floatBitsToUint(_12963);
-            out_rows_1._data[int((_2158 + 4u) >> uint(2))] = floatBitsToUint(_12978);
-            out_rows_1._data[int((_2158 + 8u) >> uint(2))] = floatBitsToUint(_12983);
-            out_rows_1._data[int((_2158 + 12u) >> uint(2))] = floatBitsToUint(_12986);
-            out_rows_1._data[int((_2158 + 16u) >> uint(2))] = floatBitsToUint(_3030);
-            out_rows_1._data[int((_2158 + 20u) >> uint(2))] = floatBitsToUint(_3037);
-            out_rows_1._data[int((_2158 + 24u) >> uint(2))] = floatBitsToUint(_3044);
-            out_rows_1._data[int((_2158 + 28u) >> uint(2))] = floatBitsToUint(_3055);
-            out_rows_1._data[int((_2158 + 32u) >> uint(2))] = floatBitsToUint(_3066);
-            out_rows_1._data[int((_2158 + 36u) >> uint(2))] = floatBitsToUint(_3074);
-            out_rows_1._data[int((_2158 + 40u) >> uint(2))] = floatBitsToUint(_12963);
-            out_rows_1._data[int((_2158 + 44u) >> uint(2))] = floatBitsToUint(_12978);
-            out_rows_1._data[int((_2158 + 48u) >> uint(2))] = floatBitsToUint(_12983);
-            out_rows_1._data[int((_2158 + 52u) >> uint(2))] = floatBitsToUint(_12986);
-            out_rows_1._data[int((_2158 + 56u) >> uint(2))] = floatBitsToUint(_3030);
-            out_rows_1._data[int((_2158 + 60u) >> uint(2))] = floatBitsToUint(_3037);
-            out_rows_1._data[int((_2158 + 64u) >> uint(2))] = floatBitsToUint(_3044);
-            out_rows_1._data[int((_2158 + 68u) >> uint(2))] = floatBitsToUint(_3055);
-            out_rows_1._data[int((_2158 + 72u) >> uint(2))] = floatBitsToUint(_3066);
-            out_rows_1._data[int((_2158 + 76u) >> uint(2))] = floatBitsToUint(_3074);
-            out_rows_1._data[int((_2158 + 80u) >> uint(2))] = floatBitsToUint(_12963);
-            out_rows_1._data[int((_2158 + 84u) >> uint(2))] = floatBitsToUint(_12978);
-            out_rows_1._data[int((_2158 + 88u) >> uint(2))] = floatBitsToUint(_12983);
-            out_rows_1._data[int((_2158 + 92u) >> uint(2))] = floatBitsToUint(_12986);
-            out_rows_1._data[int((_2158 + 96u) >> uint(2))] = floatBitsToUint(_3030);
-            out_rows_1._data[int((_2158 + 100u) >> uint(2))] = floatBitsToUint(_3037);
-            out_rows_1._data[int((_2158 + 104u) >> uint(2))] = floatBitsToUint(_3044);
-            out_rows_1._data[int((_2158 + 108u) >> uint(2))] = floatBitsToUint(_3055);
-            out_rows_1._data[int((_2158 + 112u) >> uint(2))] = floatBitsToUint(_3066);
-            out_rows_1._data[int((_2158 + 116u) >> uint(2))] = floatBitsToUint(_3074);
+            float _12985 = (((_2875 + _12959) * _15318.z) / (2.0 * _12959)) + _15318.x;
+            float _13000 = 192.0 - ((((_2920 + _12959) * _15318.w) / (2.0 * _12959)) + _15318.y);
+            float _13005 = _15810 / _12959;
+            float _13008 = _12959 * 4096.0;
+            out_rows_1._data[int(_2170 >> uint(2))] = floatBitsToUint(_12985);
+            out_rows_1._data[int((_2170 + 4u) >> uint(2))] = floatBitsToUint(_13000);
+            out_rows_1._data[int((_2170 + 8u) >> uint(2))] = floatBitsToUint(_13005);
+            out_rows_1._data[int((_2170 + 12u) >> uint(2))] = floatBitsToUint(_13008);
+            out_rows_1._data[int((_2170 + 16u) >> uint(2))] = floatBitsToUint(_3042);
+            out_rows_1._data[int((_2170 + 20u) >> uint(2))] = floatBitsToUint(_3049);
+            out_rows_1._data[int((_2170 + 24u) >> uint(2))] = floatBitsToUint(_3056);
+            out_rows_1._data[int((_2170 + 28u) >> uint(2))] = floatBitsToUint(_3067);
+            out_rows_1._data[int((_2170 + 32u) >> uint(2))] = floatBitsToUint(_3078);
+            out_rows_1._data[int((_2170 + 36u) >> uint(2))] = floatBitsToUint(_3086);
+            out_rows_1._data[int((_2170 + 40u) >> uint(2))] = floatBitsToUint(_12985);
+            out_rows_1._data[int((_2170 + 44u) >> uint(2))] = floatBitsToUint(_13000);
+            out_rows_1._data[int((_2170 + 48u) >> uint(2))] = floatBitsToUint(_13005);
+            out_rows_1._data[int((_2170 + 52u) >> uint(2))] = floatBitsToUint(_13008);
+            out_rows_1._data[int((_2170 + 56u) >> uint(2))] = floatBitsToUint(_3042);
+            out_rows_1._data[int((_2170 + 60u) >> uint(2))] = floatBitsToUint(_3049);
+            out_rows_1._data[int((_2170 + 64u) >> uint(2))] = floatBitsToUint(_3056);
+            out_rows_1._data[int((_2170 + 68u) >> uint(2))] = floatBitsToUint(_3067);
+            out_rows_1._data[int((_2170 + 72u) >> uint(2))] = floatBitsToUint(_3078);
+            out_rows_1._data[int((_2170 + 76u) >> uint(2))] = floatBitsToUint(_3086);
+            out_rows_1._data[int((_2170 + 80u) >> uint(2))] = floatBitsToUint(_12985);
+            out_rows_1._data[int((_2170 + 84u) >> uint(2))] = floatBitsToUint(_13000);
+            out_rows_1._data[int((_2170 + 88u) >> uint(2))] = floatBitsToUint(_13005);
+            out_rows_1._data[int((_2170 + 92u) >> uint(2))] = floatBitsToUint(_13008);
+            out_rows_1._data[int((_2170 + 96u) >> uint(2))] = floatBitsToUint(_3042);
+            out_rows_1._data[int((_2170 + 100u) >> uint(2))] = floatBitsToUint(_3049);
+            out_rows_1._data[int((_2170 + 104u) >> uint(2))] = floatBitsToUint(_3056);
+            out_rows_1._data[int((_2170 + 108u) >> uint(2))] = floatBitsToUint(_3067);
+            out_rows_1._data[int((_2170 + 112u) >> uint(2))] = floatBitsToUint(_3078);
+            out_rows_1._data[int((_2170 + 116u) >> uint(2))] = floatBitsToUint(_3086);
             break;
         }
-        vec4 _15370 = _2067;
-        float _13271 = (_2998 != 0.0) ? _2998 : 0.000244140625;
-        float _15784;
-        if (_2953 > (_2998 * 0.99989998340606689453125))
+        vec4 _15392 = _2079;
+        float _13293 = (_3010 != 0.0) ? _3010 : 0.000244140625;
+        float _15807;
+        if (_2965 > (_3010 * 0.99989998340606689453125))
         {
-            _15784 = _2998 * 0.99989998340606689453125;
+            _15807 = _3010 * 0.99989998340606689453125;
         }
         else
         {
-            _15784 = _2953;
+            _15807 = _2965;
         }
-        out_rows_1._data[int(_2158 >> uint(2))] = floatBitsToUint((((_2863 + _13271) * _15370.z) / (2.0 * _13271)) + _15370.x);
-        out_rows_1._data[int((_2158 + 4u) >> uint(2))] = floatBitsToUint(192.0 - ((((_2908 + _13271) * _15370.w) / (2.0 * _13271)) + _15370.y));
-        out_rows_1._data[int((_2158 + 8u) >> uint(2))] = floatBitsToUint(_15784 / _13271);
-        out_rows_1._data[int((_2158 + 12u) >> uint(2))] = floatBitsToUint(_13271 * 4096.0);
-        out_rows_1._data[int((_2158 + 16u) >> uint(2))] = floatBitsToUint(_3030);
-        out_rows_1._data[int((_2158 + 20u) >> uint(2))] = floatBitsToUint(_3037);
-        out_rows_1._data[int((_2158 + 24u) >> uint(2))] = floatBitsToUint(_3044);
-        out_rows_1._data[int((_2158 + 28u) >> uint(2))] = floatBitsToUint(_3055);
-        out_rows_1._data[int((_2158 + 32u) >> uint(2))] = floatBitsToUint(_3066);
-        out_rows_1._data[int((_2158 + 36u) >> uint(2))] = floatBitsToUint(_3074);
-        vec4 _15404 = _2067;
-        float _13423 = (_6390 != 0.0) ? _6390 : 0.000244140625;
-        float _15785;
-        if (_6345 > (_6390 * 0.99989998340606689453125))
+        out_rows_1._data[int(_2170 >> uint(2))] = floatBitsToUint((((_2875 + _13293) * _15392.z) / (2.0 * _13293)) + _15392.x);
+        out_rows_1._data[int((_2170 + 4u) >> uint(2))] = floatBitsToUint(192.0 - ((((_2920 + _13293) * _15392.w) / (2.0 * _13293)) + _15392.y));
+        out_rows_1._data[int((_2170 + 8u) >> uint(2))] = floatBitsToUint(_15807 / _13293);
+        out_rows_1._data[int((_2170 + 12u) >> uint(2))] = floatBitsToUint(_13293 * 4096.0);
+        out_rows_1._data[int((_2170 + 16u) >> uint(2))] = floatBitsToUint(_3042);
+        out_rows_1._data[int((_2170 + 20u) >> uint(2))] = floatBitsToUint(_3049);
+        out_rows_1._data[int((_2170 + 24u) >> uint(2))] = floatBitsToUint(_3056);
+        out_rows_1._data[int((_2170 + 28u) >> uint(2))] = floatBitsToUint(_3067);
+        out_rows_1._data[int((_2170 + 32u) >> uint(2))] = floatBitsToUint(_3078);
+        out_rows_1._data[int((_2170 + 36u) >> uint(2))] = floatBitsToUint(_3086);
+        vec4 _15426 = _2079;
+        float _13445 = (_6402 != 0.0) ? _6402 : 0.000244140625;
+        float _15808;
+        if (_6357 > (_6402 * 0.99989998340606689453125))
         {
-            _15785 = _6390 * 0.99989998340606689453125;
+            _15808 = _6402 * 0.99989998340606689453125;
         }
         else
         {
-            _15785 = _6345;
+            _15808 = _6357;
         }
-        out_rows_1._data[int((_2158 + 40u) >> uint(2))] = floatBitsToUint((((_6255 + _13423) * _15404.z) / (2.0 * _13423)) + _15404.x);
-        out_rows_1._data[int((_2158 + 44u) >> uint(2))] = floatBitsToUint(192.0 - ((((_6300 + _13423) * _15404.w) / (2.0 * _13423)) + _15404.y));
-        out_rows_1._data[int((_2158 + 48u) >> uint(2))] = floatBitsToUint(_15785 / _13423);
-        out_rows_1._data[int((_2158 + 52u) >> uint(2))] = floatBitsToUint(_13423 * 4096.0);
-        out_rows_1._data[int((_2158 + 56u) >> uint(2))] = floatBitsToUint((_6103.x * _15150.x) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 60u) >> uint(2))] = floatBitsToUint((_6103.y * _15150.y) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 64u) >> uint(2))] = floatBitsToUint((_6103.z * _15150.z) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 68u) >> uint(2))] = floatBitsToUint(((_15149.x + _15169.x) / _1994) * 16384.0);
-        out_rows_1._data[int((_2158 + 72u) >> uint(2))] = floatBitsToUint(((_15149.y + _15169.y) / _2002) * 16384.0);
-        out_rows_1._data[int((_2158 + 76u) >> uint(2))] = floatBitsToUint((_2023 != 0u) ? (_15150.w * 0.0039215688593685626983642578125) : 1.0);
-        vec4 _15438 = _2067;
-        float _13575 = (_9782 != 0.0) ? _9782 : 0.000244140625;
-        float _15786;
-        if (_9737 > (_9782 * 0.99989998340606689453125))
+        out_rows_1._data[int((_2170 + 40u) >> uint(2))] = floatBitsToUint((((_6267 + _13445) * _15426.z) / (2.0 * _13445)) + _15426.x);
+        out_rows_1._data[int((_2170 + 44u) >> uint(2))] = floatBitsToUint(192.0 - ((((_6312 + _13445) * _15426.w) / (2.0 * _13445)) + _15426.y));
+        out_rows_1._data[int((_2170 + 48u) >> uint(2))] = floatBitsToUint(_15808 / _13445);
+        out_rows_1._data[int((_2170 + 52u) >> uint(2))] = floatBitsToUint(_13445 * 4096.0);
+        out_rows_1._data[int((_2170 + 56u) >> uint(2))] = floatBitsToUint((_6115.x * _15172.x) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 60u) >> uint(2))] = floatBitsToUint((_6115.y * _15172.y) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 64u) >> uint(2))] = floatBitsToUint((_6115.z * _15172.z) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 68u) >> uint(2))] = floatBitsToUint(((_15171.x + _15191.x) / _2006) * 16384.0);
+        out_rows_1._data[int((_2170 + 72u) >> uint(2))] = floatBitsToUint(((_15171.y + _15191.y) / _2014) * 16384.0);
+        out_rows_1._data[int((_2170 + 76u) >> uint(2))] = floatBitsToUint((_2035 != 0u) ? (_15172.w * 0.0039215688593685626983642578125) : 1.0);
+        vec4 _15460 = _2079;
+        float _13597 = (_9794 != 0.0) ? _9794 : 0.000244140625;
+        float _15809;
+        if (_9749 > (_9794 * 0.99989998340606689453125))
         {
-            _15786 = _9782 * 0.99989998340606689453125;
+            _15809 = _9794 * 0.99989998340606689453125;
         }
         else
         {
-            _15786 = _9737;
+            _15809 = _9749;
         }
-        out_rows_1._data[int((_2158 + 80u) >> uint(2))] = floatBitsToUint((((_9647 + _13575) * _15438.z) / (2.0 * _13575)) + _15438.x);
-        out_rows_1._data[int((_2158 + 84u) >> uint(2))] = floatBitsToUint(192.0 - ((((_9692 + _13575) * _15438.w) / (2.0 * _13575)) + _15438.y));
-        out_rows_1._data[int((_2158 + 88u) >> uint(2))] = floatBitsToUint(_15786 / _13575);
-        out_rows_1._data[int((_2158 + 92u) >> uint(2))] = floatBitsToUint(_13575 * 4096.0);
-        out_rows_1._data[int((_2158 + 96u) >> uint(2))] = floatBitsToUint((_9495.x * _15211.x) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 100u) >> uint(2))] = floatBitsToUint((_9495.y * _15211.y) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 104u) >> uint(2))] = floatBitsToUint((_9495.z * _15211.z) * 0.0039215688593685626983642578125);
-        out_rows_1._data[int((_2158 + 108u) >> uint(2))] = floatBitsToUint(((_15210.x + _15230.x) / _1994) * 16384.0);
-        out_rows_1._data[int((_2158 + 112u) >> uint(2))] = floatBitsToUint(((_15210.y + _15230.y) / _2002) * 16384.0);
-        out_rows_1._data[int((_2158 + 116u) >> uint(2))] = floatBitsToUint((_2023 != 0u) ? (_15211.w * 0.0039215688593685626983642578125) : 1.0);
+        out_rows_1._data[int((_2170 + 80u) >> uint(2))] = floatBitsToUint((((_9659 + _13597) * _15460.z) / (2.0 * _13597)) + _15460.x);
+        out_rows_1._data[int((_2170 + 84u) >> uint(2))] = floatBitsToUint(192.0 - ((((_9704 + _13597) * _15460.w) / (2.0 * _13597)) + _15460.y));
+        out_rows_1._data[int((_2170 + 88u) >> uint(2))] = floatBitsToUint(_15809 / _13597);
+        out_rows_1._data[int((_2170 + 92u) >> uint(2))] = floatBitsToUint(_13597 * 4096.0);
+        out_rows_1._data[int((_2170 + 96u) >> uint(2))] = floatBitsToUint((_9507.x * _15233.x) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 100u) >> uint(2))] = floatBitsToUint((_9507.y * _15233.y) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 104u) >> uint(2))] = floatBitsToUint((_9507.z * _15233.z) * 0.0039215688593685626983642578125);
+        out_rows_1._data[int((_2170 + 108u) >> uint(2))] = floatBitsToUint(((_15232.x + _15252.x) / _2006) * 16384.0);
+        out_rows_1._data[int((_2170 + 112u) >> uint(2))] = floatBitsToUint(((_15232.y + _15252.y) / _2014) * 16384.0);
+        out_rows_1._data[int((_2170 + 116u) >> uint(2))] = floatBitsToUint((_2035 != 0u) ? (_15233.w * 0.0039215688593685626983642578125) : 1.0);
         break;
     } while(false);
 }

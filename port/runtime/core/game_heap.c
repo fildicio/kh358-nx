@@ -185,7 +185,12 @@ void *khdays_game_heap(int which, unsigned int ds_size)
         how = "as on the DS";
     } else {
         const KhdaysRef start = which == 0 ? KHDAYS_HEAPS_BASE : KHDAYS_MAIN_HEAP_END;
+#ifdef KHDAYS_SWITCH
+        const KhdaysRef end = start + khdays_switch_heap_bytes(which != 0, (which == 0 ? KHDAYS_MAIN_HEAP_END
+                                                                                       : KHDAYS_HEAPS_END) - start);
+#else
         const KhdaysRef end = which == 0 ? KHDAYS_MAIN_HEAP_END : KHDAYS_HEAPS_END;
+#endif
         heap = NNS_FndCreateExpHeapEx(start, end - start, 0);
         how = "over the port's region";
         make_headers(which != 0);

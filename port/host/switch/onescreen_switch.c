@@ -22,9 +22,11 @@
 #include "compose2d_deko3d.h"
 #include "onescreen_deko3d.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "sequence_switch.h"
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
+#include "gpu3d_trim.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
 
@@ -60,6 +62,13 @@ typedef uint32_t uint;
  * compose reads no 3D of this: the package carries the reference's own 256-wide layer3d. */
 static KhdaysGpu3d *gpu3d;
 static int gpu3d_columns = -1;
+/* CUT3D (gpu3d_trim): the kept picture (its image, slot and fences) re-presented on the frames the
+ * picture pass is skipped -- present60's re-present contract (present_deko3d.cpp) */
+extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
+static KhdaysOneScreenNxPicture trim_made;
+static int trim_made_ok;
+
 static uint32_t raster3d[MAX_COLUMNS * H];
 
 /* The two sources (kd_split's form) and the picture (0x00RRGGBB). */
@@ -150,6 +159,11 @@ static uint image_at(uint image, float x, float y)
     return r->rgba[(uint)y * (uint)r->width + (uint)x];
 }
 
+/* ko_pixel_fast's ground (gfx/onescreen.h): the same reads pass_rows gives ko_pixel before its call, here
+ * for the walk to make on demand. Defined below `job`, the picture they read. */
+static uint ko_x3d(uint at_x, uint at_y);
+static uint ko_backdrop(uint at_x, uint at_y);
+
 #define KO_STEPS
 #define KO_FN static inline
 #define KO_SHAPE(i, w) pass_shapes[(i) * KO_WORDS + (w)]
@@ -159,6 +173,8 @@ static uint image_at(uint image, float x, float y)
 #define KO_ABS(i) ((i) < 0 ? -(i) : (i))
 #define KO_SOURCE(lower, x, y) source((lower), (x), (y))
 #define KO_IMAGE(image, x, y) image_at((image), (x), (y))
+#define KO_X3D(at_x, at_y) ko_x3d((at_x), (at_y))
+#define KO_BACKDROP(at_x, at_y) ko_backdrop((at_x), (at_y))
 #include "../../gfx/onescreen.h"
 
 /* The frame colour beside the picture, what the frame screen shows where nothing is drawn: its 3D's clear
@@ -585,6 +601,22 @@ static int hud_pieces(const KhdaysG3dList *list, int origin_x, int over_2d)
     return n;
 }
 
+/* PARTIAL2D (gpu2d_partial) step 3: engine B's window for the submit to come -- the HUD pieces'
+ * source rects from this frame's own package (hud_pieces' boxes: each polygon's place on the lower
+ * screen's image, one group a piece). Only the normal one-screen case takes it: the lower screen
+ * shown whole (lower_whole's card), a package whose engine A is the lower screen (p->upper), or no
+ * pieces at all compose the whole screen as before. The guess path says "whole" outright (its
+ * composition is not this frame's yet). */
+static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
+{
+    int n = 0;
+    if (!whole && !lower_whole && p->upper == 0 && !p->situation.tutorial && !p->situation.movie &&
+        hud_pieces_for(p->list3d.npolys)) { /* the tutorial's panel is no HUD piece: whole screen */
+        n = hud_pieces(&p->list3d, columns > W ? -((columns - W) / 2) : 0, 1);
+    }
+    khdays_compose2d_nx_b_pieces(hud_x0, hud_x1, hud_y0, hud_y1, hud_group, n, whole || n == 0);
+}
+
 /* The shapes of group "all": every polygon whose box's middle is in a shape's rectangle is placed
  * as the shape says (a model in a menu's frame, drawn larger; each vertex moved once), every other
  * one hidden; a `whole` shape places them all, and a `world` one leaves the HUD's where place_hud
@@ -662,8 +694,8 @@ static int place_all(const KhdaysG3dList *list, int origin_x)
  * is untouched and the list is drawn as it came). */
 static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out)
 {
-    int *const hud = hud_index, *const group = hud_group;
-    float *const x0 = hud_x0, *const x1 = hud_x1, *const y0 = hud_y0, *const y1 = hud_y1;
+    const int *hud, *group;
+    const float *x0, *x1, *y0, *y1;
     int any = 0, n;
     if (hud_shape_count == 0 || list->npolys <= 0) {
         return 0;
@@ -695,6 +727,13 @@ static int place_hud(const KhdaysG3dList *list, int origin_x, KhdaysG3dList *out
     } else {
         n = 0; /* the pieces the last frame with shapes found, at this frame's origin */
     }
+    /* read the arrays only now: hud_pieces_for may have moved them (realloc), and the old ones are freed */
+    hud = hud_index;
+    group = hud_group;
+    x0 = hud_x0;
+    x1 = hud_x1;
+    y0 = hud_y0;
+    y1 = hud_y1;
     for (int g = 0; g < n; ++g) {
         /* one piece: find its box and the first shape that holds it whole, then place its polygons */
         float gx0 = 1e9f, gx1 = -1e9f, gy0 = 1e9f, gy1 = -1e9f;
@@ -900,6 +939,16 @@ static struct {
     int upper; /* the package's p->upper: the pass reads no package, the game may refill it */
     uint32_t masters, frame_colour;
 } job;
+
+static uint ko_x3d(uint at_x, uint at_y)
+{
+    return x3d_at(job.has3d && job.one->hide3d_all == 0, raster3d, job.columns, (int)at_x, (int)at_y);
+}
+
+static uint ko_backdrop(uint at_x, uint at_y)
+{
+    return backdrop_at(job.one, job.frame_colour, job.columns, (int)at_x, (int)at_y);
+}
 
 static void compose_engine(int e)
 {
@@ -1374,10 +1423,20 @@ static void hd_settle(void)
  * against the 3D drawn after it, and the idle before the 2D. The 2D's and the 3D's queues run beside each
  * other unless hd_serial makes the 3D wait on the 2D's fence. */
 #define HD_GPU_TICKS_PER_MS 614400.0 /* the Switch GPU's timer (compose2d's, raster3d's, onescreen's) */
+#define TALLY_GAPS 300
 static int tl_had_2d, tl_had_3d, tl_had_pic; /* the last frame's passes: its 2D dispatched, its 3D, its picture */
 static unsigned tl_samples;
 static double tl_2d_ms, tl_3d_ms, tl_pic_ms, tl_overlap_ms, tl_pic_3d_ms, tl_span_ms, tl_gap_ms;
-static uint64_t tl_prev_pic[2]; /* the sample before's picture, against the 3D drawn after it */
+static uint64_t tl_prev_pic[2]; /* the frame before's picture, against the 3D drawn after it */
+/* the window's frames (switch_frame's calls): the last picture's and the one before's, so the timeline compares only
+ * pictures of back-to-back frames (a skipped or CPU-made frame between them is not GPU idle) */
+static unsigned tl_window_frame, tl_pic_frame, tl_prev_pic_frame;
+static unsigned tl_gaps;
+static int tl_gap_samples;
+static double tl_gap_all_ms, tl_gap_sorted[TALLY_GAPS];
+/* the frame's 2D and 3D stamps, read once their fences are waited (hd_timeline_take: before they are sent again) */
+static int tl_taken, tl_taken_2d, tl_taken_reused;
+static uint64_t tl_d2[2], tl_d3[2];
 
 /* step 2's table: the frame's real GPU time per pass over 300 frames, grouped by whether reuse2d skipped a
  * wanted compose (its image reused) -- median and p95 in the log, not just a mean. The 2D's own time is 0 on
@@ -1434,9 +1493,9 @@ static void tally_log(int group)
                 m[0], m[1], m[2], m[3]);
 }
 
-static void tally(int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
+static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
 {
-    const int group = khdays_compose2d_nx_reused() ? 1 : 0;
+    const int group = reused ? 1 : 0;
     double *out;
     if (tl_tally_n[group] >= TALLY) {
         return;
@@ -1455,29 +1514,77 @@ static void tally(int had_2d, const uint64_t d2[2], const uint64_t d3[2], const 
     }
 }
 
+/* gpu_overlap's measure: the GPU idle from the picture before's end to this frame's first pass (its 2D, or its 3D
+ * when reuse2d skipped the 2D), back-to-back frames only -- what queuing the next frame's passes early removes */
+static void gap_note(int had_2d, const uint64_t d2[2], const uint64_t d3[2])
+{
+    const uint64_t first = had_2d && d2[0] < d3[0] ? d2[0] : d3[0];
+    double gap;
+    if (tl_prev_pic[1] == 0 || tl_prev_pic_frame + 1u != tl_pic_frame) {
+        return;
+    }
+    gap = first > tl_prev_pic[1] ? (double)(first - tl_prev_pic[1]) / HD_GPU_TICKS_PER_MS : 0.0;
+    tl_gap_all_ms += gap;
+    if (tl_gap_samples < TALLY_GAPS) {
+        tl_gap_sorted[tl_gap_samples++] = gap;
+    }
+    ++tl_gaps;
+}
+
+/* the frame's 2D and 3D stamps (their fences waited by hd_settle), before the next submits write them again */
+static void hd_timeline_take(void)
+{
+    const int had_all = tl_had_3d && tl_had_pic;
+    tl_taken = 0;
+    tl_taken_2d = tl_had_2d;
+    tl_taken_reused = khdays_compose2d_nx_reused(); /* the frame's own (gpu_overlap reads it after the next submit) */
+    tl_had_2d = tl_had_3d = tl_had_pic = 0;
+    if (!had_all) {
+        return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
+    }
+    khdays_raster3d_nx_stamp(&tl_d3[0], &tl_d3[1]);
+    if (tl_taken_2d) {
+        khdays_compose2d_nx_stamp(&tl_d2[0], &tl_d2[1]);
+    } else {
+        tl_d2[0] = tl_d2[1] = 0; /* nothing dispatched: its stamps an older frame's, not this one's */
+    }
+    tl_taken = 1;
+}
+
+/* hd_timeline_take's frame with its picture's stamps (its fence waited: idle) */
 static void hd_timeline(void)
 {
     uint64_t d2[2], d3[2], pic[2];
     double overlap;
-    const int had_2d = tl_had_2d;
-    if (!tl_had_3d || !tl_had_pic) {
-        return; /* the last frame's passes not all three (a fallback, a menu without the 3D) */
-    }
-    tl_had_2d = tl_had_3d = tl_had_pic = 0;
-    if (!khdays_onescreen_nx_stamp(&pic[0], &pic[1])) {
-        return; /* the picture's fence not waited since it was drawn: the stamps not one frame's */
-    }
-    khdays_raster3d_nx_stamp(&d3[0], &d3[1]);
-    if (had_2d) {
-        khdays_compose2d_nx_stamp(&d2[0], &d2[1]);
-    } else {
-        d2[0] = d2[1] = 0; /* nothing dispatched: its stamps an older frame's, not this one's */
-    }
-    if ((had_2d && (d2[0] == 0 || d2[1] < d2[0])) || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
+    const int had_2d = tl_taken_2d;
+    const int taken = tl_taken;
+    tl_taken = 0;
+    if (!taken) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
         return;
     }
-    tally(had_2d, d2, d3, pic);
+    if (!khdays_onescreen_nx_stamp(&pic[0], &pic[1])) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
+        return; /* the picture's fence not waited since it was drawn: the stamps not one frame's */
+    }
+    d2[0] = tl_d2[0];
+    d2[1] = tl_d2[1];
+    d3[0] = tl_d3[0];
+    d3[1] = tl_d3[1];
+    if ((had_2d && (d2[0] == 0 || d2[1] < d2[0])) || d3[0] == 0 || d3[1] < d3[0] || pic[1] < pic[0]) {
+        tl_prev_pic[0] = tl_prev_pic[1] = 0;
+        return;
+    }
+    { /* dyn_res: the frame's GPU span, its first pass's start to its picture's end */
+        const uint64_t start = had_2d && d2[0] < d3[0] ? d2[0] : d3[0];
+        khdays_raster3d_nx_dyn_step(pic[1] > start ? (double)(pic[1] - start) / HD_GPU_TICKS_PER_MS : 0.0);
+    }
+    tally(tl_taken_reused, had_2d, d2, d3, pic);
+    gap_note(had_2d, d2, d3);
     if (!had_2d) {
+        tl_prev_pic[0] = pic[0];
+        tl_prev_pic[1] = pic[1];
+        tl_prev_pic_frame = tl_pic_frame;
         return; /* below: the three passes' overlaps, the frames that ran all three alone */
     }
     ++tl_samples;
@@ -1486,8 +1593,8 @@ static void hd_timeline(void)
     tl_pic_ms += (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     overlap = (double)(d2[1] < d3[1] ? d2[1] : d3[1]) - (double)(d2[0] > d3[0] ? d2[0] : d3[0]);
     tl_overlap_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* the passes together */
-    if (tl_prev_pic[1] != 0) {
-        /* the picture before, against the 3D drawn after it */
+    if (tl_prev_pic[1] != 0 && tl_prev_pic_frame + 1u == tl_pic_frame) {
+        /* the frame before's picture, against the 3D drawn after it */
         overlap = (double)(tl_prev_pic[1] < d3[1] ? tl_prev_pic[1] : d3[1]) -
                   (double)(tl_prev_pic[0] > d3[0] ? tl_prev_pic[0] : d3[0]);
         tl_pic_3d_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0;
@@ -1502,6 +1609,40 @@ static void hd_timeline(void)
     khdays_bench_add(BENCH_SPAN, overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0);
     tl_prev_pic[0] = pic[0];
     tl_prev_pic[1] = pic[1];
+    tl_prev_pic_frame = tl_pic_frame;
+}
+
+/* gpu_overlap's log line, with the timeline's every 300 pictures: the GPU idle between frames, and how often the CPU
+ * still had to wait the picture before the HD sync's writes (an image it reads refilled, the block changed) */
+static double overlap_idle_ms;
+static unsigned overlap_idle_n;
+
+static void overlap_log(void)
+{
+    double med = 0.0;
+    int i, j;
+    for (i = 1; i < tl_gap_samples; ++i) { /* insertion sort: 300 once every 300 frames */
+        const double v = tl_gap_sorted[i];
+        for (j = i; j > 0 && tl_gap_sorted[j - 1] > v; --j) {
+            tl_gap_sorted[j] = tl_gap_sorted[j - 1];
+        }
+        tl_gap_sorted[j] = v;
+    }
+    if (tl_gap_samples > 0) {
+        med = (tl_gap_samples & 1) != 0 ? tl_gap_sorted[tl_gap_samples / 2]
+                                        : (tl_gap_sorted[tl_gap_samples / 2 - 1] + tl_gap_sorted[tl_gap_samples / 2]) / 2.0;
+    }
+    log_present("overlap: gpu_overlap %s: the GPU idle from a picture's end to the next frame's first pass mean %.2f "
+                "med %.2f p95 %.2f ms (%u back-to-back frames); the CPU waited the picture: in the HD sync %u, "
+                "before the picture %u (%.2f ms each)",
+                khdays_switch_settings()->gpu_overlap ? "on" : "off", tl_gaps != 0 ? tl_gap_all_ms / tl_gaps : 0.0,
+                med, tl_gap_samples > 0 ? tally_at(tl_gap_sorted, tl_gap_samples, 95) : 0.0, tl_gaps,
+                khdays_overlap_waits(), overlap_idle_n, overlap_idle_n != 0 ? overlap_idle_ms * 1000.0 / overlap_idle_n : 0.0);
+    tl_gaps = 0;
+    tl_gap_samples = 0;
+    tl_gap_all_ms = 0.0;
+    overlap_idle_ms = 0.0;
+    overlap_idle_n = 0;
 }
 
 /* hd_settle, its wait counted in the split (7); 1 */
@@ -1594,6 +1735,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
                                 !khdays_compose2d_nx_slow()
                             ? hd_scale2d()
                             : 1;
+    const int overlap = khdays_switch_settings()->gpu_overlap;
 
     double split = at;
     (void)settled;
@@ -1605,13 +1747,18 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     } while (0)
 
     drop_early_3d();
-    /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written */
-    if (!khdays_onescreen_nx_idle()) {
+    /* the last picture made: what it read (the 2D's and the 3D's images, the HD buffer) may be written. gpu_overlap:
+     * not waited here -- the 2D's and the 3D's queues wait it on the GPU, the HD sync on the CPU only before writing
+     * what it reads (overlap_switch.h); the CPU waits it below, before the picture's own buffers */
+    if (!overlap && !khdays_onescreen_nx_idle()) {
         return 0;
     }
     HD_SPLIT(0);
     khdays_bench_frame();
-    hd_timeline(); /* the frame before's three passes: their fences all waited now */
+    hd_timeline_take(); /* the frame before's 2D and 3D: their fences waited (hd_settle) */
+    if (!overlap) {
+        hd_timeline(); /* and its picture's */
+    }
     const int seq_gpu = khdays_sequence_nx_gpu_on();
     if (!seq_gpu) {
         khdays_sequence_nx_draw(p);
@@ -1624,6 +1771,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         HD_SPLIT(1);
     }
     khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
+    b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
@@ -1633,7 +1781,9 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
-        khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial ? khdays_compose2d_nx_fence() : NULL);
+        khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial || khdays_switch_settings()->gpu3d_probe
+                                     ? khdays_compose2d_nx_fence()
+                                     : NULL);
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
                                           columns > W ? (columns - W) / 2 : 0, scale3d);
         khdays_raster3d_nx_unfinished(0);
@@ -1645,6 +1795,23 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         return 0;
     }
     HD_SPLIT(4);
+    if (overlap) {
+        /* the last picture, its next frame's 2D and 3D already queued behind it: waited now (onescreen_nx_draw
+         * would), its stamps then read */
+        const double idle_at = seconds_now();
+        const int was = khdays_overlap_armed();
+        if (!khdays_onescreen_nx_idle()) {
+            hd_settle();
+            ++hd_fallbacks;
+            return 0;
+        }
+        if (was) {
+            overlap_idle_ms += seconds_now() - idle_at;
+            ++overlap_idle_n;
+        }
+        hd_timeline();
+        HD_SPLIT(0);
+    }
 
     memset(&op, 0, sizeof(op));
     op.scale = (uint32_t)scale;
@@ -1706,19 +1873,53 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
             op.backdrop = one->ground & 0xffffffu;
         }
     }
-    if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper), khdays_compose2d_nx_image(upper ^ 1),
-                                  drawn ? khdays_raster3d_nx_image(0) : NULL,
-                                  drawn ? khdays_raster3d_nx_image(1) : NULL, khdays_compose2d_nx_text(upper, scale),
-                                  khdays_compose2d_nx_text(upper ^ 1, scale), khdays_compose2d_nx_fence(),
-                                  drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
-        hd_settle();
-        ++hd_fallbacks;
-        return 0;
+    { /* CUT3D (gpu3d_trim): the picture remade only when an input moved; identical inputs take the
+       * kept picture's image, slot and fences back through the present (present60's re-present
+       * contract: the slot's `done` re-signals, the pass waits it before drawing there again) */
+        KhdaysOneScreenNxParams op_copy = op; /* the draw sets op.lists: the guard keeps the pre-draw bytes */
+        KhdaysTrimPicInputs in;
+        int kept_pic = 0;
+        memset(&in, 0, sizeof in);
+        in.p = p;
+        in.one = one;
+        in.params = &op_copy;
+        in.params_len = (uint32_t)sizeof op_copy;
+        in.window = khdays_switch_ab_turn();
+        in.largest = hd_largest();
+        in.settings = khdays_switch_settings();
+        in.settings_len = (uint32_t)sizeof *khdays_switch_settings();
+        in.has3d_images = drawn != 0;
+        in.hd_changes = khdays_hd_nx_changes();
+        in.hd_layout = khdays_hd_nx_layout();
+        if (khdays_switch_gpu3d_trim_on() && trim_made_ok && khdays_gpu3d_trim_pic_same(&in)) {
+            made = trim_made;
+            kept_pic = 1;
+        } else if (!khdays_onescreen_nx_draw(&op, one, khdays_compose2d_nx_image(upper),
+                                             khdays_compose2d_nx_image(upper ^ 1),
+                                             drawn ? khdays_raster3d_nx_image(0) : NULL,
+                                             drawn ? khdays_raster3d_nx_image(1) : NULL,
+                                             khdays_compose2d_nx_text(upper, scale),
+                                             khdays_compose2d_nx_text(upper ^ 1, scale), khdays_compose2d_nx_fence(),
+                                             drawn ? khdays_raster3d_nx_fence() : NULL, hd_largest(), &made)) {
+            hd_settle();
+            ++hd_fallbacks;
+            return 0;
+        } else if (khdays_switch_gpu3d_trim_on()) {
+            trim_made = made;
+            trim_made_ok = 1;
+            khdays_gpu3d_trim_pic_keep(&in);
+        }
+        khdays_gpu3d_trim_note_pic(kept_pic);
     }
     HD_SPLIT(5);
+    if (overlap) {
+        khdays_overlap_arm(one->shapes, one->shapes != NULL ? one->shape_count : 0, made.ready,
+                           khdays_onescreen_nx_idle);
+    }
     tl_had_2d = khdays_compose2d_nx_fence() != NULL; /* this frame's 2D dispatched: its stamps then its */
     tl_had_3d = drawn != 0;
     tl_had_pic = 1;
+    tl_pic_frame = tl_window_frame;
     last_has3d = has3d | (p->info[0].is3d ? 2 : 0) | ((p->wants & KHDAYS_WANT_3D) ? 4 : 0) | (one->hide3d_all ? 8 : 0);
     last_npolys = p->list3d.npolys;
 
@@ -1763,6 +1964,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
             tl_samples = 0;
             tl_2d_ms = tl_3d_ms = tl_pic_ms = tl_overlap_ms = tl_pic_3d_ms = tl_span_ms = tl_gap_ms = 0.0;
         }
+        overlap_log();
         memset(hd_split_ms, 0, sizeof(hd_split_ms));
         log_present("hd: %u pictures at %dx (%dx%d), %.1f ms each on the window thread, %u by the CPU instead, "
                     "%d columns, %d shapes, 3d flags %x, %d polys",
@@ -1791,6 +1993,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     int columns, staged = 0, submitted = 0;
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
+    ++tl_window_frame;
     frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
                            * (the HD picture path never stages a package, so this is the one place that sees
                            * every game frame) */
@@ -1828,6 +2031,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         hd_settle(); /* the flush's pass (below) */
     }
     if (pending && khdays_switch_settings()->gpu2d && !hd_on() && khdays_onescreen_makes_picture(p)) {
+        b_pieces_window(p, columns, 1); /* the guess's composition is not this frame's: whole as before */
         submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
@@ -1869,6 +2073,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         }
         hd_settle(); /* (hd_pipeline's: not yet, when hd_frame was not tried) */
         if (!staged) {
+            b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
         compose_picture(p, &draw, columns, submitted);

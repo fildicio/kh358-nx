@@ -5,12 +5,17 @@
  * ratio). A lead of silence ahead as on the PC; the sound itself never waits on the queue. */
 #include "../app/sound_output.h"
 #include "../app/host.h"
+#include "../app/profile.h" /* struct KhdaysSound (the volumes), as the PC's sound_output.c has it */
+#include "../movies/movie_hd.h"
+#include "../movies/theater_music.h"
 #include "../../runtime/core/clock.h"
 #include "../../runtime/sound/sound.h"
 #include "../../runtime/sound/sound_bridge.h"
 
 #include "switch_sys.h"
 #include "movie_hd_switch.h"
+#include "menu_cue_mix.h"
+#include "music_stream.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -115,14 +120,32 @@ static void put_lead(int buffers)
     }
 }
 
+/* The theater's music's feed threads (music_stream.h) when they start: pinned beside the sound
+ * thread on core 2 (HANDOFF "Threads": sound and the compose helper) -- the Ogg decode must not
+ * run on the game's core 0, and music_stream.c itself knows no libnx. */
+static void music_feed_thread_init(void)
+{
+    khdays_switch_sys_pin(2, "the music's feed");
+}
+
 void khdays_sound_output_open(void)
 {
+    khdays_music_stream_set_thread_init(music_feed_thread_init);
     /* the device is opened by khdays_host_sound_start's thread */
 }
 
 void khdays_sound_output_set(const struct KhdaysSound *settings)
 {
-    (void)settings; /* the PC's volumes and mixer choices are the settings menu's, not the Switch's yet */
+    /* The volumes, as the PC's sound_output.c sets them: the game's four categories (sound_bridge),
+     * and the HD media's own gains beside them -- an HD video's is the master volume times the
+     * movies', a monologue's voice the voices', and the theater's music the music's. The Switch has
+     * no volume settings yet (devices_switch.c: everything at full), so nothing calls this; it is
+     * here so the categories are in force when it does. */
+    khdays_sound_bridge_set_volumes(settings->volume, settings->music, settings->effects, settings->voices,
+                                    settings->movies);
+    khdays_hd_set_gain((float)settings->volume / 100.0f * (float)settings->movies / 100.0f);
+    khdays_hd_voice_set_gain((float)settings->volume / 100.0f * (float)settings->voices / 100.0f);
+    khdays_theater_music_set_gain((float)settings->volume / 100.0f * (float)settings->music / 100.0f);
 }
 
 void khdays_sound_output_close(void)
@@ -282,6 +305,11 @@ static void *sound_thread(void *unused)
             /* the HD media's sound (movie_hd_switch.c): the video's and a monologue's voice, at the
              * device's own 48 kHz, added where the game's own mix is muted behind a video */
             khdays_hd_sound_mix(frames[next_buffer], OUT_SAMPLES, &movie, &voice);
+            /* the port's panels' cues (menu_cue_mix.h): mixed here, the game's mix is held under them */
+            khdays_cue_mix(frames[next_buffer], OUT_SAMPLES);
+            /* the theater's music over an HD video (movies/theater_music.c, through music_stream.h):
+             * its tracks of their own, as the PC's sound_output.c plays them on the SDL device */
+            khdays_music_stream_mix(frames[next_buffer], OUT_SAMPLES);
             /* the page's tail is padding: buffer_size names the whole page, and whatever the
              * service makes of it hears silence there, not the pass before */
             memset(frames[next_buffer] + OUT_SAMPLES * 2, 0,

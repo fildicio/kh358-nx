@@ -2,6 +2,47 @@
 
 Read this first, then `PORTING_PLAN.md` (phases, targets, conventions).
 
+## 11 Dec: `waits_by:` -- the game thread's waiting, by cause (lever-waits)
+
+Measurement only (WAITS_REPORT.md in this worktree). Every second a `waits_by:` line follows `wait:`
+(same `KHDAYS_PROFILE` gate) splitting the waiting by cause: halts named by the interrupt that ended
+them (`pacing (idle, fine)`, `movie alarm`, `arm7 reply`, `card read`, `gx fifo`) plus pieces inside
+halts (`picture`, `split helper`, `cloth task`, `skin lock`, `movie open`), `other` the remainder --
+the sum equals the `wait:` waiting. Fact learned: the game thread's only wait is its halt
+(`wait_for_interrupt` -> `waitSingle`); the mailbox never blocks (3 slots, drops), all GPU fences are
+window-thread, skinning results are collected window-side. Read the line in busy Twilight Town: a
+dominating `pacing` is the 30 fps cap (fine), anything else names the blocker. Harness: build dir
+`~/Desktop/khdays-port-hwtex2` (M=...), lock `/tmp/khdays-build.lock`, never ninja on the host.
+
+## 9 Dec (13:25): status, the 30 FPS plan, running agents (read first)
+
+**Deployed** (test-tex f82576db, on the SD and pushed): lock-on fix (raster3d_work.h, confirmed on hardware), clock log
+(`clocks: now cpu X gpu Y memory Z MHz`), `hd_bc_more = on`, `load_boost = on` (FastLoad CPU boost only during loads;
+first run: 3 `game_stall` boosts of 53-605 ms, gain not judged yet).
+
+**Clocks:** the user's horizon-oc profile sets the GPU; the earlier fast runs were at ~614 MHz. The user allows at most
+**460 MHz** from now on. At 460 in busy Twilight Town (logs/sd-1209-1311): GPU 2D 24-25 ms, 3D 27-29, picture 11,
+overlap 14-15, frame ~48-50 ms (~20 FPS). Target 33.3 ms.
+
+**Why:** the 3D decodes every HD texel in software from an SSBO (flat-white probe: models' time halved; BC bytes
+19 -> 8 MB changed nothing, so it's the fetch chain, not bandwidth). The 2D emulates the DS 2D engine per screen pixel
+(24 ms where a normal HUD costs 1-3). The picture pass costs ~11 ms where ~1-3 is normal. frame_gen is off.
+
+**Plan (estimate at 460):** 3D hardware sampling 28 -> ~17, 2D 24 -> ~4, picture 11 -> ~2-3: ~23-25 ms a frame.
+
+**Agents running** (each behind a default-off flag with `ab` A/B mode; merge into test-tex, build, deploy in `ab`):
+| Part | Worktree / branch | Flag | State |
+|---|---|---|---|
+| 3D hardware sampling (Copilot hwtex2) | ~/Desktop/khdays-port-hwtex2, wip-hwtex2 | `hd_hw_tex` | 3 commits (images, bindless shaders, flag); finishing |
+| 2D (GLM 5.3, opencode, log files/hwtex2d-glm53.log) | ~/Desktop/khdays-port-hwtex, wip-hwtex2d | `hd_hw_tex2d` | measuring first; if the per-pixel emulation dominates, replace it with quads + hardware sampling (`gpu2d_quads`) |
+| Picture pass (Copilot picpass) | ~/Desktop/khdays-port-pic, wip-pic | `pic_fast` | measuring |
+Reports land as HWTEX_REPORT.md / HWTEX2D_REPORT.md / PIC_REPORT.md in each worktree. If GLM runs out of credit,
+finish the 2D by hand. uam: bindless works (`GL_ARB_bindless_texture`, `sampler2D(uvec2(dkMakeTextureHandle(img, smp), 0))`).
+
+**Next:** merge each part when its report and tests pass; deploy with the flag at `ab`; read the A/B lines at 460 MHz;
+then switch the winners to `on`. Copying build-switch/ or gen-nx to a new worktree needs its absolute paths rewritten,
+or every shader rebuilds (and uam output changes).
+
 ## Loop
 
 1. Build: `scripts/build-switch.sh` (Docker `devkitpro/devkita64`, Release `-O3`).
@@ -4737,3 +4778,127 @@ per skinned model** (1.19-4.13, 111 samples), ~106-116 ms CPU/s, ~22-25% active 
   vs the CPU's; (2) `gpu_skinning = on`: no visual change (the CPU still draws), the GPU ms number in
   the `gpu_skinning:` line, no dispatch drops; (3) mod-model-heavy scenes (HD Keyblades installed) for
   the arena sizes (96 MB neutral / 24 MB out) and the `no room` logs.
+
+## 8 Dec: `room_cache` (branch wip-room-cache) — a replaced room read from one file
+- The 3-5 s room builds (tt_06_1 file 2613 + meshes 2318 ms) are the card's per-picture work: ~1000 stats/opens
+  (import_gltf's find_texture/kbc_beside/png_header_size, add_meshes' .kbc reads) plus the PNGs decoded where
+  the .kbc is refused (a BC3 for an opaque or soft cut-out material).
+- `settings.ini room_cache = on` (default off): `port/runtime/mods/import_cache.{h,cpp}` keeps the import as
+  `<model>.gltf.kmc`: the ImportedModel, every picture's .kbc bytes, the texels of the PNGs add_meshes would decode.
+  A hit = one stat + one read, no picture opened. Valid while the model file's name+size+mtime match (or its
+  bytes' checksum, the mtime then re-stamped: a staged or Mac-made .kmc). Pictures re-staged beside an unchanged
+  .gltf are NOT noticed: rerun the prebuild or delete the .kmc. A blend material's PNG is no longer decoded.
+- Prebuild on the Mac: build `tools/room_cache_build.cpp` (header has the command), then
+  `scripts/stage-switch-mods.py --room-cache build/room_cache_build [--sd ...]`. Proof: `tools/tests/room_cache_test.cpp`.
+- Log lines: `models: <path> read from its .kmc in X ms (room_cache; N pictures' blocks, M pictures' texels)`,
+  `... built on a worker in X ms: file ... meshes ... (kbc X, N png Y, mips Z)`, `waited for (room_wait)`, sound `starved`.
+
+## 8 Dec: `gpu_overlap` (branch wip-overlap) — the next frame's GPU work queued behind the picture
+- Read of the TT log (sd-1208-2253): the passes are NOT serialized by barriers or CPU waits inside a frame (2D,
+  3D, picture and sequence each have their own DkQueue; the picture waits the 2D/3D fences on the GPU). Maxwell
+  time-slices the queues, so more 2D/3D overlap gives no time back (hd_serial ab: identical). The serial part is
+  ACROSS frames: hd_frame waited the last picture on the CPU (`khdays_onescreen_nx_idle`) before the sequences,
+  the HD sync (~0.5 ms), the 2D submit (~0.6) and the 3D submit (~2.8): the GPU idled ~1.5-2 ms before every
+  frame's 2D, ~4-5 ms on reuse2d frames (3D first). The game thread does NOT wait on the window (3-slot
+  mailbox; its ~520 ms/s waiting is the DS VBlank cadence). The old "GPU idle before the 2D 38.4" compared
+  non-consecutive samples: now back-to-back frames only.
+- `settings.ini gpu_overlap = on` (default off): hd_frame no longer waits the picture first. compose2d's and
+  raster3d's queues `dkQueueWaitFence` the picture's fence (`khdays_overlap_fence`), the HD sync waits it on the
+  CPU only before writing an entry/texels of an id the picture's KOF_IMAGE shapes name, or the whole block
+  (forget_all, make_block; seq_gpu's pass too) — `port/host/switch/overlap_switch.{h,c}`. The CPU waits the
+  picture just before the next picture's own buffers. Same pixels: every write the picture could read waits it.
+- Proof: `tools/tests/overlap_test.c` (header has the commands): PASS 0 races over 20000 frames; each
+  `-DKHDAYS_OVERLAP_SABOTAGE=1..4` (id guard off, whole-block guard off, shapes after the first not read, no
+  queue fence) FAILS with races.
+- Expected: ~1.5-2 ms per frame (2D frames), up to ~4-5 ms on reuse2d frames; the ~33-34 ms GPU path back
+  under the 33.4 ms package period (fewer dropped packages, toward a steady 30).
+- Log lines (every 300 pictures): `overlap: gpu_overlap on|off: the GPU idle from a picture's end to the next
+  frame's first pass mean/med/p95 ms (N back-to-back frames); the CPU waited the picture: in the HD sync K, before
+  the picture M (X ms each)` — compare on vs off; K high = an image the picture reads is refilled each frame (the
+  gain lost there). Also `hd: the GPU's own timeline ... the GPU idle before the 2D` and `window: N frames composed`.
+
+## 9 Dec: `dyn_res` (branch wip-dynres) — the 3D's hardware draws at 2.75x/2.5x while the GPU frame runs long
+- Why: busy Twilight Town spots (sd-1209-0832) are GPU fill bound (span ~38 ms over the 33.3 budget, native draws
+  16-21 ms); fewer 3D pixels is the lever. The 2D stays at full hd_scale (crisp HUD/text).
+- `settings.ini dyn_res = on` (default off), `dyn_res_target = 31` (ms of GPU span aimed under, 16-60),
+  `dyn_res_fsr = on|off` (default off; FSR EASU instead of bilinear for the grown-back colour, 3D only).
+- How: only native3d's draws shrink (smaller viewport/scissor, same clip space) to hd_scale x 11/12 or 10/12 of
+  each side, never under 2.5x the DS (hard floor). A separate pack, `native3d_pack_dyn(_easu).comp.glsl`, grows
+  them back into raster3d's full-size targets: alpha/flags/depth/IDs/fog from the nearest drawn pixel, colour
+  bilinear (or EASU) where all four neighbours were drawn. raster3d's resume, finish3d, compose2d and the
+  picture pass are unchanged. Pictures with edge marking, the clear image or a wireframe polygon draw full
+  (their shaders read gl_FragCoord at N): counted as `full-only`.
+- Controller (`port/host/switch/dynres.c`): step down after 4 frames over the target when the step is predicted
+  to save >= 1 ms; step up after 30 frames whose next-level-up prediction is >= 2 ms under; at most one change per
+  15 frames; a step up undone within 90 frames doubles the wait (up to 450).
+- Proof: `tools/tests/dynres_test.c` (sizes, the 2.5x floor, mapping, controller vs a GPU model):
+  `cc -std=c11 -O2 -Wall -Wextra -I port/host/switch -o build/dynres_test tools/tests/dynres_test.c port/host/switch/dynres.c -lm && build/dynres_test`
+  PASS; with `-DKHDAYS_DYNRES_SABOTAGE` (a 2.25x level, no floor) it FAILS.
+- With dyn_res off: the old pack and every old shader are untouched (same .dksh), the frame's dyn fields zero.
+- Log every 5 s: `dyn_res: scale mean/min/max (now), N changes; 3D GPU ms mean p95, draws, pack (fsr); span mean
+  p95 (target); shrunk K of F frames, full-only M`. Look for 150 frames/5 s in TT, few changes, crisp 2D.
+
+## 9 Dec: `gpu2d_empty` (branch wip-2dpass) — a DS dot reading only clear HD texels composed once, not per place
+- Why: in busy Twilight Town compose2d's pixels pass is most of the 2D's 16-19 ms at hd_2d_scale 2. Offline
+  stats on captured frames (dumps-1201/1203) showed engine A's dots 100% PRE_EACH (composed at each of their
+  4/9 places), yet ~95% of them come out the same at every place: `kd_hd` and `kd_element_texel` mark the dot
+  "place used" even when every texel they read is clear (full-screen, mostly clear HUD-frame elements; the empty
+  tiles of big HD tile sheets).
+- `settings.ini gpu2d_empty = on|off|ab` (default off; needs gpu2d_split = on; used only without hd_2d_texcache,
+  gpu2d_hoists and gpu2d_screen_rows). ab: on/off every 300 frames; the `gpu2d: the GPU's own time` line ends
+  with `gpu2d_empty on|off` — compare its `pixels pass` between windows.
+- How: `port/host/switch/hd_empty.h` builds, at each RGBA8, still, not-on-demand picture's fill
+  (hd_deko3d.c), a summary after its texels: a tile sheet gets a bit per tile (set when any texel of that tile at
+  any size the shader can read shows), other pictures two 8x8-block bitmaps (alpha≠0 / indexed bit 0x100). A
+  word per id after the entries' table (`TABLE*4+1+id`) points to it (0: none). The new variant
+  `compose2d_split_empty` (compose.h under `KD_EMPTY_MAP`) skips the place mark when the tile/blocks under the
+  dot (with a one-texel margin) are all clear — the result is then 0 at every place, so the output is identical.
+  With the flag off the HD layout and every old shader are unchanged (compose.h preprocesses identically).
+- Proof: `tools/tests/gpu2d_empty_proof.sh <dump dirs>` (real captures plus moved/scaled/sprinkled trials,
+  engines A and B, scales 2 and 3): `map: 240 frames, 0 differ`; sabotages (no margin; mips left out of the
+  summaries) differ in 126 / 76 frames -> PASS. On the real captures engine A's PRE_EACH dots drop 61% (~91% in
+  field frames), engine B's 5%.
+- Costs/risks: a new uam binary (not yet run on hardware); HD buffer +128 KB (the id table) plus under 1/1000 of each
+  picture's bytes; a CPU scan of each picture at fill. A picture whose texels change later (version ≠ 0) gets no
+  summary.
+
+## 9 Dec: lock-on reticle cut at a tile row (seq_tiles' dispatch box)
+- Hardware: with `seq_tiles = off` the KH2 reticle drew whole; on, it stopped at DS row 48. Cause: 886b1feb
+  regenerated raster3d.comp.glsl and dropped 22d55676's/de9dc3dc's `_gid` hand edit, so the shader draws each
+  thread at gl_GlobalInvocationID while the CPU still dispatched the work box from its first group: only a
+  box-sized area from pixel (0, 0) was redrawn, cutting late polygons (the reticle) below/right of it.
+- Fix (no shader change, test-tex's .dksh kept): `raster3d_work.h` dispatches from group 0 up to the last tile
+  with work. The examine mark (high on screen) keeps most of the gain. Test: tools/tests/raster3d_work_test.c
+  (+ `-DKHDAYS_WORK_SABOTAGE`, the old origin, fails). Restoring the full box needs a separate shader variant.
+
+## 9 Dec: `hd_hw_tex` (branch wip-hwtex2) — the native 3D's HD pictures read by the texture unit
+- Why: a flat-white probe cut the native draws ~14 -> 9.3 ms, and more BC changed nothing, so the cost is
+  native3d_hd.frag's per-pixel software fetch chain (table, mip walk, address, BC decode by hand), not bandwidth.
+- `settings.ini` `hd_hw_tex = off|on|ab` (default off; off records nothing new). Needs the HD draws on the
+  native path: `hd_3d_slim = on` plus `hd_texcache = on` (or `hd_3d_cache = on`); never with `gpu3d_probe`.
+  `ab` alternates every 300 frames (cache_turn) and labels `gpu3d: the GPU's own time (hd_hw_tex ab: on|off)`.
+- hd_deko3d.c (end of file): each picture a native HD polygon draws becomes a tiled DkImage (RGBA8, BC1, BC3, all
+  its mips) in one 256 MB image block (falls back to 192/128/64), copied by `dkCmdBufCopyBufferToImage` from
+  the HD buffer (which stays as is for the 2D and the software shaders). Its own descriptor set: raster3d's 12
+  descriptors copied to slots 0-15, the pictures' from 16. Re-copied in place when the picture's fills/entry
+  change; a full block restarts empty (at most every 60 frames). API for the 2D: `khdays_hd_nx_image(id, &h)`,
+  `khdays_hd_nx_images_record(cmd, descs, n)`. Log: `hd_hw_tex: N images, X of 256 MB, copies, HD polys by the
+  texture unit / by the software shader`.
+- native3d: `KEY_HW` (bit 23) on a KEY_HD polygon with an image -> native3d_hd_hw.vert (handle from an SSBO at
+  binding 5, indexed by replacement id, in TEXCOORD2.x) + native3d_hd_hw(_early).frag:
+  `texelFetch(sampler2D(uvec2(handle, 0)), xy, lod)` (GL_ARB_bindless_texture; uam uses the low 32 bits =
+  dkMakeTextureHandle). Same lod and DS wrap/clamp maths as the software shader. A polygon without an image
+  (hd_rgb16 565 pictures, no room) keeps KEY_HD = the software shader. raster3d rebinds its own sets after.
+- Look differences: BC1/BC3 colours interpolated by the hardware's rounding, not the shader's exact /3 /7 /5
+  (±1 level). Everything else (texel choice, wrap, mips, filtering done after the fetch) is the same.
+  texelFetch ignores the sampler, so one default sampler is enough (not one per wrap combination).
+- Proof: tools/tests/hd_hw_tex_test.c (the plan vs native3d_hd.frag's walk, texel by texel; sabotage fails).
+  Not yet run on hardware: bindless handles, copy-engine source alignment (BC1 levels are 4-byte aligned).
+
+### Design note (not implemented): the same in compose2d (2D)
+- compose2d.hlsl reads `KD_EL_TEXEL` from the HD buffer per pixel. Give each element desc a handle word filled
+  from `khdays_hd_nx_image(id, &h)` (0 = keep the buffer read), call `khdays_hd_nx_images_record` in
+  compose2d_deko3d.c's command buffer before the dispatch (with its own descriptors copied to slots 0-15),
+  rebind its sets after. In a new compose2d_hw.comp (never edit the proven one), `texelFetch(sampler2D(
+  uvec2(h, 0)), xy, 0)` for RGBA8/BC elements; mips only if the 2D uses them. Same images as the 3D, so the
+  copies are shared; it must run while the image block is not being reset (same window thread).

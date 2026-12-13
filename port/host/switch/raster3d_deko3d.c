@@ -29,11 +29,77 @@
 #include "raster3d_comp_dksh.h"
 #include "finish3d_comp_dksh.h"
 #include "hd_deko3d.h"
+#include "overlap_switch.h"
 #include "native3d_deko3d.h"
 #include "skin_deko3d.h"
+#include "gpu3d_trim.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
+#include "dynres.h"
+#include "raster3d_work.h"
 #include "sequence_switch.h"
+
+/* CUT3D (gpu3d_trim): the frame whose 3D inputs are byte for byte the kept one's would draw the same
+ * pixels again, so its pass is skipped and its last output handed back. The guard (gpu3d_trim.c)
+ * compares every input; this file builds its view of them (the skin batch's bytes included) and
+ * owns the kept pixels. */
+extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
+
+static int trim_kept;         /* this frame's 3D kept (khdays_raster3d_nx_kept): the pixels handed back */
+static uint32_t *trim_pixels; /* the last collected output (columns x H), kept for the frames that skip */
+static uint32_t trim_room, trim_columns;
+static uint8_t *trim_skin; /* the skin batch's bytes scratch (khdays_skin_nx_batch_bytes) */
+static uint32_t trim_skin_room;
+
+static void trim_inputs(KhdaysTrim3dInputs *in, const KhdaysFramePackage *p, const KhdaysG3dList *list,
+                        int columns, int origin, int scale)
+{
+    memset(in, 0, sizeof *in);
+    in->p = p;
+    in->list = list;
+    in->columns = columns;
+    in->origin = origin;
+    in->scale = scale;
+    in->window = khdays_switch_ab_turn();
+    in->settings = khdays_switch_settings();
+    in->settings_len = (uint32_t)sizeof *khdays_switch_settings();
+    if (khdays_switch_settings()->gpu_skinning != 0) {
+        const uint32_t need = khdays_skin_nx_batch_bytes(p->list3d_serial, NULL, 0);
+        if (need > 0 && need <= 8u * 1024u * 1024u) {
+            if (need > trim_skin_room) {
+                void *grown = realloc(trim_skin, need);
+                if (grown != NULL) {
+                    trim_skin = grown;
+                    trim_skin_room = need;
+                }
+            }
+            if (trim_skin != NULL && need <= trim_skin_room) {
+                khdays_skin_nx_batch_bytes(p->list3d_serial, trim_skin, need);
+                in->skin = trim_skin;
+                in->skin_len = need;
+            }
+        }
+    }
+}
+
+/* the kept pixels handed back (1: the frame is drawn from them), or none kept (0: the caller draws) */
+static int trim_kept_pixels(uint32_t *out, int columns)
+{
+    if (!trim_kept || trim_pixels == NULL || trim_columns != columns) {
+        return 0;
+    }
+    if (out != NULL) {
+        memcpy(out, trim_pixels, (size_t)columns * KHDAYS_FRAME_H * 4u);
+    }
+    khdays_gpu3d_trim_note_3d(1);
+    return 1;
+}
+
+int khdays_raster3d_nx_kept(void)
+{
+    return trim_kept;
+}
 
 DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
@@ -477,6 +543,7 @@ static void give_up(const char *why)
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
+    uint64_t sorted_draws; /* gpu_front_to_back: the draws the sort moved to a nearer place */
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
     uint64_t skip_frames; /* hd_3d_clip_tiles = skip: frames whose clip volumes were left out */
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
@@ -518,6 +585,22 @@ static struct { /* hd_bench's scene markers: the frame in flight's own counts (s
     uint32_t entries;
 } inflight_scene;
 static uint64_t inflight_at;
+
+/* dyn_res (dynres.h): the controller, the level the frame in flight drew at (-1: no shrinkable native draws), the
+ * last collected frame's (-2: told to the controller already), its draws' and pack's GPU ms, and the 5 s log's tally */
+static KhdaysDynRes dyn;
+static int dyn_ready, dyn_scale = 1, inflight_dyn = -1, collected_dyn = -2, inflight_dyn_shrunk;
+static double collected_draws_ms, collected_pack_ms;
+#define DYN_SAMPLES 512
+static struct {
+    uint64_t at;
+    unsigned frames, applied, full_only, shrunk, pack_n, changes_at;
+    unsigned at_level[KHDAYS_DYNRES_LEVELS]; /* frames at each scale step (the log's) */
+    double scale_sum, draws_sum, pack_sum, total_sum, span_sum;
+    int scale_min, scale_max;
+    unsigned total_n, span_n;
+    float total[DYN_SAMPLES], span[DYN_SAMPLES];
+} dyn_tally;
 /* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 until its 1x time,
  * times N squared (the pixels; an overestimate, the polygon work does not grow), stays under RECOVER_MS for
  * quiet_needed frames running. Each trip doubles quiet_needed (up to 16x), so a scene on the edge cannot flap. */
@@ -560,7 +643,7 @@ static uint32_t hd_made_for = 0xffffffffu;
 
 static int hd_texels(int wanted)
 {
-    static int ok, said;
+    static int ok, said = -1;
     const DkMemBlock block = khdays_hd_nx_block();
     if (!wanted || block == NULL) {
         return 0;
@@ -572,8 +655,8 @@ static int hd_texels(int wanted)
         if (ok) {
             describe_words(HD_TEXELS, block, 0, words);
         }
-        if (!said || !ok) {
-            said = 1;
+        if (said != ok) { /* once a change, not every new picture */
+            said = ok;
             log_present("gpu3d: hd_texcache: the replacements through the texture cache %s (%u words)",
                         ok ? "on" : "off, too many for a buffer texture", words);
         }
@@ -599,6 +682,9 @@ static int cache_on(void)
 static int serial_on(void)
 {
     const int setting = khdays_switch_settings()->hd_serial;
+    if (khdays_switch_settings()->gpu3d_probe) {
+        return 1; /* gpu3d_probe: the 3D's timestamps its own time, not the 2D's turns on the GPU too */
+    }
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
@@ -624,6 +710,16 @@ static int slim_on(void)
         return 0;
     }
     const int setting = khdays_switch_settings()->hd_3d_slim;
+    return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
+/* hd_hw_tex this frame (ab: odd turns, cache_turn's); never with gpu3d_probe (probe_flat_tex swaps the table) */
+static int hw_tex_on(void)
+{
+    if (small_list || khdays_switch_settings()->gpu3d_probe) {
+        return 0;
+    }
+    const int setting = khdays_switch_settings()->hd_hw_tex;
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
@@ -771,8 +867,7 @@ static int cache_texels(void)
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
 {
-    const int tiles_x = (columns + TILE - 1) / TILE;
-    const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
+    const int tiles_x = (columns + TILE - 1) / TILE;    const uint32_t poly_bytes = (uint32_t)list->npolys * (uint32_t)sizeof(KhdaysG3dPolygon);
     const uint32_t vert_bytes = (uint32_t)list->nverts * (uint32_t)sizeof(KhdaysG3dVertex);
     const uint32_t sequence_bytes = (uint32_t)sizeof(p->sequence3d_images);
     /* what raster3d.hlsl leaves out (left_out): the native 3D leaves it out too */
@@ -794,10 +889,22 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
+    trim_kept = 0;
     if (nx.state < 0 || inflight_columns != 0 || columns < 1 || columns > MAX_COLUMNS || list->npolys < 0 ||
         list->nverts < 0 || scale < 1 || (scale > 1 && !unfinished)) {
         return 0;
     }
+    if (khdays_switch_gpu3d_trim_on()) { /* CUT3D: the same 3D again: skip the pass, keep its pixels */
+        KhdaysTrim3dInputs in;
+        trim_inputs(&in, p, list, columns, origin, scale);
+        if (khdays_gpu3d_trim_3d_same(&in)) {
+            trim_kept = 1;
+            trim_columns = columns;
+            return 0; /* nothing in flight: the caller takes the kept pixels */
+        }
+        khdays_gpu3d_trim_3d_keep(&in);
+    }
+    khdays_gpu3d_trim_3d_drew(); /* a 3D draws now: the picture's kept image cannot survive it */
     if (nx.state == 0) {
         if (!open_nx()) {
             give_up("the GPU's 3D would not set up");
@@ -875,6 +982,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         for (int i = 0; late && i < drawn_natively; ++i) {
             late_polys += (list->polys[i].flags & late) != 0;
         }
+        frame.hw_tex = hw_tex_on() ? 1u : 0u;
         native = khdays_native3d_nx_prepare(list, drawn_natively,
                                             hidden | (late_polys ? late : 0) | (clipped || skipped ? KHDAYS_G3D_CLIP : 0),
                                             drawn_natively < list->npolys || late_polys > 0 || clipped, &frame);
@@ -916,28 +1024,18 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
     }
     /* resumed (the native 3D drew the rest), raster3d.comp's empty tiles return at once, yet each of their
-     * upscaled pixels is a thread (~2 ms at 3x): the dispatch covers only the box of the tiles with work */
-    int work_x0 = 0, work_y0 = 0, work_x1 = tiles_x - 1, work_y1 = TILES_Y - 1, work_none = 0;
+     * upscaled pixels is a thread (~2 ms at 3x): the dispatch stops past the last tile with work, from group 0
+     * (raster3d_work.h: the shader takes no first pixel) */
+    const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
+    const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
+    KhdaysRaster3dWork work = {0u, 0u, groups_x, groups_y};
     if (rest) {
         entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
             return 0;
         }
         if (native && khdays_switch_settings()->seq_tiles) {
-            work_x0 = tiles_x;
-            work_y0 = TILES_Y;
-            work_x1 = work_y1 = -1;
-            for (int ty = 0; ty < TILES_Y; ++ty) {
-                for (int tx = 0; tx < tiles_x; ++tx) {
-                    if (count[ty * tiles_x + tx] != 0) {
-                        work_x0 = tx < work_x0 ? tx : work_x0;
-                        work_x1 = tx > work_x1 ? tx : work_x1;
-                        work_y0 = ty < work_y0 ? ty : work_y0;
-                        work_y1 = ty;
-                    }
-                }
-            }
-            work_none = work_x1 < 0;
+            work = khdays_raster3d_work(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y);
         }
     }
     timing.tiles += ticks_since(&at);
@@ -953,6 +1051,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.native_polys += (uint64_t)(drawn_natively - late_polys);
     timing.late_polys += (uint64_t)late_polys;
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
+    timing.sorted_draws += native ? (uint64_t)khdays_native3d_nx_sorted : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
     timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
     verts_at = ALIGN(poly_bytes, 0x100u);
@@ -1037,8 +1136,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         r.nverts = (uint32_t)list->nverts;
         r.entries = entries;
         r.resume = clipped ? 2u : (uint32_t)native;
-        r.unused0 = work_none ? 0u : (uint32_t)(work_x0 * TILE * scale); /* the dispatch's first pixel */
-        r.unused1 = work_none ? 0u : (uint32_t)(work_y0 * TILE * scale);
+        r.unused0 = work.gx0 * 8u; /* the dispatch's first pixel (0: the shader does not read it) */
+        r.unused1 = work.gy0 * 8u;
         for (int i = 0; i < 16; ++i) {
             r.toon[i] = io32(p->io3d, 0x80 + 4u * (unsigned)i);
         }
@@ -1081,8 +1180,6 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         const DkBufExtents raster_params = {fixed_gpu + AT_RASTER_PARAMS, 0x100};
         const DkBufExtents finish_params = {fixed_gpu + AT_FINISH_PARAMS, 0x100};
         const DkBufExtents result = {dkMemBlockGetGpuAddr(nx.finished), (uint32_t)columns * H * 4u};
-        const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
-        const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None,
                         DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image |
                             DkInvalidateFlags_L2Cache);
@@ -1095,6 +1192,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         if (khdays_switch_settings()->gpu_skinning != 0) {
             khdays_skin_nx_record(nx.cmdbuf, p->list3d_serial, stamps_gpu + 96u);
         }
+        inflight_dyn = -1;
+        inflight_dyn_shrunk = 0;
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
@@ -1105,8 +1204,62 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
             /* the polygons, the vertices, the texture and palette pages, the replacements */
-            const DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
+            if (khdays_switch_settings()->gpu3d_probe && khdays_switch_settings()->probe_flat_tex &&
+                hd.size != 0) {
+                const DkBufExtents flat = khdays_hd_nx_flat(); /* each replacement one white texel */
+                if (flat.size != 0) {
+                    drawn_from[3] = flat;
+                }
+            }
+            const int dyn_on = khdays_switch_settings()->dyn_res != 0 && scale > 1;
+            if (dyn_on && !dyn_ready) {
+                khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target, scale,
+                                   khdays_switch_settings()->dyn_res_min);
+                dyn_ready = 1;
+            }
+            if (dyn_on) {
+                dyn_scale = scale;
+                frame.dyn_width = khdays_dynres_size(frame.width, columns, scale, dyn.level,
+                                                     khdays_switch_settings()->dyn_res_min);
+                frame.dyn_height =
+                    khdays_dynres_size(frame.height, H, scale, dyn.level, khdays_switch_settings()->dyn_res_min);
+                frame.dyn_fsr = (unsigned)khdays_switch_settings()->dyn_res_fsr; /* 0 bilinear, 1 EASU, 2 sharp */
+            }
+            if (frame.hw_tex) {
+                /* hd_hw_tex: the pictures' copies into their images, and their set (ours copied first) bound */
+                khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, DESCRIPTORS);
+            }
             khdays_native3d_nx_record(nx.cmdbuf, &frame, drawn_from, NATIVE_TARGETS, 0, 1);
+            if (frame.hw_tex) {
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_None, DkInvalidateFlags_Descriptors);
+                dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, DESCRIPTORS);
+                dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+            }
+            inflight_dyn_shrunk = khdays_native3d_nx_dyn_drawn();
+            if (dyn_on) {
+                ++dyn_tally.frames;
+                ++dyn_tally.at_level[inflight_dyn_shrunk ? dyn.level : 0];
+                dyn_tally.full_only += khdays_native3d_nx_full_only() != 0;
+                /* a frame the controller can judge: its draws at the level asked, and a level 1 that shrinks them */
+                inflight_dyn = !khdays_native3d_nx_full_only() &&
+                                       khdays_dynres_size(frame.width, columns, scale, 1,
+                                                          khdays_switch_settings()->dyn_res_min) < frame.width &&
+                                       (dyn.level == 0 || inflight_dyn_shrunk)
+                                   ? dyn.level
+                                   : -1;
+                {
+                    const int x100 =
+                        inflight_dyn_shrunk
+                            ? khdays_dynres_scale_x100(scale, dyn.level, khdays_switch_settings()->dyn_res_min)
+                            : scale * 100;
+                    dyn_tally.scale_sum += x100;
+                    dyn_tally.scale_min = dyn_tally.scale_min == 0 || x100 < dyn_tally.scale_min ? x100
+                                                                                                  : dyn_tally.scale_min;
+                    dyn_tally.scale_max = x100 > dyn_tally.scale_max ? x100 : dyn_tally.scale_max;
+                    dyn_tally.applied += inflight_dyn_shrunk != 0;
+                }
+            }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);
         if (rest) {
@@ -1114,16 +1267,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
             dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &raster_params, 1);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
-            if (!work_none) {
-                /* the box of the tiles with work, in 8x8 groups (a tile is 8 * scale pixels: whole groups);
-                 * the last tile row or column takes the target's rest (raster3d.comp clamps to the last tile) */
-                const uint32_t gx0 = (uint32_t)(work_x0 * TILE * scale) / 8u;
-                const uint32_t gy0 = (uint32_t)(work_y0 * TILE * scale) / 8u;
-                const uint32_t gx1 = work_x1 == tiles_x - 1 ? groups_x : (uint32_t)((work_x1 + 1) * TILE * scale) / 8u;
-                const uint32_t gy1 = work_y1 == TILES_Y - 1 ? groups_y : (uint32_t)((work_y1 + 1) * TILE * scale) / 8u;
-                dkCmdBufDispatchCompute(nx.cmdbuf, (gx1 < groups_x ? gx1 : groups_x) - gx0,
-                                        (gy1 < groups_y ? gy1 : groups_y) - gy0, 1);
-                timing.work_groups += (uint64_t)((gx1 - gx0) * (gy1 - gy0));
+            if (work.gx != 0u && work.gy != 0u) {
+                /* the groups up to the last tile with work (raster3d_work.h) */
+                dkCmdBufDispatchCompute(nx.cmdbuf, work.gx, work.gy, 1);
+                timing.work_groups += (uint64_t)(work.gx * work.gy);
             }
             timing.all_groups += (uint64_t)(groups_x * groups_y);
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
@@ -1156,6 +1303,13 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
         after = NULL;
     }
+    {
+        /* gpu_overlap: the last picture, still drawing, reads the images this writes -- the GPU waits it */
+        DkFence *const picture = (DkFence *)khdays_overlap_fence();
+        if (picture != NULL) {
+            dkQueueWaitFence(nx.queue, picture);
+        }
+    }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
@@ -1168,6 +1322,73 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     inflight_scene.late = late_polys;
     inflight_scene.entries = entries;
     return 1;
+}
+
+static int dyn_less(const void *a, const void *b)
+{
+    const float x = *(const float *)a, y = *(const float *)b;
+    return x < y ? -1 : x > y;
+}
+
+static double dyn_p95(float *v, unsigned n)
+{
+    n = n < DYN_SAMPLES ? n : DYN_SAMPLES;
+    if (n == 0u) {
+        return 0.0;
+    }
+    qsort(v, n, sizeof(float), dyn_less);
+    return v[(n * 95u) / 100u < n ? (n * 95u) / 100u : n - 1u];
+}
+
+void khdays_raster3d_nx_dyn_step(double span_ms)
+{
+    const uint64_t now = armGetSystemTick();
+    if (!dyn_ready || !khdays_switch_settings()->dyn_res) {
+        return;
+    }
+    if (dyn_tally.at == 0) {
+        dyn_tally.at = now;
+    }
+    if (span_ms > 0.0) {
+        dyn_tally.span_sum += span_ms;
+        if (dyn_tally.span_n < DYN_SAMPLES) {
+            dyn_tally.span[dyn_tally.span_n] = (float)span_ms;
+        }
+        ++dyn_tally.span_n;
+        /* the last collected 3D is this span's frame's (collected before its picture's stamps are read) */
+        khdays_dynres_step(&dyn, span_ms, collected_draws_ms, collected_dyn == -2 ? -1 : collected_dyn);
+        collected_dyn = -2;
+    }
+    if (armTicksToNs(now - dyn_tally.at) >= 5000000000ull && dyn_tally.frames != 0u) {
+        const double n = (double)dyn_tally.frames;
+        const unsigned tn = dyn_tally.total_n != 0u ? dyn_tally.total_n : 1u, sn = dyn_tally.span_n != 0u ? dyn_tally.span_n : 1u;
+        /* the frames at each scale step, up to dyn_res_min's floor ("2.90 12, 2.50 80") */
+        char steps[96];
+        size_t steps_at = 0;
+        steps[0] = '\0';
+        for (int l = 0; l <= dyn.min_level && steps_at + 20 < sizeof(steps); ++l) {
+            const int x100 = khdays_dynres_scale_x100(dyn_scale, l, khdays_switch_settings()->dyn_res_min);
+            steps_at += (size_t)snprintf(steps + steps_at, sizeof(steps) - steps_at, "%s%.2f %u", l ? ", " : "",
+                                         x100 / 100.0, dyn_tally.at_level[l]);
+        }
+        log_present("dyn_res: scale mean %.2f min %.2f max %.2f (now %.2f), %u changes; 3D GPU ms mean %.1f p95 %.1f, "
+                    "draws %.1f, pack %.2f%s; span mean %.1f p95 %.1f (target %.0f); shrunk %u of %u frames, "
+                    "full-only %u; at %s",
+                    dyn_tally.scale_sum / n / 100.0, dyn_tally.scale_min / 100.0, dyn_tally.scale_max / 100.0,
+                    khdays_dynres_scale_x100(dyn_scale, dyn.level, khdays_switch_settings()->dyn_res_min) / 100.0,
+                    dyn.changes - dyn_tally.changes_at, dyn_tally.total_sum / tn,
+                    dyn_p95(dyn_tally.total, dyn_tally.total_n), dyn_tally.draws_sum / tn,
+                    dyn_tally.pack_n ? dyn_tally.pack_sum / dyn_tally.pack_n : 0.0,
+                    khdays_switch_settings()->dyn_res_fsr == 2
+                        ? " (sharp)"
+                        : khdays_switch_settings()->dyn_res_fsr ? " (fsr)" : "", dyn_tally.span_sum / sn,
+                    dyn_p95(dyn_tally.span, dyn_tally.span_n), dyn.target_ms, dyn_tally.applied, dyn_tally.frames,
+                    dyn_tally.full_only, steps);
+        const unsigned changes = dyn.changes;
+        memset(&dyn_tally, 0, sizeof(dyn_tally));
+        dyn_tally.at = now;
+        dyn_tally.changes_at = changes;
+    }
 }
 
 int khdays_raster3d_nx_collect(uint32_t *out)
@@ -1220,6 +1441,26 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         const double compute_ms = (double)(stamp[5] - stamp[3]) / GPU_TICKS_PER_MS;
         const double total_ms = (double)(stamp[7] - stamp[1]) / GPU_TICKS_PER_MS;
         timing.native_ticks += stamp[3] - stamp[1];
+        collected_dyn = inflight_native ? inflight_dyn : -1;
+        collected_draws_ms = collected_pack_ms = 0.0;
+        if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
+            collected_draws_ms = (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS;
+            collected_pack_ms = (double)(stamp[3] - stamp[9]) / GPU_TICKS_PER_MS;
+        } else {
+            collected_dyn = -1; /* no draws' time: nothing to judge by */
+        }
+        if (dyn_ready && khdays_switch_settings()->dyn_res) {
+            dyn_tally.draws_sum += collected_draws_ms;
+            if (inflight_dyn_shrunk) {
+                dyn_tally.pack_sum += collected_pack_ms; /* the pack growing the draws back (FSR EASU's with dyn_res_fsr) */
+                ++dyn_tally.pack_n;
+            }
+            dyn_tally.total_sum += total_ms;
+            if (dyn_tally.total_n < DYN_SAMPLES) {
+                dyn_tally.total[dyn_tally.total_n] = (float)total_ms;
+            }
+            ++dyn_tally.total_n;
+        }
         if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
             timing.draw_ticks += stamp[9] - stamp[1]; /* native's draws; the rest its pack into raster3d's */
             khdays_bench_add(BENCH_DRAWS, (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS);
@@ -1262,6 +1503,11 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                             total_ms, predicted_ms, quiet_frames);
             }
         }
+        if (inflight_native && khdays_switch_settings()->gpu3d_probe) {
+            khdays_native3d_nx_probe_collect(
+                stamp[13] != 0 && stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0,
+                compute_ms, (double)(stamp[7] - stamp[5]) / GPU_TICKS_PER_MS);
+        }
         /* the skinning kernel's own span (its 7th and 8th stamps) and its validate (skin_deko3d.c) */
         if (khdays_switch_settings()->gpu_skinning != 0) {
             const double skin_ms = stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0;
@@ -1270,11 +1516,28 @@ int khdays_raster3d_nx_collect(uint32_t *out)
     }
     if (out != NULL && !unfinished) {
         memcpy(out, dkMemBlockGetCpuAddr(nx.finished), (size_t)columns * H * 4u);
+        if (khdays_switch_gpu3d_trim_on()) { /* CUT3D: this frame's pixels, for the frames that skip */
+            const uint32_t bytes = (uint32_t)columns * H * 4u;
+            if (bytes > trim_room) {
+                void *grown = realloc(trim_pixels, bytes);
+                if (grown != NULL) {
+                    trim_pixels = grown;
+                    trim_room = bytes;
+                }
+            }
+            if (trim_pixels != NULL && bytes <= trim_room) {
+                memcpy(trim_pixels, out, bytes);
+                trim_columns = columns;
+            }
+        }
+        khdays_gpu3d_trim_note_3d(0);
     }
     timing.back += ticks_since(&at);
     if (++timing.draws == 300) {
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
-                    khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
+                    khdays_switch_settings()->hd_hw_tex == 2 && !khdays_switch_settings()->gpu3d_probe
+                        ? (hw_tex_on() ? " (hd_hw_tex ab: on)" : " (hd_hw_tex ab: off)")
+                    : khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
                                                                             : " (hd_serial ab: the 3D beside the 2D)")
                     : khdays_switch_settings()->hd_3d_split == 2 ? (split_kind() == 1u   ? " (hd_3d_split ab: HD plain)"
                                                                   : split_kind() == 2u ? " (hd_3d_split ab: DS slim plain)"
@@ -1304,10 +1567,13 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     timing.raster_ticks / GPU_TICKS_PER_MS / 300.0,
                     timing.finish_ticks / GPU_TICKS_PER_MS / 300.0);
         log_present("gpu3d: tiles %.2f upload %.2f overlap %.2f wait %.2f back %.2f ms each, %d polys (%llu native "
-                    "in %llu draws, %llu of %llu two-pass drawn once, %llu sequences after it), %llu tile entries",
+                    "in %llu draws, gpu_front_to_back %llu sorted nearest-first, %llu of %llu two-pass drawn once, "
+                    "%llu sequences after it), %llu tile entries",
                     ms_each(timing.tiles), ms_each(timing.upload), ms_each(timing.overlap), ms_each(timing.gpu),
                     ms_each(timing.back), timing.polys, (unsigned long long)(timing.native_polys / 300u),
-                    (unsigned long long)(timing.native_draws / 300u), (unsigned long long)(timing.once_polys / 300u),
+                    (unsigned long long)(timing.native_draws / 300u),
+                    (unsigned long long)(timing.sorted_draws / 300u),
+                    (unsigned long long)(timing.once_polys / 300u),
                     (unsigned long long)(timing.run_polys / 300u),
                     (unsigned long long)(timing.late_polys / 300u),
                     (unsigned long long)(timing.entries / 300u));
@@ -1354,6 +1620,14 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         s[NX_SLIM_UNTEXTURED] / 300u, s[NX_SLIM_EDGES] / 300u, s[NX_SLIM_OTHER] / 300u);
             memset(khdays_native3d_nx_slim, 0, sizeof(khdays_native3d_nx_slim));
         }
+        if (khdays_switch_settings()->hd_hw_tex) {
+            khdays_hd_nx_images_log();
+        }
+        if (khdays_switch_settings()->hd_layer_bias) {
+            log_present("gpu3d: hd_layer_bias: %u mod blend-layer polygons a frame drawn a hair nearer (no z-fighting "
+                        "with the floor under them)", khdays_native3d_nx_layers / 300u);
+            khdays_native3d_nx_layers = 0u;
+        }
         if (khdays_native3d_nx_ds[NX_DS_DECODED] + khdays_native3d_nx_ds[NX_DS_PIXELS] > 0u) {
             const unsigned *d = khdays_native3d_nx_ds;
             log_present("gpu3d: hd_3d_ds_decode (per frame): %u DS polygons read decoded texels, %u decode their own "
@@ -1387,7 +1661,10 @@ DkFence *khdays_raster3d_nx_fence(void)
 int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                             uint32_t *out)
 {
-    return khdays_raster3d_nx_submit(p, list, columns, origin, 1) && khdays_raster3d_nx_collect(out);
+    if (!khdays_raster3d_nx_submit(p, list, columns, origin, 1)) {
+        return trim_kept_pixels(out, columns); /* the skipped pass's kept pixels, or 0 as before */
+    }
+    return khdays_raster3d_nx_collect(out);
 }
 
 int khdays_raster3d_nx_slow_at_n(void)

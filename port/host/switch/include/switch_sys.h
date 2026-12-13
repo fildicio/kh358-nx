@@ -180,10 +180,229 @@ typedef struct {
                              generation to sdmc:/switch/khdays/logs/fg-*.rgba (a debug look, once a run) */
     int frame_gen_lean;   /* 1: a real picture whose generated frame will not be shown runs only the flow's
                              prepass (its history), not the generation (tools/tests/fg_prepass_split.cpp) */
+    int hd_pic_fast;      /* 1: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop)
+                             where it needs it (onescreen.hlsl's ko_pixel_fast), not before the walk; 2: ab;
+                             0: ko_pixel, the ground read before the walk. The same picture either way */
+    int pic_fold;         /* 1: an animated picture's tiles fold into hd_pic_split's buckets too (a tile any
+                             piece can reach to the generated shader's per-tile lists, the rest by their class
+                             with the flat ground -- pic_buckets.h); 2 (ab): on and off in turn every 300
+                             pictures, each timed in the pic: line; 0: an animated picture unsplit, as before */
+    int pic_buckets;      /* 1: the pic: line's per-bucket numbers: each dispatch's tiles and the pictures the
+                             split left out with why (off / no lean / no lists / animated); 2 (ab): the numbers
+                             in turn every 300 pictures; 0: as before */
+    int pic_fast;         /* 1: the picture's piece-free "rest" tiles drawn by the slim onescreen_rest.comp
+                             instead of the generated onescreen.comp (pic_fast.h; a tile any piece can reach
+                             stays the generated shader's -- only it walks pieces); 2 (ab): on and off in turn
+                             with the ab turn (lever_turn, every 300 frames), each window timed in the
+                             pic_fast line (the window that just ran); 0: as before */
+    int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
+                              output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
+                              side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says
+                              which); off: every place walks every element */
+    int hd_bc;            /* hd_bc: a mod's 3D textures kept as BC1 (opaque) / BC3 (alpha) blocks in the HD
+                             buffer (.kbc beside their PNGs, stage-switch-mods.py), the shaders decoding them
+                             (bc_decode.hlsli): a quarter of the RGBA8 texels' memory (an eighth when hd_rgb16
+                             would have packed it); 0: the PNGs' RGBA8. Needs hd_graphics */
+    int gpu2d_hoists;     /* gpu2d (with gpu2d_split): the layer walk, the OAM scan and the fold's plan capture
+                             their per-dot work once per dot (compose2d_split_hoists's KD_HOIST_*), each place
+                             paying only what moves with it; ab: four 300-frame turns on and four off, its own
+                             turn bit so it never turns with gpu2d_screen_rows (the gpu2d line says which);
+                             off: every place re-walks the dot */
+    int lean_memory;      /* 1: the game's memory window maps only the regions the game uses, its heaps 64 + 128 MB
+                             (memory_switch.c), about 800 MB more free; 0: one flat 1 GiB allocation */
+    int room_wait;        /* 1: a room of a world a mod replaces (its archive and its rooms' models) is waited for,
+                             the game's time held, before it is drawn (models.cpp): the archive's own rooms are
+                             stand-ins (grey slabs); 0: built on a worker, the stand-in drawn meanwhile */
+    int empty_fallback;   /* 1: a mod's model file with no meshes leaves the game's own model drawn (model_load.cpp);
+                             0: it replaces the game's with nothing (a replaced world's own is a grey stand-in) */
+    int gpu_skin_translucent; /* [graphics] gpu_skin_translucent: 1 (with gpu_skinning) a translucent mod mesh's
+                             triangles are skinned by the GPU too, their Y sort keys computed by a slim CPU pass
+                             (khdays_g3d_mod_skinned_keys) so the sort at SwapBuffers is exactly the CPU path's;
+                             0: translucent meshes skin on the CPU as always. Never on while the character shadows
+                             capture (character_shadow.c) -- those need the CPU polygons' positions */
+    int mod_lod;          /* mod_lod: 0 off, else the percent of each skinned mod mesh's triangles kept when the
+                             model is built (model_lod.cpp, meshoptimizer): the skin loop costs per vertex;
+                             rooms' and static meshes are never simplified. settings.ini's 75 or 50 */
+    int gpu_skin_partial;   /* [graphics] gpu_skin_partial: 1 (with gpu_skinning) a mesh whose box crosses the
+                             safe box (gpu_safe_box) is skinned by the GPU in part
+                             (khdays_g3d_mod_skinned_partial): a triangle wholly within the safe box takes the
+                             kernel's rows, one crossing a side, the near plane or MOD_FAR takes the CPU's own
+                             path alone (its vertices' full rows skinned lazily) and one wholly past a side of
+                             the view is left out as before -- the same polygons, order, keys and ordinal places
+                             as the CPU path; 0: such a mesh skins on the CPU whole, as always */
+    int room_prefetch;    /* 1: a mod model's PNG with a .kbc beside it is not decoded at import (its size from its
+                             header): model_load.cpp reads it only where the .kbc is not taken or a blend/unknown
+                             material needs its alphas; 0: every PNG read and decoded at import */
+    int gpu_skin_static;  /* [graphics] gpu_skin_static: 1 (with gpu_skinning) a mod mesh with no skeleton (a room's)
+                             goes to the skin kernel with an empty palette: every vertex takes `unskinned`, as
+                             skin_vertices does (skin.comp's mat_at falls back past joint_count); 0: such a mesh
+                             is refused (args) and skins on the CPU */
+    int gpu_skin_guard;   /* [graphics] gpu_skin_guard: 1 (with gpu_skinning) an opaque mod triangle crossing the
+                             view's sides, in front of the camera, takes the kernel's rows (the hardware clips it)
+                             instead of the CPU's clip; 0: the CPU clips it, as always */
+    int gpu_skin_chunks;  /* [graphics] gpu_skin_chunks: 1 (with gpu_skin_partial) a one-joint mesh's runs of
+                             triangles whose box lies past a view side are left out before their corners are
+                             placed (model_parts.h Mesh::chunks); 0: every corner placed */
+    int cull_frustum;     /* [graphics] cull_frustum: 1 a mod's meshes, their place-grouped cells and triangles left
+                             out past the view's true sides plus kFrustumMargin and past its near plane
+                             (model_parts.h CullFrustum); 0: past twice the view's sides only */
+    int room_preload;     /* 1: a world a mod replaces entered, its other replaced rooms built on the worker one
+                             * at a time before the game asks for them (room_preload.cpp), and their PNGs beside
+                             * a .kbc not opened at import either (gltf.cpp: the .kbc's own size stands); 0: each
+                             * room built when the game first draws it, every PNG opened as before */
+    int hd_pic_walk;      /* [graphics] hd_pic_walk: 1 (with hd_pic_split) a picture tile whose every shape is of
+                             gfx/onescreen.h's KO_WALK_FLAGS class (the field HUD's shrunk, keyed, faded ones) goes
+                             to onescreen_walk.comp's ko_pixel_walk, not onescreen.comp (the same texels); 0: only
+                             empty and one-plain-shape tiles are lean, as before */
+    int gpu_skin_needed;  /* [graphics] gpu_skin_needed: 1 (with gpu_skinning) the skin kernel is skin_lean.comp:
+                             positions first, normals/lights/colours only for triangles that can be drawn (not
+                             backface-culled, not wholly past a view side; skin_needed.h), fewer registers;
+                             0: skin.comp skins and lights every corner, as before */
+    int hd_2d_dirty;      /* [graphics] hd_2d_dirty: 1 an engine's 2D compose (with hd_2d_once) runs only over the
+                             DS dots its changed inputs can reach (dirty2d.c's rectangle; engine A's 3D-only dots
+                             pass over the rest), the other pixels kept from the compose before; 0: every dot */
+    int room_cache;       /* 1: a mod's glTF model's import kept beside it as <file>.kmc (with the .kbc blocks of its
+                             * pictures, hd_bc) the first time it is read, and read back in one go after while the
+                             * model file's size and time match (import_cache.h); a blend material's PNG not decoded
+                             * just for its alphas; 0: every model file parsed, every picture opened, as before */
+    int mod_weld;         /* 1: each mod mesh's byte-equal vertices merged into one and the unused dropped when the
+                             * model is built (model_lod.cpp apply_mod_weld; lossless, the triangles' corners
+                             * byte for byte as they were): ~3x fewer vertices to skin and hold; 0: as built */
+    int room_preload_first; /* 1 (with room_preload): the entered room's siblings queued first, then the smallest
+                             * read first, and none started until 1 s after the world's entry or the game's own
+                             * build (room_preload.cpp); 0: the archive's order, started at once */
+    int gpu_front_to_back; /* native3d: 1 the picture's opaque draws sorted nearest-first (the depth test
+                            * settles those alone, so the picture cannot change -- native3d_sort.c) so the
+                            * GPU's early depth test rejects what the nearer ones already cover instead of
+                            * shading every overlapping room piece; 0: the list's order */
+    int hd_layer_bias;    /* [graphics] hd_layer_bias: 1 a mod polygon with vertex alpha (a blend layer laid on a
+                             floor, as KH2's maps fade grass into path) is drawn a hair nearer (a depth bias), so
+                             it wins over the coplanar layer under it at every pixel instead of a noisy few that
+                             change as the camera moves (z-fighting: a flickering floor); 0: no bias, as before */
+    int room_early;       /* 1: the first room a scene's HD video or a world's read led to, learned once
+                             * (sdmc:/switch/khdays/room_early.txt), built from that moment on (room_preload.cpp);
+                             * 0: built when the game first draws it */
+    int gpu_overlap;      /* 1 (with hd_pipeline): the next frame's 2D and 3D are queued while the last picture still
+                             * draws (their queues wait its fence on the GPU; the HD sync waits it on the CPU only before
+                             * a write the picture reads: overlap_switch.h); 0: the CPU waits the picture first */
+    int dyn_res;          /* 1: the 3D's hardware draws at fewer pixels (2.75x, 2.5x, 2.25x, 2x at hd_scale 3, never
+                             * under dyn_res_min) while the GPU's frame runs over dyn_res_target ms, back at hd_scale
+                             * when calm (dynres.h); the 2D always at hd_scale; 0: always hd_scale */
+    int dyn_res_target;   /* dyn_res's GPU frame span aimed under, ms */
+    int dyn_res_min;      /* dyn_res's floor in quarter DS pixels (10: 2.5x as before, 9: 2.25x, 8: 2.0x): the 3D's
+                           * scale never drops under it, one level a step while over dyn_res_target */
+    int dyn_res_fsr;      /* the shrunk 3D grown back how (the 3D alone, never the 2D): 2: bilinear plus the cheap
+                             * 5-tap sharpen (sharp), 1: FSR 1's EASU (on), 0: bilinear (off) */
+    int gpu3d_probe;      /* 1 (diagnostic): the native 3D's GPU time by draw group (rooms, skinned, DS, translucent,
+                             * shadows, effects; a timestamp after a fragment barrier at each change), with triangle,
+                             * vertex and HD texture counts: the log's `gpu3d_probe:` lines every 5 s
+                             * (gpu3d_probe.h); also makes the 3D wait the 2D (hd_serial's), so its time is its own.
+                             * The probe_* toggles below act only with it; 0: nothing of it */
+    int probe_tiny_viewport; /* 1 (with gpu3d_probe): the draws' scissor 1x1 (no pixels: what is left is the vertex,
+                                * triangle and fixed cost); breaks the picture */
+    int probe_flat_tex;   /* 1 (with gpu3d_probe): every HD replacement read by the native 3D as one white texel
+                             * (no texture memory traffic, no BC decode); breaks the picture */
+    int probe_skip_skinned; /* 1 (with gpu3d_probe): the skinned mod meshes' draws left out (the kernel still runs) */
+    int probe_skip_rooms; /* 1 (with gpu3d_probe): the mods' static opaque meshes' draws left out */
+    int probe_skip_ds;    /* 1 (with gpu3d_probe): the game's own (DS) opaque polygons' draws left out */
+    int gpu2d_empty;      /* gpu2d (with gpu2d_split): a dot reading only clear texels (an HD tile clear at every
+                             size read, an element image's clear 8x8 blocks under it, hd_empty.h's summaries built
+                             at each picture's fill) is composed once, not at every place (compose2d_split_empty);
+                             the same picture; ab: on in odd 300-frame turns; 0: off */
+    int gpu2d_dirty;      /* gpu2d (with gpu2d_split): an engine's 2D compose that could be reused whole but for
+                             its elements' HD pictures (their fills; the shape, pages and description the same)
+                             recomposed only the changed elements' rectangle (their old and new places: a moved or
+                             vanished one ghosts otherwise), the rest of the screen keeping the compose before's
+                             pixels (gpu2d_dirty.h/.c, compose2d_deko3d.c); ab: on in odd 300-frame turns; 0: off */
+    int gpu2d_dirty3d;    /* gpu2d (with gpu2d_split and gpu2d_dirty): a compose whose engine's 3D layer
+                             also changed (whole3d's passes, and the whole_a compose whose 2D is all the
+                             same) bounded by the 3D's changed rectangle (the differing pixels' bounding
+                             box, a dot round it: gpu2d_dirty.h/.c's khdays_gpu2d_dirty_rect3d) instead of
+                             the full screen; over 60% of the screen it composes whole as before;
+                             ab: on in odd 300-frame turns; 1: on; 0: off */
+    int gpu2d_scroll;     /* gpu2d: an engine whose only change is the BG scroll registers has its last composed
+                             image moved by the delta (gpu2d_scroll.h's rule) and only the exposed edge strips
+                             composed; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */
+    int gpu2d_partial;    /* gpu2d_partial (PARTIAL2D): the bounded partial composes correct with the over-picture
+                             quads on (the quads' screen rectangles -- this frame's and the compose before's --
+                             join the changed elements' in the dirty union: one rect per run of touched 8-dot
+                             groups, gpu2d_dirty.h's khdays_gpu2d_dirty_rects) and engine B's one-screen mode
+                             composing only the HUD pieces' source rects instead of the whole screen;
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0); 1: on; 0: as before */
+    int gpu2d_partial_quads; /* PARTIALFIX's bisect: 1 holds the quads' rects part back (a bounded compose with
+                             quads or bands refused to the whole one); ab: in turn (lever_turn's bit 0); 0: as
+                             before (byte-for-byte today) */
+    int gpu2d_partial_hud; /* PARTIALFIX's bisect: 1 holds the HUD pictures' rectangle-only part back (no
+                             bounded partial at a pictures' change); ab: in turn; 0: as before */
+    int gpu2d_partial_b;   /* PARTIALFIX's bisect: 1 holds engine B's one-screen pieces window back (the whole
+                             screen composes as before the lever); ab: in turn; 0: as before */
+    int file_cache;       /* file_cache (FILECACHE): the game's files' bytes read off the SD kept in an in-RAM
+                             cache, a repeated load of the same bytes answered from memory instead of the card
+                             (runtime/core/file_cache.h); ab: on and off in turn every 300 frames (lever_turn's
+                             bit 0), each window's mode in the file_cache line; 1: on; 0: as before (every load
+                             read off the SD, byte for byte today) */
+    int file_cache_mb;    /* file_cache's byte budget (file_cache.h): how many MB of file bytes the cache may
+                             keep, the least recently used gone first; a small budget falls back on the LRU,
+                             never on more memory (default 64: a fraction of the free memory the boot's
+                             "rom:" line prints, no texture or heap budget touched) */
+    int gpu2d_bgpart;     /* gpu2d_bgpart (BGPART): a compose whose only change is the BG pages (engine_same's
+                             WHY_BG_PAGES the first and only failed test) takes the bounded partial compose --
+                             the changed BG dots' rectangle (dirty2d.h's khdays_dirty2d_rect over the old and
+                             new BG contents, the scroll registers' change keeping the whole compose) joins the
+                             dirty union with the quads' rectangles; ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0); 1: on; 0: as before (byte-for-byte today) */
+    int gpu3d_trim;       /* gpu3d_trim (CUT3D): the 3D and the picture pass reused while every input they read
+                             is byte for byte the frame before's (gpu3d_trim.h's exact-equality guard: the list,
+                             the 3D's registers, the texture pages' counts, the replacements' versions, the skin
+                             batch, the picture's own state) -- the passes skipped, their last pixels kept;
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in
+                             the gpu3d_trim line; 1: on; 0: as before (every pass runs, byte-for-byte today) */
+    int hd_bc_more;       /* 1 (with hd_bc): an opaque material's BC3 .kbc kept as BC1 and a cut-out's soft BC3 cut
+                             at load (kbc_adapt.h) instead of the texture falling back to RGBA8, a KH2 model's HD
+                             pictures' .kbc taken (stage-switch-mods.py writes them), and each texture still RGBA8
+                             logged once with why (`textures: RGBA8`); 0: hd_bc's own rules */
+    int load_boost;       /* 1: Nintendo's CPU boost (FastLoad: CPU 1785, GPU 76.8 MHz) only while the game's
+                             thread is held up by a load (load_boost.h); never with fast_clocks; 0: off */
+    int hd_hw_tex;        /* 1 (with hd_3d_slim): the native 3D's HD polygons read their texel by the texture unit
+                             from each picture's own image (hd_deko3d.c's khdays_hd_nx_image, native3d_hd_hw.frag),
+                             not by the software walk and BC decode; ab: on in odd 300-frame turns; 0: off */
+    int frame_skip;       /* 1: a game step whose VBlank comes while the frame before is still being drawn or
+                             presented steps anyway and its picture is dropped (merged into the next capture),
+                             so the game's time follows the console's (frameskip.h); ab: on and off in turn every
+                             300 frames; 0: every step's picture taken at its own VBlank, as before */
+    int frame_skip_max;   /* frame_skip's cap: never more than this many pictures dropped in a row (the screen
+                             always updates; the picture trails the game by at most this many steps) */
+    int arm7_fast_reply;  /* 1: a sound command list the game sends runs in the driver at once (the wake
+                             word 0's own message-2 run) instead of at the periodic tick up to 5.21 ms
+                             later; the tick's sequencer/channel steps unchanged (arm7_fast.h);
+                             ab: on and off in turn every 300 frames; 0: as before */
+    int cpu_trim;         /* cpu_trim (CPU_TRIM): the per-frame CPU kept where it is provably the same
+                             picture and the same results (ui/elements.c's replay, core/split.c's wait);
+                             2 (ab): on and off in turn every 300 frames (lever_turn's bit 0), each
+                             window's numbers in the log's cpu_trim lines; 1: on; 0: as before */
+    int hd_save_list;     /* hd_save_list: 1: the port's HD save/load list takes the save screens
+                             (runtime/menus/savelist.c, layouts/save's pieces) with the game's own list
+                             hidden under it steered to the file; 2 (ab): the port's list and the game's
+                             own lists in pages in turn every 300 frames (lever_turn's bit 0), each
+                             window's mode in the log's save list line; 0: the game's own lists page
+                             through the files, as before (byte-for-byte today) */
+    int ui_fixes;         /* UIFIXES: the text-hitch and heart-counter fixes (docs/ai-tasks/ui-bugs-diagnosis.md):
+                             the identical font reload keeps its parsed state and canvases (text.c's font cache
+                             keyed by the bytes' content, not the block's address) and a changed 3D sequence redraws
+                             only the changed quads' rows (sequence_switch.c's draw_3d_job memo); the same picture,
+                             only the repeats skipped; ab: on and off in turn every 300 frames (lever_turn's bit 0),
+                             each window's mode in the log's ui_fixes line; 1: on; 0: as before (every reload
+                             reparsed and every changed sequence drawn whole, byte for byte today) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */
 int khdays_switch_sys_fast_clocks(void);
+/* logs the clocks running now (read only: an overclock tool's per-game profile shows here) */
+void khdays_switch_sys_log_clocks(void);
+/* load_boost (load_boost.h): set up once at start when settings.ini asks (Normal put back at exit); the
+ * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
+void khdays_switch_sys_load_boost_init(void);
+void khdays_switch_sys_load_boost_poll(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

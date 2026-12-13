@@ -7,6 +7,8 @@
 #include "kh2_portrait.h"
 #include "../host/render/kh2_sequence_asset.h"
 #include "../gfx/kh2_sequence.h"
+
+extern "C" int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
 extern "C" {
 #include "parts.h"
 #include "bg.h"
@@ -239,6 +241,33 @@ bool draw(Label &s, int index)
 }
 } // namespace
 
+/* The native layer prepare walks (khdays_ui_kh2_labels_prepare's own inputs), mixed: its tiles, the cells
+ * showing, their origins, and the scroll the bounds are cut with. When it moves, the labels' picture may
+ * move with it and the part must compose again (UIFIXES's mark gate). */
+static unsigned long long tiles_hash()
+{
+    KhdaysBgLayer l;
+    if (!khdays_bg_text_layer(0, 3, &l) || l.colors256)
+        return 1; /* prepare stops at the same line: the picture holds as it is */
+    unsigned long long h = 1469598103934665603ull;
+    const auto mix = [&h](unsigned v) { h = (h ^ v) * 1099511628211ull; };
+    mix(unsigned(l.hofs));
+    mix(unsigned(l.vofs));
+    mix(unsigned(l.wt));
+    mix(unsigned(l.ht));
+    mix(unsigned(l.chars));
+    for (int y = 0; y < 25; ++y)
+        for (int x = 0; x < 33; ++x) {
+            const unsigned e = khdays_bg_map_entry(0, &l, ((l.hofs >> 3) + x) % l.wt, ((l.vofs >> 3) + y) % l.ht);
+            const char *origin = khdays_bg_origin(0, l.chars + (e & 1023) * 32);
+            mix(e);
+            mix(origin && std::strstr(origin, "UI/btl/") ? 1u : 0u);
+            mix(origin && std::strstr(origin, "main.p2") ? 2u : 0u);
+            mix(khdays_bg_cell_shows(0, &l, e) ? 4u : 0u);
+        }
+    return h ? h : 1;
+}
+
 extern "C" void khdays_ui_kh2_labels_frame(unsigned frame)
 {
     load();
@@ -248,10 +277,42 @@ extern "C" void khdays_ui_kh2_labels_frame(unsigned frame)
     limit_available = available;
     elapsed = frame >= previous_frame && !khdays_link_paused() ? float(frame - previous_frame) : 0;
     previous_frame = frame;
-    if (elapsed > 0 && std::any_of(labels.begin(), labels.end(), [](const auto &s) { return bool(s.resource); })) {
+    const bool any = std::any_of(labels.begin(), labels.end(), [](const auto &s) { return bool(s.resource); });
+    if (elapsed > 0 && any)
         khdays_ui_changed();
-        khdays_ui_part_mark(KHDAYS_UI_HUD);
+    /* KHDAYS_UI_ALIKE: the mark fires only when what the labels' prepare and draw read changed (UIFIXES;
+     * off or tutorial/movie, today's every frame): the native layer they are cut from (prepare walks its
+     * tiles), each label's state, and its player's clip and frame -- a playing label moves every tick and
+     * the mark follows; at rest nothing fires. */
+    static unsigned long long marked_tiles = 0;
+    static bool marked_seen = false;
+    struct Mark {
+        const void *resource;
+        std::size_t clip;
+        float frame;
+        int was, running;
+    };
+    static Mark marks[5] = {};
+    unsigned long long tiles = tiles_hash();
+#ifdef UI_FIXES_SABOTAGE
+    /* the sabotage: the native layer's changes ignored -- a new limit gauge number never marks */
+    tiles = marked_tiles;
+#endif
+    bool changed = !marked_seen || tiles != marked_tiles;
+    for (int i = 0; i < 5 && !changed; ++i) {
+        const Mark &m = marks[i];
+        changed = m.resource != labels[std::size_t(i)].resource.get() || m.clip != labels[std::size_t(i)].player.clip() ||
+                  m.frame != labels[std::size_t(i)].player.frame() || m.was != int(labels[std::size_t(i)].was) ||
+                  m.running != int(labels[std::size_t(i)].running);
     }
+    for (int i = 0; i < 5; ++i)
+        marks[std::size_t(i)] = Mark{labels[std::size_t(i)].resource.get(), labels[std::size_t(i)].player.clip(),
+                                     labels[std::size_t(i)].player.frame(), int(labels[std::size_t(i)].was),
+                                     int(labels[std::size_t(i)].running)};
+    marked_tiles = tiles;
+    marked_seen = true;
+    if (khdays_switch_ui_fixes_on() ? changed : (elapsed > 0 && any))
+        khdays_ui_part_mark(KHDAYS_UI_HUD);
 }
 extern "C" void khdays_ui_kh2_labels_reference(int cpu)
 {

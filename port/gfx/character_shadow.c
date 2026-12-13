@@ -246,6 +246,16 @@ int khdays_shadow_sprite_active(void)
     return sprite;
 }
 
+/* 1 while this frame's polygons are captured for the character shadows (enabled above: the setting on,
+ * or a capture or volume scope asking). The GPU skinning's translucent gate (models.cpp) keeps its
+ * meshes on the CPU then: a captured polygon can be drawn on by another shadow (receivers, below) and
+ * a GPU-skinned record cannot be captured at all (no positions of its own), so skinned or not must not
+ * change what the shadows draw on. */
+int khdays_shadow_capturing(void)
+{
+    return enabled;
+}
+
 int khdays_shadow_has_sprite(void)
 {
     if (!enabled || !caster)

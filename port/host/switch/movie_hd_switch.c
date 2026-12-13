@@ -3,14 +3,18 @@
  * nvtegra hwaccel) and in software otherwise, the sound AAC through swresample into a ring the sound
  * thread mixes at 48 kHz (sound_output_switch.c). The design is the PC's (movie_hd_win.c): a thread of
  * its own reads the picture and the sound ahead of the clock; the clock is the sound the device has
- * played, else the monotonic counter less the pauses; each refresh takes the newest picture due. What
- * it leaves out is the theater's music (theater_music.c, not on the Switch). */
+ * played, else the monotonic counter less the pauses; each refresh takes the newest picture due. The
+ * theater's music (theater_music.c) is driven here as movie_hd_win.c drives it: opened with the
+ * video, told its clock, and closed with it -- or kept for the next one the schedules carry it to. */
 #include "movie_hd_switch.h"
 
 #include "../movies/movie_hd.h"
+#include "../movies/theater_music.h"
+#include "../../runtime/mods/installed.h" /* khdays_mod_installed: the Menu Overhaul's ways, asked at each video's open */
 
 #ifdef __SWITCH__
 #include "switch_sys.h"
+#include "../../runtime/core/waits.h" /* a halt's `movie open' piece (events.c's waits_by line) */
 #endif
 
 #include <libavformat/avformat.h>
@@ -1016,6 +1020,7 @@ static void *run(void *unused)
                 break;
             }
         }
+        khdays_theater_music_tick(clock_now(), atomic_load(&hd.started), atomic_load(&hd.paused));
         if (!did) {
             struct timespec until;
             /* nothing to do: wait a little, or until woken */
@@ -1054,11 +1059,13 @@ static int tracks_alloc(void)
     return sound_track.ring != NULL && voice_track.ring != NULL;
 }
 
-/* The video closed: its thread stopped and joined, its pictures freed, its state back to none. The PC's
- * `next_follows` (another video opens at once, the theater's music going on into it) has no part here. */
+/* The video closed: its thread stopped and joined, its pictures freed, its state back to none. The
+ * theater's music with it, unless `next_follows` (1: another video opens at once, as a scene's
+ * videos do; 2: one may follow in a moment) and the schedules carry the music on (theater_music.c,
+ * as movie_hd_win.c's close_video). */
 static void close_video(int next_follows)
 {
-    (void)next_follows;
+    khdays_theater_music_close(next_follows);
     atomic_store(&sound_track.on, 0);
     if (hd.thread_up) {
         atomic_store_explicit(&hd.stop, 1, memory_order_release);
@@ -1148,8 +1155,12 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
     }
     hd.thread_up = 1;
     pthread_mutex_lock(&opened_lock);
-    while (!hd.opened) {
-        pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
+    {
+        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `movie open' */
+        while (!hd.opened) {
+            pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
+        }
+        khdays_waits_end(KHDAYS_WAITS_MOVIE, wait_at);
     }
     pthread_mutex_unlock(&opened_lock);
     if (!hd.open_ok) {
@@ -1159,6 +1170,15 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
     }
     *info = hd.info;
     atomic_store(&sound_track.on, 0); /* its sound waits for the start */
+    /* the Menu Overhaul's ways with the music (theater_music.c): asked here, long after the game's
+     * thread has run khdays_mods_scan (rom.cpp) -- khdays_mod_installed caches its first answer
+     * (installed.c), so no thread may ask it before the scan. The PC's window.c asks at its first
+     * redraw, which there is after the scan; this is the Switch's own equivalent. */
+    khdays_theater_music_overhaul(khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL));
+    /* the theater's music, from the schedule beside the video (music/<stem>.txt); the path the
+     * reader opened (keep_path's) names its folder, so the card's own is found whatever the
+     * caller's path spelled. As the PC: the music kept from the video before goes on here. */
+    khdays_theater_music_open(hd.path);
     return 1;
 }
 

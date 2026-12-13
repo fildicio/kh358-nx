@@ -52,6 +52,32 @@ uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y);
  * (sequence_switch.c) is gone when this moves. */
 uint32_t khdays_hd_nx_fills(uint32_t id);
 
+/* gpu3d_probe: replacement `id`'s format as placed (1 RGBA8, 2 RGB565, 8 BC1, 9 BC3, 3-7 RGBA8 kept; 0 not on
+ * the GPU), its bytes there (every level's) and its largest level's size. */
+int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32_t *height);
+
+/* probe_flat_tex: a table like the buffer's whose every entry reads one white texel (the texel at the same
+ * word as the buffer's own white one), made the first call; {0, 0} when it cannot be. */
+DkBufExtents khdays_hd_nx_flat(void);
+
+/* hd_hw_tex: the replacements as deko3d images the texture unit reads (hd_image_plan.h has the layout).
+ * The 3D's GPU idle (before its frame is recorded), in this order: khdays_hd_nx_images_frame once a frame
+ * (0: no images, off), khdays_hd_nx_image for each picture the frame draws, then khdays_hd_nx_images_record
+ * into the frame's command buffer before the draws. Usable by the 2D as well (an element's picture). */
+int khdays_hd_nx_images_frame(void);
+/* Replacement `id`'s image this frame: 1 and its texture handle in the images' descriptor set (0: the WHITE
+ * texel, a picture not on the GPU), or 0 when there is none (the software read must draw it). */
+int khdays_hd_nx_image(uint32_t id, DkResHandle *handle);
+/* A uint per replacement, its handle (the vertex shader's binding); {0, 0} when off. */
+DkBufExtents khdays_hd_nx_image_handles(void);
+/* Records the frame's copies into the images, then binds the images' descriptor set -- `count` (at most 16)
+ * descriptors of the caller's set copied to its first slots, so the caller's handles stay valid -- and a
+ * sampler set (sampler 0: dkSamplerDefaults). The caller binds its own sets again after its draws. */
+void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t count);
+/* The log: the HD polygons drawn by the texture unit and by the software shader. */
+void khdays_hd_nx_images_drawn(uint32_t hw_polys, uint32_t soft_polys);
+void khdays_hd_nx_images_log(void); /* once every 300 frames */
+
 #ifdef __cplusplus
 }
 #endif

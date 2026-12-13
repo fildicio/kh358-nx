@@ -10,6 +10,8 @@
  * the clip space's y the other way (deko3d's upper-left origin puts -1 at the top, the PC's SDL GPU +1). */
 #include "native3d_deko3d.h"
 
+#include <switch.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,8 +22,17 @@
 #include "../../runtime/mods/textures.h"
 #include "switch_sys.h"
 #include "skin_deko3d.h" /* KHDAYS_G3D_SKINNED draws read the kernel's rows (khdays_skin_nx_arena) */
+#include "hd_deko3d.h"   /* gpu3d_probe: the replacements' footprints */
+#define uint uint32_t /* the shader source compiled as C (hd_3d_once's BC scan reads the blocks as the
+                       * shaders decode them; no HD_WORD, so hd_bc_word stays out) */
+#include "../../shaders/bc_decode.hlsli"
+#undef uint
+#include "native3d_sort.h"
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
+#include "native3d_pack_dyn_comp_dksh.h"
+#include "native3d_pack_dyn_easu_comp_dksh.h"
+#include "native3d_pack_dyn_sharp_comp_dksh.h"
 #include "native3d_rear_frag_dksh.h"
 #include "native3d_rear_vert_dksh.h"
 #include "native3d_vert_dksh.h"
@@ -39,6 +50,9 @@
 #include "native3d_hd_vert_dksh.h"
 #include "native3d_hd_frag_dksh.h"
 #include "native3d_hd_early_frag_dksh.h"
+#include "native3d_hd_hw_vert_dksh.h"
+#include "native3d_hd_hw_frag_dksh.h"
+#include "native3d_hd_hw_early_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
 #include "native3d_ds_slim_frag_dksh.h"
@@ -51,6 +65,7 @@
 #include "native3d_ds_lean_cc_early_frag_dksh.h"
 #include "native3d_ds_decode_comp_dksh.h"
 #include "native3d_z_frag_dksh.h"
+#include "gpu3d_probe.h"
 
 /* raster3d_deko3d.c's */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
@@ -81,37 +96,17 @@ typedef struct Params {
     uint32_t fine, outputs;
     float to_clip[4];
     uint32_t toon[16];
+    /* dyn_res (native3d_pack_dyn.comp.glsl's only): drawn pixels per target pixel across and down, the drawn width
+     * and height; zero when the draws cover the whole target */
+    float dyn[4];
 } Params;
 
-/* gpu_native3d.c's keys, outputs and draws (it says what each is). */
-enum { DEPTH_LESS, DEPTH_EQUAL, DEPTH_ALWAYS };
-enum {
-    STENCIL_OPAQUE,
-    STENCIL_SAME_ID,
-    STENCIL_ANY_ID,
-    STENCIL_MASK,
-    STENCIL_SHADOW_PRE,
-    STENCIL_SHADOW,
-    STENCIL_EFFECT,
-    STENCIL_SECOND /* STENCIL_SAME_ID's, a two-pass polygon's translucent draw (hd_3d_early's) */
-};
-enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EFFECT_REPLACE, EFFECT_DEPTH_ONLY };
-#define OUT_FIRST 1
-#define OUT_FOG 2
-#define OUT_IDS 4
-#define OUT_DEPTH 8
-#define OUTPUTS 16
-#define KEY(depth, write, stencil, blending, outputs, z)                                                               \
-    ((depth) | (write) << 2 | (stencil) << 3 | (blending) << 6 | (outputs) << 7 | (z) << 11)
-#define EFFECT_KEY(key, effect) ((key) | (effect) << 12)
-#define KEY_HD (1 << 16)     /* hd_3d_slim: a polygon native3d_hd.hlsl draws as native3d.hlsl would */
-#define KEY_SECOND (1 << 17) /* a mod's two-pass polygon's translucent draw (STENCIL_ANY_ID): hd_3d_early's too */
-#define KEY_DS (1 << 18)     /* hd_3d_slim_ds: KEY_HD's kind of polygon without a replacement (native3d_ds_slim.hlsl) */
-#define KEY_WRAP_REPEAT (1 << 19) /* hd_3d_ds_wrap: a KEY_DS polygon repeating both ways, flipping neither */
-#define KEY_WRAP_CLAMP (1 << 20)  /* hd_3d_ds_wrap: a KEY_DS polygon clamped both ways */
-#define CLEAR_MASKS (-1)
-#define CLEAR_TRANSLUCENT (-2)
-#define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */
+/* hd_layer_bias (native3d_sort.h holds KEY_LAYER): 2^-24 depth units (Z24S8's step) and the polygon's depth slope's
+ * multiple, so a blend layer beats the floor it lies on wherever their two triangulations' depths differ by float
+ * noise; a few hundredths of a DS depth step at most, nothing a real surface in front would lose to */
+#define LAYER_UNITS 64.0f
+#define LAYER_SLOPE 2.0f
+unsigned khdays_native3d_nx_layers;
 
 static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
                                                DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
@@ -119,7 +114,8 @@ static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImag
 static const int target_output[TARGETS] = {0, OUT_FIRST, OUT_FOG, OUT_IDS, 0, OUT_DEPTH};
 
 enum { SHADERS_POLYGON, SHADERS_POLYGON_Z, SHADERS_REAR, SHADERS_EARLY, SHADERS_HD, SHADERS_HD_EARLY, SHADERS_DS, SHADERS_DS_EARLY,
-       SHADERS_DS_RR, SHADERS_DS_RR_EARLY, SHADERS_DS_CC, SHADERS_DS_CC_EARLY, SHADERS_COUNT };
+       SHADERS_DS_RR, SHADERS_DS_RR_EARLY, SHADERS_DS_CC, SHADERS_DS_CC_EARLY, SHADERS_HD_HW, SHADERS_HD_HW_EARLY,
+       SHADERS_COUNT };
 
 /* What a draw's key binds: gpu_native3d.c's pipeline, as deko3d's states. */
 typedef struct State {
@@ -129,7 +125,7 @@ typedef struct State {
     DkColorWriteState write;
     uint8_t write_mask, compare_mask; /* the stencil's */
     int shaders;
-    int bias; /* hd_zcull: the "equal" test's 0x200 nearer as a depth bias, not the shader's depth */
+    int bias; /* 1 hd_zcull: the "equal" test's 0x200 nearer as a depth bias, not the shader's depth; 2 KEY_LAYER's */
 } State;
 
 static struct {
@@ -138,6 +134,12 @@ static struct {
     uint32_t corners_bytes;
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
+    DkShader hd_hw_vs, hd_hw_ps, hd_hw_early_ps; /* hd_hw_tex: native3d_hd_hw(_early), after every other */
+    int hd_hw_ok;
+    DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
+    int pack_dyn_ok;      /* all three loaded */
+    int full_only;        /* the prepared picture's draws need the whole target (dyn_res: edges, a wireframe, the clear image) */
+    int dyn_drawn;        /* the recorded picture's draws shrunk (dyn_res) */
     DkImage target[TARGETS], depth;
     DkImageView target_view[TARGETS], depth_view;
     int max_width, max_height;
@@ -152,14 +154,6 @@ static struct {
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
 } n3;
 
-typedef struct Draw {
-    uint32_t first, count; /* corners */
-    int key;               /* the polygon state's, or CLEAR_* */
-    uint8_t reference;     /* the stencil's */
-    uint8_t alone;         /* no other polygon joins it */
-    uint8_t skinned;       /* KHDAYS_G3D_SKINNED's polygons: their rows are the skin output's (its arena
-                            * bound as the vertices while they draw, record below), not the list's */
-} Draw;
 static uint32_t *corners;
 static uint32_t corner_count, corner_room;
 static Draw *draws;
@@ -168,6 +162,20 @@ static int *run;
 static int run_count, run_room;
 static int run_opaque_key, run_translucent_key;
 static uint8_t run_opaque_reference, run_translucent_reference;
+
+/* gpu3d_probe (gpu3d_probe.h): the prepared picture's counts, the recorded one's segments and counts (read back by
+ * khdays_native3d_nx_probe_collect), the timestamps' block and the 5 s window */
+static struct {
+    int on;          /* the prepared picture's (settings' gpu3d_probe, the block made) */
+    int recorded;    /* a recorded picture's stamps await their collect */
+    uint32_t skip;   /* PROBE3D_SKIP bits (probe_skip_*) */
+    DkMemBlock block;
+    Probe3dCounts counts, inflight;
+    Probe3dSegments segments;
+    Probe3dTexSeen tex;
+    Probe3dWindow window;
+    uint64_t at;
+} probe;
 
 static void close_nx(void)
 {
@@ -216,7 +224,11 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_ds_lean_frag_dksh_size + native3d_ds_lean_early_frag_dksh_size +
                                 native3d_ds_lean_rr_frag_dksh_size + native3d_ds_lean_rr_early_frag_dksh_size +
                                 native3d_ds_lean_cc_frag_dksh_size + native3d_ds_lean_cc_early_frag_dksh_size +
-                                native3d_ds_decode_comp_dksh_size + 31u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_ds_decode_comp_dksh_size + native3d_pack_dyn_comp_dksh_size +
+                                native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
+                                native3d_hd_hw_vert_dksh_size +
+                                native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
+                                36u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -286,6 +298,20 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
         close_nx();
         return 0;
     }
+    /* dyn_res's packs, after every other (their place moves none): without them the draws always cover the target */
+    n3.pack_dyn_ok = khdays_nx_load_shader(n3.code, native3d_pack_dyn_comp_dksh, native3d_pack_dyn_comp_dksh_size,
+                                           &n3.pack_dyn[0], &code_at) &&
+                     khdays_nx_load_shader(n3.code, native3d_pack_dyn_easu_comp_dksh,
+                                           native3d_pack_dyn_easu_comp_dksh_size, &n3.pack_dyn[1], &code_at) &&
+                     khdays_nx_load_shader(n3.code, native3d_pack_dyn_sharp_comp_dksh,
+                                           native3d_pack_dyn_sharp_comp_dksh_size, &n3.pack_dyn[2], &code_at);
+    /* hd_hw_tex's, after those (their place moves none): without them every HD polygon reads in software */
+    n3.hd_hw_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_vert_dksh, native3d_hd_hw_vert_dksh_size, &n3.hd_hw_vs,
+                                        &code_at) &&
+                  khdays_nx_load_shader(n3.code, native3d_hd_hw_frag_dksh, native3d_hd_hw_frag_dksh_size, &n3.hd_hw_ps,
+                                        &code_at) &&
+                  khdays_nx_load_shader(n3.code, native3d_hd_hw_early_frag_dksh, native3d_hd_hw_early_frag_dksh_size,
+                                        &n3.hd_hw_early_ps, &code_at);
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
@@ -343,6 +369,16 @@ int khdays_native3d_nx_count(const KhdaysG3dList *list, int32_t hidden, int32_t 
 
 DkGpuAddr khdays_native3d_nx_stamp;
 DkGpuAddr khdays_native3d_nx_decode_stamp;
+
+int khdays_native3d_nx_dyn_drawn(void)
+{
+    return n3.dyn_drawn;
+}
+
+int khdays_native3d_nx_full_only(void)
+{
+    return n3.full_only;
+}
 
 int khdays_native3d_nx_draws(void)
 {
@@ -478,14 +514,15 @@ static void state_for(int key, int out, State *s)
         /* hd_3d_early: no depth written, so the early tests' writes are the stencil's alone; a pixel discarded
          * there (a clear texel) still takes this polygon's ID, which only a same-ID translucent pixel would see */
         const int early = z && (rules == STENCIL_SECOND || (key & KEY_SECOND) != 0) && !write && effect == EFFECT_NONE && n3.early;
-        s->shaders = hd   ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
+        s->shaders = hd && (key & KEY_HW) ? (early ? SHADERS_HD_HW_EARLY : SHADERS_HD_HW)
+                     : hd ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
                      : ds && (key & KEY_WRAP_REPEAT) ? (early ? SHADERS_DS_RR_EARLY : SHADERS_DS_RR)
                      : ds && (key & KEY_WRAP_CLAMP)  ? (early ? SHADERS_DS_CC_EARLY : SHADERS_DS_CC)
                      : ds ? (early ? SHADERS_DS_EARLY : SHADERS_DS)
                      : early ? SHADERS_EARLY
                      : z     ? SHADERS_POLYGON_Z
                              : SHADERS_POLYGON;
-        s->bias = z && compare == DEPTH_EQUAL;
+        s->bias = !z ? 0 : compare == DEPTH_EQUAL ? 1 : (key & KEY_LAYER) ? 2 : 0;
         s->depth.depthCompareOp = depth_ops[compare];
         s->depth.depthWriteEnable = write != 0;
         switch (rules) {
@@ -566,23 +603,52 @@ static Draw *new_draw(int key, uint8_t reference, int alone, int skinned)
     d->reference = reference;
     d->alone = (uint8_t)alone;
     d->skinned = (uint8_t)skinned;
+    d->mod = 0;
+    d->zmin = 1e30f; /* gpu_front_to_back: the first polygon added sets it (a clear's stays: never sorted) */
     return d;
 }
 
 enum { PIXELS_ALL, PIXELS_OPAQUE, PIXELS_TRANSLUCENT };
 
-static int add_polygon(const KhdaysG3dPolygon *p, int index, int pixels, int key, uint8_t reference, int alone)
+static int add_polygon(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int index, int pixels, int key,
+                       uint8_t reference, int alone)
 {
     const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
     const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
+    const int mod = probe.on && (p->flags & KHDAYS_G3D_MOD) != 0;
     Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
     if (!corners_for(n)) {
         return fail_here(__LINE__);
     }
-    if (d == NULL || d->key != key || d->reference != reference || d->alone || alone || d->skinned != skinned) {
+    if (d == NULL || d->key != key || d->reference != reference || d->alone || alone || d->skinned != skinned ||
+        d->mod != mod) {
         d = new_draw(key, reference, alone, skinned);
         if (d == NULL) {
             return fail_here(__LINE__);
+        }
+        d->mod = (uint8_t)mod;
+    }
+    if (probe.on) {
+        const int g = khdays_probe3d_group(key, skinned, mod);
+        uint32_t bytes, width, height;
+        ++probe.counts.polys[g];
+        probe.counts.verts[g] += (uint32_t)p->count;
+        if (p->replacement >= 0 && ((p->tex >> 26) & 7u) != 0u &&
+            khdays_probe3d_tex_first(&probe.tex, (uint32_t)p->replacement)) {
+            const int format = khdays_hd_nx_footprint((uint32_t)p->replacement, &bytes, &width, &height);
+            if (format != 0) {
+                khdays_probe3d_tex_add(&probe.counts, khdays_probe3d_tex_class(format), bytes, width, height);
+            }
+        }
+    }
+    if (!skinned) {
+        /* gpu_front_to_back: the draw's nearest corner (z / w, the GPU's depth of it before the test);
+         * a skinned draw's rows are the kernel's, not read here, so it is never sorted */
+        for (int k = 0; k < p->count; ++k) {
+            const float z = list->verts[p->first + k].z;
+            if (z < d->zmin) {
+                d->zmin = z;
+            }
         }
     }
     for (int k = 1; k + 1 < p->count; ++k) {
@@ -614,6 +680,7 @@ static int opaque_room;
 static int said_not; /* the not-opaque replacements logged */
 static int rescans;  /* changed replacements looked at again */
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
+int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
 
 static int opaque_replacement(int32_t id)
 {
@@ -664,7 +731,28 @@ static int opaque_replacement(int32_t id)
         const size_t n = (size_t)r->width * (size_t)r->height;
         size_t clear = 0, between = 0;
         unsigned lowest = 255u;
-        for (size_t k = 0; k < n; ++k) {
+        if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0u) {
+            /* hd_bc: the words are the .kbc's blocks, not texels: each texel's alpha decoded here with the
+             * shaders' own decode (bc_decode.hlsli), the base level as the RGBA8 scan below */
+            const uint32_t *words = r->rgba;
+            const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+            const uint32_t per = (r->info & KHDAYS_REPLACEMENT_BC1) != 0u ? 2u : 4u;
+            const uint32_t across = (w + 3u) / 4u;
+            for (uint32_t by = 0; by < (h + 3u) / 4u; ++by) {
+                for (uint32_t bx = 0; bx < across; ++bx) {
+                    const uint32_t *block = words + ((size_t)by * across + bx) * per;
+                    for (uint32_t ly = 0; ly < 4u && by * 4u + ly < h; ++ly) {
+                        for (uint32_t lx = 0; lx < 4u && bx * 4u + lx < w; ++lx) {
+                            const unsigned a = per == 2u ? bc1_texel(block[0], block[1], lx, ly) >> 24
+                                                         : bc3_alpha(block[0], block[1], lx, ly);
+                            clear += a < 8u;
+                            between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
+                            lowest = a < lowest ? a : lowest;
+                        }
+                    }
+                }
+            }
+        } else for (size_t k = 0; k < n; ++k) {
             const unsigned a = r->rgba[k] >> 24;
             clear += a < 8u;
             between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
@@ -768,8 +856,29 @@ static int no_translucent_pixels(const KhdaysG3dList *list, const KhdaysG3dPolyg
     return 1; /* the other formats' texels are clear or whole */
 }
 
+/* hd_layer_bias: whether mod polygon p is a blend layer -- its material's alpha below whole or a corner's vertex alpha
+ * (no_translucent_pixels' test): a layer laid over a floor, faded in by its corners as KH2's maps blend ground */
+static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uint32_t alpha)
+{
+    if ((p->flags & KHDAYS_G3D_MOD) == 0 || (p->flags & KHDAYS_G3D_EFFECT) != 0 || p->first < 0 ||
+        p->count < 1 || p->first > list->nverts - p->count) {
+        return 0;
+    }
+    if (alpha < 31u) {
+        return 1;
+    }
+    for (int k = 0; k < p->count; ++k) {
+        if (list->verts[p->first + k].a < 30.5f / 31.0f) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
+static int hw_now;          /* hd_hw_tex this picture: KEY_HD polygons with an image keyed KEY_HW (frame->hw_tex) */
+static uint32_t hw_polys[2]; /* hd_hw_tex: this picture's HD polygons by the software read [0] and the images [1] */
 static int wrap_now;        /* hd_3d_ds_wrap this picture: KEY_DS polygons keyed by their wrap (frame->ds_wrap) */
 static int no_second_draws; /* hd_3d_split's kind 4: a test of the second draws' cost (wrong edges) */
 
@@ -778,7 +887,8 @@ static int flush_run(const KhdaysG3dList *list)
     khdays_native3d_nx_runs += run_count;
     for (int k = 0; k < run_count; ++k) {
         const int index = run[k] & ~RUN_ONCE;
-        if (!add_polygon(&list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference, 0)) {
+        if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference,
+                         0)) {
             return fail_here(__LINE__);
         }
     }
@@ -787,7 +897,7 @@ static int flush_run(const KhdaysG3dList *list)
             ++khdays_native3d_nx_once;
             continue;
         }
-        if (!add_polygon(&list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
+        if (!add_polygon(list, &list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
                          run_translucent_reference, 0)) {
             return fail_here(__LINE__);
         }
@@ -959,6 +1069,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
 {
     const int zbuffer = (list->swap_params & 2u) == 0u;
     const int zcull = khdays_native3d_nx_zcull();
+    const int layer_bias = khdays_switch_settings()->hd_layer_bias;
+    const int front_to_back = khdays_switch_settings()->gpu_front_to_back;
     static int said;
     const int blending = (disp3dcnt & 8u) != 0;
     int shadows = 0, masks = 0, markers = 0, lines = 0;
@@ -967,6 +1079,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     run_count = 0;
     khdays_native3d_nx_once = 0;
     khdays_native3d_nx_runs = 0;
+    khdays_native3d_nx_sorted = 0;
     /* the ds slots' words a polygon each (native3d_hd.hlsl reads them by the polygon's index): room for
      * every polygon, the ones past `count`'s split included (a KHDAYS_G3D_SKINNED one draws natively
      * wherever the sort left it) */
@@ -979,6 +1092,9 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         ds_slot_room = list->npolys * 2;
     }
     memset(ds_slot, 0xff, (size_t)list->npolys * sizeof(uint32_t)); /* NO_SLOT */
+    /* native3d.hlsl's edge_at and native3d_rear.hlsl's clear image read the pixel's place at N: such a picture's
+     * draws cover the whole target (dyn_res) */
+    n3.full_only = (disp3dcnt & 0x4020u) != 0u;
     ds_jobs = 0u;
     ds_total = 0u;
     ds_misses = 0u;
@@ -1026,11 +1142,24 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                                                              : NX_SLIM_OTHER];
         }
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
-        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | lean;
+        /* a mod blend layer blends over what lies under it (the blend is on for every draw): hd_layer_bias draws it
+         * nearer, and gpu_front_to_back must never move it ahead of the floor it fades into (KEY_BLENDS) */
+        const int blends = z && depth_test == DEPTH_LESS && (layer_bias || front_to_back) && !skinned &&
+                           blend_layer(list, p, alpha);
+        const int layer = blends ? (layer_bias ? KEY_LAYER : 0) | KEY_BLENDS : 0;
+        /* hd_hw_tex: the picture's image (its handle in the table the vertex shader reads), else KEY_HD's software
+         * read draws the polygon */
+        int hw = 0;
+        if (lean == KEY_HD && hw_now && !(p->flags & hidden)) {
+            DkResHandle handle;
+            hw = khdays_hd_nx_image((uint32_t)p->replacement, &handle) ? KEY_HW : 0;
+            ++hw_polys[hw != 0];
+        }
+        const int opaque_key = KEY(depth_test, write_opaque, STENCIL_OPAQUE, blending, out, z) | lean | hw | layer;
         const int translucent_key =
             KEY(depth_test, write_translucent, (p->flags & KHDAYS_G3D_MOD) ? STENCIL_ANY_ID : STENCIL_SAME_ID, blending,
                 out, z) |
-            lean;
+            lean | hw | layer;
         int ok;
         if (p->flags & hidden) {
             continue;
@@ -1043,6 +1172,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             ++lines;
             continue;
         }
+        n3.full_only |= alpha == 0u; /* a wireframe: drawn by its edges (edge_at) */
+        khdays_native3d_nx_layers += layer != 0;
         if ((lean & KEY_DS) && textured && ds_decoding) {
             ds_slot[i] = ds_slot_for(p);
             ++khdays_native3d_nx_ds[ds_slot[i] != NO_SLOT ? NX_DS_DECODED : NX_DS_PIXELS];
@@ -1054,7 +1185,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             if (run_count > 0 && !flush_run(list)) {
                 return fail_here(__LINE__);
             }
-            if (!add_polygon(p, i, PIXELS_ALL,
+            if (!add_polygon(list, p, i, PIXELS_ALL,
                              EFFECT_KEY(KEY(effect_depth, effect_write, STENCIL_EFFECT, blending, out, zbuffer),
                                         effect_blend(p)),
                              0, 0)) {
@@ -1086,7 +1217,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                 return fail_here(__LINE__);
             }
             masks = 1;
-            if (!add_polygon(p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80, 0)) {
+            if (!add_polygon(list, p, i, PIXELS_ALL, KEY(depth_test, 0, STENCIL_MASK, blending, out, z), 0x80,
+                            0)) {
                 return fail_here(__LINE__);
             }
             continue;
@@ -1099,14 +1231,14 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             markers = 1;
         }
         if (mode == 3u) {
-            ok = add_polygon(p, i, PIXELS_ALL, KEY(DEPTH_ALWAYS, 0, STENCIL_SHADOW_PRE, blending, out, z),
+            ok = add_polygon(list, p, i, PIXELS_ALL, KEY(DEPTH_ALWAYS, 0, STENCIL_SHADOW_PRE, blending, out, z),
                              (uint8_t)(0x80u | id), 1) &&
-                 add_polygon(p, i, PIXELS_ALL, KEY(depth_test, write_translucent, STENCIL_SHADOW, blending, out, z),
+                 add_polygon(list, p, i, PIXELS_ALL, KEY(depth_test, write_translucent, STENCIL_SHADOW, blending, out, z),
                              (uint8_t)(0xc0u | id), 1);
         } else if (alpha > 0u && alpha < 31u) {
-            ok = add_polygon(p, i, PIXELS_ALL, translucent_key, (uint8_t)(0x40u | id), 0);
+            ok = add_polygon(list, p, i, PIXELS_ALL, translucent_key, (uint8_t)(0x40u | id), 0);
         } else {
-            ok = add_polygon(p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
+            ok = add_polygon(list, p, i, PIXELS_ALL, opaque_key, opaque_reference, 0);
         }
         if (!ok) {
             return fail_here(__LINE__);
@@ -1114,6 +1246,12 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     }
     if (run_count > 0 && !flush_run(list)) {
         return fail_here(__LINE__);
+    }
+    /* gpu_front_to_back: the picture's opaque draws nearest-first (native3d_sort.c: the same pixels, the
+     * depth test settles them alone; the nearer ones drawn first, the GPU's early test then rejects what
+     * they cover instead of shading every overlapping room piece) */
+    if (khdays_switch_settings()->gpu_front_to_back) {
+        khdays_native3d_nx_sorted += khdays_native3d_sort_front_to_back(draws, draw_count);
     }
     if (lines > 0 && !said) {
         said = 1;
@@ -1138,10 +1276,22 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     if (khdays_native3d_nx_zcull() && (frame->swap_params & 2u) != 0u) {
         return 0; /* a W-buffer picture: its shaders write the depth, which Z-cull does not see (raster3d.comp) */
     }
+    probe.on = 0;
+    if (khdays_switch_settings()->gpu3d_probe) {
+        if (probe.block == NULL) {
+            probe.block = khdays_nx_make_block(n3.device, 0x1000u,
+                                               DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        }
+        probe.on = probe.block != NULL;
+        memset(&probe.counts, 0, sizeof(probe.counts));
+        khdays_probe3d_tex_frame(&probe.tex);
+    }
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
     no_second_draws = frame->split == 4u;
     wrap_now = frame->ds_wrap != 0u;
+    hw_now = frame->hw_tex != 0u && n3.hd_hw_ok && khdays_hd_nx_images_frame();
+    hw_polys[0] = hw_polys[1] = 0u;
     ds_decoding = frame->ds_texels != 0u && n3.ds != NULL && frame->vram_serial != NULL;
     if (ds_decoding) {
         const uint32_t fine = frame->fine != 0u;
@@ -1179,6 +1329,9 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
         return fail_here(__LINE__);
     }
+    if (hw_now) {
+        khdays_hd_nx_images_drawn(hw_polys[1], hw_polys[0]);
+    }
     if (draw_count > MAX_DRAWS) {
         if (!said) {
             said = 1;
@@ -1212,6 +1365,14 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
 
 /* ---- the recording ---- */
 
+/* gpu3d_probe: the GPU's time once everything before it has drawn (a fragment barrier: the groups' times do
+ * not overlap; it costs a little of the draws' own overlap) */
+static void probe_stamp(DkCmdBuf cmd, int at)
+{
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, 0);
+    dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(probe.block) + 16u * (uint32_t)at);
+}
+
 static void bind_rasterizer(DkCmdBuf cmd, int bias)
 {
     DkRasterizerState raster;
@@ -1220,6 +1381,11 @@ static void bind_rasterizer(DkCmdBuf cmd, int bias)
     raster.provokingVertex = DkProvokingVertex_First;
     raster.depthBiasEnableMask = bias ? DkPolygonFlag_Fill : 0u;
     dkCmdBufBindRasterizerState(cmd, &raster);
+    if (bias == 2) {
+        dkCmdBufSetDepthBias(cmd, -LAYER_UNITS, 0.0f, -LAYER_SLOPE);
+    } else if (bias == 1) {
+        dkCmdBufSetDepthBias(cmd, -512.0f, 0.0f, 0.0f);
+    }
 }
 
 static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
@@ -1239,6 +1405,11 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD][1] = hd_plain ? &n3.hd_plain_ps[0] : &n3.hd_ps;
     shaders[SHADERS_HD_EARLY][0] = &n3.hd_vs;
     shaders[SHADERS_HD_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_early_ps;
+    /* hd_hw_tex: TEXCOORD2.x the image's handle (hd_3d_split's plain HD: KEY_HD's own shaders) */
+    shaders[SHADERS_HD_HW][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
+    shaders[SHADERS_HD_HW][1] = hd_plain ? &n3.hd_plain_ps[0] : &n3.hd_hw_ps;
+    shaders[SHADERS_HD_HW_EARLY][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
+    shaders[SHADERS_HD_HW_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_hw_early_ps;
     shaders[SHADERS_DS][0] = &n3.hd_vs;
     shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : ds_lean ? &n3.ds_lean_ps : &n3.ds_ps;
     shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;
@@ -1284,8 +1455,15 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     const State *was = NULL;
     int bound_key = 0x7fffffff, reference = -1;
     int skinned_bound = 0; /* the vertices' slot: the list's rows, or the skin output's (skinned draws) */
+    /* dyn_res: the draws over the target's upper-left drawn_w x drawn_h (the same clip space: only the viewport
+     * shrinks), the pack growing them back into raster3d's full-size targets */
+    const int dyn = n3.pack_dyn_ok && !n3.full_only && frame->dyn_width > 0 && frame->dyn_height > 0 &&
+                    frame->dyn_width <= frame->width && frame->dyn_height <= frame->height &&
+                    (frame->dyn_width < frame->width || frame->dyn_height < frame->height);
+    const int drawn_w = dyn ? frame->dyn_width : frame->width, drawn_h = dyn ? frame->dyn_height : frame->height;
     Params pr;
     memset(&pr, 0, sizeof(pr));
+    n3.dyn_drawn = dyn;
     pr.scale = (uint32_t)frame->scale;
     pr.width = (uint32_t)frame->width;
     pr.height = (uint32_t)frame->height;
@@ -1306,6 +1484,12 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     pr.to_clip[2] = -2.0f * (float)frame->scale / (float)frame->height;
     pr.to_clip[3] = 1.0f;
     memcpy(pr.toon, frame->toon, sizeof(pr.toon));
+    if (dyn) {
+        pr.dyn[0] = (float)drawn_w / (float)frame->width;
+        pr.dyn[1] = (float)drawn_h / (float)frame->height;
+        pr.dyn[2] = (float)drawn_w;
+        pr.dyn[3] = (float)drawn_h;
+    }
     memcpy(dkMemBlockGetCpuAddr(n3.params), &pr, sizeof(pr));
 
     for (int i = 0; i < TARGETS; ++i) {
@@ -1313,8 +1497,8 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     dkCmdBufBindRenderTargets(cmd, views, TARGETS, &n3.depth_view);
     {
-        const DkViewport viewport = {0.0f, 0.0f, (float)frame->width, (float)frame->height, 0.0f, 1.0f};
-        const DkScissor scissor = {0, 0, (uint32_t)frame->width, (uint32_t)frame->height};
+        const DkViewport viewport = {0.0f, 0.0f, (float)drawn_w, (float)drawn_h, 0.0f, 1.0f};
+        const DkScissor scissor = {0, 0, (uint32_t)drawn_w, (uint32_t)drawn_h};
         DkVtxAttribState attrib;
         const DkVtxBufferState stride = {2u * sizeof(uint32_t), 0};
         dkCmdBufSetViewports(cmd, 0, &viewport, 1);
@@ -1340,6 +1524,11 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
                                         {dkMemBlockGetGpuAddr(n3.corners) + n3.slots_at, n3.corners_bytes - n3.slots_at}};
         dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 0, vertex, 5);
     }
+    if (hw_now) {
+        /* hd_hw_tex: native3d_hd_hw.vert's handles (hd_deko3d.c's; its images' set bound by raster3d_deko3d.c) */
+        const DkBufExtents handles = khdays_hd_nx_image_handles();
+        dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 5, &handles, 1);
+    }
     dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 0, buffers, 4);
     n3.texels = frame->hd_texels != 0u;
     n3.fast = n3.texels && frame->vram_texels != 0u;
@@ -1354,6 +1543,15 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     if (n3.fast) {
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 4, dkMakeTextureHandle(frame->vram_texels - 1u, 0));
+    }
+    if (probe.on) {
+        const KhdaysSwitchSettings *st = khdays_switch_settings();
+        memset(dkMemBlockGetCpuAddr(probe.block), 0, PROBE3D_STAMPS * 16u); /* a missing report reads 0 */
+        khdays_probe3d_segments_begin(&probe.segments);
+        probe.skip = (st->probe_skip_skinned ? PROBE3D_SKIP(PROBE3D_SKIN) : 0u) |
+                     (st->probe_skip_rooms ? PROBE3D_SKIP(PROBE3D_ROOM) : 0u) |
+                     (st->probe_skip_ds ? PROBE3D_SKIP(PROBE3D_DS) : 0u);
+        probe_stamp(cmd, PROBE3D_AT_START);
     }
     if (ds_decoding) {
         ds_unrecorded = 0;
@@ -1375,6 +1573,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         /* native3d_ds_lean reads the words as RGBA8 (its own view of them), native3d_ds_slim as uint */
         dkCmdBufBindTexture(cmd, DkStage_Fragment, 5,
                             dkMakeTextureHandle((ds_lean ? frame->ds_rgba : frame->ds_texels) - 1u, 0));
+    }
+    if (probe.on) {
+        probe_stamp(cmd, PROBE3D_AT_DECODE);
     }
 
     /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image
@@ -1408,6 +1609,10 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         }
     }
     dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    if (probe.on && khdays_switch_settings()->probe_tiny_viewport) {
+        const DkScissor tiny = {0, 0, 1, 1}; /* no pixels: the vertices, triangles and fixed costs alone */
+        dkCmdBufSetScissors(cmd, 0, &tiny, 1);
+    }
     if (frame->disp3dcnt & 0x4000u) {
         state_for(REAR, n3.outputs, &states[0]);
         bind_state(cmd, &states[0], NULL);
@@ -1420,8 +1625,15 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         }
         bound_key = REAR;
     }
+    if (probe.on) {
+        probe_stamp(cmd, PROBE3D_AT_CLEARS);
+    }
     for (int i = 0; i < draw_count; ++i) {
         const Draw *d = &draws[i];
+        const int group = probe.on ? khdays_probe3d_group(d->key, d->skinned, d->mod) : 0;
+        if (probe.on && khdays_probe3d_segment_draw(&probe.segments, group)) {
+            probe_stamp(cmd, PROBE3D_AT_SEGMENT(probe.segments.count - 2)); /* the last segment's end */
+        }
         if (d->key != bound_key) {
             State *s = &states[was == &states[0] ? 1 : 0];
             state_for(d->key, n3.outputs, s);
@@ -1445,6 +1657,13 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
             dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 1, &rows, 1);
             skinned_bound = d->skinned != 0;
         }
+        if (probe.on) {
+            if (probe.skip & PROBE3D_SKIP(group)) {
+                continue;
+            }
+            ++probe.counts.draws[group];
+            probe.counts.corners[group] += d->key < 0 ? 3u : d->count;
+        }
         if (d->key < 0) {
             dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
         } else {
@@ -1452,13 +1671,25 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         }
     }
 
+    if (probe.on && probe.segments.count > 0) {
+        probe_stamp(cmd, PROBE3D_AT_SEGMENT(probe.segments.count - 1));
+    }
+    if (probe.on && khdays_switch_settings()->probe_tiny_viewport) {
+        const DkScissor whole = {0, 0, (uint32_t)drawn_w, (uint32_t)drawn_h};
+        dkCmdBufSetScissors(cmd, 0, &whole, 1);
+    }
     /* the targets into raster3d's two, once the drawing is done */
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
     if (khdays_native3d_nx_stamp != 0) {
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, khdays_native3d_nx_stamp); /* the draws done */
     }
+    if (probe.on) {
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp,
+                              dkMemBlockGetGpuAddr(probe.block) + 16u * PROBE3D_AT_DRAWS(probe.segments.count));
+    }
     {
-        const DkShader *pack[] = {&n3.pack};
+        const DkShader *pack[] = {!dyn ? &n3.pack
+                                       : &n3.pack_dyn[frame->dyn_fsr == 2u ? 2 : frame->dyn_fsr != 0u ? 1 : 0]};
         DkResHandle images[TARGETS + 2];
         for (int i = 0; i < TARGETS; ++i) {
             images[i] = dkMakeImageHandle(targets + (uint32_t)i);
@@ -1472,4 +1703,49 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         dkCmdBufDispatchCompute(cmd, ((uint32_t)frame->width + 7u) / 8u, ((uint32_t)frame->height + 7u) / 8u, 1);
     }
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    if (probe.on) {
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp,
+                              dkMemBlockGetGpuAddr(probe.block) + 16u * PROBE3D_AT_PACK(probe.segments.count));
+        probe.inflight = probe.counts;
+        probe.recorded = 1;
+    }
+}
+
+void khdays_native3d_nx_probe_collect(double skin_ms, double raster_ms, double finish_ms)
+{
+    const KhdaysSwitchSettings *st = khdays_switch_settings();
+    const uint64_t now = armGetSystemTick();
+    Probe3dSpans spans;
+    uint64_t ticks[PROBE3D_STAMPS];
+    if (!probe.recorded) {
+        return;
+    }
+    probe.recorded = 0;
+    {
+        /* each report {value, timestamp} */
+        const uint64_t *report = (const uint64_t *)dkMemBlockGetCpuAddr(probe.block);
+        for (int i = 0; i < PROBE3D_STAMPS; ++i) {
+            ticks[i] = report[2 * i + 1];
+        }
+    }
+    khdays_probe3d_add_counts(&probe.window, &probe.inflight);
+    if (khdays_probe3d_frame(&probe.segments, ticks, &spans)) {
+        khdays_probe3d_add_spans(&probe.window, &spans, probe.segments.merged);
+    } else {
+        ++probe.window.untimed;
+    }
+    khdays_probe3d_add_others(&probe.window, skin_ms, raster_ms, finish_ms);
+    if (probe.at == 0) {
+        probe.at = now;
+    } else if (armTicksToNs(now - probe.at) >= 5000000000ull) {
+        char first[768], second[1024], toggles[96];
+        snprintf(toggles, sizeof(toggles), "%s%s%s%s%s", st->probe_tiny_viewport ? "tiny_viewport " : "",
+                 st->probe_flat_tex ? "flat_tex " : "", st->probe_skip_skinned ? "skip_skinned " : "",
+                 st->probe_skip_rooms ? "skip_rooms " : "", st->probe_skip_ds ? "skip_ds " : "");
+        khdays_probe3d_format(&probe.window, toggles, first, sizeof(first), second, sizeof(second));
+        log_present("%s", first);
+        log_present("%s", second);
+        memset(&probe.window, 0, sizeof(probe.window));
+        probe.at = now;
+    }
 }

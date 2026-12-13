@@ -37,7 +37,15 @@ void khdays_rom_read(u32 offset, u8 *destination, u32 size);
 #ifdef KHDAYS_SWITCH
 /* The card's reads the port has answered, all told, and their bytes (events.c khdays_beat_line). */
 unsigned long long khdays_rom_reads(unsigned long long *bytes);
+
+/* FILECACHE step 0: the window's per-file reads (each file: the loads, the bytes, the
+ * milliseconds), one line each on the log, `label` the file_cache mode the window ran. */
+void khdays_rom_load_stats_log(const char *label);
 #endif
+
+/* A file written outside the ROM's reads (a save): nothing kept for it in the file cache stands
+ * (file_cache.h's writes-bypass rule). A no-op with the cache never made. */
+void khdays_rom_file_cache_written(const char *path);
 
 /* A file of the game's filesystem by its path ("/snd/sound_data.sdat", as
  * the FNT names it; a leading / is the root): where the ROM holds it -- the

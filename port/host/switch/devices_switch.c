@@ -35,6 +35,10 @@ void khdays_devices_switch_init(void)
     profile.version = 1;
     profile.language = khdays_settings_game_language();
     profile.video.one_screen = !khdays_switch_settings()->two_screens;
+    /* the Switch has no volume settings: everything at full, as sound_output_switch.c plays the game
+     * (the menus' cues read these: menu_cue_switch.cpp) */
+    profile.sound.volume = profile.sound.music = profile.sound.effects = 100;
+    profile.sound.voices = profile.sound.movies = 100;
 }
 
 const KhdaysProfile *khdays_devices_profile(void)

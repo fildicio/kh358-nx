@@ -161,10 +161,38 @@ extern "C" int khdays_host_gpu_skinning(void) // GPU skinning is the Switch's (h
     return 0;
 }
 
+extern "C" int khdays_host_gpu_skin_translucent(void) // ditto
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin_partial(void) // ditto
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin_guard(void) // ditto
+{
+    return 0;
+}
+
+extern "C" int khdays_host_gpu_skin_chunks(void) // ditto
+{
+    return 0;
+}
+
+extern "C" int khdays_host_cull_frustum(void) // ditto
+{
+    return 0;
+}
+
 extern "C" int khdays_host_gpu_skin_mesh(const void *, const void *, int32_t, const void *, int32_t)
 {
     return 0;
 }
+
+extern "C" void khdays_host_gpu_skin_forget(const void *) {} // a dropped preloaded room's meshes (host.h)
+extern "C" uint32_t khdays_host_gpu_skin_room(void) { return UINT32_MAX; }
 
 extern "C" int32_t khdays_host_gpu_skin(const void *, const void *, int32_t, const void *, const void *, const void *,
                                         const void *, float, float, float, float, float, float, int, int, int, int,
@@ -377,6 +405,21 @@ int khdays_textures_add(const char *, int, int, const uint8_t *)
 }
 
 int khdays_textures_add_info(const char *, int, int, const uint32_t *, uint32_t)
+{
+    return -1;
+}
+
+int khdays_textures_add_kbc_bytes(const char *, const uint8_t *, size_t, int, int, int, int)
+{
+    return -1;
+}
+
+int khdays_textures_add_kbc_bytes_why(const char *, const uint8_t *, size_t, int, int, int, int, const char **)
+{
+    return -1;
+}
+
+int khdays_textures_add_kbc_why(const char *, const char *, int, int, int, int, const char **)
 {
     return -1;
 }

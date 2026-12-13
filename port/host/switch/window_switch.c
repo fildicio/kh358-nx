@@ -7,6 +7,8 @@
 #include "../app/press_edges.h"
 #include "../render/two_screens.h"
 #include "../movies/movie_hd.h"
+#include "../movies/theater_music.h"
+#include "../settings/settings_sample.h"
 #include "present_deko3d.h"
 #include "raster3d_deko3d.h"
 #include "skin_deko3d.h"
@@ -73,6 +75,15 @@ static int package_game;           /* the game thread's */
 static int package_host = 1;       /* the window thread's */
 static atomic_int package_mailbox; /* = 2 at the start */
 static atomic_int host_started;    /* the host is up, and not closed */
+
+/* The frame_skip lever's question (events.c's khdays_host_frame_in_flight): has the window finished
+ * drawing and presenting the game's newest frame? Each package travels with its number (the game's
+ * count at publish, written before the slot goes into the mailbox), and the window answers with the
+ * number of the frame it finished -- one it never got to is dropped with its number, so the answer
+ * catches up whenever the newest is dealt with. */
+static unsigned frame_seq;              /* the game thread's: frames published */
+static unsigned package_seq_of[3];      /* each package's frame number (the slot's owner writes it) */
+static atomic_uint frame_finished_seq;  /* the window thread's: the newest frame finished with */
 
 /* The DS's buttons from the pad's: the Switch's diamond is the DS's, button for button
  * (A east, B south, X north, Y west). */
@@ -274,6 +285,26 @@ static void poll_input(void)
     pthread_mutex_unlock(&input_lock);
 }
 
+/* The menu sounds of the HD movies' pause panel (settings_sample.h's cues, mixed by the sound thread:
+ * menu_cue_switch.cpp), as the PC's window.c: opening, the cursor moving, a choice made, backing out.
+ * Looked at once a pass of the loop. */
+static void pause_panel_sounds(void)
+{
+    static int was_open, was_row;
+    int row = 0, can_skip = 0;
+    const int open = khdays_movie_pause_menu(&row, &can_skip);
+    const int by_choice = khdays_movie_pause_closed_by_choice();
+    if (open && !was_open) {
+        khdays_menu_cue(KHDAYS_SETTINGS_CUE_OPEN);
+    } else if (!open && was_open) {
+        khdays_menu_cue(by_choice ? KHDAYS_SETTINGS_CUE_ACCEPT : KHDAYS_SETTINGS_CUE_BACK);
+    } else if (open && row != was_row) {
+        khdays_menu_cue(KHDAYS_SETTINGS_CUE_CURSOR);
+    }
+    was_open = open;
+    was_row = row;
+}
+
 /* The movie's presses (khdays_media_host_presses' `taps`): the buttons pressed since the last take,
  * even those let go again between two of its looks -- the pad is polled far less often than the
  * video's pause samples. */
@@ -364,6 +395,12 @@ static void hang_trap(double now)
     }
 }
 
+/* The theater's music's lines (movies/theater_music.c) in the session log, as the PC's window.c's. */
+static void theater_music_line(const char *line)
+{
+    log_present("theater music: %s", line);
+}
+
 static void *window_thread(void *unused)
 {
     unsigned waits = 0, presents = 0;
@@ -382,6 +419,17 @@ static void *window_thread(void *unused)
             leave_when_asked();
         }
         now = seconds_now();
+        { /* the theater's music's log lines (movies/theater_music.c), as the PC's window.c sets at
+             its first redraw -- but NOT the Menu Overhaul's ways here: khdays_mod_installed caches
+             its first answer and this thread starts before the game's khdays_mods_scan, so it is
+             asked where a video opens (movie_hd_switch.c's khdays_hd_open_part) */
+            static int logging;
+            if (!logging) {
+                logging = 1;
+                khdays_theater_music_log_to(theater_music_line);
+            }
+        }
+        khdays_theater_music_poll(); /* the theater's music kept for a next scene's video, or let go */
         if (now - beat_at >= 5.0) {
             char line[512];
             beat_at = now;
@@ -398,6 +446,7 @@ static void *window_thread(void *unused)
             composed = 0;
             composed_ms = composed_worst = 0.0;
         }
+        khdays_switch_sys_load_boost_poll(); /* load_boost: nothing unless settings.ini asks */
         if (khdays_switch_sys_diagnostics()) {
             khdays_events_stall(now);
             hang_trap(now);
@@ -424,6 +473,7 @@ static void *window_thread(void *unused)
             } else {
                 (void)take_movie_taps(); /* the presses kept only for a video: an old START must not pause the next */
             }
+            pause_panel_sounds();
             if (khdays_movie_hd_showing()) {
                 KhdaysHdPicture picture;
                 /* the newest picture due, or the kept one drawn again (its overlays on time) */
@@ -438,6 +488,7 @@ static void *window_thread(void *unused)
                  * is answered at once (the next pass is the next video picture's draw) */
                 if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
                     package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+                    atomic_store(&frame_finished_seq, package_seq_of[package_host]); /* never composed */
                 }
                 atomic_exchange(&frame_new, 0);
                 ++presents;
@@ -463,6 +514,7 @@ static void *window_thread(void *unused)
                     composed_worst = cost;
                 }
             }
+            atomic_store(&frame_finished_seq, package_seq_of[package_host]); /* drawn and presented */
             /* with present60 the picture just made waits for a VBlank: shown now only if one has come */
             if (!khdays_switch_settings()->present60 || khdays_present_again()) {
                 ++presents;
@@ -527,6 +579,7 @@ int khdays_host_start(void)
     if (khdays_switch_settings()->fast_clocks) {
         khdays_switch_sys_fast_clocks();
     }
+    khdays_switch_sys_load_boost_init(); /* settings.ini load_boost (never with fast_clocks) */
     if (khdays_switch_settings()->session_log) {
         khdays_log_want(1);
         /* the game thread's second (`wait:` running against waiting, `phases:` where it went) in
@@ -691,10 +744,45 @@ int khdays_host_gpu_skinning(void)
     return khdays_switch_settings()->gpu_skinning;
 }
 
+int khdays_host_gpu_skin_translucent(void)
+{
+    return khdays_switch_settings()->gpu_skin_translucent;
+}
+
+int khdays_host_gpu_skin_partial(void)
+{
+    return khdays_switch_settings()->gpu_skin_partial;
+}
+
+int khdays_host_gpu_skin_guard(void)
+{
+    return khdays_switch_settings()->gpu_skin_guard;
+}
+
+int khdays_host_gpu_skin_chunks(void)
+{
+    return khdays_switch_settings()->gpu_skin_chunks;
+}
+
+int khdays_host_cull_frustum(void)
+{
+    return khdays_switch_settings()->cull_frustum;
+}
+
 int khdays_host_gpu_skin_mesh(const void *mesh, const void *neutral, int32_t vertices, const void *indices,
                               int32_t triangles)
 {
     return khdays_skin_nx_register(mesh, neutral, vertices, indices, triangles);
+}
+
+void khdays_host_gpu_skin_forget(const void *mesh)
+{
+    khdays_skin_nx_forget(mesh);
+}
+
+uint32_t khdays_host_gpu_skin_room(void)
+{
+    return khdays_host_gpu_skinning() ? khdays_skin_nx_room() : UINT32_MAX;
 }
 
 int32_t khdays_host_gpu_skin(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
@@ -734,6 +822,14 @@ int khdays_host_graphics_flags(void)
     if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
         flags |= KHDAYS_HOST_HD_GRAPHICS;
     }
+    /* hd_bc: the mod textures' BC blocks (.kbc) read instead of their PNGs (textures.c): only the GPU's
+     * replacement path decodes them, so only while HD graphics are in */
+    if ((flags & KHDAYS_HOST_HD_GRAPHICS) != 0 && settings->hd_bc) {
+        flags |= KHDAYS_HOST_HD_BC;
+        if (settings->hd_bc_more) {
+            flags |= KHDAYS_HOST_HD_BC_MORE; /* textures.c / model_load.cpp: the refused .kbc adapted */
+        }
+    }
     return flags;
 }
 
@@ -755,8 +851,14 @@ void khdays_host_frame_publish(KhdaysFramePackage *package)
     if (package != frame_packages[package_game]) {
         return;
     }
+    package_seq_of[package_game] = ++frame_seq; /* the number travels with the slot to the window */
     package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
     khdays_switch_sys_event_set(frame_ready);
+}
+
+int khdays_host_frame_in_flight(void)
+{
+    return atomic_load(&frame_finished_seq) < frame_seq;
 }
 
 void khdays_host_input_take(KhdaysInputSnapshot *out)

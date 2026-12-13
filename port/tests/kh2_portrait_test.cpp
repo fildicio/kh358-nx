@@ -685,7 +685,14 @@ int khdays_ui_mode(int)
     return KHDAYS_UI_ON;
 }
 void khdays_ui_changed(void) {}
-void khdays_log(const char *, ...) {}
+void khdays_log(const char *format, ...)
+{
+    va_list arguments;
+    va_start(arguments, format);
+    std::vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    std::fputc('\n', stderr);
+}
 int khdays_ui_scale(void)
 {
     return scale;

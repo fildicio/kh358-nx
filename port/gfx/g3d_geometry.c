@@ -1011,6 +1011,28 @@ static int clip_plane_f(const KhdaysG3dClipVertex *in, int n, KhdaysG3dClipVerte
 #define MOD_SKY_END 0.99995f
 #define MOD_SKY_LAYERS 32
 
+/* One row's screen y as finish_mod_polygon places it, in one place: the GPU-skinned triangles' Y sort keys
+ * (khdays_g3d_mod_skinned_keys) are computed with the same arithmetic, so they are bit for bit the ones
+ * the CPU's polygon would carry and the sort cannot tell the two paths apart. */
+static float placed_y_one(const KhdaysG3dClipVertex *a, const uint8_t viewport[4])
+{
+    const float y1 = viewport[1];
+    const float vh = (float)(viewport[3] - viewport[1] + 1);
+    const float w = a->w != 0 ? a->w : 1.0f / 4096.0f;
+    return 192.0f - ((a->y + w) * vh / (2 * w) + y1);
+}
+
+/* finish_mod_polygon's backface rule on the three rows it starts with: 1 when it leaves the polygon out.
+ * Also the rule a GPU-skinned triangle's key pass applies (khdays_g3d_mod_skinned_keys), unchanged. */
+static int det_culls(const KhdaysG3dClipVertex *v, uint32_t attr)
+{
+    const double det = (double)v[0].x * ((double)v[1].y * v[2].w - (double)v[2].y * v[1].w) -
+                       (double)v[1].x * ((double)v[0].y * v[2].w - (double)v[2].y * v[0].w) +
+                       (double)v[2].x * ((double)v[0].y * v[1].w - (double)v[1].y * v[0].w);
+    const int front = det > 0;
+    return det != 0 && ((front && !(attr & 0x80)) || (!front && !(attr & 0x40)));
+}
+
 static void finish_mod_polygon(List *out, const KhdaysG3dClipVertex *v, int n, const Polygon *in,
                                const KhdaysG3dPreInfo *info, int report)
 {
@@ -1019,14 +1041,10 @@ static void finish_mod_polygon(List *out, const KhdaysG3dClipVertex *v, int n, c
     Polygon *p;
     const uint32_t attr = in->attr;
     const float widen = (float)info->widen / 4096.0f;
-    const double det = (double)v[0].x * ((double)v[1].y * v[2].w - (double)v[2].y * v[1].w) -
-                       (double)v[1].x * ((double)v[0].y * v[2].w - (double)v[2].y * v[0].w) +
-                       (double)v[2].x * ((double)v[0].y * v[1].w - (double)v[1].y * v[0].w);
-    const int front = det > 0;
     if (n < 3 || n > 4) {
         return;
     }
-    if (det != 0 && ((front && !(attr & 0x80)) || (!front && !(attr & 0x40)))) {
+    if (det_culls(v, attr)) {
         return;
     }
     /* clipped on every side but the far one: a big floor triangle reaching past it must not vanish */
@@ -1087,14 +1105,13 @@ static void finish_mod_polygon(List *out, const KhdaysG3dClipVertex *v, int n, c
     p->ymin = 1e9f;
     p->ymax = -1e9f;
     {
-        const float x1 = info->viewport[0], y1 = info->viewport[1];
+        const float x1 = info->viewport[0];
         const float vw = (float)(info->viewport[2] - info->viewport[0] + 1);
-        const float vh = (float)(info->viewport[3] - info->viewport[1] + 1);
         for (int i = 0; i < count; ++i) {
             Vertex *o = &out->verts[out->nverts++];
             const float w = a[i].w != 0 ? a[i].w : 1.0f / 4096.0f;
             o->x = (a[i].x + w) * vw / (2 * w) + x1;
-            o->y = 192.0f - ((a[i].y + w) * vh / (2 * w) + y1);
+            o->y = placed_y_one(&a[i], info->viewport);
             o->z = a[i].z / w;
             o->w = w * 4096.0f;
             o->r = a[i].r;
@@ -1339,6 +1356,14 @@ int khdays_g3d_mod_cull_sides(float *kx, float *ky)
     return 1;
 }
 
+/* The view's sides a clip row lies past, a bit each (g3d.h): x past kx * w or -kx * w, y past ky * w or
+ * -ky * w. A piece or triangle whose corners all lie past one side is not seen (models.cpp's mesh cull
+ * and skin_vertices' per-vertex answer, khdays_g3d_mod_skinned_partial's whole-triangle one). */
+uint32_t khdays_g3d_mod_past_sides(float x, float y, float w, float kx, float ky)
+{
+    return (x > kx * w ? 1u : 0u) | (x < -kx * w ? 2u : 0u) | (y > ky * w ? 4u : 0u) | (y < -ky * w ? 8u : 0u);
+}
+
 void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons)
 {
     if (g.draw != 0 && faded(&attr)) {
@@ -1346,37 +1371,87 @@ void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons)
     }
 }
 
+/* The Y sort keys of one GPU-skinned triangle (g3d.h): finish_mod_polygon's backface rule and its keys,
+ * run at record time on the three clip rows the draw's slim pass computes (models.cpp). The sort at
+ * SwapBuffers is by ymin, ymax and the polygon's place in the list, and the kernel's rows are not written
+ * until the window thread dispatches -- so a translucent mesh's keys come from the same arithmetic on the
+ * CPU, before its records are made. Only rows of a mesh within gpu_safe_box belong here (their clip passes
+ * are identity); the viewport is the draw's own, the one khdays_g3d_mod_skinned stores for the record. */
+int khdays_g3d_mod_skinned_keys(const KhdaysG3dClipVertex corner[3], uint32_t attr, float *ymin, float *ymax)
+{
+    float lo = 1e9f, hi = -1e9f;
+    if (det_culls(corner, attr)) {
+        return 0;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const float y = placed_y_one(&corner[i], g.viewport);
+        lo = y < lo ? y : lo;
+        hi = y > hi ? y : hi;
+    }
+    *ymin = lo;
+    *ymax = hi;
+    return 1;
+}
+
+/* Whether one skinned vertex's clip row lands inside the box finish_mod_polygon would leave untouched
+ * (g3d.h): |x| and |y| by half the cull sides' margin of w, z between -w and MOD_FAR * w. The same four
+ * inequalities models.cpp's gpu_safe_box proves a whole mesh's box with (its corners' rows are these
+ * numbers), so a triangle classified here and a mesh accepted there cannot disagree about the box. A
+ * row behind the camera (w < 0) is outside: the inequalities cannot all hold there. */
+int khdays_g3d_mod_skinned_inside(float x, float y, float z, float w, float side_x, float side_y)
+{
+    return side_x > 0.0f && side_y > 0.0f && fabsf(x) <= side_x / 2.0f * w && fabsf(y) <= side_y / 2.0f * w &&
+           z >= -w && z <= MOD_FAR * w;
+}
+
+int khdays_g3d_mod_skinned_guarded(float x, float y, float z, float w, float side_x, float side_y)
+{
+    const float g = KHDAYS_G3D_SKIN_GUARD / 2.0f;
+    return side_x > 0.0f && side_y > 0.0f && w > 0.0f && fabsf(x) <= side_x * g * w && fabsf(y) <= side_y * g * w &&
+           z >= -w && z <= MOD_FAR * w;
+}
+
 /* One triangle of a mod's model, skinned by the GPU (g3d.h): one record for the draw instead of
  * khdays_g3d_mod_polygon's, its rows the kernel's (KHDAYS_G3D_SKINNED) instead of the list's. Each
  * record takes the triangle's place in the draw's ordinal stream exactly as record_pre would give a
  * polygon its (khdays_g3d_mod_polygon's path), so what comes after the mesh keeps its place whether
  * the mesh is skinned here or on the CPU. */
-int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent_, int sky)
+int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent_, int sky, int translucent_ok)
 {
-    return g.draw != 0 && !g.marker && !g.clip_owner && !g.hud && !g.tinted && sky == 0 && !translucent_ &&
-           !translucent(attr, 0);
+    return g.draw != 0 && !g.marker && !g.clip_owner && !g.hud && !g.tinted && sky == 0 &&
+           (translucent_ok || !khdays_g3d_mod_translucent(attr, translucent_));
 }
 
-int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement)
+int khdays_g3d_mod_translucent(uint32_t attr, int translucent_)
+{
+    return translucent_ || translucent(attr, 0);
+}
+
+int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
+                           float ymin, float ymax)
 {
     Polygon what;
     KhdaysG3dPreInfo *info;
     if (row <= 0 || g.draw == 0 || !faded(&attr)) {
-        return 0;
+        return 0; /* a fade left nothing of it: no record, no ordinal, as khdays_g3d_mod_polygon */
     }
     if (!pre_reserve(building, building->npre + 1, building->npre_verts) ||
         !khdays_g3d_list_reserve(building, building->npolys + 1, building->nverts)) {
         missing(MISSING_MEMORY, "no memory for a list's polygons (the ones that do not fit are left out)");
-        return 0;
+        return -1; /* no room, no ordinal: the caller leaves the rest out (the CPU's own degradation) */
     }
     memset(&what, 0, sizeof(what));
     what.attr = attr;
     what.tex = replacement >= 0 ? tex : 0;
     what.flags = KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED;
     what.replacement = replacement;
-    what.translucent = 0; /* the translucent ones are not skinned here (skinned_ok) */
-    what.first = row;     /* the skin output's rows, not the list's verts */
+    what.translucent = khdays_g3d_mod_translucent(attr, translucent_);
+    what.first = row; /* the skin output's rows, not the list's verts */
     what.count = 3;
+    /* the Y sort keys travel with the record: khdays_g3d_mod_skinned_keys' for a translucent one (its
+     * sort needs them before the kernel has run), the screen's span for an opaque one (never sorted) */
+    what.ymin = what.translucent ? ymin : 0.0f;
+    what.ymax = what.translucent ? ymax : 192.0f;
     info = &building->pre_info[building->npre];
     building->pre[building->npre] = what;
     ++building->npre;
@@ -1390,8 +1465,95 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     {
         Polygon *p = &building->polys[building->npolys++];
         *p = what;
-        p->ymin = 0.0f;
-        p->ymax = 192.0f;
+    }
+    return 1;
+}
+
+/* One mesh of a GPU-skinned draw that fails only the safe box (g3d.h, models.cpp's gpu_skin_partial):
+ * its triangles classified on their three slim rows each and taken by the path each belongs to. The
+ * stream mirrors the CPU path's loop (models.cpp) triangle for triangle -- the same skip batching of
+ * the ones wholly past a side, the same backface rule and the same records -- so what the draw leaves
+ * behind is bit for bit what the CPU's own would have: the same polygons in the same order with the
+ * same keys, and the same places in the draw's ordinal stream. */
+int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned char *past, const uint32_t *indices,
+                                   const uint32_t *tri_attrs, int32_t triangles, int32_t row_base, float side_x,
+                                   float side_y, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
+                                   int sky, int guard, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made)
+{
+    uint32_t past_view = 0;
+    made->rows = 0;
+    made->polygons = 0;
+    made->left = 0;
+    for (int32_t t = 0; t < triangles; ++t) {
+        const uint32_t tri_attr = tri_attrs[t];
+        uint32_t i0, i1, i2;
+        KhdaysG3dClipVertex corner[3], tri[3];
+        float ymin, ymax;
+        int inside, c;
+        if (tri_attr == 0) {
+            continue; /* triangle_attr left it out: no record and no ordinal, as the CPU path's loop */
+        }
+        i0 = indices[t * 3];
+        i1 = indices[t * 3 + 1];
+        i2 = indices[t * 3 + 2];
+        corner[0] = rows[i0];
+        corner[1] = rows[i1];
+        corner[2] = rows[i2];
+        /* wholly past one side of the view: counted, not made (the CPU path batches the skips and
+         * flushes them at the next drawn triangle, with that triangle's attributes) */
+        if (((uint32_t)past[i0] & (uint32_t)past[i1] & (uint32_t)past[i2]) != 0) {
+            ++past_view;
+            continue;
+        }
+        if (past_view != 0) {
+            khdays_g3d_mod_skip(tri_attr, past_view);
+            made->left += (int32_t)past_view;
+            past_view = 0;
+        }
+        inside = 1;
+        for (c = 0; c < 3 && inside; ++c) {
+            inside = khdays_g3d_mod_skinned_inside(corner[c].x, corner[c].y, corner[c].z, corner[c].w, side_x, side_y);
+        }
+        if (!inside && guard && !khdays_g3d_mod_translucent(tri_attr, translucent_)) {
+            /* gpu_skin_guard: an opaque one crossing a side, in front of the camera, within the guard band */
+            inside = 1;
+            for (c = 0; c < 3 && inside; ++c) {
+                inside = khdays_g3d_mod_skinned_guarded(corner[c].x, corner[c].y, corner[c].z, corner[c].w, side_x,
+                                                        side_y);
+            }
+        }
+        if (inside) {
+            /* every corner within the safe box: the kernel's rows are the CPU's own (its clip passes
+             * are identity), one record for the triangle. The CPU's backface rule decides here whatever
+             * the mesh's opacity (the request's trust bit keeps the kernel from degenerating rows), so
+             * the record set is the CPU path's exactly */
+            int rec;
+            if (!khdays_g3d_mod_skinned_keys(corner, tri_attr, &ymin, &ymax)) {
+                khdays_g3d_mod_skip(tri_attr, 1); /* its place kept, no record, as the CPU path's drop */
+                continue;
+            }
+            rec = khdays_g3d_mod_skinned(row_base + t * 3, tri_attr, tex, replacement, translucent_, ymin, ymax);
+            if (rec < 0) {
+                return 0; /* no room for a record: the mesh's rest is left out (the CPU's degradation) */
+            }
+            made->rows += rec > 0 ? 1 : 0; /* 0: a fade left nothing of it (no record, no ordinal) */
+            continue;
+        }
+        /* crossing a side, the near plane or MOD_FAR: the CPU's own path for this triangle alone. Its
+         * full rows first -- the caller's lazy skin_vertices for the corners, once each -- then
+         * finish_mod_polygon clips and records it exactly as before */
+        full_row(full_ctx, (int32_t)i0);
+        full_row(full_ctx, (int32_t)i1);
+        full_row(full_ctx, (int32_t)i2);
+        tri[0] = rows[i0];
+        tri[1] = rows[i1];
+        tri[2] = rows[i2];
+        khdays_g3d_mod_polygon(tri, 3, tri_attr, tex, replacement, translucent_, sky);
+        ++made->polygons;
+    }
+    if (past_view != 0) {
+        khdays_g3d_mod_skip(attr, past_view);
+        made->left += (int32_t)past_view;
     }
     return 1;
 }
@@ -1474,27 +1636,36 @@ static void box_test(const uint32_t *p)
 
 /* --- The lists ------------------------------------------------------------------ */
 
+/* The sort's room: a polygon and its place in the list as submitted. Ties of ymin and ymax go to the
+ * earlier submission (the CPU's `first` was that among the CPU's polygons, but a GPU-skinned record's
+ * `first` is a kernel row's number and the two spaces mean nothing to each other: two polygons of the
+ * two paths tying on their keys must draw in the order the model drew them). */
+typedef struct OrderSlot {
+    Polygon p;
+    int32_t src;
+} OrderSlot;
+
 static int compare_translucent(const void *a, const void *b)
 {
-    const Polygon *pa = (const Polygon *)a, *pb = (const Polygon *)b;
-    if (pa->ymin != pb->ymin)
-        return pa->ymin < pb->ymin ? -1 : 1;
-    if (pa->ymax != pb->ymax)
-        return pa->ymax < pb->ymax ? -1 : 1;
-    return pa->first < pb->first ? -1 : pa->first > pb->first; /* as submitted */
+    const OrderSlot *sa = (const OrderSlot *)a, *sb = (const OrderSlot *)b;
+    if (sa->p.ymin != sb->p.ymin)
+        return sa->p.ymin < sb->p.ymin ? -1 : 1;
+    if (sa->p.ymax != sb->p.ymax)
+        return sa->p.ymax < sb->p.ymax ? -1 : 1;
+    return sa->src < sb->src ? -1 : sa->src > sb->src; /* as submitted */
 }
 
 /* Clip volumes, opaque, then translucent (Y-sorted unless manual), then selection markers in submission order.
  * Markers remain inside BG0's 3D layer. Vertices stay where they are. */
-static void into_drawing_order_with(List *l, Polygon **order_, int32_t *order_capacity, int report)
+static void into_drawing_order_with(List *l, OrderSlot **order_, int32_t *order_capacity, int report)
 {
-    Polygon *order;
+    OrderSlot *order;
     int n = 0, first_translucent;
     if (l->npolys == 0) {
         return;
     }
     if (l->npolys > *order_capacity) {
-        Polygon *grown = (Polygon *)realloc(*order_, sizeof(Polygon) * (size_t)l->npolys);
+        OrderSlot *grown = (OrderSlot *)realloc(*order_, sizeof(OrderSlot) * (size_t)l->npolys);
         if (grown == NULL) {
             if (report) {
                 missing(MISSING_MEMORY, "no memory for a list's polygons (the ones that do not fit are left out)");
@@ -1507,40 +1678,42 @@ static void into_drawing_order_with(List *l, Polygon **order_, int32_t *order_ca
     order = *order_;
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (l->polys[i].flags & KHDAYS_G3D_CLIP)
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (!l->polys[i].translucent &&
             !(l->polys[i].flags & (KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_CLIP)))
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (l->polys[i].flags & KHDAYS_G3D_SHADOW_RECEIVER)
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
     first_translucent = n;
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (l->polys[i].translucent &&
             !(l->polys[i].flags & (KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_RECEIVER | KHDAYS_G3D_EFFECT)))
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
     if (!(l->swap_params & 1)) { /* auto-sort by Y */
         qsort(order + first_translucent, (size_t)(n - first_translucent), sizeof(order[0]), compare_translucent);
     }
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) { /* KH2's effects: after the world, as sent */
         if ((l->polys[i].flags & (KHDAYS_G3D_EFFECT | KHDAYS_G3D_MARKER)) == KHDAYS_G3D_EFFECT)
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
     for (int i = 0; i < l->npolys && n < l->npolys; ++i) {
         if (l->polys[i].flags & KHDAYS_G3D_MARKER)
-            order[n++] = l->polys[i];
+            order[n].p = l->polys[i], order[n++].src = i;
     }
-    memcpy(l->polys, order, sizeof(Polygon) * (size_t)n);
+    for (int i = 0; i < n; ++i) {
+        l->polys[i] = order[i].p;
+    }
 }
 
 static void into_drawing_order(List *l)
 {
-    static Polygon *order;
+    static OrderSlot *order;
     static int32_t order_capacity;
     into_drawing_order_with(l, &order, &order_capacity, 1);
 }
@@ -1557,7 +1730,7 @@ static int finish_body(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vert
     int32_t ds[2] = {0, 0};
     /* the sort's room kept per thread (the game's thread and the picture's both finish lists), not
      * allocated and freed on every call */
-    static THREAD_OWN Polygon *order;
+    static THREAD_OWN OrderSlot *order;
     static THREAD_OWN int32_t order_capacity;
     out->npolys = out->nverts = out->beyond_ds = 0;
     out->npre = out->npre_verts = 0;
@@ -1568,13 +1741,12 @@ static int finish_body(const KhdaysG3dList *from, const KhdaysG3dPreVertex *vert
         if (in->flags & KHDAYS_G3D_SKINNED) {
             /* the GPU-skinned triangle: its rows are the skin kernel's output (KHDAYS_G3D_SKINNED),
              * already finished there (the viewport placed, the backface rule applied) -- nothing
-             * clipped or placed here. ymin/ymax span the screen: the rows' own places are the draw's
-             * (native3d.hlsl's edge_at finds the first and last row from them). */
+             * clipped or placed here. Its Y sort keys travelled with the record (an opaque one's
+             * span the screen, 0 and 192; a translucent one's are khdays_g3d_mod_skinned_keys'), so
+             * the sort here is the CPU path's own. */
             if (khdays_g3d_list_reserve(out, out->npolys + 1, out->nverts)) {
                 Polygon *p = &out->polys[out->npolys++];
                 *p = *in;
-                p->ymin = 0.0f;
-                p->ymax = 192.0f; /* the DS's screen: always in it (its rows' places are the draws') */
             }
             continue;
         }

@@ -10,6 +10,7 @@
 #include "../input/input.h"
 #include "session_log.h"
 #include "phases.h"
+#include "waits.h"
 #include "../../ui/elements.h"
 #include "../movies/video.h"
 #include "../mods/tiles2d.h"
@@ -19,10 +20,19 @@
 #include "runtime.h"
 #include "../../gfx/g3d.h"
 
+#ifdef KHDAYS_SWITCH
+#include "../../host/switch/frameskip.h" /* the frame_skip lever's decision (pure C) */
+#include "../../host/switch/arm7_fast.h" /* arm7_fast_reply's decision and counts (pure C) */
+#endif
+
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
+#ifdef KHDAYS_SWITCH
+#include <pthread.h>
+#endif
 
 static u64 last_update;
 static u64 alarm_at; /* the cycle timer 1 would overflow at (khdays_alarm_set_after) */
@@ -43,6 +53,17 @@ void log_present(const char *format, ...);
 static u32 vblanks_shown;   /* the VBlanks whose picture was taken, at their own time */
 static u32 switch_first_vblank;
 static u64 switch_stall_reported;
+/* The frame_skip lever (port/host/switch/frameskip.h): a step whose VBlank comes while the frame
+ * before is still being drawn or presented steps anyway and its picture is dropped into the next
+ * capture. The settings are profile_switch.c's, the in-flight question window_switch.c's. */
+int khdays_switch_frame_skip(void);
+int khdays_switch_frame_skip_max(void);
+int khdays_host_frame_in_flight(void);
+static KhdaysFrameSkip switch_frameskip;
+/* arm7_fast_reply (port/host/switch/arm7_fast.h): the sound command lists run in the driver at
+ * once instead of at its periodic tick. The settings are profile_switch.c's; the resolved lever
+ * is set at every VBlank (below) for snd7_command.c to read. */
+int khdays_switch_arm7_fast_reply(void);
 static u32 switch_alarm_irqs; /* timer 1's IRQs the alarm timer asked for: the movies' frame alarm,
                                * whose pace a cutscene's picture and sound both hang on */
 #endif
@@ -193,9 +214,23 @@ void khdays_events_update(void)
     while (now >= next_vblank) {
         /* VBlank: the frame the game prepared is shown (only the last when several VBlanks passed at once),
          * then the next frame's input is read. */
-        if (now < next_vblank + KHDAYS_CYCLES_PER_FRAME) {
+        int take = now < next_vblank + KHDAYS_CYCLES_PER_FRAME;
+#ifdef KHDAYS_SWITCH
+        /* frame_skip: the step goes on whatever the picture costs -- while the frame before is still being
+         * drawn or presented this step's picture is dropped (the next capture shows its state too). Off
+         * (or ab's off turn) drops only a late VBlank's picture, as ever. */
+        take = !khdays_frameskip_step(&switch_frameskip, khdays_switch_frame_skip(), (vblank_count / 300u) & 1u,
+                                      khdays_host_frame_in_flight(), !take, khdays_switch_frame_skip_max());
+        /* arm7_fast_reply's resolved lever (arm7_fast.h): the sound driver reads it when the game
+         * sends a command list (ab: on and off in turn every 300 frames, as frame_skip's turn) */
+        khdays_arm7_fast_setting =
+            khdays_arm7_fast_wants(khdays_switch_arm7_fast_reply(), (vblank_count / 300u) & 1u);
+#endif
+        if (take) {
             const unsigned long long capture_at = khdays_phase_start();
+            const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: inside a halt, its `picture' piece */
             khdays_display_vblank(vblank_count);
+            khdays_waits_end(KHDAYS_WAITS_PICTURE, wait_at);
             khdays_phase_end(KHDAYS_PHASE_CAPTURE, capture_at);
 #ifdef KHDAYS_SWITCH
             ++vblanks_shown;
@@ -234,6 +269,13 @@ void khdays_events_update(void)
             log_present("game: vblank %u, shown %u, host %u, merged %u, scene %u, rate %.4f",
                         vblank_count, vblanks_shown, presented, timing_merged,
                         *(const volatile u32 *)KHDAYS_W(0x0204bdb0), khdays_clock_rate());
+            if (khdays_switch_frame_skip() != 0) {
+                /* the frame_skip lever's own count: the steps, whose pictures were taken and whose
+                 * were dropped (the lever's and the late merges'), and the longest drop run */
+                log_present("frameskip: %u steps, %u shown, %u skipped, longest run %u",
+                            switch_frameskip.steps, switch_frameskip.shown, switch_frameskip.skipped,
+                            switch_frameskip.longest);
+            }
         }
 #endif
         if (vblank_count % 600 == 0 && khdays_timing_on()) {
@@ -263,6 +305,210 @@ void khdays_irq_poll(void)
 static int profile = -1;
 static u64 wait_end, busy, waited, waits, report_at, longest;
 
+/* --- waits_by (waits.h) ------------------------------------------------------
+ * The `wait:' span's time by cause: the halt's own (its interrupt), less the pieces its loop body
+ * spent on the way (the picture's capture, a lock it waited on), whatever falls under
+ * KHDAYS_WAITS_MIN to `other'. The causes sum to the `wait:' line's waiting, both counting whole
+ * spans that ended since the last report. The pieces are measured in ticks (armGetSystemTick) and
+ * scaled per span onto the cycles `waited' counts, so a held clock (room_wait) skews neither. */
+static double waits_ms[KHDAYS_WAITS_COUNT];                 /* by cause, since the last report */
+static unsigned long long waits_n[KHDAYS_WAITS_COUNT];
+static double waits_max[KHDAYS_WAITS_COUNT];                /* the longest halt each cause ended, per report */
+static u64 waits_ticks_[KHDAYS_WAITS_COUNT], waits_piece_n[KHDAYS_WAITS_COUNT]; /* the open halt's pieces */
+static u64 waits_span_at;                                   /* the open halt's first tick; 0: none */
+static u64 waits_span_thread;                               /* whose halt it is (the game's thread) */
+static int waits_depth;                                     /* pieces open (the capture holds its split) */
+static u64 waits_stack_at[4], waits_stack_children[4];      /* the open pieces */
+static u64 waits_children;                                  /* the finished pieces' own ticks this halt */
+
+unsigned long long khdays_waits_ticks(void)
+{
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now); /* armGetSystemTick on the Switch */
+    return (unsigned long long)now.QuadPart;
+}
+
+double khdays_waits_ms(unsigned long long ticks)
+{
+    static double per_tick; /* the host tick's milliseconds, read once */
+    if (per_tick == 0.0) {
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        per_tick = 1000.0 / (double)f.QuadPart;
+    }
+    return (double)ticks * per_tick;
+}
+
+static u64 waits_thread_now(void)
+{
+#ifdef KHDAYS_SWITCH
+    return (u64)(uintptr_t)pthread_self();
+#else
+    return (u64)GetCurrentThreadId();
+#endif
+}
+
+unsigned long long khdays_waits_begin(void)
+{
+    if (waits_span_at == 0 || waits_span_thread != waits_thread_now() || waits_depth >= 4) {
+        return 0;
+    }
+    waits_stack_at[waits_depth] = khdays_waits_ticks();
+    waits_stack_children[waits_depth] = waits_children;
+    ++waits_depth;
+    return waits_stack_at[waits_depth - 1];
+}
+
+void khdays_waits_end(KhdaysWaitCause cause, unsigned long long began)
+{
+    u64 at, total, self;
+    if (began == 0 || waits_depth <= 0 || (unsigned)cause >= KHDAYS_WAITS_COUNT) {
+        return;
+    }
+    --waits_depth;
+    at = waits_stack_at[waits_depth];
+    if (at != began) {
+        return; /* not the piece begun last: out of order, its time goes to the one holding it */
+    }
+    total = khdays_waits_ticks() - at;
+    self = total > waits_children - waits_stack_children[waits_depth] ? total - (waits_children - waits_stack_children[waits_depth]) : 0;
+    waits_children += self;
+    /* A piece under the floor (20 us) is not worth its own count: it folds into `other'. */
+    {
+        static u64 min_ticks;
+        if (min_ticks == 0) {
+            LARGE_INTEGER frequency;
+            QueryPerformanceFrequency(&frequency);
+            min_ticks = (u64)frequency.QuadPart / 50000u;
+        }
+        if (self < min_ticks) {
+            cause = KHDAYS_WAITS_OTHER;
+        }
+    }
+    /* The ticks now; the span's end (waits_span_halt) scales them onto the cycles `waited' counts. */
+    waits_ticks_[cause] += self;
+    ++waits_piece_n[cause];
+}
+
+/* The halt began: its span of `wait:' time is open, its pieces measured until it ends. */
+static void waits_span_open(void)
+{
+    waits_span_at = khdays_waits_ticks();
+    waits_span_thread = waits_thread_now();
+    waits_depth = 0;
+    waits_children = 0;
+    memset(waits_ticks_, 0, sizeof(waits_ticks_));
+    memset(waits_piece_n, 0, sizeof(waits_piece_n));
+}
+
+static void waits_span_close(void)
+{
+    waits_span_at = 0;
+    waits_depth = 0;
+}
+
+/* The halt ended (the `wait:' line's waited, the same span): its pieces to their causes, the rest
+ * to `cause' -- the interrupt that ended the halt (waits.h). */
+static void waits_span_halt(u64 span_cycles, KhdaysWaitCause cause)
+{
+    const u64 span_ticks = waits_span_at != 0 ? khdays_waits_ticks() - waits_span_at : 0;
+    const double span_ms = (double)span_cycles * 1000.0 / KHDAYS_CLOCK_HZ;
+    const double per_tick = span_ticks != 0 ? span_ms / (double)span_ticks : 0.0;
+    int c;
+    for (c = 0; c < KHDAYS_WAITS_COUNT; ++c) {
+        waits_ms[c] += (double)waits_ticks_[c] * per_tick;
+        waits_n[c] += waits_piece_n[c];
+    }
+    /* What the halt waited for: the span less every piece its loop body spent (in ticks). */
+    {
+        u64 rest = span_ticks > waits_children ? span_ticks - waits_children : 0;
+        const double rest_ms = (double)rest * per_tick;
+        waits_ms[cause] += rest_ms;
+        if (rest_ms > waits_max[cause]) {
+            waits_max[cause] = rest_ms;
+        }
+        ++waits_n[cause];
+    }
+}
+
+/* Which interrupt ended the halt (the wait's cause): the ones another thread raises (the sound's
+ * PXI reply, a card read's completion, the GX FIFO) first -- a VBlank beside them was going to
+ * come anyway -- then the movie's alarm, then the scheduled ones (the frame's VBlank and the
+ * timers), which are pacing. */
+static KhdaysWaitCause halt_cause(void)
+{
+    const u32 pend = IO32(0x210) & IO32(0x214);
+    if (pend & (1u << 18)) {
+        return KHDAYS_WAITS_ARM7;
+    }
+    if (pend & (1u << 19)) {
+        return KHDAYS_WAITS_CARD;
+    }
+    if (pend & (1u << 21)) {
+        return KHDAYS_WAITS_GXFIFO;
+    }
+    if (pend & (1u << 4)) {
+        return KHDAYS_WAITS_MOVIE_ALARM;
+    }
+    if (pend & 0x7fu) { /* VBlank, HBlank, VCount and timers 0-3: the frame's and the timers' pace */
+        return KHDAYS_WAITS_PACING;
+    }
+    return KHDAYS_WAITS_OTHER;
+}
+
+/* The `waits_by:' line: the `wait:' waiting of that second, by cause, in the same order every
+ * time; only the causes that fired, `other' always (the unexplained remainder, no count). */
+static void waits_report(void)
+{
+    static const char *const names[KHDAYS_WAITS_COUNT] = {
+        "pacing (idle, fine)", "movie alarm", "arm7 reply", "card read", "gx fifo",
+        "picture", "split helper", "cloth task", "skin lock", "movie open", "other",
+    };
+    char by[512];
+    int at = 0, c;
+    for (c = 0; c < KHDAYS_WAITS_COUNT; ++c) {
+        if (c == KHDAYS_WAITS_OTHER) {
+            continue;
+        }
+        if (waits_ms[c] < 0.05 && waits_n[c] == 0) {
+            continue;
+        }
+        at += snprintf(by + at, sizeof(by) - (size_t)at, "%s%s %.1f ms (%llu)", at ? ", " : "", names[c], waits_ms[c],
+                       waits_n[c]);
+        if (at > (int)sizeof(by) - 64) {
+            break;
+        }
+    }
+    snprintf(by + at, sizeof(by) - (size_t)at, "%sother %.1f ms", at ? ", " : "", waits_ms[KHDAYS_WAITS_OTHER]);
+#ifdef KHDAYS_SWITCH
+    log_present("waits_by: %s", by);
+#else
+    fprintf(stderr, "waits_by: %s\n", by);
+#endif
+    memset(waits_ms, 0, sizeof(waits_ms));
+    memset(waits_n, 0, sizeof(waits_n));
+    memset(waits_max, 0, sizeof(waits_max));
+}
+
+/* The `arm7:' line: the sound command lists of that second and where each ran (arm7_fast.h's
+ * count: at once when arm7_fast_reply is on, at the driver's periodic tick as before), and the
+ * halts a PXI reply ended (waits_by's arm7 reply) with their mean and longest. */
+static void arm7_report(void)
+{
+    KhdaysArm7Fast stats;
+    char line[224];
+    const unsigned long long n = waits_n[KHDAYS_WAITS_ARM7];
+    khdays_arm7_fast_stats_take(&stats);
+    snprintf(line, sizeof(line), "arm7: %u lists (%u now, %u tick), %llu reply halts, mean %.2f ms, max %.2f ms",
+             stats.lists, stats.now, stats.tick, n, n != 0 ? waits_ms[KHDAYS_WAITS_ARM7] / (double)n : 0.0,
+             waits_max[KHDAYS_WAITS_ARM7]);
+#ifdef KHDAYS_SWITCH
+    log_present("arm7: %s", line);
+#else
+    fprintf(stderr, "arm7: %s\n", line);
+#endif
+}
+
 static void profile_wait(u64 enter)
 {
     if (profile < 0) {
@@ -286,6 +532,8 @@ static void profile_wait(u64 enter)
 #endif
                 waits, busy * 1000.0 / KHDAYS_CLOCK_HZ, waited * 1000.0 / KHDAYS_CLOCK_HZ,
                 longest * 1000.0 / KHDAYS_CLOCK_HZ);
+        waits_report(); /* waits.h: that second's waiting, by cause (sums to the waited above) */
+        arm7_report();  /* arm7_fast.h: that second's sound command lists and reply halts */
         busy = waited = waits = longest = 0;
         khdays_files_second();  /* the file reads of that second */
         khdays_video_second();  /* the movie frames of that second */
@@ -379,6 +627,9 @@ static void wait_for_interrupt(int (*stop)(void))
     __atomic_store_n(&game_busy_since, 0ull, __ATOMIC_RELEASE);
 #endif
     profile_wait(enter);
+    if (profile) {
+        waits_span_open(); /* waits.h: the halt's span of `wait:' time, its pieces measured */
+    }
     if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 && khdays_log_on()) {
         /* the session log: over 50 ms without a wait (so without a frame), and in which scene */
         /* the memory free then: a PC short of it pages, and the game's thread waits on the disk */
@@ -415,7 +666,9 @@ static void wait_for_interrupt(int (*stop)(void))
             if (profile) {
                 wait_end = khdays_clock_cycles();
                 waited += wait_end - enter;
+                waits_span_halt(wait_end - enter, halt_cause()); /* waits.h: the span's time by cause */
             }
+            waits_span_close();
             log_wait_end = khdays_clock_cycles();
 #ifdef KHDAYS_SWITCH
             __atomic_store_n(&game_busy_since, log_wait_end, __ATOMIC_RELEASE);
@@ -424,6 +677,7 @@ static void wait_for_interrupt(int (*stop)(void))
             return;
         }
         if (stop != NULL && stop()) {
+            waits_span_close(); /* not `wait:' waiting: the waited above counts only the halts */
             return;
         }
         khdays_clock_sleep_until_or_woken(next_event());
@@ -567,6 +821,15 @@ int khdays_events_stall(double now)
         checked_vblanks = vblank_count;
     }
     return 0;
+}
+
+/* load_boost (switch_sys.c, the window's thread): how long the game's thread has run without a wait, 0 while it
+ * waits. The game's time: it stands while held (room_wait, the settings, a movie), so a hold never counts. */
+double khdays_events_game_busy_ms(void)
+{
+    const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
+    const u64 now = since != 0 ? khdays_clock_cycles() : 0;
+    return since == 0 || now < since ? 0.0 : (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ;
 }
 
 /* The hitch sampler, the window's thread's each loop: the game's thread over 30 ms in a frame without a wait (its

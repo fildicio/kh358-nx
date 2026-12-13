@@ -91,6 +91,11 @@ target_include_directories(khdays-lua PUBLIC "${lua_SOURCE_DIR}/src")
 # ufbx, as it is: third-party, not held to the port's warnings.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../assets/fetch_ufbx.cmake")
 add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
+# meshoptimizer, as it is: third-party, not held to the port's warnings (the mod models' LOD,
+# ../runtime/mods/model_lod.cpp; third_party/meshoptimizer/VENDOR.md).
+add_library(khdays-meshopt STATIC
+    ../../third_party/meshoptimizer/src/simplifier.cpp
+    ../../third_party/meshoptimizer/src/vfetchoptimizer.cpp)
 
 # --- The menu's font and the pads' button icons, embedded exactly as the PC build does ---
 # ImGui's archive for the menu font only (its own build is the settings menu's, not the Switch's).
@@ -205,6 +210,11 @@ const int khdays_static_plugin_count = 0;
 # --- The present's shaders, compiled with uam (deko3d's) at build time ---
 set(DKSH_DIR "${CMAKE_CURRENT_BINARY_DIR}/dksh")
 file(MAKE_DIRECTORY "${DKSH_DIR}")
+# One uam at a time (JOB_POOLS/JOB_POOL, honoured by the Ninja generator, ignored by the rest): a
+# compose's compile peaks past 5 GB of RSS (measured on compose2d_split_hoists), so two at once run
+# the devkitA64 container out of memory and die with no message -- every full build lost shaders to
+# that. Serial: a full shader set takes its minutes, but it completes.
+set_property(GLOBAL PROPERTY JOB_POOLS dksh=1)
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present_vert_dksh.h"
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
@@ -213,6 +223,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_vert_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.vert.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present.vert")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_frag_dksh.h"
@@ -222,6 +233,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present.frag")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present_easu.frag.dksh" "${DKSH_DIR}/present_easu_frag_dksh.h"
@@ -231,6 +243,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_easu_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_easu.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present_easu.frag")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/present_movie.frag.dksh" "${DKSH_DIR}/present_movie_frag_dksh.h"
@@ -240,6 +253,7 @@ add_custom_command(
             --header "${DKSH_DIR}/present_movie_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: present_movie.frag")
 # The overlay screens' pair (screens_deko3d.cpp): a quad in clip space, its texture place and its
 # modulated colour, the blend state bound per draw by the facade.
@@ -251,6 +265,7 @@ add_custom_command(
             --header "${DKSH_DIR}/overlay_vert_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.vert.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: overlay.vert")
 add_custom_command(
     OUTPUT "${DKSH_DIR}/overlay.frag.dksh" "${DKSH_DIR}/overlay_frag_dksh.h"
@@ -260,15 +275,16 @@ add_custom_command(
             --header "${DKSH_DIR}/overlay_frag_dksh.h"
     DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/overlay.frag.glsl"
             "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
     COMMENT "dksh: overlay.frag")
 # The 3D and the 2D on the GPU (raster3d_deko3d.c, native3d_deko3d.c, compose2d_deko3d.c): the PC's HLSL made
 # GLSL by scripts/gen-switch-compute.py (committed: the build needs only uam), finish3d.comp.glsl its own
-set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp compose2d_split.comp compose2d_split_tex.comp onescreen.comp onescreen_lean.comp kh2_sequence.comp native3d_pack.comp native3d.vert
-    native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_lean_rr.frag native3d_ds_lean_rr_early.frag native3d_ds_lean_cc.frag native3d_ds_lean_cc_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag
+set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.comp compose2d_noel.comp compose2d_noel_tex.comp compose2d_plain.comp compose2d_split.comp compose2d_split_tex.comp compose2d_split_rows.comp compose2d_split_rows_tex.comp compose2d_split_hoists.comp compose2d_split_hoists_tex.comp compose2d_split_hoists_rows.comp compose2d_split_hoists_rows_tex.comp compose2d_split_empty.comp onescreen.comp onescreen_lean.comp onescreen_walk.comp onescreen_rest.comp kh2_sequence.comp native3d_pack.comp native3d_pack_dyn.comp native3d_pack_dyn_easu.comp native3d_pack_dyn_sharp.comp native3d.vert
+    native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_lean_rr.frag native3d_ds_lean_rr_early.frag native3d_ds_lean_cc.frag native3d_ds_lean_cc_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag native3d_hd_hw.vert native3d_hd_hw.frag native3d_hd_hw_early.frag
     quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
     gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
     gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag
-    skin.comp)
+    skin.comp skin_lean.comp)
 set(KHDAYS_GPU_DKSH)
 foreach(shader ${KHDAYS_GPU_SHADERS})
     string(REPLACE "." ";" parts "${shader}")
@@ -282,6 +298,7 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
                 --header "${DKSH_DIR}/${name}_${stage}_dksh.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+        JOB_POOL dksh
         COMMENT "dksh: ${shader}")
     list(APPEND KHDAYS_GPU_DKSH "${DKSH_DIR}/${shader}.dksh")
 endforeach()
@@ -488,6 +505,7 @@ add_executable(khdays_nro
     ../runtime/core/game_heap.c
     ../runtime/core/overlays.c
     ../runtime/core/rom.cpp
+    ../runtime/core/file_cache.c
     ../runtime/core/text_patches.cpp
     ../runtime/core/runtime.c
     ../runtime/core/origin.c
@@ -514,7 +532,10 @@ add_executable(khdays_nro
     ../runtime/mods/textures.c
     ../runtime/mods/installed.c
     ../runtime/mods/models.cpp
+    ../runtime/mods/room_preload.cpp
     ../runtime/mods/model_load.cpp
+    ../runtime/mods/import_cache.cpp    # ... its file's import kept beside it (room_cache)
+    ../runtime/mods/model_lod.cpp       # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     ../runtime/mods/model_bones.cpp
     ../runtime/mods/model_kh2_motions.cpp
     ../runtime/mods/model_own_skeleton.cpp
@@ -581,6 +602,10 @@ add_executable(khdays_nro
     ../host/screens/kh2_seq.cpp
     # the HD videos' subtitles (movies/movie_subtitles.c), drawn over the video by screens_deko3d.cpp
     ../host/movies/movie_subtitles.c
+    # ... and the theater's music over the video's sound (movies/theater_music.c), driven from
+    # movie_hd_switch.c as the PC's movie_hd_win.c drives it
+    ../host/movies/theater_music.c
+    ../host/movies/music_schedule.c
     ../host/net/net_stub.c
     # ui: the port's own presentation, described here and composed by the CPU compose
     ../ui/elements.c
@@ -658,16 +683,29 @@ add_executable(khdays_nro
     ../host/switch/raster3d_deko3d.c
     ../host/switch/onescreen_deko3d.c
     ../host/switch/native3d_deko3d.c
+    ../host/switch/native3d_sort.c
+    ../host/switch/dynres.c
+    ../host/switch/load_boost.c
+    ../host/switch/gpu3d_probe.c
+    ../host/switch/gpu3d_trim.c
     ../host/switch/skin_deko3d.c
     ../host/switch/compose2d_deko3d.c
+    ../host/switch/dirty2d.c
+    ../host/switch/gpu2d_dirty.c
     ../host/switch/gl2d_switch.c
     ../host/switch/gl2d/gl2d_state.c
     ../host/switch/gl2d/render2d.c
     ../host/switch/hd_deko3d.c
+    ../host/switch/overlap_switch.c     # gpu_overlap's rule: what the picture in flight reads
     ../host/switch/onescreen_switch.c
     ../host/switch/bench_switch.c
+    ../host/switch/seq_memo.c         # the sequence programs' partial redraws' memory (UIFIXES): 2D and 3D alike
     ../host/switch/sequence_switch.c
     ../host/switch/sound_output_switch.c
+    ../host/switch/menu_cue_mix.c
+    ../host/switch/menu_cue_switch.cpp
+    ../host/switch/music_stream.c     # the theater's music's SDL streams over the sound thread
+    ../host/settings/menu_cue_load.cpp
     ../host/switch/profile_switch.c
     ../host/switch/instance_switch.c
     ../host/switch/devices_switch.c
@@ -729,7 +767,7 @@ endif()
 # (built --enable-gpl; THIRD_PARTY_NOTICES.md). Its whole static closure, in one linker group: the
 # pieces it was built with depend on each other both ways (freetype and harfbuzz)
 target_link_libraries(khdays_nro PRIVATE
-    khdays-ufbx khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
+    khdays-ufbx khdays-meshopt khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai
     khdays-gfx khdays-gpu khdays-sound
     -Wl,--start-group avformat avcodec swresample avutil dav1d ass fribidi harfbuzz freetype png16 z bz2 -Wl,--end-group
     m

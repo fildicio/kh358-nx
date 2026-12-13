@@ -9,6 +9,8 @@
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
 #include "hd_deko3d.h"
+#include "hd_empty.h"
+#include "overlap_switch.h"
 
 #include <switch.h>
 
@@ -32,6 +34,10 @@ void log_present(const char *format, ...);
 #define FALLBACK_WORDS (16u << 20)
 #define MOST_WORDS ((1u << 28) - TABLE * 4u) /* and the most: 1 GB; word indices stay below 2^28,
                                                NX565's format bits are 28-29 */
+/* The largest block a buffer texture can hold (2^27 texels, the table included): hd_texcache's texture cache. A plain
+ * doubling from 256 MB made 512 MB + the table, just past it
+ * (8 Dec: from TT's mission on, the 3D read the HD textures without the cache). */
+#define TEXEL_WORDS ((1u << 27) - TABLE * 4u)
 #define NOWHERE 0xffffffffu
 #define WHITE 0xffffffffu
 #define SMALLER 0x8u
@@ -53,12 +59,25 @@ static struct {
 } hd;
 
 static uint32_t *places, *versions, *drawn, *fills, room;
-static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16),
-                         3 RGBA8 for its alpha (some < 255: counted in the log), 0 not placed yet */
+static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16), 8 BC1 and
+                         9 BC3 blocks (hd_bc), 3-7 why it stays RGBA8 (the log's line), 0 not placed yet */
 
 static uint32_t *table(void)
 {
     return (uint32_t *)dkMemBlockGetCpuAddr(hd.block);
+}
+
+/* gpu2d_empty: each picture's summary (hd_empty.h) after its texels, and a word per replacement right after the
+ * white one -- word TABLE * 4 + 1 + id, compose2d_split_empty.hlsl's KD_EMPTY_SUM -- naming the summary's first
+ * word (0: none, every texel read as if it could show). Off: the layout as before. */
+#define EMPTY_SUMS (TABLE * 4u + 1u)
+static int empty_on(void)
+{
+    return khdays_switch_settings()->gpu2d_empty != 0;
+}
+static uint32_t first_end(void)
+{
+    return empty_on() ? 1u + TABLE : 1u; /* the texels' first free word: past WHITE (and the summaries' words) */
 }
 
 static int on_demand(const KhdaysTextureReplacement *r)
@@ -142,6 +161,10 @@ static uint32_t slots_of(uint32_t id, const KhdaysTextureReplacement *r)
 
 static uint32_t words_of(uint32_t id, const KhdaysTextureReplacement *r)
 {
+    const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+    if (fmts[id] >= 8) { /* hd_bc: the blocks' words, every level's level by level (the .kbc's own) */
+        return khdays_bc_words(w, h, fmts[id] == 8 ? 2u : 4u);
+    }
     const uint32_t slots = slots_of(id, r);
     return fmts[id] == 2 ? (slots + 1u) >> 1 : slots; /* hd_rgb16: two texels per word */
 }
@@ -151,15 +174,25 @@ static void write_entry(uint32_t id)
     const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
     const int out = places[id] == NOWHERE || r == NULL;
     const int p = !out && fmts[id] == 2;
+    const uint32_t bc = !out && fmts[id] >= 8 ? (fmts[id] == 8 ? 2u : 3u) : 0u;
     uint32_t *entry = table() + id * 4u;
+    khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read this entry */
     /* hd_rgb16: a packed picture's entry holds the first texel's SLOTS (its word * 2), the format
-     * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0) */
+     * in bits 28-29 (nx_texel in the shaders); a plain one's keeps the word itself (format 0), and
+     * a BC one's (hd_bc) its first block's word with the format 2 (BC1) or 3 (BC3) there
+     * (bc_decode.hlsli) */
     entry[0] = out ? TABLE * 4u
-                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT : TABLE * 4u + places[id];
+                   : p ? ((TABLE * 4u + places[id]) << 1) | NX565_SLOT
+                       : bc != 0u ? (TABLE * 4u + places[id]) | (bc << 28) : TABLE * 4u + places[id];
+    if (out && empty_on()) {
+        table()[EMPTY_SUMS + id] = 0u;
+    }
     entry[1] = out ? 1u : (uint32_t)r->width;
     entry[2] = out ? 1u : (uint32_t)r->height;
-    entry[3] = out ? 0u : (r->info & ~KHDAYS_REPLACEMENT_ON_DEMAND) | (has_smaller(id, r) ? SMALLER : 0u) |
-                              (p ? NX565 : 0u); /* the format bit's mirror in the info word */
+    /* the BC bits name the CPU's blocks (textures.h); the GPU learns the format from entry[0] */
+    entry[3] = out ? 0u
+                   : (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) |
+                         (has_smaller(id, r) ? SMALLER : 0u) | (p ? NX565 : 0u); /* the format bit's mirror */
 }
 
 /* hd_3d_cutout: whether a picture's texels are each clear or solid (alpha 0 or 31 in the shader's 5 bits, as
@@ -184,6 +217,43 @@ static void round_alpha(uint8_t *rgba, uint32_t n)
     }
 }
 
+/* gpu2d_empty: the words of picture `id`'s summary after its texels -- only for a still RGBA8 picture the 2D
+ * can read (hd_empty.h), placed with `fmts[id]` already chosen; 0 for any other (and with gpu2d_empty off). */
+static uint32_t summary_words(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t info = (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) |
+                          (has_smaller(id, r) ? SMALLER : 0u); /* write_entry's info word for an RGBA8 one */
+    if (!empty_on() || on_demand(r) || khdays_textures_version((int)id) != 0 || fmts[id] == 2 || fmts[id] >= 8) {
+        return 0u;
+    }
+    return khdays_empty_words((uint32_t)r->width, (uint32_t)r->height, info);
+}
+
+/* gpu2d_empty: picture `id`'s summary from its texels just filled (`mips` its smaller copies as written, NULL:
+ * none) and its word in the summaries' table; 0 there when it has none. */
+static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint8_t *mips)
+{
+    const uint32_t n = summary_words(id, r);
+    uint32_t at = 0u;
+    if (!empty_on()) {
+        return;
+    }
+    if (n != 0u) {
+        uint32_t *built = (uint32_t *)malloc((size_t)n * 4u); /* made in cached memory: the block is uncached */
+        if (built != NULL) {
+            const uint32_t info = (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 |
+                                               KHDAYS_REPLACEMENT_BC3)) |
+                                  (has_smaller(id, r) ? SMALLER : 0u);
+            at = TABLE * 4u + places[id] + words_of(id, r);
+            khdays_empty_build(built, (const uint32_t *)r->rgba, (const uint32_t *)mips, (uint32_t)r->width,
+                               (uint32_t)r->height, info);
+            memcpy(table() + at, built, (size_t)n * 4u);
+            free(built);
+        }
+    }
+    table()[EMPTY_SUMS + id] = at;
+}
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
@@ -193,10 +263,21 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     const uint32_t bytes = w * h * 4u;
     const uint32_t smaller = slots_of(id, r) * 4u - bytes; /* the smaller copies' RGBA8 bytes */
     const int p = fmts[id] == 2;
+    khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
     ++hd.changes;
     ++fills[id];
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    if (fmts[id] >= 8) {
+        /* hd_bc: the .kbc's blocks copied whole (every level's, level by level: words_of's walk).
+         * hd_3d_cutout's rounding of a cut-out's smaller copies is RGBA8's (round_alpha below): the
+         * blocks' alpha stays as bc_encode encoded it (its mip chain's average) */
+        memcpy(out, r->rgba, (size_t)words_of(id, r) * 4u);
+        hd.filled += (uint64_t)words_of(id, r) * 4u;
+        summarize(id, r, NULL); /* gpu2d_empty: none for BC blocks */
+        khdays_textures_read_end((int)id);
+        return;
+    }
     if (p) {
         pack_level((uint16_t *)out, (const uint32_t *)r->rgba, w, h);
     } else {
@@ -211,6 +292,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
         } else {
             memcpy(out + bytes, (const uint8_t *)r->rgba + bytes, smaller); /* made ahead, as it was read */
         }
+        summarize(id, r, (const uint8_t *)r->rgba + bytes);
     } else if (smaller > 0) {
         /* made in cached memory: the block is uncached, slow to read back */
         uint8_t *copies = (uint8_t *)malloc(smaller);
@@ -228,10 +310,14 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
             } else {
                 memcpy(out + bytes, copies, smaller);
             }
+            summarize(id, r, copies);
             free(copies);
         } else {
             memset(p ? out + bytes / 2u : out + bytes, 0, p ? smaller / 2u : smaller);
+            summarize(id, r, NULL); /* the copies all clear: the base's bits cover them */
         }
+    } else {
+        summarize(id, r, NULL);
     }
     khdays_textures_read_end((int)id);
 }
@@ -254,16 +340,19 @@ static uint64_t place_wanted(uint32_t entries)
     for (uint32_t id = 0; id < entries; ++id) {
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
-            /* hd_rgb16: a picture with no palette and no bitmap that never changes (a movie's frame or a
-             * face's texture is written again) is packed when every texel is opaque and all its words stay
-             * below bit 28 (NX565_SLOT's format bits); else the RGBA8 stream it has always had. An
-             * on-demand one (a 3D texture, uploaded when its polygons draw it) is packed too: only WHEN it
-             * is filled changes, not how. A tile sheet packs too: every shader reads it as the entry's
-             * first slot plus an offset through nx_texel, as a plain picture. An indexed one's texels are
-             * palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture stays
-             * RGBA8 for the log's line. */
+            /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
+             * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never
+             * changes (a movie's frame or a face's texture is written again) is packed when every texel is
+             * opaque and all its words stay below bit 28 (NX565_SLOT's format bits); else the RGBA8 stream it
+             * has always had. An on-demand one (a 3D texture, uploaded when its polygons draw it) is packed
+             * too: only WHEN it is filled changes, not how. A tile sheet packs too: every shader reads it as
+             * the entry's first slot plus an offset through nx_texel, as a plain picture. An indexed one's
+             * texels are palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture
+             * stays RGBA8 for the log's line. */
             fmts[id] = 1;
-            if (!khdays_switch_settings()->hd_rgb16) {
+            if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0) {
+                fmts[id] = (r->info & KHDAYS_REPLACEMENT_BC1) != 0 ? 8 : 9;
+            } else if (!khdays_switch_settings()->hd_rgb16) {
                 /* off: no scan of its texels */
             } else if (r->info & KHDAYS_REPLACEMENT_INDEXED) {
                 fmts[id] = 4;
@@ -278,7 +367,7 @@ static uint64_t place_wanted(uint32_t entries)
             } else {
                 fmts[id] = 7;
             }
-            const uint32_t n = words_of(id, r);
+            const uint32_t n = words_of(id, r) + summary_words(id, r); /* gpu2d_empty: its summary after it */
             if ((uint64_t)hd.end + n > hd.words) {
                 left += n;
                 continue;
@@ -296,14 +385,18 @@ static uint64_t place_wanted(uint32_t entries)
 /* Every picture off the GPU (a block made again, or emptied). */
 static void forget_all(uint32_t entries)
 {
+    khdays_overlap_guard_all(); /* gpu_overlap: every entry and the white word rewritten */
     ++hd.changes;
     ++hd.layout;
     for (uint32_t id = 0; id < entries; ++id) {
         places[id] = NOWHERE;
         write_entry(id);
     }
-    hd.end = 1;
+    hd.end = first_end();
     table()[TABLE * 4u] = WHITE;
+    if (empty_on()) {
+        memset(table() + EMPTY_SUMS, 0, TABLE * 4u); /* every id's, past the replacements known too */
+    }
 }
 
 static int make_block(uint32_t words)
@@ -315,6 +408,7 @@ static int make_block(uint32_t words)
         return 0;
     }
     if (hd.block != NULL) {
+        khdays_overlap_guard_all(); /* gpu_overlap: the picture still drawing reads the old block */
         dkMemBlockDestroy(hd.block);
     }
     hd.block = block;
@@ -339,8 +433,8 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
         for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
             const uint32_t *rec = records + k * KE_WORDS;
             const uint32_t id = rec[KE_IMAGE];
-            if (id >= entries || places[id] == NOWHERE) {
-                continue;
+            if (id >= entries || places[id] == NOWHERE || fmts[id] >= 8) {
+                continue; /* a BC picture's words are blocks, not the texels to compare */
             }
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
             if (r == NULL || r->rgba == NULL || r->width * r->height < 64 * 64) {
@@ -392,7 +486,10 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         }
         hd.state = 1;
         table()[TABLE * 4u] = WHITE;
-        hd.end = 1;
+        hd.end = first_end();
+        if (empty_on()) {
+            memset(table() + EMPTY_SUMS, 0, TABLE * 4u);
+        }
     }
     if ((uint32_t)count > TABLE && !hd.table_said) {
         hd.table_said = 1;
@@ -452,6 +549,9 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         while (words < MOST_WORDS && words < want + want / 4u) {
             words = words * 2u > MOST_WORDS ? MOST_WORDS : words * 2u;
         }
+        if (hd.words < TEXEL_WORDS && words > TEXEL_WORDS && want <= TEXEL_WORDS) {
+            words = TEXEL_WORDS; /* what is wanted fits: the texture cache kept */
+        }
         if (!make_block(words)) {
             break;
         }
@@ -482,34 +582,47 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
     check_elements(p, entries);
     if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
-        /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 3 alpha, 4 indexed, 5 bitmap, 6 changing, 7 past bit 28 */
-        uint32_t on_card = 0, n[8] = {0}, od = 0, od_packed = 0, od_alpha = 0;
-        uint64_t w[8] = {0};
+        /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 8 BC1 and 9 BC3 blocks (hd_bc), 3-7 why RGBA8 */
+        uint32_t on_card = 0, n[10] = {0}, od = 0, od_packed = 0, od_alpha = 0, od_bc = 0;
+        uint32_t od_registered = 0, od_drew = 0, od_held = 0;
+        uint64_t w[10] = {0};
         for (uint32_t id = 0; id < entries; ++id) {
+            const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            const int wanted = r != NULL && (r->info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0;
+            if (wanted) { /* what drew this frame, and what of it is still not on the card (place_wanted) */
+                ++od_registered;
+                if (drawn[id] == hd.now) {
+                    ++od_drew;
+                    od_held += places[id] == NOWHERE;
+                }
+            }
             if (places[id] != NOWHERE) {
-                const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
-                const uint32_t f = fmts[id] < 8u && fmts[id] != 0u ? fmts[id] : 1u;
+                const uint32_t f = fmts[id] != 0u && fmts[id] < 10u ? fmts[id] : 1u;
                 ++on_card;
                 ++n[f];
                 w[f] += r != NULL ? words_of(id, r) : 0u;
-                if (r != NULL && (r->info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0) {
+                if (wanted) {
                     ++od;
                     od_packed += f == 2u;
                     od_alpha += f == 3u;
+                    od_bc += f >= 8u;
                 }
             }
         }
-        double mb[8];
-        for (int f = 0; f < 8; ++f) {
+        double mb[10];
+        for (int f = 0; f < 10; ++f) {
             mb[f] = (double)w[f] * 4.0 / 1048576.0;
         }
         log_present("hd: the GPU's replacement graphics %.1f MB used of %.1f MB, %u pictures on the card "
-                    "(hd_rgb16 %s: %u packed RGB565 %.1f MB; kept RGBA8: %u alpha %.1f MB, %u indexed %.1f MB, "
-                    "%u bitmap %.1f MB, %u changing %.1f MB, %u past bit 28 %.1f MB, %u unchecked %.1f MB; "
-                    "3D on-demand %u: %u packed, %u with alpha)",
+                    "(hd_rgb16 %s: %u packed RGB565 %.1f MB; hd_bc %s: %u BC1 %.1f MB, %u BC3 %.1f MB; "
+                    "kept RGBA8: %u alpha %.1f MB, %u indexed %.1f MB, %u bitmap %.1f MB, %u changing %.1f MB, "
+                    "%u past bit 28 %.1f MB, %u unchecked %.1f MB; 3D on-demand %u: %u packed, %u with alpha, "
+                    "%u BC of %u registered: %u drew this frame, %u of those not on the card)",
                     (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0, on_card,
-                    khdays_switch_settings()->hd_rgb16 ? "on" : "off", n[2], mb[2], n[3], mb[3], n[4], mb[4],
-                    n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha);
+                    khdays_switch_settings()->hd_rgb16 ? "on" : "off", n[2], mb[2],
+                    khdays_switch_settings()->hd_bc ? "on" : "off", n[8], mb[8], n[9], mb[9], n[3], mb[3], n[4],
+                    mb[4], n[5], mb[5], n[6], mb[6], n[7], mb[7], n[1], mb[1], od, od_packed, od_alpha, od_bc,
+                    od_registered, od_drew, od_held);
     }
     return 1;
 }
@@ -566,6 +679,47 @@ uint32_t khdays_hd_nx_first(uint32_t id)
     return table()[id * 4u];
 }
 
+int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32_t *height)
+{
+    const KhdaysTextureReplacement *r;
+    if (hd.state <= 0 || id >= hd.known || places[id] == NOWHERE ||
+        (r = khdays_textures_replacement((int)id)) == NULL) {
+        return 0;
+    }
+    *bytes = words_of(id, r) * 4u;
+    *width = (uint32_t)r->width;
+    *height = (uint32_t)r->height;
+    return fmts[id];
+}
+
+DkBufExtents khdays_hd_nx_flat(void)
+{
+    static DkMemBlock flat;
+    static int tried;
+    const DkBufExtents none = {0, 0};
+    if (!tried) {
+        tried = 1;
+        flat = khdays_present_device() != NULL
+                   ? khdays_nx_make_block(khdays_present_device(), (TABLE * 4u + 1u) * 4u,
+                                          DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
+                   : NULL;
+        if (flat != NULL) {
+            uint32_t *words = (uint32_t *)dkMemBlockGetCpuAddr(flat);
+            for (uint32_t id = 0; id < TABLE; ++id) { /* a picture not on the GPU's entry (write_entry's) */
+                words[id * 4u] = TABLE * 4u;
+                words[id * 4u + 1u] = 1u;
+                words[id * 4u + 2u] = 1u;
+                words[id * 4u + 3u] = 0u;
+            }
+            words[TABLE * 4u] = WHITE;
+        }
+    }
+    if (flat == NULL) {
+        return none;
+    }
+    return (DkBufExtents){dkMemBlockGetGpuAddr(flat), (TABLE * 4u + 1u) * 4u};
+}
+
 uint32_t khdays_hd_nx_layout(void)
 {
     return hd.layout;
@@ -574,4 +728,313 @@ uint32_t khdays_hd_nx_layout(void)
 uint32_t khdays_hd_nx_fills(uint32_t id)
 {
     return hd.state > 0 && id < hd.known ? fills[id] : 0u;
+}
+
+/* ---- hd_hw_tex: the 3D's replacements as images the texture unit reads (hd_image_plan.h) ----
+ *
+ * Each picture a native 3D polygon draws gets a deko3d image (RGBA8, BC1 or BC3, every level the buffer
+ * holds) in one image block, its texels copied by the GPU from the buffer above (the same words
+ * native3d_hd.frag reads, tiled by the copy), its descriptor in a set of our own: raster3d's descriptors at
+ * 0-15, the pictures' from HW_FIRST_SLOT. The buffer stays as it is: the 2D, the software shaders and the
+ * pictures without an image read it. An image is kept while its picture's entry and fills are unchanged;
+ * when the block or the set is full the pictures left over draw by the software shader, and the next frame
+ * starts both again empty. Window thread only, with the 3D's GPU idle (raster3d_deko3d.c's submit). */
+#include "hd_image_plan.h"
+
+#define HW_FIRST_SLOT 16u
+#define HW_IMAGES 4096u
+#define HW_SAMPLERS_AT ((HW_FIRST_SLOT + HW_IMAGES) * DK_IMAGE_DESCRIPTOR_ALIGNMENT)
+#define HW_HANDLES_AT (HW_SAMPLERS_AT + 0x100u)
+#define HW_SET_BYTES (HW_HANDLES_AT + TABLE * 4u)
+#define HW_RESET_FRAMES 60u /* a full block starts again empty at most this often */
+#define HW_RECOPY_LIMIT 3u  /* a picture the game keeps changing (an animated texture): after this many copies
+                               again it stays on the software shader, which reads the store itself (no copy,
+                               no full GPU wait) */
+
+typedef struct HwImage {
+    DkImage image;
+    uint32_t id, offset, bytes;
+    uint32_t entry[4], fills; /* what it was copied from: changed, copied again */
+    uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
+    uint8_t pending;
+    uint8_t recopies;         /* copied again in place (its picture changed) */
+} HwImage;
+
+static struct {
+    int state; /* 0 not made, 1 ready, -1 given up */
+    DkMemBlock memory, set;
+    uint32_t memory_size, used, count;
+    uint32_t frame, reset_at;
+    int full;            /* a picture found no room this frame: the next starts empty */
+    HwImage *images;     /* HW_IMAGES */
+    uint32_t *image_of;  /* per replacement: its image + 1, 0 none */
+    uint32_t *seen;      /* per replacement: the frame it was last asked for */
+    uint8_t *answer;     /* and the answer then */
+    uint8_t *soft;       /* per replacement: 1 = changes too often, left to the software shader */
+    uint32_t pending[HW_IMAGES], npending;
+    uint64_t copied_bytes, copies;
+    uint32_t drawn_hw, drawn_soft, resets, softs;
+} hw;
+
+static int hw_open(void)
+{
+    static const uint32_t sizes_mb[] = {256u, 192u, 128u, 64u};
+    DkDevice device = khdays_present_device();
+    if (device == NULL) {
+        return 0;
+    }
+    if (hd_image_handle(5u, 3u) != dkMakeTextureHandle(5u, 3u)) {
+        log_present("hd_hw_tex: hd_image_plan.h's handle is not deko3d's: off");
+        return 0;
+    }
+    hw.images = (HwImage *)calloc(HW_IMAGES, sizeof(HwImage));
+    hw.image_of = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
+    hw.seen = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
+    hw.answer = (uint8_t *)calloc(TABLE, 1);
+    hw.soft = (uint8_t *)calloc(TABLE, 1);
+    hw.set = khdays_nx_make_block(device, HW_SET_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.soft == NULL || hw.set == NULL) {
+        log_present("hd_hw_tex: no memory for the image table: off");
+        return 0;
+    }
+    for (size_t i = 0; i < sizeof(sizes_mb) / sizeof(sizes_mb[0]) && hw.memory == NULL; ++i) {
+        hw.memory_size = sizes_mb[i] << 20;
+        hw.memory = khdays_nx_make_block(device, hw.memory_size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    }
+    if (hw.memory == NULL) {
+        log_present("hd_hw_tex: no block for the images: off");
+        return 0;
+    }
+    {
+        DkSampler sampler; /* texelFetch ignores it: the shader keeps the DS's wrap and the nearest texel */
+        dkSamplerDefaults(&sampler);
+        dkSamplerDescriptorInitialize(
+            (DkSamplerDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_SAMPLERS_AT), &sampler);
+    }
+    memset((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT, 0, TABLE * 4u);
+    log_present("hd_hw_tex: the 3D's replacements as images: %u MB for them, up to %u", hw.memory_size >> 20,
+                HW_IMAGES);
+    return 1;
+}
+
+static void hw_empty(void)
+{
+    for (uint32_t i = 0; i < hw.count; ++i) {
+        hw.image_of[hw.images[i].id] = 0u;
+    }
+    hw.count = 0u;
+    hw.used = 0u;
+    hw.npending = 0u;
+    hw.full = 0;
+    hw.reset_at = hw.frame;
+    ++hw.resets;
+}
+
+int khdays_hd_nx_images_frame(void)
+{
+    if (hw.state == 0) {
+        hw.state = hw_open() ? 1 : -1;
+    }
+    if (hw.state < 0) {
+        return 0;
+    }
+    ++hw.frame;
+    /* asked but never recorded (the native 3D gave the frame up after its build): copied when next asked */
+    for (uint32_t k = 0; k < hw.npending; ++k) {
+        HwImage *im = &hw.images[hw.pending[k]];
+        im->pending = 0;
+        im->fills = ~im->fills; /* never equal: copied again */
+    }
+    hw.npending = 0u;
+    if (hw.full && hw.frame - hw.reset_at >= HW_RESET_FRAMES) {
+        hw_empty();
+    }
+    return 1;
+}
+
+static int hw_same(const HwImage *im, const uint32_t entry[4], uint32_t fills_now)
+{
+    return im->fills == fills_now && memcmp(im->entry, entry, sizeof(im->entry)) == 0;
+}
+
+static void hw_layout(const HdImagePlan *plan, DkImageLayout *layout)
+{
+    DkImageLayoutMaker maker;
+    dkImageLayoutMakerDefaults(&maker, khdays_present_device());
+    maker.type = DkImageType_2D;
+    maker.format = plan->kind == HD_IMAGE_BC1   ? DkImageFormat_RGBA_BC1
+                   : plan->kind == HD_IMAGE_BC3 ? DkImageFormat_RGBA_BC3
+                                                : DkImageFormat_RGBA8_Unorm;
+    maker.dimensions[0] = plan->width;
+    maker.dimensions[1] = plan->height;
+    maker.mipLevels = plan->levels;
+    dkImageLayoutInitialize(layout, &maker);
+}
+
+/* `id`'s image for this frame: 1 and its handle (0: the WHITE texel), or 0 when the software shader must
+ * draw it (no image: hd_rgb16's packed pictures, no room, not on the GPU's table) */
+int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
+{
+    uint32_t *handles;
+    const uint32_t *entry;
+    HdImagePlan plan;
+    HwImage *im;
+    if (hw.state <= 0 || hd.state <= 0 || id >= hd.known || id >= TABLE) {
+        return 0;
+    }
+    handles = (uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT);
+    if (hw.seen[id] == hw.frame) {
+        *handle = handles[id];
+        return hw.answer[id];
+    }
+    hw.seen[id] = hw.frame;
+    hw.answer[id] = 0;
+    entry = table() + id * 4u;
+    {
+        uint32_t copy[4];
+        memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
+        hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        if (plan.kind == HD_IMAGE_NONE) {
+            return 0;
+        }
+        if (plan.kind == HD_IMAGE_WHITE) {
+            handles[id] = 0u;
+            *handle = 0u;
+            hw.answer[id] = 1;
+            return 1;
+        }
+        if (hw.soft[id]) {
+            return 0;
+        }
+        im = hw.image_of[id] != 0u ? &hw.images[hw.image_of[id] - 1u] : NULL;
+        if (im != NULL && !hw_same(im, copy, fills[id])) {
+            /* the same size and format: copied again in place; else a new image (this one's room lost until
+             * the block starts again) */
+            const uint32_t *was = im->entry;
+            if ((was[0] >> HD_IMAGE_FORMAT_SHIFT) != (copy[0] >> HD_IMAGE_FORMAT_SHIFT) || was[1] != copy[1] ||
+                was[2] != copy[2] || (was[3] & HD_IMAGE_SMALLER) != (copy[3] & HD_IMAGE_SMALLER)) {
+                hw.image_of[id] = 0u;
+                im = NULL;
+            } else if (++im->recopies >= HW_RECOPY_LIMIT) {
+                hw.soft[id] = 1;
+                ++hw.softs;
+                return 0;
+            } else if (!im->pending) {
+                memcpy(im->entry, copy, sizeof(copy));
+                im->fills = fills[id];
+                im->pending = 1;
+                hw.pending[hw.npending++] = (uint32_t)(im - hw.images);
+            } else {
+                memcpy(im->entry, copy, sizeof(copy));
+                im->fills = fills[id];
+            }
+        }
+        if (im == NULL) {
+            DkImageLayout layout;
+            uint32_t align, at;
+            uint64_t bytes;
+            if (hw.count >= HW_IMAGES) {
+                hw.full = 1;
+                return 0;
+            }
+            hw_layout(&plan, &layout);
+            bytes = dkImageLayoutGetSize(&layout);
+            align = dkImageLayoutGetAlignment(&layout);
+            at = (hw.used + align - 1u) & ~(align - 1u);
+            if ((uint64_t)at + bytes > hw.memory_size) {
+                hw.full = 1;
+                return 0;
+            }
+            im = &hw.images[hw.count];
+            memset(im, 0, sizeof(*im));
+            dkImageInitialize(&im->image, &layout, hw.memory, at);
+            {
+                DkImageView view;
+                dkImageViewDefaults(&view, &im->image);
+                dkImageDescriptorInitialize((DkImageDescriptor *)((uint8_t *)dkMemBlockGetCpuAddr(hw.set) +
+                                                                  (HW_FIRST_SLOT + hw.count) *
+                                                                      DK_IMAGE_DESCRIPTOR_ALIGNMENT),
+                                            &view, false, false);
+            }
+            im->id = id;
+            im->offset = at;
+            im->bytes = (uint32_t)bytes;
+            memcpy(im->entry, copy, sizeof(copy));
+            im->fills = fills[id];
+            im->pending = 1;
+            hw.pending[hw.npending++] = hw.count;
+            hw.used = at + (uint32_t)bytes;
+            hw.image_of[id] = ++hw.count;
+        }
+    }
+    handles[id] = hd_image_handle(HW_FIRST_SLOT + hw.image_of[id] - 1u, 0u);
+    *handle = handles[id];
+    hw.answer[id] = 1;
+    return 1;
+}
+
+DkBufExtents khdays_hd_nx_image_handles(void)
+{
+    const DkBufExtents none = {0, 0};
+    return hw.state > 0 ? (DkBufExtents){dkMemBlockGetGpuAddr(hw.set) + HW_HANDLES_AT, TABLE * 4u} : none;
+}
+
+void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t count)
+{
+    uint8_t *set;
+    DkGpuAddr from;
+    if (hw.state <= 0 || hd.state <= 0 || count > HW_FIRST_SLOT) {
+        return;
+    }
+    set = (uint8_t *)dkMemBlockGetCpuAddr(hw.set);
+    memcpy(set, descriptors, (size_t)count * DK_IMAGE_DESCRIPTOR_ALIGNMENT);
+    from = dkMemBlockGetGpuAddr(hd.block);
+    const int copying = hw.npending > 0u;
+    for (uint32_t k = 0; k < hw.npending; ++k) {
+        HwImage *im = &hw.images[hw.pending[k]];
+        HdImagePlan plan;
+        hd_image_plan(im->entry, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        for (uint32_t l = 0; l < plan.levels; ++l) {
+            DkImageView view;
+            const DkCopyBuf src = {from + (DkGpuAddr)plan.level_word[l] * 4u, 0u, 0u};
+            const DkImageRect rect = {0u, 0u, 0u, plan.level_width[l], plan.level_height[l], 1u};
+            dkImageViewDefaults(&view, &im->image);
+            view.mipLevelOffset = l;
+            view.mipLevelCount = 1u;
+            dkCmdBufCopyBufferToImage(cmd, &src, &view, &rect, 0);
+        }
+        im->pending = 0;
+        hw.copied_bytes += (uint64_t)plan.words * 4u;
+        ++hw.copies;
+    }
+    hw.npending = 0u;
+    /* the copies done (the copy engine's too), the texture cache's and the descriptors' old copies dropped;
+     * no copy: only the set's and the handles' new words seen (no wait for the work before) */
+    dkCmdBufBarrier(cmd, copying ? DkBarrier_Full : DkBarrier_None,
+                    copying ? DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Descriptors
+                            : DkInvalidateFlags_L2Cache | DkInvalidateFlags_Descriptors);
+    dkCmdBufBindImageDescriptorSet(cmd, dkMemBlockGetGpuAddr(hw.set), HW_FIRST_SLOT + hw.count);
+    dkCmdBufBindSamplerDescriptorSet(cmd, dkMemBlockGetGpuAddr(hw.set) + HW_SAMPLERS_AT, 1);
+}
+
+void khdays_hd_nx_images_drawn(uint32_t hw_polys, uint32_t soft_polys)
+{
+    hw.drawn_hw += hw_polys;
+    hw.drawn_soft += soft_polys;
+}
+
+void khdays_hd_nx_images_log(void)
+{
+    if (hw.state <= 0) {
+        return;
+    }
+    log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB) in 300 frames; HD polys %u by the "
+                "texture unit, %u by the software shader (no image); %u restarts so far; %u changing pictures left to "
+                "the software shader",
+                hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
+                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets, hw.softs);
+    hw.copies = 0u;
+    hw.copied_bytes = 0u;
+    hw.drawn_hw = 0u;
+    hw.drawn_soft = 0u;
 }

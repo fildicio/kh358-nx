@@ -42,6 +42,19 @@ int khdays_names_dump_sheet(const char *file, u32 offset, const char *directory)
  * model starts there. */
 int khdays_names_model(const char *file, u32 offset, char *out, int size);
 
+/* Every model the world's P2 archive ("mi/wd/wd_tt", its packed members as
+ * the game reads them, the mod's own file where one replaces it) holds, one
+ * `each` call a model: the room's name as khdays_names_model names it
+ * ("mi/wd/wd_tt#14/mdl/tt_06_1"), the file that holds it as origin names it
+ * ("mi/wd/wd_tt@<its member's offset>") and the model's offset in that file's
+ * data -- the two the models' key is made of. The members are read and their
+ * BMD0 dictionaries parsed as the game's own loads are (file_data's cache:
+ * a later read of one takes it parsed). Returns how many models were named;
+ * 0 when the archive is not there, not a P2 one, or holds no models. The
+ * game's thread's alone (names.cpp's reader and cache). */
+int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file, u32 offset),
+                              void *ctx);
+
 /* The joint animation whose data (NNSG3dResJntAnm) starts at `offset` into `file`'s data: its name as its
  * BCA0's JNT0 dictionary gives it ("b_ro_A001"), or the texture pattern animation starting there as its
  * BTP0's PAT0 names it ("e_ro_eye02"), into `out`. 0 if none starts there. */

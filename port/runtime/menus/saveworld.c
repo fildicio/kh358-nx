@@ -68,6 +68,8 @@ static void find_archives(void)
     }
 }
 
+void khdays_room_early_world(const char *world); /* runtime/mods/room_preload.cpp (settings.ini room_early) */
+
 void khdays_saveworld_card_read(u32 offset)
 {
     if (!khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL)) {
@@ -85,6 +87,9 @@ void khdays_saveworld_card_read(u32 offset)
                 before = now;
                 now = i;
                 khdays_log("save world: the game reads mi/wd/wd_%s", CODES[i].code);
+                char world[32];
+                snprintf(world, sizeof(world), "mi/wd/wd_%s", CODES[i].code);
+                khdays_room_early_world(world); /* the room it leads to built from now on (room_early) */
             }
             return;
         }

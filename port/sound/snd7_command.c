@@ -6,6 +6,20 @@
 #include "snd7_internal.h"
 #include "snd7_native.h"
 #include "snd7_os.h"
+#include "../host/switch/arm7_fast.h" /* arm7_fast_reply: a queued list run at once (pure C) */
+
+/* The resolved lever (arm7_fast.h), set at every VBlank by the host (events.c) from settings.ini's
+ * arm7_fast_reply; 0 (off) is byte for byte the old queueing. The lists are received on the game's
+ * thread (driver->word), so no lock is needed. */
+int khdays_arm7_fast_setting = 0;
+
+static KhdaysArm7Fast fast_stats; /* the `arm7:' line's counts of that second */
+
+void khdays_arm7_fast_stats_take(KhdaysArm7Fast *out)
+{
+    *out = fast_stats;
+    fast_stats.lists = fast_stats.now = fast_stats.tick = 0;
+}
 
 /* 0x03807d14: where the ARM9 put the shared work. */
 uint32_t snd7_shared_work;
@@ -81,12 +95,18 @@ void snd7_command_init(void)
 /* 0x038025cc: the sound tag's receive callback. A list (an address of
  * 0x02000000 or more) waits for the driver's next loop -- or is lost if 8
  * are waiting, as OS_SendMessage refuses it; a word of 0 wakes the driver
- * at once (0x037fefc8, message 2). */
+ * at once (0x037fefc8, message 2). arm7_fast_reply on: an accepted list
+ * wakes the driver at once too (the same message 2), so the command runs
+ * when it is sent instead of at the periodic tick up to 5.21 ms later. */
 void snd7_command_receive(uint32_t data)
 {
     if (data >= 0x02000000u) {
         if (list_count < 8) {
             lists[list_count++] = data;
+            khdays_arm7_fast_seen(&fast_stats, khdays_arm7_fast_setting, data);
+            if (khdays_arm7_fast_routes(khdays_arm7_fast_setting, data)) {
+                snd7_os_send_message(2);
+            }
         }
     } else if (data == 0) {
         snd7_os_send_message(2);

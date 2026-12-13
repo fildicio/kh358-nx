@@ -8,6 +8,7 @@
 #include "../../gfx/g3d.h"
 #include "../../gpu/vram_map.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Whether anything wants the textures' names (then origin.c follows the
@@ -50,6 +51,13 @@ typedef struct KhdaysTextureReplacement {
  * renderer copies them instead of making them as it uploads it. */
 #define KHDAYS_REPLACEMENT_SMALLER 0x40u
 
+/* A 3D texture's texels kept as BC1 (opaque) / BC3 (alpha) blocks' words (scripts/bc_encode.py's .kbc,
+ * stage-switch-mods.py): the base level's blocks then each smaller copy's, 2 or 4 words a block
+ * (gfx/mips.h khdays_bc_words). Read instead of the PNG while hd_bc is on (KHDAYS_HOST_HD_BC), decoded
+ * by the shaders (port/shaders/bc_decode.hlsli) -- the words at `rgba` are the blocks', not RGBA8. */
+#define KHDAYS_REPLACEMENT_BC1 0x80u
+#define KHDAYS_REPLACEMENT_BC3 0x100u
+
 /* A texture from a file's data, as the port draws it, into `rgba` (width x
  * height x 4 bytes, the sizes of `param`): `param` its TEXIMAGE_PARAM (the
  * place is ignored), `texels` its data, `index4x4` a 4x4 texture's palette
@@ -86,6 +94,25 @@ int khdays_textures_add(const char *name, int width, int height, const uint8_t *
 
 /* The same for texels of any kind, with what they are (`info`). */
 int khdays_textures_add_info(const char *name, int width, int height, const uint32_t *texels, uint32_t info);
+
+/* The .kbc beside a mod's model's PNG (`png_path` with its extension swapped: scripts/bc_encode.py's
+ * BC1/BC3 blocks) instead of its texels while hd_bc is on; `alpha` how the material takes the PNG's
+ * alpha (0 kept, 1 all opaque, 2 cut out at `least` 0-255), taken only where that is the blocks' own
+ * alpha too; `width`/`height` the PNG beside it, 0,0 when it was never opened (room_preload's defer:
+ * the .kbc's own size stands). -1: no .kbc to take, and the caller registers the PNG's texels. */
+int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least);
+
+/* The same from a .kbc file's bytes already in memory (`kbc`, `size`: room_cache's .kmc carries them,
+ * model_load.cpp), copied: the same checks, the same registration as khdays_textures_add_kbc. */
+int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
+                                  int least);
+
+/* The two above, `why` (when not NULL) told why -1 came back: no .kbc, a refused one (kbc_adapt.h's
+ * reasons), hd_bc off... (hd_bc_more's RGBA8 log, model_load.cpp). */
+int khdays_textures_add_kbc_why(const char *name, const char *png_path, int width, int height, int alpha, int least,
+                                const char **why);
+int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size_t size, int width, int height,
+                                      int alpha, int least, const char **why);
 
 /* Indices (one a pixel) as an indexed PNG at `path`, its directories made,
  * with `colours` RGB entries of `palette`, index 0 transparent; says why

@@ -45,6 +45,14 @@ typedef struct KhdaysNative3dNxFrame {
     uint32_t vram_serial_now;
     uint32_t vram_texels; /* hd_3d_cache: the texture slots' buffer texture descriptor + 1 (native3d_fast.hlsl), 0: none */
     const uint8_t *tex; /* the texture slots (512 KB), for hd_3d_once's look at the DS's texels; NULL: not looked at */
+    /* dyn_res (dynres.h): the draws' pixels, fewer than width x height (the pack grows them back, by FSR EASU with
+     * dyn_fsr); 0: the whole target, as without dyn_res */
+    int dyn_width, dyn_height;
+    uint32_t dyn_fsr;
+    /* hd_hw_tex: the HD polygons whose picture has an image (hd_deko3d.c's khdays_hd_nx_image) by native3d_hd_hw.frag,
+     * set before prepare; the caller records khdays_hd_nx_images_record before the draws and binds its own
+     * descriptor sets again after them */
+    uint32_t hw_tex;
 } KhdaysNative3dNxFrame;
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six
@@ -67,13 +75,25 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
 void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame, const DkBufExtents buffers[4],
                                uint32_t targets, uint32_t out_color, uint32_t out_attr);
 
+/* dyn_res: whether the recorded picture's draws were shrunk; whether the prepared picture's must cover the whole
+ * target (edge marking, a wireframe or the clear image: their shaders read the pixel's place at N) */
+int khdays_native3d_nx_dyn_drawn(void);
+int khdays_native3d_nx_full_only(void);
+/* gpu3d_probe: the recorded picture's group times and counts read back (call once its GPU work is done, with
+ * the pass's other spans in ms); every 5 s the log's `gpu3d_probe:` lines. Nothing when the probe is off. */
+void khdays_native3d_nx_probe_collect(double skin_ms, double raster_ms, double finish_ms);
+
 /* The prepared picture's draws (said in raster3d_deko3d.c's timing line). */
 int khdays_native3d_nx_draws(void);
 
 /* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
 extern int khdays_native3d_nx_once;
+/* ... and its draws gpu_front_to_back sorted to a nearer place (the timing line: how many the sort moved). */
+extern int khdays_native3d_nx_sorted;
 /* ... and its polygons drawn in two passes (opaque, then translucent pixels) before hd_3d_once. */
 extern int khdays_native3d_nx_runs;
+/* hd_layer_bias: the mod blend layers drawn nearer (KEY_LAYER), counted until raster3d_deko3d.c logs and clears them */
+extern unsigned khdays_native3d_nx_layers;
 extern int khdays_native3d_nx_fail_line; /* the line in native3d_deko3d.c of the last failed prepare */
 /* hd_3d_once: why two-pass polygons were drawn twice, counted until raster3d_deko3d.c logs and clears them */
 enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };

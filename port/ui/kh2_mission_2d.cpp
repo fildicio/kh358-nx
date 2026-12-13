@@ -30,6 +30,7 @@ extern "C" {
 #include "../runtime/core/session_log.h"
 #include "../runtime/scripts/game_link.h"
 int khdays_settings_game_language(void);
+int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
 }
 
 #include "khdays/assets/image.h"
@@ -38,6 +39,7 @@ int khdays_settings_game_language(void);
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -935,6 +937,63 @@ void emit(Piece &p)
 }
 } // namespace
 
+/* UIFIXES's mark gate: everything khdays_ui_kh2_mission_2d_prepare draws from, mixed -- the pieces'
+ * state (their KH2 numbers included, which their updates turn into clips and places) and their sprites'
+ * players and places. When it holds, the picture holds. */
+static unsigned long long mission_state_hash(const std::vector<Piece> &pieces, bool visible)
+{
+    unsigned long long h = 1469598103934665603ull;
+    const auto mix = [&h](unsigned long long v) { h = (h ^ v) * 1099511628211ull; };
+    const auto f = [&mix](float v) { mix(std::bit_cast<unsigned>(v)); };
+    mix(visible);
+    mix(pieces.size());
+    for (const Piece &p : pieces) {
+        mix(unsigned(p.kh2.kind));
+        mix(unsigned(p.kh2.index));
+        mix(unsigned(p.kh2.entry));
+        mix(unsigned(p.kh2.align));
+        mix(unsigned(p.kh2.value));
+        f(p.kh2.level);
+        mix(unsigned(p.kh2.most));
+        mix(unsigned(p.kh2.warning));
+        mix(unsigned(p.kh2.start));
+        mix(unsigned(p.kh2.with_most));
+        mix(unsigned(p.kh2.down));
+        mix(unsigned(p.kh2.alert));
+        mix(unsigned(p.closing));
+        mix(unsigned(p.alerting));
+        mix(unsigned(p.shown));
+        mix(unsigned(p.shown_most));
+        f(p.shown_level);
+        mix(p.countdown);
+        f(p.x);
+        f(p.y);
+        f(p.top);
+        mix(unsigned(p.middle));
+        for (int d : p.digits)
+            mix(unsigned(d));
+        for (int d : p.most_digits)
+            mix(unsigned(d));
+        mix(p.sprites.size());
+        for (const Sprite &s : p.sprites) {
+            mix(unsigned(s.clip));
+            mix(unsigned(s.next));
+            mix(unsigned(s.parent));
+            f(s.x);
+            f(s.y);
+            f(s.ox);
+            f(s.oy);
+            mix(unsigned(s.alive));
+            mix(unsigned(s.layer));
+            f(s.scale_x);
+            f(s.age);
+            mix(s.player.clip());
+            f(s.player.frame());
+        }
+    }
+    return h ? h : 1;
+}
+
 extern "C" void khdays_ui_kh2_mission_2d_frame(unsigned)
 {
     kh2e::MissionView v;
@@ -992,10 +1051,24 @@ extern "C" void khdays_ui_kh2_mission_2d_frame(unsigned)
         p.sprites[0].y = p.y;
         visible = true;
     }
-    if (was || visible) {
+    if (was || visible)
         khdays_ui_changed();
+    /* KHDAYS_UI_ALIKE: the mark fires on a real change (UIFIXES; off or tutorial/movie, today's every
+     * frame): the pieces' state or their sprites' players and places, or a KH2 tick's motion -- the
+     * sprites age every tick, so a shown, ticking mission marks each frame as today. */
+    static unsigned long long marked = 0;
+    static bool marked_seen = false;
+    unsigned long long state = mission_state_hash(pieces, visible);
+#ifdef UI_FIXES_SABOTAGE
+    /* the sabotage: the pieces' changes ignored -- a new count never marks */
+    state = marked;
+#endif
+    const bool changed = !marked_seen || state != marked;
+    marked = state;
+    marked_seen = true;
+    if (khdays_switch_ui_fixes_on() ? (changed || (visible && delta > 0 && !khdays_link_paused()))
+                                    : (was || visible))
         khdays_ui_part_mark(KHDAYS_UI_HUD);
-    }
 }
 
 extern "C" void khdays_ui_kh2_mission_2d_emit(void)

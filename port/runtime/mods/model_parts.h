@@ -219,6 +219,21 @@ struct Mesh {
     std::vector<JointBox> joint_boxes;
     bool weights_ok = true;
     std::uint32_t drawn_triangles = 0;
+    // a boxed mesh's triangles in runs of kChunkTriangles in drawing order (box_meshes, big meshes only), each
+    // with the box round its corners in box_joint's space: gpu_skin_chunks leaves a run whose box lies wholly
+    // past a view side out before its corners are placed (models.cpp's partial path)
+    static constexpr std::uint32_t kChunkTriangles = 64;
+    struct Chunk {
+        std::uint32_t first = 0, count = 0; /* its triangles */
+        std::array<float, 3> low{0.0F, 0.0F, 0.0F}, high{0.0F, 0.0F, 0.0F};
+    };
+    std::vector<Chunk> chunks;
+    // cull_frustum (settings.ini): the same triangles grouped by place instead of drawing order (build_cells:
+    // split at the median of the longest side until at most kChunkTriangles are left), so a cell's box is
+    // as small as the mesh's shape allows; a cell's first/count index cell_triangles (triangle numbers, any
+    // order: the draw still walks the triangles in drawing order and only reads which cells are left out)
+    std::vector<Chunk> cells;
+    std::vector<std::uint32_t> cell_triangles;
 };
 
 // A mod's character with a skeleton of its own (runtime/characters): each node's translation, rotation (x y z w)
@@ -1013,7 +1028,8 @@ inline std::vector<Mat> node_move, joint_place,
 inline u32 drawn_animation; // the render object's joint animation (an NNSG3dAnmObj), 0 none
 inline u32 next_animation;  // the one khdays_models_draw_animation gave, for the draw that follows
 inline std::vector<KhdaysG3dClipVertex> clip;
-inline std::vector<unsigned char> clip_past; // each of `clip`'s vertices: the view's sides it lies past (past_sides)
+inline std::vector<unsigned char> clip_past; // each of `clip`'s vertices: the view's sides it lies past
+                                             // (khdays_g3d_mod_past_sides)
 inline std::vector<std::array<khdays::secondary::Vec3, 3>> clip_triangles; // `clip_world`'s volumes this draw
 
 // The game's joint animation `anm` (an NNSG3dAnmObj: its frame in 20.12 at +0, its NNSG3dResJntAnm at +8, whose
@@ -1082,6 +1098,9 @@ std::unique_ptr<Model> load(const std::string &name, const std::string &path, co
 // game's model drawn. The game's thread's alone.
 bool load_ahead(const std::string &key, const std::string &name, const std::string &path, const char *file, u32 offset,
                 std::unique_ptr<Model> &out);
+// Whether a worker build is running for `key` (any build at all when `key` is null): the game's own load's or a
+// preload's. The game's thread's alone (as load_ahead).
+bool building(const char *key);
 
 // model_own_skeleton.cpp
 Mat compose(const Trs &x);
@@ -1120,9 +1139,20 @@ bool triangle_attr(const Mesh &mesh, std::size_t t, uint32_t attr, uint32_t &out
 void play_face(Model &m);
 void hold_on_bone(Model &m, const Mat &root);
 void draw(Model &m);
-bool room_of_replaced_world(const std::string &name, const char *path);
 void read_playing(const void *render_obj);
 void forget_gone(u32 now);
+
+// room_preload.cpp (a world a mod replaces, its rooms built ahead of the game's asking; models.cpp's draw_begin
+// calls these on the game thread). The key is models' own "<file>@<offset>".
+bool room_of_replaced_world(const std::string &name, const char *path); // moved here from models.cpp: draw_begin asks it too
+void room_preload_begin(const std::string &name, const char *path, const std::string &own_key);
+void room_preload_poll(void);
+int room_preload_pending(void);
+void room_preload_found(const std::string &key, const Model &found);
+void room_preload_wanted(const std::string &key);
+std::vector<std::string> room_preload_queue(void); // the proof harness's: the queue's rooms in start order
+std::size_t room_preload_started(void);            // and how many of them have started
+bool room_early_on(void); // settings.ini room_early: draw_begin queues the world's rooms after its own build starts
 
 // --- Small helpers ---
 
@@ -1522,5 +1552,36 @@ template <typename Pose> void bend_spine(const Model &m, const Pose &pose)
     }
     repose();
 }
+
+// gpu_skin_chunks (models.cpp): each of a boxed mesh's chunks tested against the view under its joint's
+// matrix s and proj; need[v] 1 for a vertex a chunk reaching into the view uses, past[v] the sides of the
+// chunks wholly past one that use it (OR'd). Returns how many chunks were left out.
+unsigned mark_chunks(const Mesh &mesh, const Mat &s, const Mat &proj, float side_x, float side_y,
+                     std::vector<unsigned char> &need, std::vector<unsigned char> &past);
+
+// cull_frustum (models.cpp): the view's planes a box, a triangle or a vertex must lie wholly past to be left
+// out, in clip space -- x past +-kx * w, y past +-ky * w (bits 1, 2, 4, 8 as khdays_g3d_mod_past_sides) and
+// the near plane, z + kz * w < 0 (bit 16). Each is a half-space finish_mod_polygon's clip volume
+// (|x| <= widen * w, |y| <= w, z >= -w) does not reach, kFrustumMargin farther out than the volume's own
+// side, so a polygon whose corners all lie past one of them is clipped away whole. The far plane is not
+// one: a mod's polygon past it is drawn at its depth.
+static constexpr float kFrustumMargin = 0.1F;
+struct CullFrustum {
+    float kx = 0.0F, ky = 0.0F, kz = 0.0F;
+};
+// the planes for khdays_g3d_mod_cull_sides' margins (side_x = KHDAYS_G3D_CULL_MARGIN * widen)
+CullFrustum cull_frustum(float side_x, float side_y);
+unsigned frustum_past(const CullFrustum &f, float x, float y, float z, float w);
+// the planes a box (low..high under s, then proj) lies wholly past: all eight corners past the same plane
+unsigned box_frustum_past(const Mat &s, const Mat &proj, const std::array<float, 3> &low,
+                          const std::array<float, 3> &high, const CullFrustum &f);
+// mark_chunks for Mesh::cells under the frustum's planes: need[v] 1 for a vertex a cell reaching into the
+// view uses, past[v] the planes of the left-out cells that use it (OR'd), (*cell_left)[c] 1 for a left-out
+// cell when asked. Returns how many were left out.
+unsigned mark_cells(const Mesh &mesh, const Mat &s, const Mat &proj, const CullFrustum &f,
+                    std::vector<unsigned char> &need, std::vector<unsigned char> &past,
+                    std::vector<unsigned char> *cell_left = nullptr);
+// Mesh::cells for a boxed mesh of at least 4 * kChunkTriangles triangles (model_load.cpp, cull_frustum)
+void build_cells(Mesh &mesh);
 
 } // namespace khdays::model_parts

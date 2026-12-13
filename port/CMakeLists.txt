@@ -76,6 +76,12 @@ FetchContent_MakeAvailable(cgltf)
 # assets/src/fbx.cpp.
 include("${CMAKE_CURRENT_SOURCE_DIR}/../assets/fetch_ufbx.cmake")
 
+# meshoptimizer, as it is: third-party, not held to the port's warnings (the mod models' LOD,
+# runtime/mods/model_lod.cpp; third_party/meshoptimizer/VENDOR.md).
+add_library(khdays-meshopt STATIC
+    ../third_party/meshoptimizer/src/simplifier.cpp
+    ../third_party/meshoptimizer/src/vfetchoptimizer.cpp)
+
 # FLAC for the replaced sounds (mods/<Mod>/sounds): dr_flac, one header, at
 # the commit THIRD_PARTY_NOTICES.md records. Only its source is wanted
 # (SOURCE_SUBDIR names no directory, so nothing of it is built).
@@ -668,6 +674,7 @@ add_executable(khdays-native
     runtime/core/memory.c
     runtime/core/game_heap.c          # the game's two heaps over the port's region
     runtime/core/overlays.c
+    runtime/core/file_cache.c          # FILECACHE: kept file bytes behind settings.ini's file_cache
     runtime/core/rom.cpp
     runtime/core/text_patches.cpp       # the game's DS wording in the port's
     runtime/core/runtime.c
@@ -689,6 +696,7 @@ add_executable(khdays-native
     host/app/files_win.c
     host/app/sound_output.c
     host/settings/settings_sample.cpp       # the settings menu's volume samples
+    host/settings/menu_cue_load.cpp         # ... and the menus' cues, read from the sound archive
     host/render/gpu_present.c
     host/render/two_screens.c             # the two screens' places: stacked or side by side
     host/render/gpu_raster3d.c
@@ -724,6 +732,7 @@ add_executable(khdays-native
     runtime/mods/textures.c
     runtime/mods/installed.c
     runtime/mods/models.cpp
+    runtime/mods/room_preload.cpp       # a replaced world's other rooms built ahead of the game's asking
     runtime/mods/kh2_corridors.cpp      # Days's standing ovals as KH2's Dark Corridor
     runtime/mods/kh2_fx_draw.cpp        # ... KH2's effects drawn (the corridor's, the KH2 enemies')
     runtime/kh2_enemies/shell/tick.cpp        # KH2's enemies in Days's enemies' places: made, gone, ticked
@@ -743,6 +752,8 @@ add_executable(khdays-native
     runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
     runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
+    runtime/mods/import_cache.cpp       # ... its file's import kept beside it (room_cache, the Switch's)
+    runtime/mods/model_lod.cpp          # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt
     runtime/mods/model_kh2_motions.cpp  # ... a KH2 model's own motions
     runtime/mods/model_own_skeleton.cpp # ... a mod's character's own skeleton
@@ -905,7 +916,7 @@ target_compile_options(khdays-native PRIVATE
 # Media Foundation (host/movies/movie_hd_win.c): Windows' own libraries.
 # ufbx, as it is: third-party, not held to the port's warnings.
 add_library(khdays-ufbx STATIC "${ufbx_SOURCE_DIR}/ufbx.c")
-target_link_libraries(khdays-native PRIVATE khdays-ufbx)
+target_link_libraries(khdays-native PRIVATE khdays-ufbx khdays-meshopt)
 target_link_libraries(khdays-native PRIVATE khdays-lua khdays-kh2-gauge khdays-kh2-portrait khdays-kh2-ai)
 target_link_libraries(khdays-native PRIVATE khdays-gfx khdays-gpu khdays-sound khdays-host-input SDL3::SDL3 dbghelp winmm delayimp
                       mfplat mfreadwrite mfuuid ole32 ws2_32 iphlpapi advapi32 winhttp dwmapi)
@@ -964,6 +975,11 @@ add_test(NAME khdays-camp-memory COMMAND khdays-camp-memory-test)
 add_executable(khdays-scenes-test tests/scenes_test.c runtime/movies/scene_map.c)
 target_compile_options(khdays-scenes-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-scenes COMMAND khdays-scenes-test)
+# The call through an address several enemy overlays share (prepare.py's thunks): the class loaded
+# there last answers it (Pete's capture, 020cc5a8: PETE_REPORT.md).
+add_executable(khdays-overlays-dispatch-test tests/overlays_dispatch_test.c runtime/core/overlays.c)
+target_compile_options(khdays-overlays-dispatch-test PRIVATE /W4 /std:c17)
+add_test(NAME khdays-overlays-dispatch COMMAND khdays-overlays-dispatch-test)
 # The Stop magic (runtime/battle/): its data file as compiled in, the records, the hold and the stored damage.
 add_executable(khdays-stop-magic-test tests/stop_magic_test.c runtime/battle/stop_data.c runtime/battle/stop_hold.c
                "${CMAKE_CURRENT_BINARY_DIR}/stop_magic_text.c")
@@ -1049,7 +1065,9 @@ add_test(NAME khdays-secondary-motion COMMAND khdays-secondary-motion-test)
 add_executable(khdays-secondary-replay tools/secondary_replay.cpp ${KHDAYS_SECONDARY_SOURCES}
     ../assets/src/kh2_mdlx.cpp ../assets/src/kh2_map.cpp ../assets/src/kh2_bar.cpp ../assets/src/kh2_motion.cpp
     ../assets/src/dds.cpp ../assets/src/image.cpp
-    runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/model_bones.cpp runtime/mods/model_kh2_motions.cpp
+    runtime/mods/models.cpp runtime/mods/model_load.cpp runtime/mods/import_cache.cpp runtime/mods/model_bones.cpp
+    runtime/mods/model_kh2_motions.cpp
+    runtime/mods/room_preload.cpp
     runtime/mods/model_own_skeleton.cpp runtime/mods/model_hands.cpp runtime/mods/model_stance.cpp
     runtime/mods/face.cpp runtime/mods/room_animation.cpp runtime/core/split.c
     runtime/mods/secondary/model_link.cpp runtime/mods/secondary/days_environment.cpp
@@ -1069,6 +1087,21 @@ target_compile_options(khdays-secondary-rest PRIVATE /W4 /std:c++20 /EHsc)
 add_executable(khdays-music-schedule-test tests/music_schedule_test.c host/movies/music_schedule.c)
 target_compile_options(khdays-music-schedule-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-music-schedule COMMAND khdays-music-schedule-test)
+# ... and the theater's music over the video itself (movies/theater_music.c played on
+# host/switch/music_stream.c's streams, the Switch's SDL shapes): the cue at the video's clock,
+# the pause's hold, the loop, the carry-over between videos. Pthreads and the fake decoder
+# (tests/theater_music_fake) make it a POSIX host's test: tools/tests/theater_music_test.sh builds
+# it and its -DMUSIC_SABOTAGE build; registered here where the other tests are.
+if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    add_executable(khdays-theater-music-test tests/theater_music_test.c host/switch/music_stream.c
+                   host/movies/theater_music.c host/movies/music_schedule.c)
+    target_include_directories(khdays-theater-music-test PRIVATE host/switch/include host/switch
+                               tests/theater_music_fake)
+    target_compile_options(khdays-theater-music-test PRIVATE -Wall)
+    target_link_libraries(khdays-theater-music-test PRIVATE Threads::Threads)
+    add_test(NAME khdays-theater-music COMMAND khdays-theater-music-test)
+endif()
 # ... and its decoder on one of the player's files, when they are there.
 add_executable(khdays-movie-hd-decode-test tests/movie_hd_decode_test.c host/movies/movie_hd_win.c
                host/movies/theater_music.c host/movies/music_schedule.c)

@@ -10,6 +10,8 @@ extern "C" {
 #include "elements.h"
 #include "parts.h"
 #include "../runtime/scripts/game_link.h"
+
+extern "C" int khdays_switch_ui_fixes_on(void); /* host/switch/compose2d_deko3d.c's ui_fixes lever (UIFIXES) */
 #include "../runtime/mods/textures.h"
 #include "../runtime/core/session_log.h"
 #include "../runtime/core/rom.h"
@@ -233,10 +235,52 @@ extern "C" void khdays_ui_kh2_portrait_frame(unsigned frame)
                 slot.valid = true;
             }
         }
-        if (was || slot.valid) {
-            khdays_ui_changed();
-            khdays_ui_part_mark(KHDAYS_UI_HUD);
+        if (index == 0) {
+            /* why Roxas's portrait is hidden, logged each time it changes */
+            static int last_seat = -2, last_shown = -1;
+            const int seat = khdays_link_hud_seat(0);
+            if (seat != last_seat || int(slot.valid) != last_shown) {
+                khdays_log("kh2 portrait 0: %s (HUD seat %d, ui hud %s)", slot.valid ? "shown" : "hidden", seat,
+                           khdays_ui_mode(KHDAYS_UI_HUD) == KHDAYS_UI_ON ? "on" : "not on");
+                last_seat = seat;
+                last_shown = int(slot.valid);
+            }
         }
+        if (was || slot.valid)
+            khdays_ui_changed();
+        /* KHDAYS_UI_ALIKE: the slot's own mark fires only when what its draw reads changed (UIFIXES; off or
+         * tutorial/movie, today's every frame): the slot's inputs and its player's clip and frame. While an
+         * intro or a damage flash plays those move every tick and the mark follows; at rest nothing fires. */
+        struct Mark {
+            std::size_t clip;
+            float frame;
+            int valid, icon, hp, maximum, low;
+        };
+        static Mark marks[4];
+        static bool seen[4] = {};
+        Mark now{slot.player.clip(),
+                 slot.player.frame(),
+                 slot.valid,
+                 slot.valid ? slot.icon : 0,
+                 slot.valid ? hp : 0,
+                 slot.valid ? maximum : 0,
+                 slot.valid ? low : 0};
+#ifdef UI_FIXES_SABOTAGE
+        /* the sabotage: the player's motion left out -- an animating portrait never marks */
+        if (seen[index]) {
+            now.clip = marks[index].clip;
+            now.frame = marks[index].frame;
+        }
+#endif
+        bool changed = !seen[index] ||
+                       marks[index].clip != now.clip || marks[index].frame != now.frame ||
+                       marks[index].valid != now.valid || marks[index].icon != now.icon ||
+                       marks[index].hp != now.hp || marks[index].maximum != now.maximum ||
+                       marks[index].low != now.low;
+        marks[index] = now;
+        seen[index] = true;
+        if (khdays_switch_ui_fixes_on() ? changed : (was || slot.valid))
+            khdays_ui_part_mark(KHDAYS_UI_HUD);
     }
     previous_frame = frame;
 }

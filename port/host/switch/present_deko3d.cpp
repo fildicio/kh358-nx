@@ -35,6 +35,11 @@
  * boot log says what it sees here, before the game's own code has run. */
 extern "C" const void *khdays_textures_blocks_probe(int k);
 
+/* host/switch/window_switch.c: the one-screen mode (khdays_present_frame_side's overlay gate) */
+extern "C" int khdays_present_one_picture(void);
+/* runtime/menus/savelist.c: the title's load list is the port's page to draw whole */
+extern "C" int khdays_savelist_title_load_page(void);
+
 namespace {
 
 constexpr unsigned NumFramebuffers = 2;
@@ -185,7 +190,7 @@ static std::atomic<bool> log_dirty{false};
 namespace {
 
 constexpr unsigned kLogLines = 96;  /* lines that may wait; past these the oldest gives way */
-constexpr unsigned kLogBytes = 240; /* a line's room, its end mark included */
+constexpr unsigned kLogBytes = 512; /* a line's room, its end mark included (hd_deko3d.c's stats line is ~470) */
 constexpr uint64_t kCommitNs = 450000000ull; /* the card is told at most twice a second */
 char log_ring[kLogLines][kLogBytes];
 char log_take[kLogLines][kLogBytes]; /* the writer's copy of the waiting lines */
@@ -827,6 +832,14 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &screen_handles[1]});
         present.cmdbuf.draw(DkPrimitive_Triangles, 6, 1, 12, 0);
 
+        /* the port's title load list draws whole over the two screens (the save page's load look):
+         * the overlay pass over this present too, only while that list is up (which needs
+         * hd_save_list on) and the one-screen mode is on -- every other two-screen present is
+         * exactly as before (TITLELOAD_REPORT.md) */
+        if (khdays_present_one_picture() && khdays_savelist_title_load_page()) {
+            khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
+                                   present.framebuffers[image], staging);
+        }
         present.queue.submitCommands(present.cmdbuf.finishList());
     }
     stage_ns[2] = armTicksToNs(armGetSystemTick() - stage_tick);

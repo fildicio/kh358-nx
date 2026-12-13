@@ -172,6 +172,23 @@ into khdays-studio (`studio/`), which reads them as the port does and lists an F
 License: **MIT or Unlicense (public domain)**, the user's choice (its `LICENSE`); this repository
 takes it under the MIT License, copyright (c) 2020 Samuli Raivio.
 
+## meshoptimizer
+
+Project: meshoptimizer -- a mesh optimization library, by Arseny Kapoulkine
+
+Upstream repository: <https://github.com/zeux/meshoptimizer>
+
+Pinned version: **v1.3** (commit `9e1f07b159d3cb777f1c67ed31fc11fd117986f4`, 2026-09-25). Only the
+files the port links are vendored, unmodified, in `third_party/meshoptimizer/`
+(`third_party/meshoptimizer/VENDOR.md`): `src/meshoptimizer.h`, `src/simplifier.cpp`
+(`meshopt_simplify`) and `src/vfetchoptimizer.cpp` (`meshopt_optimizeVertexFetchRemap`).
+
+Usage: compiled as a static library (`khdays-meshopt`) and linked into the native runtime, to
+simplify a mod model's skinned meshes when settings.ini's `mod_lod` is on
+(`port/runtime/mods/model_lod.cpp`).
+
+License: **MIT License**, copyright (c) 2016-2026 Arseny Kapoulkine (its `LICENSE.md`).
+
 ## Dear ImGui
 
 Project: Dear ImGui -- an immediate-mode graphical user interface library, by Omar Cornut

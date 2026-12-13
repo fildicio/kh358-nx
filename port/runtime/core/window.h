@@ -23,6 +23,9 @@ extern unsigned char *khdays_window;
  * that -- half the span, all of it zero until touched. */
 #ifdef KHDAYS_SWITCH
 #define KHDAYS_HEAPS_END 0x40000000u
+/* The bytes of heap `which` (0 main, 1 sub) the game is given from its span's start: the whole span,
+ * or less with settings.ini lean_memory, whose window maps only that (host/switch/memory_switch.c). */
+unsigned khdays_switch_heap_bytes(int which, unsigned span);
 #else
 #define KHDAYS_HEAPS_END 0x80000000u
 #endif

@@ -4686,7 +4686,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             list_seen = 0;
         }
         sp.drawn = 0;
-        if (!got && list.screen == KHDAYS_SAVELIST_LOAD) {
+        if (!got && khdays_savelist_title_load_page()) {
             return load_page_draw(renderer, &list, now); /* the title's load list */
         }
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {

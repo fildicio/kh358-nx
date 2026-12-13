@@ -1878,6 +1878,8 @@ static uint32_t ab2_of, ab2_partial, ab2_dots;
  * change (a few tiles or a whole page rewritten), per 300 composes. */
 extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's, set at each turn for hitch_io = ab */
 int khdays_save_stats_line(char *line, size_t room);
+extern volatile int khdays_unpack_cache; /* UNPACK_CACHE: runtime/core/unpack_cache.c's, set at each turn for unpack_cache = ab */
+int khdays_unpack_stats_line(char *line, unsigned int room);
 extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's, set at each turn for hitch_text = ab */
 static int hitch_text_on(void)
 {
@@ -4881,6 +4883,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
                 khdays_switch_settings()->hitch_io == 2 ||      /* and for HITCH_IO's (the ab-lever lesson) */
+                khdays_switch_settings()->unpack_cache == 2 ||  /* and for UNPACK_CACHE's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_shown == 2 ||   /* and for ONESCREEN's (the ab-lever lesson) */
                 khdays_switch_settings()->hitch_text == 2 ||    /* and for hitch_text's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
@@ -5126,6 +5129,18 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("hitch_io ab: %s (the window that just ran; on = the save's file written by the "
                             "writer thread, the scene's HD video opened behind the fade)",
                             khdays_hitch_io ? "off" : "on");
+            }
+            if (khdays_switch_settings()->unpack_cache != 0) {
+                char line[512];
+                if (khdays_unpack_stats_line(line, sizeof(line))) {
+                    log_present("%s", line); /* the window that just ran (its mode is the line's own) */
+                }
+            }
+            if (khdays_switch_settings()->unpack_cache == 2) {
+                khdays_unpack_cache = (int)(lever_turn & 1u); /* the next window's: on in odd turns, as the others */
+                log_present("unpack_cache ab: %s (the window that just ran; on = the unpacking of a sector seen "
+                            "before answered by copying its bytes)",
+                            khdays_unpack_cache ? "off" : "on");
             }
             if (khdays_switch_settings()->hitch_text == 2) {
                 khdays_hitch_text = hitch_text_on(); /* the next turn's window */

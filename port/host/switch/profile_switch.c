@@ -12,6 +12,8 @@
 #include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
 void khdays_display_set_hud_slow_every(int every);
 extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's (its header pulls hal.h); ab: compose2d's turn sets it */
+extern volatile int khdays_unpack_cache;    /* UNPACK_CACHE: runtime/core/unpack_cache.c's (set here, and at each ab turn) */
+extern volatile int khdays_unpack_cache_mb; /* its budget in MB */
 extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's (its header pulls the runtime's types) */
 extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's (its header is plain C; declared here as khdays_ui_blocky is) */
 extern void khdays_tile_cache_clear(void);
@@ -245,6 +247,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* hitch_vram: every VRAM remap saves, clears and loads in full, until the Switch times the saving (HITCHVRAM) */
     0,   /* hitch_io: the save written and the scene's HD video opened on the game's thread, as before (HITCH_IO) */
     0,   /* hitch_text: HD text painted and KH2 art read as before (ui/hitch_text.h) */
+    0,   /* unpack_cache: every sector of a packed file decoded as before, until the Switch times the cache (UNPACK_CACHE) */
+    32,  /* unpack_cache_mb: 32 MB of kept unpacked results (the least recently used gone first) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -512,6 +516,8 @@ static const char settings_default_file[] =
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
+    "unpack_cache = off     # on (UNPACK_CACHE): the game's unpacking of its packed (.z) files kept -- a sector of input unpacked before, in the same stream position, is answered by copying the bytes it gave (the same bytes, state and result; the game sees no change), so a file loaded again costs the copy instead of the decoder; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's unpack_cache lines; off: as before, every sector decoded\n"
+    "unpack_cache_mb = 32   # with unpack_cache: how many MB of unpacked results (and the inputs they are checked against) may be kept, the least recently used gone first (1-512), apart from file_cache_mb\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -1135,6 +1141,16 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.hitch_io);
         }
         khdays_hitch_io = settings.hitch_io == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "unpack_cache") == 0) { /* UNPACK_CACHE */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.unpack_cache = 2;
+        } else {
+            read_switch(key, value, &settings.unpack_cache);
+        }
+        khdays_unpack_cache = settings.unpack_cache == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "unpack_cache_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.unpack_cache_mb);
+        khdays_unpack_cache_mb = settings.unpack_cache_mb;
     } else if (strcasecmp(key, "gpu2d_shown") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_shown = 2;
@@ -1463,6 +1479,9 @@ void khdays_switch_settings_load(void)
                     settings.hitch_vram == 2 ? "ab" : settings.hitch_vram ? "on" : "off");
         log_present("settings: gpu2d_slice=%s",
                     settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
+        log_present("settings: unpack_cache=%s unpack_cache_mb=%d",
+                    settings.unpack_cache == 2 ? "ab" : settings.unpack_cache ? "on" : "off",
+                    settings.unpack_cache_mb);
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);

@@ -462,6 +462,10 @@ typedef struct {
     int gpu2d_blocky;     /* gpu2d_blocky (BLOCKY): the HUD's pieces and sprites, DS pixels as whole blocks, compose
                              a DS pixel once rather than at each of its places; ab: on and off in turn every 300
                              frames (lever_turn's bit 0); 0: as before (every element pixel composed place by place) */
+    int gpu2d_shown;      /* gpu2d_shown (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen, engine B's 2D
+                             composed only in the 8 x 8 tiles the picture's shapes read (shown2d.h), not the whole
+                             lower screen; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as
+                             before (the whole screen) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

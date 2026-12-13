@@ -39,6 +39,14 @@ void khdays_compose2d_nx_whole_a(int on);
 void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
                                   const int *group, int n, int whole);
 
+/* gpu2d_shown (ONESCREEN): engine B's window from the one-screen pass's own shapes -- `shapes`/`shape_count` the
+ * picture's (KhdaysOneScreenDraw's, onescreen.h's KO_WORDS words each), `upper` the package's upper engine. Only
+ * the 8 x 8 tiles the shapes read are composed (shown2d.h); no window (the whole screen, as before) when the
+ * lever is off, `whole` (the guess path: its composition is not this frame's), `scene_whole` (tutorial, movie),
+ * a shape's numbers are not usable, no shape reads engine B, or the tiles cover most of the screen. One
+ * submit's worth, set before each submit like khdays_compose2d_nx_b_pieces (which it follows). */
+void khdays_compose2d_nx_b_shown(const uint32_t *shapes, int shape_count, int upper, int whole, int scene_whole);
+
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */

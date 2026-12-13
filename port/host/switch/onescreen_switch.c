@@ -607,7 +607,7 @@ static int hud_pieces(const KhdaysG3dList *list, int origin_x, int over_2d)
  * shown whole (lower_whole's card), a package whose engine A is the lower screen (p->upper), or no
  * pieces at all compose the whole screen as before. The guess path says "whole" outright (its
  * composition is not this frame's yet). */
-static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
+static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole, const KhdaysOneScreenDraw *one)
 {
     int n = 0;
     if (!whole && !lower_whole && p->upper == 0 && !p->situation.tutorial && !p->situation.movie &&
@@ -615,6 +615,11 @@ static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
         n = hud_pieces(&p->list3d, columns > W ? -((columns - W) / 2) : 0, 1);
     }
     khdays_compose2d_nx_b_pieces(hud_x0, hud_x1, hud_y0, hud_y1, hud_group, n, whole || n == 0);
+    /* gpu2d_shown (ONESCREEN): the window from the picture's own shapes -- what its pass reads of engine B,
+     * never the HUD pieces alone (the lower screen's own shapes read it too). Its call clears what the line
+     * above set, so it follows it */
+    khdays_compose2d_nx_b_shown(one != NULL ? one->shapes : NULL, one != NULL ? one->shape_count : 0, p->upper,
+                                whole || one == NULL, p->situation.tutorial || p->situation.movie);
 }
 
 /* The shapes of group "all": every polygon whose box's middle is in a shape's rectangle is placed
@@ -1850,7 +1855,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         HD_SPLIT(1);
     }
     khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
-    b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
+    b_pieces_window(p, columns, 0, one); /* PARTIAL2D step 3: engine B's one-screen window */
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
@@ -2122,7 +2127,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         hd_settle(); /* the flush's pass (below) */
     }
     if (pending && khdays_switch_settings()->gpu2d && !hd_on() && khdays_onescreen_makes_picture(p)) {
-        b_pieces_window(p, columns, 1); /* the guess's composition is not this frame's: whole as before */
+        b_pieces_window(p, columns, 1, NULL); /* the guess's composition is not this frame's: whole as before */
         submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
@@ -2165,7 +2170,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         }
         hd_settle(); /* (hd_pipeline's: not yet, when hd_frame was not tried) */
         if (!staged) {
-            b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
+            b_pieces_window(p, columns, 0, &draw); /* PARTIAL2D step 3: engine B's one-screen window */
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
         if (compose_picture(p, &draw, columns, submitted)) {

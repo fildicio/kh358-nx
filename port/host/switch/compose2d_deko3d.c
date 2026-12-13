@@ -31,6 +31,7 @@
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
+#include "shown2d.h"
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
@@ -1880,6 +1881,14 @@ static int gpu2d_blocky_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+static int gpu2d_shown_on(void)
+{
+    /* gpu2d_shown = ab: engine B's shown-tiles window on in odd 300-frame turns (the ab levers' turn bit 0),
+     * the whole screen in the even ones (gpu2d_bgpart's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_shown;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 static int gpu2d_bgpart_on(void)
 {
     /* gpu2d_bgpart = ab: the BG rectangle's unions on in odd 300-frame turns (the ab levers' turn
@@ -1944,6 +1953,82 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
     }
     b_win_next_ok = 1;
 }
+/* gpu2d_shown (ONESCREEN): engine B's window from the one-screen pass's own shapes (shown2d.h) -- every 8 x 8
+ * tile a shape's source rectangle (a dot wider each side) touches, as rects on the tiles' grid. The window
+ * machinery is PARTIAL2D step 3's (b_win): a window that is not inside the one the image was last composed for
+ * composes the whole new window (b_win_change), and a window's END (the next submit's whole screen) composes
+ * whole -- an image made for a window holds only its dots (the PHOLE lesson). Falls to no window (the whole
+ * screen, as before) when: the call says so (the guess path's composition is not this frame's), the scene is
+ * the tutorial's or a movie's, a shape's numbers are not usable, no shape reads engine B, or the tiles cover
+ * most of the screen (a window then costs about what the whole does). */
+enum { SHOWN_WHY_ARG, SHOWN_WHY_SCENE, SHOWN_WHY_UNSURE, SHOWN_WHY_NONE, SHOWN_WHY_MOST, SHOWN_WHYS };
+static uint32_t shown_whole[SHOWN_WHYS];
+static uint32_t shown_bounded, shown_kept, shown_tiles, shown_bbox, shown_composed, shown_forced;
+static uint32_t shown_ab_bounded, shown_ab_whole, shown_ab_tiles; /* the ab line's, this 300-frame window's */
+
+void khdays_compose2d_nx_b_shown(const uint32_t *shapes, int shape_count, int upper, int whole, int scene_whole)
+{
+    KhdaysShown2dTiles tiles, prev_tiles;
+    KhdaysGpu2dDirtyRect rects[PARTIAL2D_RECTS];
+    uint32_t n = 0;
+    int why = -1, readers = 0, count;
+    b_win_next_ok = 0;
+    b_win_next_n = 0;
+    if (!gpu2d_shown_on()) {
+        return;
+    }
+    if (whole || shapes == NULL) {
+        why = SHOWN_WHY_ARG;
+    } else if (scene_whole) {
+        why = SHOWN_WHY_SCENE;
+    } else {
+        readers = khdays_shown2d_tiles(shapes, shape_count, upper != 0, 1, &tiles);
+        if (readers < 0) {
+            why = SHOWN_WHY_UNSURE;
+        } else if (readers == 0) {
+            why = SHOWN_WHY_NONE; /* never an empty window: nothing read is not "compose nothing" */
+        } else if ((count = khdays_shown2d_count(&tiles)) == 0) {
+            why = SHOWN_WHY_UNSURE;
+        } else if (count * 100 >= SHOWN2D_TX * SHOWN2D_TY * 85) {
+            why = SHOWN_WHY_MOST;
+        }
+    }
+    if (why >= 0) {
+        ++shown_whole[why];
+        ++shown_ab_whole;
+        return;
+    }
+    /* inside the window the image was last composed for: that window again (no change, so no forced compose) */
+    if (b_win_prev_ok && b_win_prev_n != 0) {
+        khdays_shown2d_from_rects(b_win_prev, b_win_prev_n, &prev_tiles);
+        if (khdays_shown2d_subset(&tiles, &prev_tiles)) {
+            memcpy(b_win_next, b_win_prev, b_win_prev_n * sizeof(b_win_next[0]));
+            b_win_next_n = b_win_prev_n;
+            b_win_next_ok = 1;
+            ++shown_kept;
+            ++shown_bounded;
+            ++shown_ab_bounded;
+            shown_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+            shown_ab_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+            return;
+        }
+    }
+    shown_bbox += (uint32_t)khdays_shown2d_rects(&tiles, rects, PARTIAL2D_RECTS, &n);
+    if (n == 0u) {
+        ++shown_whole[SHOWN_WHY_UNSURE];
+        ++shown_ab_whole;
+        return;
+    }
+    memcpy(b_win_next, rects, n * sizeof(rects[0]));
+    b_win_next_n = n;
+    b_win_next_ok = 1;
+    ++shown_bounded;
+    ++shown_ab_bounded;
+    khdays_shown2d_from_rects(rects, n, &prev_tiles); /* what the rects cover (a bbox covers more than `tiles`) */
+    shown_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+    shown_ab_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+}
+
 static uint32_t gpu_dirty_on_n, gpu_dirty_off_n; /* this lever's partial composes, by the state it read */
 static uint32_t gpu_dirty_area;
 static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dirty3d's 3D rectangles */
@@ -3475,6 +3560,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     ++b_win_composes;
                     b_win_whole += use_dirty[e] == 0;
                     b_win_forced += b_win_change != 0;
+                    shown_composed += gpu2d_shown_on() != 0; /* ONESCREEN's census: composes that ran bounded */
+                    shown_forced += gpu2d_shown_on() != 0 && b_win_change != 0;
                     b_win_rects += b_win_n;
                     for (uint32_t k = 0; k < b_win_n; ++k) {
                         b_win_dots += (uint32_t)(b_win[k].x1 - b_win[k].x0) * (uint32_t)(b_win[k].y1 - b_win[k].y0);
@@ -4667,6 +4754,21 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 b_win_composes = b_win_whole = b_win_forced = 0;
                 b_win_rects = b_win_dots = 0;
             }
+            if (khdays_switch_settings()->gpu2d_shown != 0 && shown_bounded + shown_whole[0] + shown_whole[1] +
+                    shown_whole[2] + shown_whole[3] + shown_whole[4] != 0u) {
+                log_present("gpu2d_shown: engine B bounded %u (%u kept the last window, %u as a bounding box), "
+                            "mean %.0f%% of screen; whole: %u by the guess/non-frame call, %u scene, %u unusable "
+                            "shape, %u no shape reads B, %u most of the screen; %u engine B composes ran in a window, %u of them "
+                            "forced whole-window by a change",
+                            shown_bounded, shown_kept, shown_bbox,
+                            shown_bounded != 0u ? 100.0 * (double)shown_tiles * 64.0 / (double)shown_bounded /
+                                                      (double)(W * H)
+                                                : 0.0,
+                            shown_whole[SHOWN_WHY_ARG], shown_whole[SHOWN_WHY_SCENE], shown_whole[SHOWN_WHY_UNSURE],
+                            shown_whole[SHOWN_WHY_NONE], shown_whole[SHOWN_WHY_MOST], shown_composed, shown_forced);
+                shown_bounded = shown_kept = shown_tiles = shown_bbox = shown_composed = shown_forced = 0;
+                memset(shown_whole, 0, sizeof(shown_whole));
+            }
             if (khdays_switch_settings()->gpu2d_dirty) {
                 /* gpu2d_dirty's own: this window's mode (the ab turns at the boundary below, so every
                  * partial compose above ran in one mode) and what its rectangles covered. The counts by
@@ -4759,6 +4861,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu2d_shown == 2 ||   /* and for ONESCREEN's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
@@ -4999,6 +5102,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                              : 0.0,
                             bg_leak);
             }
+            if (khdays_switch_settings()->gpu2d_shown == 2) {
+                /* ONESCREEN: after the flip, so it names the window that just ran (gpu2d_bgpart's idiom) */
+                log_present("gpu2d_shown ab: %s (the window that just ran), engine B bounded %u, whole %u, mean "
+                            "%.0f%% of screen composed when bounded",
+                            gpu2d_shown_on() ? "off" : "on", shown_ab_bounded, shown_ab_whole,
+                            shown_ab_bounded != 0u ? 100.0 * (double)shown_ab_tiles * 64.0 /
+                                                         (double)shown_ab_bounded / (double)(W * H)
+                                                   : 0.0);
+            }
+            shown_ab_bounded = shown_ab_whole = shown_ab_tiles = 0;
             bg_of = bg_partial = bg_dots = bg_leak = 0; /* the next window's counts, printed or not */
             ab2_of = ab2_partial = ab2_dots = 0; /* the next window's counts, printed or not */
             for (int e = 0; e < 2; ++e) {

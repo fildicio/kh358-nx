@@ -708,6 +708,7 @@ add_executable(khdays_nro
     ../host/switch/raster2d.c
     ../host/switch/dirty2d.c
     ../host/switch/gpu2d_dirty.c
+    ../host/switch/shown2d.c
     ../host/switch/gpu2d_slice.c
     ../host/switch/gl2d_switch.c
     ../host/switch/gl2d/gl2d_state.c

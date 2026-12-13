@@ -664,6 +664,8 @@ add_executable(khdays_nro
     ../ui/player_names.cpp
     ../ui/pause.cpp
     ../ui/text.c
+    ../ui/hitch_text.c
+    ../ui/kh2_preload.cpp
     ../ui/button_icons.c
     ../ui/sheet_buttons.c
     ../ui/situation.c

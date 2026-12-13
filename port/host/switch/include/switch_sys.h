@@ -472,6 +472,9 @@ typedef struct {
     int hitch_io;         /* hitch_io (HITCH_IO): the save's file written by a writer thread (runtime/core/savequeue.c)
                              and a scene's first HD video opened while the game fades, not waited for; ab: on and
                              off in turn every 300 frames (lever_turn's bit 0); 0: as before (both on the game's thread) */
+    int hitch_text;       /* hitch_text (ui/hitch_text.h): HD text off the game thread's hot path -- painted tiles
+                             and font-scope strings cached, the KH2 HUD art decoded ahead on a thread; ab: on and off
+                             in turn every 300 frames (lever_turn's bit 0); 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

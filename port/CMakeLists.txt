@@ -829,6 +829,8 @@ add_executable(khdays-native
     ui/kh2_mission_2d.cpp          # a KH2 boss's mission's timer and counters
     ui/pause.cpp                   # the pause's Retry line in Mission Mode
     ui/text.c
+    ui/hitch_text.c
+    ui/kh2_preload.cpp
     ui/button_icons.c              # the player's buttons drawn in the HD fonts' text
     ui/situation.c                 # the one-screen picture
     ui/situation_take.c

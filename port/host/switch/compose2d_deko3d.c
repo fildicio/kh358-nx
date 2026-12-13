@@ -1878,6 +1878,12 @@ static uint32_t ab2_of, ab2_partial, ab2_dots;
  * change (a few tiles or a whole page rewritten), per 300 composes. */
 extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's, set at each turn for hitch_io = ab */
 int khdays_save_stats_line(char *line, size_t room);
+extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's, set at each turn for hitch_text = ab */
+static int hitch_text_on(void)
+{
+    const int setting = khdays_switch_settings()->hitch_text;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
 extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's, set at each turn for gpu2d_blocky = ab */
 static int gpu2d_blocky_on(void)
 {
@@ -4876,6 +4882,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
                 khdays_switch_settings()->hitch_io == 2 ||      /* and for HITCH_IO's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_shown == 2 ||   /* and for ONESCREEN's (the ab-lever lesson) */
+                khdays_switch_settings()->hitch_text == 2 ||    /* and for hitch_text's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
@@ -5119,6 +5126,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("hitch_io ab: %s (the window that just ran; on = the save's file written by the "
                             "writer thread, the scene's HD video opened behind the fade)",
                             khdays_hitch_io ? "off" : "on");
+            }
+            if (khdays_switch_settings()->hitch_text == 2) {
+                khdays_hitch_text = hitch_text_on(); /* the next turn's window */
+                log_present("hitch_text ab: %s (the window that just ran; on = HD text tiles and font scopes "
+                            "cached, the KH2 art decoded ahead)",
+                            hitch_text_on() ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_blocky == 2) {
                 khdays_ui_blocky = gpu2d_blocky_on(); /* BLOCKY: the next turn's records */

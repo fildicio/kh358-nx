@@ -14,6 +14,7 @@
 #include "reaction_command.h"
 #include "../gpu/gpu2d.h"
 #include "../runtime/mods/font_runtime.h"
+#include "hitch_text.h"
 #include "../runtime/mods/models.h"
 #include "../runtime/mods/tiles2d.h"
 #include "../runtime/mods/textures.h"
@@ -823,24 +824,46 @@ static const char *selected_font_path(FontBinding *binding, KhdaysRef font)
     if (!binding->route_enabled)
         return binding->replacement ? binding->path : NULL;
     char scope[80];
+    const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
     const char *operation = operation_depth && !operation_overflow ? operation_scopes[operation_depth - 1] : NULL;
     if (operation && strncmp(operation, "mission_select.", 15) != 0)
         snprintf(scope, sizeof(scope), "%s", operation);
     else {
         khdays_camp_font_scope(font, scope, sizeof(scope));
         if (operation) {
-            char base[80];
-            snprintf(base, sizeof(base), "%s", scope);
-            if (!base[0]) {
-                int story;
-                const int screen = khdays_camp_screen(&story);
-                if (screen != KHDAYS_CAMP_NONE)
+            /* hitch_text: "<base>.<operation>" is the same string while its parts are (the camp screen
+             * only changes now and then), so it is built once and compared after. */
+            static char last_operation[80], last_base[80], last_scope[80];
+            static int last_screen = -2;
+            int screen = KHDAYS_CAMP_NONE, story = 0;
+            if (!scope[0])
+                screen = khdays_camp_screen(&story);
+            const int memo = khdays_hitch_text == 1;
+            if (memo && last_screen == screen + (story ? 1000 : 0) && strcmp(last_operation, operation) == 0 &&
+                strcmp(last_base, scope) == 0) {
+                snprintf(scope, sizeof(scope), "%s", last_scope);
+                khdays_hitch_count(KHT_FONT_HIT);
+            } else {
+                char base[80];
+                snprintf(base, sizeof(base), "%s", scope);
+                if (!base[0] && screen != KHDAYS_CAMP_NONE)
                     snprintf(base, sizeof(base), "camp.%s.screen.%d", story ? "story" : "mission", screen);
+                if (memo) {
+                    snprintf(last_operation, sizeof(last_operation), "%s", operation);
+                    snprintf(last_base, sizeof(last_base), "%s", scope);
+                    last_screen = screen + (story ? 1000 : 0);
+                }
+                if (base[0])
+                    snprintf(scope, sizeof(scope), "%s.%s", base, operation);
+                if (memo) {
+                    snprintf(last_scope, sizeof(last_scope), "%s", scope);
+                    khdays_hitch_count(KHT_FONT_MISS);
+                }
             }
-            if (base[0])
-                snprintf(scope, sizeof(scope), "%s.%s", base, operation);
         }
     }
+    if (from)
+        khdays_hitch_add_us(KHT_MS_FONT, khdays_hitch_now_us() - from);
     if (strcmp(scope, binding->scope) != 0) {
         snprintf(binding->scope, sizeof(binding->scope), "%s", scope);
         const int observing = khdays_hd_font_observe(1);
@@ -2695,6 +2718,8 @@ static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, doubl
     return 1;
 }
 
+static int paint_failed; /* hitch_text: a glyph the font could not paint (a tile with one is not cached) */
+
 static void paint_op(const Canvas *c, const GlyphOp *op, uint16_t cell, double x, double y, uint32_t *out, int width,
                      int height, int scale, int l, int t, int r, int b)
 {
@@ -2723,12 +2748,14 @@ static void paint_op(const Canvas *c, const GlyphOp *op, uint16_t cell, double x
         return;
     const double factor = op->x_scale > 0 ? op->x_scale : 1;
     if (!op->native_glyph && font_display_enabled()) {
-        if (factor == 1)
-            khdays_hd_font_paint_clipped(op->resource, op->glyph, x, y, op->w, op->h, glyph_colour(c, op, cell), out,
-                                         width, height, scale, l, t, r, b);
-        else
-            khdays_hd_font_paint_fitted(op->resource, op->glyph, x, y, op->w, op->h, glyph_colour(c, op, cell), out,
-                                        width, height, scale, l, t, r, b, factor);
+        if (factor == 1) {
+            if (!khdays_hd_font_paint_clipped(op->resource, op->glyph, x, y, op->w, op->h, glyph_colour(c, op, cell),
+                                              out, width, height, scale, l, t, r, b))
+                paint_failed = 1;
+        } else if (!khdays_hd_font_paint_fitted(op->resource, op->glyph, x, y, op->w, op->h,
+                                                glyph_colour(c, op, cell), out, width, height, scale, l, t, r, b,
+                                                factor))
+            paint_failed = 1;
         return;
     }
     uint32_t colours[256] = {0};
@@ -2806,6 +2833,65 @@ static void refresh_buttons(Canvas *c)
             dirty_op(c, &c->display_ops[i]);
 }
 
+/* hitch_text: the bytes every input of one tile's glyph painting goes into (build_hd's loop below, in
+ * its order). Returns 0 when the tile is not cacheable (a button icon, a native glyph, an over-long
+ * list): those paint as before. */
+static uint64_t resource_hash(const char *s)
+{
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; ++s)
+        h = (h ^ (unsigned char)*s) * 1099511628211ull;
+    return h;
+}
+
+static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, unsigned char *buf, size_t cap,
+                    size_t *len)
+{
+    size_t at = 0;
+#define PUT(v)                                                                                                      \
+    do {                                                                                                            \
+        if (at + sizeof(v) > cap)                                                                                   \
+            return 0;                                                                                               \
+        memcpy(buf + at, &(v), sizeof(v));                                                                          \
+        at += sizeof(v);                                                                                            \
+    } while (0)
+    const int r = l + 8, b = t + 8;
+    PUT(scale);
+    PUT(l);
+    PUT(t);
+    for (int i = 0; i < c->display_count; ++i) {
+        const GlyphOp *op = &c->display_ops[i];
+        const int cl = op->clip_l > l ? op->clip_l : l;
+        const int ct = op->clip_t > t ? op->clip_t : t;
+        int cr = op->clip_r < r ? op->clip_r : r;
+        if (cr > op->x + painted_width(op))
+            cr = (int)ceil(op->x + painted_width(op));
+        const int cb = op->clip_b < b ? op->clip_b : b;
+        if (cl >= cr || ct >= cb)
+            continue;
+        if (op->button || op->native_glyph || op->native_saved)
+            return 0;
+        const uint64_t resource = resource_hash(op->resource);
+        const uint32_t colour = glyph_colour(c, op, cell);
+        const double factor = op->x_scale > 0 ? op->x_scale : 1;
+        PUT(resource);
+        PUT(op->glyph);
+        PUT(op->x);
+        PUT(op->y);
+        PUT(op->w);
+        PUT(op->h);
+        PUT(colour);
+        PUT(factor);
+        PUT(cl);
+        PUT(ct);
+        PUT(cr);
+        PUT(cb);
+    }
+#undef PUT
+    *len = at;
+    return 1;
+}
+
 static void build_hd(Canvas *c, int scale, uint32_t palette)
 {
     refresh_buttons(c);
@@ -2873,7 +2959,20 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                 continue;
             }
             if (cell != 0xffffu) {
-                for (int i = 0; text && i < c->display_count; ++i) {
+                unsigned char key[2048];
+                size_t key_len = 0;
+                uint32_t *const tile_out = out + (size_t)t * scale * width + l * scale;
+                const int n_tile = 8 * scale;
+                const int cache = khdays_hitch_text == 1 && text && font_display_enabled() &&
+                                  tile_key(c, cell, l, t, scale, key, sizeof(key), &key_len);
+                const uint64_t glyph_from = cache ? khdays_hitch_now_us() : 0;
+                int cached = 0;
+                if (cache) {
+                    cached = khdays_tile_cache_get(key, key_len, tile_out, width, n_tile);
+                    khdays_hitch_count(cached ? KHT_TILE_HIT : KHT_TILE_MISS);
+                    paint_failed = 0;
+                }
+                for (int i = 0; !cached && text && i < c->display_count; ++i) {
                     const GlyphOp *op = &c->display_ops[i];
                     const int cl = op->clip_l > l ? op->clip_l : l;
                     const int ct = op->clip_t > t ? op->clip_t : t;
@@ -2885,6 +2984,11 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                         continue;
                     paint_op(c, op, cell, op->x, op->y, out, width, height, scale, cl, ct, cr, cb);
                     ++paints;
+                }
+                if (cache) {
+                    if (!cached && !paint_failed)
+                        khdays_tile_cache_put(key, key_len, tile_out, width, n_tile);
+                    khdays_hitch_add_us(KHT_MS_GLYPH, khdays_hitch_now_us() - glyph_from);
                 }
                 /* Flip the finished tile, including transparent PNG padding. */
                 const int n = 8 * scale;

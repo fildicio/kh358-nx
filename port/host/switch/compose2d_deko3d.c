@@ -1631,8 +1631,9 @@ static KhdaysGpu2dDirtyRect gpu_rect[2];
  * took no bounded partial compose, counted per standing reason (the log's gpu2d_dirty refused line).
  * gpu_rect_why[e] is gpu_dirty_prepare's outcome: 0 the rectangle found, 1 over 60% or an element it
  * cannot follow, 2 empty (the change has no visible dot), 3 not followed (precise off, the fills or
- * the layout not covered), 4 a tile-named picture refilled (PARTIALFIX: its dots no rectangle covers). */
-enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_TILES, REF_LEVER, REF_OTHER, REF_COUNT };
+ * the layout not covered), 4 a tile-named picture refilled (PARTIALFIX: its dots no rectangle covers),
+ * 5 held back by a PARTIALFIX bisect setting. */
+enum { REF_QUADS, REF_BANDS, REF_OVER60, REF_EMPTY, REF_TILES, REF_HELD, REF_LEVER, REF_OTHER, REF_COUNT };
 static uint32_t gpu_refused[REF_COUNT];
 static int gpu_rect_why[2];
 static int hd_candidate[2]; /* this compose: only the elements' pictures changed (engine_same's hd_only) */
@@ -1648,6 +1649,29 @@ static int gpu2d_partial_on(void)
     /* gpu2d_partial = ab: the union's rects on in odd 300-frame turns (the ab levers' turn bit 0),
      * today's whole composes in the even ones (gpu2d_dirty's pattern) */
     const int setting = khdays_switch_settings()->gpu2d_partial;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+/* PARTIALFIX's bisect settings: gpu2d_partial's parts each held back to the conservative whole
+ * compose (the restricted part's path not taken at all), one part a setting -- so a regression on
+ * hardware names its culprit in one run each. All three default off = byte-for-byte today (the
+ * parts run as the lever leaves them); each = ab turns with the ab levers' own turn (bit 0), its
+ * log line naming the window that just ran (gpu2d_partial's idiom). */
+static int partial_quads_hold(void)
+{
+    /* the quads' rects in the dirty union held back: no bounded compose with quads or bands */
+    const int setting = khdays_switch_settings()->gpu2d_partial_quads;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int partial_hud_hold(void)
+{
+    /* the HUD pictures' rectangle-only part held back: no bounded partial at a pictures' change */
+    const int setting = khdays_switch_settings()->gpu2d_partial_hud;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+static int partial_b_hold(void)
+{
+    /* engine B's one-screen pieces window held back: the whole screen composes as before */
+    const int setting = khdays_switch_settings()->gpu2d_partial_b;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 static KhdaysGpu2dDirtyRect rect_list[2][PARTIAL2D_RECTS];
@@ -1737,7 +1761,8 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
 {
     b_win_next_ok = 0;
     b_win_next_n = 0;
-    if (!gpu2d_partial_on() || whole || n <= 0) {
+    if (!gpu2d_partial_on() || whole || n <= 0 || partial_b_hold()) { /* PARTIALFIX's bisect: _b holds
+                                                                      * engine B whole (as before) */
         return; /* the lower screen shown whole (or no pieces): the whole screen composes as before */
     }
     if (khdays_gpu2d_pieces_rects(x0, x1, y0, y1, group, n, b_win_next, PARTIAL2D_RECTS, &b_win_next_n) != 0) {
@@ -1917,6 +1942,12 @@ static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
         }
     }
     if (gpu2d_partial_on()) {
+        /* PARTIALFIX's bisect: _hud holds the pictures' rectangle-only part back -- no bounded
+         * partial at a pictures' change (the whole compose: the pre-lever behaviour here) */
+        if (partial_hud_hold()) {
+            gpu_rect_why[e] = 5;
+            return 0;
+        }
         /* PARTIAL2D: the union's rect list (gpu2d_dirty.h's khdays_gpu2d_dirty_rects): the changed
          * elements' runs of 8-dot groups AND every quad's screen rectangle -- this frame's and the
          * compose before's (quads_prev). The quads blend over the pixels under them every compose
@@ -1926,6 +1957,12 @@ static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
         static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
         const uint32_t now_quads = quads_made[e] + bands_made[e];
         uint32_t quads_n = 0;
+        /* PARTIALFIX's bisect: _quads holds the quads' rects part back -- any bounded compose with
+         * quads or bands (this frame's or the compose before's) refuses to the whole compose */
+        if (partial_quads_hold() && (now_quads > 0u || quads_prev_n[e] > 0u)) {
+            gpu_rect_why[e] = 5;
+            return 0;
+        }
         if (now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
             gpu_rect_why[e] = 1;
             return 0;
@@ -2919,6 +2956,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         }
                         if (gpu_rect_why[e] == 4) {
                             ++gpu_refused[REF_TILES]; /* PARTIALFIX: a tiles' picture refilled */
+                            stood = 1;
+                        }
+                        if (gpu_rect_why[e] == 5) {
+                            ++gpu_refused[REF_HELD]; /* PARTIALFIX: a bisect setting holds the part back */
                             stood = 1;
                         }
                     }
@@ -4140,10 +4181,10 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 /* PARTIAL2D step 0: why a pictures-only compose took no bounded partial (each refused
                  * compose per standing reason) */
                 log_present("gpu2d_dirty refused: quads present %u, bands %u, rect over 60%% %u, empty rect %u, "
-                            "tiles' picture %u, lever off %u, other %u",
+                            "tiles' picture %u, held %u, lever off %u, other %u",
                             gpu_refused[REF_QUADS], gpu_refused[REF_BANDS], gpu_refused[REF_OVER60],
-                            gpu_refused[REF_EMPTY], gpu_refused[REF_TILES], gpu_refused[REF_LEVER],
-                            gpu_refused[REF_OTHER]);
+                            gpu_refused[REF_EMPTY], gpu_refused[REF_TILES], gpu_refused[REF_HELD],
+                            gpu_refused[REF_LEVER], gpu_refused[REF_OTHER]);
                 for (int e = 0; e < 2; ++e) {
                     /* where the window's GPU time went: the engine's own dots and pixels pass, a rect
                      * compose (its dispatch over the rectangle alone) from a whole one and from
@@ -4206,6 +4247,10 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->gpu2d_hoists == 2 || khdays_switch_settings()->gpu2d_empty == 2 ||
                 khdays_switch_settings()->gpu2d_dirty == 2 ||
                 khdays_switch_settings()->gpu2d_partial == 2 || /* the ab turn must advance for this lever too */
+                khdays_switch_settings()->gpu2d_partial_quads == 2 || /* PARTIALFIX's bisect three (the
+                 * ab-lever lesson: without this gate the turn never advances and the windows never flip) */
+                khdays_switch_settings()->gpu2d_partial_hud == 2 ||
+                khdays_switch_settings()->gpu2d_partial_b == 2 ||
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
@@ -4274,6 +4319,23 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             gpu2d_partial_on() ? "off" : "on", /* printed after the turn flipped: the window that just ran */ ms2, ab2_partial, ab2_of,
                             ab2_partial != 0u ? 100.0 * (double)ab2_dots / (double)ab2_partial / (double)(W * H)
                                               : 0.0);
+            }
+            /* PARTIALFIX's bisect three: each ab line names the window that just ran (the label after
+             * the turn flipped, gpu2d_partial's idiom above) and what its held-on window held back */
+            if (khdays_switch_settings()->gpu2d_partial_quads == 2) {
+                log_present("gpu2d_partial_quads ab: %s (the window that just ran; on = the quads' rects "
+                            "held back to the whole compose)",
+                            partial_quads_hold() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->gpu2d_partial_hud == 2) {
+                log_present("gpu2d_partial_hud ab: %s (the window that just ran; on = the HUD pictures' "
+                            "rectangle-only part held back)",
+                            partial_hud_hold() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->gpu2d_partial_b == 2) {
+                log_present("gpu2d_partial_b ab: %s (the window that just ran; on = engine B's pieces "
+                            "window held back, the whole screen)",
+                            partial_b_hold() ? "off" : "on");
             }
             if (khdays_switch_settings()->gpu2d_bgpart == 2) {
                 /* BGPART step 3: the ab line -- the mode this window ran (the label after the turn

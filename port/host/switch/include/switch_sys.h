@@ -328,6 +328,13 @@ typedef struct {
                              groups, gpu2d_dirty.h's khdays_gpu2d_dirty_rects) and engine B's one-screen mode
                              composing only the HUD pieces' source rects instead of the whole screen;
                              ab: on and off in turn every 300 frames (lever_turn's bit 0); 1: on; 0: as before */
+    int gpu2d_partial_quads; /* PARTIALFIX's bisect: 1 holds the quads' rects part back (a bounded compose with
+                             quads or bands refused to the whole one); ab: in turn (lever_turn's bit 0); 0: as
+                             before (byte-for-byte today) */
+    int gpu2d_partial_hud; /* PARTIALFIX's bisect: 1 holds the HUD pictures' rectangle-only part back (no
+                             bounded partial at a pictures' change); ab: in turn; 0: as before */
+    int gpu2d_partial_b;   /* PARTIALFIX's bisect: 1 holds engine B's one-screen pieces window back (the whole
+                             screen composes as before the lever); ab: in turn; 0: as before */
     int file_cache;       /* file_cache (FILECACHE): the game's files' bytes read off the SD kept in an in-RAM
                              cache, a repeated load of the same bytes answered from memory instead of the card
                              (runtime/core/file_cache.h); ab: on and off in turn every 300 frames (lever_turn's

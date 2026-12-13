@@ -1917,7 +1917,18 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
 {
     b_win_next_ok = 0;
     b_win_next_n = 0;
-    if (!gpu2d_partial_on() || whole || n <= 0 || partial_b_hold()) { /* PARTIALFIX's bisect: _b holds
+    /* PHOLE2 (13 Dec, the architect's): the window is OFF. Every hardware run's `gpu2d_partial pieces` line said
+     * "mean 0.0 rects, mean 0% of screen": the window it set held no rect, so engine B -- the lower screen,
+     * whose 2D the one-screen composition also shows through its own `lower` shapes, not only through the
+     * HUD pieces this window was built from -- was composed NOWHERE on those submits. The INFORMATION panel
+     * stuck and the mission gauge gone with gpu2d_partial on. The whole screen composes (the safe answer);
+     * gpu2d_partial keeps its guarded rect list (gpu_dirty_prepare). */
+    (void)x0;
+    (void)x1;
+    (void)y0;
+    (void)y1;
+    (void)group;
+    if (1 || !gpu2d_partial_on() || whole || n <= 0 || partial_b_hold()) { /* PARTIALFIX's bisect: _b holds
                                                                       * engine B whole (as before) */
         return; /* the lower screen shown whole (or no pieces): the whole screen composes as before */
     }

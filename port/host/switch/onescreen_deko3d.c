@@ -93,6 +93,10 @@ static struct {
     uint64_t split_slim_tiles;              /* pic_fast: of the rest, the slim shader's (the generated's the rest) */
     uint32_t flag_block[KHDAYS_PIC_FLAG_BITS]; /* pic_fast rule (3): rest tiles the generated drew, per blocking bit */
     uint32_t flag_drew[KHDAYS_PIC_FLAG_BITS];  /* ... and the slim's tiles' allowed bits: what it actually drew */
+    /* pic_slim_anim step 0's pic_block: line (docs/ai-tasks/pic-slim-anim.md): rest tiles blocked from the
+     * slim per reason -- a tile counts under every reason that blocks it, anim_only under the animated rule
+     * alone (the tiles pic_slim_anim would hand the slim: the prize) */
+    uint64_t block_animated, block_anim_only, block_pieces, block_lower, block_image, block_flag;
     uint64_t why[KHDAYS_PIC_WHY_COUNT];     /* pic_buckets: the pictures the split drew or left out, with why */
     int split_turn;                         /* hd_pic_split ab: this turn's 300 pictures split (1) or not */
     int fast_turn;                          /* hd_pic_fast ab: this turn's 300 pictures fast (1) or not */
@@ -364,6 +368,16 @@ int khdays_onescreen_nx_idle(void)
                 log_present("pic_flags (tiles a picture): blocked to the generated: %s; the slim drew: %s",
                             block_s, drew_s);
             }
+            {
+                /* pic_slim_anim step 0's measure (default ON): per reason what kept rest tiles off the slim
+                 * (a tile counts under every reason that blocks it; animated-only: the animated rule alone
+                 * -- the tiles pic_slim_anim would hand the slim, the prize one hardware run should name) */
+                log_present("pic_block (tiles a picture): animated %.0f (animated-only %.0f: the pic_slim_anim "
+                            "prize), pieces %.0f, lower %.0f, image %.0f, flag %.0f",
+                            (double)nx.block_animated / 300.0, (double)nx.block_anim_only / 300.0,
+                            (double)nx.block_pieces / 300.0, (double)nx.block_lower / 300.0,
+                            (double)nx.block_image / 300.0, (double)nx.block_flag / 300.0);
+            }
             if (split == 0) {
                 log_present("pic: the GPU's own time for the picture %.2f ms each (pic_fast %s%s, hd_pic_fast %s%s)%s",
                             nx.ticks / GPU_TICKS_PER_MS / 300.0, picfast_mode, picfast_note, fast_mode, fold_s,
@@ -388,6 +402,8 @@ int khdays_onescreen_nx_idle(void)
             nx.split_slim_tiles = 0;
             memset(nx.flag_block, 0, sizeof(nx.flag_block));
             memset(nx.flag_drew, 0, sizeof(nx.flag_drew));
+            nx.block_animated = nx.block_anim_only = nx.block_pieces = 0;
+            nx.block_lower = nx.block_image = nx.block_flag = 0;
             memset(nx.why, 0, sizeof(nx.why));
             nx.ticks = 0;
             nx.pictures_timed = 0;
@@ -568,6 +584,8 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
  * reach them, the picture animates, or a listed shape carries any flag bit (pic_fast.h's three rules) -- stay
  * its sub-bucket after them; the slim onescreen_rest.comp takes the rest of the rest. */
 #define KOF_LOWER 0x1u
+#define KOF_IMAGE 0x10000u /* gfx/onescreen.h's: the slim drew image tiles as nothing (11 Dec hardware) */
+#define KOF_3D 0x8000u     /* gfx/onescreen.h's: the 3D finish, outside the fuzz */
 /* hd_pic_walk: gfx/onescreen.h's KO_WALK_FLAGS (lower, mirror x/y, force, weight, dim) */
 #define KO_WALK_FLAGS (0x1u | 0x4u | 0x8u | 0x100u | 0x800u | 0x4000u)
 #define KO_KEY_COUNT 15
@@ -637,6 +655,28 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
             int flagged = khdays_pic_rest_flagged(tile_flags);
             if (count != 0u && words == NULL) {
                 flagged = 1; /* the list is unreadable: unsure, so the generated shader draws the tile */
+            }
+            /* pic_slim_anim step 0's measure (default ON, cheap): why this rest tile is not the slim's --
+             * every reason that blocks it (the pic_block: line, docs/ai-tasks/pic-slim-anim.md); anim_only
+             * is the animated rule alone, the tiles pic_slim_anim would take */
+            const uint32_t blocked = khdays_pic_rest_blockers(tile_flags);
+            if (animated) {
+                ++nx.block_animated;
+                if (placed == 0u && !flagged) {
+                    ++nx.block_anim_only;
+                }
+            }
+            if (placed != 0u) {
+                ++nx.block_pieces;
+            }
+            if ((tile_flags & KOF_LOWER) != 0u) {
+                ++nx.block_lower;
+            }
+            if ((tile_flags & KOF_IMAGE) != 0u) {
+                ++nx.block_image;
+            }
+            if ((blocked & ~(uint32_t)(KOF_LOWER | KOF_IMAGE)) != 0u || (count != 0u && words == NULL)) {
+                ++nx.block_flag; /* KOF_3D or an unnamed bit, or a list unreadable: unsure */
             }
             /* pic_fast's three rest sub-buckets (pic_fast.h): a tile the generated shader must draw -- a piece
              * reaches it, the picture animates (its ground is the flat word and the piece windows), or a

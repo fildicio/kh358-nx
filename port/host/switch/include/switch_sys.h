@@ -404,6 +404,11 @@ typedef struct {
                              only the repeats skipped; ab: on and off in turn every 300 frames (lever_turn's bit 0),
                              each window's mode in the log's ui_fixes line; 1: on; 0: as before (every reload
                              reparsed and every changed sequence drawn whole, byte for byte today) */
+    int cpu2;             /* cpu2 (CPU2): the mission panel marks KHDAYS_UI_TEXT only when its picture can
+                             still change (kh2_mission_panel.cpp's mark gate, ui_fixes 2B's shape), so the
+                             text collect replays while the panel sits still; ab: on and off in turn every
+                             300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line;
+                             1: on; 0: as before (marked every frame, byte for byte today) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

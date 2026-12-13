@@ -342,7 +342,8 @@ void SDL_UnloadObject(void *handle)
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *gamepad)
 {
     (void)gamepad;
-    return SDL_GAMEPAD_TYPE_UNKNOWN; /* the pad's buttons reach the game through the snapshot */
+    return SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO; /* the console's own pad: the button icons' family rule
+                                                  * follows it (devices_switch.c khdays_pad_family_for) */
 }
 
 SDL_GamepadType SDL_GetGamepadTypeForID(int id)

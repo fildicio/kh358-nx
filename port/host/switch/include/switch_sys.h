@@ -83,6 +83,7 @@ int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char 
 typedef struct {
     int two_screens;      /* 1: the reference's own two-screen present, not the one-screen compose */
     int ds_layout;        /* 1: the DS's own pad layout by position, not the PC's KH2 preset */
+    int button_icons;     /* KhdaysButtonIcons (profile.h): 0 automatic, else the family the pad's buttons show */
     int diagnostics;      /* 1: the hang trap, the stall sampler and the script traces */
     int camera_speed;     /* the camera's rate, percent of the game's own, 25..200 */
     int camera_invert_x;  /* 1: the camera stick's x is negated (it looks the other way) */

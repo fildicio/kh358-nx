@@ -260,14 +260,32 @@ static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint
  * mission panel the suspects). Counted per picture; every 300 syncs the `picture refills` line names the six
  * refilled most, with their sizes. Counted only. */
 static uint32_t rf_count[TABLE];
-static uint32_t rf_syncs, rf_total;
+static uint32_t rf_same[TABLE];  /* REFILLS2: of those, the refills whose texels equal the refill before's */
+static uint64_t rf_hash[TABLE];  /* the texels' hash at the last refill (0: none yet) */
+static uint32_t rf_syncs, rf_total, rf_total_same;
+/* a 64-bit hash of the texels (64 bits a step): equal texels, equal hash */
+static uint64_t rf_hash_of(const uint32_t *texels, size_t bytes)
+{
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)bytes;
+    const size_t n = bytes / 8u;
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t v;
+        memcpy(&v, (const uint8_t *)texels + i * 8u, 8);
+        h = (h ^ v) * 0x100000001b3ull;
+        h ^= h >> 29;
+    }
+    for (size_t i = n * 8u; i < bytes; ++i) {
+        h = (h ^ ((const uint8_t *)texels)[i]) * 0x100000001b3ull;
+    }
+    return h | 1ull;
+}
 static void refills_log(void)
 {
     char line[600];
     int at = 0;
     uint32_t used[6] = {0};
     int n_used = 0;
-    at += snprintf(line + at, sizeof line - (size_t)at, "picture refills: %u in 300 frames; most:", rf_total);
+    at += snprintf(line + at, sizeof line - (size_t)at, "picture refills: %u in 300 frames, %u identical to the one before (needless); most:", rf_total, rf_total_same);
     for (int k = 0; k < 6; ++k) {
         uint32_t best = 0, best_n = 0;
         for (uint32_t id = 0; id < TABLE; ++id) {
@@ -286,7 +304,7 @@ static void refills_log(void)
         used[n_used++] = best;
         const char *name = khdays_textures_name((int)best);
         const KhdaysTextureReplacement *r = khdays_textures_replacement((int)best);
-        at += snprintf(line + at, sizeof line - (size_t)at, " %u x%u %dx%d %.60s;", best, best_n,
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u x%u (same %u) %dx%d %.60s;", best, best_n, rf_same[best],
                        r != NULL ? r->width : 0, r != NULL ? r->height : 0, name != NULL ? name : "?");
         if (at >= (int)sizeof line - 100) {
             break;
@@ -296,7 +314,8 @@ static void refills_log(void)
         log_present("%s%.200s", from == 0 ? "" : "picture refills+: ", line + from);
     }
     memset(rf_count, 0, sizeof(rf_count));
-    rf_total = 0;
+    memset(rf_same, 0, sizeof(rf_same));
+    rf_total = rf_total_same = 0;
 }
 
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
@@ -315,6 +334,15 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     ++rf_total;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    {
+        /* REFILLS2: was this refill's texels the same as the refill before's (a needless redraw)? */
+        const uint64_t h = rf_hash_of(r->rgba, fmts[id] >= 8 ? (size_t)words_of(id, r) * 4u : (size_t)bytes);
+        if (rf_hash[id] == h) {
+            ++rf_same[id];
+            ++rf_total_same;
+        }
+        rf_hash[id] = h;
+    }
     if (fmts[id] >= 8) {
         /* hd_bc: the .kbc's blocks copied whole (every level's, level by level: words_of's walk).
          * hd_3d_cutout's rounding of a cut-out's smaller copies is RGBA8's (round_alpha below): the

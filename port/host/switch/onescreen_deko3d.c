@@ -37,6 +37,7 @@ DkDevice khdays_present_device(void); /* present_deko3d.cpp's */
 void log_present(const char *format, ...);
 extern int khdays_switch_pic_fast_on(void); /* compose2d_deko3d.c: lever_turn's bit 0 (pic_fast ab) */
 extern int khdays_switch_pic_slim_anim_on(void); /* ... and pic_slim_anim's (PICSLIM ab) */
+extern int khdays_switch_pic_full_fast_on(void); /* ... and pic_full_fast's (PICFULL ab) */
 extern int khdays_switch_picture_fast_on(void); /* ... and picture_fast's (PICFAST ab) */
 extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTER ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
@@ -67,6 +68,8 @@ enum {
                                      * to sample (an animated picture's ground is the flat Params.backdrop) */
     AT_PARAMS_SLIM = 0x600,         /* pic_fast: the generated shader's rest dispatch copy of AT_PARAMS with
                                      * split_full past the slim's sub-bucket (its tiles start after it) */
+    AT_PARAMS_LI = 0x800,           /* pic_full_fast: the li dispatch's copy of AT_PARAMS (or AT_PARAMS_FLAT's) with
+                                     * split_full past the slim's sub-bucket (the li tiles start after it) */
     AT_QUAD_BASE = 0x700,           /* pic_raster: the quad draw's Base uniform -- the records' first word
                                      * in the lists buffer (picquad.vert.glsl) */
     AT_CMD = 0x1000,
@@ -134,11 +137,18 @@ static struct {
         uint32_t drawn, drawn_na;       /* pictures drawn, and of them by the _na shaders */
         uint32_t timed, timed_na;       /* pictures whose stamps were read, and of them _na ones */
         uint64_t ticks, ticks_na;       /* their GPU ticks (all, and the _na ones') */
-        uint64_t bucket_ticks[4];       /* lean, walk, slim, full: the stamps between the dispatches */
-        uint64_t bucket_tiles[4];       /* ... and the tiles each drew */
+        uint64_t bucket_ticks[5];       /* lean, walk, slim, full, li: the stamps between the dispatches */
+        uint64_t bucket_tiles[5];       /* ... and the tiles each drew */
         uint64_t ground_tiles;          /* of the lean tiles, those showing the ground alone */
     } pf;
-    uint32_t pf_mask;  /* the stamps the last picture took (bit k: bucket k's end), 0: none */
+    /* pic_full_fast: one window's numbers (the 300 pictures, or an ab window), reset by pfull_say */
+    struct {
+        uint32_t timed, drawn;    /* pictures whose stamps were read, and pictures drawn */
+        uint64_t ticks;           /* their GPU ticks */
+        uint64_t bucket_ticks[5]; /* lean, walk, slim, full, li: the stamps between the dispatches */
+        uint64_t bucket_tiles[5]; /* ... and the tiles each drew */
+    } pl;
+    uint32_t pf_mask;  /* the stamps the last picture took (bit k: bucket k's end; bit 5: they are read), 0: none */
     int pf_na;         /* ... and it was drawn by the _na shaders */
     int said_bins;
 } nx = {.slot = -1};
@@ -388,6 +398,7 @@ static void describe(int index, const DkImage *image)
 }
 
 static void pfast_say(const char *label);
+static void pfull_say(const char *label);
 
 int khdays_onescreen_nx_idle(void)
 {
@@ -419,14 +430,17 @@ int khdays_onescreen_nx_idle(void)
              * after the one before it (the front end reached it early) leaves that bucket 0 and the next
              * one carries the time, so the sum never exceeds the whole */
             uint64_t prev = stamp[1];
-            armDCacheFlush((void *)stamp, 0x60);
-            for (uint32_t k = 0; k < 4u; ++k) {
+            armDCacheFlush((void *)stamp, 0x80);
+            for (uint32_t k = 0; k < 5u; ++k) {
                 const uint64_t at = stamp[5 + 2u * k];
                 if ((nx.pf_mask & (1u << k)) != 0u && at >= prev && at != 0u) {
                     nx.pf.bucket_ticks[k] += at - prev;
+                    nx.pl.bucket_ticks[k] += at - prev;
                     prev = at;
                 }
             }
+            ++nx.pl.timed;
+            nx.pl.ticks += stamp[3] - stamp[1];
             ++nx.pf.timed;
             nx.pf.ticks += stamp[3] - stamp[1];
             if (nx.pf_na) {
@@ -511,6 +525,9 @@ int khdays_onescreen_nx_idle(void)
             if (khdays_switch_settings()->picture_fast == 1) {
                 pfast_say("on"); /* the 300 pictures' own window (ab: compose2d's turn boundary prints it) */
             }
+            if (khdays_switch_settings()->pic_full_fast == 1) {
+                pfull_say("on"); /* PICFULL: the same (ab: compose2d's turn boundary prints it) */
+            }
             nx.pic_turn = khdays_pic_next_turn(nx.pic_turn, nx.pictures_timed);
             nx.split_turn ^= 1;
             nx.fast_turn ^= 1;
@@ -555,6 +572,33 @@ static void pfast_say(const char *label)
                 plain != 0u ? (double)(nx.pf.ticks - nx.pf.ticks_na) * ms / (double)plain : 0.0,
                 khdays_switch_settings()->picture_fast != 0 && !nx.na_ready ? " (its shaders would not load)" : "");
     memset(&nx.pf, 0, sizeof(nx.pf));
+}
+
+/* PICFULL: pic_full_fast's window line -- the picture's GPU ms by pass (the stamps picture_fast's pass
+ * takes between the dispatches: lean, walk, slim rest, generated rest, and the li dispatch last) and the
+ * tiles each drew, so the saving shows as full's tiles and ms moving to li's (the same picture's total
+ * falling). The same noise floor as pfast_say's. */
+static void pfull_say(const char *label)
+{
+    const double ms = 1.0 / GPU_TICKS_PER_MS;
+    const double t = nx.pl.timed != 0u ? 1.0 / (double)nx.pl.timed : 0.0;
+    const double d = nx.pl.drawn != 0u ? 1.0 / (double)nx.pl.drawn : 0.0;
+    log_present("pic_full_fast %s: picture %.2f ms each (%u timed; lean %.2f walk %.2f slim %.2f full %.2f "
+                "li %.2f ms), tiles a picture: lean %.0f walk %.0f slim %.0f full %.0f li %.0f%s",
+                label, (double)nx.pl.ticks * ms * t, nx.pl.timed, (double)nx.pl.bucket_ticks[0] * ms * t,
+                (double)nx.pl.bucket_ticks[1] * ms * t, (double)nx.pl.bucket_ticks[2] * ms * t,
+                (double)nx.pl.bucket_ticks[3] * ms * t, (double)nx.pl.bucket_ticks[4] * ms * t,
+                (double)nx.pl.bucket_tiles[0] * d, (double)nx.pl.bucket_tiles[1] * d,
+                (double)nx.pl.bucket_tiles[2] * d, (double)nx.pl.bucket_tiles[3] * d,
+                (double)nx.pl.bucket_tiles[4] * d, nx.rest_ready ? "" : " (the slim shader would not load)");
+    memset(&nx.pl, 0, sizeof(nx.pl));
+}
+
+/* PICFULL: the ab line compose2d_deko3d.c prints at the ++lever_turn boundary, right after the flip --
+ * `label` names the window that JUST ran (pic_fast.h's khdays_pic_fast_ab_says). */
+void khdays_onescreen_nx_pfull_log(const char *label)
+{
+    pfull_say(label);
 }
 
 /* PICFAST: the ab line compose2d_deko3d.c prints at the ++lever_turn boundary, right after the flip --
@@ -760,23 +804,23 @@ static uint32_t split_room;
 static uint32_t split_ground; /* picture_fast: split_tiles' plain tiles showing the ground alone */
 
 static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x,
-                            int walk, int slim_anim, uint32_t *lean, uint32_t *walked, uint32_t *slim,
-                            uint32_t *full, int *slim_needs_full)
+                            int walk, int slim_anim, int li_on, uint32_t *lean, uint32_t *walked, uint32_t *slim,
+                            uint32_t *li, uint32_t *full, int *slim_needs_full)
 {
     const uint32_t tiles = (uint32_t)tiles_x * BIN_ROWS;
     /* pic_fast.h's rule (2): the picture animates -- every rest tile of it is the generated shader's */
     const int animated = params->backdrop_w != 0u && params->animated != 0u;
     const uint32_t *words = (const uint32_t *)one->shapes;
-    uint32_t front = 0, back = tiles, middle = 0, high = tiles * 2u;
-    if (tiles * 2u > split_room) {
+    uint32_t front = 0, back = tiles, middle = 0, high = tiles * 2u, lin = 0;
+    if (tiles * 3u > split_room) {
         /* the walked and slim-rest tiles gathered past the lists' room, then moved between the plain ones and
          * the rest's piece tiles */
-        uint32_t *grown = (uint32_t *)realloc(split_words, (size_t)tiles * 2u * sizeof(uint32_t));
+        uint32_t *grown = (uint32_t *)realloc(split_words, (size_t)tiles * 3u * sizeof(uint32_t));
         if (grown == NULL) {
             return 0;
         }
         split_words = grown;
-        split_room = tiles * 2u;
+        split_room = tiles * 3u;
     }
     *slim_needs_full = 0;
     split_ground = 0;
@@ -853,7 +897,21 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
              * lifts that term for the slim, whose flat params copy draws the flat word ground), or a listed
              * shape is flagged -- is its sub-bucket, the rest the slim's; the slim's guard fact checked from
              * the picture, the pieces and the flags themselves, not from where they were routed */
+            const int animated_blocks = animated && !slim_anim;
+            const int unreadable = count != 0u && words == NULL;
             if (khdays_pic_rest_full_anim(placed, animated, flagged, slim_anim)) {
+                if (khdays_pic_li_tile(li_on, placed, animated_blocks, unreadable, tile_flags)) {
+                    /* pic_full_fast (pic_fast.h): blocked only by KOF_LOWER / KOF_IMAGE, no piece, not an
+                     * animated picture's the slim may not draw: the slim's walk draws it in its own dispatch
+                     * (staged past the slim's, moved before the generated tiles below); the guard fact is
+                     * re-derived from the tile itself, as the slim's */
+                    if (khdays_pic_li_needs_full(placed, animated_blocks, unreadable, tile_flags)) {
+                        *slim_needs_full = 1;
+                    }
+                    khdays_pic_flag_hist(nx.flag_drew, tile_flags & (uint32_t)KHDAYS_PIC_LI_FLAGS);
+                    split_words[tiles * 2u + lin++] = place;
+                    break;
+                }
                 if (flagged) {
                     khdays_pic_flag_hist(nx.flag_block, khdays_pic_rest_blockers(tile_flags));
                 }
@@ -871,9 +929,11 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
     }
     memcpy(split_words + front, split_words + tiles, middle * sizeof(uint32_t));
     memcpy(split_words + front + middle, split_words + high, (tiles * 2u - high) * sizeof(uint32_t));
+    memcpy(split_words + front + middle + (tiles * 2u - high), split_words + tiles * 2u, lin * sizeof(uint32_t));
     *lean = front;
     *walked = middle;
     *slim = tiles * 2u - high;
+    *li = lin;
     *full = tiles - back;
     return tiles;
 }
@@ -900,16 +960,21 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     const int slim_anim =
         khdays_pic_fast_active(khdays_switch_settings()->pic_fast, khdays_switch_pic_fast_on(), nx.rest_ready) &&
         khdays_pic_slim_anim_active(khdays_switch_settings()->pic_slim_anim, khdays_switch_pic_slim_anim_on());
-    uint32_t split_lean = 0, split_walk = 0, split_slim = 0, split_rest_full = 0;
+    uint32_t split_lean = 0, split_walk = 0, split_slim = 0, split_rest_full = 0, split_li = 0;
     /* picture_fast: this picture's way (its ab turn's) and the stamps it takes between the dispatches */
-    const int pf_set = khdays_switch_settings()->picture_fast;
-    const int pf_na = pf_set != 0 && khdays_switch_picture_fast_on() && nx.na_ready;
-    uint32_t pf_mask = pf_set != 0 ? 16u : 0u; /* bit 4: this picture's stamps are read; bits 0..3 the dispatches' */
+    const int pf_na = khdays_switch_settings()->picture_fast != 0 && khdays_switch_picture_fast_on() && nx.na_ready;
+    /* the stamps are taken for picture_fast's line and pic_full_fast's (PICFULL: its li dispatch's stamp) */
+    const int pf_set = khdays_switch_settings()->picture_fast != 0 || khdays_switch_settings()->pic_full_fast != 0;
+    uint32_t pf_mask = pf_set != 0 ? 32u : 0u; /* bit 5: this picture's stamps are read; bits 0..4 the dispatches' */
+    /* pic_full_fast (pic_fast.h): the li class's way this picture -- only while the slim shader is in play */
+    const int li_on = khdays_pic_full_fast_active(
+        khdays_switch_settings()->pic_full_fast, khdays_switch_pic_full_fast_on(),
+        khdays_pic_fast_active(khdays_switch_settings()->pic_fast, khdays_switch_pic_fast_on(), nx.rest_ready));
     int rest_needs_full = 0;
     const uint32_t split_words_n =
         nx.lean_ready && bin_words != 0u && split_on && (!split_animated || fold)
-            ? split_tiles(params, one, tiles_x, nx.walk_ready, slim_anim, &split_lean, &split_walk, &split_slim,
-                          &split_rest_full, &rest_needs_full)
+            ? split_tiles(params, one, tiles_x, nx.walk_ready, slim_anim, li_on, &split_lean, &split_walk,
+                          &split_slim, &split_li, &split_rest_full, &rest_needs_full)
             : 0u;
     /* pic_fast: the slim rest shader's way this picture (pic_fast.h) -- never the tiles the generated shader
      * must draw (a piece reaches them, the picture animates, or a listed shape carries any flag bit) */
@@ -919,6 +984,9 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             khdays_pic_fast_active(khdays_switch_settings()->pic_fast, khdays_switch_pic_fast_on(),
                                    nx.rest_ready),
             rest_needs_full);
+    /* pic_full_fast: the li tiles the slim's walk draws in their own dispatch (only with the slim in play;
+     * else the generated shader draws the whole rest, li tiles among them, as before) */
+    const uint32_t li_n = pic_slim ? split_li : 0u;
     if (fold && split_animated && split_words_n != 0u) {
         ++nx.fold_pics; /* pic_fold's log truth (fbb24989): pictures the fold actually took -- its tag below
                          * says the state it ran at, not the ab knob's */
@@ -1024,12 +1092,12 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             /* the quad draw's Base uniform: the records' first word (picquad.vert.glsl) */
             *(uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_QUAD_BASE) = records_at;
         }
-        if (pic_slim && split_slim != 0u && split_rest_full != 0u) {
-            /* pic_fast's mixed rest: the generated shader's sub-bucket starts past the slim's */
+        if (pic_slim && (split_slim != 0u || li_n != 0u) && split_rest_full != 0u) {
+            /* pic_fast's mixed rest: the generated shader's sub-bucket starts past the slim's (and the li's) */
             KhdaysOneScreenNxParams *shift =
                 (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_SLIM);
             memcpy(shift, to, sizeof(*to));
-            shift->split_full += split_slim;
+            shift->split_full += split_slim + li_n;
         }
         if (split_words_n != 0) {
             nx.split_tiles += split_words_n;
@@ -1040,8 +1108,14 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 nx.pf.bucket_tiles[0] += split_lean;
                 nx.pf.bucket_tiles[1] += split_walk;
                 nx.pf.bucket_tiles[2] += pic_slim ? split_slim : 0u;
-                nx.pf.bucket_tiles[3] += split_words_n - split_lean - split_walk - (pic_slim ? split_slim : 0u);
+                nx.pf.bucket_tiles[3] += split_words_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
+                nx.pf.bucket_tiles[4] += li_n;
                 nx.pf.ground_tiles += split_ground;
+                nx.pl.bucket_tiles[0] += split_lean;
+                nx.pl.bucket_tiles[1] += split_walk;
+                nx.pl.bucket_tiles[2] += pic_slim ? split_slim : 0u;
+                nx.pl.bucket_tiles[3] += split_words_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
+                nx.pl.bucket_tiles[4] += li_n;
             }
             nx.fast_win_slim += pic_slim ? split_slim : 0u; /* PIC2 ab: the window's own truth */
             nx.sanim_win_slim += pic_slim ? split_slim : 0u; /* PICSLIM ab: the window's own truth */
@@ -1060,6 +1134,17 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_FLAT);
             memcpy(flat, to, sizeof(*to));
             flat->backdrop_w = 0u;
+        }
+        if (li_n != 0u) {
+            /* pic_full_fast: the li dispatch's params -- the slim's own (the flat ground copy of a folded
+             * animated picture, pic_slim_anim's lift being the only way such a tile reaches this class), its
+             * list starting past the slim's sub-bucket */
+            KhdaysOneScreenNxParams *li_p =
+                (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_LI);
+            memcpy(li_p, split_animated != 0 ? (const void *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_FLAT)
+                                             : (const void *)to,
+                   sizeof(*to));
+            li_p->split_full += split_slim;
         }
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
@@ -1232,17 +1317,19 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                  * generated shader the tiles a piece can reach past them (AT_PARAMS_SLIM's shifted
                  * split_full); pic_fast off or the guard blocking the slim: the generated shader draws both
                  * sub-buckets whole, as before */
-                if (pic_slim && split_slim != 0u) {
+                if (pic_slim && (split_slim != 0u || li_n != 0u)) {
                     const DkShader *rest_shaders[] = {pf_na ? &nx.rest_na : &nx.rest};
-                    if (slim_flat) {
-                        const DkBufExtents flat_u = {fixed_gpu + AT_PARAMS_FLAT, 0x100};
-                        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &flat_u, 1);
-                    }
-                    dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, rest_shaders, 1);
-                    dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_slim);
-                    if (pf_set != 0) {
-                        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 64u);
-                        pf_mask |= 4u;
+                    if (split_slim != 0u) {
+                        if (slim_flat) {
+                            const DkBufExtents flat_u = {fixed_gpu + AT_PARAMS_FLAT, 0x100};
+                            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &flat_u, 1);
+                        }
+                        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, rest_shaders, 1);
+                        dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_slim);
+                        if (pf_set != 0) {
+                            dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 64u);
+                            pf_mask |= 4u;
+                        }
                     }
                     if (split_rest_full != 0u) {
                         const DkBufExtents slim_u = {fixed_gpu + AT_PARAMS_SLIM, 0x100};
@@ -1252,6 +1339,18 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                         if (pf_set != 0) {
                             dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 80u);
                             pf_mask |= 8u;
+                        }
+                    }
+                    if (li_n != 0u) {
+                        /* pic_full_fast: the li tiles (past the slim's) by the slim's walk, last, so its
+                         * stamp follows full's in the chain */
+                        const DkBufExtents li_u = {fixed_gpu + AT_PARAMS_LI, 0x100};
+                        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &li_u, 1);
+                        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, rest_shaders, 1);
+                        dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, li_n);
+                        if (pf_set != 0) {
+                            dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 96u);
+                            pf_mask |= 16u;
                         }
                     }
                 } else {
@@ -1280,12 +1379,13 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         dkQueueWaitFence(nx.queue, after3d);
     }
     nx.waited = 0;
-    memset(dkMemBlockGetCpuAddr(nx.stamps), 0, pf_set != 0 ? 0x60 : 32);
-    armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), pf_set != 0 ? 0x60 : 32);
+    memset(dkMemBlockGetCpuAddr(nx.stamps), 0, pf_set != 0 ? 0x80 : 32);
+    armDCacheFlush(dkMemBlockGetCpuAddr(nx.stamps), pf_set != 0 ? 0x80 : 32);
     nx.pf_mask = pf_mask;
     nx.pf_na = pf_na;
     if (pf_set != 0) {
         ++nx.pf.drawn;
+        ++nx.pl.drawn;
         nx.pf.drawn_na += pf_na ? 1u : 0u;
     }
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));

@@ -487,6 +487,11 @@ typedef struct {
                              or fog is on: the same picture), and the picture's per-bucket GPU times logged;
                              2 (ab): on and off in turn with the ab turn, each window in the picture_fast line
                              (the window that just ran); 0: as before */
+    int pic_full_fast;    /* pic_full_fast (PICFULL, with pic_fast): 1: the picture's piece-free rest tiles blocked
+                             from the slim shader only by KOF_LOWER (the lower screen's source) or KOF_IMAGE (an HD
+                             image) are drawn by the slim shader's walk in their own dispatch (it reproduces both:
+                             the same picture) instead of the generated one's; 2 (ab): on and off in turn with the
+                             ab turn, each window in the pic_full_fast line (the window that just ran); 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

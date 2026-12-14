@@ -276,6 +276,15 @@ int khdays_switch_picture_fast_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* PICFULL: pic_full_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): pic_full_fast = ab turns with lever_turn's bit 0 like pic_fast above, so
+ * the log's pic_full_fast windows compare pair by pair. */
+int khdays_switch_pic_full_fast_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_full_fast;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* CUT3D: the ab levers' shared flip (lever_turn's bit 0). Every ab lever turns on it, so the trim
  * guard keeps it as the window a kept snapshot belongs to: a flip says "different" (the draws'
  * modes change), the first frame of each window runs its pass again. */
@@ -4902,6 +4911,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_slim_anim == 2 || /* and for PICSLIM's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_raster == 2 || /* and for PICRASTER's (the ab-lever lesson) */
                 khdays_switch_settings()->picture_fast == 2 || /* and for PICFAST's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
@@ -5098,6 +5108,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * pic_fast.h's khdays_pic_fast_ab_says, the same tested truth). */
                 void khdays_onescreen_nx_pfast_log(const char *label); /* onescreen_deko3d.c */
                 khdays_onescreen_nx_pfast_log(khdays_pic_fast_ab_says(khdays_switch_picture_fast_on()));
+            }
+            if (khdays_switch_settings()->pic_full_fast == 2) {
+                /* PICFULL: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran; the label's inversion is pic_fast.h's
+                 * khdays_pic_fast_ab_says, the same tested truth). */
+                void khdays_onescreen_nx_pfull_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_pfull_log(khdays_pic_fast_ab_says(khdays_switch_pic_full_fast_on()));
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the

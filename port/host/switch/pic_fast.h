@@ -155,6 +155,62 @@ static inline int khdays_pic_rest_full_anim(uint32_t placed, int animated, int f
 #endif
 }
 
+/* pic_full_fast (settings.ini, PICFULL): the "li" class, the rest tiles blocked from the slim ONLY by KOF_LOWER
+ * (the lower screen's source) or KOF_IMAGE (an HD image) -- the whole gameplay full class on the 14 Dec run
+ * (sd-1214-run48.log: ~180 of the ~190 full tiles a picture, pieces 0, flag 0, animated 0, lower ~90, image
+ * ~130-170). Rules (1)-(3) kept these tiles on the generated shader: (3) was added blind on 10 Dec when the
+ * wrong-screen bug was in fact the animated ground (rule (2), PIC_REPORT fix 3), and KOF_IMAGE on 11 Dec after
+ * the HP gauge drew as nothing. The slim's walk (onescreen_rest.comp's ko_pixel_rest) reproduces both bits
+ * line for line (source_at's lower pick and text, image_at's nx_texel slots, the image groups' flush: the
+ * generated shader's own code), and tools/tests/pic_full_fast_test.sh fuzzes exactly this class against the
+ * generated shader's math (gfx/onescreen.h). So the class gets its OWN dispatch of that walk (the same
+ * binary the slim already runs; no shader edit), its own timing and its own ab: if the 11 Dec image failure
+ * shows again, this lever's windows name it and off is the old picture. Never a tile a piece can reach, an
+ * animated picture's (unless pic_slim_anim lifts it: the flat ground), an unreadable list, or any other
+ * flag bit (3D, unnamed). */
+#define KHDAYS_PIC_LI_BITS 0x10001u /* KOF_LOWER | KOF_IMAGE: what this class adds to the slim's allow-list */
+#define KHDAYS_PIC_LI_FLAGS ((uint32_t)KHDAYS_PIC_SLIM_FLAGS | KHDAYS_PIC_LI_BITS)
+
+/* pic_full_fast's way for this picture: 0 off, 1 on, 2 ab (`turn` this turn's: 1 on). `slim_active`:
+ * pic_fast's way this picture (the slim shader loaded and in play: this class is the slim's own sub-bucket). */
+static inline int khdays_pic_full_fast_active(int setting, int turn, int slim_active)
+{
+#ifdef PIC_FULL_FAST_SABOTAGE
+    (void)turn;
+    return setting != 0; /* the ab never turns, and the slim need not be in play */
+#else
+    return slim_active != 0 && (setting == 1 || (setting == 2 && turn != 0));
+#endif
+}
+
+/* Is this rest tile the li class? `blocked`: the generated shader's by rule (1) or (2) -- a piece reaches it
+ * (`placed`) or the picture animates and the slim may not draw it (`animated_blocks`); `unreadable`: its shape
+ * list could not be read; `tile_flags`: the OR of its listed shapes' flags. Only a tile whose every flag bit
+ * is the slim's or lower/image, and that carries at least one of those two (a tile with neither is the
+ * slim's already). */
+static inline int khdays_pic_li_tile(int active, uint32_t placed, int animated_blocks, int unreadable,
+                                     uint32_t tile_flags)
+{
+#ifdef PIC_FULL_FAST_SABOTAGE
+    (void)placed;
+    (void)animated_blocks;
+    (void)unreadable;
+    return active != 0 && (tile_flags & KHDAYS_PIC_LI_BITS) != 0u; /* 3D/unnamed/piece/animated tiles too */
+#else
+    return active != 0 && placed == 0u && animated_blocks == 0 && unreadable == 0 &&
+           (tile_flags & ~KHDAYS_PIC_LI_FLAGS) == 0u && (tile_flags & KHDAYS_PIC_LI_BITS) != 0u;
+#endif
+}
+
+/* The li class's guard fact, re-derived from the tile itself (not from where it was routed), as the slim's
+ * `needs_full`: 1 when a tile in the li slice is one the walk must not draw. A 1 sends the whole rest back
+ * to the generated shader. */
+static inline int khdays_pic_li_needs_full(uint32_t placed, int animated_blocks, int unreadable,
+                                           uint32_t tile_flags)
+{
+    return placed != 0u || animated_blocks != 0 || unreadable != 0 || (tile_flags & ~KHDAYS_PIC_LI_FLAGS) != 0u;
+}
+
 /* The ab line's label for the window that JUST ran. `turn_on`: the lever's answer AFTER the flip
  * (khdays_switch_pic_fast_on() at the ++lever_turn boundary), so a label naming the window that just
  * ran is the INVERSION of it -- the file_cache/gpu3d_trim idiom, here as the tested truth. */

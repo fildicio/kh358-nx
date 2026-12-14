@@ -251,6 +251,7 @@ static KhdaysSwitchSettings settings = {
     32,  /* unpack_cache_mb: 32 MB of kept unpacked results (the least recently used gone first) */
     0,   /* dump_graphics: no texture dump */
     0,   /* picture_fast: the picture's tiles drawn by the shaders as before, until the Switch times the _na ones (PICFAST) */
+    0,   /* pic_full_fast: lower-screen and image tiles stay the generated shader's, until the Switch times the slim's (PICFULL) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -521,6 +522,7 @@ static const char settings_default_file[] =
     "unpack_cache = off     # on (UNPACK_CACHE): the game's unpacking of its packed (.z) files kept -- a sector of input unpacked before, in the same stream position, is answered by copying the bytes it gave (the same bytes, state and result; the game sees no change), so a file loaded again costs the copy instead of the decoder; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's unpack_cache lines; off: as before, every sector decoded\n"
     "unpack_cache_mb = 32   # with unpack_cache: how many MB of unpacked results (and the inputs they are checked against) may be kept, the least recently used gone first (1-512), apart from file_cache_mb\n"
     "picture_fast = off     # on: the picture's lean, walk and slim-rest tiles drawn by shader variants that read the 3D's attribute texel only when edge marking or fog is on (the same picture), and the picture's GPU ms per pass logged every 300 pictures; ab: on and off in turn every 300 frames (the ab turn), each window in the log's picture_fast line, labelled with the window that just ran; off: as before\n"
+    "pic_full_fast = off    # on (with pic_fast): the picture's piece-free tiles blocked from the slim shader only by a lower-screen source (KOF_LOWER) or an HD image (KOF_IMAGE) are drawn by the slim shader's walk in their own dispatch instead of the generated shader (the same picture: the slim reproduces both, host-proven in tools/tests/pic_full_fast_test.sh); a tile a piece can reach, a 3D or unnamed flag, or an animated one stays the generated shader's; ab: on and off in turn every 300 frames (the ab turn), each window in the log's pic_full_fast line, labelled with the window that just ran; off: as before\n"
     "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
@@ -1158,6 +1160,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.picture_fast);
         }
+    } else if (strcasecmp(key, "pic_full_fast") == 0) { /* PICFULL */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_full_fast = 2;
+        } else {
+            read_switch(key, value, &settings.pic_full_fast);
+        }
     } else if (strcasecmp(key, "dump_graphics") == 0) { /* TEXDUMP */
         read_switch(key, value, &settings.dump_graphics);
     } else if (strcasecmp(key, "unpack_cache_mb") == 0) {
@@ -1506,9 +1514,10 @@ void khdays_switch_settings_load(void)
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
                     settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off",
                     settings.pic_slim_anim == 2 ? "ab" : settings.pic_slim_anim ? "on" : "off");
-        log_present("settings: pic_raster=%s picture_fast=%s",
+        log_present("settings: pic_raster=%s picture_fast=%s pic_full_fast=%s",
                     settings.pic_raster == 2 ? "ab" : settings.pic_raster ? "on" : "off",
-                    settings.picture_fast == 2 ? "ab" : settings.picture_fast ? "on" : "off");
+                    settings.picture_fast == 2 ? "ab" : settings.picture_fast ? "on" : "off",
+                    settings.pic_full_fast == 2 ? "ab" : settings.pic_full_fast ? "on" : "off");
         log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
                     settings.frame_skip_max,

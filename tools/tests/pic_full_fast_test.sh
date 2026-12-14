@@ -1,0 +1,97 @@
+#!/bin/sh
+# pic_full_fast's host tests (PICFULL):
+#  (1) tools/tests/pic_full_fast_test.c: pic_fast.h's li-class routing over every flag word (the -DPIC_FULL_FAST_SABOTAGE
+#      build must FAIL),
+#  (2) tools/tests/pic_rest_test.cpp built -DPIC_FULL_FAST_CLASS: the slim walk (the shader's own text, compiled as C++)
+#      gives every texel of the li class (lower-screen shapes, HD images, both, with every slim effect) what the
+#      generated shader's math (port/gfx/onescreen.h, ko_pixel_fast and the eager ko_pixel) gives, random inputs; the
+#      -DPIC_REST_SABOTAGE build (the image group's flush dropped) must FAIL,
+#  (3) the parts of the slim shader outside that region the li class leans on -- nx_texel (the image slots) and
+#      text_over (the lower/upper text) -- are the generated shader's own text, and no shader file changed in the
+#      way this lever needs (the li class reuses the slim's binaries),
+#  (4) the wiring: pic_full_fast == 2 in the ++lever_turn gate, the ab line labelled with the window that just ran,
+#      the setting appended last in the struct and the initializer, the template line and the settings log line.
+#     tools/tests/pic_full_fast_test.sh
+set -u
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out="$root/build/tests/pic_full_fast"
+mkdir -p "$out"
+# (1)
+cc -std=c11 -O2 -Wall -Wextra -I "$root/port/host/switch" -o "$out/route" "$root/tools/tests/pic_full_fast_test.c" || exit 1
+cc -std=c11 -O2 -I "$root/port/host/switch" -DPIC_FULL_FAST_SABOTAGE -o "$out/route_sab" \
+    "$root/tools/tests/pic_full_fast_test.c" || exit 1
+if ! "$out/route"; then
+    echo "pic_full_fast_test.sh: the routing test FAILED (it must PASS)"
+    exit 1
+fi
+if "$out/route_sab" >/dev/null 2>&1; then
+    echo "pic_full_fast_test.sh: the PIC_FULL_FAST_SABOTAGE build PASSED (the test must catch it)"
+    exit 1
+fi
+echo "pic_full_fast_test.sh: PASS routing over every flag word, the sabotage build is caught"
+# (2)
+sed -n '/BEGIN pic_rest_host/,/END pic_rest_host/p' "$root/port/switch/shaders/onescreen_rest.comp.glsl" \
+    > "$out/pic_rest_region.inc"
+cxx="c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wno-unused-function -Wno-unused-variable -I $root/port -I $root/port/host/switch -I $out"
+$cxx -DPIC_FULL_FAST_CLASS -o "$out/li" "$root/tools/tests/pic_rest_test.cpp" || exit 1
+$cxx -DPIC_FULL_FAST_CLASS -DPIC_REST_SABOTAGE -o "$out/li_sab" "$root/tools/tests/pic_rest_test.cpp" || exit 1
+if ! "$out/li"; then
+    echo "pic_full_fast_test.sh: the li-class math test FAILED (it must PASS)"
+    exit 1
+fi
+if "$out/li_sab" >/dev/null 2>&1; then
+    echo "pic_full_fast_test.sh: the PIC_REST_SABOTAGE build PASSED (the test must catch it)"
+    exit 1
+fi
+echo "pic_full_fast_test.sh: PASS li-class math equals the generated shader's, the sabotage build is caught"
+# (3) a function's text, from its signature line to its closing brace at column 0
+fn() { awk -v sig="$2" 'index($0, sig) == 1 { on = 1 } on { print } on && /^}/ { exit }' "$1"; }
+sh="$root/port/switch/shaders"
+for sig in "uint nx_texel(uint slot)" "vec4 text_over(vec4 t, uvec2 at, uint which)"; do
+    a=$(fn "$sh/onescreen_rest.comp.glsl" "$sig")
+    b=$(fn "$sh/onescreen.comp.glsl" "$sig")
+    if [ -z "$a" ] || [ "$a" != "$b" ]; then
+        echo "pic_full_fast_test.sh: '$sig' differs between onescreen_rest.comp.glsl and onescreen.comp.glsl"
+        exit 1
+    fi
+done
+# the lower pick and its text overlay (source_at): the slim's lines are the generated shader's, spelled out
+for needle in 'text_over(imageLoad(lower2d, ivec2(at)), at_n, 2u)' 'text_over(imageLoad(upper2d, ivec2(at)), at_n, 1u)'; do
+    grep -qF "$needle" "$sh/onescreen_rest.comp.glsl" || { echo "pic_full_fast_test.sh: slim lost: $needle"; exit 1; }
+done
+for needle in 'text_over(imageLoad(lower2d, ivec2(_' 'text_over(imageLoad(upper2d, ivec2(_' \
+    '_n, 2u);' '_n, 1u);' 'Params.unused2 != 0u ? Params.unused2 : Params.scale'; do
+    grep -qF "$needle" "$sh/onescreen.comp.glsl" || { echo "pic_full_fast_test.sh: generated lost: $needle"; exit 1; }
+done
+grep -qF 'Params.unused2 != 0u ? Params.unused2 : Params.scale' "$sh/onescreen_rest.comp.glsl" || exit 1
+echo "pic_full_fast_test.sh: PASS nx_texel and text_over are the generated shader's text, source_at's pick the same"
+# (4) the wiring
+cdk="$root/port/host/switch/compose2d_deko3d.c"
+gate=$(grep -n '++lever_turn' "$cdk" | head -1 | cut -d: -f1)
+if [ -z "$gate" ] || ! awk -v to="$gate" 'NR > to - 40 && NR < to && /pic_full_fast == 2/' "$cdk" | grep -q .; then
+    echo "pic_full_fast_test.sh: pic_full_fast == 2 is not in the ++lever_turn gate (the ab turn never advances)"
+    exit 1
+fi
+if ! grep -q 'khdays_onescreen_nx_pfull_log(khdays_pic_fast_ab_says(khdays_switch_pic_full_fast_on()))' "$cdk"; then
+    echo "pic_full_fast_test.sh: the ab block does not label the window that just ran"
+    exit 1
+fi
+hdr="$root/port/host/switch/include/switch_sys.h"
+prof="$root/port/host/switch/profile_switch.c"
+last=$(awk '/^typedef struct/ { n = 0 } /^    int [a-z_0-9]+;/ { split($2, a, ";"); last = a[1] } /^} KhdaysSwitchSettings;/ { print last }' "$hdr")
+if [ "$last" != "pic_full_fast" ]; then
+    echo "pic_full_fast_test.sh: pic_full_fast is not the last field of KhdaysSwitchSettings (it is '$last')"
+    exit 1
+fi
+if ! grep -B1 '^};' "$prof" | grep -q 'pic_full_fast:'; then
+    # the initializer's last line must be this setting's
+    ini=$(grep -n 'pic_full_fast: ' "$prof" | head -1 | cut -d: -f1)
+    nxt=$(awk -v n="$ini" 'NR == n + 1' "$prof")
+    if [ "$nxt" != "};" ]; then
+        echo "pic_full_fast_test.sh: pic_full_fast is not the initializer's last entry"
+        exit 1
+    fi
+fi
+grep -q '"pic_full_fast = off' "$prof" || { echo "pic_full_fast_test.sh: no settings.ini template line"; exit 1; }
+grep -q 'settings.pic_full_fast == 2 ? "ab"' "$prof" || { echo "pic_full_fast_test.sh: no settings log line"; exit 1; }
+echo "pic_full_fast_test.sh: PASS the ab gate, the just-ran label, the setting's place and log lines"

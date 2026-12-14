@@ -482,6 +482,11 @@ typedef struct {
     int unpack_cache_mb;  /* unpack_cache's byte budget in MB (inputs + outputs kept; LRU), 1..512 */
     int dump_graphics;    /* dump_graphics (TEXDUMP): every DS texture the 3D shows written once as a PNG under
                              saves/dump/graphics (textures.c's dump, the PC's "Dump graphics"); 0: off */
+    int picture_fast;     /* picture_fast (PICFAST): 1: the picture's lean, walk and slim-rest tiles drawn by the
+                             _na variants of their shaders (the 3D's attribute texel read only when edge marking
+                             or fog is on: the same picture), and the picture's per-bucket GPU times logged;
+                             2 (ab): on and off in turn with the ab turn, each window in the picture_fast line
+                             (the window that just ran); 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

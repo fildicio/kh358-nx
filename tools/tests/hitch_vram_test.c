@@ -27,7 +27,7 @@ typedef uint32_t u32;
     const u8 *p##khdays_vram_bank(int); \
     int p##khdays_vram_is_dirty(int, int); \
     void p##khdays_vram_mark_range_dirty(u32, u32); \
-    void p##khdays_vram_remap_stats(unsigned long long[12], int); \
+    void p##khdays_vram_remap_stats(unsigned long long[13], int); \
     void p##khdays_vram_materialise_all(void); \
     int p##remaps(void); \
     const u8 *p##store_bytes(void); \
@@ -62,6 +62,13 @@ static unsigned long long loc(const u8 *p, const u8 *win, const u8 *store)
 }
 
 static int fails;
+static void expect(int step, const char *what, const void *got, const void *want, u32 len)
+{
+    if (memcmp(got, want, len) != 0) {
+        printf("FAIL step %d: %s\n", step, what);
+        ++fails;
+    }
+}
 static int in_window(const u8 *p, const u8 *win)
 {
     return p >= win && p < win + WINSIZE;
@@ -185,7 +192,7 @@ int main(int argc, char **argv)
     const int seeds = argc > 1 ? atoi(argv[1]) : 6;
     const int steps = argc > 2 ? atoi(argv[2]) : 1500;
     const int trips = argc > 3 ? atoi(argv[3]) : 5000;
-    unsigned long long total_new[12];
+    unsigned long long total_new[13];
     memset(total_new, 0, sizeof(total_new));
     for (int seed = 1; seed <= seeds && fails == 0; ++seed) {
         setup((u32)seed);
@@ -216,16 +223,16 @@ int main(int argc, char **argv)
             }
             check(step, full);
         }
-        unsigned long long sn[12];
+        unsigned long long sn[13];
         new_khdays_vram_remap_stats(sn, 1);
-        for (int i = 0; i < 12; ++i) {
+        for (int i = 0; i < 13; ++i) {
             total_new[i] += sn[i];
         }
         teardown();
     }
     /* the real pattern: banks A-D and E-G sit in texture / palette slots; a texture upload maps one to
      * the LCDC, writes it, and maps it back, thousands of times; a renderer reads every so often */
-    unsigned long long old_stats[12], new_stats[12];
+    unsigned long long old_stats[13], new_stats[13];
     if (fails == 0) {
         setup(99);
         for (int bank = 0; bank < 7; ++bank) {
@@ -257,6 +264,62 @@ int main(int argc, char **argv)
                "lazy %llu MB (%llu parked round trips, materialised %llu overlap + %llu moved)\n",
                trips, 2 * trips, (old_stats[2] + old_stats[3] + old_stats[4]) >> 20, new_stats[11] >> 20, new_stats[7],
                new_stats[8], new_stats[9]);
+        teardown();
+    }
+    /* the cutscene fade (sd-1215/run57, hitch_vram on: black): a palette bank parked in its LCDC window is
+     * written by the CPU while parked (the fade writes the palette back with no VRAMCNT change around it).
+     * Hardware drops such a write -- no bank is in that window -- so the bank must keep the bytes it parked
+     * with, and the window is put back from them only on the way home */
+    if (fails == 0) {
+        u8 parked_bytes[512], stray[512];
+        unsigned long long sn[13];
+        memset(sn, 0, sizeof(sn));
+        setup(4242);
+        cnt_write(4, 0x83); /* bank E in the TEXPAL slot (mst 3) */
+        control();
+        cnt_write(4, 0x80); /* the upload maps it to the LCDC */
+        control();
+        game_write(4, 0, (u32)sizeof(parked_bytes)); /* the palette, written while mapped */
+        const u32 home = (u32)(ref_khdays_vram_bank(4) - ref_khdays_window);
+        memcpy(parked_bytes, ref_khdays_window + home, sizeof(parked_bytes));
+        cnt_write(4, 0x83); /* back to the TEXPAL slot: parked now */
+        control();
+        check(-20, 0);
+        expect(-20, "the bank holds the uploaded palette once parked", new_khdays_vram_bank(4), parked_bytes,
+               (u32)sizeof(parked_bytes));
+        /* the fade's restore: CPU writes to the old window while the bank sits in the palette slot */
+        for (u32 i = 0; i < sizeof(stray); ++i) {
+            stray[i] = (u8)rnd();
+            ref_khdays_window[home + i] = stray[i];
+            new_khdays_window[home + i] = stray[i];
+            eag_khdays_window[home + i] = stray[i];
+        }
+        check(-21, 0);
+        expect(-21, "writes to a parked bank's window are dropped (bank)", new_khdays_vram_bank(4), parked_bytes,
+               (u32)sizeof(parked_bytes));
+        expect(-21, "writes to a parked bank's window are dropped (renderer view)",
+               new_khdays_vram_pages()->page[KHDAYS_AREA_TEXPAL][0], parked_bytes, (u32)sizeof(parked_bytes));
+        cnt_write(4, 0x80); /* the bank returns to its window */
+        control();
+        check(-22, 0);
+        expect(-22, "the window is restored from store on the way home", new_khdays_window + home, parked_bytes,
+               (u32)sizeof(parked_bytes));
+        expect(-22, "the bank still holds the palette", new_khdays_vram_bank(4), parked_bytes,
+               (u32)sizeof(parked_bytes));
+        cnt_write(4, 0x83); /* and to the texture palette again */
+        control();
+        new_khdays_vram_materialise_all();
+        check(-23, 1);
+        new_khdays_vram_remap_stats(sn, 0);
+        if (sn[12] < sizeof(parked_bytes)) {
+            printf("FAIL: the dropped parked-window writes were not counted (%llu bytes)\n", sn[12]);
+            ++fails;
+        }
+        if (fails == 0) {
+            printf("hitch_vram_test: parked-window write dropped as hardware does (%llu bytes restored on the "
+                   "way home); the bank kept its palette\n",
+                   sn[12]);
+        }
         teardown();
     }
     if (fails != 0) {

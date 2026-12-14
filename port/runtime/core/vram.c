@@ -7,17 +7,22 @@
  * LAZY VRAM (hitch_vram on). The game maps a bank to a texture or palette slot (no ARM9 window) and back
  * to the LCDC around every texture upload, thousands of times a minute; saving, clearing and loading the
  * whole bank each time is ~500 MB of copying. So a bank that leaves a CPU window for a place with no
- * window is "parked": its bytes stay in the old window and bank_memory() keeps returning that window.
- * Coming back to the same window copies nothing. The bytes are only moved (saved to store, the window
- * cleared) when the window is needed: another bank is mapped over a byte of it, the bank is mapped to a
- * different window, or hitch_vram goes off (khdays_vram_materialise_all). INVARIANT: a parked window
- * shares no byte with any mapped or parked window of another bank; a window that is neither mapped nor
- * parked reads zero; `store` holds a bank's bytes only while it is neither mapped nor parked.
- * THE ONE DIFFERENCE from the eager code (and from hardware, where an unmapped window reads 0 and ignores
- * writes): while parked, an ARM9 read of that window sees the bank's bytes and a write changes the
- * bank. NitroSDK does not touch an unmapped LCDC/BG/OBJ window, so the game does not do this (assumed,
- * not proven); every port reader goes through khdays_vram_bank()/khdays_vram_pages(), which return the
- * parked window. */
+ * window is "parked": its bytes are saved to `store` once (the window kept, not cleared) and the window is
+ * left as the bank's fast way home. bank_memory() returns `store` while the bank is parked, so a store to
+ * that window is dropped -- as on hardware, where no bank is mapped there and writes go nowhere (the
+ * cutscene fades write a palette window with no VRAMCNT change around it; keeping the parked window live
+ * fed their darkened bytes back into the bank and blacked out the 3D, sd-1215/run57). Coming back to the
+ * same window compares it with `store` and copies nothing when they match (the common case); when they do
+ * not, the window was written while the bank was parked and is restored from `store`, the write not
+ * counted. The bytes are only moved (saved to store, the window cleared) when the window is needed:
+ * another bank is mapped over a byte of it, the bank is mapped to a different window, or hitch_vram goes
+ * off (khdays_vram_materialise_all). INVARIANT: a parked window shares no byte with any mapped or parked
+ * window of another bank; a window that is neither mapped nor parked reads zero; `store` holds the bytes
+ * of every bank that is not mapped to a window (parked banks included, since the park saves them there).
+ * THE ONE DIFFERENCE from hardware left: an ARM9 read of a parked window sees the bank's kept copy instead
+ * of open bus. NitroSDK does not read an unmapped LCDC/BG/OBJ window, so the game does not do this
+ * (assumed); every port reader goes through khdays_vram_bank()/khdays_vram_pages(), which return `store`
+ * for a parked bank. */
 #include "vram.h"
 #include "io.h"
 #include "window.h"
@@ -36,9 +41,10 @@ volatile int khdays_hitch_vram_on;
  * bytes saved to store / cleared / loaded, bytes the hitch_vram path left out, nanoseconds spent. */
 static void rebuild_pages(void);
 static unsigned long long stat_remaps, stat_banks, stat_saved, stat_cleared, stat_loaded, stat_skipped, stat_ns;
-/* lazy VRAM: round trips that copied nothing, parked banks materialised (a mapping over their window / a
- * move to another window / hitch_vram turned off) */
-static unsigned long long stat_trips, stat_mat_overlap, stat_mat_move, stat_mat_flip;
+/* lazy VRAM: round trips home (the park's save is the only copy), parked banks materialised (a mapping
+ * over their window / a move to another window / hitch_vram turned off), and writes to a parked window
+ * dropped (the window restored from store on the way home) */
+static unsigned long long stat_trips, stat_mat_overlap, stat_mat_move, stat_mat_flip, stat_parked_writes_dropped;
 
 static unsigned long long now_ns(void)
 {
@@ -47,13 +53,14 @@ static unsigned long long now_ns(void)
     return (unsigned long long)ts.tv_sec * 1000000000ull + (unsigned long long)ts.tv_nsec;
 }
 
-void khdays_vram_remap_stats(unsigned long long out[12], int reset)
+void khdays_vram_remap_stats(unsigned long long out[13], int reset)
 {
     out[7] = stat_trips;
     out[8] = stat_mat_overlap;
     out[9] = stat_mat_move;
     out[10] = stat_mat_flip;
-    out[11] = stat_saved + stat_cleared + stat_loaded; /* bytes actually copied or cleared */
+    out[11] = stat_saved + stat_cleared + stat_loaded + stat_parked_writes_dropped; /* bytes copied or cleared */
+    out[12] = stat_parked_writes_dropped;
     out[0] = stat_remaps;
     out[1] = stat_banks;
     out[2] = stat_saved;
@@ -63,7 +70,7 @@ void khdays_vram_remap_stats(unsigned long long out[12], int reset)
     out[6] = stat_ns;
     if (reset) {
         stat_remaps = stat_banks = stat_saved = stat_cleared = stat_loaded = stat_skipped = stat_ns = 0;
-        stat_trips = stat_mat_overlap = stat_mat_move = stat_mat_flip = 0;
+        stat_trips = stat_mat_overlap = stat_mat_move = stat_mat_flip = stat_parked_writes_dropped = 0;
     }
 }
 
@@ -173,7 +180,9 @@ static u32 home_cpu(int bank)
 static u8 *bank_memory(int bank)
 {
     const u32 home = home_cpu(bank);
-    return home != 0 ? (u8 *)KHDAYS_W(home) : store + khdays_vram_bank_offset[bank];
+    /* a parked bank's bytes are store's (saved at the park): its window is only a kept copy, and stores to
+     * it while the bank is parked must not reach the bank, as on hardware */
+    return home != 0 && parked[bank] == 0 ? (u8 *)KHDAYS_W(home) : store + khdays_vram_bank_offset[bank];
 }
 
 static void rebuild_pages(void)
@@ -209,7 +218,8 @@ static int windows_overlap(int a, u32 pa, int b, u32 pb)
     return pa != 0 && pb != 0 && pa < pb + khdays_vram_bank_size[b] && pb < pa + khdays_vram_bank_size[a];
 }
 
-/* Save every parked bank to store and clear its window: the state the eager code is in. */
+/* Clear every parked bank's window: the state the eager code is in. The bytes are already in `store` since
+ * the park, so nothing is saved here -- a write to the window while the bank was parked never counted. */
 void khdays_vram_materialise_all(void)
 {
     int any = 0;
@@ -217,10 +227,7 @@ void khdays_vram_materialise_all(void)
         if (parked[bank] == 0) {
             continue;
         }
-        memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(parked[bank]),
-               khdays_vram_bank_size[bank]);
         memset((void *)KHDAYS_W(parked[bank]), 0, khdays_vram_bank_size[bank]);
-        stat_saved += khdays_vram_bank_size[bank];
         stat_cleared += khdays_vram_bank_size[bank];
         parked[bank] = 0;
         ++stat_mat_flip;
@@ -323,10 +330,23 @@ void khdays_vram_control_written(void)
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
-        if ((moved & (1u << bank)) && way[bank] == WAY_GENERAL && home_cpu(bank) != 0) {
-            memcpy(store + khdays_vram_bank_offset[bank], (const void *)KHDAYS_W(home_cpu(bank)),
-                   khdays_vram_bank_size[bank]);
-            stat_saved += khdays_vram_bank_size[bank];
+        if (!(moved & (1u << bank))) {
+            continue;
+        }
+        const u32 size = khdays_vram_bank_size[bank], offset = khdays_vram_bank_offset[bank];
+        if (parked[bank] != 0) {
+            /* the bytes went to `store` when the bank parked (the branch below), so a store to the window
+             * while it was parked changed nothing of the bank. A bank returning to its own window puts the
+             * window back from `store`, but only when something did write it */
+            if (way[bank] == WAY_STAY && memcmp((const void *)KHDAYS_W(home_cpu(bank)), store + offset, size) != 0) {
+                memcpy((void *)KHDAYS_W(home_cpu(bank)), store + offset, size);
+                stat_parked_writes_dropped += size;
+            }
+        } else if ((way[bank] == WAY_GENERAL || way[bank] == WAY_PARK) && home_cpu(bank) != 0) {
+            /* saved to store: the general move clears and reloads around it, a park leaves the window as
+             * the bank's fast way home (bank_memory() reads `store` from now on) */
+            memcpy(store + offset, (const void *)KHDAYS_W(home_cpu(bank)), size);
+            stat_saved += size;
         }
     }
     for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {

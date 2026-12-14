@@ -30,10 +30,10 @@
 
 #ifdef BASE_FILE /* the file before the lever has no flag and no census: the test still names them */
 volatile int khdays_hitch_vram_on;
-void khdays_vram_remap_stats(unsigned long long out[12], int reset)
+void khdays_vram_remap_stats(unsigned long long out[13], int reset)
 {
     (void)reset;
-    memset(out, 0, 12 * sizeof(out[0]));
+    memset(out, 0, 13 * sizeof(out[0]));
 }
 void khdays_vram_materialise_all(void) {}
 #endif

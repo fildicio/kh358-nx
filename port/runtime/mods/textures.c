@@ -7,6 +7,7 @@
 #include "../../gfx/character_shadow.h"
 #include "../../gfx/mips.h" /* khdays_bc_words: a .kbc's blocks' words */
 #include "kbc_adapt.h"
+#include "replacement_vet.h"
 #include "names.h"
 #include "../core/origin.h"
 #include "../core/rom.h"
@@ -137,7 +138,36 @@ typedef struct Seen {
     u32 changes[2];  /* and their change counts then */
     int hd;          /* whether replacements were looked for */
     int replacement; /* the texture drawn instead, or -1 */
+    u32 pal_hash;    /* its palette's bytes when resolved (0: none): a fade rewrites them without a name */
+    u32 good_hash;   /* the palette's bytes when a replacement was last found with its name */
+    int good;        /* and that replacement (-1: none yet) */
+    u32 good_tex;    /* the texture's bank's change count then: the texels must not have been rewritten since */
 } Seen;
+
+/* cutblack2: a hash of the texture's palette bytes now (0: no palette or none to read). A cutscene's fade
+ * darkens the palette VRAM and writes it back by the CPU: nothing names those bytes (origin.c) while it is
+ * dark or after it is restored, yet they are the very bytes the replacement was named by before. */
+static u32 pal_hash(u32 param, u32 pltt)
+{
+    static const u16 bytes[8] = {0, 64, 8, 32, 512, 0, 16, 0};
+    const u32 format = (param >> 26) & 7;
+    const KhdaysVramPages *pages = khdays_vram_pages();
+    const u32 address = pltt * (format == 2 ? 8u : 16u), n = bytes[format];
+    const u8 *at;
+    u32 h = 2166136261u;
+    if (n == 0 || pages == NULL || address / KHDAYS_VRAM_PAGE >= KHDAYS_AREA_MAX_PAGES) {
+        return 0;
+    }
+    at = pages->page[KHDAYS_AREA_TEXPAL][address / KHDAYS_VRAM_PAGE];
+    if (at == NULL || address % KHDAYS_VRAM_PAGE + n > KHDAYS_VRAM_PAGE) {
+        return 0;
+    }
+    at += address % KHDAYS_VRAM_PAGE;
+    for (u32 i = 0; i < n; ++i) {
+        h = (h ^ at[i]) * 16777619u;
+    }
+    return h | 1u; /* never 0 */
+}
 
 /* Whether what `s` was looked up in has changed since (`hd`: hd_on() now). */
 static int stale(const Seen *s, int hd)
@@ -912,6 +942,61 @@ static void dump(const char *name, u32 param, u32 pltt)
 
 /* --- Each list ------------------------------------------------------------------ */
 
+/* cutblack2: the replacement `id` found for `name`, kept unless it is plainly blank (all black, all clear)
+ * where the game's own texture in the slot is not (replacement_vet.h): -1 then, the DS texture is drawn.
+ * Counted and the first few named in the log (the Switch's present log) for the next session. */
+static unsigned pal_restored, pal_changed, re_resolved, lists_seen;
+static unsigned vet_checked, vet_refused_dark, vet_refused_clear;
+static int vet(int id, const char *name, u32 param, u32 pltt)
+{
+    const Replacement *r = entry(id);
+    const KhdaysVramPages *pages = khdays_vram_pages();
+    int width, height, verdict;
+    u32 *ds;
+    if (r == NULL || r->texture.rgba == NULL || (r->texture.info & KHDAYS_REPLACEMENT_ON_DEMAND) == 0u || pages == NULL) {
+        return id;
+    }
+    khdays_tex_size(param, &width, &height);
+    if (width <= 0 || height <= 0 || (size_t)width * (size_t)height > 1024u * 1024u) {
+        return id;
+    }
+    ds = (u32 *)malloc(sizeof(u32) * (size_t)width * (size_t)height);
+    if (ds == NULL) {
+        return id;
+    }
+    khdays_tex_decode(pages, param, pltt, ds);
+    verdict = khdays_vet_replacement((r->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? 1
+                                     : (r->texture.info & KHDAYS_REPLACEMENT_BC3) != 0 ? 3 : 0,
+                                     r->texture.rgba, (u32)r->texture.width, (u32)r->texture.height, ds,
+                                     (u32)(width * height));
+    free(ds);
+    ++vet_checked;
+#ifdef TEXTURES_CUTBLACK2_SABOTAGE
+    verdict = KHDAYS_VET_OK;
+#endif
+    if (verdict == KHDAYS_VET_OK) {
+        return id;
+    }
+    if (verdict == KHDAYS_VET_DARK) {
+        ++vet_refused_dark;
+    } else {
+        ++vet_refused_clear;
+    }
+#ifdef KHDAYS_SWITCH
+    if (vet_refused_dark + vet_refused_clear <= 24u) {
+        log_present("textures: refused %s (%dx%d, %s): %s where the game's own texture (%dx%d, param %08x) is lit; "
+                    "the game's is drawn (%u checked, %u black, %u clear so far)",
+                    name, r->texture.width, r->texture.height,
+                    (r->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? "BC1" : (r->texture.info & KHDAYS_REPLACEMENT_BC3) != 0 ? "BC3" : "RGBA8",
+                    verdict == KHDAYS_VET_DARK ? "all black" : "all clear", width, height, (unsigned)param,
+                    vet_checked, vet_refused_dark, vet_refused_clear);
+    }
+#else
+    (void)name;
+#endif
+    return -1;
+}
+
 void khdays_textures_shown(const KhdaysG3dList *list)
 {
     /* each (texture, palette) once a list: a list's polygons come mostly of a few materials, and nothing
@@ -925,6 +1010,16 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         return;
     }
     const int hd = hd_on();
+#ifdef KHDAYS_SWITCH
+    /* cutblack2's line each 300 lists (~10 s): what the fade-and-restore guard and the blank guard did */
+    if (++lists_seen % 300u == 0u) {
+        log_present("textures: in 300 lists: %u slots re-resolved (%u by a palette's bytes changing, a fade), %u got their "
+                    "replacement back when the palette's bytes did, %u replacements checked, refused %u black + %u clear "
+                    "(so far)",
+                    re_resolved, pal_changed, pal_restored, vet_checked, vet_refused_dark, vet_refused_clear);
+        re_resolved = pal_changed = pal_restored = 0;
+    }
+#endif
     if (++walk == 0) {
         memset(memo, 0, sizeof(memo));
         walk = 1;
@@ -948,16 +1043,43 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         memo[slot].pltt = pltt;
         memo[slot].walk = walk;
         s = seen_find(param, pltt);
-        if (s != NULL && !stale(s, hd)) {
+        const u32 palette = format == 7 || format == 0 ? 0u : pal_hash(param, pltt);
+        if (s != NULL && !stale(s, hd) && s->pal_hash == palette) {
             continue;
         }
         const int reused = s != NULL; /* an entry re-resolved in place, not a new one */
-        if (s == NULL && (s = seen_add(param, pltt)) == NULL) {
-            return;
+        if (reused) {
+            ++re_resolved;
+            pal_changed += s->pal_hash != palette;
+        }
+        if (s == NULL) {
+            if ((s = seen_add(param, pltt)) == NULL) {
+                return;
+            }
+            s->good = -1;
+            s->good_hash = 0;
         }
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
         s->hd = hd;
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
+        if (s->replacement >= 0) {
+            s->replacement = vet(s->replacement, name, param, pltt);
+        }
+        /* a palette fade: while it is dark nothing names the bytes (the game's own texture is drawn, as it
+         * fades); once the very bytes named before are back, so is their replacement, whoever wrote them */
+        if (s->replacement >= 0 && palette != 0u) {
+            s->good = s->replacement;
+            s->good_hash = palette;
+            s->good_tex = s->banks[0] >= 0 ? khdays_origin_bank_changes(s->banks[0]) : 0u;
+        }
+#ifndef TEXTURES_CUTBLACK2_SABOTAGE
+        else if (s->replacement < 0 && palette != 0u && s->good >= 0 && palette == s->good_hash && s->hd && s->banks[0] >= 0 &&
+                 khdays_origin_bank_changes(s->banks[0]) == s->good_tex) {
+            s->replacement = s->good;
+            ++pal_restored;
+        }
+#endif
+        s->pal_hash = palette;
         if (reused) {
             ++seen_epoch; /* mark()'s memo holds answers from before this rewrite of VRAM: drop them */
         }

@@ -1474,6 +1474,7 @@ static double tally_at(const double *v, int n, int p) /* p percent, the sorted v
     return v[i];
 }
 
+int khdays_gpu2d_sprites_window(void); /* compose2d_deko3d.c: SPRITES2D's window (0 off, 1 on, 2 ab off-turn, 3 ab on-turn) */
 static void tally_log(int group)
 {
     static const char *const name[2] = {"the composes ran", "reuse2d skipped a compose"};
@@ -1506,6 +1507,10 @@ static void tally_log(int group)
                 "picture med %.2f p95 %.2f, sum med %.2f p95 %.2f (means %.2f %.2f %.2f %.2f)",
                 name[group], n, med[0], p95[0], med[1], p95[1], med[2], p95[2], med[3], p95[3],
                 m[0], m[1], m[2], m[3]);
+    if (khdays_gpu2d_sprites_window() >= 2) { /* SPRITES2D's with/without time, the ab turns' windows */
+        log_present("gpu2d_sprites ab time: window %s (the turn at this tally), %s: gpu2d mean %.2f ms, sum mean %.2f ms "
+                    "over %d frames", khdays_gpu2d_sprites_window() == 3 ? "on" : "off", name[group], m[0], m[3], n);
+    }
 }
 
 /* SPIKES (13 Dec, the architect's): what makes the slow frames. GPU side (tally): a frame whose three passes sum

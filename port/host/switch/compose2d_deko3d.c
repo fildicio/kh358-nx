@@ -35,6 +35,7 @@
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
+#include "sprite_rects.h" /* SPRITES2D: a sprites-only change's old and new boxes as pure C */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
 #include "raster2d.h"      /* RASTER2D's gpu2d_raster gate (PLAN2's census, asked every frame) */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
@@ -1955,6 +1956,24 @@ static int bg_rect_ok[2]; /* bgpart_prepare's answer this compose: the union's l
 static KhdaysGpu2dDirtyRect bg_rect[2]; /* the union list's bounding box (the step's bookkeeping) */
 static int bg_snap_ok[2];               /* snap[e].bg kept by bgpart_prepare (hd_2d_dirty off): the baseline */
 
+/* SPRITES2D (gpu2d_sprites): a compose whose only change is the sprites' description words
+ * (sprite_rects.h's trigger) composes only the changed sprites' old and new boxes beside the quads'
+ * rectangles. ab: on in odd 300-frame turns (lever_turn's bit 0), the whole compose in the even ones. */
+static int gpu2d_sprites_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu2d_sprites;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+int khdays_gpu2d_sprites_window(void) /* the tally line's label (onescreen_switch.c): 0 off, 1 on, 2 ab off-turn, 3 ab on-turn */
+{
+    const int setting = khdays_switch_settings()->gpu2d_sprites;
+    return setting == 2 ? 2 + (int)(lever_turn & 1u) : setting;
+}
+static int spr_candidate[2]; /* this compose: only the sprites' words changed */
+static int spr_rect_ok[2];   /* sprite_prepare's answer: the union's list is rect_list[e] */
+static KhdaysGpu2dDirtyRect spr_rect[2];
+static uint32_t spr_of, spr_partial, spr_dots, spr_leak; /* the ab line's, this window's */
+
 /* the BG memory's changed 32-byte units between the compose before's snapshot (snap[e].bg) and this
  * package's -- step 0's "how much of the BG changes", the pages whose versions moved alone walked */
 static uint64_t bg_changed_units(const KhdaysFramePackage *p, int e)
@@ -2661,6 +2680,81 @@ keep:
     return bg_rect_ok[e];
 }
 
+/* SPRITES2D: the sprites-only compose's rect list -- the quads' rectangles (this frame's and the compose
+ * before's, as bgpart_prepare) and the changed sprites' old and new boxes (sprite_rects.h). Declines keep
+ * the whole compose: engine B's window mode, the pictures' count moved, a mosaic, no shown sprite changed,
+ * too many quads or the union's area over 60% of the screen. Returns spr_rect_ok[e]. */
+static int sprite_prepare(int e, uint32_t bytes)
+{
+    static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
+    static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
+    static KhdaysSpriteRect sr[PARTIAL2D_RECTS];
+    const uint32_t *const d = (const uint32_t *)built;
+    const uint32_t *const nr = (const uint32_t *)(built + DESC_BYTES);
+    const uint32_t count = d[KD_ELEMENTS];
+    const uint32_t now_quads = quads_made[e] + bands_made[e];
+    uint32_t quads_n, sn = 0, budget;
+    uint64_t area_sum = 0;
+    spr_rect_ok[e] = 0;
+    use_rects[e] = 0;
+    rect_n[e] = 0;
+    if (!spr_candidate[e] || !gpu2d_sprites_on() || !made[e].valid || (e == 1 && b_win_ok) ||
+        made[e].hd_entries != khdays_hd_nx_entries()) {
+        return 0;
+    }
+    if (count > GPU2D_DIRTY_ELS || now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
+        return 0;
+    }
+    for (uint32_t k = 0; k < count; ++k) { /* the elements do not change (the tail compared equal) */
+        now[k].image = nr[k * KE_WORDS + KE_IMAGE];
+        now[k].fills = khdays_hd_nx_fills(nr[k * KE_WORDS + KE_IMAGE]);
+        memcpy(&now[k].x, &nr[k * KE_WORDS + KE_X], 4 * sizeof(float));
+        was[k] = now[k];
+    }
+    quads_rects_read((const uint32_t *)built, now_quads, quads);
+    quads_n = now_quads + quads_prev_n[e];
+    memcpy(quads + now_quads, quads_prev[e], quads_prev_n[e] * sizeof(quads[0]));
+    if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, 0, rect_list[e], PARTIAL2D_RECTS,
+                                 &rect_n[e]) != 0) {
+        rect_n[e] = 0;
+        return 0;
+    }
+    budget = PARTIAL2D_RECTS - rect_n[e];
+    if (budget == 0u ||
+        khdays_sprite_rects((const uint32_t *)made[e].desc, (const uint32_t *)built, bytes / 4u, sr, budget,
+                            &sn) != SPRITE_RECTS_OK) {
+        rect_n[e] = 0;
+        return 0;
+    }
+    for (uint32_t k = 0; k < sn; ++k) {
+        KhdaysGpu2dDirtyRect *const rq = &rect_list[e][rect_n[e] + k];
+        rq->x0 = sr[k].x0;
+        rq->y0 = sr[k].y0;
+        rq->x1 = sr[k].x1;
+        rq->y1 = sr[k].y1;
+    }
+    rect_n[e] += sn;
+    for (uint32_t k = 0; k < rect_n[e]; ++k) {
+        area_sum += (uint64_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                    (uint64_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+    }
+    if (area_sum * 10u >= 6u * 256u * 192u) {
+        rect_n[e] = 0; /* over 60%: the whole screen */
+        return 0;
+    }
+    spr_rect[e] = rect_list[e][0];
+    for (uint32_t k = 1; k < rect_n[e]; ++k) {
+        const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+        if (rq->x0 < spr_rect[e].x0) spr_rect[e].x0 = rq->x0;
+        if (rq->y0 < spr_rect[e].y0) spr_rect[e].y0 = rq->y0;
+        if (rq->x1 > spr_rect[e].x1) spr_rect[e].x1 = rq->x1;
+        if (rq->y1 > spr_rect[e].y1) spr_rect[e].y1 = rq->y1;
+    }
+    use_rects[e] = 1;
+    spr_rect_ok[e] = 1;
+    return 1;
+}
+
 /* --- gpu2d_scroll: a scroll-only change shifted into place, its strips composed ------------------------------- *
  * Kept apart from hd_2d_dirty's own functions so the two levers merge cleanly: the finer census (what a
  * compose's change is, scroll-only vs the map/char pages), the plan's state, and its dispatch's pieces
@@ -2895,6 +2989,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 bg_why_not[e] = bv.why_not;
                 bg_candidate[e] = bv.candidate && !(e == 1 && b_win_ok);
             }
+            spr_candidate[e] = khdays_sprites_candidate(fail_mask, 1u << WHY_DESC_SPRITES, p->situation.tutorial,
+                                                        p->situation.movie) && !(e == 1 && b_win_ok);
             dispatch |= 1u << e;
             *current |= 1u << e;
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
@@ -2904,6 +3000,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             rect_n[e] = 0;
             if (khdays_switch_settings()->gpu2d_bgpart != 0) {
                 bgpart_prepare(p, e, desc_bytes[e]); /* before dirty_prepare: the same snapshot's `was` */
+            }
+            spr_rect_ok[e] = 0;
+            if (khdays_switch_settings()->gpu2d_sprites != 0) {
+                sprite_prepare(e, desc_bytes[e]); /* made[e] is still the compose before's here */
             }
             if (dirty_on()) {
                 dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
@@ -3386,7 +3486,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             const int clean_soft =
                 !gl_done[e] && nx.dump == NULL &&
                 (text || quads_made[e] == 0u ||
-                 ((gpu2d_partial_on() || gpu2d_bgpart_on()) && use_rects[e]));
+                 ((gpu2d_partial_on() || gpu2d_bgpart_on() || gpu2d_sprites_on()) && use_rects[e]));
             const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
@@ -3449,6 +3549,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y0 = bg_rect[e].y0;
                     dirty_rect[e].x1 = bg_rect[e].x1;
                     dirty_rect[e].y1 = bg_rect[e].y1;
+                }
+                /* SPRITES2D: a sprites-only change composes only its rect list (sprite_prepare's), under
+                 * the same step plan (a true whole every KHDAYS_DIRTY2D_FULL_EVERY'th). The lever is
+                 * re-read here as the others' are (the 18:07 leak lesson) */
+                const int spr_ok =
+                    spr_candidate[e] && gpu2d_sprites_on() && spr_rect_ok[e] && !refresh_due && !use_scroll[e] &&
+                    clean && !band_used[e] && !idle[e] && !win_force;
+                if (spr_ok) {
+                    dirty_why[e] = DIRTY2D_PART;
+                    dirty_rect[e].x0 = spr_rect[e].x0;
+                    dirty_rect[e].y0 = spr_rect[e].y0;
+                    dirty_rect[e].x1 = spr_rect[e].x1;
+                    dirty_rect[e].y1 = spr_rect[e].y1;
                 }
                 /* PARTIAL2D step 0's census: a pictures-only compose (hd_candidate) that no bounded
                  * partial served, each standing reason counted (a compose may stand refused for
@@ -3513,7 +3626,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y1 = dirty3d.y1;
                 }
                 const KhdaysDirty2dStep step = {clean || gpu3d_ok, khdays_switch_settings()->hd_2d_reuse,
-                                                (dirty_on() || gpu_ok || bg_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
+                                                (dirty_on() || gpu_ok || bg_ok || spr_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
                                                 band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
@@ -3654,6 +3767,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                             bg_dots += cov;
                         } else {
                             ++bg_leak;
+                        }
+                    }
+                }
+                if (spr_candidate[e]) {
+                    ++spr_of;
+                    if (use_dirty[e] && use_rects[e] && !use_scroll[e] && spr_rect_ok[e]) {
+                        uint32_t cov = 0;
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            cov += (uint32_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                                   (uint32_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+                        }
+                        if (gpu2d_sprites_on()) {
+                            ++spr_partial;
+                            spr_dots += cov;
+                        } else {
+                            ++spr_leak;
                         }
                     }
                 }
@@ -4918,6 +5047,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->load_freeze == 2 || /* LOAD_FREEZE: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
+                khdays_switch_settings()->gpu2d_sprites == 2 || /* and for SPRITES2D's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
                 khdays_switch_settings()->hitch_io == 2 ||      /* and for HITCH_IO's (the ab-lever lesson) */
@@ -5235,6 +5365,17 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                              : 0.0,
                             bg_leak);
             }
+            if (khdays_switch_settings()->gpu2d_sprites == 2) {
+                /* SPRITES2D: after the flip, so it names the window that just ran; the 2D time of each
+                 * window is the `gpu2d_sprites ab time` line beside the gpu frame line (onescreen_switch.c) */
+                log_present("gpu2d_sprites ab: %s, bounded %u of %u composes changed the sprites alone, "
+                            "mean rect %.0f%% of screen, leaked %u",
+                            gpu2d_sprites_on() ? "off" : "on", spr_partial, spr_of,
+                            spr_partial != 0u ? 100.0 * (double)spr_dots / (double)spr_partial / (double)(W * H)
+                                              : 0.0,
+                            spr_leak);
+            }
+            spr_of = spr_partial = spr_dots = spr_leak = 0;
             if (khdays_switch_settings()->gpu2d_shown == 2) {
                 /* ONESCREEN: after the flip, so it names the window that just ran (gpu2d_bgpart's idiom) */
                 log_present("gpu2d_shown ab: %s (the window that just ran), engine B bounded %u, whole %u, mean "

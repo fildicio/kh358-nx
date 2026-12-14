@@ -499,6 +499,12 @@ typedef struct {
                              name); ab: read ahead in one 300-frame window and read on demand in the next
                              (lever_turn's bit 0), the window's mode in the log's load_freeze line; 1: on; 0: as
                              before (every load reads the bytes it asks for) */
+    int gpu2d_sprites;   /* gpu2d_sprites (SPRITES2D): a compose whose only change is the sprites' description
+                             words (engine_same's fail mask exactly the sprite-words class: no page, picture, 3D,
+                             layer, window or element moved) composes only the changed sprites' old and new boxes
+                             (rounded out to 8-dot groups, with the quads' rectangles), not the whole screen; ab: on
+                             and off in turn every 300 frames (lever_turn's bit 0), the log's gpu2d_sprites ab line
+                             with each window's mean 2D time; 1: on; 0: as before (the whole compose) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -418,6 +418,7 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *p = &list->polys[i];
         float xmin = 1e9f, xmax = -1e9f;
+        float ymin = p->ymin, ymax = p->ymax; /* TILEMARGIN: widened by the vertices' own y below */
         int tx0, tx1, ty0, ty1;
         box[i][0] = 1;
         box[i][1] = 0; /* empty */
@@ -425,14 +426,19 @@ static uint32_t build_tiles(const KhdaysG3dList *list, int tiles_x, int first, i
             continue;
         }
         for (int k = 0; k < p->count; ++k) {
-            const float x = list->verts[p->first + k].x;
+            const float x = list->verts[p->first + k].x, y = list->verts[p->first + k].y;
             xmin = x < xmin ? x : xmin;
             xmax = x > xmax ? x : xmax;
+            ymin = y < ymin ? y : ymin;
+            ymax = y > ymax ? y : ymax;
         }
-        tx0 = (int)floorf((xmin - 1.0f) / TILE);
-        tx1 = (int)floorf((xmax + 1.0f) / TILE);
-        ty0 = (int)floorf((p->ymin - 1.0f) / TILE);
-        ty1 = (int)floorf((p->ymax + 1.0f) / TILE);
+        /* TILEMARGIN (ChaconMoon's khdays-port-uwp fix, 5 Nov): a 2-dot margin and the vertices' own y range, so
+         * a polygon whose edge pixels fall in a tile just past its rounded box is listed there too (never fewer
+         * tiles than before: a tile may list a polygon that misses it, which only costs its test) */
+        tx0 = (int)floorf((xmin - 2.0f) / TILE);
+        tx1 = (int)floorf((xmax + 2.0f) / TILE);
+        ty0 = (int)floorf((ymin - 2.0f) / TILE);
+        ty1 = (int)floorf((ymax + 2.0f) / TILE);
         tx0 = tx0 < 0 ? 0 : tx0;
         ty0 = ty0 < 0 ? 0 : ty0;
         tx1 = tx1 > tiles_x - 1 ? tiles_x - 1 : tx1;

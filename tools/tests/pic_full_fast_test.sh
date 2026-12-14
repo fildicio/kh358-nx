@@ -78,19 +78,13 @@ if ! grep -q 'khdays_onescreen_nx_pfull_log(khdays_pic_fast_ab_says(khdays_switc
 fi
 hdr="$root/port/host/switch/include/switch_sys.h"
 prof="$root/port/host/switch/profile_switch.c"
-last=$(awk '/^typedef struct/ { n = 0 } /^    int [a-z_0-9]+;/ { split($2, a, ";"); last = a[1] } /^} KhdaysSwitchSettings;/ { print last }' "$hdr")
-if [ "$last" != "pic_full_fast" ]; then
-    echo "pic_full_fast_test.sh: pic_full_fast is not the last field of KhdaysSwitchSettings (it is '$last')"
+# the setting's place: its distance from the end is the same in the struct and in the initializer
+# (fields appended later may follow it, the two lists stay in step)
+sfrom=$(awk '/^    int [a-z_0-9]+;/ { split($2, a, ";"); f[++n] = a[1] } /^} KhdaysSwitchSettings;/ { for (i = n; i > 0; --i) if (f[i] == "pic_full_fast") { print n - i; exit } }' "$hdr")
+ifrom=$(awk '/settings = \{/ { on = 1 } on && /^    [0-9-]+, *\/\* [a-z_0-9]+:/ { s = $0; sub(/^.*\/\* /, "", s); sub(/:.*/, "", s); f[++n] = s } on && /^};/ { for (i = n; i > 0; --i) if (f[i] == "pic_full_fast") { print n - i; exit } exit }' "$prof")
+if [ -z "$sfrom" ] || [ "$sfrom" != "$ifrom" ]; then
+    echo "pic_full_fast_test.sh: pic_full_fast's place differs: struct $sfrom from the end, initializer $ifrom"
     exit 1
-fi
-if ! grep -B1 '^};' "$prof" | grep -q 'pic_full_fast:'; then
-    # the initializer's last line must be this setting's
-    ini=$(grep -n 'pic_full_fast: ' "$prof" | head -1 | cut -d: -f1)
-    nxt=$(awk -v n="$ini" 'NR == n + 1' "$prof")
-    if [ "$nxt" != "};" ]; then
-        echo "pic_full_fast_test.sh: pic_full_fast is not the initializer's last entry"
-        exit 1
-    fi
 fi
 grep -q '"pic_full_fast = off' "$prof" || { echo "pic_full_fast_test.sh: no settings.ini template line"; exit 1; }
 grep -q 'settings.pic_full_fast == 2 ? "ab"' "$prof" || { echo "pic_full_fast_test.sh: no settings log line"; exit 1; }

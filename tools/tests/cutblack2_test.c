@@ -159,6 +159,8 @@ int main(void)
     for (int i = 0; i < 64; ++i)
         g_pal[i] = (unsigned char)(0x40 + i); /* the palette's bytes */
     g_ds_lit = 1;
+    for (int i = 0; i < 0x4000; ++i)
+        g_vram[i] = (unsigned char)(i * 7 + 3); /* the texture's texels: varied, as a real texture's */
 
     /* a lit world texture, its palette named: the HD replacement */
     const int first = replacement_of(POLY_TEX);
@@ -198,6 +200,16 @@ int main(void)
     ++g_changes;
     CHECK(replacement_of(POLY_TEX) == -1);
     g_vram[5] ^= 0xa5;
+    /* cutblack4 (run55): the texels unreadable at the cut (VRAM mapped to the CPU: one byte throughout), then
+     * back, the palette unchanged since: the nameless slot re-resolved again finds it by content */
+    unsigned char saved[64];
+    memcpy(saved, g_vram, sizeof(saved));
+    memset(g_vram, 0, sizeof(saved));
+    ++g_changes;
+    CHECK(replacement_of(POLY_TEX) == -1); /* nothing to know it by while unreadable */
+    memcpy(g_vram, saved, sizeof(saved));
+    ++g_changes;
+    CHECK(replacement_of(POLY_TEX) == first); /* readable again, still no name: the same texels, the same art */
     g_noname = 0;
     for (int i = 0; i < 64; ++i)
         g_pal[i] = (unsigned char)(0x40 + i);

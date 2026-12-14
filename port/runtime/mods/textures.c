@@ -185,10 +185,62 @@ static u32 tex_hash(u32 param)
         return 0;
     }
     const u32 step = size > 1024u ? size / 1024u : 1u;
+    const u8 first = khdays_tex8(pages, address);
+    int varied = 0;
     for (u32 i = 0; i < size; i += step) {
-        hash = (hash ^ khdays_tex8(pages, address + i)) * 16777619u;
+        const u8 b = khdays_tex8(pages, address + i);
+        varied |= b != first;
+        hash = (hash ^ b) * 16777619u;
     }
-    return hash | 1u;
+    /* one byte throughout (unmapped or cleared VRAM, a flat texture): no identity to match by */
+    return varied ? ((hash ^ (param & 0x3ff00000u)) | 1u) : 0u;
+}
+
+/* cutblack4: the replacements found by name, by their texels' content (tex_hash, which folds in the size and
+ * format). A cutscene's cut leaves world textures with no name at all (the fade's CPU palette, VRAM mapped to the
+ * CPU and back, textures copied again from RAM: hardware run55), after the fade too; a slot with no name whose
+ * texels are those of a texture that earned a replacement by name is that texture. Open addressing, 8192 slots;
+ * a hash seen with two different replacements is marked unusable (-2). */
+#define CONTENT_SLOTS 8192u
+static struct {
+    u32 hash;
+    int replacement;
+} content[CONTENT_SLOTS];
+
+static void content_put(u32 hash, int replacement)
+{
+    if (hash == 0u || replacement < 0) {
+        return;
+    }
+    for (u32 i = 0, at = hash % CONTENT_SLOTS; i < 64u; ++i, at = (at + 1u) % CONTENT_SLOTS) {
+        if (content[at].hash == 0u) {
+            content[at].hash = hash;
+            content[at].replacement = replacement;
+            return;
+        }
+        if (content[at].hash == hash) {
+            if (content[at].replacement != replacement) {
+                content[at].replacement = -2; /* two textures share it: never guess */
+            }
+            return;
+        }
+    }
+}
+
+static int content_get(u32 hash)
+{
+    if (hash == 0u) {
+        return -1;
+    }
+    for (u32 i = 0, at = hash % CONTENT_SLOTS; i < 64u; ++i, at = (at + 1u) % CONTENT_SLOTS) {
+        if (content[at].hash == 0u) {
+            return -1;
+        }
+        if (content[at].hash == hash) {
+            return content[at].replacement >= 0 ? content[at].replacement : -1;
+        }
+    }
+    return -1;
 }
 
 /* Whether what `s` was looked up in has changed since (`hd`: hd_on() now). */
@@ -1071,7 +1123,11 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         memo[slot].walk = walk;
         s = seen_find(param, pltt);
         const u32 palette = format == 7 || format == 0 ? 0u : pal_hash(param, pltt);
-        if (s != NULL && !stale(s, hd) && s->pal_hash == palette) {
+        /* cutblack4: a nameless slot with no replacement is looked at again every 30 lists (walk), so one left
+         * nameless while its VRAM was unreadable finds its texture by content once readable, even when nothing
+         * else changes after the cut */
+        const int retry = s != NULL && s->hd && !s->named && s->replacement < 0 && walk % 30u == 0u;
+        if (s != NULL && !stale(s, hd) && s->pal_hash == palette && !retry) {
             continue;
         }
         const int reused = s != NULL; /* an entry re-resolved in place, not a new one */
@@ -1107,6 +1163,7 @@ void khdays_textures_shown(const KhdaysG3dList *list)
             if (s->replacement >= 0) {
                 s->good = s->replacement;
                 s->tex_hash = tex_hash(param);
+                content_put(s->tex_hash, s->replacement);
                 snprintf(s->good_name, sizeof(s->good_name), "%s", name);
             }
 #ifndef TEXTURES_CUTBLACK2_SABOTAGE
@@ -1115,13 +1172,15 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                 s->replacement = s->good;
                 ++pal_restored;
             }
-            /* cutblack3 (hardware, run53): the fade's CPU palette leaves the WHOLE name unresolved ("(no name)",
-             * not just its "@<palette>"), so the rule above never fired. The palette changed, no name now, and
-             * the texels are still exactly the ones that earned the replacement: the same texture, kept. */
-            else if (reused && s->good >= 0 && s->hd && !s->named && s->pal_hash != palette && s->tex_hash != 0u &&
-                     tex_hash(param) == s->tex_hash) {
-                s->replacement = s->good;
-                ++pal_restored;
+            /* cutblack4 (hardware run55): a cut leaves the world's textures with no name at all, at the fade and
+             * after it ("(no name)", palette changed or the same); a nameless slot whose texels are a texture
+             * that earned a replacement by name takes it (content_get: never a hash two textures share) */
+            else if (s->hd && !s->named) {
+                const int by_content = content_get(tex_hash(param));
+                if (by_content >= 0) {
+                    s->replacement = by_content;
+                    ++pal_restored;
+                }
             }
 #endif
             if (reused && re_logged < 8u) {

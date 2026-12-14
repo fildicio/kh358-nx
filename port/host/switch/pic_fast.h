@@ -183,7 +183,7 @@ static inline int khdays_pic_full_fast_active(int setting, int turn, int slim_ac
     (void)turn;
     return setting != 0; /* the ab never turns, and the slim need not be in play */
 #else
-    return slim_active != 0 && (setting == 1 || (setting == 2 && turn != 0));
+    return slim_active != 0 && (setting == 1 || setting == 3 /* PICPROBE: always split off */ || (setting == 2 && turn != 0));
 #endif
 }
 

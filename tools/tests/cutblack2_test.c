@@ -19,7 +19,7 @@
 
 static unsigned char g_vram[0x4000];            /* bank A: the texture and palette bytes */
 static const char *g_file = "A";                /* what the slot's bytes came from (origin.c) */
-static int g_palnamed = 1, g_png_black, g_ds_lit;
+static int g_palnamed = 1, g_png_black, g_ds_lit, g_noname; /* g_noname: no name at all (run53's "(no name)") */
 static unsigned char g_pal[0x4000];
 static unsigned g_pchanges, g_changes;                      /* khdays_origin_bank_changes: bumped on a rewrite */
 
@@ -68,6 +68,8 @@ int khdays_names_texture(const char *file, unsigned offset, int format, const ch
     (void)format;
     (void)pltt_file;
     (void)pltt_offset;
+    if (g_noname)
+        return 0;
     snprintf(out, (size_t)size, g_palnamed == 1 ? "%s/tex/t%u@p" : g_palnamed == 2 ? "%s/tex/t%u@q" : "%s/tex/t%u", file, offset);
     return 1;
 }
@@ -179,6 +181,29 @@ int main(void)
     CHECK(replacement_of(POLY_TEX) == first);
     g_pal[3] ^= 0x55; /* bytes that never equal the earlier ones: the HD art keeps its own colours */
     CHECK(replacement_of(POLY_TEX) == first);
+
+    /* cutblack3 (hardware run53): the fade leaves the WHOLE name unresolved. Texels untouched: kept */
+    g_noname = 1;
+    for (int i = 0; i < 64; ++i)
+        g_pal[i] = 0;
+    ++g_pchanges;
+    CHECK(replacement_of(POLY_TEX) == first);
+    for (int n = 0; n < 5; ++n) {
+        g_pal[0] = (unsigned char)(n + 1);
+        CHECK(replacement_of(POLY_TEX) == first);
+    }
+    /* no name and the texels themselves rewritten (another texture in the slot): not kept */
+    g_vram[5] ^= 0xa5;
+    g_pal[0] ^= 0x11;
+    ++g_changes;
+    CHECK(replacement_of(POLY_TEX) == -1);
+    g_vram[5] ^= 0xa5;
+    g_noname = 0;
+    for (int i = 0; i < 64; ++i)
+        g_pal[i] = (unsigned char)(0x40 + i);
+    g_palnamed = 1;
+    ++g_pchanges;
+    CHECK(replacement_of(POLY_TEX) == first); /* named again: found by its name */
 
     /* the texture's own bytes rewritten (its name gone / another file): no replacement */
     g_file = "B";

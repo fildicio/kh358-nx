@@ -139,6 +139,7 @@ typedef struct Seen {
     int hd;          /* whether replacements were looked for */
     int replacement; /* the texture drawn instead, or -1 */
     u32 pal_hash;    /* its palette's bytes when resolved (0: none): a fade rewrites them without a name */
+    u32 tex_hash;    /* cutblack3: its texels' bytes (a sample) when it last earned a replacement (0: none) */
     int good;        /* the replacement last found by name (-1: none yet) */
     char good_name[112]; /* and the name that found it */
     char last_name[112]; /* the name resolved last (the log's "before") */
@@ -167,6 +168,27 @@ static u32 pal_hash(u32 param, u32 pltt)
         h = (h ^ at[i]) * 16777619u;
     }
     return h | 1u; /* never 0 */
+}
+
+/* cutblack3: a hash of a sample of the texture's own texel bytes (never 0). A fade rewrites only the palette:
+ * the texels stay the file's, so a slot whose texels hash the same as when it earned its replacement is the
+ * same texture, whatever its palette is called now. Up to 1024 bytes spread over the whole texture. */
+static u32 tex_hash(u32 param)
+{
+    static const u8 bits[8] = {0, 8, 2, 4, 8, 2, 8, 16};
+    const u32 format = (param >> 26) & 7;
+    const u32 w = 8u << ((param >> 20) & 7), h = 8u << ((param >> 23) & 7);
+    const u32 size = w * h * bits[format] / 8u, address = (param & 0xffffu) * 8u;
+    const KhdaysVramPages *pages = khdays_vram_pages();
+    u32 hash = 2166136261u;
+    if (size == 0 || pages == NULL) {
+        return 0;
+    }
+    const u32 step = size > 1024u ? size / 1024u : 1u;
+    for (u32 i = 0; i < size; i += step) {
+        hash = (hash ^ khdays_tex8(pages, address + i)) * 16777619u;
+    }
+    return hash | 1u;
 }
 
 /* Whether what `s` was looked up in has changed since (`hd`: hd_on() now). */
@@ -1063,6 +1085,7 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                 return;
             }
             s->good = -1;
+            s->tex_hash = 0;
             s->good_name[0] = s->last_name[0] = '\0';
         }
         const int before = s->replacement; /* -1 for a slot new to the table */
@@ -1083,11 +1106,20 @@ void khdays_textures_shown(const KhdaysG3dList *list)
             const int pal_unnamed = s->named && at == NULL;
             if (s->replacement >= 0) {
                 s->good = s->replacement;
+                s->tex_hash = tex_hash(param);
                 snprintf(s->good_name, sizeof(s->good_name), "%s", name);
             }
 #ifndef TEXTURES_CUTBLACK2_SABOTAGE
             else if (s->good >= 0 && s->hd && pal_unnamed && strncmp(s->good_name, name, tex_len) == 0 &&
                      (s->good_name[tex_len] == '@' || s->good_name[tex_len] == '\0')) {
+                s->replacement = s->good;
+                ++pal_restored;
+            }
+            /* cutblack3 (hardware, run53): the fade's CPU palette leaves the WHOLE name unresolved ("(no name)",
+             * not just its "@<palette>"), so the rule above never fired. The palette changed, no name now, and
+             * the texels are still exactly the ones that earned the replacement: the same texture, kept. */
+            else if (reused && s->good >= 0 && s->hd && !s->named && s->pal_hash != palette && s->tex_hash != 0u &&
+                     tex_hash(param) == s->tex_hash) {
                 s->replacement = s->good;
                 ++pal_restored;
             }

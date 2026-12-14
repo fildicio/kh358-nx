@@ -123,6 +123,9 @@ int khdays_textures_write_indexed_png(const char *path, const uint8_t *indices, 
 /* How many there are, and each one -- for the renderer, on any thread: one
  * counted here never changes, but for a changing one's texels. */
 int khdays_textures_replacements(void);
+/* cutblack2: how many times a slot's palette bytes changed under it (a fade), ever: the 3D's kept decoded
+ * textures are decoded again when it moves. */
+unsigned khdays_textures_palette_epoch(void);
 const KhdaysTextureReplacement *khdays_textures_replacement(int id);
 /* The name replacement `id` was found under (the texture's: names.h), or NULL. */
 const char *khdays_textures_name(int id);

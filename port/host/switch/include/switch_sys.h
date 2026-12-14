@@ -505,6 +505,12 @@ typedef struct {
                              (rounded out to 8-dot groups, with the quads' rectangles), not the whole screen; ab: on
                              and off in turn every 300 frames (lever_turn's bit 0), the log's gpu2d_sprites ab line
                              with each window's mean 2D time; 1: on; 0: as before (the whole compose) */
+    int pic_overlay;     /* pic_overlay (PICOVERLAY, with pic_fast): the picture's rest tiles (shapes of the slim/li
+                             class, no piece, no 3D over the 2D) are RECORDED as an overlay (premultiplied top and the
+                             weights of the 3D and the ground under it) when any input but the 3D changed, and only
+                             REPLAYED (ground + overlay, no shape walk) when none did; ab: on and off in turn every 300
+                             frames (lever_turn's bit 0), the log's pic_overlay line with each window's picture ms;
+                             1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

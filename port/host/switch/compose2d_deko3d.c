@@ -286,6 +286,23 @@ int khdays_switch_picture_fast_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* PICOVERLAY: pic_overlay's own way this frame (onescreen_deko3d.c reads it before every picture): ab turns with
+ * lever_turn's bit 0 like pic_fast above, so the log's pic_overlay windows compare pair by pair. */
+int khdays_switch_pic_overlay_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_overlay;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICOVERLAY: a count that moves each time engine `e`'s 2D image is (or may be) written -- every compose dispatched
+ * for it, whole or in part, with its text. A picture whose 2D serial is the one its overlay was recorded at read
+ * the same 2D texels (the reuse2d skip leaves it where it was). */
+static uint32_t serial2d[2];
+uint32_t khdays_compose2d_nx_serial(int e)
+{
+    return serial2d[e & 1];
+}
+
 /* PICFULL: pic_full_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
  * reads it before every picture): pic_full_fast = ab turns with lever_turn's bit 0 like pic_fast above, so
  * the log's pic_full_fast windows compare pair by pair. */
@@ -2992,6 +3009,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             spr_candidate[e] = khdays_sprites_candidate(fail_mask, 1u << WHY_DESC_SPRITES, p->situation.tutorial,
                                                         p->situation.movie) && !(e == 1 && b_win_ok);
             dispatch |= 1u << e;
+            ++serial2d[e]; /* PICOVERLAY: the image is written */
             *current |= 1u << e;
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
@@ -5062,6 +5080,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->picture_fast == 2 || /* and for PICFAST's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
+                khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */

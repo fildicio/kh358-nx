@@ -12,6 +12,7 @@
 #include "../../port/host/app/host.h"
 #include "../../port/gpu/vram_map.h"
 #include "../../port/runtime/core/origin.h"
+#include "../../port/gpu/texdecode.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -110,7 +111,11 @@ int khdays_switch_create_directory(const char *p) { (void)p; return 0; }
 unsigned khdays_bc_words(unsigned w, unsigned h, unsigned per) { return w * h * per / 16; }
 void khdays_tex_decode(const KhdaysVramPages *v, unsigned param, unsigned pltt, unsigned *out)
 {
-    (void)v; (void)param; (void)pltt; (void)out;
+    (void)v; (void)pltt;
+    int w, h;
+    khdays_tex_size(param, &w, &h);
+    memset(out, 0, (size_t)w * (size_t)h * 4u); /* the guard decodes the game's own: all clear, nothing to compare */
+    (void)param;
 }
 int32_t khdays_texture_banks_replacement(int32_t bank, unsigned param, unsigned pltt)
 {

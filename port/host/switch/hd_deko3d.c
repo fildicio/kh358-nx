@@ -853,6 +853,7 @@ static struct {
     uint32_t pending[HW_IMAGES], npending;
     uint64_t copied_bytes, copies;
     uint32_t drawn_hw, drawn_soft, resets, softs;
+    uint32_t why_none, why_white, why_soft, why_full, why_recopy; /* cutblack2: the pictures asked for and refused, a frame each */
 } hw;
 
 static int hw_open(void)
@@ -974,15 +975,18 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
         memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
         hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
         if (plan.kind == HD_IMAGE_NONE) {
+            ++hw.why_none;
             return 0;
         }
         if (plan.kind == HD_IMAGE_WHITE) {
             handles[id] = 0u;
             *handle = 0u;
             hw.answer[id] = 1;
+            ++hw.why_white;
             return 1;
         }
         if (hw.soft[id]) {
+            ++hw.why_soft;
             return 0;
         }
         im = hw.image_of[id] != 0u ? &hw.images[hw.image_of[id] - 1u] : NULL;
@@ -997,6 +1001,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             } else if (++im->recopies >= HW_RECOPY_LIMIT) {
                 hw.soft[id] = 1;
                 ++hw.softs;
+                ++hw.why_recopy;
                 return 0;
             } else if (!im->pending) {
                 memcpy(im->entry, copy, sizeof(copy));
@@ -1014,6 +1019,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             uint64_t bytes;
             if (hw.count >= HW_IMAGES) {
                 hw.full = 1;
+                ++hw.why_full;
                 return 0;
             }
             hw_layout(&plan, &layout);
@@ -1022,6 +1028,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             at = (hw.used + align - 1u) & ~(align - 1u);
             if ((uint64_t)at + bytes > hw.memory_size) {
                 hw.full = 1;
+                ++hw.why_full;
                 return 0;
             }
             im = &hw.images[hw.count];
@@ -1112,6 +1119,10 @@ void khdays_hd_nx_images_log(void)
                 "the software shader",
                 hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
                 (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets, hw.softs);
+    log_present("hd_hw_tex: pictures a frame asked for and not given an image (cutblack2), in 300 frames: no plan %u, not on the card (white) %u, "
+                "left to the software shader %u (of them newly after %u copies %u), no room %u",
+                hw.why_none, hw.why_white, hw.why_soft, (unsigned)HW_RECOPY_LIMIT, hw.why_recopy, hw.why_full);
+    hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_full = 0u;
     hw.copies = 0u;
     hw.copied_bytes = 0u;
     hw.drawn_hw = 0u;

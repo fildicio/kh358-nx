@@ -487,6 +487,13 @@ typedef struct {
                              or fog is on: the same picture), and the picture's per-bucket GPU times logged;
                              2 (ab): on and off in turn with the ab turn, each window in the picture_fast line
                              (the window that just ran); 0: as before */
+    int load_freeze;      /* load_freeze (LOAD_FREEZE, runtime/core/load_freeze.h): a game file the loads keep
+                             asking for read whole off the SD once and kept in the file cache's kept bytes, so its
+                             later loads are RAM hits instead of more SD seeks (the evidence log's long tail: 116-134
+                             small files loaded thousands of times a window that ram_preload's fixed list does not
+                             name); ab: read ahead in one 300-frame window and read on demand in the next
+                             (lever_turn's bit 0), the window's mode in the log's load_freeze line; 1: on; 0: as
+                             before (every load reads the bytes it asks for) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

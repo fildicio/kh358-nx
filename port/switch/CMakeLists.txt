@@ -521,6 +521,7 @@ add_executable(khdays_nro
     ../runtime/core/file_cache.c
     ../runtime/core/unpack_cache.c
     ../runtime/core/ram_preload.c
+    ../runtime/core/load_freeze.c
     ../runtime/core/text_patches.cpp
     ../runtime/core/runtime.c
     ../runtime/core/origin.c

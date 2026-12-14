@@ -5,6 +5,7 @@
 #include "enemy_overlays.h"
 #include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
 #include "ram_preload.h" // RAM_PRELOAD: the hot loads' bytes primed before the game asks
+#include "load_freeze.h" // LOAD_FREEZE: a game file read ahead whole on its first load
 #include "text_patches.h"
 
 extern "C" {
@@ -291,6 +292,7 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_file_cache_on(void);  /* host/switch/compose2d_deko3d.c: the ab turn */
 extern "C" int khdays_switch_keep_reads_on(void); /* compose2d_deko3d.c: the kept bytes' way this frame */
+extern "C" int khdays_switch_load_freeze_on(void); /* compose2d_deko3d.c: LOAD_FREEZE's way this frame */
 
 // FILECACHE: the cache itself (file_cache.h), one for every reader: its budget the setting's
 // file_cache_mb, its lock the gate below (the game's thread and the sound's read the same kept
@@ -345,6 +347,44 @@ size_t stream_read(void *self, size_t offset, unsigned char *out, size_t size)
     return static_cast<size_t>(f.in.gcount());
 }
 
+// LOAD_FREEZE: the read-ahead's bookkeeping (load_freeze.h). Its budget is the kept bytes' own
+// (file_cache_mb): the read-ahead never keeps more than the cache can hold, so filling a file
+// ahead only changes when its bytes are read, never which bytes a load answers. On a file's first
+// load, and only while the lever is on (khdays_switch_load_freeze_on, its ab turn), the file's
+// head is read whole into the cache's kept ranges; its later loads are then RAM hits. The fill is
+// the primer's own read (ram_preload.h) through the same stream, so the bytes are exactly the
+// on-demand bytes.
+KhdaysLoadFreeze load_freeze;
+
+static void load_freeze_fill(int id, const KhdaysFileCacheSource *through)
+{
+    static int ready;
+    if (khdays_switch_load_freeze_on() == 0)
+        return;
+    if (!ready) {
+        ready = 1;
+        khdays_load_freeze_init(&load_freeze, (size_t)khdays_switch_settings()->file_cache_mb << 20);
+    }
+    KhdaysFileCache *cache = file_cache_instance();
+    if (cache == nullptr)
+        return;
+    /* A per-file cap: the small/medium files the loads repeat (the UI's archives, the fonts, a
+     * save's files) read whole; a huge one keeps its head and the rest reads on demand as before. */
+    static const size_t kFileCap = (size_t)4 << 20;
+    const size_t size = files[id].size;
+    const size_t want = size < kFileCap ? size : kFileCap;
+    khdays_load_freeze_fill(&load_freeze, cache, id, game_paths[id].c_str(), size, want, through);
+}
+
+// The ab line's stats (compose2d_deko3d.c): the files read ahead whole in the window that just ran.
+extern "C" void khdays_load_freeze_stats_log(const char *label)
+{
+    size_t bytes = 0;
+    const size_t files_n = khdays_load_freeze_window(&load_freeze, &bytes);
+    khdays_log("load_freeze: read ahead %zu files, %.1f MB (%s) in the window that just ran", files_n,
+               bytes / 1048576.0, label);
+}
+
 void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
 {
     StreamSource source = {&reader, id};
@@ -353,6 +393,7 @@ void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
     through.read = stream_read;
     through.write = nullptr; /* the card is read-only; the host's writes drop what is kept */
     through.self = &source;
+    load_freeze_fill(id, &through); /* LOAD_FREEZE: the file read ahead whole on its first load */
     khdays_file_cache_read(file_cache_instance(), game_paths[id].c_str(), at, out, size, &through);
 }
 #endif

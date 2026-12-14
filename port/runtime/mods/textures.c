@@ -139,9 +139,9 @@ typedef struct Seen {
     int hd;          /* whether replacements were looked for */
     int replacement; /* the texture drawn instead, or -1 */
     u32 pal_hash;    /* its palette's bytes when resolved (0: none): a fade rewrites them without a name */
-    u32 good_hash;   /* the palette's bytes when a replacement was last found with its name */
-    int good;        /* and that replacement (-1: none yet) */
-    u32 good_tex;    /* the texture's bank's change count then: the texels must not have been rewritten since */
+    int good;        /* the replacement last found by name (-1: none yet) */
+    char good_name[112]; /* and the name that found it */
+    char last_name[112]; /* the name resolved last (the log's "before") */
 } Seen;
 
 /* cutblack2: a hash of the texture's palette bytes now (0: no palette or none to read). A cutscene's fade
@@ -945,7 +945,12 @@ static void dump(const char *name, u32 param, u32 pltt)
 /* cutblack2: the replacement `id` found for `name`, kept unless it is plainly blank (all black, all clear)
  * where the game's own texture in the slot is not (replacement_vet.h): -1 then, the DS texture is drawn.
  * Counted and the first few named in the log (the Switch's present log) for the next session. */
-static unsigned pal_restored, pal_changed, re_resolved, lists_seen;
+static unsigned pal_epoch;
+unsigned khdays_textures_palette_epoch(void)
+{
+    return pal_epoch;
+}
+static unsigned pal_restored, pal_changed, re_resolved, lists_seen, re_logged;
 static unsigned vet_checked, vet_refused_dark, vet_refused_clear;
 static int vet(int id, const char *name, u32 param, u32 pltt)
 {
@@ -1017,7 +1022,7 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                     "replacement back when the palette's bytes did, %u replacements checked, refused %u black + %u clear "
                     "(so far)",
                     re_resolved, pal_changed, pal_restored, vet_checked, vet_refused_dark, vet_refused_clear);
-        re_resolved = pal_changed = pal_restored = 0;
+        re_resolved = pal_changed = pal_restored = re_logged = 0;
     }
 #endif
     if (++walk == 0) {
@@ -1051,34 +1056,52 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         if (reused) {
             ++re_resolved;
             pal_changed += s->pal_hash != palette;
+            pal_epoch += s->pal_hash != palette;
         }
         if (s == NULL) {
             if ((s = seen_add(param, pltt)) == NULL) {
                 return;
             }
             s->good = -1;
-            s->good_hash = 0;
+            s->good_name[0] = s->last_name[0] = '\0';
         }
+        const int before = s->replacement; /* -1 for a slot new to the table */
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
         s->hd = hd;
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
         if (s->replacement >= 0) {
             s->replacement = vet(s->replacement, name, param, pltt);
         }
-        /* a palette fade: while it is dark nothing names the bytes (the game's own texture is drawn, as it
-         * fades); once the very bytes named before are back, so is their replacement, whoever wrote them */
-        if (s->replacement >= 0 && palette != 0u) {
-            s->good = s->replacement;
-            s->good_hash = palette;
-            s->good_tex = s->banks[0] >= 0 ? khdays_origin_bank_changes(s->banks[0]) : 0u;
-        }
+        /* a palette fade (cutblack2): the game darkens the palette bytes and writes them back by the CPU, which
+         * nothing names (origin.c), so the slot's name loses its "@<palette>" part and finds no replacement. The
+         * HD art has its own colours and the fade is not its to apply: while the texture's own name is the
+         * same (its texels still those of the file) and the palette is only unnamed, the replacement stays. A
+         * palette with a NAME of another origin is a real change and takes whatever that name finds. */
+        {
+            const char *at = strchr(name, '@');
+            const size_t tex_len = at != NULL ? (size_t)(at - name) : strlen(name);
+            const int pal_unnamed = s->named && at == NULL;
+            if (s->replacement >= 0) {
+                s->good = s->replacement;
+                snprintf(s->good_name, sizeof(s->good_name), "%s", name);
+            }
 #ifndef TEXTURES_CUTBLACK2_SABOTAGE
-        else if (s->replacement < 0 && palette != 0u && s->good >= 0 && palette == s->good_hash && s->hd && s->banks[0] >= 0 &&
-                 khdays_origin_bank_changes(s->banks[0]) == s->good_tex) {
-            s->replacement = s->good;
-            ++pal_restored;
-        }
+            else if (s->good >= 0 && s->hd && pal_unnamed && strncmp(s->good_name, name, tex_len) == 0 &&
+                     (s->good_name[tex_len] == '@' || s->good_name[tex_len] == '\0')) {
+                s->replacement = s->good;
+                ++pal_restored;
+            }
 #endif
+            if (reused && re_logged < 8u) {
+                ++re_logged;
+#ifdef KHDAYS_SWITCH
+                log_present("textures: slot re-resolved: '%s' -> '%s', replacement %d -> %d (palette bytes %s)",
+                            s->last_name, s->named ? name : "(no name)", before, s->replacement,
+                            s->pal_hash != palette ? "changed" : "same");
+#endif
+            }
+            snprintf(s->last_name, sizeof(s->last_name), "%s", s->named ? name : "");
+        }
         s->pal_hash = palette;
         if (reused) {
             ++seen_epoch; /* mark()'s memo holds answers from before this rewrite of VRAM: drop them */

@@ -1297,6 +1297,16 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
         const uint32_t fine = frame->fine != 0u;
         ds_serial = frame->vram_serial;
         ds_serial_now = frame->vram_serial_now;
+        {
+            /* cutblack2: a fade rewrote a slot's palette bytes: every kept decoded texture is decoded again from the
+             * VRAM as it is now (a kept black one must not outlive the fade) */
+            static unsigned palette_seen;
+            const unsigned epoch = khdays_textures_palette_epoch();
+            if (epoch != palette_seen) {
+                palette_seen = epoch;
+                ds_flush = 1;
+            }
+        }
         if (ds_flush || ds_unrecorded || !frame->ds_cache || fine != ds_fine) { /* cache off: all again each picture */
             memset(ds_table_used, 0, sizeof(ds_table_used));
             ds_entries = 0u;

@@ -68,14 +68,14 @@ int khdays_names_texture(const char *file, unsigned offset, int format, const ch
     (void)format;
     (void)pltt_file;
     (void)pltt_offset;
-    snprintf(out, (size_t)size, g_palnamed ? "%s/tex/t%u@p" : "%s/tex/t%u", file, offset);
+    snprintf(out, (size_t)size, g_palnamed == 1 ? "%s/tex/t%u@p" : g_palnamed == 2 ? "%s/tex/t%u@q" : "%s/tex/t%u", file, offset);
     return 1;
 }
 
 /* A mod ships a replacement PNG for texture A only. B falls back to the game's own (no replacement). */
 int khdays_mods_find(const char *relative, char *path, int size)
 {
-    if (strstr(relative, "/A/tex/") == NULL || strchr(relative, '@') == NULL)
+    if (strstr(relative, "/A/tex/") == NULL || strstr(relative, "@p") == NULL)
         return 0;
     snprintf(path, (size_t)size, "/fake/a.png");
     return 1;
@@ -167,19 +167,27 @@ int main(void)
         g_pal[i] = 0;
     g_palnamed = 0;
     ++g_pchanges;
-    CHECK(replacement_of(POLY_TEX) == -1); /* the game's own texture, as it fades */
+    CHECK(replacement_of(POLY_TEX) == first); /* the HD art stays through the fade */
     for (int n = 0; n < 5; ++n) { /* a second of frames, the palette changing each one */
         g_pal[0] = (unsigned char)n;
-        CHECK(replacement_of(POLY_TEX) == -1);
+        CHECK(replacement_of(POLY_TEX) == first);
     }
 
-    /* the restore: the very bytes back by CPU writes (no origin call: the bank's changes untouched) */
+    /* the restore (the very bytes back by CPU writes, still unnamed): the replacement is still there */
     for (int i = 0; i < 64; ++i)
         g_pal[i] = (unsigned char)(0x40 + i);
-    CHECK(replacement_of(POLY_TEX) == first); /* the replacement back, not stuck on the faded state */
+    CHECK(replacement_of(POLY_TEX) == first);
+    g_pal[3] ^= 0x55; /* bytes that never equal the earlier ones: the HD art keeps its own colours */
+    CHECK(replacement_of(POLY_TEX) == first);
 
-    /* a palette that is different now (a new scene's own bytes, unnamed) does not get it */
-    g_pal[3] ^= 0x55;
+    /* the texture's own bytes rewritten (its name gone / another file): no replacement */
+    g_file = "B";
+    ++g_changes;
+    CHECK(replacement_of(POLY_TEX) == -1);
+    g_file = "A";
+    ++g_changes;
+    g_palnamed = 2; /* a palette with a name of another origin: that is a real change, no kept replacement */
+    ++g_pchanges;
     CHECK(replacement_of(POLY_TEX) == -1);
 
     /* the blank guard: a black replacement over a lit DS texture is refused, a black over a black is taken */

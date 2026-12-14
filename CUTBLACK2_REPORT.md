@@ -60,3 +60,31 @@ port/tests/texture_banks_test does not link standalone here (not run). hd_deko3d
 ## Risks
 Palette-hash re-resolution cost on palette-animated textures; the guard assumes the DS decode of the slot is what the polygon
 shows (a slot decoded mid-fade as black is simply not compared). Commit: see git log.
+
+## Update after run51 (hardware, build 77823e1b: still black)
+Log facts: the cut shows `22 slots re-resolved (22 by a palette's bytes changing), 0 got their replacement back`; later
+windows 0-7 re-resolved. hd_hw_tex: 408-600 polys per frame on the software shader (4 changing pictures: mod model
+textures, constant), no plan/white/no room all 0; images 130-198, 30 of 256 MB. hd_3d_slim: HD 4460, DS 80-149 polygons
+after the cut, and `hd_3d_ds_decode` re-decodes ~0 textures in the windows after the fade (464 texels during it, 147,
+16, 0 after).
+Reading: the hash-equality restore of 77823e1b never fires (the restored bytes are not the earlier bytes, or the palette
+is never put back as it was), so the 22 slots stay replacement -1 and are drawn from the DS texture by the 3D's kept
+decoded-texel table (hd_3d_ds_cache), which stops re-decoding after the fade: the DS polys (80-149, the characters and
+sky, not the HD world) read black texels. That is consistent with the Phil/Jasmine shots (world HD intact, NPCs and sky
+black) and with Roxas (mod model) fine; not proven on the host.
+Changes (commit after 77823e1b):
+1. Rule: a slot that earned a replacement by name KEEPS it across a palette-only change: while its texture's own name is
+   unchanged (origin still maps the texels to the same file offset) and the palette is merely unnamed (no "@<palette>"
+   in the new name). The HD art keeps its own colours (the fade is not applied to it). A palette with a name of another
+   origin, or a rewritten texture, takes whatever its new name finds. (No hash equality needed any more.)
+2. Safety net for the slots that stay on the DS texture: every palette-bytes change bumps khdays_textures_palette_epoch();
+   native3d_deko3d.c flushes its kept decoded textures (ds_flush) when it moves, so a black decode kept from the fade is
+   decoded again from the VRAM as it is.
+3. Log: `textures: slot re-resolved: '<name before>' -> '<name after>', replacement a -> b (palette bytes changed|same)`
+   for the first 8 per 300 lists, plus the existing 300-lists counters.
+Tests: cutblack2_test now checks: HD replacement through fade frames and after the restore with bytes that never equal
+the earlier ones; texture rewritten -> none; palette with another named origin -> none; blank guard. Sabotage (no keep,
+no guard) caught.
+What to look for next: `slot re-resolved` lines at the cut (names before/after; replacement a -> b should now stay >= 0),
+`hd_3d_ds_decode` showing textures decoded again after the fade. If the DS polygons are still black, the culprit is the
+decode itself (palette bytes in VRAM black after the fade): then log the texpal bytes of a DS slot after the fade.

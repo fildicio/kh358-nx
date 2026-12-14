@@ -678,6 +678,7 @@ add_executable(khdays-native
     runtime/core/file_cache.c          # FILECACHE: kept file bytes behind settings.ini's file_cache
     runtime/core/unpack_cache.c        # UNPACK_CACHE: the LZ unpacking kept behind settings.ini's unpack_cache
     runtime/core/ram_preload.c         # RAM_PRELOAD: the hot loads' bytes primed before play
+    runtime/core/load_freeze.c         # LOAD_FREEZE: a game file read ahead whole on its first load
     runtime/core/rom.cpp
     runtime/core/text_patches.cpp       # the game's DS wording in the port's
     runtime/core/runtime.c

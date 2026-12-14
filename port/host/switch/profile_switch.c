@@ -252,6 +252,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* dump_graphics: no texture dump */
     0,   /* picture_fast: the picture's tiles drawn by the shaders as before, until the Switch times the _na ones (PICFAST) */
     0,   /* pic_full_fast: lower-screen and image tiles stay the generated shader's, until the Switch times the slim's (PICFULL) */
+    0,   /* load_freeze: every load reads the bytes it asks for, until the Switch times the read-ahead (LOAD_FREEZE) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -523,6 +524,7 @@ static const char settings_default_file[] =
     "unpack_cache_mb = 32   # with unpack_cache: how many MB of unpacked results (and the inputs they are checked against) may be kept, the least recently used gone first (1-512), apart from file_cache_mb\n"
     "picture_fast = off     # on: the picture's lean, walk and slim-rest tiles drawn by shader variants that read the 3D's attribute texel only when edge marking or fog is on (the same picture), and the picture's GPU ms per pass logged every 300 pictures; ab: on and off in turn every 300 frames (the ab turn), each window in the log's picture_fast line, labelled with the window that just ran; off: as before\n"
     "pic_full_fast = off    # on (with pic_fast): the picture's piece-free tiles blocked from the slim shader only by a lower-screen source (KOF_LOWER) or an HD image (KOF_IMAGE) are drawn by the slim shader's walk in their own dispatch instead of the generated shader (the same picture: the slim reproduces both, host-proven in tools/tests/pic_full_fast_test.sh); a tile a piece can reach, a 3D or unnamed flag, or an animated one stays the generated shader's; ab: on and off in turn every 300 frames (the ab turn), each window in the log's pic_full_fast line, labelled with the window that just ran; off: as before\n"
+    "load_freeze = off      # on (LOAD_FREEZE): a game file the loads keep asking for read whole off the SD once and kept in the file cache's kept bytes, so its later loads are RAM hits instead of more SD seeks (the long tail of small files the evidence log loads thousands of times a window); ab: read ahead in one 300-frame window and read on demand in the next (the ab turn), each window's mode in the log's load_freeze line; off: every load reads the bytes it asks for\n"
     "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
@@ -1166,6 +1168,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.pic_full_fast);
         }
+    } else if (strcasecmp(key, "load_freeze") == 0) { /* LOAD_FREEZE */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.load_freeze = 2;
+        } else {
+            read_switch(key, value, &settings.load_freeze);
+        }
     } else if (strcasecmp(key, "dump_graphics") == 0) { /* TEXDUMP */
         read_switch(key, value, &settings.dump_graphics);
     } else if (strcasecmp(key, "unpack_cache_mb") == 0) {
@@ -1508,6 +1516,8 @@ void khdays_switch_settings_load(void)
         log_present("settings: ram_preload=%s ram_preload_mb=%d",
                     settings.ram_preload == 2 ? "ab" : settings.ram_preload ? "on" : "off",
                     settings.ram_preload_mb);
+        log_present("settings: load_freeze=%s",
+                    settings.load_freeze == 2 ? "ab" : settings.load_freeze ? "on" : "off");
         log_present("settings: gpu3d_trim=%s",
                     settings.gpu3d_trim == 2 ? "ab" : settings.gpu3d_trim ? "on" : "off");
         log_present("settings: pic_fold=%s pic_buckets=%s pic_slim_anim=%s",

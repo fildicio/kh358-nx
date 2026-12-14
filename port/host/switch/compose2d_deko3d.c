@@ -199,6 +199,15 @@ int khdays_switch_ram_preload_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* LOAD_FREEZE: the read-ahead's way this frame (rom.cpp reads it before a game file's first fill):
+ * load_freeze = ab turns with lever_turn's bit 0, the file read ahead whole in one 300-frame window
+ * and read on demand in the next, so the log's load_freeze windows compare pair by pair. */
+int khdays_switch_load_freeze_on(void)
+{
+    const int setting = khdays_switch_settings()->load_freeze;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* The kept file bytes' way this frame (rom.cpp's serve gate before every game-file read):
  * ram_preload's lever when that setting is set (its ab pair supersedes file_cache's own turn --
  * the kept bytes are one store either way), else file_cache's own answer as before. With
@@ -4897,6 +4906,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
                 khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
                 khdays_switch_settings()->ram_preload == 2 || /* RAM_PRELOAD: and for this one */
+                khdays_switch_settings()->load_freeze == 2 || /* LOAD_FREEZE: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
                 khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
@@ -5032,6 +5042,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 log_present("ram_preload: the kept bytes %s in the window that just ran "
                             "(the primed loads answered from RAM, or read on demand)",
                             khdays_switch_ram_preload_on() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->load_freeze != 0) {
+                /* LOAD_FREEZE: what it read ahead whole, once per 300 frames behind the setting --
+                 * and its ab label, the mode that window ran in (printed after the turn flipped:
+                 * the window that just ran, file_cache's idiom above) */
+                void khdays_load_freeze_stats_log(const char *label); /* runtime/core/rom.cpp */
+                khdays_load_freeze_stats_log(khdays_switch_settings()->load_freeze == 2
+                                                 ? (khdays_switch_load_freeze_on() ? "off" : "on")
+                                                 : "on");
             }
             if (khdays_switch_settings()->decode_ahead != 0) {
                 /* DECODE_AHEAD: what it decoded ahead in the window that just ran, once per 300

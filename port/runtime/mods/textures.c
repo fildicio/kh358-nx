@@ -151,6 +151,9 @@ static int stale(const Seen *s, int hd)
 
 static Seen *seen;
 static int nseen, cap_seen;
+/* Bumped each time a Seen entry's replacement is re-resolved in place (khdays_textures_shown, after its
+ * banks changed), which does not change nseen: mark()'s answer memo must drop its stale answers then. */
+static int seen_epoch;
 
 /* A hash table to find `seen` by texture and palette: open addressing, each
  * slot holding an index + 1 (0 is empty). It doubles, and is filled again,
@@ -948,12 +951,16 @@ void khdays_textures_shown(const KhdaysG3dList *list)
         if (s != NULL && !stale(s, hd)) {
             continue;
         }
+        const int reused = s != NULL; /* an entry re-resolved in place, not a new one */
         if (s == NULL && (s = seen_add(param, pltt)) == NULL) {
             return;
         }
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
         s->hd = hd;
         s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
+        if (reused) {
+            ++seen_epoch; /* mark()'s memo holds answers from before this rewrite of VRAM: drop them */
+        }
         if (trace) {
             if (s->named) {
                 fprintf(stderr, "textures: %s (param %08x pltt %04x)\n", name, param, pltt);
@@ -986,10 +993,15 @@ static void mark(KhdaysG3dPolygon *polys, int32_t n)
         u32 param, pltt;
         int replacement;
     } memo[MEMO];
-    static int memo_seen = -1;
-    if (memo_seen != nseen) {
+    static int memo_seen = -1, memo_epoch = -1;
+#ifndef TEXTURES_STALE_SABOTAGE
+    if (memo_seen != nseen || memo_epoch != seen_epoch) {
+#else
+    if (memo_seen != nseen) { /* sabotage: keep the stale answers the test must catch */
+#endif
         memset(memo, 0xff, sizeof(memo));
         memo_seen = nseen;
+        memo_epoch = seen_epoch;
     }
     for (int i = 0; i < n; ++i) {
         KhdaysG3dPolygon *p = &polys[i];

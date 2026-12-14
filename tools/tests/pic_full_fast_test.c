@@ -1,5 +1,5 @@
 /* pic_full_fast (PICFULL): pic_fast.h's li class routing -- the rest tiles blocked from the slim only by KOF_LOWER
- * or KOF_IMAGE take the slim walk's own dispatch. Checked over EVERY flag word (all 18 bits) x pieces x animated
+ * take the slim walk's own dispatch. Checked over EVERY flag word (all 18 bits) x pieces x animated
  * x unreadable against an independent oracle written here from literals, plus: li tiles are always tiles the old
  * rules sent to the generated shader (the slim's own set never changes), the lever off routes nothing, the ab
  * turn gates it, and the guard fact agrees with the routing.
@@ -20,12 +20,12 @@ static int failures;
     } while (0)
 
 /* the oracle: the slim's ten bits (mirror x/y, repeat x/y, force, round, weight, see-through, dim, native fade)
- * plus KOF_LOWER and KOF_IMAGE, spelled as literals */
-#define ORACLE_OK 0x36dcdu
+ * plus KOF_LOWER (never KOF_IMAGE), spelled as literals */
+#define ORACLE_OK 0x26dcdu /* 15 Dec: KOF_IMAGE (0x10000) is out again */
 static int oracle_li(uint32_t placed, int animated_blocks, int unreadable, uint32_t flags)
 {
     return placed == 0u && !animated_blocks && !unreadable && (flags & ~ORACLE_OK) == 0u &&
-           (flags & 0x10001u) != 0u;
+           (flags & 0x1u) != 0u;
 }
 
 int main(void)
@@ -53,6 +53,8 @@ int main(void)
                             CHECK(old_full == 1);                /* carved out of the generated's set */
                             CHECK(khdays_pic_li_needs_full(placed, animated_blocks, unread, flags) == 0);
                         }
+                        if ((flags & 0x10000u) != 0u)
+                            CHECK(li == 0); /* a tile holding an HD image is never li (15 Dec hardware) */
                         if (!old_full)
                             CHECK(li == 0); /* the slim's own tiles are never li (so never move) */
                         if (placed != 0u || (flags & ~ORACLE_OK) != 0u)
@@ -77,6 +79,6 @@ int main(void)
         fprintf(stderr, "FAIL: %d checks\n", failures);
         return 1;
     }
-    printf("PASS: li class = piece-free, static, only slim bits + lower/image (all flag words)\n");
+    printf("PASS: li class = piece-free, static, only slim bits + lower, never an image (all flag words)\n");
     return 0;
 }

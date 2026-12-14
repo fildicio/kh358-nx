@@ -168,7 +168,11 @@ static inline int khdays_pic_rest_full_anim(uint32_t placed, int animated, int f
  * shows again, this lever's windows name it and off is the old picture. Never a tile a piece can reach, an
  * animated picture's (unless pic_slim_anim lifts it: the flat ground), an unreadable list, or any other
  * flag bit (3D, unnamed). */
-#define KHDAYS_PIC_LI_BITS 0x10001u /* KOF_LOWER | KOF_IMAGE: what this class adds to the slim's allow-list */
+/* 15 Dec hardware (run49, pic_full_fast = ab): in the ON windows the HD images (minimap, Roxas's HUD, enemy HP
+ * bars) vanished while the OFF windows were fine. No resource difference was found between the slim walk and the
+ * generated shader (PICFULL_HUD_REPORT.md: same bindings, same image path text), so KOF_IMAGE is NOT in this class
+ * again (the 11 Dec ban stands): a tile holding an image is the generated shader's. */
+#define KHDAYS_PIC_LI_BITS 0x1u /* KOF_LOWER: what this class adds to the slim's allow-list (not KOF_IMAGE) */
 #define KHDAYS_PIC_LI_FLAGS ((uint32_t)KHDAYS_PIC_SLIM_FLAGS | KHDAYS_PIC_LI_BITS)
 
 /* pic_full_fast's way for this picture: 0 off, 1 on, 2 ab (`turn` this turn's: 1 on). `slim_active`:

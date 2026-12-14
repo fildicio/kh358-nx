@@ -901,7 +901,7 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
             const int unreadable = count != 0u && words == NULL;
             if (khdays_pic_rest_full_anim(placed, animated, flagged, slim_anim)) {
                 if (khdays_pic_li_tile(li_on, placed, animated_blocks, unreadable, tile_flags)) {
-                    /* pic_full_fast (pic_fast.h): blocked only by KOF_LOWER / KOF_IMAGE, no piece, not an
+                    /* pic_full_fast (pic_fast.h): blocked only by KOF_LOWER (not KOF_IMAGE, 15 Dec), no piece, not an
                      * animated picture's the slim may not draw: the slim's walk draws it in its own dispatch
                      * (staged past the slim's, moved before the generated tiles below); the guard fact is
                      * re-derived from the tile itself, as the slim's */

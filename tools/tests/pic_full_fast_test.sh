@@ -89,3 +89,34 @@ fi
 grep -q '"pic_full_fast = off' "$prof" || { echo "pic_full_fast_test.sh: no settings.ini template line"; exit 1; }
 grep -q 'settings.pic_full_fast == 2 ? "ab"' "$prof" || { echo "pic_full_fast_test.sh: no settings log line"; exit 1; }
 echo "pic_full_fast_test.sh: PASS the ab gate, the just-ran label, the setting's place and log lines"
+# (5) resource audit (15 Dec hardware: HD images vanished in the on windows): the li dispatch binds exactly what the
+# generated shader's image path uses. Every storage/image binding the slim declares is declared identically by the
+# generated shader (so the one set of binds before the dispatches serves both), the image path's buffers (shapes 0,
+# keys 1, hd 3) are there, and the li block in onescreen_deko3d.c rebinds only the uniform buffer (AT_PARAMS_LI) and
+# the shader.
+decls() { grep -E '^layout\(binding = [0-9]+, (std430|r32ui|rgba8)\)' "$1" | sort; }
+audit() { # $1 slim glsl, $2 generated glsl, $3 deko3d.c
+    decls "$1" | while IFS= read -r l; do
+        decls "$2" | grep -qxF "$l" || { echo "audit: slim declares '$l', the generated shader does not"; exit 1; }
+    done || return 1
+    for b in 0 1 3; do
+        grep -qE "^layout\(binding = $b, std430\) readonly buffer" "$1" || { echo "audit: slim lost buffer binding $b"; return 1; }
+    done
+    awk '/if \(li_n != 0u\) \{/ { on = 1; blk = "" } on { blk = blk $0 "\n" } on && /DispatchCompute/ { on = 0; last = blk } END { printf "%s", last }' "$3" > "$out/li_block.txt"
+    if grep -E 'dkCmdBuf(Bind|Barrier|Push|Set)' "$out/li_block.txt" |
+        grep -v -E 'dkCmdBufBind(UniformBuffers|Shaders)\(' | grep -q .; then
+        echo "audit: the li block binds something besides uniforms/shader"; return 1
+    fi
+    grep -q AT_PARAMS_LI "$out/li_block.txt" ||
+        { echo "audit: the li dispatch does not bind AT_PARAMS_LI"; return 1; }
+}
+for s in onescreen_rest onescreen_rest_na; do
+    audit "$sh/$s.comp.glsl" "$sh/onescreen.comp.glsl" "$root/port/host/switch/onescreen_deko3d.c" || exit 1
+done
+# sabotage: a slim whose hd buffer moved to binding 4 must be caught
+sed 's/binding = 3, std430) readonly buffer hd/binding = 4, std430) readonly buffer hd/' "$sh/onescreen_rest.comp.glsl" > "$out/rest_sab.glsl"
+if audit "$out/rest_sab.glsl" "$sh/onescreen.comp.glsl" "$root/port/host/switch/onescreen_deko3d.c" >/dev/null 2>&1; then
+    echo "pic_full_fast_test.sh: the binding-audit sabotage PASSED (the audit must catch it)"; exit 1
+fi
+grep -qE '^#define KHDAYS_PIC_LI_BITS 0x1u ' "$root/port/host/switch/pic_fast.h" || { echo "pic_full_fast_test.sh: KOF_IMAGE is back in the li class"; exit 1; }
+echo "pic_full_fast_test.sh: PASS binding audit (slim = generated declarations, li block rebinds only uniforms), sabotage caught"

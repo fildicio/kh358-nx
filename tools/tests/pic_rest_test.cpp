@@ -337,7 +337,9 @@ int main(void)
 #ifdef PIC_FULL_FAST_CLASS
     printf("pic_full_fast li class: %d texels (lower only %d, image only %d, both %d)\n", li_cmp, li_lower_texels,
            li_image_texels, li_both_texels);
-    if (li_cmp < 50000 || li_lower_texels < 5000 || li_image_texels < 5000 || li_both_texels < 2000) {
+    /* 15 Dec: KOF_IMAGE left the li class (pic_fast.h); the image walk stays fuzzed (same shader text) for the slim's use
+     * should the class take images again, but only the lower texels are the class's coverage now */
+    if (li_cmp < 20000 || li_lower_texels < 5000) {
         fprintf(stderr, "FAIL: the fuzz did not cover the li class (lower %d, image %d, both %d)\n", li_lower_texels,
                 li_image_texels, li_both_texels);
         ++failures;

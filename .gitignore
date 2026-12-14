@@ -113,3 +113,6 @@ port/yacctab.py
 # mod_prep output (tools/mod_prep): optimised copies of the mods, game data -- never commit
 /out-mods/
 /.scratch/
+
+# ROM extraction and asset conversion tools: kept local only (not published)
+tools/mods/

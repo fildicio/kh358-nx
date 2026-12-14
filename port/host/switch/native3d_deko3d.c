@@ -1074,6 +1074,49 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     static int said;
     const int blending = (disp3dcnt & 8u) != 0;
     int shadows = 0, masks = 0, markers = 0, lines = 0;
+    {
+        /* CUTDIAG (15 Dec, cutscenes black after a cut): once a second, what the 3D is drawn with -- polygons by
+         * mode (modulate, decal, toon/highlight, shadow), by texture (HD replacement, DS, none), their first
+         * vertex's mean colour (0..63 each) and alpha, and DISP3DCNT. Black world + NPCs with HD art intact
+         * names it: colours ~0 (lights/material), alpha 0, a mode, or none of these (then not the 3D's) */
+        static unsigned frames;
+        if (++frames % 60u == 0u) {
+            unsigned mode[4] = {0, 0, 0, 0}, hd = 0, ds = 0, plain = 0, mods = 0, wire = 0;
+            double r = 0, g = 0, b = 0, a = 0;
+            unsigned n = 0;
+            for (int i = 0; i < list->npolys; ++i) {
+                const KhdaysG3dPolygon *q = &list->polys[i];
+                if (q->flags & (KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED)) {
+                    ++mods;
+                    continue;
+                }
+                ++mode[(q->attr >> 4) & 3u];
+                const uint32_t format = (q->tex >> 26) & 7u;
+                if (format == 0u) {
+                    ++plain;
+                } else if (q->replacement >= 0) {
+                    ++hd;
+                } else {
+                    ++ds;
+                }
+                if (((q->attr >> 16) & 31u) == 0u) {
+                    ++wire;
+                }
+                if (q->count > 0) {
+                    const KhdaysG3dVertex *v = &list->verts[q->first];
+                    r += v->r;
+                    g += v->g;
+                    b += v->b;
+                    a += v->a;
+                    ++n;
+                }
+            }
+            log_present("cutdiag: %d polys (mods %u): modulate %u decal %u toon %u shadow %u; HD %u DS %u untextured %u, "
+                        "alpha-0 %u; first vertex mean rgb %.1f %.1f %.1f a %.2f; disp3dcnt 0x%x",
+                        list->npolys, mods, mode[0], mode[1], mode[2], mode[3], hd, ds, plain, wire,
+                        n ? r / n : 0.0, n ? g / n : 0.0, n ? b / n : 0.0, n ? a / n : 0.0, (unsigned)disp3dcnt);
+        }
+    }
     draw_count = 0;
     corner_count = 0;
     run_count = 0;

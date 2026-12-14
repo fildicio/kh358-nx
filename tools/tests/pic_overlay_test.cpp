@@ -20,6 +20,8 @@
  * Sabotage (each must make this test FAIL, tools/tests/pic_overlay_test.sh checks it):
  *   -DPIC_OVERLAY_SABOTAGE         the 2D under a tile ignored by the dirty test (a changed 2D replays stale);
  *   -DPIC_OVERLAY_SABOTAGE_SHAPES  the tile's shapes ignored (a changed shape word replays stale);
+ *   -DPIC_OVERLAY_SABOTAGE_RECT    the rectangle test of the 2D's write ring dropped (a compose that wrote under a tile
+ *                                  goes unseen; the whole-screen composes still dirty);
  *   -DPIC_OVERLAY_SABOTAGE_GLOBAL  the picture-wide inputs ignored (a changed rule/masters replays stale). */
 #include <cmath>
 #include <cstdint>
@@ -227,7 +229,21 @@ static void make_lists(void)
 
 /* --- the host's side: signatures, and the overlay buffer ---------------------------------------------------- */
 static std::vector<uint32_t> ov_lo(TEXELS_W * TEXELS_H), ov_hi(TEXELS_W * TEXELS_H);
-static uint32_t serial_now[2];
+static KhdaysOvRing ring_now[2]; /* what each compose of the upper / lower 2D wrote (compose2d's ring) */
+
+/* a compose of 2D `e` is dispatched: whole (w < 0) or the DS rectangle (x0, y0, w, h) widened to the 8-dot groups */
+static void compose_of(uint e, int x0, int y0, int w, int h)
+{
+    khdays_ov_ring_push_whole(&ring_now[e]);
+    if (w >= 0) {
+        KhdaysOvRect r;
+        r.x0 = x0 & ~7;
+        r.y0 = y0 & ~7;
+        r.x1 = (x0 + w + 7) & ~7;
+        r.y1 = (y0 + h + 7) & ~7;
+        khdays_ov_ring_refine(&ring_now[e], &r, 1);
+    }
+}
 
 static int all_texels_of(uint t, int *x0, int *y0)
 {
@@ -241,7 +257,7 @@ int main(void)
     int failures = 0;
     long cmp = 0, exact_free = 0, ground_texels = 0, off_by_one = 0, off_more = 0, free_off = 0;
     long tiles_replayed = 0, tiles_recorded = 0, why[KHDAYS_OVD_COUNT] = {0};
-    long tiles_fallback = 0;
+    long tiles_fallback = 0, kept_by_rect = 0;
     uint rule = 0, masters = 0, a_upper = 0;
     KhdaysOv ovs;
     uint32_t global_words[8];
@@ -268,16 +284,27 @@ int main(void)
         KhdaysOvFrame f;
         uint64_t shape_sig[SHAPES];
         int ok;
+        int rect_frame = 0;
         if (what <= 2u) {
             ground_seed += 1u + fuzz_word() % 3u; /* the 3D alone changes */
         } else if (what == 3u || what == 4u) {
             /* a 2D change under the one screen: a patch of texels, the screen's serial moves (compose2d's) */
             const uint e = what == 3u ? 0u : 1u;
-            const int x0 = (int)(fuzz_word() % 200u), y0 = (int)(fuzz_word() % 140u);
-            for (int y = y0; y < y0 + 30; ++y)
-                for (int x = x0; x < x0 + 40; ++x)
-                    (e == 0u ? upper_src : lower_src)[y][x] = fuzz_colour();
-            ++serial_now[e];
+            const uint form = fuzz_word() % 4u; /* a patch (big or a dot or two wide), a rect with no change, whole */
+            const int pw = form == 0u ? 40 : form == 1u ? 1 + (int)(fuzz_word() % 2u) : 12;
+            const int ph = form == 0u ? 30 : form == 1u ? 1 + (int)(fuzz_word() % 2u) : 12;
+            const int x0 = (int)(fuzz_word() % (uint)(256 - pw)), y0 = (int)(fuzz_word() % (uint)(192 - ph));
+            if (form != 2u) {
+                for (int y = y0; y < y0 + ph; ++y)
+                    for (int x = x0; x < x0 + pw; ++x)
+                        (e == 0u ? upper_src : lower_src)[y][x] = fuzz_colour();
+            }
+            if (form == 3u) {
+                compose_of(e, 0, 0, -1, 0); /* the whole screen composed (the patch is in it) */
+            } else {
+                compose_of(e, x0, y0, pw, ph); /* form 2: a compose that wrote elsewhere, nothing changed here */
+            }
+            rect_frame = form != 3u;
         } else if (what == 5u) {
             make_shape(fuzz_word() % SHAPES); /* a shape's words */
         } else if (what == 6u && frame != 0) {
@@ -288,7 +315,7 @@ int main(void)
                 rule = fuzz_word() % 5u;
         } else if (what == 8u) {
             ground_seed += 1u;
-            ++serial_now[0]; /* the 3D and a 2D together */
+            compose_of(0, 0, 0, -1, 0); /* the 3D and a 2D together: a whole compose, the pixels the same */
         }
         make_lists();
         ov::Params.a_upper = a_upper;
@@ -326,10 +353,16 @@ int main(void)
                 ++tiles_fallback; /* walked as today: nothing to replay */
                 continue;
             }
-            verdict = khdays_ov_tile_verdict(&ovs, t, sig, reads, serial_now);
+            {
+                int box[2][4];
+                const KhdaysOvRing *rings[2] = {&ring_now[0], &ring_now[1]};
+                khdays_ov_tile_box(shape_words, tile_list[t], tile_count[t], t % TILES_X, t / TILES_X, box);
+                verdict = khdays_ov_tile_verdict(&ovs, t, sig, reads, rings, box);
+            }
             ++why[verdict];
             if (verdict == KHDAYS_OVD_CLEAN) {
                 ++tiles_replayed;
+                kept_by_rect += rect_frame && ovs.tile[t].valid;
             } else {
                 ++tiles_recorded;
                 for (int y = y0; y < y0 + n; ++y) {
@@ -340,7 +373,10 @@ int main(void)
                         ov_hi[(size_t)y * TEXELS_W + x] = ov::ov_pack_hi();
                     }
                 }
-                khdays_ov_tile_recorded(&ovs, t, sig, reads, serial_now);
+                {
+                    const uint32_t ser[2] = {ring_now[0].serial, ring_now[1].serial};
+                    khdays_ov_tile_recorded(&ovs, t, sig, reads, ser);
+                }
             }
             /* every texel of the tile, replayed or just recorded, from what is stored, over this frame's ground */
             for (int y = y0; y < y0 + n; ++y) {
@@ -386,15 +422,15 @@ int main(void)
         }
         (void)what;
     }
-    printf("pic_overlay: %ld texels compared; replayed %ld tiles, recorded %ld (first %ld, global %ld, shapes %ld, 2D %ld), "
-           "%ld walked as before\n",
+    printf("pic_overlay: %ld texels compared; replayed %ld tiles, recorded %ld (first %ld, global %ld, shapes %ld, 2d_rect %ld, 2d_whole %ld), "
+           "%ld walked as before; %ld replayed in a rect-compose frame\n",
            cmp, tiles_replayed, tiles_recorded, why[KHDAYS_OVD_FIRST], why[KHDAYS_OVD_GLOBAL], why[KHDAYS_OVD_SHAPES],
-           why[KHDAYS_OVD_2D], tiles_fallback);
+           why[KHDAYS_OVD_2D_RECT], why[KHDAYS_OVD_2D_WHOLE], tiles_fallback, kept_by_rect);
     printf("pic_overlay: ground-free texels %ld (off from the reference: %ld), ground-reading texels %ld, one level off "
            "%ld, more %ld (max %d)\n",
            exact_free, free_off, ground_texels, off_by_one, off_more, max_diff);
     if (tiles_replayed < 500 || tiles_recorded < 500 || why[KHDAYS_OVD_GLOBAL] == 0 || why[KHDAYS_OVD_SHAPES] == 0 ||
-        why[KHDAYS_OVD_2D] == 0 || exact_free < 100000 || ground_texels < 100000) {
+        why[KHDAYS_OVD_2D_RECT] == 0 || why[KHDAYS_OVD_2D_WHOLE] == 0 || kept_by_rect < 200 || exact_free < 100000 || ground_texels < 100000) {
         fprintf(stderr, "FAIL: the fuzz did not cover every case\n");
         ++failures;
     }

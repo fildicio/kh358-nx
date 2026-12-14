@@ -57,7 +57,7 @@ build test
 if ! "$out/test"; then
     echo "pic_overlay_test.sh: the overlay test FAILED (it must PASS)"; exit 1
 fi
-for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL; do
+for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL PIC_OVERLAY_SABOTAGE_RECT; do
     build "sab_$sab" "-D$sab"
     if "$out/sab_$sab" >/dev/null 2>&1; then
         echo "pic_overlay_test.sh: the -D$sab build PASSED (the test must catch it)"; exit 1
@@ -67,6 +67,7 @@ done
 # (3)
 c="$root/port/host/switch/compose2d_deko3d.c"
 grep -qF 'khdays_switch_settings()->pic_overlay == 2 ||' "$c" || { echo "pic_overlay_test.sh: pic_overlay == 2 is not in the ++lever_turn gate"; exit 1; }
+grep -qF 'khdays_ov_ring_refine' "$c" || { echo "pic_overlay_test.sh: the compose ring is not refined"; exit 1; }
 grep -qF 'khdays_switch_pic_overlay_on' "$c" || { echo "pic_overlay_test.sh: the ab turn is not wired"; exit 1; }
 h="$root/port/host/switch/include/switch_sys.h"
 last=$(awk '/^} KhdaysSwitchSettings;/{print prev} {if ($0 ~ /^    int [a-z_0-9]+;/) prev=$2}' "$h")

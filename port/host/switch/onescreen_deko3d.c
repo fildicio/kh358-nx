@@ -625,7 +625,7 @@ static void ov_say(void)
     static const char *const fb_names[KHDAYS_OVF_COUNT] = {"-",         "no_split",   "animated", "over2d",
                                                            "pieces",    "flags",      "unreadable", "no_shader",
                                                            "no_memory", "unknown_2d"};
-    static const char *const dirty_names[KHDAYS_OVD_COUNT] = {"-", "first", "global", "shapes", "2d"};
+    static const char *const dirty_names[KHDAYS_OVD_COUNT] = {"-", "first", "global", "shapes", "2d_rect", "2d_whole"};
     const double ms = 1.0 / GPU_TICKS_PER_MS;
     const double pics = (double)(nx.po.pics_on + nx.po.pics_off);
     const double d = pics != 0.0 ? 1.0 / pics : 0.0;
@@ -1050,13 +1050,15 @@ static uint32_t ov_list_room;
 static uint64_t *ov_shape_sig;
 static uint32_t ov_shape_room;
 static uint32_t ov_rec_count, ov_serial[2];
+static const KhdaysOvRing *ov_ring[2]; /* the upper and the lower screen's 2D: what each compose of it wrote */
 
-static int ov_serial_of(const DkImage *image, uint32_t *serial)
+static int ov_serial_of(const DkImage *image, uint32_t *serial, const KhdaysOvRing **ring)
 {
     for (int e = 0; e < 2; ++e) {
         const DkImage *known = khdays_compose2d_nx_image(e);
         if (known != NULL && known == image) {
             *serial = khdays_compose2d_nx_serial(e);
+            *ring = khdays_compose2d_nx_ring(e);
             return 1;
         }
     }
@@ -1099,7 +1101,7 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     } else if (need > nx.ov_bytes) {
         nx.ov_want = need; /* made (grown) once the GPU is idle: this picture walks as before */
         frame_why = KHDAYS_OVF_NO_MEMORY;
-    } else if (!ov_serial_of(upper2d, &ov_serial[0]) || !ov_serial_of(lower2d, &ov_serial[1])) {
+    } else if (!ov_serial_of(upper2d, &ov_serial[0], &ov_ring[0]) || !ov_serial_of(lower2d, &ov_serial[1], &ov_ring[1])) {
         frame_why = KHDAYS_OVF_UNKNOWN_2D;
     } else if (tiles > ov_list_room) {
         uint32_t *a = (uint32_t *)realloc(ov_rec_list, (size_t)tiles * sizeof(uint32_t));
@@ -1196,7 +1198,12 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
                 ++kept[b];
                 continue;
             }
-            why = khdays_ov_tile_verdict(&nx.ov, t, sig, reads, ov_serial);
+            {
+                /* the 2D this tile reads, as DS dots of each screen: only where a compose wrote there is it dirty */
+                int box[2][4];
+                khdays_ov_tile_box(one->shapes, bins + first, end - first, entry & 0xffffu, entry >> 16, box);
+                why = khdays_ov_tile_verdict(&nx.ov, t, sig, reads, ov_ring, box);
+            }
             if (why == KHDAYS_OVD_CLEAN) {
                 ov_rep_list[rep++] = entry;
             } else {

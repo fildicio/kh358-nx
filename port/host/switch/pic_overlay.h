@@ -18,6 +18,7 @@
 #ifndef KHDAYS_PIC_OVERLAY_H
 #define KHDAYS_PIC_OVERLAY_H
 
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,7 +55,8 @@ enum {
     KHDAYS_OVD_FIRST,  /* no overlay yet (first frame, size change, setting flip, ineligible last time) */
     KHDAYS_OVD_GLOBAL, /* a picture-wide input but the 3D changed */
     KHDAYS_OVD_SHAPES, /* the tile's shapes or keys changed */
-    KHDAYS_OVD_2D,     /* the 2D the tile reads was composed again */
+    KHDAYS_OVD_2D_RECT,  /* a compose wrote a DS rectangle that meets the tile's source rect in that 2D */
+    KHDAYS_OVD_2D_WHOLE, /* the 2D was composed whole / in an unknown place, or the ring no longer reaches back */
     KHDAYS_OVD_COUNT
 };
 
@@ -147,6 +149,171 @@ static inline uint64_t khdays_ov_global_sig(const uint32_t *words, uint32_t n)
     return h;
 }
 
+/* --- what each compose of an engine's 2D wrote (compose2d_deko3d.c keeps one ring per engine) -------------------
+ * Serial n's entry names the DS rectangles (dots of the engine's 256 x 192 screen) that compose wrote, or the whole
+ * screen when it is unknown (n < 0). A tile that read the 2D at serial s is dirty if an entry s+1..now is whole or
+ * has a rectangle meeting the tile's source box; older than the ring: dirty. */
+#define KHDAYS_OV_RING 16
+#define KHDAYS_OV_RING_RECTS 8
+typedef struct KhdaysOvRect {
+    int x0, y0, x1, y1; /* x1/y1 one past */
+} KhdaysOvRect;
+typedef struct KhdaysOvRingEntry {
+    uint32_t serial;
+    int n; /* rectangles; -1: the whole screen */
+    KhdaysOvRect r[KHDAYS_OV_RING_RECTS];
+} KhdaysOvRingEntry;
+typedef struct KhdaysOvRing {
+    uint32_t serial; /* the latest compose's */
+    KhdaysOvRingEntry e[KHDAYS_OV_RING];
+} KhdaysOvRing;
+
+/* a compose is dispatched: the whole screen until khdays_ov_ring_refine says better */
+static inline void khdays_ov_ring_push_whole(KhdaysOvRing *ring)
+{
+    KhdaysOvRingEntry *e;
+    ++ring->serial;
+    e = &ring->e[ring->serial % KHDAYS_OV_RING];
+    e->serial = ring->serial;
+    e->n = -1;
+}
+
+/* the latest compose wrote exactly these `n` rectangles (n > KHDAYS_OV_RING_RECTS or < 0: keeps the whole screen) */
+static inline void khdays_ov_ring_refine(KhdaysOvRing *ring, const KhdaysOvRect *r, int n)
+{
+    KhdaysOvRingEntry *e = &ring->e[ring->serial % KHDAYS_OV_RING];
+    if (ring->serial == 0u || n < 0 || n > KHDAYS_OV_RING_RECTS || e->serial != ring->serial) {
+        return;
+    }
+    for (int k = 0; k < n; ++k) {
+        e->r[k] = r[k];
+    }
+    e->n = n;
+}
+
+/* 0: nothing written since `since` meets box {x0, y0, x1, y1}; 1: a rectangle does; 2: unknown (whole / ring) */
+static inline int khdays_ov_ring_dirty(const KhdaysOvRing *ring, uint32_t since, const int box[4])
+{
+    int hit = 0;
+    if (since == ring->serial) {
+        return 0;
+    }
+    if (ring->serial - since > KHDAYS_OV_RING) {
+        return 2;
+    }
+    for (uint32_t s = since + 1u; s != ring->serial + 1u; ++s) {
+        const KhdaysOvRingEntry *e = &ring->e[s % KHDAYS_OV_RING];
+        if (e->serial != s || e->n < 0) {
+            return 2;
+        }
+        for (int k = 0; k < e->n; ++k) {
+#ifndef PIC_OVERLAY_SABOTAGE_RECT
+            if (e->r[k].x0 < box[2] && e->r[k].x1 > box[0] && e->r[k].y0 < box[3] && e->r[k].y1 > box[1]) {
+                hit = 1;
+            }
+#else
+            (void)box; /* sabotage: the rectangle test dropped -- a compose that wrote under the tile goes unseen */
+#endif
+        }
+    }
+    return hit;
+}
+
+/* The 2D a tile can read, per screen (0 upper, 1 lower): the union of its listed shapes' source rectangles, in DS
+ * dots {x0, y0, x1, y1}, x1/y1 one past, empty (all 0) when none. A shape's rectangle is the inverse of its
+ * placement over the tile's box (one dot of margin: the tile's texels' centres), mirrored or repeated as the shape
+ * is, plus a margin for the box filter's taps (1 / scale dots) and the texel flooring; the reads clamp to the
+ * screen so the rectangle does too. Anything not a finite positive scale: the whole screen. */
+static inline float khdays_ov_f(const uint32_t *shape, uint32_t w)
+{
+    float f;
+    memcpy(&f, shape + w, sizeof(f));
+    return f;
+}
+
+static inline void khdays_ov_box_union(int box[4], int x0, int y0, int x1, int y1)
+{
+    if (box[2] <= box[0] || box[3] <= box[1]) {
+        box[0] = x0;
+        box[1] = y0;
+        box[2] = x1;
+        box[3] = y1;
+        return;
+    }
+    box[0] = x0 < box[0] ? x0 : box[0];
+    box[1] = y0 < box[1] ? y0 : box[1];
+    box[2] = x1 > box[2] ? x1 : box[2];
+    box[3] = y1 > box[3] ? y1 : box[3];
+}
+
+/* One axis: the source offsets (from the shape's source origin, padded) a tile range lo..hi of picture dots can read.
+ * 0: the shape does not reach it. */
+static inline int khdays_ov_axis(float lo, float hi, float origin, float size, float scale, int mirror, int repeat,
+                                 float span, float *a, float *b)
+{
+    float u0 = (lo - origin) / scale, u1 = (hi - origin) / scale;
+    const float margin = 2.0f + (scale < 1.0f ? 1.0f / scale : 0.0f);
+    if (repeat) {
+        /* the wrap keeps fx in [0, span); a mirror then reflects it about the source's length */
+        u0 = size - span < 0.0f ? size - span : 0.0f;
+        u1 = size > span ? size : span;
+    } else {
+        if (mirror) {
+            const float t = size - u1;
+            u1 = size - u0;
+            u0 = t;
+        }
+        u0 = u0 < 0.0f ? 0.0f : u0;
+        u1 = u1 > size ? size : u1;
+        if (u1 < u0) {
+            return 0;
+        }
+    }
+    *a = u0 - margin;
+    *b = u1 + margin;
+    return 1;
+}
+
+static inline void khdays_ov_tile_box(const uint32_t *shapes, const uint32_t *list, uint32_t n, uint32_t tx,
+                                      uint32_t ty, int box[2][4])
+{
+    const float tx0 = (float)(tx * 8u) - 1.0f, tx1 = (float)(tx * 8u) + 9.0f;
+    const float ty0 = (float)(ty * 8u) - 1.0f, ty1 = (float)(ty * 8u) + 9.0f;
+    memset(box, 0, sizeof(int) * 8);
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t *s = shapes + (size_t)list[k] * KHDAYS_OV_KO_WORDS;
+        const uint32_t flags = s[0];
+        const float sx = khdays_ov_f(s, 16), sy = khdays_ov_f(s, 17);
+        const float w = khdays_ov_f(s, 3), h = khdays_ov_f(s, 4), x1 = khdays_ov_f(s, 5), y1 = khdays_ov_f(s, 6);
+        const float x2 = khdays_ov_f(s, 7), y2 = khdays_ov_f(s, 8), srcx = khdays_ov_f(s, 1), srcy = khdays_ov_f(s, 2);
+        int *b = box[(flags & KHDAYS_OV_KOF_LOWER) != 0u ? 1 : 0];
+        float ax, bx, ay, by;
+        int x0, x1i, y0, y1i;
+        if (!(sx > 0.0f && sx < 1e6f && sy > 0.0f && sy < 1e6f && fabsf(srcx) < 1e6f && fabsf(srcy) < 1e6f &&
+              fabsf(w) < 1e6f && fabsf(h) < 1e6f && fabsf(x1) < 1e6f && fabsf(y1) < 1e6f && fabsf(x2) < 1e6f &&
+              fabsf(y2) < 1e6f)) { /* a NaN fails every comparison: the whole screen */
+            khdays_ov_box_union(b, 0, 0, 256, 192);
+            continue;
+        }
+        if (!khdays_ov_axis(tx0, tx1, x1, w, sx, (flags & 0x4u) != 0u, (flags & 0x40u) != 0u, (x2 - x1) / sx, &ax,
+                            &bx) ||
+            !khdays_ov_axis(ty0, ty1, y1, h, sy, (flags & 0x8u) != 0u, (flags & 0x80u) != 0u, (y2 - y1) / sy, &ay,
+                            &by)) {
+            continue; /* the shape does not reach the tile (the list holds a margin) */
+        }
+        /* the reads clamp to the screen: so does the rectangle (an edge texel stays one when the range is past it) */
+        x0 = (int)floorf(srcx + ax);
+        x1i = (int)ceilf(srcx + bx) + 1;
+        y0 = (int)floorf(srcy + ay);
+        y1i = (int)ceilf(srcy + by) + 1;
+        x0 = x0 < 0 ? 0 : x0 > 255 ? 255 : x0;
+        y0 = y0 < 0 ? 0 : y0 > 191 ? 191 : y0;
+        x1i = x1i < x0 + 1 ? x0 + 1 : x1i > 256 ? 256 : x1i;
+        y1i = y1i < y0 + 1 ? y0 + 1 : y1i > 192 ? 192 : y1i;
+        khdays_ov_box_union(b, x0, y0, x1i, y1i);
+    }
+}
+
 /* What a tile's overlay was recorded from. `reads` bit 0: it reads the upper screen's 2D, bit 1 the lower's. */
 typedef struct KhdaysOvTile {
     uint64_t sig;
@@ -203,11 +370,12 @@ static inline void khdays_ov_forget(KhdaysOv *ov)
 }
 
 /* The tile's verdict this frame: KHDAYS_OVD_CLEAN (replay) or why it is recorded. `sig`/`reads`: its shapes' now,
- * `serial`: the 2D serials now (upper, lower). */
-static inline int khdays_ov_tile_verdict(const KhdaysOv *ov, uint32_t t, uint64_t sig, uint32_t reads,
-                                         const uint32_t serial[2])
+ * `ring`: the two screens' 2D write rings now (upper, lower), `box`: the tile's source box in each (khdays_ov_tile_box).
+ * A clean tile's serials move up to the rings' (nothing it reads was written in between). */
+static inline int khdays_ov_tile_verdict(KhdaysOv *ov, uint32_t t, uint64_t sig, uint32_t reads,
+                                         const KhdaysOvRing *ring[2], int box[2][4])
 {
-    const KhdaysOvTile *r = &ov->tile[t];
+    KhdaysOvTile *r = &ov->tile[t];
     if (!r->valid) {
         return ov->why_all != KHDAYS_OVD_CLEAN ? ov->why_all : KHDAYS_OVD_FIRST;
     }
@@ -219,17 +387,28 @@ static inline int khdays_ov_tile_verdict(const KhdaysOv *ov, uint32_t t, uint64_
     (void)sig;
 #endif
 #ifndef PIC_OVERLAY_SABOTAGE
-    /* the 2D a recorded tile reads: a compose of its engine since (compose2d's serial) makes it dirty */
-    if (((reads & 1u) != 0u && r->serial[0] != serial[0]) || ((reads & 2u) != 0u && r->serial[1] != serial[1])) {
-        return KHDAYS_OVD_2D;
+    for (int sc = 0; sc < 2; ++sc) {
+        if ((reads & (1u << sc)) != 0u && r->serial[sc] != ring[sc]->serial) {
+            const int d = khdays_ov_ring_dirty(ring[sc], r->serial[sc], box[sc]);
+            if (d == 1) {
+                return KHDAYS_OVD_2D_RECT;
+            }
+            if (d != 0) {
+                return KHDAYS_OVD_2D_WHOLE;
+            }
+        }
+    }
+    for (int sc = 0; sc < 2; ++sc) {
+        r->serial[sc] = ring[sc]->serial;
     }
 #else
-    (void)serial; /* sabotage: the 2D under a tile ignored -- a changed 2D replays its stale overlay */
+    (void)ring; /* sabotage: the 2D under a tile ignored -- a changed 2D replays its stale overlay */
+    (void)box;
 #endif
     return KHDAYS_OVD_CLEAN;
 }
 
-/* The tile was recorded this frame from `sig`/`reads`/`serial`. */
+/* The tile was recorded this frame from `sig`/`reads` and the rings' serials. */
 static inline void khdays_ov_tile_recorded(KhdaysOv *ov, uint32_t t, uint64_t sig, uint32_t reads,
                                            const uint32_t serial[2])
 {

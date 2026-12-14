@@ -17,6 +17,7 @@
  * (a fault mid-compose) is handed nothing from then on: that next submit is what aborts the game
  * (queue_died). */
 #include "compose2d_deko3d.h"
+#include "pic_overlay.h"
 
 #include <deko3d.h>
 #include <switch.h>
@@ -294,13 +295,17 @@ int khdays_switch_pic_overlay_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
-/* PICOVERLAY: a count that moves each time engine `e`'s 2D image is (or may be) written -- every compose dispatched
- * for it, whole or in part, with its text. A picture whose 2D serial is the one its overlay was recorded at read
- * the same 2D texels (the reuse2d skip leaves it where it was). */
-static uint32_t serial2d[2];
+/* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
+ * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
+ * reuse2d skip dispatches nothing and leaves the ring. */
+static KhdaysOvRing ring2d[2];
+const KhdaysOvRing *khdays_compose2d_nx_ring(int e)
+{
+    return &ring2d[e & 1];
+}
 uint32_t khdays_compose2d_nx_serial(int e)
 {
-    return serial2d[e & 1];
+    return ring2d[e & 1].serial;
 }
 
 /* PICFULL: pic_full_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
@@ -3009,7 +3014,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             spr_candidate[e] = khdays_sprites_candidate(fail_mask, 1u << WHY_DESC_SPRITES, p->situation.tutorial,
                                                         p->situation.movie) && !(e == 1 && b_win_ok);
             dispatch |= 1u << e;
-            ++serial2d[e]; /* PICOVERLAY: the image is written */
+            khdays_ov_ring_push_whole(&ring2d[e]); /* PICOVERLAY: the image is written (whole until refined) */
             *current |= 1u << e;
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
@@ -3813,6 +3818,46 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 if (dirty_on() && !gpu_ok && !use_scroll[e]) {
                     ++dirty_frames[e];
                     ++dirty_whys[e][dirty_why[e]];
+                }
+                if ((dispatch & (1u << e)) != 0 && use_dirty[e] && !use_scroll[e] && !gl_done[e] &&
+                    !(e == 1 && b_win_ok) && slice_gw[e] == 0u && !band_used[e] && !text &&
+                    (quads_made[e] == 0u || use_rects[e])) {
+                    /* PICOVERLAY: the plan is final: this compose wrote the rectangles below, not the whole screen
+                     * (a scroll, the window, a slice's band, bands, text, the raster path: the whole, which the
+                     * ring entry already says; the 3D layer's change outside the 3D-only form: whole) */
+                    const int whole3d_now = e == 0 && !layer3d_same;
+                    KhdaysOvRect w[KHDAYS_OV_RING_RECTS];
+                    int wn = -1;
+                    if (use_rects[e]) {
+                        if (!whole3d_now && rect_n[e] <= KHDAYS_OV_RING_RECTS) {
+                            wn = (int)rect_n[e];
+                            for (int k = 0; k < wn; ++k) {
+                                w[k].x0 = rect_list[e][k].x0;
+                                w[k].y0 = rect_list[e][k].y0;
+                                w[k].x1 = rect_list[e][k].x1;
+                                w[k].y1 = rect_list[e][k].y1;
+                            }
+                        }
+                    } else if (!whole3d_now) {
+                        w[0].x0 = dirty_rect[e].x0;
+                        w[0].y0 = dirty_rect[e].y0;
+                        w[0].x1 = dirty_rect[e].x1;
+                        w[0].y1 = dirty_rect[e].y1;
+                        wn = w[0].x1 > w[0].x0 && w[0].y1 > w[0].y0 ? 1 : 0;
+                    } else if (gpu2d_dirty3d_on() && layer3d_valid && !dirty3d_whole) {
+                        /* gpu2d_dirty3d's bounded form: the dirty rectangle and the 3D's, their bounding box */
+                        int x0 = dirty_rect[e].x0, y0 = dirty_rect[e].y0, x1 = dirty_rect[e].x1, y1 = dirty_rect[e].y1;
+                        x0 = dirty3d.x0 < x0 ? dirty3d.x0 : x0;
+                        y0 = dirty3d.y0 < y0 ? dirty3d.y0 : y0;
+                        x1 = dirty3d.x1 > x1 ? dirty3d.x1 : x1;
+                        y1 = dirty3d.y1 > y1 ? dirty3d.y1 : y1;
+                        w[0].x0 = x0;
+                        w[0].y0 = y0;
+                        w[0].x1 = x1;
+                        w[0].y1 = y1;
+                        wn = 1;
+                    }
+                    khdays_ov_ring_refine(&ring2d[e], w, wn);
                 }
                 if (use_dirty[e]) {
                     const KhdaysDirty2dRect r = dirty_rect[e];

@@ -38,6 +38,7 @@ void log_present(const char *format, ...);
 extern int khdays_switch_pic_fast_on(void); /* compose2d_deko3d.c: lever_turn's bit 0 (pic_fast ab) */
 extern int khdays_switch_pic_slim_anim_on(void); /* ... and pic_slim_anim's (PICSLIM ab) */
 extern int khdays_switch_pic_full_fast_on(void); /* ... and pic_full_fast's (PICFULL ab) */
+extern int khdays_switch_pic_li_probe(void);     /* PICPROBE: 2 = the li tiles by the generated binary */
 extern int khdays_switch_picture_fast_on(void); /* ... and picture_fast's (PICFAST ab) */
 extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTER ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
@@ -1346,7 +1347,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                          * stamp follows full's in the chain */
                         const DkBufExtents li_u = {fixed_gpu + AT_PARAMS_LI, 0x100};
                         dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &li_u, 1);
-                        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, rest_shaders, 1);
+                        dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute,
+                                            khdays_switch_pic_li_probe() == 2 ? shaders : rest_shaders, 1);
                         dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, li_n);
                         if (pf_set != 0) {
                             dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 96u);

@@ -1163,7 +1163,9 @@ static void read_setting(const char *key, char *value)
             read_switch(key, value, &settings.picture_fast);
         }
     } else if (strcasecmp(key, "pic_full_fast") == 0) { /* PICFULL */
-        if (strcasecmp(value, "ab") == 0) {
+        if (strcasecmp(value, "probe") == 0) {
+            settings.pic_full_fast = 3; /* PICPROBE */
+        } else if (strcasecmp(value, "ab") == 0) {
             settings.pic_full_fast = 2;
         } else {
             read_switch(key, value, &settings.pic_full_fast);
@@ -1527,7 +1529,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: pic_raster=%s picture_fast=%s pic_full_fast=%s",
                     settings.pic_raster == 2 ? "ab" : settings.pic_raster ? "on" : "off",
                     settings.picture_fast == 2 ? "ab" : settings.picture_fast ? "on" : "off",
-                    settings.pic_full_fast == 2 ? "ab" : settings.pic_full_fast ? "on" : "off");
+                    settings.pic_full_fast == 3 ? "probe" : settings.pic_full_fast == 2 ? "ab" : settings.pic_full_fast ? "on" : "off");
         log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
                     settings.frame_skip_max,

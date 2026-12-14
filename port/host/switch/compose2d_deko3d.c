@@ -291,7 +291,15 @@ int khdays_switch_picture_fast_on(void)
 int khdays_switch_pic_full_fast_on(void)
 {
     const int setting = khdays_switch_settings()->pic_full_fast;
-    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+    return setting == 3 ? 1 : setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICPROBE (pic_full_fast = probe, 3): the li tiles always split off, drawn in turn by the slim binary (1, odd
+ * windows: what vanished on hardware) and by the generated binary through the same li list and params (2):
+ * which half fails names the cause -- the slim's compiled code, or the li tiles' list/params. 0: not probing */
+int khdays_switch_pic_li_probe(void)
+{
+    return khdays_switch_settings()->pic_full_fast == 3 ? ((lever_turn & 1u) ? 1 : 2) : 0;
 }
 
 /* CUT3D: the ab levers' shared flip (lever_turn's bit 0). Every ab lever turns on it, so the trim
@@ -4922,6 +4930,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_raster == 2 || /* and for PICRASTER's (the ab-lever lesson) */
                 khdays_switch_settings()->picture_fast == 2 || /* and for PICFAST's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
@@ -5127,6 +5136,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * pic_fast.h's khdays_pic_fast_ab_says, the same tested truth). */
                 void khdays_onescreen_nx_pfast_log(const char *label); /* onescreen_deko3d.c */
                 khdays_onescreen_nx_pfast_log(khdays_pic_fast_ab_says(khdays_switch_picture_fast_on()));
+            }
+            if (khdays_switch_settings()->pic_full_fast == 3) {
+                /* PICPROBE: the window that just ran (the turn flipped already: the other binary's) */
+                void khdays_onescreen_nx_pfull_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_pfull_log(khdays_switch_pic_li_probe() == 1 ? "probe B: li by the generated binary"
+                                                                                  : "probe A: li by the slim binary");
             }
             if (khdays_switch_settings()->pic_full_fast == 2) {
                 /* PICFULL: the ab line -- the mode the window that just ran ran in (printed after the

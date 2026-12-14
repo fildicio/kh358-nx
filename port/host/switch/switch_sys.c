@@ -642,12 +642,24 @@ void *khdays_switch_sys_event_create(void)
  * focus (the home menu, a sleep: the process may be closed from there and never run again). libnx
  * calls the hook on the thread of appletMainLoop (the window's) at each focus change. */
 void khdays_save_sync(void);
+unsigned long long khdays_clock_forgiven_ms(void); /* runtime/core/clock.h */
 static AppletHookCookie save_hook;
+static u64 suspended_at; /* the tick the focus was lost at, 0 while it is held */
 static void save_focus_hook(AppletHookType type, void *param)
 {
     (void)param;
     if (type == AppletHookType_OnFocusState && appletGetFocusState() != AppletFocusState_InFocus) {
+        if (suspended_at == 0) {
+            suspended_at = armGetSystemTick();
+            log_present("applet: suspended (focus %d)", (int)appletGetFocusState());
+        }
         khdays_save_sync();
+    } else if (type == AppletHookType_OnFocusState && suspended_at != 0) {
+        /* standby: the counter went on while the process slept; clock.c took the gap out of the DS's time */
+        log_present("applet: resumed after %llu ms, the game's clock left out %llu ms so far",
+                    (unsigned long long)(armTicksToNs(armGetSystemTick() - suspended_at) / 1000000ull),
+                    khdays_clock_forgiven_ms());
+        suspended_at = 0;
     }
 }
 

@@ -19,6 +19,9 @@ void khdays_clock_init(void);
 /* Cycles since the game started (not counting the time it was paused). */
 u64 khdays_clock_cycles(void);
 
+/* The milliseconds of console sleep the DS's time has left out so far (clock_gap.h). Safe from any thread. */
+unsigned long long khdays_clock_forgiven_ms(void);
+
 /* How fast the DS's time runs against the PC's: 1 but while the screen's lock holds it (below). The
  * sound output plays the DS's sound at this rate. */
 double khdays_clock_rate(void);

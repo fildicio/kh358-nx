@@ -295,6 +295,15 @@ int khdays_switch_pic_overlay_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* FSR3D: fsr3d's own way this frame (onescreen_switch.c reads it before every picture): ab turns with lever_turn's
+ * bit 0 like pic_overlay above, so the log's fsr3d windows compare pair by pair. */
+void khdays_fsr3d_window_say(void); /* onescreen_switch.c: the log line */
+int khdays_switch_fsr3d_on(void)
+{
+    const int setting = khdays_switch_settings()->fsr3d;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
  * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
  * reuse2d skip dispatches nothing and leaves the ring. */
@@ -5126,6 +5135,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
+                khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
@@ -5135,6 +5145,9 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                 "frame: engine A %.1f, B %.1f",
                                 fast_on() ? "on" : "off", texcache_on() ? "on" : "off",
                                 (double)element_sum[0] / 300.0, (double)element_sum[1] / 300.0);
+                }
+                if (khdays_switch_settings()->fsr3d == 2) {
+                    khdays_fsr3d_window_say(); /* FSR3D: the window that just ran, before the flip */
                 }
                 ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
                                  composes */

@@ -98,6 +98,8 @@ typedef struct KhdaysOneScreenNxPicture {
 /* Waits until the last picture handed is made: its sources (the 2D's and the 3D's images, the HD buffer) may
  * then be written again. 0: the GPU did not finish (given up: the CPU's pass from now on). */
 int khdays_onescreen_nx_idle(void);
+void khdays_onescreen_nx_fsr3d_window(int on);                    /* FSR3D: the window the next picture is drawn in */
+void khdays_onescreen_nx_fsr3d_take(double *ms_on, double *ms_off); /* FSR3D: the window's picture GPU ms, cleared */
 
 /* The picture waited last's GPU start and end (its stamps, 614.4 MHz ticks), for onescreen_switch.c's
  * timeline of the frame's three passes. 0: no picture waited since one was drawn. */

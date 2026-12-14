@@ -591,6 +591,13 @@ static uint64_t inflight_at;
 static KhdaysDynRes dyn;
 static int dyn_ready, dyn_scale = 1, inflight_dyn = -1, collected_dyn = -2, inflight_dyn_shrunk;
 static double collected_draws_ms, collected_pack_ms;
+/* fsr3d (FSR3D): the 3D drawn at fsr_draw (0: off) in targets of the picture's N and grown by the pack (EASU, or
+ * bilinear on a light frame); the window's tally: frames, grown ones, the pack's GPU ms, and why a frame was not */
+static int fsr_draw, fsr_light, inflight_fsr;
+static struct {
+    unsigned frames, grown, bilinear, full_only, not_native, pack_n;
+    double pack_sum;
+} fsr_tally;
 #define DYN_SAMPLES 512
 static struct {
     uint64_t at;
@@ -1194,6 +1201,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
         inflight_dyn = -1;
         inflight_dyn_shrunk = 0;
+        inflight_fsr = 0;
+        if (!native && fsr_draw > 0 && fsr_draw < scale) {
+            ++fsr_tally.frames; /* counted: drawn by raster3d's own pass, no grow */
+        }
         if (native) {
             frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;
             frame.probe = probe_kind();
@@ -1212,7 +1223,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                     drawn_from[3] = flat;
                 }
             }
-            const int dyn_on = khdays_switch_settings()->dyn_res != 0 && scale > 1;
+            const int fsr_on = fsr_draw > 0 && fsr_draw < scale && khdays_switch_settings()->hd_3d;
+            const int dyn_on = !fsr_on && khdays_switch_settings()->dyn_res != 0 && scale > 1;
             if (dyn_on && !dyn_ready) {
                 khdays_dynres_init(&dyn, (double)khdays_switch_settings()->dyn_res_target, scale,
                                    khdays_switch_settings()->dyn_res_min);
@@ -1226,6 +1238,13 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                     khdays_dynres_size(frame.height, H, scale, dyn.level, khdays_switch_settings()->dyn_res_min);
                 frame.dyn_fsr = (unsigned)khdays_switch_settings()->dyn_res_fsr; /* 0 bilinear, 1 EASU, 2 sharp */
             }
+            if (fsr_on) {
+                /* fsr3d: a fixed ratio, the draws at fsr_draw's N over the target's corner, grown by EASU (a light
+                 * frame: bilinear, counted) -- the dyn pack's own path */
+                frame.dyn_width = fsr_draw * columns;
+                frame.dyn_height = fsr_draw * H;
+                frame.dyn_fsr = fsr_light ? 0u : 1u;
+            }
             if (frame.hw_tex) {
                 /* hd_hw_tex: the pictures' copies into their images, and their set (ours copied first) bound */
                 khdays_hd_nx_images_record(nx.cmdbuf, fixed + AT_DESCRIPTORS, DESCRIPTORS);
@@ -1237,6 +1256,17 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                 dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
             }
             inflight_dyn_shrunk = khdays_native3d_nx_dyn_drawn();
+            if (fsr_on) {
+                ++fsr_tally.frames;
+                if (!inflight_dyn_shrunk) {
+                    ++fsr_tally.full_only; /* native3d drew it whole (full_only, or no pack): no grow */
+                } else if (fsr_light) {
+                    ++fsr_tally.bilinear;
+                } else {
+                    ++fsr_tally.grown;
+                }
+                inflight_fsr = inflight_dyn_shrunk != 0;
+            }
             if (dyn_on) {
                 ++dyn_tally.frames;
                 ++dyn_tally.at_level[inflight_dyn_shrunk ? dyn.level : 0];
@@ -1449,9 +1479,13 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         } else {
             collected_dyn = -1; /* no draws' time: nothing to judge by */
         }
+        if (inflight_fsr && inflight_native && collected_pack_ms > 0.0 && !fsr_light) {
+            fsr_tally.pack_sum += collected_pack_ms; /* fsr3d: the EASU's GPU ms */
+            ++fsr_tally.pack_n;
+        }
         if (dyn_ready && khdays_switch_settings()->dyn_res) {
             dyn_tally.draws_sum += collected_draws_ms;
-            if (inflight_dyn_shrunk) {
+            if (inflight_dyn_shrunk && !inflight_fsr) {
                 dyn_tally.pack_sum += collected_pack_ms; /* the pack growing the draws back (FSR EASU's with dyn_res_fsr) */
                 ++dyn_tally.pack_n;
             }
@@ -1665,6 +1699,25 @@ int khdays_raster3d_nx_draw(const KhdaysFramePackage *p, const KhdaysG3dList *li
         return trim_kept_pixels(out, columns); /* the skipped pass's kept pixels, or 0 as before */
     }
     return khdays_raster3d_nx_collect(out);
+}
+
+/* FSR3D: the 3D's draw N for the next submit (0: not fsr3d) and whether the grow is the light (bilinear) one */
+void khdays_raster3d_nx_fsr3d(int draw_scale, int light)
+{
+    fsr_draw = draw_scale;
+    fsr_light = light != 0;
+}
+
+/* FSR3D: the window's tally taken (and cleared): the EASU's mean GPU ms, frames grown by EASU / bilinear / drawn
+ * whole (native3d's full_only or no pack) / not native at all */
+void khdays_raster3d_nx_fsr3d_take(double *easu_ms, unsigned counts[4])
+{
+    *easu_ms = fsr_tally.pack_n != 0u ? fsr_tally.pack_sum / (double)fsr_tally.pack_n : 0.0;
+    counts[0] = fsr_tally.grown;
+    counts[1] = fsr_tally.bilinear;
+    counts[2] = fsr_tally.full_only;
+    counts[3] = fsr_tally.frames - fsr_tally.grown - fsr_tally.bilinear - fsr_tally.full_only; /* not native */
+    memset(&fsr_tally, 0, sizeof(fsr_tally));
 }
 
 int khdays_raster3d_nx_slow_at_n(void)

@@ -166,6 +166,12 @@ static struct {
     DkMemBlock ov_block;
     uint32_t ov_bytes, ov_want; /* the buffer's size, and the size the last plan asked for */
     KhdaysOv ov;
+    uint32_t ov_scale; /* the picture's N the overlay was recorded at (a change forgets it: FSR3D, docking) */
+    int f3_on; /* fsr3d: the picture about to be drawn is in an fsr3d-on window */
+    struct {
+        uint64_t ticks[2];
+        unsigned timed[2];
+    } f3;
     int ov_last_on; /* the last picture drawn was in an overlay-on window (its stamps then count there) */
     struct {
         uint32_t pics_on, pics_off, timed[2];
@@ -438,6 +444,20 @@ static void pfast_say(const char *label);
 static void pfull_say(const char *label);
 static void ov_say(void);
 
+/* FSR3D: the window the next picture is drawn in, and the window's picture GPU ms mean (on, off), cleared */
+void khdays_onescreen_nx_fsr3d_window(int on)
+{
+    nx.f3_on = on != 0;
+}
+
+void khdays_onescreen_nx_fsr3d_take(double *ms_on, double *ms_off)
+{
+    const double ms = 1.0 / GPU_TICKS_PER_MS;
+    *ms_on = nx.f3.timed[1] != 0u ? (double)nx.f3.ticks[1] * ms / (double)nx.f3.timed[1] : 0.0;
+    *ms_off = nx.f3.timed[0] != 0u ? (double)nx.f3.ticks[0] * ms / (double)nx.f3.timed[0] : 0.0;
+    memset(&nx.f3, 0, sizeof(nx.f3));
+}
+
 int khdays_onescreen_nx_idle(void)
 {
     const int slot = nx.slot;
@@ -465,6 +485,8 @@ int khdays_onescreen_nx_idle(void)
         nx.ticks += stamp[3] - stamp[1];
         nx.po.ticks[nx.ov_last_on] += stamp[3] - stamp[1]; /* pic_overlay: the window it ran in */
         ++nx.po.timed[nx.ov_last_on];
+        nx.f3.ticks[nx.f3_on] += stamp[3] - stamp[1]; /* fsr3d: the window it ran in */
+        ++nx.f3.timed[nx.f3_on];
         if (nx.pf_mask != 0u) {
             /* picture_fast: the stamps between the dispatches (bucket k ended at stamp[5 + 2k]); a stamp not
              * after the one before it (the front end reached it early) leaves that bucket 0 and the next
@@ -1088,6 +1110,10 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     const uint32_t need = params->width * params->height * 8u;
     *rec_n = *rep_n = 0u;
     nx.ov_last_on = active;
+    if (nx.ov_scale != params->scale) {
+        khdays_ov_forget(&nx.ov); /* a picture of another size: no tile recorded at the old one stays to replay */
+        nx.ov_scale = params->scale;
+    }
     if (active) {
         ++nx.po.pics_on;
     } else {

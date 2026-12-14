@@ -1751,13 +1751,56 @@ static int hd_on(void)
 /* The picture's N: the setting's, or the display's: handheld 4 (768 lines shrunk to 720 -- supersampled,
  * sharper than drawn at 720's own 3.75), docked 5 (960 lines, grown to 1080: 6 would cost the GPU 44% more);
  * the pictures are made for the largest of them. */
-static int hd_scale(void)
+static int hd_scale_draw(void)
 {
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
     const int set = khdays_present_height() > 720 && settings->hd_scale_docked > 0 ? settings->hd_scale_docked
                                                                                    : settings->hd_scale;
     const int n = set > 0 ? set : khdays_present_height() > 720 ? 1080 / H : (720 + H - 1) / H;
     return n < 1 ? 1 : n > 6 ? 6 : n;
+}
+
+/* FSR3D (fsr3d.h): the picture composed at the display's game image (4 handheld: 1024 lines shrunk to 960x720; 6 docked:
+ * 1152 to 1440x1080, by the present's plain linear stretch as for the 2D today), the 3D drawn at hd_scale_draw's N (the
+ * settings' 3 / 4) and grown to it by EASU in raster3d's pack. fsr_cached is the frame's answer (hd_frame's start): the
+ * ab turn must not change N between one call and the next of one frame. */
+static int fsr_cached;
+extern int khdays_switch_fsr3d_on(void); /* compose2d_deko3d.c: the setting, ab by lever_turn's bit 0 */
+
+static int fsr_pic_scale(void)
+{
+    const int n = (khdays_present_height() + H - 1) / H;
+    return n < 1 ? 1 : n > 6 ? 6 : n;
+}
+
+/* 1 when fsr3d is on this frame and has something to do (the 3D drawn finer than nothing, under the picture's N) */
+static int fsr_wanted(void)
+{
+    const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    return settings->fsr3d != 0 && khdays_switch_fsr3d_on() && settings->hd_3d && hd_scale_draw() < fsr_pic_scale();
+}
+
+static int hd_scale(void)
+{
+    return fsr_cached ? fsr_pic_scale() : hd_scale_draw();
+}
+
+static unsigned fsr_fallbacks_seen, fsr_light_seen, fsr_draw_w, fsr_draw_h, fsr_tgt_w, fsr_tgt_h;
+
+/* FSR3D's window line (compose2d_deko3d.c's flip calls it, before the turn: the window that just ran) */
+void khdays_fsr3d_window_say(void)
+{
+    double easu_ms = 0.0, on_ms = 0.0, off_ms = 0.0;
+    unsigned counts[4] = {0, 0, 0, 0};
+    khdays_raster3d_nx_fsr3d_take(&easu_ms, counts);
+    khdays_onescreen_nx_fsr3d_take(&on_ms, &off_ms);
+    log_present("fsr3d: %s window, 3D %ux%u -> %ux%u (%s), EASU ms mean %.2f, picture ms mean %.2f (on) vs %.2f (off); "
+                "frames grown by EASU %u, bilinear (the picture fell back the frame before) %u, drawn whole "
+                "(native3d full_only / no pack) %u, not native %u",
+                fsr_cached ? "on" : "off", fsr_draw_w, fsr_draw_h, fsr_tgt_w, fsr_tgt_h,
+                khdays_present_height() > 720 ? "docked" : "handheld", easu_ms, on_ms, off_ms, counts[0], counts[1],
+                counts[2], counts[3]);
+    fsr_light_seen = 0;
 }
 
 /* The HD picture's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale) */
@@ -1790,7 +1833,8 @@ static int hd_largest(void)
     const int set = settings->hd_scale, docked = settings->hd_scale_docked;
     const int handheld_n = set > 0 ? set : (720 + H - 1) / H;
     const int docked_n = docked > 0 ? docked : set > 0 ? set : 1080 / H;
-    return handheld_n > docked_n ? handheld_n : docked_n; /* either mode's, switched to while playing */
+    const int n = handheld_n > docked_n ? handheld_n : docked_n;
+    return settings->fsr3d != 0 && n < 6 ? 6 : n; /* fsr3d: the picture at 4 / 6 (fsr_pic_scale) in its on windows */ /* either mode's, switched to while playing */
 }
 
 static uint32_t word_at(const uint8_t *io, unsigned at)
@@ -1804,6 +1848,7 @@ static uint32_t word_at(const uint8_t *io, unsigned at)
 static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns)
 {
     const int settled = hd_settle_timed(); /* hd_pipeline's: deferred past prepare to here */
+    fsr_cached = fsr_wanted(); /* FSR3D: before every hd_scale of this frame */
     const int upper = p->upper;
     const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
     const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
@@ -1884,6 +1929,18 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         khdays_raster3d_nx_after(khdays_switch_settings()->hd_serial || khdays_switch_settings()->gpu3d_probe
                                      ? khdays_compose2d_nx_fence()
                                      : NULL);
+        {
+            /* FSR3D: the 3D drawn at the setting's N into the picture's N targets; a picture that fell back last frame
+             * (animated pieces, a heavy frame: hd_fallbacks moved) is grown by the cheaper bilinear pack, counted */
+            const int light = hd_fallbacks != fsr_fallbacks_seen;
+            fsr_fallbacks_seen = hd_fallbacks;
+            khdays_raster3d_nx_fsr3d(fsr_cached && scale3d > 1 ? hd_scale_draw() : 0, light);
+            fsr_light_seen += fsr_cached && scale3d > 1 && light;
+            fsr_draw_w = (unsigned)columns * (unsigned)(fsr_cached && scale3d > 1 ? hd_scale_draw() : scale3d);
+            fsr_tgt_w = (unsigned)columns * (unsigned)scale3d;
+            fsr_draw_h = (unsigned)H * (unsigned)(fsr_cached && scale3d > 1 ? hd_scale_draw() : scale3d);
+            fsr_tgt_h = (unsigned)H * (unsigned)scale3d;
+        }
         drawn = khdays_raster3d_nx_submit(p, placed_list(&p->list3d, columns, &placed), columns,
                                           columns > W ? (columns - W) / 2 : 0, scale3d);
         khdays_raster3d_nx_unfinished(0);
@@ -1913,6 +1970,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         HD_SPLIT(0);
     }
 
+    khdays_onescreen_nx_fsr3d_window(fsr_cached);
     memset(&op, 0, sizeof(op));
     op.scale = (uint32_t)scale;
     op.width = (uint32_t)(columns * scale);

@@ -511,6 +511,10 @@ typedef struct {
                              REPLAYED (ground + overlay, no shape walk) when none did; ab: on and off in turn every 300
                              frames (lever_turn's bit 0), the log's pic_overlay line with each window's picture ms;
                              1: on; 0: as before */
+    int fsr3d;           /* fsr3d (FSR3D): 1: the 3D drawn at hd_scale (hd_scale_docked) and grown by FSR 1's EASU to the
+                             game image's size (the picture composed at the display's N: 4 handheld, 6 docked), the 2D
+                             not through EASU; off with dyn_res on (dyn_res's own grow); ab: on and off in turn every
+                             300 frames (lever_turn's bit 0), the log's fsr3d line; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

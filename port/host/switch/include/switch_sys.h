@@ -61,6 +61,13 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
 int khdays_switch_sys_pin(int core, const char *who);
 /* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
 void khdays_switch_sys_cores_report(void);
+/* cpu_census (CPU2): per-thread CPU time for every thread we create or know (docs/ai-tasks/cpu-census.md).
+ * thread_watch registers the calling thread (no pin; the core observed now) -- for threads no pin covers;
+ * pinned threads register through khdays_switch_sys_pin. No-op when settings cpu_census is off. */
+void khdays_switch_sys_thread_watch(const char *who);
+/* prints the census every 300 game frames (the caller passes khdays_input_game_frames()), beside the
+ * cpu: line: name, core, busy ms per frame, share of 33.3, then the critical path and the cores' busy */
+void khdays_switch_sys_census(unsigned frames);
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
@@ -76,6 +83,7 @@ int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char 
 typedef struct {
     int two_screens;      /* 1: the reference's own two-screen present, not the one-screen compose */
     int ds_layout;        /* 1: the DS's own pad layout by position, not the PC's KH2 preset */
+    int button_icons;     /* KhdaysButtonIcons (profile.h): 0 automatic, else the family the pad's buttons show */
     int diagnostics;      /* 1: the hang trap, the stall sampler and the script traces */
     int camera_speed;     /* the camera's rate, percent of the game's own, 25..200 */
     int camera_invert_x;  /* 1: the camera stick's x is negated (it looks the other way) */
@@ -195,6 +203,16 @@ typedef struct {
                              stays the generated shader's -- only it walks pieces); 2 (ab): on and off in turn
                              with the ab turn (lever_turn, every 300 frames), each window timed in the
                              pic_fast line (the window that just ran); 0: as before */
+    int pic_slim_anim;    /* 1 (with pic_fast): the slim shader draws an animated picture's piece-free,
+                             wholly-unflagged rest tiles too (rule (2) lifted: its dispatch binds the flat
+                             ground copy, pic_fast.h's khdays_pic_rest_full_anim; docs/ai-tasks/pic-slim-anim.md);
+                             2 (ab): on and off in turn with the ab turn, each window timed in the
+                             pic_slim_anim line (the window that just ran); 0: as before */
+    int pic_raster;       /* 1: the picture's lean tiles (ground + plain shapes) drawn as rasterised quads
+                             (picquad.vert/frag) instead of the lean compute pass, the rest of the tiles as
+                             before (docs/ai-tasks/pic-raster-design.md); 2 (ab): on and off in turn with the
+                             ab turn, each window timed in the pic_raster line (the window that just ran);
+                             0: as before */
     int gpu2d_screen_rows; /* gpu2d (with gpu2d_split): a place visits only the elements whose rows reach its
                               output row (compose2d_split_rows's KD_SCREEN_ROW masks, the row lists' screen
                               side); ab: on and off in turn every 300 frames, each timed (the gpu2d line says
@@ -336,6 +354,21 @@ typedef struct {
                              bounded partial at a pictures' change); ab: in turn; 0: as before */
     int gpu2d_partial_b;   /* PARTIALFIX's bisect: 1 holds engine B's one-screen pieces window back (the whole
                              screen composes as before the lever); ab: in turn; 0: as before */
+    int gpu2d_raster;    /* RASTER2D (docs/ai-tasks/2d-raster-design.md): engine B's text BG layers drawn as
+                             full-screen textured quads (the map/chars tile lookup in the fragment, the HD
+                             replacements sampled as compose.h's kd_hd) instead of the compute compose's
+                             per-dot walk of them -- a full 2D redraw every frame, no skip logic; only the
+                             frames khdays_raster2d_layers takes (its gpu2d_raster gate line counts what it
+                             takes and what refuses every 300 composes, evaluated even with this off);
+                             ab: the quads on and off in turn (lever_turn's bit 0); 1: on; 0: as before */
+    int gpu2d_full_every; /* FULL_EVERY: the kept pixels' owed true whole compose's interval (dirty2d.h's
+                             khdays_dirty2d_full_every): one each N composes (8: as today); larger N spikes
+                             less often but a wrongly kept pixel may stand that much longer (1..256) */
+    int gpu2d_slice;     /* gpu2d_slice (TAIL2D): a whole 2D compose spread over 2 horizontal bands on
+                            consecutive frames (the display keeps the last complete picture until the
+                            second band lands; inputs changing between them abandon the slice to today's
+                            whole compose); ab: in turn every 300 frames (lever_turn's bit 0); 0: as
+                            before (one whole compose a frame) */
     int file_cache;       /* file_cache (FILECACHE): the game's files' bytes read off the SD kept in an in-RAM
                              cache, a repeated load of the same bytes answered from memory instead of the card
                              (runtime/core/file_cache.h); ab: on and off in turn every 300 frames (lever_turn's
@@ -345,6 +378,26 @@ typedef struct {
                              keep, the least recently used gone first; a small budget falls back on the LRU,
                              never on more memory (default 64: a fraction of the free memory the boot's
                              "rom:" line prints, no texture or heap budget touched) */
+    int decode_ahead;     /* DECODE_AHEAD: 1: the mod's HD replacement PNGs (a 3D texture drawn instead of
+                             the game's, textures.c) decoded on a worker when their game file's textures
+                             load (texture_banks.c), not at each texture's first draw where their 17-52 ms
+                             decodes were the 30 fps tail's bursts; ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0), each window's mode in the decode_ahead line; 0: as before
+                             (every picture decoded at its first draw, byte for byte today) */
+    int decode_ahead_mb;  /* decode_ahead's byte budget (mods/decode_ahead.cpp): how many MB of pictures it
+                             may decode ahead whole-run; a picture past the budget is left to its first draw
+                             as before (default 16) */
+    int ram_preload;      /* ram_preload (RAM_PRELOAD): the loads the evidence log shows costing the stalls
+                             (snd/sound_data.sdat's bank index, the fonts, the small UI archives) primed into
+                             the file cache's kept bytes before the game asks (runtime/core/ram_preload.h),
+                             and the HD fonts' and camp pictures' preloads run even when the data set is over
+                             the whole-file preload's 768 MB; ab: the kept bytes answered in one 300-frame
+                             window and the loads read on demand in the next (lever_turn's bit 0), the
+                             window's mode in the log's ram_preload line; 1: on; 0: as before (byte for byte
+                             today) */
+    int ram_preload_mb;   /* ram_preload's hard cap (ram_preload.h): how many MB the primer may prime; past
+                             it, and for any file it does not reach, the loads read on demand as before.
+                             Keep it at or under file_cache_mb (the kept bytes live in that budget) */
     int gpu2d_bgpart;     /* gpu2d_bgpart (BGPART): a compose whose only change is the BG pages (engine_same's
                              WHY_BG_PAGES the first and only failed test) takes the bounded partial compose --
                              the changed BG dots' rectangle (dirty2d.h's khdays_dirty2d_rect over the old and
@@ -386,6 +439,10 @@ typedef struct {
                              own lists in pages in turn every 300 frames (lever_turn's bit 0), each
                              window's mode in the log's save list line; 0: the game's own lists page
                              through the files, as before (byte-for-byte today) */
+    int cpu_census;       /* cpu_census (CPU2): per-thread CPU time for every thread we create or know,
+                              printed every 300 frames next to the cpu: line (switch_sys.c's census); the
+                              OS thread CPU clock (svcGetInfo InfoType_ThreadTickCount) -- CLOCK_THREAD_CPUTIME_ID
+                              does not exist on the Switch; 1: on; 0: as before (no census, no extra reads) */
     int ui_fixes;         /* UIFIXES: the text-hitch and heart-counter fixes (docs/ai-tasks/ui-bugs-diagnosis.md):
                              the identical font reload keeps its parsed state and canvases (text.c's font cache
                              keyed by the bytes' content, not the block's address) and a changed 3D sequence redraws
@@ -393,6 +450,67 @@ typedef struct {
                              only the repeats skipped; ab: on and off in turn every 300 frames (lever_turn's bit 0),
                              each window's mode in the log's ui_fixes line; 1: on; 0: as before (every reload
                              reparsed and every changed sequence drawn whole, byte for byte today) */
+    int cpu2;             /* cpu2 (CPU2): the mission panel marks KHDAYS_UI_TEXT only when its picture can
+                             still change (kh2_mission_panel.cpp's mark gate, ui_fixes 2B's shape), so the
+                             text collect replays while the panel sits still; ab: on and off in turn every
+                             300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line;
+                             1: on; 0: as before (marked every frame, byte for byte today) */
+    int hud_map_every;    /* hud_map_every (MAPEVERY): the minimap's icons and radar drawn again each Nth frame
+                             (the last picture kept between); 1: every frame, as before */
+    int hud_slow_every;   /* hud_slow_every (HUDSLOW): INFORMATION, the pop-ups, the mission panel, the allies'
+                             gauges and the labels drawn each Nth frame; 1: every frame, as before */
+    int gpu2d_blocky;     /* gpu2d_blocky (BLOCKY): the HUD's pieces and sprites, DS pixels as whole blocks, compose
+                             a DS pixel once rather than at each of its places; ab: on and off in turn every 300
+                             frames (lever_turn's bit 0); 0: as before (every element pixel composed place by place) */
+    int gpu2d_shown;      /* gpu2d_shown (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen, engine B's 2D
+                             composed only in the 8 x 8 tiles the picture's shapes read (shown2d.h), not the whole
+                             lower screen; ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as
+                             before (the whole screen) */
+    int hitch_vram;       /* hitch_vram (HITCHVRAM): a VRAMCNT remap (texture uploads' bank moves) leaves out the
+                             clears and the copies whose result is byte for byte the same (runtime/core/vram.c);
+                             ab: on and off in turn every 300 frames (lever_turn's bit 0); 0: as before */
+    int hitch_io;         /* hitch_io (HITCH_IO): the save's file written by a writer thread (runtime/core/savequeue.c)
+                             and a scene's first HD video opened while the game fades, not waited for; ab: on and
+                             off in turn every 300 frames (lever_turn's bit 0); 0: as before (both on the game's thread) */
+    int hitch_text;       /* hitch_text (ui/hitch_text.h): HD text off the game thread's hot path -- painted tiles
+                             and font-scope strings cached, the KH2 HUD art decoded ahead on a thread; ab: on and off
+                             in turn every 300 frames (lever_turn's bit 0); 0: as before */
+    int unpack_cache;     /* unpack_cache (UNPACK_CACHE, runtime/core/unpack_cache.h): the game's LZ unpacking of a
+                             file's sectors answered from RAM when that exact input was unpacked before (the same
+                             bytes, state and result); ab: on and off in turn every 300 frames (lever_turn's bit 0);
+                             0: as before (every sector decoded) */
+    int unpack_cache_mb;  /* unpack_cache's byte budget in MB (inputs + outputs kept; LRU), 1..512 */
+    int dump_graphics;    /* dump_graphics (TEXDUMP): every DS texture the 3D shows written once as a PNG under
+                             saves/dump/graphics (textures.c's dump, the PC's "Dump graphics"); 0: off */
+    int picture_fast;     /* picture_fast (PICFAST): 1: the picture's lean, walk and slim-rest tiles drawn by the
+                             _na variants of their shaders (the 3D's attribute texel read only when edge marking
+                             or fog is on: the same picture), and the picture's per-bucket GPU times logged;
+                             2 (ab): on and off in turn with the ab turn, each window in the picture_fast line
+                             (the window that just ran); 0: as before */
+    int pic_full_fast;    /* pic_full_fast (PICFULL, with pic_fast): 1: the picture's piece-free rest tiles blocked
+                             from the slim shader only by KOF_LOWER (the lower screen's source) or KOF_IMAGE (an HD
+                             image) are drawn by the slim shader's walk in their own dispatch (it reproduces both:
+                             the same picture) instead of the generated one's; 2 (ab): on and off in turn with the
+                             ab turn, each window in the pic_full_fast line (the window that just ran); 0: as before */
+    int load_freeze;      /* load_freeze (LOAD_FREEZE, runtime/core/load_freeze.h): a game file the loads keep
+                             asking for read whole off the SD once and kept in the file cache's kept bytes, so its
+                             later loads are RAM hits instead of more SD seeks (the evidence log's long tail: 116-134
+                             small files loaded thousands of times a window that ram_preload's fixed list does not
+                             name); ab: read ahead in one 300-frame window and read on demand in the next
+                             (lever_turn's bit 0), the window's mode in the log's load_freeze line; 1: on; 0: as
+                             before (every load reads the bytes it asks for) */
+    int gpu2d_sprites;   /* gpu2d_sprites (SPRITES2D): a compose whose only change is the sprites' description
+                             words (engine_same's fail mask exactly the sprite-words class: no page, picture, 3D,
+                             layer, window or element moved) composes only the changed sprites' old and new boxes
+                             (rounded out to 8-dot groups, with the quads' rectangles), not the whole screen; ab: on
+                             and off in turn every 300 frames (lever_turn's bit 0), the log's gpu2d_sprites ab line
+                             with each window's mean 2D time; 1: on; 0: as before (the whole compose) */
+    int pic_overlay;     /* pic_overlay (PICOVERLAY, with pic_fast): the picture's rest tiles (shapes of the slim/li
+                             class, no piece, no 3D over the 2D) are RECORDED as an overlay (premultiplied top and the
+                             weights of the 3D and the ground under it) when any input but the 3D changed, and only
+                             REPLAYED (ground + overlay, no shape walk) when none did; ab: on and off in turn every 300
+                             frames (lever_turn's bit 0), the log's pic_overlay line with each window's picture ms;
+                             1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */
@@ -403,6 +521,8 @@ void khdays_switch_sys_log_clocks(void);
  * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
 void khdays_switch_sys_load_boost_init(void);
 void khdays_switch_sys_load_boost_poll(void);
+/* HITCH_IO: the queued save's file flushed to the card when the console takes the focus (applet hook) */
+void khdays_switch_sys_save_hooks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only

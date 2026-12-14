@@ -97,7 +97,7 @@ int khdays_sequence_gpu_open(SDL_GPUDevice *d)
 
 int khdays_sequence_gpu_draw(SDL_GPUDevice *d, SDL_GPUCommandBuffer *cmd, const KhdaysSequenceImage *image)
 {
-    if (image->words[KSI_COUNT] == 0 && !image->words[KSI_CLEAR])
+    if ((image->words[KSI_COUNT] == 0 && !image->words[KSI_CLEAR]) || image->words[KSI_HELD])
         return 1;
     /* its picture not on the card (no room for it yet): drawn there it would cover the pictures after the
      * place its entry gives */

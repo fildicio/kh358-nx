@@ -570,6 +570,7 @@ add_executable(khdays-native
     $<TARGET_OBJECTS:khdays-game>
     $<TARGET_OBJECTS:khdays-mobiclip>
     runtime/core/arm7.c
+    runtime/core/savequeue.c           # hitch_io: the save file written off the game's thread (the Switch's)
     runtime/core/pxi.c
     runtime/core/boot.c
     runtime/core/card.c
@@ -675,6 +676,9 @@ add_executable(khdays-native
     runtime/core/game_heap.c          # the game's two heaps over the port's region
     runtime/core/overlays.c
     runtime/core/file_cache.c          # FILECACHE: kept file bytes behind settings.ini's file_cache
+    runtime/core/unpack_cache.c        # UNPACK_CACHE: the LZ unpacking kept behind settings.ini's unpack_cache
+    runtime/core/ram_preload.c         # RAM_PRELOAD: the hot loads' bytes primed before play
+    runtime/core/load_freeze.c         # LOAD_FREEZE: a game file read ahead whole on its first load
     runtime/core/rom.cpp
     runtime/core/text_patches.cpp       # the game's DS wording in the port's
     runtime/core/runtime.c
@@ -752,6 +756,7 @@ add_executable(khdays-native
     runtime/kh2_enemies/shell/mission.cpp     # ... KH2's missions
     runtime/kh2_enemies/shell_days.c    # ... the Days enemy standing in, read and moved
     runtime/mods/model_load.cpp         # ... a mod's model loaded and fitted to the game's skeleton
+    runtime/mods/decode_ahead.cpp       # DECODE_AHEAD: the HD replacement PNGs decoded at a texture file's load
     runtime/mods/import_cache.cpp       # ... its file's import kept beside it (room_cache, the Switch's)
     runtime/mods/model_lod.cpp          # ... its skinned meshes simplified (mod_lod, khdays-meshopt)
     runtime/mods/model_bones.cpp        # ... its <model>.bones.txt
@@ -826,6 +831,8 @@ add_executable(khdays-native
     ui/kh2_mission_2d.cpp          # a KH2 boss's mission's timer and counters
     ui/pause.cpp                   # the pause's Retry line in Mission Mode
     ui/text.c
+    ui/hitch_text.c
+    ui/kh2_preload.cpp
     ui/button_icons.c              # the player's buttons drawn in the HD fonts' text
     ui/situation.c                 # the one-screen picture
     ui/situation_take.c
@@ -1237,7 +1244,7 @@ add_executable(khdays-updates-test tests/updates_test.c host/app/release_version
 target_compile_options(khdays-updates-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-updates COMMAND khdays-updates-test)
 
-add_executable(khdays-saveslots-test tests/saveslots_test.c runtime/menus/saveslots.c runtime/core/sha1.c host/app/files_win.c)
+add_executable(khdays-saveslots-test tests/saveslots_test.c runtime/menus/saveslots.c runtime/core/savequeue.c runtime/core/sha1.c host/app/files_win.c)
 target_link_libraries(khdays-saveslots-test PRIVATE SDL3::SDL3)
 target_compile_options(khdays-saveslots-test PRIVATE /W4 /std:c17)
 add_test(NAME khdays-saveslots COMMAND khdays-saveslots-test)

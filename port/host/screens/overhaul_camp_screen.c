@@ -2967,12 +2967,34 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
 {
     KhdaysCampView v;
     KhdaysLayoutFrame fr;
+    /* the flash's measurement (title-load-flash2): the page's cost and why it is not drawn, on the
+     * Load's clock (khdays_savelist_load_ms), the lines only at each change */
+    static unsigned long long seen; /* the Load's clock at the last line */
+    static int logged;              /* 1 the page waiting named, 2 its first draw named */
+    const unsigned long long t = khdays_savelist_load_ms();
+    if (t < seen) {
+        logged = 0; /* a new Load (the clock starts again) */
+    }
+    seen = t;
     if (renderer != s.layout.renderer || sl->language != s.tried) {
+        const unsigned long long at = SDL_GetTicks();
         s.tried = sl->language;
         s.ok = load(renderer, sl->language);
+        khdays_log("save list: the page's pieces loaded in %llu ms at t+%llu ms (%s)",
+                   (unsigned long long)(SDL_GetTicks() - at), t, s.ok ? "ok" : "incomplete");
+        logged = 0;
     }
     if (!s.ok || !save_ready()) {
+        if (logged != 1) {
+            khdays_log("save list: the page not drawn at t+%llu ms (%s)", t,
+                       !s.ok ? "its pieces not loaded" : "the save page's pieces not loaded");
+            logged = 1;
+        }
         return 0;
+    }
+    if (logged != 2) {
+        khdays_log("save list: the page first drawn at t+%llu ms", t);
+        logged = 2;
     }
     memset(&v, 0, sizeof(v));
     v.language = sl->language;
@@ -2988,6 +3010,18 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
     khdays_layout_shade(renderer, sl->master); /* the title's fades */
     khdays_layout_end(renderer, &fr);
     sp.drawn = 1;
+    return 1;
+}
+
+/* Black over the whole window: what shows instead of the game's own DS list while the port's page
+ * cannot draw over the title's load-list picture (title-load-flash2). The layout's own fills paint
+ * only the letterbox bars (khdays_layout_begin_over keeps what is under the picture), so this one
+ * paints everything. */
+static int load_cover_draw(SDL_Renderer *renderer)
+{
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderFillRect(renderer, NULL);
     return 1;
 }
 
@@ -4686,8 +4720,12 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             list_seen = 0;
         }
         sp.drawn = 0;
-        if (!got && khdays_savelist_title_load_page()) {
-            return load_page_draw(renderer, &list, now); /* the title's load list */
+        if (!got && khdays_savelist_title_load_in_picture()) {
+            /* the title's load list (title-load-flash2): the port's page over the picture, or a
+             * black cover while the page cannot draw -- the game's own DS list never shows */
+            const int drew = khdays_savelist_title_load_page() && load_page_draw(renderer, &list, now);
+            const int over = khdays_savelist_title_load_cover(drew);
+            return over == 1 ? load_cover_draw(renderer) : over == 2;
         }
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
             /* the save screen without the port's list: the game's own (and its pieces) */

@@ -10,6 +10,7 @@
 #include "../core/window.h"
 #include "../mods/names.h"
 #include "../mods/textures.h"
+#include "../mods/decode_ahead.h"
 #include "../../gpu/texdecode.h"
 #include "../core/bytes.h"
 
@@ -186,6 +187,20 @@ static void upload(Upload *u, u8 *memory, u32 at, const u8 *source, u32 size)
 void khdays_texture_banks_close(void *file, void *tex, int allocated)
 {
     u8 *t = (u8 *)tex;
+    /* DECODE_AHEAD: the mod's HD replacement PNGs for this file's textures decoded on a worker
+     * now, at the file's load, not at each texture's first draw (mods/decode_ahead.h). Asked for
+     * every load, whatever the bank below manages to allocate (a file whose bank fails is drawn
+     * from the seen table's path in textures.c -- whose first-draw decodes are the bursts), with
+     * the file's own name from origin.c, the same one the draw path names its textures from */
+    {
+        const char *origin = NULL;
+        u32 offset = 0, run = 0;
+        if (file != NULL && khdays_origin_of_ram(KHDAYS_REF(file), &origin, &offset, &run)) {
+            khdays_decode_ahead_file(origin);
+        } else {
+            khdays_decode_ahead_file(NULL); /* seen, but no name for it (the funnel counts it) */
+        }
+    }
     /* Tex_LoadVram's texels and 4x4 texels, Gfx_UploadBlock's palettes: place, size, data */
     const u32 tex_at = (le32(t + 0x08) & 0xffff) << 3, tex_size = le16(t + 0x0c) << 3;
     const u32 c4_at = (le32(t + 0x18) & 0xffff) << 3, c4_size = le16(t + 0x1c) << 3;
@@ -238,6 +253,10 @@ void khdays_texture_banks_close(void *file, void *tex, int allocated)
                        : b->uploads[1].file ? b->uploads[1].file
                                             : "a file",
                        tex_size, c4_size, pltt_size, number);
+            /* DECODE_AHEAD: the uploads' own file names too (normally the same one the load's own
+             * ask above resolved: the already-taken list dedupes) */
+            khdays_decode_ahead_file(b->uploads[0].file);
+            khdays_decode_ahead_file(b->uploads[1].file);
         }
     }
     if (!allocated) {

@@ -8,6 +8,17 @@
 #include "textures.h"
 #include "../core/vram.h"
 #include "../../host/render/png_io.h"
+#ifdef __SWITCH__
+#include "../../ui/button_icons.h"
+#include "../../ui/sheet_buttons.h"
+#include "../core/session_log.h"
+
+/* sheet_buttons: the player's input for a DS button, as the HD fonts' text draws it (not the field's own) */
+static const uint8_t *switch_button_icon(int button, int *width, int *height)
+{
+    return khdays_button_icon(button, 0, width, height);
+}
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -135,6 +146,16 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
         for (size_t i = 0; i < (size_t)width * (size_t)height; ++i) {
             texels[i] = indexed ? pixels[i] : ((const uint32_t *)pixels)[i];
         }
+#ifdef __SWITCH__
+        /* a mod's sheet with another console's buttons baked in (the "HUD" mod's PlayStation discs): the
+         * Switch's own drawn over them */
+        if (!indexed) {
+            const int discs = khdays_sheet_buttons_apply(name, texels, width, height, switch_button_icon);
+            if (discs > 0) {
+                khdays_log("tiles: %s: %d button discs drawn with the player's buttons", name, discs);
+            }
+        }
+#endif
         const KhdaysTextureReplacement *kept;
         id = khdays_textures_add_info(name, width, height, texels,
                                       KHDAYS_REPLACEMENT_TILES | (indexed ? KHDAYS_REPLACEMENT_INDEXED : 0u) |

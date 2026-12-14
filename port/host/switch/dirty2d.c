@@ -8,6 +8,22 @@
 #include "../../gfx/elements.h"
 #include "../../gfx/frame.h"
 
+uint32_t khdays_dirty2d_full_every = KHDAYS_DIRTY2D_FULL_EVERY;
+
+#ifdef FULL_EVERY_SABOTAGE
+/* The test's sabotage (full_every_test.sh): the setting ignored -- the constant's interval always
+ * wins, the bug a #define turned setting invites at one use site. The test must catch this. */
+void khdays_dirty2d_set_full_every(uint32_t n)
+{
+    (void)n;
+}
+#else
+void khdays_dirty2d_set_full_every(uint32_t n)
+{
+    khdays_dirty2d_full_every = n < 1u ? 1u : n;
+}
+#endif
+
 #define DW 256
 #define DH 192
 #define PAL_WORDS 256u /* the palettes after the description: 256 words, the layers' 256 entries then the sprites' */
@@ -511,7 +527,7 @@ uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, 
      * a wrong pixel until something moved) */
     const int refresh = khdays_dirty2d_refresh_due(run, s->idle);
     const uint32_t flags = !refresh && s->clean && s->reuse && run->reuse_ok && run->reuse_scale == s->scale &&
-                                   run->reuse_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY
+                                   run->reuse_age + 1u < khdays_dirty2d_full_every
                                ? 1u
                                : 0u;
     /* hd_2d_reuse's whole compose (its flag off while it is on) composes every dot: done in part, the
@@ -519,7 +535,7 @@ uint32_t khdays_dirty2d_step(KhdaysDirty2dRun *run, const KhdaysDirty2dStep *s, 
     const int reuse_whole = s->reuse && !flags;
     *part = !refresh && s->clean && s->dirty && !s->bands && !reuse_whole && run->part_ok &&
             run->part_scale == s->scale && run->part_sig == s->sig &&
-            run->part_age + 1u < KHDAYS_DIRTY2D_FULL_EVERY && s->why == DIRTY2D_PART;
+            run->part_age + 1u < khdays_dirty2d_full_every && s->why == DIRTY2D_PART;
     *keep3d = s->keep3d && !refresh;
     run->reuse_ok = s->clean;
     run->reuse_scale = s->scale;

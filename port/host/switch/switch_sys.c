@@ -1,6 +1,7 @@
 /* The implementations behind include/switch_sys.h -- this and win32_shim.c are the only files
  * that include <switch.h> (see that header for why). */
 #include "include/switch_sys.h"
+#include "include/cpu_census.h" /* CPU2: the census's ticks -> ms/frame math (host-tested) */
 #include "include/windows.h"
 #include "load_boost.h"
 
@@ -408,7 +409,7 @@ static struct {
 static int pinned_count;
 static Mutex pinned_lock;
 
-static u64 thread_ticks(Handle thread, int *ok)
+static u64 thread_ticks(Handle thread, int *ok, Result *rc_out)
 {
     u64 ticks = 0;
     Result rc = svcGetInfo(&ticks, InfoType_ThreadTickCount, thread, TickCountInfo_Total);
@@ -416,7 +417,117 @@ static u64 thread_ticks(Handle thread, int *ok)
         rc = svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, thread, TickCountInfo_Total);
     }
     *ok = R_SUCCEEDED(rc);
+    if (rc_out != NULL) {
+        *rc_out = rc;
+    }
     return ticks;
+}
+
+/* cpu_census (CPU2, docs/ai-tasks/cpu-census.md): every thread we create or know, with the OS thread
+ * CPU clock's ticks (thread_ticks above: svcGetInfo InfoType_ThreadTickCount; CLOCK_THREAD_CPUTIME_ID
+ * is a POSIX host clock and does not exist on the Switch). Rows come from khdays_switch_sys_pin (the
+ * pinned threads) and khdays_switch_sys_thread_watch (threads we do not pin); a name registered again
+ * (a model's import) takes its old row. Unlike the cpu: line above, EVERY row prints every sample --
+ * a row whose clock read fails prints the kernel's rc instead of vanishing, so the next hardware run
+ * settles what the kernel gives us (the cpu: line silently drops the main and window thread rows). */
+#define CENSUS_MAX 32
+static struct {
+    const char *who;
+    Handle thread;
+    int core;  /* pinned core, or the core observed at watch; -1 unknown */
+    u64 ticks; /* thread CPU ticks at the row's last census (or registration) */
+} census[CENSUS_MAX];
+static int census_count;
+static Mutex census_lock;
+
+static void remember_census(const char *who, Handle thread, int core)
+{
+    int i = 0, ok = 0;
+    mutexLock(&census_lock);
+    while (i < census_count && strcmp(census[i].who, who) != 0) {
+        ++i;
+    }
+    if (i == census_count && census_count < CENSUS_MAX) {
+        ++census_count;
+    }
+    if (i < census_count) {
+        census[i].who = who;
+        census[i].thread = thread;
+        census[i].core = core;
+        census[i].ticks = thread_ticks(thread, &ok, NULL); /* the row's baseline */
+    }
+    mutexUnlock(&census_lock);
+}
+
+void khdays_switch_sys_thread_watch(const char *who)
+{
+    if (!khdays_switch_settings()->cpu_census) {
+        return; /* off: byte-for-byte today -- nothing registered, nothing read */
+    }
+    remember_census(who, threadGetCurHandle(), (int)svcGetCurrentProcessorNumber());
+}
+
+void khdays_switch_sys_census(unsigned frames)
+{
+    static unsigned last_frames;
+    char line[1400];
+    double core_ms[4] = {0.0, 0.0, 0.0, 0.0};
+    double best = -1.0;
+    const char *best_who = NULL;
+    int at = 0;
+    if (!khdays_switch_settings()->cpu_census) {
+        return;
+    }
+    if (last_frames == 0 || frames < last_frames) {
+        last_frames = frames; /* the first pass only sets the baselines */
+        mutexLock(&census_lock);
+        for (int i = 0; i < census_count; ++i) {
+            int ok = 0;
+            census[i].ticks = thread_ticks(census[i].thread, &ok, NULL);
+        }
+        mutexUnlock(&census_lock);
+        return;
+    }
+    if (frames - last_frames < 300u) {
+        return; /* every 300 frames (10 s at 30 fps), beside the cpu: line above */
+    }
+    const double per_frame = (double)(frames - last_frames);
+    mutexLock(&census_lock);
+    for (int i = 0; i < census_count && at < (int)sizeof(line) - 120; ++i) {
+        int ok = 0;
+        Result rc = 0;
+        const u64 ticks = thread_ticks(census[i].thread, &ok, &rc);
+        char one[160];
+        int n;
+        if (!ok) {
+            n = snprintf(one, sizeof(one), "%s%s core %d: no thread clock (svc rc 0x%x)", at ? "; " : "",
+                         census[i].who, census[i].core, (unsigned)rc);
+        } else if (ticks < census[i].ticks) {
+            census[i].ticks = ticks; /* the thread is gone (a model's import done): re-baseline */
+            n = snprintf(one, sizeof(one), "%s%s core %d: gone since the last census", at ? "; " : "",
+                         census[i].who, census[i].core);
+        } else {
+            const double ms_per_frame =
+                khdays_cpu_census_ms_per_frame(census[i].ticks, ticks, frames - last_frames);
+            const double share = khdays_cpu_census_share(ms_per_frame);
+            census[i].ticks = ticks;
+            core_ms[census[i].core & 3] += ms_per_frame;
+            if (ms_per_frame > best) {
+                best = ms_per_frame;
+                best_who = census[i].who;
+            }
+            n = snprintf(one, sizeof(one), "%s%s core %d busy %.2f ms/frame (%.1f%% of 33.3)", at ? "; " : "",
+                         census[i].who, census[i].core, ms_per_frame, share);
+        }
+        if (n > 0) {
+            at += snprintf(line + at, sizeof(line) - (size_t)at, "%s", one);
+        }
+    }
+    mutexUnlock(&census_lock);
+    last_frames = frames;
+    log_present("cpu census: %s", at ? line : "no threads registered");
+    log_present("cpu census: cores 0/1/2 busy %.2f/%.2f/%.2f ms per frame of 33.3; critical path: %s at %.2f ms/frame",
+                core_ms[0], core_ms[1], core_ms[2], best_who != NULL ? best_who : "none", best < 0.0 ? 0.0 : best);
 }
 
 static void remember_pinned(const char *who, int core)
@@ -434,9 +545,12 @@ static void remember_pinned(const char *who, int core)
         pinned[i].who = who;
         pinned[i].thread = thread;
         pinned[i].core = core;
-        pinned[i].ticks = thread_ticks(thread, &ok);
+        pinned[i].ticks = thread_ticks(thread, &ok, NULL);
     }
     mutexUnlock(&pinned_lock);
+    if (khdays_switch_settings()->cpu_census) {
+        remember_census(who, thread, core); /* cpu_census: every pinned thread is in the census too */
+    }
 }
 
 void khdays_switch_sys_cores_report(void)
@@ -458,7 +572,7 @@ void khdays_switch_sys_cores_report(void)
     mutexLock(&pinned_lock);
     for (int i = 0; i < pinned_count && at < (int)sizeof(line) - 80; ++i) {
         int ok = 0;
-        const u64 ticks = thread_ticks(pinned[i].thread, &ok);
+        const u64 ticks = thread_ticks(pinned[i].thread, &ok, NULL);
         if (!ok || ticks < pinned[i].ticks) {
             continue; /* gone (a model's import done) */
         }
@@ -522,6 +636,36 @@ void khdays_switch_sys_raise(int steps, const char *who)
 void *khdays_switch_sys_event_create(void)
 {
     return khdays_switch_event_create(0);
+}
+
+/* HITCH_IO: a save queued (runtime/core/savequeue.c) reaches the card before the console takes the
+ * focus (the home menu, a sleep: the process may be closed from there and never run again). libnx
+ * calls the hook on the thread of appletMainLoop (the window's) at each focus change. */
+void khdays_save_sync(void);
+unsigned long long khdays_clock_forgiven_ms(void); /* runtime/core/clock.h */
+static AppletHookCookie save_hook;
+static u64 suspended_at; /* the tick the focus was lost at, 0 while it is held */
+static void save_focus_hook(AppletHookType type, void *param)
+{
+    (void)param;
+    if (type == AppletHookType_OnFocusState && appletGetFocusState() != AppletFocusState_InFocus) {
+        if (suspended_at == 0) {
+            suspended_at = armGetSystemTick();
+            log_present("applet: suspended (focus %d)", (int)appletGetFocusState());
+        }
+        khdays_save_sync();
+    } else if (type == AppletHookType_OnFocusState && suspended_at != 0) {
+        /* standby: the counter went on while the process slept; clock.c took the gap out of the DS's time */
+        log_present("applet: resumed after %llu ms, the game's clock left out %llu ms so far",
+                    (unsigned long long)(armTicksToNs(armGetSystemTick() - suspended_at) / 1000000ull),
+                    khdays_clock_forgiven_ms());
+        suspended_at = 0;
+    }
+}
+
+void khdays_switch_sys_save_hooks(void)
+{
+    appletHook(&save_hook, save_focus_hook, NULL);
 }
 
 /* The console's word on whether the game goes on (libnx's appletMainLoop): 0 once it asked the

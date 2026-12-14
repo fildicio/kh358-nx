@@ -5,7 +5,19 @@
  * net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
  * PC's settings menu stood-in for by the file itself (see switch_sys.h). */
 #include "../app/host.h"
+#include "../app/profile.h"
 #include "switch_sys.h"
+
+#include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
+#include "../../ui/minimap.h" /* MAPEVERY: khdays_minimap_set_every */
+void khdays_display_set_hud_slow_every(int every);
+extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's (its header pulls hal.h); ab: compose2d's turn sets it */
+extern volatile int khdays_unpack_cache;    /* UNPACK_CACHE: runtime/core/unpack_cache.c's (set here, and at each ab turn) */
+extern volatile int khdays_unpack_cache_mb; /* its budget in MB */
+extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's (its header pulls the runtime's types) */
+extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's (its header is plain C; declared here as khdays_ui_blocky is) */
+extern void khdays_tile_cache_clear(void);
+extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pulls the runtime's types) */ /* HUDSLOW: display.c (its header pulls hal.h's types) */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +84,7 @@ static const char settings_path[] = "sdmc:/switch/khdays/settings.ini";
 static KhdaysSwitchSettings settings = {
     0,   /* two_screens: the one-screen compose */
     0,   /* ds_layout: the PC's KH2 preset by position */
+    0,   /* button_icons: KHDAYS_ICONS_AUTO, the pad played's own family */
     0,   /* diagnostics */
     100, /* camera_speed: the game's own turn rate */
     0,   /* camera_invert_x */
@@ -160,6 +173,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* pic_fold: an animated picture's tiles unsplit until the Switch times the fold (ab: timed) */
     0,   /* pic_buckets: the pic: line's per-bucket numbers, off in play */
     0,   /* pic_fast: the generated onescreen.comp draws the rest tiles, until the Switch shows the slim one right */
+    0,   /* pic_slim_anim: an animated picture's tiles stay the generated shader's (rule (2)), until the Switch shows the flat-ground slim right */
+    0,   /* pic_raster: the lean tiles stay the compute pass's, until the Switch shows the quad path right (docs/ai-tasks/pic-raster-design.md) */
     0,   /* gpu2d_screen_rows: the elements by their screen rows (with gpu2d_split), off until the Switch tries it */
     0,   /* hd_bc: the mod textures' BC blocks off until the bench measures it (staged .kbc beside the PNGs) */
     0,   /* gpu2d_hoists: the walks' per-dot work once per dot (with gpu2d_split), off until the Switch times it */
@@ -203,8 +218,15 @@ static KhdaysSwitchSettings settings = {
     0,   /* gpu2d_partial_quads: the quads' rects part runs (PARTIALFIX's bisect: 1 holds it back to whole) */
     0,   /* gpu2d_partial_hud: the HUD pictures' rectangle-only part runs (PARTIALFIX's bisect: 1 holds it back) */
     0,   /* gpu2d_partial_b: engine B's one-screen pieces window runs (PARTIALFIX's bisect: 1 holds it back) */
+    0,   /* gpu2d_raster: today's compute compose, until the Switch times the text layers' quads (RASTER2D) */
+    8,   /* gpu2d_full_every: a true whole compose each 8th (FULL_EVERY: as today; larger: less often) */
+    0,   /* gpu2d_slice: a whole compose in 2 bands over 2 frames (TAIL2D), until the Switch times it */
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
+    0,   /* decode_ahead: every HD replacement picture decoded at its first draw, as before (DECODE_AHEAD) */
+    16,  /* decode_ahead_mb: 16 MB of pictures decoded ahead of their first draw at most */
+    0,   /* ram_preload: nothing primed before the game asks, until the Switch times the primed bytes (RAM_PRELOAD) */
+    32,  /* ram_preload_mb: 32 MB may be primed (sdat's 16 MB head, the fonts, the small archives) */
     0,   /* gpu2d_bgpart: today's whole compose at a BG-pages-only change, until the Switch times the BG rectangle */
     0,   /* gpu3d_trim: every 3D and picture pass runs as before, until the Switch times the reused frames (CUT3D) */
     0,   /* hd_bc_more: hd_bc's own rules (the refused .kbc's textures RGBA8) until the Switch shows the adapted ones right */
@@ -216,6 +238,23 @@ static KhdaysSwitchSettings settings = {
     0,   /* cpu_trim: the per-frame CPU kept as it is until the Switch times the kept pictures and waits (CPU_TRIM) */
     0,   /* hd_save_list: the game's own lists page through the files as before; the port's list behind the setting */
     0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
+    0,   /* cpu_census: no per-thread CPU census until the user asks (CPU2's measure; default off) */
+    0,   /* cpu2: the mission panel marks as before until the Switch times the gate (CPU2's part 2) */
+    1,   /* hud_map_every: the minimap drawn every frame, as before (MAPEVERY) */
+    1,   /* hud_slow_every: the not-live HUD pictures drawn every frame, as before (HUDSLOW) */
+    0,   /* gpu2d_blocky: every element pixel composed place by place, as before (BLOCKY) */
+    0,   /* gpu2d_shown: engine B's whole screen composed, until the Switch times the shown tiles (ONESCREEN) */
+    0,   /* hitch_vram: every VRAM remap saves, clears and loads in full, until the Switch times the saving (HITCHVRAM) */
+    0,   /* hitch_io: the save written and the scene's HD video opened on the game's thread, as before (HITCH_IO) */
+    0,   /* hitch_text: HD text painted and KH2 art read as before (ui/hitch_text.h) */
+    0,   /* unpack_cache: every sector of a packed file decoded as before, until the Switch times the cache (UNPACK_CACHE) */
+    32,  /* unpack_cache_mb: 32 MB of kept unpacked results (the least recently used gone first) */
+    0,   /* dump_graphics: no texture dump */
+    0,   /* picture_fast: the picture's tiles drawn by the shaders as before, until the Switch times the _na ones (PICFAST) */
+    0,   /* pic_full_fast: lower-screen and image tiles stay the generated shader's, until the Switch times the slim's (PICFULL) */
+    0,   /* load_freeze: every load reads the bytes it asks for, until the Switch times the read-ahead (LOAD_FREEZE) */
+    0,   /* gpu2d_sprites: the whole compose at a sprites-only change, until the Switch times the sprites' rectangles (SPRITES2D) */
+    0,   /* pic_overlay: every rest tile walked every picture as before, until the Switch times the overlay (PICOVERLAY) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -277,6 +316,19 @@ int khdays_switch_room_preload_first(void)
     return settings.room_preload_first;
 }
 
+/* decode_ahead.cpp's byte cap (the runtime does not include switch_sys.h) */
+int khdays_switch_decode_ahead_mb(void)
+{
+    return settings.decode_ahead_mb;
+}
+
+/* decode_ahead.cpp's setting itself: 0 when the lever is off (byte for byte today then -- not even
+ * its funnel counts run), 1 on, 2 ab (khdays_switch_decode_ahead_on is the window's way) */
+int khdays_switch_decode_ahead_setting(void)
+{
+    return settings.decode_ahead;
+}
+
 /* room_preload.cpp's room_early */
 int khdays_switch_room_early(void)
 {
@@ -297,6 +349,9 @@ const KhdaysSwitchSettings *khdays_switch_settings(void)
 /* present_deko3d.cpp's channel to the card (files_switch.c declares it the same way). */
 void log_present(const char *format, ...);
 
+/* button_icons's words in settings.ini and the boot line (KhdaysButtonIcons's order). */
+static const char *const button_icon_words[KHDAYS_ICONS_COUNT] = {"auto", "generic", "xbox", "playstation", "switch"};
+
 /* The file written when the card has none: the defaults, one line each with its comment (the
  * parser takes a '#' the PC's way, with a space on each side of it). */
 static const char settings_default_file[] =
@@ -308,6 +363,7 @@ static const char settings_default_file[] =
     "\n"
     "screens = one          # one: the one-screen present; two: the reference's own two\n"
     "pad_layout = kh2       # kh2: the PC's KH2 preset by position; ds: the DS's own\n"
+    "button_icons = auto    # the buttons the prompts show: auto, generic, xbox, playstation or switch\n"
     "diagnostics = off      # on: the hang trap, the stall sampler, the script traces\n"
     "camera_speed = 100     # the camera's rate, percent of the game's own, 25..200\n"
     "camera_invert_x = off  # on: the camera stick's left looks right\n"
@@ -395,6 +451,8 @@ static const char settings_default_file[] =
     "pic_fold = off         # on (with hd_pic_split): an animated picture's tiles fold into the split's buckets too -- a tile any piece can reach drawn by the generated shader's own per-tile lists (the same picture: the piece walk it draws unsplit), the piece-free tiles by their class with the flat ground; ab: on and off in turn every 300 pictures, each timed in the pic: line (keep hd_pic_split = on; never ab both); off: an animated picture unsplit, as before\n"
     "pic_buckets = off      # diagnostic: on: the log's pic line gains the tiles each picture's dispatches drew and the pictures hd_pic_split left out with why; ab: the numbers in turn every 300 pictures; off: as before\n"
     "pic_fast = off         # on (with hd_pic_split): the picture's piece-free rest tiles (see-through map and panels, KH2 HUD images, 3D, round and repeated shapes) drawn by a slim shader (no shared memory, no spills) instead of the generated one -- a tile any piece can reach stays the generated shader's, piece walk and all (pic_fast.h); the same picture; ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_fast line, labelled with the window that just ran; off: as before\n"
+    "pic_slim_anim = off    # on (with pic_fast): the slim shader draws an animated picture's piece-free, wholly-unflagged rest tiles too -- its ground is the flat word the slim's backdrop_at returns with no backdrop to sample (the same flat copy pic_fold gives the lean/walk tiles); a tile any piece can reach, or any flagged one (KOF_LOWER/KOF_3D/KOF_IMAGE/unnamed), stays the generated shader's (pic_fast.h, docs/ai-tasks/pic-slim-anim.md); ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_slim_anim line, labelled with the window that just ran; off: as before\n"
+    "pic_raster = off       # on (with hd_pic_split): the picture's lean tiles (the ground, and tiles one plain shape reaches) drawn as rasterised quads (picquad.vert/frag) instead of the lean compute pass -- the walk/rest tiles by today's shaders, drawn over the quads; tutorial and movie scenes unchanged (docs/ai-tasks/pic-raster-design.md); ab: on and off in turn every 300 frames (the ab turn), each window timed in the log's pic_raster line, labelled with the window that just ran; off: as before\n"
     "hd_pic_walk = off      # on (with hd_pic_split): picture tiles holding only the HUD's shrunk, keyed or faded shapes take their own small shader (onescreen_walk.comp) instead of the full one (the same picture); off: as before\n"    "hd_2d_dirty = off      # on: the 2D compose runs only over the part of the screen whose 2D changed since the last one (the rest kept, the same picture); off: the whole screen each time\n"
 
 
@@ -431,13 +489,28 @@ static const char settings_default_file[] =
     "gpu2d_empty = off      # on (with gpu2d_split): a DS dot whose HD tiles and element images are clear under it is composed once, not at each of its places (the HUD's mostly clear full-screen frames made nearly every dot compose 4-9 times); the same picture; ab: on and off in turn every 300 frames (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "gpu2d_dirty = off      # on (with gpu2d_split): a frame whose only change is its elements' HD pictures (the face's, the log's; the shape, pages and description the same) composes just the changed elements' rectangle at both their old and new places, the rest of the screen kept from the compose before (a moved or vanished element ghosts if its old place is left out; on a scene or text change the whole screen composes as before); ab: on in odd 300-frame turns (keep gpu2d_hoists and gpu2d_screen_rows off), each timed in the log's gpu2d line; off: as before\n"
     "gpu2d_dirty3d = off    # on (with gpu2d_dirty): a compose whose engine's 3D layer also changed composes only the 3D's changed rectangle (and the elements' rectangle where there is one), not the full screen -- the partial compose's 3D-only dots pass and full-grid pixels pass, and the whole_a compose whose 2D is all the same (the story card's engine A whole: every dot outside the rectangle reads byte-identical inputs and keeps the compose before's pixels, the 3D re-blended in them); a camera's move makes the 3D rect near full: it composes whole then (the log's gpu2d_dirty3d line says bounded vs whole and the rectangle's mean); ab: on in odd 300-frame turns; off: as before\n"
+    "gpu2d_sprites = off    # on (SPRITES2D): a compose whose only change is the sprites' words (every page, picture, layer, window and element the same) composes only the changed sprites' old and new boxes (rounded out to 8-dot groups, with the quads' rectangles in the dirty union), not the whole screen; a mosaic or any other change keeps the whole compose; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_sprites lines with the window's mean 2D time; off: as before\n"
+    "pic_overlay = off      # on (with pic_fast): a picture's rest tiles whose 2D, shapes and pictures did not change since they were recorded are only replayed over the new 3D (a stored overlay, no shape walk); a tile whose input changed, or that a piece, a 3D over the 2D or an unnamed flag reaches, is walked and recorded as before; ab: on and off in turn every 300 frames (the ab turn), the log's pic_overlay line names the window and its picture ms; off: as before\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
+    "gpu2d_raster = off     # RASTER2D: engine B's text BG layers drawn as full-screen textured quads (the map/chars tile lookup in the fragment, the HD replacements sampled as compose.h's kd_hd) instead of the compute compose's per-dot walk of them -- a full 2D redraw every frame with no skip logic; only the frames the gpu2d_raster gate takes (its line in the log every 300 composes: frames, layers taken and what refused the rest -- evaluated even with this off); ab: the quads on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log; off: today's compose\n"
+    "gpu2d_full_every = 8  # (FULL_EVERY) how far apart the kept pixels' owed true whole compose comes, in an engine's composes (8: as today); a bigger N makes that whole-compose spike rarer but a wrongly kept pixel may stand longer (1..256); no line: 8\n"
+    "gpu2d_slice = off    # on (TAIL2D, with gpu2d): a whole 2D compose composes the screen in 2 horizontal bands on consecutive frames (each band's rows dispatched on their own frame), the display keeping the last complete picture until the second band lands -- one whole-compose spike becomes two half ones; if the frame's inputs change between the bands the slice is abandoned and today's whole compose remakes the picture (never a half-updated one); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window in the gpu2d_slice line; off: as before\n"
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
+    "decode_ahead = off    # on (DECODE_AHEAD): the mod's HD pictures drawn instead of the game's 3D textures decoded on a worker when their file's textures load (a character's or room's file arriving), not at each texture's first draw, where their 17-52 ms decodes were the 30 fps tail's bursts -- the draw gets the same bytes (png_io's kept picture), the game sees no change; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's decode_ahead line; off: as before, every picture decoded at its first draw\n"
+    "decode_ahead_mb = 16  # with decode_ahead: how many MB of pictures it may decode ahead of their first draw whole-run; a picture past the budget is left to its first draw as before\n"
+    "ram_preload = off     # on (RAM_PRELOAD): the loads the evidence log shows costing the stalls -- snd/sound_data.sdat's bank index (17.6 s of SD seeks in the boot/title window alone), the fonts and the small UI archives -- read into the kept file bytes before the game asks, and the HD fonts' and camp pictures' preloads run even when the data set is over the whole-file preload's 768 MB; ab: the kept bytes answered in one 300-frame window and the loads read on demand in the next (lever_turn's bit 0), each window's mode in the log's ram_preload line; off: as before (byte for byte)\n"
+    "ram_preload_mb = 32   # with ram_preload: the primer's hard cap in MB -- sdat's first 16 MB and the small files fit under 32; past the cap the loads read on demand as before. Keep it at or under file_cache_mb\n"
     "cpu_trim = off        # on (CPU_TRIM): the per-frame CPU cut where it is provably the same picture and the same results -- the UI parts whose inputs have not moved replay their elements (ui/elements.c), the game's split helper is waited on instead of yield-spun (core/split.c); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's kept ms in the log's cpu_trim lines; off: as before\n"
+    "cpu_census = off      # on (CPU2): per-thread CPU time for every thread (game, window, helpers, HUD, shop, sound, file, imports) every 300 frames next to the cpu: line -- name, core, busy ms per frame, share of 33.3, the critical path and the idle cores; off: as before\n"
+    "cpu2 = off            # on (CPU2): the mission panel marks the text collect only when its picture can still change (its inputs moved, its clip plays, its outro closes), so unchanged frames replay the collect instead of redoing it; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's cpu2 line; off: as before (marked every frame)\n"
    "gpu2d_bgpart = off     # on (BGPART): a compose whose only change is the BG pages (the map or the tiles' bytes; the shape, the pictures and every other page the same) composes only the changed BG dots' rectangle (old against new BG contents, rounded out to 8-dot groups; a changed scroll register or a layer that is not a text one keeps the whole compose) with the quads' rectangles in the dirty union, not the whole screen; every 8th compose stays a true whole; ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_bgpart lines; off: as before\n"
+   "hitch_io = off         # on (HITCH_IO): the save file written to the card by a thread of its own (the game's save is in memory at once, the file follows whole, in order, the latest data winning; flushed at exit and when the console takes focus) and a scene's HD video opened while the game fades to black, not waited for by the game's thread; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_io lines; off: as before\n"
+   "hitch_text = off      # on: HD text off the game thread's hot path -- painted text tiles and font-scope strings cached, the KH2 HUD art (portraits, reticles) decoded ahead on a thread instead of read from the SD at first use; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_text ab line, hitch_text: stats every 300 frames; off: as before\n"
+   "gpu2d_shown = off      # on (ONESCREEN, after khdays-358-android 07ffe1f5): on one screen engine B's 2D is composed only in the 8 x 8 dot tiles the picture's shapes read (their source rectangles, a dot wider each side), not the whole lower screen; a change in that tile set composes it whole once; ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's gpu2d_shown line; off: as before\n"
+    "hitch_vram = off      # on (HITCHVRAM): lazy VRAM -- a bank that leaves an ARM9 window (LCDC...) for a texture/palette slot stays parked in that window and coming back copies nothing; its bytes are saved and the window cleared only when another bank maps over it or it moves to another window (assumes the game never reads/writes an unmapped VRAM window); ab: on and off in turn every 300 frames (lever_turn's bit 0), the window's mode in the log's hitch_vram line; off: as before. The log's vram remaps line counts the remaps either way\n"
    "gpu3d_trim = off       # on (CUT3D): a frame whose 3D inputs and picture inputs are byte for byte the frame before's (the list, the 3D's registers, the texture pages' counts, the replacements' versions, the skin batch, the picture's own state, all exact-equal) skips its 3D draw and its picture pass and keeps their last pixels; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's gpu3d_trim line; off: as before, every pass runs\n"
     "hd_bc_more = off       # on (with hd_bc): fewer uncompressed 3D textures: an opaque material's BC3 .kbc kept as BC1, a cut-out's soft-alpha BC3 cut at its cutoff at load, the KH2 models' HD pictures (Roxas) read from their .kbc (stage-switch-mods.py), and the log's `textures: RGBA8` lines name each texture still uncompressed and why; off: as before\n"
     "autosave = on          # on: after a cleared mission the camp writes file 99 (the autosave); off: only your own saves\n"
@@ -451,6 +524,12 @@ static const char settings_default_file[] =
     "gpu_skinning = off     # on: the mod models' vertices skinned by the GPU (faster CPU); validate: that, checked against the CPU's own skinning (slow)\n"
     "gpu_skin_translucent = off # on (with gpu_skinning): translucent mod meshes are GPU-skinned too, their Y sort keys computed by a slim CPU pass (same draw, far less CPU); off: they skin on the CPU\n"
     "gpu_skin_partial = off # on (with gpu_skinning): a mesh crossing the safe box is GPU-skinned per triangle (inside: kernel rows, crossing a side: the CPU's own path, wholly past: left out; same draw, far less CPU); off: it skins on the CPU\n"
+    "unpack_cache = off     # on (UNPACK_CACHE): the game's unpacking of its packed (.z) files kept -- a sector of input unpacked before, in the same stream position, is answered by copying the bytes it gave (the same bytes, state and result; the game sees no change), so a file loaded again costs the copy instead of the decoder; ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's unpack_cache lines; off: as before, every sector decoded\n"
+    "unpack_cache_mb = 32   # with unpack_cache: how many MB of unpacked results (and the inputs they are checked against) may be kept, the least recently used gone first (1-512), apart from file_cache_mb\n"
+    "picture_fast = off     # on: the picture's lean, walk and slim-rest tiles drawn by shader variants that read the 3D's attribute texel only when edge marking or fog is on (the same picture), and the picture's GPU ms per pass logged every 300 pictures; ab: on and off in turn every 300 frames (the ab turn), each window in the log's picture_fast line, labelled with the window that just ran; off: as before\n"
+    "pic_full_fast = off    # on (with pic_fast): the picture's piece-free tiles blocked from the slim shader only by a lower-screen source (KOF_LOWER) or an HD image (KOF_IMAGE) are drawn by the slim shader's walk in their own dispatch instead of the generated shader (the same picture: the slim reproduces both, host-proven in tools/tests/pic_full_fast_test.sh); a tile a piece can reach, a 3D or unnamed flag, or an animated one stays the generated shader's; ab: on and off in turn every 300 frames (the ab turn), each window in the log's pic_full_fast line, labelled with the window that just ran; off: as before\n"
+    "load_freeze = off      # on (LOAD_FREEZE): a game file the loads keep asking for read whole off the SD once and kept in the file cache's kept bytes, so its later loads are RAM hits instead of more SD seeks (the long tail of small files the evidence log loads thousands of times a window); ab: read ahead in one 300-frame window and read on demand in the next (the ab turn), each window's mode in the log's load_freeze line; off: every load reads the bytes it asks for\n"
+    "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
@@ -575,6 +654,17 @@ static void read_setting(const char *key, char *value)
             settings.ds_layout = 1;
         } else {
             log_present("settings: pad_layout: \"%s\" should be kh2 or ds; the default is kept", value);
+        }
+    } else if (strcasecmp(key, "button_icons") == 0) {
+        int i;
+        for (i = 0; i < KHDAYS_ICONS_COUNT && strcasecmp(value, button_icon_words[i]) != 0; ++i) {
+        }
+        if (i < KHDAYS_ICONS_COUNT) {
+            settings.button_icons = i;
+        } else {
+            log_present("settings: button_icons: \"%s\" should be auto, generic, xbox, playstation or switch; "
+                        "the default is kept",
+                        value);
         }
     } else if (strcasecmp(key, "diagnostics") == 0) {
         read_switch(key, value, &settings.diagnostics);
@@ -747,6 +837,18 @@ static void read_setting(const char *key, char *value)
             settings.pic_fast = 2;
         } else {
             read_switch(key, value, &settings.pic_fast);
+        }
+    } else if (strcasecmp(key, "pic_slim_anim") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_slim_anim = 2;
+        } else {
+            read_switch(key, value, &settings.pic_slim_anim);
+        }
+    } else if (strcasecmp(key, "pic_raster") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_raster = 2;
+        } else {
+            read_switch(key, value, &settings.pic_raster);
         }
     } else if (strcasecmp(key, "movies") == 0) {
         if (strcasecmp(value, "hd") == 0) {
@@ -964,6 +1066,42 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_partial_b);
         }
+    } else if (strcasecmp(key, "gpu2d_raster") == 0) { /* RASTER2D */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_raster = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_raster);
+        }
+    } else if (strcasecmp(key, "gpu2d_blocky") == 0) { /* BLOCKY */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_blocky = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_blocky);
+        }
+        khdays_ui_blocky = settings.gpu2d_blocky == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "hitch_text") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_text = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_text);
+        }
+        khdays_hitch_text = settings.hitch_text == 1; /* ab: compose2d's turn sets it */
+        khdays_tile_cache_clear();
+    } else if (strcasecmp(key, "hud_slow_every") == 0) { /* HUDSLOW */
+        read_number(key, value, 1, 8, &settings.hud_slow_every);
+        khdays_display_set_hud_slow_every(settings.hud_slow_every);
+    } else if (strcasecmp(key, "hud_map_every") == 0) { /* MAPEVERY */
+        read_number(key, value, 1, 8, &settings.hud_map_every);
+        khdays_minimap_set_every(settings.hud_map_every);
+    } else if (strcasecmp(key, "gpu2d_full_every") == 0) {
+        read_number(key, value, 1, 256, &settings.gpu2d_full_every);
+        khdays_dirty2d_set_full_every((uint32_t)settings.gpu2d_full_every);
+    } else if (strcasecmp(key, "gpu2d_slice") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_slice = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_slice);
+        }
     } else if (strcasecmp(key, "file_cache") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.file_cache = 2;
@@ -972,11 +1110,47 @@ static void read_setting(const char *key, char *value)
         }
     } else if (strcasecmp(key, "file_cache_mb") == 0) {
         read_number(key, value, 1, 512, &settings.file_cache_mb);
+    } else if (strcasecmp(key, "decode_ahead") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.decode_ahead = 2;
+        } else {
+            read_switch(key, value, &settings.decode_ahead);
+        }
+    } else if (strcasecmp(key, "decode_ahead_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.decode_ahead_mb);
+    } else if (strcasecmp(key, "ram_preload") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.ram_preload = 2;
+        } else {
+            read_switch(key, value, &settings.ram_preload);
+        }
+    } else if (strcasecmp(key, "ram_preload_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.ram_preload_mb);
     } else if (strcasecmp(key, "cpu_trim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.cpu_trim = 2;
         } else {
             read_switch(key, value, &settings.cpu_trim);
+        }
+    } else if (strcasecmp(key, "cpu_census") == 0) {
+        read_switch(key, value, &settings.cpu_census);
+    } else if (strcasecmp(key, "cpu2") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.cpu2 = 2;
+        } else {
+            read_switch(key, value, &settings.cpu2);
+        }
+    } else if (strcasecmp(key, "pic_overlay") == 0) { /* PICOVERLAY */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.pic_overlay = 2;
+        } else {
+            read_switch(key, value, &settings.pic_overlay);
+        }
+    } else if (strcasecmp(key, "gpu2d_sprites") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_sprites = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_sprites);
         }
     } else if (strcasecmp(key, "gpu2d_bgpart") == 0) {
         if (strcasecmp(value, "ab") == 0) {
@@ -984,6 +1158,58 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.gpu2d_bgpart);
         }
+    } else if (strcasecmp(key, "hitch_io") == 0) { /* HITCH_IO */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_io = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_io);
+        }
+        khdays_hitch_io = settings.hitch_io == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "unpack_cache") == 0) { /* UNPACK_CACHE */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.unpack_cache = 2;
+        } else {
+            read_switch(key, value, &settings.unpack_cache);
+        }
+        khdays_unpack_cache = settings.unpack_cache == 1; /* ab: compose2d's turn sets it */
+    } else if (strcasecmp(key, "picture_fast") == 0) { /* PICFAST */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.picture_fast = 2;
+        } else {
+            read_switch(key, value, &settings.picture_fast);
+        }
+    } else if (strcasecmp(key, "pic_full_fast") == 0) { /* PICFULL */
+        if (strcasecmp(value, "probe") == 0) {
+            settings.pic_full_fast = 3; /* PICPROBE */
+        } else if (strcasecmp(value, "ab") == 0) {
+            settings.pic_full_fast = 2;
+        } else {
+            read_switch(key, value, &settings.pic_full_fast);
+        }
+    } else if (strcasecmp(key, "load_freeze") == 0) { /* LOAD_FREEZE */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.load_freeze = 2;
+        } else {
+            read_switch(key, value, &settings.load_freeze);
+        }
+    } else if (strcasecmp(key, "dump_graphics") == 0) { /* TEXDUMP */
+        read_switch(key, value, &settings.dump_graphics);
+    } else if (strcasecmp(key, "unpack_cache_mb") == 0) {
+        read_number(key, value, 1, 512, &settings.unpack_cache_mb);
+        khdays_unpack_cache_mb = settings.unpack_cache_mb;
+    } else if (strcasecmp(key, "gpu2d_shown") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.gpu2d_shown = 2;
+        } else {
+            read_switch(key, value, &settings.gpu2d_shown);
+        }
+    } else if (strcasecmp(key, "hitch_vram") == 0) { /* HITCHVRAM */
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hitch_vram = 2;
+        } else {
+            read_switch(key, value, &settings.hitch_vram);
+        }
+        khdays_hitch_vram_on = settings.hitch_vram == 1; /* ab: compose2d's turn sets it */
     } else if (strcasecmp(key, "gpu3d_trim") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu3d_trim = 2;
@@ -1154,6 +1380,7 @@ void khdays_switch_settings_load(void)
         return;
     }
     done = 1;
+    khdays_switch_sys_save_hooks(); /* HITCH_IO: the queued save flushed when the console takes the focus */
     file = fopen(settings_path, "rb");
     if (file == NULL) {
         /* no file yet: the card gets one with the defaults, the menu there to be edited */
@@ -1200,12 +1427,16 @@ void khdays_switch_settings_load(void)
         }
         start[size] = '\0';
         read_text(start);
-        log_present("settings: cpu_trim=%s", settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off");
-        log_present("settings: %s: screens=%s pad_layout=%s diagnostics=%s camera_speed=%d camera_invert_x=%s "
-                    "camera_invert_y=%s camera_dead_zone=%d",
+        log_present("settings: cpu_trim=%s cpu_census=%s cpu2=%s",
+                    settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off",
+                    settings.cpu_census ? "on" : "off",
+                    settings.cpu2 == 2 ? "ab" : settings.cpu2 ? "on" : "off");
+        log_present("settings: %s: screens=%s pad_layout=%s button_icons=%s diagnostics=%s camera_speed=%d "
+                    "camera_invert_x=%s camera_invert_y=%s camera_dead_zone=%d",
                     settings_path, settings.two_screens ? "two" : "one", settings.ds_layout ? "ds" : "kh2",
-                    settings.diagnostics ? "on" : "off", settings.camera_speed, settings.camera_invert_x ? "on" : "off",
-                    settings.camera_invert_y ? "on" : "off", settings.camera_dead_zone);
+                    button_icon_words[settings.button_icons], settings.diagnostics ? "on" : "off", settings.camera_speed,
+                    settings.camera_invert_x ? "on" : "off", settings.camera_invert_y ? "on" : "off",
+                    settings.camera_dead_zone);
         log_present("settings: gpu3d=%s gpu2d=%s hd_graphics=%s native3d=%s gpu_front_to_back=%s fast_clocks=%s session_log=%s",
                     settings.gpu3d ? "on" : "off", settings.gpu2d ? "on" : "off", settings.hd_graphics ? "on" : "off",
                     settings.native3d ? "on" : "off", settings.gpu_front_to_back ? "on" : "off",
@@ -1280,18 +1511,43 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_dirty3d == 2 ? "ab" : settings.gpu2d_dirty3d ? "on" : "off",
                     settings.gpu2d_partial == 2 ? "ab" : settings.gpu2d_partial ? "on" : "off",
                     settings.gpu2d_bgpart == 2 ? "ab" : settings.gpu2d_bgpart ? "on" : "off");
+        log_present("settings: gpu2d_sprites=%s", settings.gpu2d_sprites == 2 ? "ab" : settings.gpu2d_sprites ? "on" : "off");
+        log_present("settings: pic_overlay=%s", settings.pic_overlay == 2 ? "ab" : settings.pic_overlay ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
+        log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
+        log_present("settings: hud_map_every=%d hud_slow_every=%d gpu2d_blocky=%s gpu2d_shown=%s hitch_text=%s",
+                    settings.hud_map_every, settings.hud_slow_every,
+                    settings.gpu2d_blocky == 2 ? "ab" : settings.gpu2d_blocky ? "on" : "off",
+                    settings.gpu2d_shown == 2 ? "ab" : settings.gpu2d_shown ? "on" : "off",
+                    settings.hitch_text == 2 ? "ab" : settings.hitch_text ? "on" : "off");
+        log_present("settings: hitch_io=%s hitch_vram=%s", settings.hitch_io == 2 ? "ab" : settings.hitch_io ? "on" : "off",
+                    settings.hitch_vram == 2 ? "ab" : settings.hitch_vram ? "on" : "off");
+        log_present("settings: gpu2d_slice=%s",
+                    settings.gpu2d_slice == 2 ? "ab" : settings.gpu2d_slice ? "on" : "off");
+        log_present("settings: unpack_cache=%s unpack_cache_mb=%d",
+                    settings.unpack_cache == 2 ? "ab" : settings.unpack_cache ? "on" : "off",
+                    settings.unpack_cache_mb);
         log_present("settings: file_cache=%s file_cache_mb=%d",
                     settings.file_cache == 2 ? "ab" : settings.file_cache ? "on" : "off",
                     settings.file_cache_mb);
+        log_present("settings: ram_preload=%s ram_preload_mb=%d",
+                    settings.ram_preload == 2 ? "ab" : settings.ram_preload ? "on" : "off",
+                    settings.ram_preload_mb);
+        log_present("settings: load_freeze=%s",
+                    settings.load_freeze == 2 ? "ab" : settings.load_freeze ? "on" : "off");
         log_present("settings: gpu3d_trim=%s",
                     settings.gpu3d_trim == 2 ? "ab" : settings.gpu3d_trim ? "on" : "off");
-        log_present("settings: pic_fold=%s pic_buckets=%s",
+        log_present("settings: pic_fold=%s pic_buckets=%s pic_slim_anim=%s",
                     settings.pic_fold == 2 ? "ab" : settings.pic_fold ? "on" : "off",
-                    settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off");
+                    settings.pic_buckets == 2 ? "ab" : settings.pic_buckets ? "on" : "off",
+                    settings.pic_slim_anim == 2 ? "ab" : settings.pic_slim_anim ? "on" : "off");
+        log_present("settings: pic_raster=%s picture_fast=%s pic_full_fast=%s",
+                    settings.pic_raster == 2 ? "ab" : settings.pic_raster ? "on" : "off",
+                    settings.picture_fast == 2 ? "ab" : settings.picture_fast ? "on" : "off",
+                    settings.pic_full_fast == 3 ? "probe" : settings.pic_full_fast == 2 ? "ab" : settings.pic_full_fast ? "on" : "off");
         log_present("settings: frame_skip=%s frame_skip_max=%d arm7_fast_reply=%s",
                     settings.frame_skip == 2 ? "ab" : settings.frame_skip ? "on" : "off",
                     settings.frame_skip_max,

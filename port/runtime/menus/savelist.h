@@ -54,6 +54,12 @@ uint16_t khdays_savelist_buttons(uint16_t buttons);
 /* The list for the window's thread: a copy. Its screen NONE when none shows. */
 void khdays_savelist_view(KhdaysSaveView *out);
 
+/* The game's frame is done and its picture goes to the window (window_switch.c's
+ * khdays_host_frame_publish, the game's thread): the view published as that picture shows it -- the
+ * pad sample's publish alone is a game frame early and the game's own DS list flashes before the
+ * page (docs/ai-tasks/title-load-flash.md). Also clears the view when the title's list is gone. */
+void khdays_savelist_frame_done(void);
+
 /* Whether the list's pieces are there for `language` (1-5): a mod's
  * layouts/save/<lang>/save.txt. */
 int khdays_savelist_available(int language);
@@ -66,6 +72,20 @@ int khdays_savelist_available(int language);
  * overlay pass over the two screens (present_deko3d.cpp's khdays_present_frame_side); the screen
  * asks before it draws (overhaul_camp_screen.c). */
 int khdays_savelist_title_load_page(void);
+
+/* The title's load list is in the picture being presented (title-load-flash2): the present draws
+ * the load page over it or, while the page cannot draw, a black cover -- the game's own DS list
+ * must never reach the screen while hd_save_list is on. `khdays_savelist_title_load_cover` says
+ * what shows over that picture given whether the page drew (`page_drew`): 2 the page, 1 the black
+ * cover, 0 nothing over the picture. Both ask hd_save_list's own turn (its `ab` windows: 0, as
+ * before). */
+int khdays_savelist_title_load_in_picture(void);
+int khdays_savelist_title_load_cover(int page_drew);
+
+/* Milliseconds since the title's Load was chosen (its list's context first seen; 0 before that):
+ * the clock the flash's measurement lines carry (docs/ai-tasks/title-load-flash2.md), read on the
+ * game's thread and the window's alike (GetTickCount64). */
+unsigned long long khdays_savelist_load_ms(void);
 
 /* The [save] settings (host/app/profile.h KhdaysSave) for the game's thread: whether the game's own
  * lists page through the 99 files (without the list's pieces) or show the DS's three, and the

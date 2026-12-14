@@ -4,6 +4,8 @@
 #include "rom.h"
 #include "enemy_overlays.h"
 #include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
+#include "ram_preload.h" // RAM_PRELOAD: the hot loads' bytes primed before the game asks
+#include "load_freeze.h" // LOAD_FREEZE: a game file read ahead whole on its first load
 #include "text_patches.h"
 
 extern "C" {
@@ -288,7 +290,9 @@ OpenFile &handle(KhdaysRomReader &reader, int id)
 }
 
 #ifdef KHDAYS_SWITCH
-extern "C" int khdays_switch_file_cache_on(void); /* host/switch/compose2d_deko3d.c: the ab turn */
+extern "C" int khdays_switch_file_cache_on(void);  /* host/switch/compose2d_deko3d.c: the ab turn */
+extern "C" int khdays_switch_keep_reads_on(void); /* compose2d_deko3d.c: the kept bytes' way this frame */
+extern "C" int khdays_switch_load_freeze_on(void); /* compose2d_deko3d.c: LOAD_FREEZE's way this frame */
 
 // FILECACHE: the cache itself (file_cache.h), one for every reader: its budget the setting's
 // file_cache_mb, its lock the gate below (the game's thread and the sound's read the same kept
@@ -343,6 +347,44 @@ size_t stream_read(void *self, size_t offset, unsigned char *out, size_t size)
     return static_cast<size_t>(f.in.gcount());
 }
 
+// LOAD_FREEZE: the read-ahead's bookkeeping (load_freeze.h). Its budget is the kept bytes' own
+// (file_cache_mb): the read-ahead never keeps more than the cache can hold, so filling a file
+// ahead only changes when its bytes are read, never which bytes a load answers. On a file's first
+// load, and only while the lever is on (khdays_switch_load_freeze_on, its ab turn), the file's
+// head is read whole into the cache's kept ranges; its later loads are then RAM hits. The fill is
+// the primer's own read (ram_preload.h) through the same stream, so the bytes are exactly the
+// on-demand bytes.
+KhdaysLoadFreeze load_freeze;
+
+static void load_freeze_fill(int id, const KhdaysFileCacheSource *through)
+{
+    static int ready;
+    if (khdays_switch_load_freeze_on() == 0)
+        return;
+    if (!ready) {
+        ready = 1;
+        khdays_load_freeze_init(&load_freeze, (size_t)khdays_switch_settings()->file_cache_mb << 20);
+    }
+    KhdaysFileCache *cache = file_cache_instance();
+    if (cache == nullptr)
+        return;
+    /* A per-file cap: the small/medium files the loads repeat (the UI's archives, the fonts, a
+     * save's files) read whole; a huge one keeps its head and the rest reads on demand as before. */
+    static const size_t kFileCap = (size_t)4 << 20;
+    const size_t size = files[id].size;
+    const size_t want = size < kFileCap ? size : kFileCap;
+    khdays_load_freeze_fill(&load_freeze, cache, id, game_paths[id].c_str(), size, want, through);
+}
+
+// The ab line's stats (compose2d_deko3d.c): the files read ahead whole in the window that just ran.
+extern "C" void khdays_load_freeze_stats_log(const char *label)
+{
+    size_t bytes = 0;
+    const size_t files_n = khdays_load_freeze_window(&load_freeze, &bytes);
+    khdays_log("load_freeze: read ahead %zu files, %.1f MB (%s) in the window that just ran", files_n,
+               bytes / 1048576.0, label);
+}
+
 void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
 {
     StreamSource source = {&reader, id};
@@ -351,6 +393,7 @@ void read_cached(KhdaysRomReader &reader, int id, u32 at, u8 *out, u32 size)
     through.read = stream_read;
     through.write = nullptr; /* the card is read-only; the host's writes drop what is kept */
     through.self = &source;
+    load_freeze_fill(id, &through); /* LOAD_FREEZE: the file read ahead whole on its first load */
     khdays_file_cache_read(file_cache_instance(), game_paths[id].c_str(), at, out, size, &through);
 }
 #endif
@@ -379,10 +422,13 @@ void serve_region(KhdaysRomReader &reader, const Region &r, u32 offset, u8 *out,
         }
 #endif
 #ifdef KHDAYS_SWITCH
-        if (khdays_switch_file_cache_on() != 0) {
-            /* FILECACHE: the kept bytes first, the SD behind them (file_cache.h); with the
-             * setting off (or in file_cache = ab's off window) this is today's block cache and
-             * stream, below, untouched */
+        if (khdays_switch_keep_reads_on() != 0) {
+            /* FILECACHE/RAM_PRELOAD: the kept bytes first, the SD behind them (file_cache.h); with
+             * both settings off (or in an ab lever's off window) this is today's block cache and
+             * stream, below, untouched. The bytes served are the same either way (the cache reads
+             * through the same stream): the lever changes where a load's bytes come from, never
+             * which bytes. ram_preload's primer fills the same kept bytes before the game asks
+             * (preload_files below), so a primed load is answered here with no SD seek. */
             read_cached(reader, r.index, at, out, size);
             return;
         }
@@ -528,6 +574,63 @@ namespace {
 
 constexpr unsigned long long kPreloadLimit = 768ull << 20; // more than that and the SD serves them as before
 
+// RAM_PRELOAD: prime one file's head (ram_preload.h) into the file cache under the same key
+// read_cached serves (game_paths[id]), so a load inside the primed head hits it. Its own FILE per
+// file -- never the shared reader (handle): the game's thread is reading through that one while
+// this thread primes (the cache's own lock covers only the kept bytes).
+struct PrimeSource {
+    std::string path;
+    size_t size;
+    std::FILE *in;
+};
+
+size_t prime_size(void *self)
+{
+    return static_cast<PrimeSource *>(self)->size;
+}
+
+size_t prime_read(void *self, size_t offset, unsigned char *out, size_t size)
+{
+    PrimeSource *s = static_cast<PrimeSource *>(self);
+    if (s->in == nullptr) {
+        s->in = std::fopen(s->path.c_str(), "rb");
+        if (s->in == nullptr)
+            return 0;
+    }
+    std::fseek(s->in, static_cast<long>(offset), SEEK_SET);
+    return std::fread(out, 1, size, s->in);
+}
+
+size_t prime_write(void *self, size_t offset, const unsigned char *data, size_t size)
+{
+    (void)self;
+    (void)offset;
+    (void)data;
+    return size; // read-only, as the card is: the write reports itself and keeps nothing
+}
+
+size_t ram_preload_prime(KhdaysRamPreload *primer, const char *name, size_t want)
+{
+    const auto it = file_ids.find(name);
+    if (it == file_ids.end() || it->second >= game_paths.size())
+        return 0; // not in this install: the loads of it never come
+    const u32 id = it->second;
+    if (!files[id].bytes.empty() || files[id].size == 0)
+        return 0; // served from memory already
+    const auto u8 = files[id].path.u8string();
+    PrimeSource source = {std::string(u8.begin(), u8.end()), files[id].size, nullptr};
+    KhdaysFileCacheSource through;
+    through.size = prime_size;
+    through.read = prime_read;
+    through.write = prime_write;
+    through.self = &source;
+    const size_t got = khdays_ram_preload_head(primer, file_cache_instance(), game_paths[id].c_str(),
+                                               files[id].size, want, &through);
+    if (source.in != nullptr)
+        std::fclose(source.in);
+    return got;
+}
+
 void preload_files(std::vector<std::string> paths)
 {
     khdays_switch_sys_pin(2, "the ROM's preload");
@@ -580,6 +683,27 @@ void preload_files(std::vector<std::string> paths)
     khdays_camp_preload(khdays_settings_game_language());
     khdays_log("rom: the camp menu's pictures decoded ahead in %.2f s",
                std::chrono::duration<double>(std::chrono::steady_clock::now() - menu_began).count());
+    // RAM_PRELOAD's primer (runtime/core/ram_preload.h): the loads the evidence log shows costing
+    // the stalls -- snd/sound_data.sdat's bank index (evidence/run-1213-latest.log: 18,217 loads,
+    // 17.6 s of SD seeks in the boot/title window alone), the fonts and the small UI archives --
+    // kept before the game asks. Only when the whole-file preload above did NOT run
+    // (preload_count == 0): where it did, serve_region's preloaded[] answer serves every file
+    // from RAM already and priming would only keep the same bytes twice.
+    if (preload_count == 0 && khdays_switch_settings()->ram_preload != 0) {
+        const auto prime_began = std::chrono::steady_clock::now();
+        KhdaysRamPreload primer;
+        khdays_ram_preload_init(&primer, (size_t)khdays_switch_settings()->ram_preload_mb << 20);
+        size_t primed = 0;
+        primed += ram_preload_prime(&primer, "snd/sound_data.sdat", (size_t)16 << 20); // the bank index's head
+        for (const char *font : {"text/font_eu_08.nftr", "text/font_eu_08s.nftr", "text/font_eu_10.nftr",
+                                 "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
+            primed += ram_preload_prime(&primer, font, ~(size_t)0); // whole: a font file is small
+        primed += ram_preload_prime(&primer, "ttl/ttl.p2", ~(size_t)0);
+        primed += ram_preload_prime(&primer, "db/db.p2", ~(size_t)0);
+        khdays_log("ram_preload: %zu bytes of the hot loads kept before the game asked (cap %d MB) in %.2f s",
+                   primed, khdays_switch_settings()->ram_preload_mb,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - prime_began).count());
+    }
 }
 
 void start_preload()
@@ -598,6 +722,12 @@ void start_preload()
     }
     if (total > kPreloadLimit) {
         khdays_log("rom: the files are %.1f MB, more than kept in memory: read off the SD", total / 1048576.0);
+        if (khdays_switch_settings()->ram_preload == 0)
+            return; // as before: nothing runs
+        // RAM_PRELOAD: the small hot set still runs (preload_files): the HD fonts' and the camp
+        // pictures' preloads and the primer, which this whole-file gate used to swallow along
+        // with everything else (a modded/HD install is over the limit and lost them all).
+        new std::thread(preload_files, std::vector<std::string>()); /* never detached nor freed */
         return;
     }
     preloaded.reset(new std::atomic<const u8 *>[count]);
@@ -871,6 +1001,15 @@ extern "C" unsigned long long khdays_rom_reads(unsigned long long *bytes)
         *bytes = switch_rom_bytes;
     }
     return switch_rom_reads;
+}
+
+// The mem: report's file_cache numbers (memory_switch.c's consumers line, evidence/PLAN.md's
+// step 0): what the cache keeps now, and the budget it keeps it under (settings.ini's
+// file_cache_mb). 0/0 with file_cache off: the cache is made on the first cached load.
+extern "C" void khdays_rom_file_cache_bytes(unsigned long long *used, unsigned long long *cap)
+{
+    *used = file_cache != nullptr ? (unsigned long long)khdays_file_cache_used(file_cache) : 0;
+    *cap = (unsigned long long)khdays_switch_settings()->file_cache_mb << 20;
 }
 
 // FILECACHE step 0: the window's per-file reads (read_region's sums), one line each by cost: the

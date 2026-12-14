@@ -15,7 +15,7 @@ function(khdays_font_test name)
     set(KHDAYS_FONT_TEST_TARGETS ${KHDAYS_FONT_TEST_TARGETS} ${target} PARENT_SCOPE)
 endfunction()
 
-khdays_font_test(canvas tests/hd_text_test.c)
+khdays_font_test(canvas tests/hd_text_test.c ui/hitch_text.c)
 khdays_font_test(follow tests/ui_follow_test.c)
 khdays_font_test(paths tests/font_paths_test.cpp runtime/mods/font_raster.cpp)
 khdays_font_test(secondary tests/font_secondary_test.cpp runtime/mods/font_raster.cpp)

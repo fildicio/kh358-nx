@@ -8,6 +8,7 @@
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
 #include "../runtime/core/phases.h"
+#include "../runtime/core/session_log.h"
 #include "../runtime/core/waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */
 
 #include <math.h>
@@ -38,9 +39,16 @@ typedef struct Image {
      * from its own engine's palettes (made again when it or they changed) */
     int direct; /* that image, -1: none yet */
     uint32_t direct_version, direct_palettes;
+    const void *maker; /* HUDWHY: the code that got it last (a return address) */
 } Image;
 
+/* HUDWHY: the picture `i` got by the code at `maker`: logged when it changes hands, with this function's own address
+ * so the build's map names the maker (address - anchor + nm's khdays_ui_image_get) */
+static void image_maker(int i, int w, int h, const void *maker);
+
 static Image *images;
+/* BLOCKY: whether KES_BLOCKY reaches the records (the Switch's gpu2d_blocky sets it per compose turn) */
+volatile int khdays_ui_blocky = 1;
 static int image_count, image_room;
 
 int khdays_ui_image_get(int width, int height)
@@ -58,6 +66,7 @@ int khdays_ui_image_get(int width, int height)
             memset(texels, 0, (size_t)width * (size_t)height * sizeof(uint32_t));
             khdays_ui_image_end(i);
             images[i].used = 1;
+            image_maker(i, width, height, __builtin_return_address(0));
             return i;
         }
     }
@@ -85,7 +94,18 @@ int khdays_ui_image_get(int width, int height)
     images[image_count].used = 1;
     images[image_count].version = 0;
     images[image_count].direct = -1;
+    images[image_count].maker = NULL;
+    image_maker(image_count, width, height, __builtin_return_address(0));
     return image_count++;
+}
+
+static void image_maker(int i, int w, int h, const void *maker)
+{
+    if (images[i].maker != maker) {
+        images[i].maker = maker;
+        khdays_log("ui image %d %dx%d got by %p (anchor khdays_ui_image_get %p)", i, w, h, maker,
+                   (const void *)&khdays_ui_image_get);
+    }
 }
 
 void khdays_ui_image_put(int image)
@@ -651,7 +671,13 @@ static void add_record(int screen, int list, const Entry *n)
     }
     record_ids[screen][list][record_count[screen][list]] = n->e.id;
     r = records[screen][list] + (size_t)record_count[screen][list]++ * KE_WORDS;
-    r[KE_SLOT] = n->e.slot;
+    /* BLOCKY holds for the size the image was made for (the UI scale's blocks); drawn at another size, or with
+     * the lever off (khdays_ui_blocky: the Switch's gpu2d_blocky), it is taken off */
+    r[KE_SLOT] = (n->e.slot & KES_BLOCKY) != 0u &&
+                         (!khdays_ui_blocky || (float)image->width != n->e.w * (float)khdays_ui_scale() ||
+                          (float)image->height != n->e.h * (float)khdays_ui_scale())
+                     ? n->e.slot & ~KES_BLOCKY
+                     : n->e.slot;
     r[KE_X] = float_bits(n->e.x);
     r[KE_Y] = float_bits(n->e.y);
     r[KE_W] = float_bits(n->e.w);

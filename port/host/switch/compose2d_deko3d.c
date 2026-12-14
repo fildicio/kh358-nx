@@ -17,6 +17,7 @@
  * (a fault mid-compose) is handed nothing from then on: that next submit is what aborts the game
  * (queue_died). */
 #include "compose2d_deko3d.h"
+#include "pic_overlay.h"
 
 #include <deko3d.h>
 #include <switch.h>
@@ -31,9 +32,13 @@
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
+#include "shown2d.h"
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
+#include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
 #include "gpu2d_scroll.h"  /* gpu2d_scroll: a scroll-only change shifted into place, its strips composed */
+#include "sprite_rects.h" /* SPRITES2D: a sprites-only change's old and new boxes as pure C */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
+#include "raster2d.h"      /* RASTER2D's gpu2d_raster gate (PLAN2's census, asked every frame) */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
@@ -99,6 +104,8 @@ static int rows_on(void)
 static unsigned probe_turn;
 /* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
 static unsigned lever_turn;
+extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's */
+void khdays_vram_remap_stats(unsigned long long out[13], int reset); /* runtime/core/vram.c's (its header pulls hal.h) */
 
 static int fast_on(void)
 {
@@ -175,10 +182,61 @@ int khdays_switch_file_cache_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* DECODE_AHEAD: the lever's own way this frame, for the decode worker outside this file
+ * (mods/decode_ahead.cpp reads it when a texture file loads): decode_ahead = ab turns with
+ * lever_turn's bit 0 like file_cache above */
+int khdays_switch_decode_ahead_on(void)
+{
+    const int setting = khdays_switch_settings()->decode_ahead;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* RAM_PRELOAD: the primer's own way this frame (rom.cpp reads it before every game-file read):
+ * ram_preload = ab turns with lever_turn's bit 0, the kept bytes answered in one 300-frame
+ * window and the loads read on demand in the next, so the log's ram_preload windows compare
+ * pair by pair. */
+int khdays_switch_ram_preload_on(void)
+{
+    const int setting = khdays_switch_settings()->ram_preload;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* LOAD_FREEZE: the read-ahead's way this frame (rom.cpp reads it before a game file's first fill):
+ * load_freeze = ab turns with lever_turn's bit 0, the file read ahead whole in one 300-frame window
+ * and read on demand in the next, so the log's load_freeze windows compare pair by pair. */
+int khdays_switch_load_freeze_on(void)
+{
+    const int setting = khdays_switch_settings()->load_freeze;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* The kept file bytes' way this frame (rom.cpp's serve gate before every game-file read):
+ * ram_preload's lever when that setting is set (its ab pair supersedes file_cache's own turn --
+ * the kept bytes are one store either way), else file_cache's own answer as before. With
+ * ram_preload = off this is exactly khdays_switch_file_cache_on() and nothing changes. */
+int khdays_switch_keep_reads_on(void)
+{
+    const int ram = khdays_switch_settings()->ram_preload;
+    if (ram != 0) {
+        return ram == 2 ? (int)(lever_turn & 1u) : 1;
+    }
+    return khdays_switch_file_cache_on();
+}
+
 int khdays_switch_cpu_trim_on(void)
 {
     /* cpu_trim's way this frame (cpu_trim.h's rule, lever_turn's bit 0 like file_cache above) */
     const int setting = khdays_switch_settings()->cpu_trim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* CPU2: the mission panel's own way this frame, for the mark gate outside this file
+ * (kh2_mission_panel.cpp reads it every frame): cpu2 = ab turns with lever_turn's bit 0, the marks
+ * gated in one 300-frame window and left every frame in the next, so the log's cpu2 windows
+ * compare pair by pair. */
+int khdays_switch_cpu2_on(void)
+{
+    const int setting = khdays_switch_settings()->cpu2;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
@@ -200,6 +258,71 @@ int khdays_switch_pic_fast_on(void)
 {
     const int setting = khdays_switch_settings()->pic_fast;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICSLIM: pic_slim_anim's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): pic_slim_anim = ab turns with lever_turn's bit 0 like pic_fast above, so
+ * the log's pic_slim_anim windows compare pair by pair. */
+int khdays_switch_pic_slim_anim_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_slim_anim;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICRASTER: pic_raster's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): pic_raster = ab turns with lever_turn's bit 0 like pic_fast above, so
+ * the log's pic_raster windows compare pair by pair. */
+int khdays_switch_pic_raster_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_raster;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICFAST: picture_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): picture_fast = ab turns with lever_turn's bit 0 like pic_fast above, so
+ * the log's picture_fast windows compare pair by pair. */
+int khdays_switch_picture_fast_on(void)
+{
+    const int setting = khdays_switch_settings()->picture_fast;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICOVERLAY: pic_overlay's own way this frame (onescreen_deko3d.c reads it before every picture): ab turns with
+ * lever_turn's bit 0 like pic_fast above, so the log's pic_overlay windows compare pair by pair. */
+int khdays_switch_pic_overlay_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_overlay;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
+ * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
+ * reuse2d skip dispatches nothing and leaves the ring. */
+static KhdaysOvRing ring2d[2];
+const KhdaysOvRing *khdays_compose2d_nx_ring(int e)
+{
+    return &ring2d[e & 1];
+}
+uint32_t khdays_compose2d_nx_serial(int e)
+{
+    return ring2d[e & 1].serial;
+}
+
+/* PICFULL: pic_full_fast's own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): pic_full_fast = ab turns with lever_turn's bit 0 like pic_fast above, so
+ * the log's pic_full_fast windows compare pair by pair. */
+int khdays_switch_pic_full_fast_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_full_fast;
+    return setting == 3 ? 1 : setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* PICPROBE (pic_full_fast = probe, 3): the li tiles always split off, drawn in turn by the slim binary (1, odd
+ * windows: what vanished on hardware) and by the generated binary through the same li list and params (2):
+ * which half fails names the cause -- the slim's compiled code, or the li tiles' list/params. 0: not probing */
+int khdays_switch_pic_li_probe(void)
+{
+    return khdays_switch_settings()->pic_full_fast == 3 ? ((lever_turn & 1u) ? 1 : 2) : 0;
 }
 
 /* CUT3D: the ab levers' shared flip (lever_turn's bit 0). Every ab lever turns on it, so the trim
@@ -265,7 +388,7 @@ static uint32_t bands_made[2];
  * written by nothing else (no quads drawn into it, not the raster path's, no dump echo), and how many
  * composes in a row kept pixels -- each REUSE_FULL_EVERY'th composes every dot, so a pixel wrongly kept
  * (only the first place's colour is compared) stays stale a few frames at most */
-#define REUSE_FULL_EVERY KHDAYS_DIRTY2D_FULL_EVERY
+/* REUSE_FULL_EVERY is a setting now (gpu2d_full_every): khdays_dirty2d_full_every's live value */
 static KhdaysDirty2dRun runs[2]; /* and hd_2d_dirty's: dirty2d.h's khdays_dirty2d_step */
 static uint32_t reuse_sum[2], reuse_frames[2];
 static uint32_t reuse2d_frames, reuse2d_reused; /* reuse2d: frames seen, and of them those with a wanted engine's compose skipped (its image reused) */
@@ -1681,6 +1804,41 @@ static int gpu2d_dirty3d_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* TAIL2D's gpu2d_slice (gpu2d_slice.h): a whole 2D compose spread over 2 horizontal bands on
+ * consecutive frames -- the whole-compose spike becomes two half dispatches. `slice_flight[e]` is the
+ * half-composed image's state (1: band 0 landed, band 1 owed), khdays_gpu2d_slice_step its plan. A
+ * slice starts only at a full-screen compose whose gates all pass (no whole_a, text, quads, bands, a
+ * raster path, dump or probe, a true whole owed, a tutorial or a movie scene); an in-flight image
+ * always completes this frame -- the next band while its inputs held (engine_same's verdict), else
+ * today's whole compose -- and the picture is held to the last band (the hold below): a half image is
+ * never shown and (made[e].valid's) never reused. */
+enum { SLICE_BANDS = 2 };
+static int slice_flight[2], slice_band[2];
+static int slice_same[2];     /* engine_same's verdict, carried from the skip decision to the machine's call */
+static uint32_t slice_gw[2], slice_gh[2]; /* this compose's dispatch: the band's rows (0: not this compose's) */
+static int slice_win_out[2];  /* the in-flight image completes: the window's rects sit this compose out */
+static uint32_t slice_started, slice_banded, slice_abandoned; /* the census's, per 300 frames */
+
+static int gpu2d_slice_on(void)
+{
+    /* gpu2d_slice = ab: the bands on in odd 300-frame turns (the ab levers' turn bit 0), today's whole
+     * composes in the even ones (gpu2d_dirty's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_slice;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+/* This submit will not dispatch engine e (the GPU can't compose this frame): the half image is never
+ * reused -- the slice dropped, made[e] invalidated (a later compose remakes the image whole, from what
+ * it is made of again) */
+static void slice_give_up(int e)
+{
+    if (slice_flight[e] != 0) {
+        slice_flight[e] = 0;
+        ++slice_abandoned;
+        made[e].valid = 0;
+    }
+}
+
 /* gpu2d_dirty: engine e's rectangle of dots this compose must write again (gpu2d_dirty.h) -- the
  * elements whose pictures changed, at both places -- found before made[e] becomes this compose's (as
  * dirty_prepare). The log's: partial composes and their rectangles' dots, per 300-compose window. */
@@ -1776,6 +1934,31 @@ static uint32_t ab2_of, ab2_partial, ab2_dots;
  * quads'. `bg_candidate` is the verdict's, `bg_ok` the dispatch's decision (below). The census (step
  * 0) measures every candidate whatever the turn: how much of the BG actually changes when its pages
  * change (a few tiles or a whole page rewritten), per 300 composes. */
+extern volatile int khdays_hitch_io; /* HITCH_IO: runtime/core/savequeue.c's, set at each turn for hitch_io = ab */
+int khdays_save_stats_line(char *line, size_t room);
+extern volatile int khdays_unpack_cache; /* UNPACK_CACHE: runtime/core/unpack_cache.c's, set at each turn for unpack_cache = ab */
+int khdays_unpack_stats_line(char *line, unsigned int room);
+extern volatile int khdays_hitch_text; /* hitch_text: ui/hitch_text.c's, set at each turn for hitch_text = ab */
+static int hitch_text_on(void)
+{
+    const int setting = khdays_switch_settings()->hitch_text;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's, set at each turn for gpu2d_blocky = ab */
+static int gpu2d_blocky_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu2d_blocky;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
+static int gpu2d_shown_on(void)
+{
+    /* gpu2d_shown = ab: engine B's shown-tiles window on in odd 300-frame turns (the ab levers' turn bit 0),
+     * the whole screen in the even ones (gpu2d_bgpart's pattern) */
+    const int setting = khdays_switch_settings()->gpu2d_shown;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 static int gpu2d_bgpart_on(void)
 {
     /* gpu2d_bgpart = ab: the BG rectangle's unions on in odd 300-frame turns (the ab levers' turn
@@ -1794,6 +1977,24 @@ static uint32_t bg_of, bg_partial, bg_dots, bg_leak;
 static int bg_rect_ok[2]; /* bgpart_prepare's answer this compose: the union's list is rect_list[e] */
 static KhdaysGpu2dDirtyRect bg_rect[2]; /* the union list's bounding box (the step's bookkeeping) */
 static int bg_snap_ok[2];               /* snap[e].bg kept by bgpart_prepare (hd_2d_dirty off): the baseline */
+
+/* SPRITES2D (gpu2d_sprites): a compose whose only change is the sprites' description words
+ * (sprite_rects.h's trigger) composes only the changed sprites' old and new boxes beside the quads'
+ * rectangles. ab: on in odd 300-frame turns (lever_turn's bit 0), the whole compose in the even ones. */
+static int gpu2d_sprites_on(void)
+{
+    const int setting = khdays_switch_settings()->gpu2d_sprites;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+int khdays_gpu2d_sprites_window(void) /* the tally line's label (onescreen_switch.c): 0 off, 1 on, 2 ab off-turn, 3 ab on-turn */
+{
+    const int setting = khdays_switch_settings()->gpu2d_sprites;
+    return setting == 2 ? 2 + (int)(lever_turn & 1u) : setting;
+}
+static int spr_candidate[2]; /* this compose: only the sprites' words changed */
+static int spr_rect_ok[2];   /* sprite_prepare's answer: the union's list is rect_list[e] */
+static KhdaysGpu2dDirtyRect spr_rect[2];
+static uint32_t spr_of, spr_partial, spr_dots, spr_leak; /* the ab line's, this window's */
 
 /* the BG memory's changed 32-byte units between the compose before's snapshot (snap[e].bg) and this
  * package's -- step 0's "how much of the BG changes", the pages whose versions moved alone walked */
@@ -1820,7 +2021,18 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
 {
     b_win_next_ok = 0;
     b_win_next_n = 0;
-    if (!gpu2d_partial_on() || whole || n <= 0 || partial_b_hold()) { /* PARTIALFIX's bisect: _b holds
+    /* PHOLE2 (13 Dec, the architect's): the window is OFF. Every hardware run's `gpu2d_partial pieces` line said
+     * "mean 0.0 rects, mean 0% of screen": the window it set held no rect, so engine B -- the lower screen,
+     * whose 2D the one-screen composition also shows through its own `lower` shapes, not only through the
+     * HUD pieces this window was built from -- was composed NOWHERE on those submits. The INFORMATION panel
+     * stuck and the mission gauge gone with gpu2d_partial on. The whole screen composes (the safe answer);
+     * gpu2d_partial keeps its guarded rect list (gpu_dirty_prepare). */
+    (void)x0;
+    (void)x1;
+    (void)y0;
+    (void)y1;
+    (void)group;
+    if (1 || !gpu2d_partial_on() || whole || n <= 0 || partial_b_hold()) { /* PARTIALFIX's bisect: _b holds
                                                                       * engine B whole (as before) */
         return; /* the lower screen shown whole (or no pieces): the whole screen composes as before */
     }
@@ -1829,6 +2041,82 @@ void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float 
     }
     b_win_next_ok = 1;
 }
+/* gpu2d_shown (ONESCREEN): engine B's window from the one-screen pass's own shapes (shown2d.h) -- every 8 x 8
+ * tile a shape's source rectangle (a dot wider each side) touches, as rects on the tiles' grid. The window
+ * machinery is PARTIAL2D step 3's (b_win): a window that is not inside the one the image was last composed for
+ * composes the whole new window (b_win_change), and a window's END (the next submit's whole screen) composes
+ * whole -- an image made for a window holds only its dots (the PHOLE lesson). Falls to no window (the whole
+ * screen, as before) when: the call says so (the guess path's composition is not this frame's), the scene is
+ * the tutorial's or a movie's, a shape's numbers are not usable, no shape reads engine B, or the tiles cover
+ * most of the screen (a window then costs about what the whole does). */
+enum { SHOWN_WHY_ARG, SHOWN_WHY_SCENE, SHOWN_WHY_UNSURE, SHOWN_WHY_NONE, SHOWN_WHY_MOST, SHOWN_WHYS };
+static uint32_t shown_whole[SHOWN_WHYS];
+static uint32_t shown_bounded, shown_kept, shown_tiles, shown_bbox, shown_composed, shown_forced;
+static uint32_t shown_ab_bounded, shown_ab_whole, shown_ab_tiles; /* the ab line's, this 300-frame window's */
+
+void khdays_compose2d_nx_b_shown(const uint32_t *shapes, int shape_count, int upper, int whole, int scene_whole)
+{
+    KhdaysShown2dTiles tiles, prev_tiles;
+    KhdaysGpu2dDirtyRect rects[PARTIAL2D_RECTS];
+    uint32_t n = 0;
+    int why = -1, readers = 0, count;
+    b_win_next_ok = 0;
+    b_win_next_n = 0;
+    if (!gpu2d_shown_on()) {
+        return;
+    }
+    if (whole || shapes == NULL) {
+        why = SHOWN_WHY_ARG;
+    } else if (scene_whole) {
+        why = SHOWN_WHY_SCENE;
+    } else {
+        readers = khdays_shown2d_tiles(shapes, shape_count, upper != 0, 1, &tiles);
+        if (readers < 0) {
+            why = SHOWN_WHY_UNSURE;
+        } else if (readers == 0) {
+            why = SHOWN_WHY_NONE; /* never an empty window: nothing read is not "compose nothing" */
+        } else if ((count = khdays_shown2d_count(&tiles)) == 0) {
+            why = SHOWN_WHY_UNSURE;
+        } else if (count * 100 >= SHOWN2D_TX * SHOWN2D_TY * 85) {
+            why = SHOWN_WHY_MOST;
+        }
+    }
+    if (why >= 0) {
+        ++shown_whole[why];
+        ++shown_ab_whole;
+        return;
+    }
+    /* inside the window the image was last composed for: that window again (no change, so no forced compose) */
+    if (b_win_prev_ok && b_win_prev_n != 0) {
+        khdays_shown2d_from_rects(b_win_prev, b_win_prev_n, &prev_tiles);
+        if (khdays_shown2d_subset(&tiles, &prev_tiles)) {
+            memcpy(b_win_next, b_win_prev, b_win_prev_n * sizeof(b_win_next[0]));
+            b_win_next_n = b_win_prev_n;
+            b_win_next_ok = 1;
+            ++shown_kept;
+            ++shown_bounded;
+            ++shown_ab_bounded;
+            shown_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+            shown_ab_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+            return;
+        }
+    }
+    shown_bbox += (uint32_t)khdays_shown2d_rects(&tiles, rects, PARTIAL2D_RECTS, &n);
+    if (n == 0u) {
+        ++shown_whole[SHOWN_WHY_UNSURE];
+        ++shown_ab_whole;
+        return;
+    }
+    memcpy(b_win_next, rects, n * sizeof(rects[0]));
+    b_win_next_n = n;
+    b_win_next_ok = 1;
+    ++shown_bounded;
+    ++shown_ab_bounded;
+    khdays_shown2d_from_rects(rects, n, &prev_tiles); /* what the rects cover (a bbox covers more than `tiles`) */
+    shown_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+    shown_ab_tiles += (uint32_t)khdays_shown2d_count(&prev_tiles);
+}
+
 static uint32_t gpu_dirty_on_n, gpu_dirty_off_n; /* this lever's partial composes, by the state it read */
 static uint32_t gpu_dirty_area;
 static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dirty3d's 3D rectangles */
@@ -1946,6 +2234,158 @@ static uint64_t named_fills_sum(const KhdaysFramePackage *p, int e)
     return sum;
 }
 
+/* SPIKE2D (13 Dec, the architect's): what the slow 2D composes have that the others do not. Each submit's
+ * inputs are noted as it is built (sk_now), and when its fence is waited (khdays_compose2d_nx_wait) its own GPU
+ * time sorts it: slow (over 25 ms) or normal. One `2d spikes` line each 300 composes compares the two groups'
+ * means: engines composed, elements, quads, bands, bounded composes, the HD pictures' bytes uploaded since the
+ * submit before. Counted only. */
+static struct {
+    uint32_t el[2], q[2], b[2];
+    uint64_t filled;
+} sk_now;
+static uint64_t sk_filled_prev;
+static double sk_sum[2][8]; /* group (0 normal, 1 slow): ms, engines, A el, B el, quads, bands, rect composes, MB */
+static uint32_t sk_n[2];
+static double sk_worst;
+
+/* LAYERCACHE census (13 Dec, the architect's: does caching whole layers pay?): per engine compose, against the
+ * image last composed (made[e]), which parts' inputs are EXACTLY unchanged -- the same version counters
+ * engine_same reads, per part instead of per screen. A layer is "still" when its own description words, the
+ * mosaic word, the engine's layer memory pages (plain and HD map), its extended palettes, the palettes and the
+ * HD tiles' pictures' fills are all unchanged (conservative: any page of the engine's layer memory moving
+ * counts against every layer); "words" counts the layers whose own words held whatever the memory did (the
+ * upper bound finer page tracking could reach). Sprites and elements are a group each. Counted only, never
+ * acted on: the line `layer census` each 300 composes. */
+static uint32_t lc_composes, lc_layers, lc_still, lc_words, lc_sprites_still, lc_elements_still, lc_elements_on;
+static void layer_census(const KhdaysFramePackage *p, int e, uint32_t bytes, int scale)
+{
+    const uint32_t *was = (const uint32_t *)made[e].desc, *now = (const uint32_t *)built;
+    const int shape_ok = made[e].valid && made[e].scale == scale && made[e].bytes == bytes;
+    int bg_mem = shape_ok, obj_mem = shape_ok;
+    ++lc_composes;
+    for (int k = 0; k < 5 && shape_ok; ++k) {
+        const int a = engine_areas[e][k];
+        if (a == VRAM) {
+            continue; /* the 3D's and the bitmaps' banks: not the text layers' */
+        }
+        for (int n = 0; n < area[a].pages; ++n) {
+            const int pg = area[a].first + n;
+            const int moved = made[e].pages[pg] != p->mem2d_version[pg] ||
+                              (a <= BOBJ && made[e].hd_pages[pg] != p->hd2d_version[pg]);
+            if (moved && (k == 0 || k == 2)) {
+                bg_mem = 0; /* the layers' memory or their extended palettes */
+            } else if (moved) {
+                obj_mem = 0; /* the sprites' memory or theirs */
+            }
+        }
+    }
+    const int palettes = shape_ok && memcmp(made[e].desc + KHDAYS_DESC_WORDS * 4u, built + KHDAYS_DESC_WORDS * 4u,
+                                            0x400u) == 0;
+    const int hd_ok = shape_ok && made[e].hd_layout == khdays_hd_nx_layout() &&
+                      made[e].named_fills_sum == named_fills_sum(p, e);
+    const int mosaic = shape_ok && was[KD_MOSAIC] == now[KD_MOSAIC];
+    for (int b = 0; b < 4; ++b) {
+        if (((now[KD_FLAGS] >> (KDF_BG_ON_SHIFT + b)) & 1u) == 0u) {
+            continue; /* not shown */
+        }
+        ++lc_layers;
+        const int words = shape_ok && memcmp(was + KD_LAYERS + b * KD_LAYER_WORDS, now + KD_LAYERS + b * KD_LAYER_WORDS,
+                                             KD_LAYER_WORDS * 4u) == 0;
+        lc_words += (uint32_t)words;
+        lc_still += (uint32_t)(words && bg_mem && palettes && hd_ok && mosaic);
+    }
+    lc_sprites_still += (uint32_t)(shape_ok && obj_mem && palettes &&
+                                   memcmp(was + KD_SPRITES, now + KD_SPRITES, 128u * KD_SPRITE_WORDS * 4u) == 0);
+    if (now[KD_ELEMENTS] != 0u) {
+        ++lc_elements_on;
+        lc_elements_still += (uint32_t)(shape_ok && bytes > DESC_BYTES && made[e].hd_fills == elements_fills(p, e) &&
+                                        made[e].hd_layout == khdays_hd_nx_layout() &&
+                                        memcmp(made[e].desc + DESC_BYTES, built + DESC_BYTES, bytes - DESC_BYTES) == 0);
+    }
+}
+
+/* PARTIALMISS (13 Dec, the architect's diagnostic): gpu2d_partial still lost the mission gauge after
+ * PARTIALFIX's guard. On every bounded compose, every HD picture whose fills moved since this engine's
+ * compose before is accounted for: named by an element record (its rectangle is in the union: covered),
+ * by a quad's words (covered: every quad's rectangle is), by the engine's tile maps (should be
+ * impossible: named_fills_sum refuses first) -- or by nothing this code can see ("unseen": a picture
+ * shown some other way, whose dots the bounded compose keeps stale). Counted per 300 composes and the
+ * first few culprits named (id, size) on the `partial check` line. Only with gpu2d_partial set.
+ * Any uncovered picture now refuses the bounded form (gpu_dirty_prepare): the whole compose. */
+#define PM_TABLE 32768u
+static uint32_t pm_fills[2][PM_TABLE];
+static uint32_t pm_bounded, pm_missed, pm_unseen, pm_tile, pm_quad;
+static uint32_t pm_ids[4], pm_w[4], pm_h[4], pm_ids_n;
+static void partial_snapshot(int e)
+{
+    const uint32_t entries = khdays_hd_nx_entries() < PM_TABLE ? khdays_hd_nx_entries() : PM_TABLE;
+    for (uint32_t id = 0; id < entries; ++id) {
+        pm_fills[e][id] = khdays_hd_nx_fills(id);
+    }
+}
+static int partial_check(const KhdaysFramePackage *p, int e, const KhdaysGpu2dDirtyEl *was,
+                          const KhdaysGpu2dDirtyEl *now, uint32_t count, uint32_t quads_n)
+{
+    const uint32_t entries = khdays_hd_nx_entries() < PM_TABLE ? khdays_hd_nx_entries() : PM_TABLE;
+    const uint32_t *const d = (const uint32_t *)built;
+    int missed = 0;
+    ++pm_bounded;
+    for (uint32_t id = 0; id < entries; ++id) {
+        if (khdays_hd_nx_fills(id) == pm_fills[e][id]) {
+            continue;
+        }
+        int seen = 0;
+        for (uint32_t k = 0; k < count && !seen; ++k) {
+            seen = was[k].image == id || now[k].image == id;
+        }
+        if (seen) {
+            continue;
+        }
+        for (uint32_t q = 0; q < quads_n && !seen; ++q) {
+            for (uint32_t w = 4; w < QUAD_WORDS && !seen; ++w) {
+                seen = d[QUAD_AT + QUAD_HEAD + q * QUAD_WORDS + w] == id;
+            }
+        }
+        if (seen) {
+            ++pm_quad; /* covered (a quad's rectangle is always in the union); counted to tell it apart */
+            continue;
+        }
+        int tile = 0;
+        for (int k = 0; k < 5 && !tile; ++k) {
+            const int a = engine_areas[e][k];
+            for (int n = 0; a <= BOBJ && n < area[a].pages && !tile; ++n) {
+                const uint32_t *const words = p->hd2d + (size_t)(area[a].first + n) * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+                for (uint32_t w = 0; w < KHDAYS_FRAME_HD2D_PAGE_WORDS; ++w) {
+                    if (words[w] != 0u && (words[w] >> 20) - 1u == id) {
+                        tile = 1;
+                        break;
+                    }
+                }
+            }
+        }
+        if (tile) {
+            ++pm_tile;
+        } else {
+            ++pm_unseen;
+        }
+        missed = 1;
+        int known = 0;
+        for (uint32_t i = 0; i < pm_ids_n; ++i) {
+            known |= (pm_ids[i] & 0x3fffffffu) == id;
+        }
+        if (!known && pm_ids_n < 4u) {
+            uint32_t bytes = 0, w = 0, h = 0;
+            khdays_hd_nx_footprint(id, &bytes, &w, &h);
+            pm_ids[pm_ids_n] = id | (tile ? 0x80000000u : 0u) | ((uint32_t)e << 30);
+            pm_w[pm_ids_n] = w;
+            pm_h[pm_ids_n] = h;
+            ++pm_ids_n;
+        }
+    }
+    pm_missed += (uint32_t)missed;
+    return missed;
+}
+
 static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
 {
     static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
@@ -2032,6 +2472,13 @@ static int gpu_dirty_prepare(const KhdaysFramePackage *p, int e)
         if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, mosaic, rect_list[e],
                                     PARTIAL2D_RECTS, &rect_n[e]) != 0) {
             gpu_rect_why[e] = 1; /* over 60%, a place not a number or too many runs: the whole screen */
+            return 0;
+        }
+        /* PARTIALMISS's fix: a picture refilled that no element record or quad of this compose names is
+         * shown some way the union cannot bound (the 13 Dec run: about half the bounded composes had one,
+         * the gauge's loss) -- the whole compose then: never wrong, only slower */
+        if (partial_check(p, e, was, now, count, now_quads)) {
+            gpu_rect_why[e] = 4;
             return 0;
         }
         use_rects[e] = 1;
@@ -2255,6 +2702,81 @@ keep:
     return bg_rect_ok[e];
 }
 
+/* SPRITES2D: the sprites-only compose's rect list -- the quads' rectangles (this frame's and the compose
+ * before's, as bgpart_prepare) and the changed sprites' old and new boxes (sprite_rects.h). Declines keep
+ * the whole compose: engine B's window mode, the pictures' count moved, a mosaic, no shown sprite changed,
+ * too many quads or the union's area over 60% of the screen. Returns spr_rect_ok[e]. */
+static int sprite_prepare(int e, uint32_t bytes)
+{
+    static KhdaysGpu2dDirtyEl was[GPU2D_DIRTY_ELS], now[GPU2D_DIRTY_ELS];
+    static KhdaysGpu2dDirtyRect quads[2 * PARTIAL2D_QRECTS];
+    static KhdaysSpriteRect sr[PARTIAL2D_RECTS];
+    const uint32_t *const d = (const uint32_t *)built;
+    const uint32_t *const nr = (const uint32_t *)(built + DESC_BYTES);
+    const uint32_t count = d[KD_ELEMENTS];
+    const uint32_t now_quads = quads_made[e] + bands_made[e];
+    uint32_t quads_n, sn = 0, budget;
+    uint64_t area_sum = 0;
+    spr_rect_ok[e] = 0;
+    use_rects[e] = 0;
+    rect_n[e] = 0;
+    if (!spr_candidate[e] || !gpu2d_sprites_on() || !made[e].valid || (e == 1 && b_win_ok) ||
+        made[e].hd_entries != khdays_hd_nx_entries()) {
+        return 0;
+    }
+    if (count > GPU2D_DIRTY_ELS || now_quads > PARTIAL2D_QRECTS || quads_prev_n[e] > PARTIAL2D_QRECTS) {
+        return 0;
+    }
+    for (uint32_t k = 0; k < count; ++k) { /* the elements do not change (the tail compared equal) */
+        now[k].image = nr[k * KE_WORDS + KE_IMAGE];
+        now[k].fills = khdays_hd_nx_fills(nr[k * KE_WORDS + KE_IMAGE]);
+        memcpy(&now[k].x, &nr[k * KE_WORDS + KE_X], 4 * sizeof(float));
+        was[k] = now[k];
+    }
+    quads_rects_read((const uint32_t *)built, now_quads, quads);
+    quads_n = now_quads + quads_prev_n[e];
+    memcpy(quads + now_quads, quads_prev[e], quads_prev_n[e] * sizeof(quads[0]));
+    if (khdays_gpu2d_dirty_rects(was, count, now, count, quads, quads_n, 0, rect_list[e], PARTIAL2D_RECTS,
+                                 &rect_n[e]) != 0) {
+        rect_n[e] = 0;
+        return 0;
+    }
+    budget = PARTIAL2D_RECTS - rect_n[e];
+    if (budget == 0u ||
+        khdays_sprite_rects((const uint32_t *)made[e].desc, (const uint32_t *)built, bytes / 4u, sr, budget,
+                            &sn) != SPRITE_RECTS_OK) {
+        rect_n[e] = 0;
+        return 0;
+    }
+    for (uint32_t k = 0; k < sn; ++k) {
+        KhdaysGpu2dDirtyRect *const rq = &rect_list[e][rect_n[e] + k];
+        rq->x0 = sr[k].x0;
+        rq->y0 = sr[k].y0;
+        rq->x1 = sr[k].x1;
+        rq->y1 = sr[k].y1;
+    }
+    rect_n[e] += sn;
+    for (uint32_t k = 0; k < rect_n[e]; ++k) {
+        area_sum += (uint64_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                    (uint64_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+    }
+    if (area_sum * 10u >= 6u * 256u * 192u) {
+        rect_n[e] = 0; /* over 60%: the whole screen */
+        return 0;
+    }
+    spr_rect[e] = rect_list[e][0];
+    for (uint32_t k = 1; k < rect_n[e]; ++k) {
+        const KhdaysGpu2dDirtyRect *const rq = &rect_list[e][k];
+        if (rq->x0 < spr_rect[e].x0) spr_rect[e].x0 = rq->x0;
+        if (rq->y0 < spr_rect[e].y0) spr_rect[e].y0 = rq->y0;
+        if (rq->x1 > spr_rect[e].x1) spr_rect[e].x1 = rq->x1;
+        if (rq->y1 > spr_rect[e].y1) spr_rect[e].y1 = rq->y1;
+    }
+    use_rects[e] = 1;
+    spr_rect_ok[e] = 1;
+    return 1;
+}
+
 /* --- gpu2d_scroll: a scroll-only change shifted into place, its strips composed ------------------------------- *
  * Kept apart from hd_2d_dirty's own functions so the two levers merge cleanly: the finer census (what a
  * compose's change is, scroll-only vs the map/char pages), the plan's state, and its dispatch's pieces
@@ -2317,6 +2839,14 @@ static void gpu2d_scroll_prepare(const KhdaysFramePackage *p, int e, uint32_t de
      * templates are current (this runs before they are written) */
 }
 
+/* RASTER2D step 1's gate census (PLAN2's line): khdays_raster2d_layers is asked of every engine's
+ * frame description -- evaluated whatever gpu2d_raster is set to (the gate is evaluated, the draws
+ * are not) -- and the verdicts counted per 300-compose window, printed as the gpu2d_raster gate
+ * line: how much of real play the step-1 slice would cover and what refuses the rest. The counts
+ * are layers kept in the walk under their first failing test (raster2d.h's KhdaysRaster2dRef);
+ * layers taken + the refusals = the layers the engines showed. */
+static uint32_t r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_KINDS];
+
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
@@ -2330,6 +2860,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     const DkBufExtents hd = khdays_hd_nx_buffer();
     *current = 0;
     if (nx.state < 0 || hd.size == 0 || scale < 1) {
+        slice_give_up(0); /* gpu2d_slice: no dispatch this submit: the half image never reused */
+        slice_give_up(1);
         return 0;
     }
     {
@@ -2342,6 +2874,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (nx.state == 0) {
         if (!open_nx()) {
             give_up("the GPU's 2D would not set up");
+            slice_give_up(0);
+            slice_give_up(1);
             return 0;
         }
         nx.state = 1;
@@ -2350,12 +2884,18 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     }
     if (dkQueueIsInErrorState(nx.queue)) {
         queue_died(); /* a fault's queue: the submit at the end of this function is what aborts the game */
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     if (scale > nx.largest) {
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     if (nx.pending && !khdays_compose2d_nx_wait(NULL, NULL)) {
+        slice_give_up(0);
+        slice_give_up(1);
         return 0;
     }
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
@@ -2389,15 +2929,44 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     if (layer3d_valid && !layer3d_same && gpu2d_dirty3d_on()) {
         dirty3d_whole = khdays_gpu2d_dirty_rect3d(layer3d_made, p->layer3d, &dirty3d);
     }
+    /* TAIL2D's gpu2d_slice: an in-flight half image must complete THIS frame -- wanted whatever the
+     * frame planned (its skip below defeated too): a half image is never shown, never reused */
+    for (int e = 0; e < 2; ++e) {
+        if (slice_flight[e] != 0) {
+            want |= 1u << e;
+        }
+    }
     for (int e = 0; e < 2; ++e) {
         desc_bytes[e] = write_desc(p, e, scale, quads_any);
         if (desc_bytes[e] == 0) {
             made[0].valid = made[1].valid = 0; /* what an engine's image is made of no longer known */
+            slice_give_up(0); /* gpu2d_slice: and no band's half image left in flight */
+            slice_give_up(1);
             return 0; /* more elements than the room: the CPU composes this frame */
+        }
+        layer_census(p, e, desc_bytes[e], scale); /* LAYERCACHE: counted only */
+        sk_now.el[e] = ((const uint32_t *)built)[KD_ELEMENTS]; /* SPIKE2D: this submit's inputs */
+        sk_now.q[e] = quads_made[e];
+        sk_now.b[e] = bands_made[e];
+        if (e == 0) {
+            const uint64_t filled = khdays_hd_nx_filled_bytes();
+            sk_now.filled = filled - sk_filled_prev;
+            sk_filled_prev = filled;
+        }
+        /* RASTER2D: the step-1 gate's census asked of every engine's frame (PLAN2: evaluated even
+         * with gpu2d_raster = off -- the gate is evaluated, the draws are not) */
+        {
+            int r2_layers[4], r2_why[KHR2D_REF_KINDS];
+            r2d_taken += (uint32_t)khdays_raster2d_layers((const uint32_t *)built, r2_layers, r2_why);
+            ++r2d_frames;
+            for (int i = 0; i < KHR2D_REF_KINDS; ++i) {
+                r2d_refused[i] += (uint32_t)r2_why[i];
+            }
         }
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
         const int same = engine_same(p, e, desc_bytes[e], layer3d_same, scale);
+        slice_same[e] = same; /* gpu2d_slice: the machine's own "the inputs held" (band or abandon) */
         const uint32_t fail_mask = same_fail_all; /* step 0: every failed test (two_d_same's call below overwrites) */
         /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
          * whole (khdays_dirty2d_owed) */
@@ -2405,7 +2974,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         /* PARTIAL2D step 3: a window change is composed even when the image is "the same": the dots
          * the new window brought in have no compose before (they would show whatever they held) */
         const int skip = same && khdays_switch_settings()->reuse2d && !idle[e] &&
-                         !(e == 1 && b_win_ok && b_win_change);
+                         !(e == 1 && b_win_change) && slice_flight[e] == 0; /* PHOLE: any window change, a window's END too */ /* gpu2d_slice:
+                          * a half image is never the reused one: the slice completes this frame */
         if (skip) {
             *current |= 1u << e; /* its image is this package's already */
             ++why_sum[e][WHY_SAME];
@@ -2441,7 +3011,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 bg_why_not[e] = bv.why_not;
                 bg_candidate[e] = bv.candidate && !(e == 1 && b_win_ok);
             }
+            spr_candidate[e] = khdays_sprites_candidate(fail_mask, 1u << WHY_DESC_SPRITES, p->situation.tutorial,
+                                                        p->situation.movie) && !(e == 1 && b_win_ok);
             dispatch |= 1u << e;
+            khdays_ov_ring_push_whole(&ring2d[e]); /* PICOVERLAY: the image is written (whole until refined) */
             *current |= 1u << e;
             gpu_rect_ok[e] = 0; /* gpu2d_dirty: the rectangle is THIS compose's alone -- a stale one left
                                  * from a compose before would compose a picture that no longer follows
@@ -2450,6 +3023,10 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             rect_n[e] = 0;
             if (khdays_switch_settings()->gpu2d_bgpart != 0) {
                 bgpart_prepare(p, e, desc_bytes[e]); /* before dirty_prepare: the same snapshot's `was` */
+            }
+            spr_rect_ok[e] = 0;
+            if (khdays_switch_settings()->gpu2d_sprites != 0) {
+                sprite_prepare(e, desc_bytes[e]); /* made[e] is still the compose before's here */
             }
             if (dirty_on()) {
                 dirty_prepare(p, e, desc_bytes[e]); /* before made[e] becomes this compose's */
@@ -2474,6 +3051,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             memcpy(made[e].desc, built, desc_bytes[e]);
             memcpy(made[e].pages, p->mem2d_version, sizeof(made[e].pages));
             memcpy(made[e].hd_pages, p->hd2d_version, sizeof(made[e].hd_pages));
+            if (khdays_switch_settings()->gpu2d_partial != 0) {
+                partial_snapshot(e); /* PARTIALMISS: every picture's fills as this compose drew them */
+            }
             made[e].named_fills_sum = named_fills_sum(p, e); /* PARTIALFIX: the tiles' pictures as this
                                                               * compose drew them -- the next bounded
                                                               * compose's `was` */
@@ -2929,7 +3509,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             const int clean_soft =
                 !gl_done[e] && nx.dump == NULL &&
                 (text || quads_made[e] == 0u ||
-                 ((gpu2d_partial_on() || gpu2d_bgpart_on()) && use_rects[e]));
+                 ((gpu2d_partial_on() || gpu2d_bgpart_on() || gpu2d_sprites_on()) && use_rects[e]));
             const int clean = once && clean_soft;
             /* hd_2d_dirty: only dirty2d's rectangle composed (and, engine A's 3D changed, the dots pass's
              * 3D-only form over the rest, as two_d_same has it); its out pixels elsewhere are the compose
@@ -2954,8 +3534,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 /* PARTIAL2D step 3: engine B's window change composes the whole window (the dots it
                  * brought in have no compose before to keep), and a scroll shift sits the window out
                  * (it would move never-composed dots from outside it into view) */
-                const int win_force = e == 1 && b_win_ok && b_win_change;
-                if (use_scroll[e] && (refresh_due || (e == 1 && b_win_ok))) {
+                /* PHOLE (13 Dec, the architect's): the window's END forces too. An image composed for a window
+                 * holds only the window's dots; the next submit without one (b_win_ok 0: the setter's window is
+                 * one submit's alone -- a room change, a whole lower screen) was reused (skip) or composed in
+                 * part (the dirty rects, the scroll shift) over it, keeping the never-composed dots outside the
+                 * old window: the INFORMATION panel stuck, then the panel and the mission gauge gone after a
+                 * room change (the 13 Dec run, gpu2d_partial on). With no window, win_force is a whole compose. */
+                const int win_force = e == 1 && b_win_change;
+                if (use_scroll[e] && (refresh_due || (e == 1 && (b_win_ok || b_win_change)))) {
                     use_scroll[e] = 0;
                     --scroll_parts[e]; /* log truth: counted when it runs (gpu2d_scroll_prepare's census) */
                 }
@@ -2986,6 +3572,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y0 = bg_rect[e].y0;
                     dirty_rect[e].x1 = bg_rect[e].x1;
                     dirty_rect[e].y1 = bg_rect[e].y1;
+                }
+                /* SPRITES2D: a sprites-only change composes only its rect list (sprite_prepare's), under
+                 * the same step plan (a true whole every KHDAYS_DIRTY2D_FULL_EVERY'th). The lever is
+                 * re-read here as the others' are (the 18:07 leak lesson) */
+                const int spr_ok =
+                    spr_candidate[e] && gpu2d_sprites_on() && spr_rect_ok[e] && !refresh_due && !use_scroll[e] &&
+                    clean && !band_used[e] && !idle[e] && !win_force;
+                if (spr_ok) {
+                    dirty_why[e] = DIRTY2D_PART;
+                    dirty_rect[e].x0 = spr_rect[e].x0;
+                    dirty_rect[e].y0 = spr_rect[e].y0;
+                    dirty_rect[e].x1 = spr_rect[e].x1;
+                    dirty_rect[e].y1 = spr_rect[e].y1;
                 }
                 /* PARTIAL2D step 0's census: a pictures-only compose (hd_candidate) that no bounded
                  * partial served, each standing reason counted (a compose may stand refused for
@@ -3050,7 +3649,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dirty_rect[e].y1 = dirty3d.y1;
                 }
                 const KhdaysDirty2dStep step = {clean || gpu3d_ok, khdays_switch_settings()->hd_2d_reuse,
-                                                (dirty_on() || gpu_ok || bg_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
+                                                (dirty_on() || gpu_ok || bg_ok || spr_ok || gpu3d_ok) && !use_scroll[e] && !win_force,
                                                 band_used[e],
                                                 scale,        sig,
                                                 dirty_why[e], (dp->part & 1u << 27) != 0u || use_scroll[e],
@@ -3067,6 +3666,60 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                      * dots pass writes every verdict again */
                     dp->nx_flags = 0u;
                     dp->part &= ~(1u << 27);
+                }
+                /* TAIL2D's gpu2d_slice (gpu2d_slice.h): this whole compose's rows spread over 2 horizontal
+                 * bands on consecutive frames (the spike's two half dispatches), the picture held to the
+                 * last band. A slice starts only here at a whole compose whose gates pass; an in-flight
+                 * image completes THIS frame -- the next band while its inputs held (slice_same: reuse2d's
+                 * own verdict), else today's whole compose -- so the bands never mix two frames' inputs
+                 * (the ghost lesson's seam), and a half image is never shown (the hold) or reused */
+                {
+                    const int flight_before = slice_flight[e];
+                    if (flight_before != 0) {
+                        /* the half image completes now: never under a bounded form (its rectangle would
+                         * leave the rest of the screen half), the window's pieces rects alike -- the
+                         * whole compose, or the next band, remakes it */
+                        use_scroll[e] = 0;
+                        use_dirty[e] = 0;
+                        use_rects[e] = 0;
+                        rect_n[e] = 0;
+                    }
+                    slice_win_out[e] = flight_before != 0;
+                    const int whole_now = !use_scroll[e] && !use_dirty[e] &&
+                                          !((e == 1 && b_win_ok) && !flight_before) && !gl_done[e];
+                    const int eligible =
+                        gpu2d_slice_on() && !whole_a && !text && quads_made[e] == 0u && !band_used[e] &&
+                        nx.dump == NULL && probe_kind() == 0 && !idle[e] && !refresh_due &&
+                        !p->situation.tutorial && !p->situation.movie;
+                    const int action = khdays_gpu2d_slice_step(&slice_flight[e], SLICE_BANDS, &slice_band[e],
+                                                               (dispatch & (1u << e)) != 0, whole_now,
+                                                               slice_same[e], eligible);
+                    slice_gw[e] = slice_gh[e] = 0u;
+                    if (action == KHDAYS_GPU2D_SLICE_BAND0 || action == KHDAYS_GPU2D_SLICE_BAND) {
+                        int y0, y1;
+                        uint32_t origin;
+                        Compose2dParams cp;
+                        khdays_gpu2d_slice_band(slice_band[e], SLICE_BANDS, W, H, &y0, &y1);
+                        khdays_gpu2d_slice_groups(0, y0, W, y1, &slice_gw[e], &slice_gh[e]);
+                        origin = khdays_gpu2d_slice_origin(0, y0);
+                        /* the bounded forms' own pages pattern (the dirty rectangle's): the dots' and the
+                         * pixels' copy of the templates, the band's rows' origin in `part` -- every dot of
+                         * them composed again (bit 27 and the reuse's flags out): a band is bit for bit
+                         * the whole compose's rows, whatever the keeps' verdicts */
+                        cp = *dp;
+                        cp.part = (cp.part & ~(0xffffffu | 1u << 27)) | origin;
+                        cp.nx_flags = 0u;
+                        memcpy(fixed + AT_DIRTY(e, 1), &cp, sizeof(cp));
+                        cp = *pix;
+                        cp.part = (cp.part & ~0xffffffu) | origin;
+                        memcpy(fixed + AT_DIRTY(e, 2), &cp, sizeof(cp));
+                        ++slice_banded;
+                    }
+                    if (action == KHDAYS_GPU2D_SLICE_BAND0) {
+                        ++slice_started;
+                    } else if (action == KHDAYS_GPU2D_SLICE_ABANDON) {
+                        ++slice_abandoned;
+                    }
                 }
                 if (e == 1 && b_win_ok) {
                     /* PARTIAL2D step 3: one uniform page per window rect (the whole-window composes'
@@ -3090,6 +3743,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     ++b_win_composes;
                     b_win_whole += use_dirty[e] == 0;
                     b_win_forced += b_win_change != 0;
+                    shown_composed += gpu2d_shown_on() != 0; /* ONESCREEN's census: composes that ran bounded */
+                    shown_forced += gpu2d_shown_on() != 0 && b_win_change != 0;
                     b_win_rects += b_win_n;
                     for (uint32_t k = 0; k < b_win_n; ++k) {
                         b_win_dots += (uint32_t)(b_win[k].x1 - b_win[k].x0) * (uint32_t)(b_win[k].y1 - b_win[k].y0);
@@ -3138,6 +3793,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         }
                     }
                 }
+                if (spr_candidate[e]) {
+                    ++spr_of;
+                    if (use_dirty[e] && use_rects[e] && !use_scroll[e] && spr_rect_ok[e]) {
+                        uint32_t cov = 0;
+                        for (uint32_t k = 0; k < rect_n[e]; ++k) {
+                            cov += (uint32_t)(rect_list[e][k].x1 - rect_list[e][k].x0) *
+                                   (uint32_t)(rect_list[e][k].y1 - rect_list[e][k].y0);
+                        }
+                        if (gpu2d_sprites_on()) {
+                            ++spr_partial;
+                            spr_dots += cov;
+                        } else {
+                            ++spr_leak;
+                        }
+                    }
+                }
                 refreshes[e] += step.keep3d && !keep3d;
                 idles[e] += idle[e];
                 reuse_sum[e] += flags;
@@ -3147,6 +3818,46 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 if (dirty_on() && !gpu_ok && !use_scroll[e]) {
                     ++dirty_frames[e];
                     ++dirty_whys[e][dirty_why[e]];
+                }
+                if ((dispatch & (1u << e)) != 0 && use_dirty[e] && !use_scroll[e] && !gl_done[e] &&
+                    !(e == 1 && b_win_ok) && slice_gw[e] == 0u && !band_used[e] && !text &&
+                    (quads_made[e] == 0u || use_rects[e])) {
+                    /* PICOVERLAY: the plan is final: this compose wrote the rectangles below, not the whole screen
+                     * (a scroll, the window, a slice's band, bands, text, the raster path: the whole, which the
+                     * ring entry already says; the 3D layer's change outside the 3D-only form: whole) */
+                    const int whole3d_now = e == 0 && !layer3d_same;
+                    KhdaysOvRect w[KHDAYS_OV_RING_RECTS];
+                    int wn = -1;
+                    if (use_rects[e]) {
+                        if (!whole3d_now && rect_n[e] <= KHDAYS_OV_RING_RECTS) {
+                            wn = (int)rect_n[e];
+                            for (int k = 0; k < wn; ++k) {
+                                w[k].x0 = rect_list[e][k].x0;
+                                w[k].y0 = rect_list[e][k].y0;
+                                w[k].x1 = rect_list[e][k].x1;
+                                w[k].y1 = rect_list[e][k].y1;
+                            }
+                        }
+                    } else if (!whole3d_now) {
+                        w[0].x0 = dirty_rect[e].x0;
+                        w[0].y0 = dirty_rect[e].y0;
+                        w[0].x1 = dirty_rect[e].x1;
+                        w[0].y1 = dirty_rect[e].y1;
+                        wn = w[0].x1 > w[0].x0 && w[0].y1 > w[0].y0 ? 1 : 0;
+                    } else if (gpu2d_dirty3d_on() && layer3d_valid && !dirty3d_whole) {
+                        /* gpu2d_dirty3d's bounded form: the dirty rectangle and the 3D's, their bounding box */
+                        int x0 = dirty_rect[e].x0, y0 = dirty_rect[e].y0, x1 = dirty_rect[e].x1, y1 = dirty_rect[e].y1;
+                        x0 = dirty3d.x0 < x0 ? dirty3d.x0 : x0;
+                        y0 = dirty3d.y0 < y0 ? dirty3d.y0 : y0;
+                        x1 = dirty3d.x1 > x1 ? dirty3d.x1 : x1;
+                        y1 = dirty3d.y1 > y1 ? dirty3d.y1 : y1;
+                        w[0].x0 = x0;
+                        w[0].y0 = y0;
+                        w[0].x1 = x1;
+                        w[0].y1 = y1;
+                        wn = 1;
+                    }
+                    khdays_ov_ring_refine(&ring2d[e], w, wn);
                 }
                 if (use_dirty[e]) {
                     const KhdaysDirty2dRect r = dirty_rect[e];
@@ -3424,7 +4135,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
-            } else if (e == 1 && b_win_ok) {
+            } else if (e == 1 && b_win_ok && !slice_win_out[e]) { /* gpu2d_slice: a completing slice sits
+                 * the window's rects out (its half image needs the whole, or the next band) */
                 /* PARTIAL2D step 3: engine B's one-screen window: only the pieces' rects compose (each
                  * its own origin in its AT_RECT page), the dots outside keeping theirs -- the
                  * composition never shows them */
@@ -3440,6 +4152,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
                     dkCmdBufDispatchCompute(nx.cmdbuf, gw * n, gh * n, 1);
                 }
+            } else if (slice_gw[e] != 0u) {
+                /* TAIL2D's gpu2d_slice: this frame's band alone (its rows' origin in the AT_DIRTY(e, 1)/
+                 * (e, 2) pages the step block wrote) -- the whole compose's own passes over an origin,
+                 * the bounded forms' pattern */
+                const uint32_t n = dots || (dot && !noel_pick) ? 1u : (uint32_t)scale;
+                const DkBufExtents part_params = {fixed_gpu + AT_DIRTY(e, dots ? 1 : 2), 0x100};
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &part_params, 1);
+                dkCmdBufDispatchCompute(nx.cmdbuf, slice_gw[e] * n, slice_gh[e] * n, 1);
             } else if (dots || (dot && !noel_pick)) { /* gpu2d_split: its thread is a DS dot (its places in the shader) */
                 dkCmdBufDispatchCompute(nx.cmdbuf, W / 8, H / 8, 1);
             } else {
@@ -3462,9 +4182,12 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         /* gpu2d_scroll: a whole dots pass wrote every dot's verdict again: pre is no longer stale
-         * from a shift (a whole compose after one is what rewrites the verdicts it moved under) */
+         * from a shift (a whole compose after one is what rewrites the verdicts it moved under).
+         * gpu2d_slice: never by a band's pass -- it wrote its rows' verdicts alone (the next band's
+         * completion, or the abandon's whole compose, clears it) */
         for (int e = 0; e < 2; ++e) {
-            if ((dispatch & (1u << e)) != 0 && !use_dirty[e] && !use_scroll[e] && once && !gl_done[e]) {
+            if ((dispatch & (1u << e)) != 0 && !use_dirty[e] && !use_scroll[e] && once && !gl_done[e] &&
+                slice_gw[e] == 0u) {
                 pre_stale[e] = 0;
             }
         }
@@ -4066,6 +4789,14 @@ static void drop_watch(double ms, int scale)
     }
 }
 
+/* gpu2d_slice (TAIL2D): a half-composed 2D is in flight -- this frame's picture is held (the last
+ * complete one stays shown) until the slice completes it. Read after khdays_compose2d_nx_submit: 1
+ * hold the picture (skip its pass and the present), 0 today's frame. */
+int khdays_compose2d_nx_slice_hold(void)
+{
+    return slice_flight[0] != 0 || slice_flight[1] != 0;
+}
+
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
 {
     const uint8_t *screens;
@@ -4183,6 +4914,41 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         static uint32_t composed, at_n, dotted;
         const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
         ticks[nx.scale > 1] += stamp[3] - stamp[1];
+        {
+            /* SPIKE2D: this submit's own time sorts its inputs (slow over 25 ms) */
+            const double ms = (double)(stamp[3] - stamp[1]) / 614400.0;
+            const int g = ms > 25.0;
+            double *const v = sk_sum[g];
+            v[0] += ms;
+            for (int e = 0; e < 2; ++e) {
+                if ((nx.dispatched >> e) & 1u) {
+                    v[1] += 1.0;
+                    v[2 + e] += sk_now.el[e];
+                    v[4] += sk_now.q[e];
+                    v[5] += sk_now.b[e];
+                    v[6] += ((nx.kind_bits >> (4 + 2 * e)) & 3u) != 0u;
+                }
+            }
+            v[7] += (double)sk_now.filled / 1048576.0;
+            ++sk_n[g];
+            if (ms > sk_worst) {
+                sk_worst = ms;
+            }
+            if (sk_n[0] + sk_n[1] >= 300u) {
+                const double n0 = sk_n[0] ? sk_n[0] : 1, n1 = sk_n[1] ? sk_n[1] : 1;
+                log_present("2d spikes: %u slow composes (over 25 ms) of %u, worst %.1f ms; means slow vs normal: ms "
+                            "%.1f/%.1f, engines %.2f/%.2f, A elements %.1f/%.1f, B elements %.1f/%.1f, quads %.1f/%.1f, "
+                            "bands %.1f/%.1f, bounded %.2f/%.2f, HD MB uploaded %.2f/%.2f",
+                            sk_n[1], sk_n[0] + sk_n[1], sk_worst, sk_sum[1][0] / n1, sk_sum[0][0] / n0,
+                            sk_sum[1][1] / n1, sk_sum[0][1] / n0, sk_sum[1][2] / n1, sk_sum[0][2] / n0,
+                            sk_sum[1][3] / n1, sk_sum[0][3] / n0, sk_sum[1][4] / n1, sk_sum[0][4] / n0,
+                            sk_sum[1][5] / n1, sk_sum[0][5] / n0, sk_sum[1][6] / n1, sk_sum[0][6] / n0,
+                            sk_sum[1][7] / n1, sk_sum[0][7] / n0);
+                memset(sk_sum, 0, sizeof(sk_sum));
+                sk_n[0] = sk_n[1] = 0u;
+                sk_worst = 0.0;
+            }
+        }
         at_n += nx.scale > 1;
         if (nx.scale > 1 && stamp[5] > stamp[1] && stamp[5] < stamp[3]) {
             dots += stamp[5] - stamp[1]; /* hd_2d_once's first pass, its DS dots */
@@ -4226,6 +4992,21 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             100.0 * (double)b_win_dots / (double)b_win_composes / (double)(W * H));
                 b_win_composes = b_win_whole = b_win_forced = 0;
                 b_win_rects = b_win_dots = 0;
+            }
+            if (khdays_switch_settings()->gpu2d_shown != 0 && shown_bounded + shown_whole[0] + shown_whole[1] +
+                    shown_whole[2] + shown_whole[3] + shown_whole[4] != 0u) {
+                log_present("gpu2d_shown: engine B bounded %u (%u kept the last window, %u as a bounding box), "
+                            "mean %.0f%% of screen; whole: %u by the guess/non-frame call, %u scene, %u unusable "
+                            "shape, %u no shape reads B, %u most of the screen; %u engine B composes ran in a window, %u of them "
+                            "forced whole-window by a change",
+                            shown_bounded, shown_kept, shown_bbox,
+                            shown_bounded != 0u ? 100.0 * (double)shown_tiles * 64.0 / (double)shown_bounded /
+                                                      (double)(W * H)
+                                                : 0.0,
+                            shown_whole[SHOWN_WHY_ARG], shown_whole[SHOWN_WHY_SCENE], shown_whole[SHOWN_WHY_UNSURE],
+                            shown_whole[SHOWN_WHY_NONE], shown_whole[SHOWN_WHY_MOST], shown_composed, shown_forced);
+                shown_bounded = shown_kept = shown_tiles = shown_bbox = shown_composed = shown_forced = 0;
+                memset(shown_whole, 0, sizeof(shown_whole));
             }
             if (khdays_switch_settings()->gpu2d_dirty) {
                 /* gpu2d_dirty's own: this window's mode (the ab turns at the boundary below, so every
@@ -4280,6 +5061,17 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                                 : 0.0);
                 gpu_dirty3d_n = gpu_dirty3d_whole = gpu_dirty3d_area = 0u;
             }
+            {
+                /* HITCHVRAM's census, always counted: the VRAM remaps of the last 300 frames */
+                unsigned long long vs[13];
+                khdays_vram_remap_stats(vs, 1);
+                log_present("vram remaps: %llu (%llu banks moved), saved %llu KB, cleared %llu KB, loaded %llu KB, "
+                            "left out %llu KB, %.2f ms; lazy: %llu parked round trips, materialised %llu (overlap) + "
+                            "%llu (moved) + %llu (off), %llu KB actually copied, %llu KB of parked-window writes "
+                            "dropped",
+                            vs[0], vs[1], vs[2] / 1024, vs[3] / 1024, vs[4] / 1024, vs[5] / 1024,
+                            (double)vs[6] / 1e6, vs[7], vs[8], vs[9], vs[10], vs[11] / 1024, vs[12] / 1024);
+            }
             for (int e = 0; e < 2; ++e) {
                 /* gpu2d_scroll: what this window's composes changed (the finer census, always counted),
                  * and how many the shift-and-strips took in place of the whole compose */
@@ -4310,13 +5102,33 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * ab-lever lesson: without this gate the turn never advances and the windows never flip) */
                 khdays_switch_settings()->gpu2d_partial_hud == 2 ||
                 khdays_switch_settings()->gpu2d_partial_b == 2 ||
+                khdays_switch_settings()->gpu2d_slice == 2 || /* TAIL2D's (the ab-lever lesson: without
+                 * this gate the turn never advances and the windows never flip) */
                 khdays_switch_settings()->file_cache == 2 || /* FILECACHE: and for this one */
+                khdays_switch_settings()->decode_ahead == 2 || /* DECODE_AHEAD: and for this one */
+                khdays_switch_settings()->ram_preload == 2 || /* RAM_PRELOAD: and for this one */
+                khdays_switch_settings()->load_freeze == 2 || /* LOAD_FREEZE: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->cpu_trim == 2 ||   /* CPU_TRIM: and for this one */
+                khdays_switch_settings()->cpu2 == 2 ||       /* CPU2 part 2: and for this one */
+                khdays_switch_settings()->gpu2d_sprites == 2 || /* and for SPRITES2D's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_bgpart == 2 ||  /* and for BGPART's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu2d_blocky == 2 ||  /* and for BLOCKY's (the ab-lever lesson) */
+                khdays_switch_settings()->hitch_io == 2 ||      /* and for HITCH_IO's (the ab-lever lesson) */
+                khdays_switch_settings()->unpack_cache == 2 ||  /* and for UNPACK_CACHE's (the ab-lever lesson) */
+                khdays_switch_settings()->gpu2d_shown == 2 ||   /* and for ONESCREEN's (the ab-lever lesson) */
+                khdays_switch_settings()->hitch_text == 2 ||    /* and for hitch_text's (the ab-lever lesson) */
                 khdays_switch_settings()->gpu3d_trim == 2 ||  /* and for CUT3D's (the ab-lever lesson) */
                 khdays_switch_settings()->hd_save_list == 2 || /* and for the save list's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_fast == 2 ||    /* and for PIC2's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_slim_anim == 2 || /* and for PICSLIM's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_raster == 2 || /* and for PICRASTER's (the ab-lever lesson) */
+                khdays_switch_settings()->picture_fast == 2 || /* and for PICFAST's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
+                khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
+                khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
+                khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -4332,6 +5144,17 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                     log_present("ui_fixes: the last 300 frames ran with ui_fixes %s",
                                 khdays_switch_ui_fixes_on() ? "off" : "on");
                 }
+                if (khdays_switch_settings()->gpu2d_slice == 2) {
+                    /* TAIL2D: after the flip as UIFIXES': this labels the window that JUST RAN */
+                    log_present("gpu2d_slice ab: the last 300 frames ran with gpu2d_slice %s",
+                                gpu2d_slice_on() ? "off" : "on");
+                }
+            }
+            if (khdays_switch_settings()->gpu2d_slice != 0) {
+                log_present("gpu2d_slice: %u slices over %u bands, %u abandoned (the picture held each "
+                            "slice's first band)",
+                            slice_started, slice_banded, slice_abandoned);
+                slice_started = slice_banded = slice_abandoned = 0u;
             }
             if (quad_sum[QUAD_SAFE] + quad_sum[QUAD_INDEXED] + quad_sum[QUAD_SPRITE_SLOT] != 0u) {
                 uint64_t all = 0;
@@ -4361,6 +5184,40 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             (double)band_sum / 300.0);
                 band_sum = 0;
             }
+            /* RASTER2D step 1's gate census (PLAN2's line): the frames the slice would take and why
+             * the rest keeps the walk -- printed whatever gpu2d_raster is set to (the gate is
+             * evaluated even with the lever off). The counts are layers kept in the walk under their
+             * first failing test; layers taken + the refusals = the layers the engines showed. */
+            log_present("gpu2d_raster gate: frames %u, layers taken %u, refused by: elements %u, window %u, "
+                        "brightness %u, blend %u, mosaic %u, sprite-priority %u, hd %u (should be 0 now), other %u",
+                        r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_ELEMENTS], r2d_refused[KHR2D_REF_WINDOW],
+                        r2d_refused[KHR2D_REF_BRIGHTNESS], r2d_refused[KHR2D_REF_BLEND], r2d_refused[KHR2D_REF_MOSAIC],
+                        r2d_refused[KHR2D_REF_SPRITE], r2d_refused[KHR2D_REF_HD], r2d_refused[KHR2D_REF_OTHER]);
+            r2d_frames = r2d_taken = 0u;
+            memset(r2d_refused, 0, sizeof(r2d_refused));
+            /* LAYERCACHE census (layer_census): how much of each compose a per-layer cache could reuse */
+            log_present("layer census: %u composes, layers shown %u: still %u (%.0f%%), own words held %u (%.0f%%); "
+                        "sprites still %u (%.0f%%); elements on %u, still %u (%.0f%%)",
+                        lc_composes, lc_layers, lc_still, lc_layers ? 100.0 * lc_still / lc_layers : 0.0, lc_words,
+                        lc_layers ? 100.0 * lc_words / lc_layers : 0.0, lc_sprites_still,
+                        lc_composes ? 100.0 * lc_sprites_still / lc_composes : 0.0, lc_elements_on, lc_elements_still,
+                        lc_elements_on ? 100.0 * lc_elements_still / lc_elements_on : 0.0);
+            lc_composes = lc_layers = lc_still = lc_words = lc_sprites_still = lc_elements_still = lc_elements_on = 0u;
+            if (khdays_switch_settings()->gpu2d_partial != 0) {
+                /* PARTIALMISS: the bounded composes and the changed pictures nobody's rectangle covered */
+                log_present("partial check: bounded composes %u, refused for an uncovered changed picture %u "
+                            "(unseen %u, tile-named %u; quad-covered %u ok); culprits: "
+                            "%s%u:%ux%u%s %s%u:%ux%u%s %s%u:%ux%u%s %s%u:%ux%u%s",
+                            pm_bounded, pm_missed, pm_unseen, pm_tile, pm_quad,
+                            pm_ids_n > 0 ? ((pm_ids[0] >> 30) & 1u ? "B" : "A") : "-", pm_ids[0] & 0x3fffffffu, pm_w[0], pm_h[0], pm_ids_n > 0 && (pm_ids[0] >> 31) ? "(tile)" : "",
+                            pm_ids_n > 1 ? ((pm_ids[1] >> 30) & 1u ? "B" : "A") : "-", pm_ids[1] & 0x3fffffffu, pm_w[1], pm_h[1], pm_ids_n > 1 && (pm_ids[1] >> 31) ? "(tile)" : "",
+                            pm_ids_n > 2 ? ((pm_ids[2] >> 30) & 1u ? "B" : "A") : "-", pm_ids[2] & 0x3fffffffu, pm_w[2], pm_h[2], pm_ids_n > 2 && (pm_ids[2] >> 31) ? "(tile)" : "",
+                            pm_ids_n > 3 ? ((pm_ids[3] >> 30) & 1u ? "B" : "A") : "-", pm_ids[3] & 0x3fffffffu, pm_w[3], pm_h[3], pm_ids_n > 3 && (pm_ids[3] >> 31) ? "(tile)" : "");
+                pm_bounded = pm_missed = pm_unseen = pm_tile = pm_quad = pm_ids_n = 0u;
+                memset(pm_ids, 0, sizeof(pm_ids));
+                memset(pm_w, 0, sizeof(pm_w));
+                memset(pm_h, 0, sizeof(pm_h));
+            }
             memset(quad_sum, 0, sizeof(quad_sum));
             element_sum[0] = element_sum[1] = 0;
             if (khdays_switch_settings()->hd_2d_ab) {
@@ -4368,15 +5225,46 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             rows_on() ? "on" : "off");
                 ++ab_turn;
             }
-            if (khdays_switch_settings()->file_cache != 0) {
+            if (khdays_switch_settings()->file_cache != 0 || khdays_switch_settings()->ram_preload != 0) {
                 /* FILECACHE: what the card's reads cost per file in the window that just ran
                  * (runtime/core/rom.cpp), once per 300 frames behind the setting -- and its ab
                  * label, the mode that window ran in (printed after the turn flipped: the window
-                 * that just ran, gpu2d_partial's line below's rule) */
+                 * that just ran, gpu2d_partial's line below's rule). RAM_PRELOAD: the one call
+                 * serves both levers (the sums are the window's, swapped out by the call), the
+                 * label the lever that owns the kept bytes -- ram_preload when it is set */
                 void khdays_rom_load_stats_log(const char *label); /* runtime/core/rom.h */
-                khdays_rom_load_stats_log(khdays_switch_settings()->file_cache == 2
-                                              ? (khdays_switch_file_cache_on() ? "off" : "on")
-                                              : "on");
+                const int ram = khdays_switch_settings()->ram_preload;
+                khdays_rom_load_stats_log(ram != 0 ? (ram == 2 ? (khdays_switch_ram_preload_on() ? "off" : "on")
+                                                               : "on")
+                                                   : (khdays_switch_settings()->file_cache == 2
+                                                          ? (khdays_switch_file_cache_on() ? "off" : "on")
+                                                          : "on"));
+            }
+            if (khdays_switch_settings()->ram_preload == 2) {
+                /* RAM_PRELOAD's ab line -- the mode the window that just ran ran in (printed after
+                 * the turn flipped: the window that just ran, file_cache's idiom above) */
+                log_present("ram_preload: the kept bytes %s in the window that just ran "
+                            "(the primed loads answered from RAM, or read on demand)",
+                            khdays_switch_ram_preload_on() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->load_freeze != 0) {
+                /* LOAD_FREEZE: what it read ahead whole, once per 300 frames behind the setting --
+                 * and its ab label, the mode that window ran in (printed after the turn flipped:
+                 * the window that just ran, file_cache's idiom above) */
+                void khdays_load_freeze_stats_log(const char *label); /* runtime/core/rom.cpp */
+                khdays_load_freeze_stats_log(khdays_switch_settings()->load_freeze == 2
+                                                 ? (khdays_switch_load_freeze_on() ? "off" : "on")
+                                                 : "on");
+            }
+            if (khdays_switch_settings()->decode_ahead != 0) {
+                /* DECODE_AHEAD: what it decoded ahead in the window that just ran, once per 300
+                 * frames behind the setting -- and its ab label, the mode that window ran in
+                 * (printed after the turn flipped: the window that just ran, file_cache's idiom
+                 * above) */
+                void khdays_decode_ahead_stats_log(const char *label); /* mods/decode_ahead.h */
+                khdays_decode_ahead_stats_log(khdays_switch_settings()->decode_ahead == 2
+                                                  ? (khdays_switch_decode_ahead_on() ? "off" : "on")
+                                                  : "on");
             }
             if (khdays_switch_settings()->hd_save_list == 2) {
                 /* the save list's ab label: the window that JUST ran (this line prints after the flip
@@ -4398,6 +5286,13 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_ui_replay_stats_log(label);
                 khdays_split_stats_log(label);
             }
+            if (khdays_switch_settings()->cpu2 != 0) {
+                /* CPU2 part 2: the mission panel mark gate's own line -- the mode the window that just
+                 * ran ran in (printed after the turn flipped: the window that just ran, cpu_trim's
+                 * rule above). With ab the label inverts (the helper answers for the window ahead). */
+                log_present("cpu2: the mission panel's mark gate was %s in the window that just ran",
+                            khdays_switch_settings()->cpu2 == 2 ? (khdays_switch_cpu2_on() ? "off" : "on") : "on");
+            }
             if (khdays_switch_settings()->gpu3d_trim != 0) {
                 /* CUT3D: the line (also when simply on: how many frames the skip kept) -- the mode the
                  * window that just ran ran in (printed after the turn flipped: the window that just
@@ -4413,6 +5308,42 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * inversion is pic_fast.h's khdays_pic_fast_ab_says, so its truth is host-tested. */
                 void khdays_onescreen_nx_fast_log(const char *label); /* onescreen_deko3d.c */
                 khdays_onescreen_nx_fast_log(khdays_pic_fast_ab_says(khdays_switch_pic_fast_on()));
+            }
+            if (khdays_switch_settings()->pic_slim_anim == 2) {
+                /* PICSLIM: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran, pic_fast's rule above). The label's inversion
+                 * is pic_fast.h's khdays_pic_fast_ab_says (the same tested truth), so the line names the
+                 * window that JUST ran, never the one starting now. */
+                void khdays_onescreen_nx_sanim_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_sanim_log(khdays_pic_fast_ab_says(khdays_switch_pic_slim_anim_on()));
+            }
+            if (khdays_switch_settings()->pic_raster == 2) {
+                /* PICRASTER: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran, pic_fast's rule above). The label's inversion
+                 * is pic_fast.h's khdays_pic_fast_ab_says (the same tested truth), so the line names the
+                 * window that JUST ran, never the one starting now. */
+                void khdays_onescreen_nx_raster_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_raster_log(khdays_pic_fast_ab_says(khdays_switch_pic_raster_on()));
+            }
+            if (khdays_switch_settings()->picture_fast == 2) {
+                /* PICFAST: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran, pic_fast's rule above; the label's inversion is
+                 * pic_fast.h's khdays_pic_fast_ab_says, the same tested truth). */
+                void khdays_onescreen_nx_pfast_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_pfast_log(khdays_pic_fast_ab_says(khdays_switch_picture_fast_on()));
+            }
+            if (khdays_switch_settings()->pic_full_fast == 3) {
+                /* PICPROBE: the window that just ran (the turn flipped already: the other binary's) */
+                void khdays_onescreen_nx_pfull_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_pfull_log(khdays_switch_pic_li_probe() == 1 ? "probe B: li by the generated binary"
+                                                                                  : "probe A: li by the slim binary");
+            }
+            if (khdays_switch_settings()->pic_full_fast == 2) {
+                /* PICFULL: the ab line -- the mode the window that just ran ran in (printed after the
+                 * turn flipped: the window that just ran; the label's inversion is pic_fast.h's
+                 * khdays_pic_fast_ab_says, the same tested truth). */
+                void khdays_onescreen_nx_pfull_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_pfull_log(khdays_pic_fast_ab_says(khdays_switch_pic_full_fast_on()));
             }
             if (khdays_switch_settings()->gpu2d_partial == 2) {
                 /* PARTIAL2D step 5: the ab line -- the mode this window ran (the lever turns at the
@@ -4443,6 +5374,50 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             "window held back, the whole screen)",
                             partial_b_hold() ? "off" : "on");
             }
+            if (khdays_switch_settings()->hitch_vram == 2) {
+                khdays_hitch_vram_on = (int)(lever_turn & 1u); /* HITCHVRAM: the next window's mode */
+                log_present("hitch_vram ab: %s (the window that just ran; on = lazy VRAM: banks that leave a "
+                            "CPU window for a texture slot stay parked in it)",
+                            khdays_hitch_vram_on ? "off" : "on");
+            }
+            if (khdays_switch_settings()->hitch_io != 0) {
+                char line[512];
+                if (khdays_save_stats_line(line, sizeof(line))) {
+                    log_present("%s", line); /* the window that just ran: its mode is the line's start's below on ab */
+                }
+            }
+            if (khdays_switch_settings()->hitch_io == 2) {
+                /* ab: the queue is flushed by khdays_save_write's own sync before it goes direct, so a
+                 * window turning off meets no older write still queued */
+                khdays_hitch_io = (int)(lever_turn & 1u); /* the next window's: on in odd turns, as the others */
+                log_present("hitch_io ab: %s (the window that just ran; on = the save's file written by the "
+                            "writer thread, the scene's HD video opened behind the fade)",
+                            khdays_hitch_io ? "off" : "on");
+            }
+            if (khdays_switch_settings()->unpack_cache != 0) {
+                char line[512];
+                if (khdays_unpack_stats_line(line, sizeof(line))) {
+                    log_present("%s", line); /* the window that just ran (its mode is the line's own) */
+                }
+            }
+            if (khdays_switch_settings()->unpack_cache == 2) {
+                khdays_unpack_cache = (int)(lever_turn & 1u); /* the next window's: on in odd turns, as the others */
+                log_present("unpack_cache ab: %s (the window that just ran; on = the unpacking of a sector seen "
+                            "before answered by copying its bytes)",
+                            khdays_unpack_cache ? "off" : "on");
+            }
+            if (khdays_switch_settings()->hitch_text == 2) {
+                khdays_hitch_text = hitch_text_on(); /* the next turn's window */
+                log_present("hitch_text ab: %s (the window that just ran; on = HD text tiles and font scopes "
+                            "cached, the KH2 art decoded ahead)",
+                            hitch_text_on() ? "off" : "on");
+            }
+            if (khdays_switch_settings()->gpu2d_blocky == 2) {
+                khdays_ui_blocky = gpu2d_blocky_on(); /* BLOCKY: the next turn's records */
+                log_present("gpu2d_blocky ab: %s (the window that just ran; on = the HUD's block pieces composed a "
+                            "DS pixel once)",
+                            gpu2d_blocky_on() ? "off" : "on");
+            }
             if (khdays_switch_settings()->gpu2d_bgpart == 2) {
                 /* BGPART step 3: the ab line -- the mode this window ran (the label after the turn
                  * flipped, gpu2d_partial's idiom: it names the window that just ran), the candidates
@@ -4454,6 +5429,27 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                              : 0.0,
                             bg_leak);
             }
+            if (khdays_switch_settings()->gpu2d_sprites == 2) {
+                /* SPRITES2D: after the flip, so it names the window that just ran; the 2D time of each
+                 * window is the `gpu2d_sprites ab time` line beside the gpu frame line (onescreen_switch.c) */
+                log_present("gpu2d_sprites ab: %s, bounded %u of %u composes changed the sprites alone, "
+                            "mean rect %.0f%% of screen, leaked %u",
+                            gpu2d_sprites_on() ? "off" : "on", spr_partial, spr_of,
+                            spr_partial != 0u ? 100.0 * (double)spr_dots / (double)spr_partial / (double)(W * H)
+                                              : 0.0,
+                            spr_leak);
+            }
+            spr_of = spr_partial = spr_dots = spr_leak = 0;
+            if (khdays_switch_settings()->gpu2d_shown == 2) {
+                /* ONESCREEN: after the flip, so it names the window that just ran (gpu2d_bgpart's idiom) */
+                log_present("gpu2d_shown ab: %s (the window that just ran), engine B bounded %u, whole %u, mean "
+                            "%.0f%% of screen composed when bounded",
+                            gpu2d_shown_on() ? "off" : "on", shown_ab_bounded, shown_ab_whole,
+                            shown_ab_bounded != 0u ? 100.0 * (double)shown_ab_tiles * 64.0 /
+                                                         (double)shown_ab_bounded / (double)(W * H)
+                                                   : 0.0);
+            }
+            shown_ab_bounded = shown_ab_whole = shown_ab_tiles = 0;
             bg_of = bg_partial = bg_dots = bg_leak = 0; /* the next window's counts, printed or not */
             ab2_of = ab2_partial = ab2_dots = 0; /* the next window's counts, printed or not */
             for (int e = 0; e < 2; ++e) {
@@ -4555,7 +5551,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 if (khdays_switch_settings()->hd_2d_reuse && reuse_frames[e] != 0u) {
                     log_present("gpu2d: hd_2d_reuse: engine %c's dots pass compared with the compose before in %u of "
                                 "%u composes (each %uth composes every dot; census 'kept' = dots kept)",
-                                'A' + e, reuse_sum[e], reuse_frames[e], REUSE_FULL_EVERY);
+                                'A' + e, reuse_sum[e], reuse_frames[e], khdays_dirty2d_full_every);
                 }
                 if ((khdays_switch_settings()->hd_2d_reuse || dirty_on()) && reuse_frames[e] != 0u) {
                     log_present("gpu2d: kept pixels' whole compose: engine %c %u in place of the 3D-only form, "

@@ -42,6 +42,10 @@ std::array<KhdaysSequenceImage, KHDAYS_MINIMAP_BATCHES> programs{};
 KhdaysSequenceImage radar_program{};
 std::vector<unsigned> mask_pixels;
 int mask_atlas = -1, terrain_image = -1, terrain_scale = 0, radar_output = -1, radar_resolution = 0;
+// MAPEVERY: draw again each map_every-th shown frame; map_tick counts them, map_drawn says the pictures hold a drawing
+int map_every = 1;
+unsigned map_tick = 0;
+bool map_drawn = false;
 unsigned terrain_hash = 0;
 const char *radar_status = "";
 bool terrain_unavailable(const char *reason)
@@ -591,20 +595,30 @@ extern "C" void khdays_minimap_emit(void)
     owns = false;
     if (!ready() || !complete || owner != read(0x0207f638) || context.scene != 2 || !owner ||
         context.camp_screen != KHDAYS_CAMP_NONE || context.movie || context.tutorial ||
-        (context.overlays & ((1ull << 8) | (1ull << 25) | (1ull << 26) | (1ull << 27))))
+        (context.overlays & ((1ull << 8) | (1ull << 25) | (1ull << 26) | (1ull << 27)))) {
+        map_drawn = false; // MAPEVERY: drawn at once when it shows again (no stale room)
         return;
+    }
     float x, y;
-    if (!locate(x, y))
+    if (!locate(x, y)) {
+        map_drawn = false;
         return;
+    }
     try {
         int resolution = khdays_ui_scale();
         if (output < 0 || output_scale != resolution) {
             khdays_ui_image_put(output);
             output = khdays_ui_image_get(120 * resolution, 80 * resolution);
             output_scale = resolution;
+            map_drawn = false;
         }
         if (output < 0)
             throw std::runtime_error("could not allocate icon layer");
+        // MAPEVERY: between the drawn frames the programs are marked held (KSI_HELD): not drawn, the pictures keep
+        // the last drawing and the 2D sees them unchanged, while the layout still reads their headers
+        const bool draw_now = !map_drawn || map_every <= 1 || ++map_tick >= unsigned(map_every);
+        if (draw_now)
+            map_tick = 0;
         std::vector<seq::SequenceQuad> quads;
         quads.reserve(draws.size());
         for (const auto &d : draws)
@@ -629,6 +643,7 @@ extern "C" void khdays_minimap_emit(void)
             std::memcpy(w + KSI_SCALE, &factor, 4);
             size_t first = i * KSI_MAX_QUADS, n = std::min(size_t(KSI_MAX_QUADS), quads.size() - first);
             khdays::render::kh2::encode_sequence_quads(p, std::span<const seq::SequenceQuad>(quads).subspan(first, n));
+            w[KSI_HELD] = draw_now ? 0u : 1u; // MAPEVERY: the layout still reads the header
         }
         KhdaysUiElement e{"hud.minimap_icons",
                           1,
@@ -640,8 +655,10 @@ extern "C" void khdays_minimap_emit(void)
                           output};
         khdays_ui_emit(KHDAYS_UI_HUD, &e);
         owns = true;
+        map_drawn = true;
         try {
             radar(resolution);
+            radar_program.words[KSI_HELD] = draw_now ? 0u : 1u; // MAPEVERY: the layout reads its mask and clear
         } catch (const std::exception &error) {
             radar_program = {};
             khdays_log("minimap: %s; retaining existing map presentation", error.what());
@@ -662,4 +679,8 @@ extern "C" void khdays_minimap_commands(KhdaysSequenceImage *out)
 extern "C" void khdays_minimap_radar_commands(KhdaysSequenceImage *out)
 {
     *out = radar_program;
+}
+extern "C" void khdays_minimap_set_every(int every)
+{
+    map_every = every < 1 ? 1 : every;
 }

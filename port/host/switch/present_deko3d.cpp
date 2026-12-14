@@ -39,6 +39,9 @@ extern "C" const void *khdays_textures_blocks_probe(int k);
 extern "C" int khdays_present_one_picture(void);
 /* runtime/menus/savelist.c: the title's load list is the port's page to draw whole */
 extern "C" int khdays_savelist_title_load_page(void);
+/* runtime/menus/savelist.c: that list in the picture being presented -- the page or, while the
+ * page cannot draw, a black cover over the game's own DS list (title-load-flash2) */
+extern "C" int khdays_savelist_title_load_in_picture(void);
 
 namespace {
 
@@ -402,6 +405,24 @@ int khdays_present_height(void)
 extern "C" DkDevice khdays_present_device(void)
 {
     return present.device;
+}
+
+/* The mem: report's gpu pools (memory_switch.c's consumers line, evidence/PLAN.md's step 0): what
+ * the named deko3d memory blocks hold together -- the swapchain's images, the staging/vertices/
+ * descriptors/commands, the two .dksh modules and the GPU timestamps. The HD texture
+ * replacements and the pictures' own blocks are not here (they have no counter yet). */
+extern "C" unsigned long long khdays_present_pools_bytes(void)
+{
+    unsigned long long bytes = 0;
+    if (present.pool_images)
+        bytes += present.pool_images.getSize();
+    if (present.pool_data)
+        bytes += present.pool_data.getSize();
+    if (present.pool_code)
+        bytes += present.pool_code.getSize();
+    if (present.stamps)
+        bytes += present.stamps.getSize();
+    return bytes;
 }
 
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h)
@@ -835,8 +856,11 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
         /* the port's title load list draws whole over the two screens (the save page's load look):
          * the overlay pass over this present too, only while that list is up (which needs
          * hd_save_list on) and the one-screen mode is on -- every other two-screen present is
-         * exactly as before (TITLELOAD_REPORT.md) */
-        if (khdays_present_one_picture() && khdays_savelist_title_load_page()) {
+         * exactly as before (TITLELOAD_REPORT.md). While the list is in the picture but the page
+         * cannot draw yet, the pass draws a black cover over the game's own DS list instead
+         * (title-load-flash2): the pass runs for the cover too. */
+        if (khdays_present_one_picture() &&
+            (khdays_savelist_title_load_page() || khdays_savelist_title_load_in_picture())) {
             khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
                                    present.framebuffers[image], staging);
         }

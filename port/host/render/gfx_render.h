@@ -54,6 +54,9 @@ typedef struct KhdaysOneScreenDraw {
     uint32_t ground;
     const void *pieces;
     int piece_count;
+    /* pic_raster (settings.ini): 1 keeps today's whole picture pass whatever the lever says -- the tutorial's
+     * and the movies' scenes are not the plain class the quad path takes (onescreen_raster.h) */
+    int no_quads;
 } KhdaysOneScreenDraw;
 
 /* Like khdays_gfx_render_draw, but for one screen: the screens are composed

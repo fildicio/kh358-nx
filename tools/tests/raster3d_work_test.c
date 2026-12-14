@@ -1,11 +1,10 @@
 /* raster3d's resumed dispatch (raster3d_work.h) proved on the host: raster3d.comp.glsl draws each thread at
- * its gl_GlobalInvocationID (no first-pixel offset), so every pixel of every tile with work must be a thread of
- * the dispatch. The lock-on reticle (9 Dec): work in tiles y 3..7 dispatched 5 tile rows from row 0, the
- * reticle cut at DS row 48.
+ * its gl_GlobalInvocationID plus the box's first pixel (gx0 * 8, gy0 * 8), so every pixel of every tile with
+ * work must be a thread of the box. The lock-on reticle (9 Dec): a box drawn from pixel 0 cut it at DS row 48.
  * Build and run (from the repository root):
  *   cc -std=c11 -O2 -Wall -Wextra -I port/host/switch -o build/raster3d_work_test \
  *      tools/tests/raster3d_work_test.c && build/raster3d_work_test
- * The sabotage (must FAIL: de9dc3dc's first group, which the regenerated shader no longer adds):
+ * The sabotage (must FAIL: the box one group short of its last column):
  *   cc -std=c11 -O2 -DKHDAYS_WORK_SABOTAGE -I port/host/switch -o build/raster3d_work_sabotage \
  *      tools/tests/raster3d_work_test.c && build/raster3d_work_sabotage */
 #include "raster3d_work.h"
@@ -38,7 +37,7 @@ static double check(const char *name, int columns, int scale)
     const uint32_t groups_y = ((uint32_t)(TILES_Y * TILE * scale) + 7u) / 8u;
     const KhdaysRaster3dWork w = khdays_raster3d_work(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y);
     int missed = 0, any = 0;
-    if (w.gx > groups_x || w.gy > groups_y) {
+    if (w.gx0 + w.gx > groups_x || w.gy0 + w.gy > groups_y) {
         printf("FAIL %s (scale %d): %ux%u groups, past the target's %ux%u\n", name, scale, w.gx, w.gy, groups_x,
                groups_y);
         ++failures;
@@ -51,7 +50,8 @@ static double check(const char *name, int columns, int scale)
             any = 1;
             for (int y = ty * TILE * scale; y < (ty + 1) * TILE * scale; ++y) {
                 for (int x = tx * TILE * scale; x < (tx + 1) * TILE * scale && x < columns * scale; ++x) {
-                    missed += (uint32_t)x >= w.gx * 8u || (uint32_t)y >= w.gy * 8u;
+                    missed += (uint32_t)x < w.gx0 * 8u || (uint32_t)x >= (w.gx0 + w.gx) * 8u ||
+                              (uint32_t)y < w.gy0 * 8u || (uint32_t)y >= (w.gy0 + w.gy) * 8u;
                 }
             }
         }
@@ -77,7 +77,12 @@ int main(void)
 
             memset(count, 0, sizeof(count));
             mark(tiles_x, 21, 26, 4, 7);
-            check("reticle alone", columns, scale);
+            const double reticle = check("reticle alone", columns, scale);
+            if (reticle >= 0.15) { /* the box, not everything above and left of it */
+                printf("FAIL reticle alone (scale %d, %d columns): %.0f%% of the groups, the box not used\n", scale,
+                       columns, reticle * 100.0);
+                ++failures;
+            }
 
             memset(count, 0, sizeof(count));
             mark(tiles_x, 8, 18, 9, 13); /* the examine mark */

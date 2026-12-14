@@ -1134,7 +1134,8 @@ int khdays_hd_open(const char *path, KhdaysHdInfo *info, char *why, size_t size)
     return khdays_hd_open_part(path, 0.0, 0.0, info, why, size);
 }
 
-int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInfo *info, char *why, size_t size)
+/* The part of an open before it waits: the thread started on the file. Returns 1, or 0 with `why`. */
+static int open_begin(const char *path, double from, double until, char *why, size_t size)
 {
     close_video(1);
     if (!tracks_alloc()) {
@@ -1154,15 +1155,12 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
         return 0;
     }
     hd.thread_up = 1;
-    pthread_mutex_lock(&opened_lock);
-    {
-        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `movie open' */
-        while (!hd.opened) {
-            pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
-        }
-        khdays_waits_end(KHDAYS_WAITS_MOVIE, wait_at);
-    }
-    pthread_mutex_unlock(&opened_lock);
+    return 1;
+}
+
+/* The part after the thread has said it opened (opened or not). Returns 1, or 0 with `why`. */
+static int open_complete(KhdaysHdInfo *info, char *why, size_t size)
+{
     if (!hd.open_ok) {
         snprintf(why, size, "%s", hd.why[0] != '\0' ? hd.why : "it cannot be played");
         khdays_hd_close();
@@ -1180,6 +1178,40 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
      * caller's path spelled. As the PC: the music kept from the video before goes on here. */
     khdays_theater_music_open(hd.path);
     return 1;
+}
+
+int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInfo *info, char *why, size_t size)
+{
+    if (!open_begin(path, from, until, why, size)) {
+        return 0;
+    }
+    pthread_mutex_lock(&opened_lock);
+    {
+        const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `movie open' */
+        while (!hd.opened) {
+            pthread_cond_wait(&opened_cv, &opened_lock); /* the thread always says so, opened or not */
+        }
+        khdays_waits_end(KHDAYS_WAITS_MOVIE, wait_at);
+    }
+    pthread_mutex_unlock(&opened_lock);
+    return open_complete(info, why, size);
+}
+
+int khdays_hd_open_begin(const char *path, double from, double until, char *why, size_t size)
+{
+    return open_begin(path, from, until, why, size);
+}
+
+int khdays_hd_open_poll(KhdaysHdInfo *info, char *why, size_t size)
+{
+    int opened;
+    pthread_mutex_lock(&opened_lock);
+    opened = hd.opened;
+    pthread_mutex_unlock(&opened_lock);
+    if (!opened) {
+        return 0;
+    }
+    return open_complete(info, why, size) ? 1 : -1;
 }
 
 void khdays_hd_fades(double in, double out)
@@ -1487,6 +1519,7 @@ static void voice_file(const char *file, int nth)
 static void *voice_run(void *unused)
 {
     (void)unused;
+    khdays_switch_sys_thread_watch("the movie's voice"); /* CPU2's census row (switch_sys.h) */
     for (int i = 0; i < voice.count && !atomic_load_explicit(&voice.stop, memory_order_acquire); ++i) {
         voice_file(voice.files[i], i);
     }

@@ -19,6 +19,16 @@ extern "C" {
 int khdays_names_texture(const char *file, u32 offset, int format, const char *pltt_file, u32 pltt_offset, char *out,
                          int size);
 
+/* Every texture `file` holds (DECODE_AHEAD), each named without its palette's "@..." as
+ * khdays_names_texture names it: "<file>[#<entry>]/tex/<texture>" -- the name a mod's PNG for it
+ * may carry (textures.c's fallback name). How many were given to `each`. */
+int khdays_names_file_textures(const char *file, void (*each)(void *ctx, const char *name), void *ctx);
+
+/* Every palette `file` holds (DECODE_AHEAD), each as khdays_names_texture suffixes a texture's
+ * name with it ("@<palette>"): a mod's PNG named "<texture>@<palette>.png" is the form the dump
+ * writes and textures.c's replacement_for asks FIRST. How many were given to `each`. */
+int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx);
+
 /* A 2D tile sheet: an NCGR's `tiles` of `tile_bytes` (32 or 64) from `tiles_at` into its file's data,
  * `columns` to a row of its image (the NCGR's width when it holds them all, else 16 or fewer); `data`
  * its tiles' bytes as the ROM holds them, kept while the port runs. */

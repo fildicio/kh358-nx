@@ -22,6 +22,22 @@ int khdays_hd_open_part(const char *path, double from, double until, KhdaysHdInf
     (void)until;
 }
 
+int khdays_hd_open_begin(const char *path, double from, double until, char *why, size_t size)
+{
+    (void)path;
+    (void)from;
+    (void)until;
+    snprintf(why, size, "the Switch plays the game's own movies");
+    return 0;
+}
+
+int khdays_hd_open_poll(KhdaysHdInfo *info, char *why, size_t size)
+{
+    (void)info;
+    snprintf(why, size, "the Switch plays the game's own movies");
+    return -1;
+}
+
 void khdays_hd_fades(double in, double out)
 {
     (void)in;

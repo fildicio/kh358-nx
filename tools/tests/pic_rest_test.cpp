@@ -8,6 +8,15 @@
  *
  * Built with -DPIC_REST_SABOTAGE the shader's region drops the image group's flush, and this must fail.
  *
+ * pic_slim_anim (pic_fast.h): the rounds whose shapes carry only the slim's allow-list bits are the class
+ * that lever routes to the slim shader of an animated picture (their ground there is the flat word, which
+ * is what both stubs read): they are counted on their own ("routed") and must match with zero differences.
+ *
+ * pic_full_fast (PICFULL; tools/tests/pic_full_fast_test.sh): built with -DPIC_FULL_FAST_CLASS the fuzz keeps to
+ * the class that lever hands this walk (every shape's flags the slim's allow-list or KOF_LOWER / KOF_IMAGE: no
+ * 3D, no unnamed bit), counts the texels of li tiles (pic_fast.h's khdays_pic_li_tile) by the feature they
+ * carry -- a lower-screen shape, an HD image, both -- and demands zero differences from the reference there.
+ *
  * Build and run (the host's clang; no game data, no GPU), from the repository root:
  *   mkdir -p build/tests && sed -n '/BEGIN pic_rest_host/,/END pic_rest_host/p' \
  *      port/switch/shaders/onescreen_rest.comp.glsl > build/tests/pic_rest_region.inc && \
@@ -21,6 +30,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+#include "host/switch/pic_fast.h" /* pic_slim_anim: the routed class is KHDAYS_PIC_SLIM_FLAGS' */
 
 typedef unsigned uint;
 using std::floor;
@@ -164,9 +175,17 @@ static void fill_images(void)
 
 int main(void)
 {
+#ifdef PIC_FULL_FAST_CLASS
+    /* the li class: no KOF_3D (0x8000) -- those tiles stay the generated shader's */
+    static const uint effect[] = {0x1u,   0x4u,    0x8u,    0x40u,   0x80u,    0x100u,  0x400u,
+                                  0x800u, 0x2000u, 0x4000u, 0x10000u, 0x20000u};
+    int li_cmp = 0, li_mismatches = 0, li_lower_texels = 0, li_image_texels = 0, li_both_texels = 0;
+#else
     static const uint effect[] = {0x1u,   0x4u,    0x8u,    0x40u,   0x80u,    0x100u,  0x400u,
                                   0x800u, 0x2000u, 0x4000u, 0x8000u, 0x10000u, 0x20000u};
+#endif
     int mismatches = 0, eager_mismatches = 0, failures = 0;
+    int routed_cmp = 0, routed_mismatches = 0;
     int imaged = 0, groups = 0, seen_through = 0, rounded = 0, repeated = 0, tapped = 0, keyed = 0, threed = 0;
     for (int i = 0; i < 192 * 256; ++i) {
         upper_src[i / 256][i % 256] = fuzz_colour();
@@ -176,6 +195,8 @@ int main(void)
     for (int round = 0; round < 200000; ++round) {
         const uint n = 1u + fuzz_word() % SHAPES;
         uint rule, masters, a_upper, want, want_eager, got, prev_group = 0;
+        int routed = 1;
+        uint tile_flags = 0u;
         float px, py, texel;
         for (uint i = 0; i < n; ++i) {
             const float x1 = fuzz_float(-30, 300), y1 = fuzz_float(-30, 180);
@@ -186,6 +207,9 @@ int main(void)
                 if (fuzz_word() % (effect[f] == 0x8000u ? 12u : effect[f] >= 0x10000u ? 3u : 4u) == 0u)
                     flags |= effect[f];
             shape_words[i * 20u] = flags;
+            tile_flags |= flags;
+            if (khdays_pic_rest_flagged(flags) != 0)
+                routed = 0; /* a banned bit: not the class pic_slim_anim routes to the slim */
             scale_x = fuzz_word() % 4u == 0u ? fuzz_float(1, 2) : fuzz_float(.3f, 1);
             scale_y = fuzz_word() % 3u == 0u ? scale_x : fuzz_float(.3f, 1.5f);
             put_float(i, 1, fuzz_float(-8, 200));
@@ -262,6 +286,27 @@ int main(void)
             got = rest::ko_pixel_rest(px, py, texel, 0u, 0u, LIST_FIRST, n, 171.0f, over2d);
             if (got != want && mismatches++ < 5)
                 fprintf(stderr, "round %d over2d %u: want %06x got %06x\n", round, over2d, want, got);
+            if (routed != 0) {
+                ++routed_cmp;
+                routed_mismatches += got != want;
+            }
+#ifdef PIC_FULL_FAST_CLASS
+            if (khdays_pic_li_tile(1, 0u, 0, 0, tile_flags) != 0) {
+                uint reach = 0u; /* the flags of the shapes that reach this texel: what the texel can carry */
+                for (uint i = 0; i < n; ++i) {
+                    const uint flags = shape_words[i * 20u];
+                    const float x1 = as_float(shape_words[i * 20u + 5]), x2 = as_float(shape_words[i * 20u + 7]);
+                    const float y1 = as_float(shape_words[i * 20u + 6]), y2 = as_float(shape_words[i * 20u + 8]);
+                    if (((px >= x1 && px <= x2) || (flags & 0x40u)) && ((py >= y1 && py <= y2) || (flags & 0x80u)))
+                        reach |= flags;
+                }
+                ++li_cmp;
+                li_mismatches += got != want;
+                li_lower_texels += (reach & 0x10001u) == 0x1u;
+                li_image_texels += (reach & 0x10001u) == 0x10000u;
+                li_both_texels += (reach & 0x10001u) == 0x10001u;
+            }
+#endif
         }
         /* hd_pic_fast off: onescreen.comp's eager ko_pixel, matched by the shader's over2d 1 */
         want_eager = ref::ko_pixel(px, py, texel, test_x3d, n, rule, masters, test_backdrop, 171.0f, a_upper);
@@ -270,7 +315,12 @@ int main(void)
     printf("pic_rest: images %d (native-fade %d), see-through %d, round %d, repeat %d, taps %d, keyed %d, 3D %d\n",
            imaged, groups, seen_through, rounded, repeated, tapped, keyed, threed);
     if (imaged < 20000 || groups < 5000 || seen_through < 5000 || rounded < 5000 || repeated < 5000 ||
-        tapped < 20000 || keyed < 20000 || threed < 2000) {
+        tapped < 20000 || keyed < 20000 ||
+#ifdef PIC_FULL_FAST_CLASS
+        threed != 0) { /* the li class has no KOF_3D shape */
+#else
+        threed < 2000) {
+#endif
         fprintf(stderr, "FAIL: the fuzz did not cover every effect\n");
         ++failures;
     }
@@ -279,8 +329,30 @@ int main(void)
                 eager_mismatches);
         ++failures;
     }
+    if (routed_cmp < 5000 || routed_mismatches != 0) {
+        fprintf(stderr, "FAIL: %d of the %d routed-class texels differ (the tiles pic_slim_anim routes)\n",
+                routed_mismatches, routed_cmp);
+        ++failures;
+    }
+#ifdef PIC_FULL_FAST_CLASS
+    printf("pic_full_fast li class: %d texels (lower only %d, image only %d, both %d)\n", li_cmp, li_lower_texels,
+           li_image_texels, li_both_texels);
+    /* 15 Dec: KOF_IMAGE left the li class (pic_fast.h); the image walk stays fuzzed (same shader text) for the slim's use
+     * should the class take images again, but only the lower texels are the class's coverage now */
+    if (li_cmp < 20000 || li_lower_texels < 5000) {
+        fprintf(stderr, "FAIL: the fuzz did not cover the li class (lower %d, image %d, both %d)\n", li_lower_texels,
+                li_image_texels, li_both_texels);
+        ++failures;
+    }
+    if (li_mismatches != 0) {
+        fprintf(stderr, "FAIL: %d of the %d li-class texels differ from the generated shader's math\n", li_mismatches,
+                li_cmp);
+        ++failures;
+    }
+#endif
     if (failures != 0)
         return 1;
-    printf("PASS: 200000 texels the same as onescreen.h's ko_pixel_fast and ko_pixel\n");
+    printf("PASS: 200000 texels the same as onescreen.h's ko_pixel_fast and ko_pixel (%d of them the"
+           " routed class pic_slim_anim sends the slim, 0 differences)\n", routed_cmp);
     return 0;
 }

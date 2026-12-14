@@ -26,7 +26,12 @@ else
 fi
 
 inner() {
-  if [[ ! -f "${GEN_DIR}/sources.cmake" ]]; then
+  # The generated sources are the rewrite of the HAL and the game's C: regenerate when they are missing or
+  # older than what they were made of (prepare.py itself stops at once when nothing it reads changed). A kept
+  # GEN_DIR once left an old port/hal/sdk_mi.c linked after the file was edited.
+  if [[ ! -f "${GEN_DIR}/sources.cmake" ]] ||
+     [[ -n "$(find "${ROOT}/port/hal" "${ROOT}/port/tools" "${ROOT}/port/abi" "${ROOT}/port/compat" \
+                 -type f \( -name '*.c' -o -name '*.h' -o -name '*.py' \) -newer "${GEN_DIR}/sources.cmake" -print -quit)" ]]; then
     GEN_DIR="${GEN_DIR}" bash "${ROOT}/scripts/gen-switch-sources.sh"
   fi
   cmake -S "${ROOT}/port/switch" -B "${BUILD_DIR}" -G "${GENERATOR}" \

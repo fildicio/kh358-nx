@@ -39,10 +39,23 @@ void khdays_compose2d_nx_whole_a(int on);
 void khdays_compose2d_nx_b_pieces(const float *x0, const float *x1, const float *y0, const float *y1,
                                   const int *group, int n, int whole);
 
+/* gpu2d_shown (ONESCREEN): engine B's window from the one-screen pass's own shapes -- `shapes`/`shape_count` the
+ * picture's (KhdaysOneScreenDraw's, onescreen.h's KO_WORDS words each), `upper` the package's upper engine. Only
+ * the 8 x 8 tiles the shapes read are composed (shown2d.h); no window (the whole screen, as before) when the
+ * lever is off, `whole` (the guess path: its composition is not this frame's), `scene_whole` (tutorial, movie),
+ * a shape's numbers are not usable, no shape reads engine B, or the tiles cover most of the screen. One
+ * submit's worth, set before each submit like khdays_compose2d_nx_b_pieces (which it follows). */
+void khdays_compose2d_nx_b_shown(const uint32_t *shapes, int shape_count, int upper, int whole, int scene_whole);
+
 /* Waits for what khdays_compose2d_nx_submit handed and writes engine A's screen into `out_a` and B's
  * into `out_b` (256 x 192 words each, compose_cpu.c's split form). 0: the GPU did not finish (the CPU
  * should compose, and does from now on). */
 int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b);
+
+/* gpu2d_slice (TAIL2D): a half-composed 2D is in flight after khdays_compose2d_nx_submit -- this
+ * frame's picture is held (the last complete one stays shown, never a half-updated one) until the
+ * next frame's submit completes the slice. 1: hold (skip the picture's pass and the present). */
+int khdays_compose2d_nx_slice_hold(void);
 
 /* Engine `e`'s image (RGBA8, 256 x 192 at the submit's N, the split form's words), for onescreen_deko3d.c to read once
  * khdays_compose2d_nx_wait has returned 1 (NULL before the GPU's 2D is set up). */
@@ -61,6 +74,9 @@ const DkImage *khdays_compose2d_nx_text(int e, int n);
 void khdays_compose2d_nx_stamp(uint64_t *start, uint64_t *end);
 /* hd_2d_drop: the 2D at N too slow for the GPU lately, composed at 1x until the scene is light again */
 int khdays_compose2d_nx_slow(void);
+uint32_t khdays_compose2d_nx_serial(int e); /* PICOVERLAY: the ring's latest serial (moves at every compose of engine e) */
+struct KhdaysOvRing;
+const struct KhdaysOvRing *khdays_compose2d_nx_ring(int e); /* PICOVERLAY: what each compose of e wrote (pic_overlay.h) */
 int khdays_compose2d_nx_reused(void); /* 1: the last frame skipped a wanted compose (reuse2d reused its image) */
 /* The fence the composition in flight signals (NULL: nothing dispatched): another queue waits on it. */
 DkFence *khdays_compose2d_nx_fence(void);

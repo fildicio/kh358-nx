@@ -1,6 +1,7 @@
 /* The DS's time from the PC's performance counter (clock.h), less the time spent held, at the rate
  * the screen's lock sets. */
 #include "clock.h"
+#include "clock_gap.h"
 
 #include <windows.h>
 #include <dwmapi.h>
@@ -51,10 +52,41 @@ static u64 cycles_at(LONGLONG ticks)
            (u64)((double)(ticks - rate_ticks) / (double)frequency.QuadPart * (double)KHDAYS_CLOCK_HZ * rate);
 }
 
+/* Standby (clock_gap.h): the counter at the last reading by any thread, and the DS time taken out for
+ * suspensions. A gap over 4 s between two readings (the sound thread reads every few ms) is the console
+ * asleep: the time is taken out like a hold's, so nothing is caught up. */
+static volatile LONGLONG last_seen;
+static volatile LONGLONG forgiven_ticks;
+
+static void forgive_suspension(void)
+{
+    const LONGLONG now = counter_now(), last = last_seen;
+    LONGLONG excess;
+    if (frequency.QuadPart == 0) {
+        return; /* before khdays_clock_init */
+    }
+    excess =
+        khdays_clock_gap_excess(now, last, 4 * frequency.QuadPart, frequency.QuadPart / 60);
+    if (now > last && InterlockedCompareExchange64(&last_seen, now, last) == last && excess > 0) {
+        AcquireSRWLockExclusive(&pause_lock);
+        if (!paused) { /* a hold's own time is taken out when it ends */
+            paused_ticks += excess;
+            forgiven_ticks += excess;
+        }
+        ReleaseSRWLockExclusive(&pause_lock);
+    }
+}
+
+unsigned long long khdays_clock_forgiven_ms(void)
+{
+    return (unsigned long long)forgiven_ticks * 1000ull / (unsigned long long)frequency.QuadPart;
+}
+
 u64 khdays_clock_cycles(void)
 {
     LONGLONG now;
     u64 cycles;
+    forgive_suspension();
     AcquireSRWLockShared(&pause_lock);
     now = (paused ? paused_at : counter_now()) - paused_ticks;
     cycles = cycles_at(now - start.QuadPart);

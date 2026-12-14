@@ -15,6 +15,7 @@
 #include <switch.h>
 
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "../../gfx/elements.h"
@@ -254,6 +255,69 @@ static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint
     table()[EMPTY_SUMS + id] = at;
 }
 
+/* REFILLS (13 Dec, the architect's): which pictures are refilled how often -- each refill of a picture the 2D
+ * shows makes that engine's next compose a whole one when partial cannot bound it (the INFORMATION banner and the
+ * mission panel the suspects). Counted per picture; every 300 syncs the `picture refills` line names the six
+ * refilled most, with their sizes. Counted only. */
+static uint32_t rf_count[TABLE];
+static uint32_t rf_same[TABLE];  /* REFILLS2: of those, the refills whose texels equal the refill before's */
+static uint64_t rf_hash[TABLE];  /* the texels' hash at the last refill (0: none yet) */
+static uint32_t rf_syncs, rf_total, rf_total_same;
+/* a 64-bit hash of the texels (64 bits a step): equal texels, equal hash */
+static uint64_t rf_hash_of(const uint32_t *texels, size_t bytes)
+{
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ (uint64_t)bytes;
+    const size_t n = bytes / 8u;
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t v;
+        memcpy(&v, (const uint8_t *)texels + i * 8u, 8);
+        h = (h ^ v) * 0x100000001b3ull;
+        h ^= h >> 29;
+    }
+    for (size_t i = n * 8u; i < bytes; ++i) {
+        h = (h ^ ((const uint8_t *)texels)[i]) * 0x100000001b3ull;
+    }
+    return h | 1ull;
+}
+static void refills_log(void)
+{
+    char line[600];
+    int at = 0;
+    uint32_t used[6] = {0};
+    int n_used = 0;
+    at += snprintf(line + at, sizeof line - (size_t)at, "picture refills: %u in 300 frames, %u identical to the one before (needless); most:", rf_total, rf_total_same);
+    for (int k = 0; k < 6; ++k) {
+        uint32_t best = 0, best_n = 0;
+        for (uint32_t id = 0; id < TABLE; ++id) {
+            int taken = 0;
+            for (int j = 0; j < n_used; ++j) {
+                taken |= used[j] == id;
+            }
+            if (!taken && rf_count[id] > best_n) {
+                best_n = rf_count[id];
+                best = id;
+            }
+        }
+        if (best_n == 0) {
+            break;
+        }
+        used[n_used++] = best;
+        const char *name = khdays_textures_name((int)best);
+        const KhdaysTextureReplacement *r = khdays_textures_replacement((int)best);
+        at += snprintf(line + at, sizeof line - (size_t)at, " %u x%u (same %u) %dx%d %.60s;", best, best_n, rf_same[best],
+                       r != NULL ? r->width : 0, r != NULL ? r->height : 0, name != NULL ? name : "?");
+        if (at >= (int)sizeof line - 100) {
+            break;
+        }
+    }
+    for (int from = 0; from < at; from += 200) {
+        log_present("%s%.200s", from == 0 ? "" : "picture refills+: ", line + from);
+    }
+    memset(rf_count, 0, sizeof(rf_count));
+    memset(rf_same, 0, sizeof(rf_same));
+    rf_total = rf_total_same = 0;
+}
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
@@ -266,8 +330,19 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
     ++hd.changes;
     ++fills[id];
+    ++rf_count[id]; /* REFILLS: counted only */
+    ++rf_total;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    {
+        /* REFILLS2: was this refill's texels the same as the refill before's (a needless redraw)? */
+        const uint64_t h = rf_hash_of(r->rgba, fmts[id] >= 8 ? (size_t)words_of(id, r) * 4u : (size_t)bytes);
+        if (rf_hash[id] == h) {
+            ++rf_same[id];
+            ++rf_total_same;
+        }
+        rf_hash[id] = h;
+    }
     if (fmts[id] >= 8) {
         /* hd_bc: the .kbc's blocks copied whole (every level's, level by level: words_of's walk).
          * hd_3d_cutout's rounding of a cut-out's smaller copies is RGBA8's (round_alpha below): the
@@ -471,6 +546,10 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
 
 int khdays_hd_nx_sync(const KhdaysFramePackage *p)
 {
+    if (++rf_syncs >= 300u) { /* REFILLS: the line each 300 syncs */
+        rf_syncs = 0u;
+        refills_log();
+    }
     static uint32_t said;
     const int count = khdays_textures_replacements();
     const uint32_t entries = count < 0 ? 0u : (uint32_t)count < TABLE ? (uint32_t)count : TABLE;
@@ -774,6 +853,7 @@ static struct {
     uint32_t pending[HW_IMAGES], npending;
     uint64_t copied_bytes, copies;
     uint32_t drawn_hw, drawn_soft, resets, softs;
+    uint32_t why_none, why_white, why_soft, why_full, why_recopy; /* cutblack2: the pictures asked for and refused, a frame each */
 } hw;
 
 static int hw_open(void)
@@ -895,15 +975,18 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
         memcpy(copy, entry, sizeof(copy)); /* one read of the uncached words */
         hd_image_plan(copy, TABLE * 4u, TABLE * 4u + hd.words, &plan);
         if (plan.kind == HD_IMAGE_NONE) {
+            ++hw.why_none;
             return 0;
         }
         if (plan.kind == HD_IMAGE_WHITE) {
             handles[id] = 0u;
             *handle = 0u;
             hw.answer[id] = 1;
+            ++hw.why_white;
             return 1;
         }
         if (hw.soft[id]) {
+            ++hw.why_soft;
             return 0;
         }
         im = hw.image_of[id] != 0u ? &hw.images[hw.image_of[id] - 1u] : NULL;
@@ -918,6 +1001,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             } else if (++im->recopies >= HW_RECOPY_LIMIT) {
                 hw.soft[id] = 1;
                 ++hw.softs;
+                ++hw.why_recopy;
                 return 0;
             } else if (!im->pending) {
                 memcpy(im->entry, copy, sizeof(copy));
@@ -935,6 +1019,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             uint64_t bytes;
             if (hw.count >= HW_IMAGES) {
                 hw.full = 1;
+                ++hw.why_full;
                 return 0;
             }
             hw_layout(&plan, &layout);
@@ -943,6 +1028,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             at = (hw.used + align - 1u) & ~(align - 1u);
             if ((uint64_t)at + bytes > hw.memory_size) {
                 hw.full = 1;
+                ++hw.why_full;
                 return 0;
             }
             im = &hw.images[hw.count];
@@ -1033,6 +1119,10 @@ void khdays_hd_nx_images_log(void)
                 "the software shader",
                 hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
                 (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets, hw.softs);
+    log_present("hd_hw_tex: pictures a frame asked for and not given an image (cutblack2), in 300 frames: no plan %u, not on the card (white) %u, "
+                "left to the software shader %u (of them newly after %u copies %u), no room %u",
+                hw.why_none, hw.why_white, hw.why_soft, (unsigned)HW_RECOPY_LIMIT, hw.why_recopy, hw.why_full);
+    hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_full = 0u;
     hw.copies = 0u;
     hw.copied_bytes = 0u;
     hw.drawn_hw = 0u;

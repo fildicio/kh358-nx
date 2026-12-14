@@ -24,6 +24,11 @@
                                   * middle's column) is, below it: KH2's mission countdown under Days's */
 #define KES_BY_MIDDLE 0x800u    /* on one screen, placed as the piece holding its middle is, not its bottom corner: an
                                   * image whose edges grow as it plays (KH2's mission timer and counters) */
+#define KES_BLOCKY 0x1000u /* BLOCKY (13 Dec, after sonofskywalker3/khdays-358-android 6e083fce, MIT): its image is DS
+                            * pixels each made a square block of texels of one value (the HUD's pieces and sprites drawn
+                            * larger by the UI scale), drawn at the size it was made for (ui/elements.c takes it off
+                            * otherwise): on whole DS pixels each DS pixel falls on one block, so it is the same at
+                            * every place of the DS pixel and need not compose that pixel place by place */
 
 #define KE_X 1     /* float bits: its left edge, DS pixels (fractions allowed) */
 #define KE_Y 2     /* its top */

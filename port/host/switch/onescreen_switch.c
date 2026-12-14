@@ -607,7 +607,7 @@ static int hud_pieces(const KhdaysG3dList *list, int origin_x, int over_2d)
  * shown whole (lower_whole's card), a package whose engine A is the lower screen (p->upper), or no
  * pieces at all compose the whole screen as before. The guess path says "whole" outright (its
  * composition is not this frame's yet). */
-static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
+static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole, const KhdaysOneScreenDraw *one)
 {
     int n = 0;
     if (!whole && !lower_whole && p->upper == 0 && !p->situation.tutorial && !p->situation.movie &&
@@ -615,6 +615,11 @@ static void b_pieces_window(const KhdaysFramePackage *p, int columns, int whole)
         n = hud_pieces(&p->list3d, columns > W ? -((columns - W) / 2) : 0, 1);
     }
     khdays_compose2d_nx_b_pieces(hud_x0, hud_x1, hud_y0, hud_y1, hud_group, n, whole || n == 0);
+    /* gpu2d_shown (ONESCREEN): the window from the picture's own shapes -- what its pass reads of engine B,
+     * never the HUD pieces alone (the lower screen's own shapes read it too). Its call clears what the line
+     * above set, so it follows it */
+    khdays_compose2d_nx_b_shown(one != NULL ? one->shapes : NULL, one != NULL ? one->shape_count : 0, p->upper,
+                                whole || one == NULL, p->situation.tutorial || p->situation.movie);
 }
 
 /* The shapes of group "all": every polygon whose box's middle is in a shape's rectangle is placed
@@ -1321,12 +1326,21 @@ void khdays_onescreen_switch_flush(void)
 
 /* Makes the one picture's sources (`columns` x 192): the two split-composed from the package (the GPU's,
  * handed by stage_package when `submitted`; else the CPU's), the 3D rasterized at the same width, and
- * the pass's inputs. The pass itself is left pending. */
-static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns, int submitted)
+ * the pass's inputs. The pass itself is left pending. gpu2d_slice: 1 returned when the picture is held
+ * (a half-composed 2D in flight: the last complete picture stays shown, no job, no pass). */
+static int compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one, int columns, int submitted)
 {
     const int upper = p->upper;
     const uint32_t *desc_upper = p->desc2d[upper], *desc_lower = p->desc2d[upper ^ 1];
     const int has3d = (p->wants & KHDAYS_WANT_3D) && p->info[0].is3d && one->hide3d_all == 0;
+    if (khdays_compose2d_nx_slice_hold()) {
+        /* TAIL2D's gpu2d_slice: the picture held -- a half-updated picture is never made (the machine's
+         * ghost lesson). The band's dispatch is waited (the next submit rewrites what it reads) */
+        if (submitted) {
+            khdays_compose2d_nx_wait(split[0], split[1]);
+        }
+        return 1;
+    }
 
     package_pages(p);
     split_upper = upper;
@@ -1371,6 +1385,7 @@ static void compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDr
     job.frame_colour = frame_colour(one->frame == (int)KOS_UPPER ? desc_upper : desc_lower, p->io3d);
     pass_shapes = one->shapes;
     pass_keys = one->keys;
+    return 0;
 }
 
 /* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): each on its own core ---------------- */
@@ -1459,6 +1474,7 @@ static double tally_at(const double *v, int n, int p) /* p percent, the sorted v
     return v[i];
 }
 
+int khdays_gpu2d_sprites_window(void); /* compose2d_deko3d.c: SPRITES2D's window (0 off, 1 on, 2 ab off-turn, 3 ab on-turn) */
 static void tally_log(int group)
 {
     static const char *const name[2] = {"the composes ran", "reuse2d skipped a compose"};
@@ -1491,6 +1507,76 @@ static void tally_log(int group)
                 "picture med %.2f p95 %.2f, sum med %.2f p95 %.2f (means %.2f %.2f %.2f %.2f)",
                 name[group], n, med[0], p95[0], med[1], p95[1], med[2], p95[2], med[3], p95[3],
                 m[0], m[1], m[2], m[3]);
+    if (khdays_gpu2d_sprites_window() >= 2) { /* SPRITES2D's with/without time, the ab turns' windows */
+        log_present("gpu2d_sprites ab time: window %s (the turn at this tally), %s: gpu2d mean %.2f ms, sum mean %.2f ms "
+                    "over %d frames", khdays_gpu2d_sprites_window() == 3 ? "on" : "off", name[group], m[0], m[3], n);
+    }
+}
+
+/* SPIKES (13 Dec, the architect's): what makes the slow frames. GPU side (tally): a frame whose three passes sum
+ * over 40 ms, counted under the pass that took the most, the worst kept. Wall side (switch_frame): a gap over 50 ms
+ * between two game frames, counted as GPU-led (the last tallied frame's sum over 33 ms), at a scene change (the
+ * scene id moved in the last 30 frames), in a movie or the pause, or else CPU/other. One `spikes` line each 300
+ * frames; counted only. */
+static unsigned spk_gpu[3], spk_gpu_n, spk_frames;
+static double spk_gpu_worst[4], spk_last_sum;
+static unsigned spk_wall_n, spk_wall_gpu, spk_wall_scene, spk_wall_movie, spk_wall_cpu;
+static double spk_wall_worst, spk_wall_sum, spk_last_at;
+static int32_t spk_scene = -1;
+static unsigned spk_scene_age = 1000u;
+static void spikes_gpu(const double *out)
+{
+    spk_last_sum = out[3];
+    if (out[3] <= 40.0) {
+        return;
+    }
+    ++spk_gpu_n;
+    ++spk_gpu[out[0] >= out[1] && out[0] >= out[2] ? 0 : out[1] >= out[2] ? 1 : 2];
+    if (out[3] > spk_gpu_worst[3]) {
+        memcpy(spk_gpu_worst, out, sizeof(spk_gpu_worst));
+    }
+}
+static void spikes_frame(const KhdaysFramePackage *p)
+{
+    const double now = seconds_now();
+    if (p->situation.scene != spk_scene) {
+        spk_scene = p->situation.scene;
+        spk_scene_age = 0u;
+    } else if (spk_scene_age < 1000u) {
+        ++spk_scene_age;
+    }
+    if (spk_last_at > 0.0) {
+        const double gap = (now - spk_last_at) * 1000.0;
+        if (gap > 50.0) {
+            ++spk_wall_n;
+            spk_wall_sum += gap;
+            if (gap > spk_wall_worst) {
+                spk_wall_worst = gap;
+            }
+            if (spk_scene_age < 30u) {
+                ++spk_wall_scene;
+            } else if (p->situation.movie != 0 || p->situation.pause_mode != 0) {
+                ++spk_wall_movie;
+            } else if (spk_last_sum > 33.0) {
+                ++spk_wall_gpu;
+            } else {
+                ++spk_wall_cpu;
+            }
+        }
+    }
+    spk_last_at = now;
+    if (++spk_frames >= 300u) {
+        log_present("spikes: of 300 frames, GPU over 40 ms %u (2D-led %u, 3D-led %u, picture-led %u; worst 2D %.1f 3D %.1f "
+                    "picture %.1f = %.1f ms); wall gaps over 50 ms %u (mean %.0f, worst %.0f ms): GPU-led %u, scene change "
+                    "%u, movie/pause %u, CPU/other %u",
+                    spk_gpu_n, spk_gpu[0], spk_gpu[1], spk_gpu[2], spk_gpu_worst[0], spk_gpu_worst[1], spk_gpu_worst[2],
+                    spk_gpu_worst[3], spk_wall_n, spk_wall_n ? spk_wall_sum / spk_wall_n : 0.0, spk_wall_worst, spk_wall_gpu,
+                    spk_wall_scene, spk_wall_movie, spk_wall_cpu);
+        spk_frames = spk_gpu_n = spk_wall_n = spk_wall_gpu = spk_wall_scene = spk_wall_movie = spk_wall_cpu = 0u;
+        memset(spk_gpu, 0, sizeof(spk_gpu));
+        memset(spk_gpu_worst, 0, sizeof(spk_gpu_worst));
+        spk_wall_worst = spk_wall_sum = 0.0;
+    }
 }
 
 static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d3[2], const uint64_t pic[2])
@@ -1505,6 +1591,7 @@ static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d
     out[1] = (double)(d3[1] - d3[0]) / HD_GPU_TICKS_PER_MS;
     out[2] = (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     out[3] = out[0] + out[1] + out[2];
+    spikes_gpu(out); /* SPIKES: counted only */
     if (tl_tally_n[0] + tl_tally_n[1] >= TALLY) {
         log_present("gpu frame: 300 frames tallied (%d composes ran, %d reuse2d skipped), the two groups below",
                     tl_tally_n[0], tl_tally_n[1]);
@@ -1755,6 +1842,8 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     }
     HD_SPLIT(0);
     khdays_bench_frame();
+    void khdays_mem_tick(void); /* memory_switch.c: the mem: line every 5 minutes (step 0) */
+    khdays_mem_tick();
     hd_timeline_take(); /* the frame before's 2D and 3D: their fences waited (hd_settle) */
     if (!overlap) {
         hd_timeline(); /* and its picture's */
@@ -1771,13 +1860,24 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         HD_SPLIT(1);
     }
     khdays_compose2d_nx_text_next(text_apart() ? scale : 0);
-    b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
+    b_pieces_window(p, columns, 0, one); /* PARTIAL2D step 3: engine B's one-screen window */
     if (!khdays_compose2d_nx_submit(p, need, &current, scale2d)) {
         ++hd_fallbacks;
         return 0;
     }
     hd_unsettled_2d = 1;
     HD_SPLIT(3);
+    if (khdays_compose2d_nx_slice_hold()) {
+        /* TAIL2D's gpu2d_slice: a half-composed 2D is in flight -- the picture is held (the last
+         * complete one stays shown: never a half-updated one) until next frame's submit completes the
+         * slice. The band's dispatch is waited here (the next submit rewrites the fixed pool it reads)
+         * and the 3D raster and the present sit out: next frame redraws both */
+        const double at_hold = seconds_now();
+        khdays_compose2d_nx_wait(NULL, NULL); /* (hd_frame's `split` is its timing variable, not the CPU's two sources) */
+        hd_unsettled_2d = 0;
+        hd_wait_2d_ms += seconds_now() - at_hold;
+        return 1;
+    }
     if (has3d) {
         KhdaysG3dList placed;
         khdays_raster3d_nx_unfinished(1);
@@ -1994,6 +2094,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     const int pipelined = khdays_switch_settings()->hd_pipeline && hd_on();
     double prepare_at;
     ++tl_window_frame;
+    spikes_frame(p); /* SPIKES: counted only */
     frame_interp_note(p); /* job 3, data only: pair this frame's list3d with the last, on every present path
                            * (the HD picture path never stages a package, so this is the one place that sees
                            * every game frame) */
@@ -2031,7 +2132,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         hd_settle(); /* the flush's pass (below) */
     }
     if (pending && khdays_switch_settings()->gpu2d && !hd_on() && khdays_onescreen_makes_picture(p)) {
-        b_pieces_window(p, columns, 1); /* the guess's composition is not this frame's: whole as before */
+        b_pieces_window(p, columns, 1, NULL); /* the guess's composition is not this frame's: whole as before */
         submitted = stage_package(p, engines_read(&draw, p->upper)); /* the last composition's guess */
         staged = 1;
         early_3d(p, columns);
@@ -2045,6 +2146,7 @@ static void switch_frame(const KhdaysFramePackage *p)
     }
     prepare_at = seconds_now();
     khdays_onescreen_prepare(p, columns, &composition, &draw);
+    draw.no_quads = p->situation.tutorial || p->situation.movie; /* PICRASTER: these scenes keep today's pass */
     hd_split_ms[8] += seconds_now() - prepare_at;
     /* the HUD's place on this frame's picture: the composition's 3D shapes, and the package's own
      * native 3D sequence images (a placed image's anchor is its box) */
@@ -2073,10 +2175,13 @@ static void switch_frame(const KhdaysFramePackage *p)
         }
         hd_settle(); /* (hd_pipeline's: not yet, when hd_frame was not tried) */
         if (!staged) {
-            b_pieces_window(p, columns, 0); /* PARTIAL2D step 3: engine B's one-screen window */
+            b_pieces_window(p, columns, 0, &draw); /* PARTIAL2D step 3: engine B's one-screen window */
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
         }
-        compose_picture(p, &draw, columns, submitted);
+        if (compose_picture(p, &draw, columns, submitted)) {
+            one_made = 1;
+            return; /* gpu2d_slice: the picture held -- the last complete one stays shown */
+        }
         one_made = 1;
         pending = 1;
         if (!khdays_switch_settings()->gpu2d || hd_on()) {

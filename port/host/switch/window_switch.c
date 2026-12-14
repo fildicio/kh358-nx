@@ -19,6 +19,7 @@
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/movies/movie_hd.h"
 #include "../../runtime/movies/scene_trace.h"
+#include "../../runtime/menus/savelist.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -327,6 +328,50 @@ static double seconds_now(void)
     return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;
 }
 
+/* HITCHSPLIT (13 Dec, the architect's): a gap over 50 ms between two composed frames on the window's thread,
+ * split by who held it: the window itself (the frame before's compose and present took the most of it: the GPU
+ * fences, the prepare) or the game (the window sat waiting for the next package: the game's thread was late --
+ * its logic, a file read, a scene's load). The game's own publish times say how late. One `hitch split` line
+ * each 300 composed frames; counted only. */
+static double hs_prev_cost, hs_prev_end, hs_last_at, hs_worst, hs_game_ms, hs_window_ms;
+static double hs_publish_prev, hs_publish_gap_worst;
+static unsigned hs_frames, hs_n, hs_window, hs_game, hs_game_slow;
+static void hitch_split(double now)
+{
+    if (hs_last_at > 0.0) {
+        const double gap = (now - hs_last_at) * 1000.0;
+        if (gap > 50.0) {
+            const double idle = hs_prev_end > 0.0 ? (now - hs_prev_end) * 1000.0 : 0.0;
+            ++hs_n;
+            if (gap > hs_worst) {
+                hs_worst = gap;
+            }
+            if (hs_prev_cost >= idle) {
+                ++hs_window;
+                hs_window_ms += hs_prev_cost;
+            } else {
+                ++hs_game;
+                hs_game_ms += idle;
+                if (hs_publish_gap_worst > 50.0) {
+                    ++hs_game_slow; /* the game's own frame interval over 50 ms since the last split */
+                }
+            }
+        }
+    }
+    hs_publish_gap_worst = 0.0;
+    hs_last_at = now;
+    if (++hs_frames >= 300u) {
+        log_present("hitch split: of 300 composed frames, %u gaps over 50 ms (worst %.0f ms): window-led %u (its own "
+                    "compose+present %.0f ms each), game-led %u (waiting %.0f ms each for the package; %u with the "
+                    "game's own frame over 50 ms)",
+                    hs_n, hs_worst, hs_window, hs_window ? hs_window_ms / hs_window : 0.0, hs_game,
+                    hs_game ? hs_game_ms / hs_game : 0.0, hs_game_slow);
+        hs_frames = hs_n = hs_window = hs_game = hs_game_slow = 0u;
+        hs_worst = hs_game_ms = hs_window_ms = 0.0;
+    }
+}
+
+
 /* The game's thread sampled between its waits (runtime/core/events.c): the scene it is in, the
  * alarm timer's IRQs, the movie's decoded and blitted frames, the card's reads -- this thread's
  * own heartbeat, printed whether or not a frame came, so a game stuck loading or a cutscene that
@@ -350,6 +395,7 @@ static void *log_committer(void *unused)
         nanosleep(&tenth, NULL);
         khdays_present_log_commit(0);
         khdays_switch_sys_cores_report();
+        khdays_switch_sys_census(khdays_input_game_frames()); /* CPU2: every 300 frames, beside the cpu: line */
     }
     return NULL;
 }
@@ -360,11 +406,13 @@ static void *log_committer(void *unused)
  * The game's thread is not waited for: one still in its frame loop ends the frame it is on in the
  * half second the log's last lines take to the card (a save is written whole, a file at a time:
  * one cut short leaves the old file), and a stalled one (events.c's stall) needs none. */
+void khdays_save_sync(void); /* runtime/core/savequeue.c */
 static void leave_when_asked(void)
 {
     struct timespec moment = {0, 500 * 1000 * 1000};
 
     log_present("window: the console asks to leave, the game's frame %u", khdays_input_game_frames());
+    khdays_save_sync(); /* HITCH_IO: a save still queued reaches the card first */
     nanosleep(&moment, NULL);
     khdays_present_log_commit(1); /* the card before hbmenu's */
     exit(0);
@@ -506,8 +554,11 @@ static void *window_thread(void *unused)
                 /* what one composed frame costs the window's thread: said with the beat */
                 const double at = seconds_now();
                 double cost;
+                hitch_split(at); /* HITCHSPLIT: counted only */
                 khdays_onescreen_switch_frame(package);
                 cost = (seconds_now() - at) * 1000.0;
+                hs_prev_cost = cost;
+                hs_prev_end = seconds_now();
                 ++composed;
                 composed_ms += cost;
                 if (cost > composed_worst) {
@@ -819,6 +870,9 @@ int khdays_host_graphics_flags(void)
     /* the mods' models and textures: only raster3d_deko3d.c draws them (gpu3d.c leaves a mod's model
      * out), so only while the one-screen picture's 3D is the GPU's */
     const KhdaysSwitchSettings *settings = khdays_switch_settings();
+    if (settings->dump_graphics) {
+        flags |= KHDAYS_HOST_DUMP_GRAPHICS; /* TEXDUMP: textures.c writes each named texture once */
+    }
     if (one_screen_on() && settings->hd_graphics && settings->gpu3d && !khdays_raster3d_nx_given_up()) {
         flags |= KHDAYS_HOST_HD_GRAPHICS;
     }
@@ -851,7 +905,16 @@ void khdays_host_frame_publish(KhdaysFramePackage *package)
     if (package != frame_packages[package_game]) {
         return;
     }
+    khdays_savelist_frame_done(); /* the view as this picture shows it (docs/ai-tasks/title-load-flash.md) */
     package_seq_of[package_game] = ++frame_seq; /* the number travels with the slot to the window */
+    {
+        /* HITCHSPLIT: the game's own frame interval (its thread), the worst since the window's last split */
+        const double now = seconds_now();
+        if (hs_publish_prev > 0.0 && (now - hs_publish_prev) * 1000.0 > hs_publish_gap_worst) {
+            hs_publish_gap_worst = (now - hs_publish_prev) * 1000.0;
+        }
+        hs_publish_prev = now;
+    }
     package_game = atomic_exchange(&package_mailbox, package_game | PACKAGE_FRESH) & 3;
     khdays_switch_sys_event_set(frame_ready);
 }

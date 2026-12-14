@@ -1,5 +1,6 @@
 /* Timed hardware events (events.h): VBlank, the alarm timer, the interrupts they raise, and the
  * game's waits, in which time runs forward to the next event. */
+#include "stall_parts.h"
 #include "events.h"
 #include "window.h"
 #include "files.h"
@@ -615,6 +616,24 @@ void khdays_runtime_wait_or(int (*stop)(void))
     wait_for_interrupt(stop);
 }
 
+/* STALLPARTS: the pieces' cycles since the game's thread last waited (any thread's: a load's PNG may decode on
+ * another), said with a stall and zeroed at each wait */
+static u64 stall_parts[KHDAYS_STALL_PARTS];
+unsigned long long khdays_stall_part_now(void)
+{
+    return khdays_clock_cycles();
+}
+void khdays_stall_part_add(int part, unsigned long long since)
+{
+    if (part >= 0 && part < KHDAYS_STALL_PARTS) {
+        __atomic_fetch_add(&stall_parts[part], (u64)(khdays_clock_cycles() - since), __ATOMIC_RELAXED);
+    }
+}
+static double stall_part_ms(int part)
+{
+    return __atomic_load_n(&stall_parts[part], __ATOMIC_RELAXED) * 1000.0 / KHDAYS_CLOCK_HZ;
+}
+
 #ifdef KHDAYS_SWITCH
 static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
 #endif
@@ -639,9 +658,11 @@ static void wait_for_interrupt(int (*stop)(void))
             memory.ullAvailPhys = 0;
         }
         khdays_files_log_reads();
-        khdays_log("stall: %.0f ms without a wait, scene %u, %llu MB of memory free",
+        khdays_log("stall: %.0f ms without a wait, scene %u, %llu MB of memory free; PNG decode %.1f ms, mod "
+                   "textures %.1f ms (PNG included), DS texture decode %.1f ms",
                    (enter - log_wait_end) * 1000.0 / KHDAYS_CLOCK_HZ, *(const volatile u32 *)KHDAYS_W(0x0204bdb0),
-                   (unsigned long long)(memory.ullAvailPhys >> 20));
+                   (unsigned long long)(memory.ullAvailPhys >> 20), stall_part_ms(KHDAYS_STALL_PNG),
+                   stall_part_ms(KHDAYS_STALL_MOD), stall_part_ms(KHDAYS_STALL_DSTEX));
     }
 #ifdef KHDAYS_SWITCH
     /* The same stall said on the SD whether or not a session log is wanted: the game's thread
@@ -651,10 +672,15 @@ static void wait_for_interrupt(int (*stop)(void))
     if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 &&
         enter - switch_stall_reported > 3ull * KHDAYS_CLOCK_HZ) {
         switch_stall_reported = enter;
-        log_present("game: %.0f ms without a wait, scene %u", (enter - log_wait_end) * 1000.0 / KHDAYS_CLOCK_HZ,
-                    *(const volatile u32 *)KHDAYS_W(0x0204bdb0));
+        log_present("game: %.0f ms without a wait, scene %u; of it PNG decode %.1f ms, mod textures %.1f ms (PNG "
+                    "included), DS texture decode %.1f ms, the rest the game's own (its loads' unpacking, set-up)",
+                    (enter - log_wait_end) * 1000.0 / KHDAYS_CLOCK_HZ, *(const volatile u32 *)KHDAYS_W(0x0204bdb0),
+                    stall_part_ms(KHDAYS_STALL_PNG), stall_part_ms(KHDAYS_STALL_MOD), stall_part_ms(KHDAYS_STALL_DSTEX));
     }
 #endif
+    for (int part = 0; part < KHDAYS_STALL_PARTS; ++part) { /* STALLPARTS: a new run starts */
+        __atomic_store_n(&stall_parts[part], 0ull, __ATOMIC_RELAXED);
+    }
     for (;;) {
         khdays_events_update();
         if (presented != vblank_count) {

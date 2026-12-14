@@ -60,6 +60,33 @@ if ! grep -q 'settings.pic_fast = 2' "$profile"; then
     fail=1
 fi
 
+# PICSLIM: pic_slim_anim = ab follows the same lesson (the turn gate, the just-ran label, the parse).
+if ! printf '%s\n' "$gate" | grep -q 'pic_slim_anim == 2'; then
+    echo "pic_ab_check.sh: FAIL -- pic_slim_anim == 2 is not in the ++lever_turn gate (its ab lever would never turn)"
+    fail=1
+fi
+if ! grep -q 'khdays_pic_fast_ab_says(khdays_switch_pic_slim_anim_on())' "$compose"; then
+    echo "pic_ab_check.sh: FAIL -- the pic_slim_anim ab line does not label from the flipped turn (the inversion of it)"
+    fail=1
+fi
+sanim=$(grep -n 'khdays_onescreen_nx_sanim_log' "$compose" | head -1 | cut -d: -f1)
+if [ -z "$sanim" ] || [ "$sanim" -le "$flip" ]; then
+    echo "pic_ab_check.sh: FAIL -- the pic_slim_anim ab line does not print AFTER the flip (the label would name the wrong window)"
+    fail=1
+fi
+if ! grep -q 'khdays_pic_rest_full_anim' "$screen"; then
+    echo "pic_ab_check.sh: FAIL -- the picture's routing does not use pic_slim_anim's rule (khdays_pic_rest_full_anim)"
+    fail=1
+fi
+if ! grep -q 'khdays_pic_slim_anim_active(khdays_switch_settings()->pic_slim_anim, khdays_switch_pic_slim_anim_on())' "$screen"; then
+    echo "pic_ab_check.sh: FAIL -- the picture's routing no longer reads the lever turn (khdays_switch_pic_slim_anim_on)"
+    fail=1
+fi
+if ! grep -q 'settings.pic_slim_anim = 2' "$profile"; then
+    echo "pic_ab_check.sh: FAIL -- settings.ini's pic_slim_anim = ab is not parsed"
+    fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi

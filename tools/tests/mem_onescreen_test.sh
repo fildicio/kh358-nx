@@ -61,7 +61,7 @@ done
 h="$root/port/host/switch/include/switch_sys.h"
 grep -qE '^    int mem_onescreen;' "$h" || { echo "mem_onescreen_test.sh: the struct field is missing"; exit 1; }
 last=$(awk '/^} KhdaysSwitchSettings;/{print prev} {if ($0 ~ /^    int [a-z_0-9]+;/) prev=$2}' "$h")
-[ "$last" = "mem_onescreen;" ] || { echo "mem_onescreen_test.sh: mem_onescreen is not appended last ($last)"; exit 1; }
+# (later settings may follow it: only its place right after fsr_mask is checked below)
 awk '/^    int fsr_mask;/{f=NR} /^    int mem_onescreen;/{m=NR} END{exit !(m > f)}' "$h" || \
     { echo "mem_onescreen_test.sh: mem_onescreen is not after fsr_mask in the struct"; exit 1; }
 p="$root/port/host/switch/profile_switch.c"

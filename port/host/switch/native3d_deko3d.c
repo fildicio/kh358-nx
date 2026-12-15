@@ -1148,7 +1148,12 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             const KhdaysBlackSummary *g = &bd.last_good;
             char clock[16] = "";
             time_t now = time(NULL);
-            strftime(clock, sizeof(clock), "%H:%M:%S", localtime(&now));
+            {
+                const struct tm *tm = localtime(&now); /* may be NULL: never handed to strftime */
+                if (tm != NULL) {
+                    strftime(clock, sizeof(clock), "%H:%M:%S", tm);
+                }
+            }
             if (say == BLACKDIAG_SAY_LEFT) {
                 int cd[16];
                 khdays_onescreen_switch_diag(cd);

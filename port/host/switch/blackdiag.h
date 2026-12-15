@@ -80,13 +80,21 @@ static inline void khdays_blackdiag_summarise(const KhdaysG3dList *list, KhdaysB
     *s = (KhdaysBlackSummary){0};
     s->box[0] = s->box[1] = s->zrange[0] = 1e9f;
     s->box[2] = s->box[3] = s->zrange[1] = -1e9f;
+    if (list == 0 || (list->npolys > 0 && list->polys == 0)) {
+        return; /* nothing safe to read */
+    }
     s->polys = list->npolys;
     s->npre = list->npre;
     s->beyond_ds = list->beyond_ds;
     s->flushes = list->flushes;
     for (int i = 0; i < list->npolys; ++i) {
         const KhdaysG3dPolygon *q = &list->polys[i];
-        const KhdaysG3dVertex *v = q->count > 0 ? &list->verts[q->first] : 0;
+        /* 15 Dec crash (a skipped cutscene): read a vertex only when the list really holds it -- GPU-skinned
+         * polygons have no CPU rows, and a list may come with no vertex array at all */
+        const KhdaysG3dVertex *v = (list->verts != 0 && !(q->flags & KHDAYS_G3D_SKINNED) && q->count > 0 &&
+                                    q->first >= 0 && q->first < list->nverts)
+                                       ? &list->verts[q->first]
+                                       : 0;
         if (q->flags & (KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED)) {
             ++s->mods;
             s->skinned += (q->flags & KHDAYS_G3D_SKINNED) != 0;

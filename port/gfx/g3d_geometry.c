@@ -1892,6 +1892,9 @@ int khdays_g3d_pre_count(void)
 void khdays_g3d_model_note(const char *name, int meshes, int left_out, int polys)
 {
     int at = -1, oldest = 0;
+    if (name == NULL) {
+        name = "?"; /* a model with no name: still noted, never dereferenced */
+    }
     for (int i = 0; i < MODEL_NOTES; ++i) {
         if (model_notes[i].name[0] != 0 && strncmp(model_notes[i].name, name, sizeof(model_notes[i].name) - 1) == 0) {
             at = i;

@@ -38,6 +38,7 @@ static void make(KhdaysG3dList *l, int mods, int ds, float rgb, int *poly_mem)
         v[i].z = 0.5f;
     }
     l->npolys = mods + ds;
+    l->nverts = mods + ds;
     l->polys = p;
     l->verts = v;
 }
@@ -61,12 +62,27 @@ int main(void)
     KhdaysBlackDiag d;
     KhdaysBlackSummary s;
     unsigned said = 0, again = 0, i;
+    {
+        /* 15 Dec crash (a skipped cutscene): a list with no vertex array, and one whose polygons point past
+         * its vertices, are summarised without reading them */
+        KhdaysG3dList l;
+        make(&l, 100, 50, 40.0f, NULL);
+        KhdaysG3dVertex *keep = l.verts;
+        l.verts = NULL;
+        khdays_blackdiag_summarise(&l, &s);
+        l.verts = keep;
+        l.nverts = 10; /* polygons 10.. point past it */
+        khdays_blackdiag_summarise(&l, &s);
+        khdays_blackdiag_summarise(NULL, &s);
+        free(l.polys);
+        free(l.verts);
+    }
     memset(&d, 0, sizeof(d));
     /* a normal battle list (3860 mods + 450 game's polygons, lit): silent, and remembered as the good one */
     for (i = 0; i < 500; ++i) CHECK(feed(&d, 3860, 450, 40.0f, &s) == BLACKDIAG_SAY_NO);
     CHECK(s.reason == BLACKDIAG_NONE && s.ds == 450 && s.mods == 3860 && s.skinned == 12);
     /* the placement: all inside; one off the screen and one behind the far plane are not */
-    CHECK(s.mods_inside == 3860 && s.box[0] == 100.0f && s.box[2] == 149.0f && s.zrange[1] == 0.5f);
+    CHECK(s.mods_inside == 3848 /* the 12 GPU-skinned have no CPU rows: not read */ && s.box[0] == 100.0f && s.box[2] == 149.0f && s.zrange[1] == 0.5f);
     {
         KhdaysBlackSummary t = {0};
         khdays_blackdiag_place(&t, -5.0f, 10.0f, 0.0f);

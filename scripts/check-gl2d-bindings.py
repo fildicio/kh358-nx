@@ -61,6 +61,15 @@ CONTRACT = {
         ("comp", "image", 5): "spr_colour", ("comp", "image", 6): "spr_meta",
         ("comp", "image", 7): "el_fold",
     },
+    # RASTER2DPROBE (STUDY-2D-RASTER's step 1): the slim tile shader's micro-benchmark pair,
+    # bound by raster2d_probe.c (its own emitter: PROBE_CALL_SITES below pins what it binds).
+    "raster2d_probe.vert.glsl": {
+        ("vert", "ubo", 0): "the constants page (BindUniformBuffer Vertex 0, raster2d_probe.c)",
+    },
+    "raster2d_probe.frag.glsl": {
+        ("frag", "ssbo", 0): "the synthetic tile sheet (BindStorageBuffer Fragment 0)",
+        ("frag", "ssbo", 1): "the synthetic palette (BindStorageBuffer Fragment 1)",
+    },
 }
 
 # The emitter's call sites the contract is built on: if any of these patterns disappears from
@@ -335,6 +344,38 @@ def audit_fixed_pool(name):
     return problems
 
 
+# ---- RASTER2DPROBE (STUDY-2D-RASTER's step 1): the slim tile pair against raster2d_probe.c ----
+# The probe's own emitter: what it binds where, and the section-5 wiring the draw lives or dies
+# by (cull off explicit). Same discipline as the piece family: the two sides have no
+# compiler-checked link, and a mismatch draws nothing while timing "0 ns per fragment".
+PROBE_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_probe.c")
+PROBE_CALL_SITES = [
+    (r"dkCmdBufBindUniformBuffer\(r2p\.cmdbuf, DkStage_Vertex, 0, r2p\.uni_addr, UNIFORMS\)",
+     "the vertex constants page (Vertex slot 0)"),
+    (r"dkCmdBufBindStorageBuffer\(r2p\.cmdbuf, DkStage_Fragment, 0, r2p\.sheet_addr, SHEET_BYTES\)",
+     "the synthetic tile sheet (Fragment slot 0)"),
+    (r"dkCmdBufBindStorageBuffer\(r2p\.cmdbuf, DkStage_Fragment, 1, r2p\.pal_addr, PAL_BYTES\)",
+     "the synthetic palette (Fragment slot 1)"),
+    (r"dkCmdBufBindVtxBuffer\(r2p\.cmdbuf, 1, r2p\.rec_addr, INSTANCES \* 4u \* 4u\)",
+     "the instance records' vertex buffer (divisor 1 -- never gl_InstanceID, the CB1 rule)"),
+    (r"raster\.cullMode = DkFace_None",
+     "cull explicitly off (STUDY section 5: the winding is unknown, culling eats the draw)"),
+    (r"memset\(&depth, 0, sizeof\(depth\)\)",
+     "no depth target: the zeroed depth state (the defaults' test would fail everything)"),
+]
+
+
+def audit_probe_host():
+    problems = []
+    with open(PROBE_HOST, "r", encoding="utf-8") as f:
+        host = f.read()
+    for pattern, what in PROBE_CALL_SITES:
+        if not re.search(pattern, host):
+            problems.append("raster2d_probe.c: the call for %s is GONE (pattern %r) -- the contract is "
+                            "stale; update PROBE_CALL_SITES or restore the call" % (what, pattern))
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shaders", default=SHADERS)
@@ -376,6 +417,9 @@ def main():
             if not re.search(pattern, host):
                 problems.append("onescreen_deko3d.c: the call for %s is GONE (pattern %r) -- the contract is "
                                 "stale; update PIECE_CALL_SITES or restore the call" % (what, pattern))
+
+    if want("raster2d_probe.vert.glsl") or want("raster2d_probe.frag.glsl"):
+        problems += audit_probe_host()
 
     if args.only is None or any(n in CONTRACT for n in args.only):
         with open(args.emitter, "r", encoding="utf-8") as f:

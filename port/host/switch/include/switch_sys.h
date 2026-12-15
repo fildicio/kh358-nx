@@ -544,6 +544,13 @@ typedef struct {
                              layout, the lower screen's 2D compose and picture shapes skipped (ui/situation.c
                              khdays_situation_mem_onescreen, port_days.txt's mem-onescreen sections); the log's
                              mem_onescreen line says when it engages and why; 1: on; 0: as before (both screens) */
+    int raster2d_probe;  /* RASTER2DPROBE (STUDY-2D-RASTER's step 1): once every 300 frames the slim tile
+                             shader is micro-benchmarked on the real GPU -- ~2M fragments of instanced 8x8
+                             tile quads (map decode in the vertex stage, an indexed-texel + palette lookup
+                             in the fragment, synthetic DS-shaped data) into a THROWAWAY target nothing
+                             reads, bracketed by GPU timestamps read a frame later; the log's raster2d probe
+                             line: fragments, ms, ns per fragment (pass if <= 3 ns). It never touches the
+                             displayed picture and never holds a frame; 1: on; 0: as before (no probe) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

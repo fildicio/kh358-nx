@@ -69,6 +69,12 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
                           uint32_t *code_at);
 void log_present(const char *format, ...);
 const DkShader *khdays_compose2d_quad_shader(int frag); /* gl2d_switch.c reads it: the proven pair */
+/* RASTER2DPROBE (raster2d_probe.c): the slim tile shader's micro-benchmark -- its own list after
+ * the fence signal, its stamps read at the wait (never a CPU wait in the frame's path) */
+void khdays_raster2d_probe_record(DkDevice device, DkQueue queue, DkGpuAddr desc_set,
+                                  uint32_t desc_count, DkGpuAddr smp_set, uint32_t smp_count,
+                                  uint32_t vp_w, uint32_t vp_h);
+void khdays_raster2d_probe_collect(void);
 
 #define W 256
 #define H 192
@@ -2882,6 +2888,12 @@ static void gpu2d_scroll_prepare(const KhdaysFramePackage *p, int e, uint32_t de
  * layers taken + the refusals = the layers the engines showed. */
 static uint32_t r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_KINDS];
 
+/* RASTER2D step 0's census (raster2d.h): the hard features' use per engine, counted every frame
+ * whatever gpu2d_raster is set to, printed as the `raster2d census:` line every 300 composes;
+ * r2c_ticks its own CPU cost (19.2 MHz system ticks, armGetSystemTick) so the log can show it */
+static KhdaysRaster2dCensus r2c[2];
+static uint64_t r2c_ticks;
+
 int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsigned *current, int scale)
 {
     uint8_t *fixed;
@@ -2997,6 +3009,14 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             for (int i = 0; i < KHR2D_REF_KINDS; ++i) {
                 r2d_refused[i] += (uint32_t)r2_why[i];
             }
+        }
+        /* RASTER2D step 0's census (STUDY-2D-RASTER): the features' real use per engine, counted
+         * whatever gpu2d_raster is set to -- cheap CPU counting of the words already built (its
+         * cost measured here on every frame, shown in the census line) */
+        {
+            const uint64_t r2c_was = armGetSystemTick();
+            khdays_raster2d_census((const uint32_t *)built, (const uint32_t *)(built + DESC_BYTES), &r2c[e]);
+            r2c_ticks += armGetSystemTick() - r2c_was;
         }
         /* reuse2d off is the "if in doubt, compose" mode: even a matching image is composed again (a stale
          * HUD is worse than a slow frame). On (the default) a matching image is reused and its compose skipped. */
@@ -4395,6 +4415,15 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
+    /* RASTER2DPROBE (settings.ini raster2d_probe): the slim tile shader's micro-benchmark, its
+     * OWN list on this queue, submitted after the fence signal -- the frame's wait never covers
+     * it (STUDY-2D-RASTER's step 1: never hold the frame). Its tail resumes this compose's own
+     * descriptor sets and viewport (persistent state), so the next list starts as before. */
+    if (khdays_switch_settings()->raster2d_probe) {
+        khdays_raster2d_probe_record(nx.device, nx.queue, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u,
+                                     fixed_gpu + AT_SAMPLERS, 1u, (uint32_t)(W * scale),
+                                     (uint32_t)(H * scale));
+    }
     return 1;
 }
 
@@ -4849,6 +4878,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         queue_died(); /* a fault's queue: the fence deko3d released is not the GPU's work finished */
         return 0;
     }
+    /* RASTER2DPROBE: the probe's stamps, read here a frame or more after its list ran -- no CPU
+     * wait for them ever (a not-yet-written pair is simply read again at the next wait) */
+    if (khdays_switch_settings()->raster2d_probe) {
+        khdays_raster2d_probe_collect();
+    }
     if (census_slot >= 0) {
         const int at = census_slot;
         uint8_t *const base = (uint8_t *)dkMemBlockGetCpuAddr(census);
@@ -5241,6 +5275,29 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         r2d_refused[KHR2D_REF_SPRITE], r2d_refused[KHR2D_REF_HD], r2d_refused[KHR2D_REF_OTHER]);
             r2d_frames = r2d_taken = 0u;
             memset(r2d_refused, 0, sizeof(r2d_refused));
+            /* RASTER2D step 0's census (STUDY-2D-RASTER's own line): what the real frames use of the
+             * design's hard features, per engine, whatever gpu2d_raster is set to -- and its own CPU
+             * cost (19.2 MHz system ticks, both engines' counts summed, one window's mean a frame) */
+            log_present("raster2d census: engine A: affine layers %u, bitmap layers %u, mode-1 sprites %u, "
+                        "mode-2 sprites %u, blend-chain frames %u, 3d-blend frames %u, WIN0 frames %u, WIN1 frames %u, "
+                        "OBJWIN frames %u, mosaic frames %u, elements by slot (bg0 %u bg1 %u bg2 %u bg3 %u "
+                        "spr0 %u spr1 %u spr2 %u spr3 %u); engine B: affine layers %u, bitmap layers %u, "
+                        "mode-1 sprites %u, mode-2 sprites %u, blend-chain frames %u, 3d-blend frames %u, WIN0 frames %u, "
+                        "WIN1 frames %u, OBJWIN frames %u, mosaic frames %u, elements by slot (bg0 %u "
+                        "bg1 %u bg2 %u bg3 %u spr0 %u spr1 %u spr2 %u spr3 %u); census cost %.1f us a frame",
+                        r2c[0].affine, r2c[0].bitmap, r2c[0].spr_mode1, r2c[0].spr_mode2, r2c[0].chain,
+                        r2c[0].blend3d,
+                        r2c[0].windows[0], r2c[0].windows[1], r2c[0].windows[2], r2c[0].mosaic,
+                        r2c[0].elements[0], r2c[0].elements[1], r2c[0].elements[2], r2c[0].elements[3],
+                        r2c[0].elements[4], r2c[0].elements[5], r2c[0].elements[6], r2c[0].elements[7],
+                        r2c[1].affine, r2c[1].bitmap, r2c[1].spr_mode1, r2c[1].spr_mode2, r2c[1].chain,
+                        r2c[1].blend3d,
+                        r2c[1].windows[0], r2c[1].windows[1], r2c[1].windows[2], r2c[1].mosaic,
+                        r2c[1].elements[0], r2c[1].elements[1], r2c[1].elements[2], r2c[1].elements[3],
+                        r2c[1].elements[4], r2c[1].elements[5], r2c[1].elements[6], r2c[1].elements[7],
+                        r2c[0].frames != 0u ? (double)r2c_ticks / 19.2 / (double)r2c[0].frames : 0.0);
+            memset(r2c, 0, sizeof(r2c));
+            r2c_ticks = 0u;
             /* LAYERCACHE census (layer_census): how much of each compose a per-layer cache could reuse */
             log_present("layer census: %u composes, layers shown %u: still %u (%.0f%%), own words held %u (%.0f%%); "
                         "sprites still %u (%.0f%%); elements on %u, still %u (%.0f%%)",

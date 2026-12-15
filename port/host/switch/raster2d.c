@@ -9,6 +9,7 @@
 #include "raster2d.h"
 
 #include "../../gfx/frame.h"
+#include "../../gfx/elements.h" /* the census's element slots (KE_SLOT's KES_*) */
 
 /* One layer's own first failing test, in the census line's own order (blend, mosaic,
  * sprite-priority, other), or -1 when every test passes. The frame-wide tests (elements, window,
@@ -95,4 +96,71 @@ int khdays_raster2d_layers(const uint32_t *desc, int out_layers[4], int refused[
         }
     }
     return taken;
+}
+
+/* RASTER2D step 0's census (raster2d.h): the hard features' real use counted per engine frame --
+ * the description words are already on the CPU here, so this is a few hundred adds (the test's
+ * timing: well under the 0.1 ms a frame that would gate it), and it runs whatever gpu2d_raster
+ * is set to. Each counter fires for its own feature and nothing else (raster2d_probe_test.c
+ * proves each on synthetic states). */
+void khdays_raster2d_census(const uint32_t *desc, const uint32_t *records, KhdaysRaster2dCensus *c)
+{
+    const uint32_t flags = desc[KD_FLAGS], blend = desc[KD_BLEND];
+    int layer_mosaic = 0;
+
+    ++c->frames;
+    for (uint32_t b = 0; b < 4u; ++b) {
+        const uint32_t kind = desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND];
+        if (((flags >> (KDF_BG_ON_SHIFT + b)) & 1u) == 0u || (kind & 0xffu) == KDK_NONE) {
+            continue; /* shows nothing: no feature of it to count */
+        }
+        switch (kind & 0xffu) {
+        case KDK_AFFINE:
+        case KDK_AFFINE_EXT:
+            ++c->affine;
+            break;
+        case KDK_BITMAP256:
+        case KDK_BITMAP_DIRECT:
+        case KDK_LARGE_BITMAP:
+            ++c->bitmap;
+            break;
+        default:
+            break;
+        }
+        layer_mosaic |= (kind & KDL_MOSAIC) != 0u;
+    }
+    if ((flags & KDF_OBJ_ON) != 0u) {
+        for (uint32_t i = 0; i < 128u; ++i) {
+            const uint32_t size = desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE];
+            if ((size & KDS_SHOWN) == 0u) {
+                continue;
+            }
+            if (((size >> KDS_MODE_SHIFT) & 3u) == 1u) {
+                ++c->spr_mode1;
+            } else if (((size >> KDS_MODE_SHIFT) & 3u) == 2u) {
+                ++c->spr_mode2;
+            }
+        }
+    }
+    /* the 3-deep chain (section 2's fallback 1): the effect on, and a class that is both a first
+     * and a second target -- a blended pixel whose layer1 is itself blended by a layer under it */
+    if (((blend >> 16) & 3u) != 0u && ((blend & 0x3fu) & ((blend >> 8) & 0x3fu)) != 0u) {
+        ++c->chain;
+    }
+    /* the 3D layer's own blend frames (BLDCNT's bit 0 of either set is BG0, the 3D's layer) */
+    if ((flags & KDF_BG0_IS_3D) != 0u && ((blend >> 16) & 3u) != 0u &&
+        (((blend & 0x3fu) | ((blend >> 8) & 0x3fu)) & 1u) != 0u) {
+        ++c->blend3d;
+    }
+    for (uint32_t w = 0; w < 3u; ++w) {
+        c->windows[w] += (flags >> (KDF_WIN_ON_SHIFT + w)) & 1u;
+    }
+    if (desc[KD_MOSAIC] != 0u && layer_mosaic) {
+        ++c->mosaic; /* the register set AND a shown layer asking for it */
+    }
+    for (uint32_t e = 0; e < desc[KD_ELEMENTS]; ++e) {
+        const uint32_t slot = records[e * KE_WORDS + KE_SLOT];
+        const uint32_t at = (slot & KES_SPRITES) != 0u ? 4u + (slot & KES_NUMBER_MASK) : (slot & KES_NUMBER_MASK);
+        ++c->elements[at];
+    }
 }

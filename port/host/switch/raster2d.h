@@ -52,6 +52,41 @@ enum KhdaysRaster2dRef {
  * This is quad_kind's own proof (compose2d_deko3d.c) read for a whole layer instead of an element. */
 int khdays_raster2d_layers(const uint32_t *desc, int out_layers[4], int refused[KHR2D_REF_KINDS]);
 
+/* RASTER2D step 0's census (STUDY-2D-RASTER section 4's "add a counter first"): what the real
+ * frames actually use of the hard features the single-target raster design must cover -- counted
+ * per 300-frame window PER ENGINE (the caller keeps one of these each), whatever gpu2d_raster is
+ * set to (cheap CPU counting of the description words, no GPU work). One `raster2d census:` log
+ * line a window (compose2d_deko3d.c) prints them. Counters:
+ *  - affine / bitmap: the shown BG layers of those kinds (KDK_AFFINE[_EXT] / KDK_BITMAP*),
+ *  - spr_mode1 / spr_mode2: the SHOWN sprites in the DS's mode 1 (semi-transparent) and mode 2
+ *    (the OBJ window's sprites),
+ *  - chain: FRAMES whose blend effect (KD_BLEND's mode) has a first-target and a second-target
+ *    set that OVERLAP -- the 3-deep-chain case (a blended pixel under a blended layer) the
+ *    painter's-order raster cannot express (section 2's fallback 1),
+ *  - blend3d: FRAMES where the 3D layer (KDF_BG0_IS_3D) is itself a blend target -- the 3D
+ *    under or through a blend (step 0's "3D-blend frames"),
+ *  - windows[3]: FRAMES with WIN0, WIN1 or the sprite window enabled (KDF_WIN_ON_SHIFT's bits),
+ *  - mosaic: FRAMES with the mosaic register set (KD_MOSAIC) AND a shown layer asking for it
+ *    (KDL_MOSAIC) -- the only way a mosaic can show,
+ *  - elements[8]: the ELEMENTS by slot (elements.h's KE_SLOT): BG 0-3, then the sprites'
+ *    priorities 0-3 (KES_SPRITES).
+ * `records' is the engine's element records (KE_WORDS words each, count desc[KD_ELEMENTS], as
+ * compose2d_deko3d.c's built + DESC_BYTES); pass any pointer when the count is 0. */
+typedef struct KhdaysRaster2dCensus {
+    uint32_t frames;
+    uint32_t affine;
+    uint32_t bitmap;
+    uint32_t spr_mode1;
+    uint32_t spr_mode2;
+    uint32_t chain;
+    uint32_t blend3d;
+    uint32_t windows[3];
+    uint32_t mosaic;
+    uint32_t elements[8];
+} KhdaysRaster2dCensus;
+
+void khdays_raster2d_census(const uint32_t *desc, const uint32_t *records, KhdaysRaster2dCensus *c);
+
 /* The raster fragment's texel at the engine's DS dot (x, row): compose.h's kd_text algebra without
  * its left-out cell and mosaic branches (khdays_raster2d_layers refuses the frames those can fire
  * in), WITH its kd_hd replaced tile (PLAN2's correction: the fragment samples the HD replacement

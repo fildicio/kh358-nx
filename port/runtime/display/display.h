@@ -16,6 +16,10 @@ void khdays_display_mark(void);
 
 /* VBlank begins: the frame just drawn, from the state the game left for it. */
 void khdays_display_vblank(u32 frame);
+/* Engine A's screen at this VBlank into the swap history (khdays_display_vblank does it itself); and
+ * whether it swapped in the last 8 VBlanks (roxas_only.h). */
+void khdays_display_note_swap(void);
+int khdays_display_engine_alternating(void);
 
 /* Moves by one with each new 3D picture shown (the game's SwapBuffers): how many the player saw in a
  * time. */

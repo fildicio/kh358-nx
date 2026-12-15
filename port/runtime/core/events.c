@@ -13,6 +13,7 @@
 #include "phases.h"
 #include "waits.h"
 #include "../../ui/elements.h"
+#include "../../ui/situation.h" /* KHDAYS_ST_MEM_ONESCREEN */
 #include "../movies/video.h"
 #include "../mods/tiles2d.h"
 #include "../net/net_session.h"
@@ -23,6 +24,7 @@
 
 #ifdef KHDAYS_SWITCH
 #include "../../host/switch/frameskip.h" /* the frame_skip lever's decision (pure C) */
+#include "../../host/switch/roxas_only.h" /* mem_roxas_only: which memories VBlank pictures are captured (pure C) */
 #include "../../host/switch/arm7_fast.h" /* arm7_fast_reply's decision and counts (pure C) */
 #endif
 
@@ -61,6 +63,12 @@ int khdays_switch_frame_skip(void);
 int khdays_switch_frame_skip_max(void);
 int khdays_host_frame_in_flight(void);
 static KhdaysFrameSkip switch_frameskip;
+/* mem_roxas_only (roxas_only.h): settings are profile_switch.c's, the engaged state the window's
+ * (onescreen.c, KHDAYS_ST_MEM_ONESCREEN as a bit mask of the states). */
+int khdays_switch_mem_roxas_only(void);
+unsigned khdays_onescreen_states(void);
+#define KHDAYS_ROXAS_ONLY_MAX_RUN 4u /* Sora's pictures dropped in a row, at most */
+static KhdaysRoxasOnly switch_roxas_only;
 /* arm7_fast_reply (port/host/switch/arm7_fast.h): the sound command lists run in the driver at
  * once instead of at its periodic tick. The settings are profile_switch.c's; the resolved lever
  * is set at every VBlank (below) for snd7_command.c to read. */
@@ -220,8 +228,29 @@ void khdays_events_update(void)
         /* frame_skip: the step goes on whatever the picture costs -- while the frame before is still being
          * drawn or presented this step's picture is dropped (the next capture shows its state too). Off
          * (or ab's off turn) drops only a late VBlank's picture, as ever. */
-        take = !khdays_frameskip_step(&switch_frameskip, khdays_switch_frame_skip(), (vblank_count / 300u) & 1u,
-                                      khdays_host_frame_in_flight(), !take, khdays_switch_frame_skip_max());
+        const int late = !take;
+        const int fs_drop = khdays_frameskip_step(&switch_frameskip, khdays_switch_frame_skip(),
+                                                  (vblank_count / 300u) & 1u, khdays_host_frame_in_flight(), late,
+                                                  khdays_switch_frame_skip_max());
+        take = !fs_drop;
+        {
+            /* mem_roxas_only: in the memories (mem_onescreen engaged, engine A alternating) Sora's turns are
+             * never captured and Roxas's never dropped for load (roxas_only.h). The swap history is fed from
+             * here for the pictures not captured, so the situation still sees the alternation. */
+            const int was = (int)switch_roxas_only.engaged;
+            take = !khdays_roxas_only_step(&switch_roxas_only, khdays_switch_mem_roxas_only(),
+                                           (khdays_onescreen_states() & (1u << KHDAYS_ST_MEM_ONESCREEN)) != 0u,
+                                           khdays_display_engine_alternating(), (IO16(0x304) & 0x8000) != 0,
+                                           fs_drop, late, KHDAYS_ROXAS_ONLY_MAX_RUN);
+            if (was != (int)switch_roxas_only.engaged) {
+                log_present("mem_roxas_only: %s (Sora's VBlanks not captured, Roxas's not dropped for load; "
+                            "swaps seen %d)", switch_roxas_only.engaged ? "engaged" : "disengaged",
+                            khdays_display_engine_alternating());
+            }
+            if (!take && khdays_switch_mem_roxas_only() != 0) {
+                khdays_display_note_swap(); /* this picture is not captured: its screen swap still counts */
+            }
+        }
         /* arm7_fast_reply's resolved lever (arm7_fast.h): the sound driver reads it when the game
          * sends a command list (ab: on and off in turn every 300 frames, as frame_skip's turn) */
         khdays_arm7_fast_setting =
@@ -270,6 +299,10 @@ void khdays_events_update(void)
             log_present("game: vblank %u, shown %u, host %u, merged %u, scene %u, rate %.4f",
                         vblank_count, vblanks_shown, presented, timing_merged,
                         *(const volatile u32 *)KHDAYS_W(0x0204bdb0), khdays_clock_rate());
+            if (khdays_switch_mem_roxas_only() != 0) {
+                log_present("mem_roxas_only: %u Sora pictures not captured, %u Roxas pictures kept from frame_skip",
+                            switch_roxas_only.sora_dropped, switch_roxas_only.roxas_kept);
+            }
             if (khdays_switch_frame_skip() != 0) {
                 /* the frame_skip lever's own count: the steps, whose pictures were taken and whose
                  * were dropped (the lever's and the late merges'), and the longest drop run */

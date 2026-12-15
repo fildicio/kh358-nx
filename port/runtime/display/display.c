@@ -1846,6 +1846,22 @@ static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *wi
     }
 }
 
+/* The 3D on both screens: the game swaps engine A's screen (POWCNT1 bit 15) every VBlank, skipping one
+ * now and then when its frame runs late. Read at every VBlank -- also the ones whose picture is not
+ * captured (events.c, roxas_only.h), so the swap history stays whole. */
+void khdays_display_note_swap(void)
+{
+    const int a_upper = (IO16(0x304) & 0x8000) != 0;
+    engine_swaps = khdays_situation_recent(&swap_history, a_upper != engine_upper);
+    engine_upper = a_upper;
+}
+
+/* engine A swapped screens in the last 8 VBlanks */
+int khdays_display_engine_alternating(void)
+{
+    return engine_swaps != 0u;
+}
+
 void khdays_display_vblank(u32 frame)
 {
     KhdaysGpuInput in;
@@ -1856,13 +1872,7 @@ void khdays_display_vblank(u32 frame)
     if (IO32(0x64) & 0x80000000u) {
         capture_used = 1;
     }
-    {
-        /* the 3D on both screens: the game swaps engine A's screen (POWCNT1 bit 15) every VBlank,
-         * skipping one now and then when its frame runs late */
-        const int a_upper = (IO16(0x304) & 0x8000) != 0;
-        engine_swaps = khdays_situation_recent(&swap_history, a_upper != engine_upper);
-        engine_upper = a_upper;
-    }
+    khdays_display_note_swap();
     if (InterlockedExchange(&mark_requests, 0) != 0 && mark_frame == ~0u) {
         mark_frame = frame + 2u; /* F12: two VBlanks on, so the frame before it draws its 3D */
     }

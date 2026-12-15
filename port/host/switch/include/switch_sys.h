@@ -551,6 +551,11 @@ typedef struct {
                              reads, bracketed by GPU timestamps read a frame later; the log's raster2d probe
                              line: fragments, ms, ns per fragment (pass if <= 3 ns). It never touches the
                              displayed picture and never holds a frame; 1: on; 0: as before (no probe) */
+    int mem_roxas_only;  /* MEMROXAS: with mem_onescreen engaged in the story's memories, Sora's VBlanks (engine A
+                             on the lower screen) are never captured and Roxas's are never dropped for load
+                             (host/switch/roxas_only.h) -- the game itself is untouched (it still draws both
+                             fights); only which finished pictures are taken changes; the log's mem_roxas_only
+                             line says when it engages; 1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

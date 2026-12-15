@@ -65,6 +65,26 @@ grep -q 'if (!(dispatch & (1u << e)))' "$c" || true
 # the draw sits inside the engines the compose was going to run (reuse2d's skip stays): its loop starts with the dispatch bit
 grep -B30 'khdays_raster2d_draw_engine(nx.device' "$c" | grep -q 'dispatch & (1u << e)' || fail "the raster is not gated by the dispatch bit (reuse2d's skip)"
 
+# (4b) coexistence (STUDY step 1): the hook's compose-state refusal names this engine's bands and nothing else -- the quads,
+# hd_2d_text and the slices are drawn after it / abandoned by the slice machine, so they must not be in the refusal; a
+# sabotaged copy (the old, wider refusal) MUST fail the check
+hook_ok() { # file: the `++r2d_state_fell` refusal's `if` line
+    ln=$(grep -B3 '++r2d_state_fell;' "$1" | grep 'if (' | head -1)
+    [ -n "$ln" ] || return 1
+    echo "$ln" | grep -q 'band_used\[e\]' || return 1
+    echo "$ln" | grep -qE 'text|quads_made|slice_flight|band_used\[[01]\]' && return 1
+    return 0
+}
+hook_ok "$c" || fail "the hook's compose-state refusal is not bands-of-this-engine alone"
+sed 's/if (band_used\[e\]) {$/if (text || band_used[0] || band_used[1] || quads_made[e] != 0u || slice_flight[e] != 0) {/' "$c" > "$out/sab_hook.c"
+cmp -s "$c" "$out/sab_hook.c" && fail "the hook sabotage did not apply"
+hook_ok "$out/sab_hook.c" && fail "the wide-refusal sabotage PASSED: the test does not catch it"
+echo "raster2d_test.sh: sabotage HOOK caught"
+# the quads' and the text's draws come after the raster's in the command buffer (they blend over / read its image)
+ra=$(grep -n 'khdays_raster2d_draw_engine(nx.device' "$c" | head -1 | cut -d: -f1)
+qa=$(grep -n 'the quads themselves' "$c" | head -1 | cut -d: -f1)
+[ -n "$ra" ] && [ -n "$qa" ] && [ "$ra" -lt "$qa" ] || fail "the quads' draws are not recorded after the raster's"
+
 # (5) the audits
 python3 "$root/scripts/check-draw-state.py" "$root" || fail "check-draw-state.py FAILS"
 python3 "$root/scripts/check-draw-state.py" --selftest > /dev/null || fail "check-draw-state.py selftest"

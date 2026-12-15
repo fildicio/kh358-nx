@@ -8,7 +8,11 @@
 // the walk's priority order, "replace or discard" (picquads.frag) leaves the first shape shown at the
 // texel standing -- ko_pixel_at's break (port/gfx/onescreen.h). The shape's quad keeps one output texel of
 // slack (the walk's test is inclusive, px <= x2; the raster's right and bottom edges are not), the
-// fragment discards the slack itself. A DS column x and row y are 2 x scale / width - 1 and
+// fragment discards the slack itself, and the quad covers the shape's REACH, not just its
+// destination rectangle: a KOF_REPEAT_X/Y shape reaches every column/row (port/gfx/onescreen.h), so
+// its quad spans the whole picture on the repeat's axis (picquads_rect.glsl -- shared text with the
+// CPU model, tools/tests/pic_quads_test.c; 15 Dec's world-selector bar was its destination rectangle
+// only, the repeated band never rasterised). A DS column x and row y are 2 x scale / width - 1 and
 // 1 - 2 y scale / height in clip space (row 0 at the top, as quads2d.vert.glsl's and native3d's to_clip).
 #version 460
 
@@ -74,6 +78,20 @@ layout(location = 0) flat out uint shape; /* the record's shape index, 0xfffffff
 layout(location = 1) out vec2 ds; /* the corner's place, DS dots: the fragment's texel is at its own */
 layout(location = 2) flat out uint cfg; /* the draw's config word (bit 0: fold the brightness rule) */
 
+// the shared record-rect rule (picquads_rect.glsl: shared text with tools/tests/pic_quads_test.c's
+// model of this draw -- the two must not drift) in its macro environment
+#define KO_FN
+#define KOQ_WORD(i, w) shapes._m0[(i) * 20u + (w)]
+#define KOQ_FLOAT(i, w) uintBitsToFloat(shapes._m0[(i) * 20u + (w)])
+#define KO_FLAGS 0u
+#define KO_DST_X1 5u
+#define KO_DST_Y1 6u
+#define KO_DST_X2 7u
+#define KO_DST_Y2 8u
+#define KOF_REPEAT_X 0x40u
+#define KOF_REPEAT_Y 0x80u
+#include "picquads_rect.glsl"
+
 void main()
 {
     const uint v = uint(gl_VertexID);
@@ -81,24 +99,10 @@ void main()
     const uint c = v % 6u;
     const uint corner = c < 2u ? c : ((c == 2u || c == 3u) ? 2u : (c == 4u ? 1u : 3u));
     const uint s = shapes._m0[k];
-    float x1, y1, x2, y2;
-    if (s == 0xffffffffu)
-    {
-        x1 = 0.0;
-        y1 = 0.0;
-        x2 = float(Params.width) / float(Params.scale);
-        y2 = float(Params.height) / float(Params.scale);
-    }
-    else
-    {
-        const float e = 1.0 / float(Params.scale); // one output texel of slack
-        x1 = uintBitsToFloat(shapes._m0[s * 20u + 5u]) - e;
-        y1 = uintBitsToFloat(shapes._m0[s * 20u + 6u]) - e;
-        x2 = uintBitsToFloat(shapes._m0[s * 20u + 7u]) + e;
-        y2 = uintBitsToFloat(shapes._m0[s * 20u + 8u]) + e;
-    }
-    const float x = (corner & 1u) != 0u ? x2 : x1;
-    const float y = (corner & 2u) != 0u ? y2 : y1;
+    koq_record_rect(s, 1.0 / float(Params.scale), float(Params.width) / float(Params.scale),
+                    float(Params.height) / float(Params.scale));
+    const float x = (corner & 1u) != 0u ? koq_rect_x2 : koq_rect_x1;
+    const float y = (corner & 2u) != 0u ? koq_rect_y2 : koq_rect_y1;
     gl_Position = vec4(2.0 * x * float(Params.scale) / float(Params.width) - 1.0,
                        1.0 - 2.0 * y * float(Params.scale) / float(Params.height), 0.0, 1.0);
     shape = s;

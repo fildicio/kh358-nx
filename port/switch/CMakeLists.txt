@@ -309,6 +309,11 @@ set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.
     gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag
     skin.comp skin_lean.comp)
 set(KHDAYS_GPU_DKSH)
+# The shared-text includes (gen-dksh.py resolves #include textually): a shared file's edit must
+# rebuild its includers' .dksh -- or the shared model (picquads_math/rect.glsl) and the shipped
+# shader drift silently and the CPU test passes what the GPU no longer draws
+set(KHDAYS_GPU_DKSH_DEPS_picquads_vert "${CMAKE_CURRENT_SOURCE_DIR}/shaders/picquads_rect.glsl")
+set(KHDAYS_GPU_DKSH_DEPS_picquads_frag "${CMAKE_CURRENT_SOURCE_DIR}/shaders/picquads_math.glsl")
 foreach(shader ${KHDAYS_GPU_SHADERS})
     string(REPLACE "." ";" parts "${shader}")
     list(GET parts 0 name)
@@ -321,6 +326,7 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
                 --header "${DKSH_DIR}/${name}_${stage}_dksh.h"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.glsl"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+                ${KHDAYS_GPU_DKSH_DEPS_${name}_${stage}}
         JOB_POOL dksh
         COMMENT "dksh: ${shader}")
     list(APPEND KHDAYS_GPU_DKSH "${DKSH_DIR}/${shader}.dksh")

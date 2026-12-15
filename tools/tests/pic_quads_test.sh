@@ -1,9 +1,11 @@
 #!/bin/sh
 # pic_quads' host test (tools/tests/pic_quads_test.c): the quad path's CPU model must PASS against
-# port/gfx/onescreen.h's walk, and the -DPIC_QUADS_SABOTAGE build (picquads.h's records forwards
-# instead of backwards, picquads_math.glsl's colour keys ignored) must be caught by it -- FAIL, exit 1.
-# The -DPIC_QUADS_SABOTAGE_ALPHA build computes the fsr_mask marks with the alpha blend's factors left
-# as the colour's (the mark over-s instead of replacing/clearing) and must FAIL the mark comparison.
+# port/gfx/onescreen.h's walk, and the sabotage builds must be caught by it -- FAIL, exit 1:
+# -DPIC_QUADS_SABOTAGE (picquads.h's records forwards instead of backwards, picquads_math.glsl's
+# colour keys ignored) and -DPIC_QUADS_SABOTAGE_RECT (the vertex stage's emission clipped to the
+# destination rectangle -- 15 Dec's world-selector bar bug, the repeated band never rasterised).
+# -DPIC_QUADS_SABOTAGE_ALPHA computes the fsr_mask marks with the alpha blend's factors left as the colour's
+# and must FAIL the mark comparison.
 # The GPU draw state contract (scripts/check-quad-state.py, 15 Dec's blank-quads bug) runs here too:
 # the pic_quads draw block's cull/depth/blend/write state, and a sabotage copy with those state
 # lines deleted must FAIL it -- reintroducing the bug is caught before any hardware run. So must a
@@ -19,6 +21,8 @@ cc -O2 -std=c11 -DPIC_QUADS_SABOTAGE -I "$root/port" -I "$root/port/host/switch"
     "$root/tools/tests/pic_quads_test.c" -lm || exit 1
 cc -O2 -std=c11 -DPIC_QUADS_SABOTAGE_ALPHA -I "$root/port" -I "$root/port/host/switch" -o "$out/sab_alpha" \
     "$root/tools/tests/pic_quads_test.c" -lm || exit 1
+cc -O2 -std=c11 -DPIC_QUADS_SABOTAGE_RECT -I "$root/port" -I "$root/port/host/switch" -o "$out/sab_rect" \
+    "$root/tools/tests/pic_quads_test.c" -lm || exit 1
 if ! "$out/test"; then
     echo "pic_quads_test.sh: the plain build FAILED (it must PASS)"
     exit 1
@@ -29,6 +33,10 @@ if "$out/sab"; then
 fi
 if "$out/sab_alpha"; then
     echo "pic_quads_test.sh: the alpha-factor sabotage build PASSED (the mark check must catch it)"
+    exit 1
+fi
+if "$out/sab_rect"; then
+    echo "pic_quads_test.sh: the rect-only emission PASSED (the repeat band case must catch it)"
     exit 1
 fi
 if ! python3 "$root/scripts/check-quad-state.py"; then

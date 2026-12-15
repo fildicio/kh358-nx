@@ -26,12 +26,17 @@
  *    the KOF_NATIVE_FADE run's opacity folding into its single image, the brightness rule's `from`
  *    (the winner's, the first contributing image's, the ground's -1) under all five rules;
  *  - the records' build (khdays_pic_quads_records): the ground first, every shape once, the list
- *    backwards, a too-small room answered 0.
+ *    backwards, a too-small room answered 0;
+ *  - the vertex stage's emission (picquads_rect.glsl, shared text with picquads.vert.glsl): a
+ *    KOF_REPEAT_X/Y shape's quad spans the whole picture on the repeat's axis -- the 15 Dec
+ *    world-selector bar (test_repeat_band): the band's texels outside the bar's destination
+ *    rectangle must draw the bar, not the ground under it.
  *
  * Build and run (the host's cc; no game data, no GPU), from the repository root:
  *   tools/tests/pic_quads_test.sh
  * Sabotage (must FAIL): the same with -DPIC_QUADS_SABOTAGE (pic_quads.h's records forwards instead of
- * backwards, picquads_math.glsl's colour keys ignored) -- the script checks both are caught.
+ * backwards, picquads_math.glsl's colour keys ignored) or -DPIC_QUADS_SABOTAGE_RECT (the emission
+ * clipped to the destination rectangle only -- the pre-fix vertex stage) -- the script checks all are caught.
  */
 #include <math.h>
 #include <stdint.h>
@@ -139,6 +144,20 @@ static uint32_t test_records[MAX_RECORDS];
 #define KOQ_F(x) ((float)(x))
 #define KOQ_U(x) ((uint)(x))
 #define KOQ_I(x) ((int)(x))
+/* the vertex stage's emission (picquads_rect.glsl, shared text with picquads.vert.glsl): a record's
+ * fragment runs only where its quad was rasterised. KOQ_RECORD_COVERS gates the model with it -- the
+ * algebra alone cannot see the 15 Dec world-selector bar bug: both CPU walks reach a KOF_REPEAT_X
+ * shape at every column and agree there, while the quads' quad (pre-fix: the destination rectangle
+ * only) never rasterised the repeated band (shot-bar-missing.jpg). The sabotage build
+ * (PIC_QUADS_SABOTAGE_RECT: the pre-fix rule) must fail test_repeat_band and the fuzz below */
+static float koq_picture_w = (float)SCREEN_W, koq_picture_h = (float)SCREEN_H;
+#define KOQ_WORD(i, w) shape_words[(i) * KO_WORDS + (w)]
+#define KOQ_FLOAT(i, w) as_float(shape_words[(i) * KO_WORDS + (w)])
+#include "switch/shaders/picquads_rect.glsl"
+#define KOQ_RECORD_COVERS(s)                                                                    \
+    (koq_record_rect((s), (texel), koq_picture_w, koq_picture_h),                               \
+     (px) + (texel) * 0.5f >= koq_rect_x1 && (px) - (texel) * 0.5f <= koq_rect_x2 &&           \
+         (py) + (texel) * 0.5f >= koq_rect_y1 && (py) - (texel) * 0.5f <= koq_rect_y2)
 #include "switch/shaders/picquads_math.glsl"
 
 /* the frame check and the records' build (pic_quads.h) */
@@ -255,6 +274,8 @@ static int compare_picture(uint count, uint rule, uint masters, float half, uint
                            uint32_t scale, int *pairs, int *worst, int slack, int *rounded, int debug)
 {
     int bad = 0;
+    koq_picture_w = (float)SCREEN_W / (float)scale; /* the frame's DS dots: the emission's picture */
+    koq_picture_h = (float)SCREEN_H / (float)scale;
     for (uint at_y = 0u; at_y < SCREEN_H; at_y += 2u) {
         for (uint at_x = 0u; at_x < SCREEN_W; at_x += 2u) {
             const float px = ((float)at_x + 0.5f) / (float)scale, py = ((float)at_y + 0.5f) / (float)scale;
@@ -318,6 +339,8 @@ static void expect_pixel(const char *what, float px, float py, float texel, uint
                                    x3d_word, backdrop_word, 0u);
     uint quads;
     int d = 0;
+    koq_picture_w = (float)SCREEN_W * texel; /* the frame's DS dots (texel = 1 / scale) */
+    koq_picture_h = (float)SCREEN_H * texel;
     CHECK(khdays_pic_quads_records(count, test_records, MAX_RECORDS) == count + 1u);
     quads = koq_pixel_at(px, py, texel, at_x, at_y, count + 1u, rule, masters, half, a_upper, over2d);
     if ((walk_mark != 0u) != (koq_mark != 0u)) {
@@ -472,6 +495,40 @@ static void test_scripted(void)
     expect_pixel("halves right", 15.5f, 5.5f, 1.0f, 15u, 5u, 1u, KOB_HALVES, 0x00030002u, 10.0f, 1u, 0u, 0xffffffffu, 0);
 }
 
+/* the 15 Dec world-selector bar (port/ui/compositions/port_days.txt's `repeat x` shape in
+ * [world-selector], shot-bar-missing.jpg): a KOF_REPEAT_X/Y shape reaches EVERY column/row
+ * (port/gfx/onescreen.h's reach test) though its destination rectangle is a few dots at the
+ * picture's edge -- the quads path must rasterise the whole span (picquads_rect.glsl) or the
+ * repeated band shows whatever the earlier-drawn quads wrote there (the ground) */
+static void test_repeat_band(void)
+{
+    int pairs = 0, worst = 0, rounded = 0;
+    uint want;
+    /* the title under the band's left, the bar (a tiny dst rect at top-left, repeated along x),
+     * the label at the right */
+    clear_shapes(3);
+    set_shape(0, 0u, 0.0f, 8.0f, 40.0f, 20.0f, 1.0f, 1.0f, 40.0f, 12.0f, 0.0f, 0.0f);
+    set_shape(1, KOF_REPEAT_X, 0.0f, 0.0f, 4.0f, 4.0f, 1.0f, 1.0f, 4.0f, 4.0f, 0.0f, 0.0f);
+    set_shape(2, 0u, 200.0f, 0.0f, 240.0f, 12.0f, 1.0f, 1.0f, 40.0f, 12.0f, 0.0f, 0.0f);
+    CHECK(khdays_pic_quads_qualify(3u, KOB_DEFAULT, 0u, 0u, 0u) == KHDAYS_QUADS_OK);
+    /* the band's middle (x 100.5, outside the bar's dst rect) shows the bar's wrapped source: the
+     * same texel as the bar's own rectangle one period away (the pin is the walk's own colour) */
+    want = ko_pixel_at(0.5f, 2.0f, 1.0f, 0u, 2u, 3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, x3d_word, backdrop_word, 0u);
+    expect_pixel("repeat x band", 100.5f, 2.0f, 1.0f, 100u, 2u, 3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, want, 0);
+    expect_pixel("repeat x rect", 0.5f, 2.0f, 1.0f, 0u, 2u, 3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, 0xffffffffu, 0);
+    /* and the whole frame: the model must draw what the walk draws in the band too */
+    CHECK(!compare_picture(3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, 1u, &pairs, &worst, 0, &rounded, 1));
+    /* the same bar repeated along y (KOF_REPEAT_Y reaches every row) */
+    clear_shapes(3);
+    set_shape(0, 0u, 0.0f, 0.0f, 12.0f, 40.0f, 1.0f, 1.0f, 12.0f, 40.0f, 0.0f, 0.0f);
+    set_shape(1, KOF_REPEAT_Y, 0.0f, 0.0f, 4.0f, 4.0f, 1.0f, 1.0f, 4.0f, 4.0f, 0.0f, 0.0f);
+    set_shape(2, 0u, 0.0f, 200.0f, 12.0f, 240.0f, 1.0f, 1.0f, 12.0f, 40.0f, 0.0f, 0.0f);
+    CHECK(khdays_pic_quads_qualify(3u, KOB_DEFAULT, 0u, 0u, 0u) == KHDAYS_QUADS_OK);
+    want = ko_pixel_at(2.0f, 0.5f, 1.0f, 2u, 0u, 3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, x3d_word, backdrop_word, 0u);
+    expect_pixel("repeat y band", 2.0f, 100.5f, 1.0f, 2u, 100u, 3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, want, 0);
+    CHECK(!compare_picture(3u, KOB_DEFAULT, 0u, 20.0f, 1u, 0u, 1u, &pairs, &worst, 0, &rounded, 1));
+}
+
 /* --- the records and the frame check ------------------------------------------------------------------------ */
 static void test_records_build(void)
 {
@@ -575,6 +632,7 @@ int main(void)
     test_qualify();
     test_scripted();
     test_marks();
+    test_repeat_band();
     test_fuzz();
     if (failures != 0) {
         printf("pic_quads_test: FAIL (%d)\n", failures);

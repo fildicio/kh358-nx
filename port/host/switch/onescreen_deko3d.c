@@ -187,6 +187,11 @@ static struct {
     uint32_t quads_win_frames;   /* ... of those, the ones the quads drew ... */
     uint32_t quads_win_reason[12]; /* ... and why the rest kept the compute pass */
     uint32_t quads_yield;       /* pictures left that pic_overlay keeps (its replay measured faster: pic_quads = on) */
+    int quads_streak;           /* the probe's verdicts in one run (+: quads faster, -: overlay faster): the
+                                 * yield's hysteresis -- the producer flips only on two verdicts in a row, then
+                                 * sticks (quads_yield's 300 pictures). Restarted at every window
+                                 * (khdays_onescreen_nx_quads_log): the decision is per scene/window, never
+                                 * frame-by-frame */
     uint64_t quads_probe_ticks; /* the quads pictures' GPU ticks since the last verdict ... */
     uint32_t quads_probe_pics;  /* ... and how many (the verdict every 60) */
     uint64_t quads_ms_ticks[2]; /* every picture's GPU ticks, by the way it drew (the pic_quads line's pair) */
@@ -575,17 +580,22 @@ int khdays_onescreen_nx_idle(void)
         } else if (khdays_switch_settings()->pic_quads == 1 && khdays_switch_settings()->pic_overlay != 0) {
             /* pic_quads = on beside pic_overlay: the overlay's replay (gameplay picture 9.4 -> 2.6 ms measured)
              * must not be given away. Every 60 quads pictures their mean is held against the overlay's own
-             * mean (the pictures it timed, else the measured 2.6 ms); slower: the overlay keeps the next 300
-             * pictures and the quads try again after (the scene may have changed). ab never yields: it is
-             * the honest comparison. */
+             * mean (the pictures it timed, else the measured 2.6 ms). The verdicts run in streaks
+             * (quads_streak): only two slower verdicts IN A ROW hand the next 300 pictures to the overlay
+             * (one noisy probe -- a scene's first frames, a texture upload -- must not flip the producer),
+             * and the streak restarts at every window line: the decision is per scene/window and then the
+             * producer sticks. ab never yields: it is the honest comparison. */
             nx.quads_probe_ticks += stamp[3] - stamp[1];
             if (++nx.quads_probe_pics == 60u) {
                 const double ms = (double)nx.quads_probe_ticks / GPU_TICKS_PER_MS / 60.0;
                 const double ref = nx.po.timed[1] != 0u
                                        ? (double)nx.po.ticks[1] / GPU_TICKS_PER_MS / (double)nx.po.timed[1]
                                        : 2.6;
-                if (ms > ref) {
+                nx.quads_streak = ms > ref ? (nx.quads_streak < 0 ? nx.quads_streak - 1 : -1)
+                                           : (nx.quads_streak > 0 ? nx.quads_streak + 1 : 1);
+                if (nx.quads_streak <= -2) {
                     nx.quads_yield = 300u;
+                    nx.quads_streak = 0;
                 }
                 nx.quads_probe_ticks = 0u;
                 nx.quads_probe_pics = 0u;
@@ -967,6 +977,7 @@ void khdays_onescreen_nx_quads_log(const char *label)
                     : 0.0);
     nx.quads_win_frames = nx.quads_win_tried = 0u;
     memset(nx.quads_win_reason, 0, sizeof(nx.quads_win_reason));
+    nx.quads_streak = 0; /* the yield's verdicts are per window: a new scene decides for itself */
 }
 
 /* FSRMASK: 1 when the picture just drawn carries the picture pass's marks in its alpha byte. Every

@@ -269,7 +269,8 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
 }
 
 /* The quad path's whole picture as a CPU model (tools/tests/pic_quads_test.c's reference twin of the
- * draw): KOQ_RECORD(k) reads the draw's k-th record -- a shape index, 0xffffffff the ground record --
+ * draw -- the rasterised quads' geometry included: KOQ_RECORD_COVERS gates each record by the vertex
+ * stage's emission, picquads_rect.glsl): KOQ_RECORD(k) reads the draw's k-th record -- a shape index, 0xffffffff the ground record --
  * for k < record_count (the records' own count: the ground's included). The records run the shape list
  * backwards; the ground writes first, each later record replaces (a shown shape) or premultiply-blends
  * (an image) over what the records before it left. The image blend models the framebuffer: the
@@ -294,6 +295,14 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
     uint k;
     for (k = 0u; k < record_count; ++k) {
         const uint s = KOQ_RECORD(k);
+#ifdef KOQ_RECORD_COVERS
+        /* the vertex stage's emission (picquads_rect.glsl): a record whose quad covers no fragment
+         * of this texel never runs here -- what the earlier-drawn records wrote stands. The test
+         * defines this; the fragment stage rasterises instead and leaves it out */
+        if (!KOQ_RECORD_COVERS(s)) {
+            continue;
+        }
+#endif
         if (s == 0xffffffffu) {
             result = koq_ground_at(at_x, at_y);
             from = -1;

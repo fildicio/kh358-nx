@@ -83,9 +83,16 @@ def check_text(name, text):
     return out
 
 
+# files that MUST be scanned (a rename or an EXCLUDED entry must not let a draw escape the rules)
+REQUIRED = ("raster2d_deko3d.c", "raster2d_probe.c", "compose2d_deko3d.c")
+
+
 def check_tree(root):
     d = os.path.join(root, "port", "host", "switch")
     problems, files = [], 0
+    for need in REQUIRED:
+        if need in EXCLUDED or not os.path.exists(os.path.join(d, need)):
+            problems.append(f"{need}: a draw file the rules must cover is missing or excluded")
     for f in sorted(os.listdir(d)):
         if not f.endswith((".c", ".cpp")) or f in EXCLUDED:
             continue

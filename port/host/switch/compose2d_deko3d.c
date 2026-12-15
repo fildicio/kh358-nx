@@ -39,6 +39,7 @@
 #include "sprite_rects.h" /* SPRITES2D: a sprites-only change's old and new boxes as pure C */
 #include "reuse_verdict.h" /* engine_same's verdict as pure C (PARTIAL2D's census and its host test) */
 #include "raster2d.h"      /* RASTER2D's gpu2d_raster gate (PLAN2's census, asked every frame) */
+#include "raster2d_deko3d.h" /* RASTER2D (settings.ini raster2d): the single-target 2D raster */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
@@ -176,6 +177,12 @@ static int gl_on(void)
      * elements draw twice over otherwise). = 8: the fault's own diagnosis -- the bisect ladder below
      * cycles itself and the log names the stage it died in */
     const int setting = khdays_switch_settings()->hd_2d_gl;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+/* RASTER2D: raster2d = ab turns with lever_turn's bit 0 (every 300 composes), on the same flip as the other levers */
+static int raster2d_on(void)
+{
+    const int setting = khdays_switch_settings()->raster2d;
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 /* FILECACHE: the cache's own way this frame, for the loads outside this file (rom.cpp reads it
@@ -2887,6 +2894,13 @@ static void gpu2d_scroll_prepare(const KhdaysFramePackage *p, int e, uint32_t de
  * are layers kept in the walk under their first failing test (raster2d.h's KhdaysRaster2dRef);
  * layers taken + the refusals = the layers the engines showed. */
 static uint32_t r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_KINDS];
+/* RASTER2D (settings.ini raster2d): this window's picture of the lever -- whether it was on (the submit's own answer, taken
+ * before the ab turn flips), the engine frames that fell back for the compose's own state (the raster's gate counts its
+ * own reasons), and the compose submits' GPU ms apart: those that drew an engine and those that did not */
+static int r2d_label;
+static uint32_t r2d_state_fell, r2d_drawn_submit; /* the last submit's drawn engines (read at its wait) */
+static double r2d_ms[2];
+static uint32_t r2d_n[2];
 
 /* RASTER2D step 0's census (raster2d.h): the hard features' use per engine, counted every frame
  * whatever gpu2d_raster is set to, printed as the `raster2d census:` line every 300 composes;
@@ -3473,6 +3487,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
          * compose's OWN uploads (the CPU mirrors in `fixed' and the same GPU addresses), so nothing
          * is copied for it; the coverage rule keeps the rest on the compute path */
         int gl_done[2] = {0, 0};
+        int r2_done[2] = {0, 0}; /* RASTER2D: drawn by the single-target raster (also marked in gl_done) */
         if (gl_on() && probe_kind() == 0u && !band_used[0] && !band_used[1]) {
             static int said;
             for (int e = 0; e < 2; ++e) {
@@ -3539,6 +3554,46 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 dkCmdBufBindImageDescriptorSet(nx.cmdbuf, fixed_gpu + AT_DESCRIPTORS, IMAGES + 1u);
                 if (texels) {
                     dkCmdBufBindSamplerDescriptorSet(nx.cmdbuf, fixed_gpu + AT_SAMPLERS, 1);
+                }
+            }
+        }
+        /* RASTER2D (settings.ini raster2d): an engine this compose was going to run -- reuse2d's skip keeps its image, the
+         * dispatch bit is the proof -- whose frame the raster's gate (khdays_r2d_build) takes is DRAWN into its picture's
+         * image as tile quads instead of composed; any other frame falls back to the compose, counted under its reason.
+         * The engine is then marked as another path's (gl_done: no compose, no dirty-rectangle or slice bookkeeping for
+         * it) and its pre image stale (a later whole compose's verdicts must not keep dots of an image that moved). The
+         * bands, the quads and hd_2d_text keep the compose (their draws are of the compose's own image); the probe and
+         * the dump too. */
+        r2d_drawn_submit = 0u;
+        r2d_label = raster2d_on();
+        if (r2d_label && probe_kind() == 0u && nx.dump == NULL) {
+            for (int e = 0; e < 2; ++e) {
+                const int b = e != 0;
+                if (!(dispatch & (1u << e)) || gl_done[e] || (e == 0 && whole_a)) {
+                    continue;
+                }
+                if (text || band_used[0] || band_used[1] || quads_made[e] != 0u || slice_flight[e] != 0) {
+                    ++r2d_state_fell;
+                    continue;
+                }
+                {
+                    const DkBufExtents r2_in[5] = {
+                        {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
+                        {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
+                        {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
+                        {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
+                        {fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT], area_bytes(b ? BOBJEXT : AOBJEXT)},
+                    };
+                    if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
+                                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_in,
+                                                    fixed + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG),
+                                                    fixed + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ),
+                                                    &nx.out[e], (uint32_t)scale)) {
+                        r2_done[e] = 1;
+                        gl_done[e] = 1;
+                        pre_stale[e] = 1;
+                        ++r2d_drawn_submit;
+                    }
                 }
             }
         }
@@ -4984,6 +5039,12 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
         const uint64_t *stamp = (const uint64_t *)(screens + 2 * SCREEN_BYTES);
         ticks[nx.scale > 1] += stamp[3] - stamp[1];
         {
+            /* RASTER2D: this compose submit's GPU ms, apart by whether the raster drew an engine of it */
+            const int drew = r2d_drawn_submit != 0u;
+            r2d_ms[drew] += stamp[3] > stamp[1] ? (double)(stamp[3] - stamp[1]) / 614400.0 : 0.0;
+            ++r2d_n[drew];
+        }
+        {
             /* SPIKE2D: this submit's own time sorts its inputs (slow over 25 ms) */
             const double ms = (double)(stamp[3] - stamp[1]) / 614400.0;
             const int g = ms > 25.0;
@@ -5203,6 +5264,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
+                khdays_switch_settings()->raster2d == 2 ||     /* RASTER2D's single-target raster: and for this one */
                 khdays_switch_settings()->gpu2d_scroll == 2) {
                 if (khdays_switch_settings()->hd_2d_fast == 2 || khdays_switch_settings()->hd_2d_texcache == 2) {
                     log_present("gpu2d: hd_2d ab: those with hd_2d_fast %s, hd_2d_texcache %s; elements per "
@@ -5275,6 +5337,28 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                         r2d_refused[KHR2D_REF_SPRITE], r2d_refused[KHR2D_REF_HD], r2d_refused[KHR2D_REF_OTHER]);
             r2d_frames = r2d_taken = 0u;
             memset(r2d_refused, 0, sizeof(r2d_refused));
+            /* RASTER2D (settings.ini raster2d): the window's one line -- the lever's state while it ran (before the ab flip),
+             * the engine frames the raster drew and those that fell back to the compose by reason, and the compose
+             * submit's GPU ms (the 2D, both engines) of the submits that drew against those that did not, so ab is
+             * measurable pair by pair */
+            if (khdays_switch_settings()->raster2d != 0) {
+                uint32_t drawn, fell[KHR2D_FB_KINDS], fell_all = 0u;
+                khdays_raster2d_counts(&drawn, fell);
+                for (int k = 0; k < KHR2D_FB_KINDS; ++k) {
+                    fell_all += fell[k];
+                }
+                log_present("raster2d: %s, %u engine frames drawn, %u fell back (%s %u, %s %u, %s %u, %s %u, %s %u, %s %u, "
+                            "%s %u, compose state %u), 2D GPU ms each: drawn %.2f (%u submits), composed %.2f (%u submits)",
+                            r2d_label ? "on" : "off", drawn, fell_all + r2d_state_fell, khdays_r2d_reason_name[0], fell[0],
+                            khdays_r2d_reason_name[1], fell[1], khdays_r2d_reason_name[2], fell[2],
+                            khdays_r2d_reason_name[3], fell[3], khdays_r2d_reason_name[4], fell[4],
+                            khdays_r2d_reason_name[5], fell[5], khdays_r2d_reason_name[6], fell[6], r2d_state_fell,
+                            r2d_n[1] != 0u ? r2d_ms[1] / (double)r2d_n[1] : 0.0, r2d_n[1],
+                            r2d_n[0] != 0u ? r2d_ms[0] / (double)r2d_n[0] : 0.0, r2d_n[0]);
+                r2d_state_fell = 0u;
+                r2d_ms[0] = r2d_ms[1] = 0.0;
+                r2d_n[0] = r2d_n[1] = 0u;
+            }
             /* RASTER2D step 0's census (STUDY-2D-RASTER's own line): what the real frames use of the
              * design's hard features, per engine, whatever gpu2d_raster is set to -- and its own CPU
              * cost (19.2 MHz system ticks, both engines' counts summed, one window's mean a frame) */

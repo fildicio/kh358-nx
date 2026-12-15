@@ -1,0 +1,25 @@
+/* RASTER2D's GPU side (raster2d_draw.h): one engine frame drawn into the picture's image as instanced tile quads. */
+#ifndef KHDAYS_RASTER2D_DEKO3D_H
+#define KHDAYS_RASTER2D_DEKO3D_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include <deko3d.h>
+
+#include "raster2d_draw.h"
+
+/* Records, into `cmdbuf', the clear of `image' (the engine's picture at `scale') and the one draw of its quads, when the
+ * gate (khdays_r2d_build) takes the frame: returns 1 (the image is complete, a Full barrier recorded, no render target
+ * left bound), or 0 with nothing recorded and the fall back counted under its reason. `inputs' are the compose's own
+ * five storage extents for this engine (desc with its palette, layers' memory, sprites' memory, their extended
+ * palettes): bound to the fragment stage's slots 0-4. `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
+ * (bg_bytes / obj_bytes long, HD maps included). */
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[5],
+                                const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+                                const DkImage *image, uint32_t scale);
+
+/* The window's counters (the 300-frame line): engine frames drawn, and those that fell back, per reason. Reset by reading. */
+void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS]);
+
+#endif

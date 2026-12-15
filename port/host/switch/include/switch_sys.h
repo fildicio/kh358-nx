@@ -553,6 +553,11 @@ typedef struct {
                              displayed picture and never holds a frame; 1: on; 0: as before (no probe) */
     int hd_3d_once_skin;  /* native 3D: hd_3d_once for GPU-skinned polygons too (native3d_once.h's gate; 2 = ab: on and off in
                              turn every 300 frames, lever_turn's bit 0, each timed in the log's once_skin line) */
+    int raster2d;         /* RASTER2D (docs/STUDY-2D-RASTER.md, port/host/switch/raster2d_draw.h): a qualifying engine
+                             frame drawn straight into the picture's image as rasterized tile quads instead of the
+                             compute compose (non-HD text layers + normal sprites + WIN0/WIN1; everything else falls
+                             back to the compose for that frame); 2 = ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0); 0 off (default), 1 on */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -1,0 +1,94 @@
+/* RASTER2D (settings.ini raster2d = off|on|ab, docs/STUDY-2D-RASTER.md): the single-target 2D raster.
+ *
+ * A qualifying engine frame is DRAWN into the picture's image (nx.out[e], the image the compute compose writes)
+ * instead of composed: every text BG layer tile and every sprite tile becomes one instanced 8x8 quad, in the DS's
+ * back-to-front priority order, ONE draw (the ROP keeps the order of one draw's primitives); the fragment fetches an
+ * indexed texel and its palette colour, discards transparent texels, and applies WIN0/WIN1 per fragment. Painter's
+ * order IS kd_compose's "topmost shown thing" when nothing blends, so the picture is bit-identical to the compose's.
+ *
+ * What it takes (khdays_r2d_build's gate, every refusal counted under one reason, never a guess):
+ *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no 3D in the engine, no widescreen;
+ *  - no elements and no parts left out (they show with the layers);
+ *  - no colour effect (BLDCNT's mode 0; blend / brighten / darken need kd_blend's 5-bit saturating arithmetic, which
+ *    fixed-function blending is not) and no semi-transparent sprite (the same blend);
+ *  - only KDK_TEXT layers of a power-of-two size, no mosaic;
+ *  - only mode-0 (normal) sprites, not rotated/scaled, whose box is their size, in 8..64 multiples of 8;
+ *  - no replaced (HD) tile under anything drawn (the HD map word of every drawn tile is read: a non-zero one refuses,
+ *    the area-filtered HD texel is the compose's alone);
+ *  - windows WIN0/WIN1 ARE taken (kd_mask's rule per fragment); the sprite window (a mode-2 sprite) is not.
+ * Everything else falls back to the compose for that frame; reuse2d's skip of unchanged frames is untouched (the raster
+ * only replaces a compose that was going to run).
+ *
+ * Design for later (NOT built): the 2D target's own resolution -- the draw is at the picture's current size
+ * (W*scale x H*scale); a separate size would need only the viewport and one scale word (the fragment works in DS dots).
+ *
+ * Plain C: shared by the Switch code and tools/tests/raster2d_test.c, which proves it against compose_host.c. */
+#ifndef KHDAYS_RASTER2D_DRAW_H
+#define KHDAYS_RASTER2D_DRAW_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* One quad: an 8x8 tile of a layer or a sprite, 16 bytes (one uvec4 in the vertex stage, divisor 1).
+ *  sx, sy  the tile's top-left in DS dots, plus KHR2D_BIAS (so it is unsigned): the quad is culled before it is made
+ *          unless it touches the 256x192 screen, so both fit 0..263 + 8;
+ *  at      the tile's character byte address, already masked to its memory;
+ *  flags   bit 0 256 colours, 1 h-flip, 2 v-flip, 3 sprite memory, bits 4-5 palette mode (0 direct, 1 BG extended,
+ *          2 sprite extended), bits 6-8 the layer bit the windows test (0-3 the BG, 4 the sprites), bits 9-31 the
+ *          palette parameter (direct: the first 16-bit palette entry; extended: the byte offset of the bank). */
+#define KHR2D_BIAS 8u
+#define KHR2D_F_256 0x1u
+#define KHR2D_F_HFLIP 0x2u
+#define KHR2D_F_VFLIP 0x4u
+#define KHR2D_F_OBJ 0x8u
+#define KHR2D_PM_SHIFT 4
+#define KHR2D_PM_DIRECT 0u
+#define KHR2D_PM_BGEXT 1u
+#define KHR2D_PM_OBJEXT 2u
+#define KHR2D_LAYER_SHIFT 6
+#define KHR2D_PARAM_SHIFT 9
+typedef struct KhR2dInstance {
+    uint32_t sx, sy, at, flags;
+} KhR2dInstance;
+
+/* The most quads one engine frame can need: four layers of 33 x 25 tiles, and 128 sprites of up to 8 x 8 tiles twice
+ * (the vertical wrap's second copy). khdays_r2d_build checks every write against `cap` anyway. */
+#define KHR2D_MAX_INSTANCES (4u * 33u * 25u + 128u * 64u * 2u)
+_Static_assert(KHR2D_MAX_INSTANCES == 19684u, "the instance room the Switch's block is sized for");
+
+/* The fragment stage's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
+ * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,
+ * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six). */
+#define KHR2D_PARAM_WORDS 20u
+
+/* Why a frame falls back (the log's reasons, in this order). */
+enum KhR2dReason {
+    KHR2D_FB_ENGINE = 0, /* not the split form / not layers shown / a 3D engine / widescreen */
+    KHR2D_FB_ELEMENTS,
+    KHR2D_FB_EFFECT,   /* a colour effect or a semi-transparent sprite */
+    KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
+    KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
+    KHR2D_FB_HD,       /* a replaced tile under something drawn */
+    KHR2D_FB_BOUNDS,   /* the memory or the instance room is too small for what the frame names */
+    KHR2D_FB_KINDS
+};
+_Static_assert(KHR2D_FB_KINDS == 7u, "the 300-frame log line prints seven reasons");
+extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
+
+/* Builds the engine's quads into `out' (room for `cap'), and the fragment's `params' (KHR2D_PARAM_WORDS words).
+ * `desc' is the engine's description words as the compose reads them; `bg' / `obj' the engine's layer and sprite
+ * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long). Returns the quad count (> 0 or 0 for a
+ * frame that draws nothing but the backdrop), or -(reason + 1) when the frame falls back; nothing past `cap'
+ * instances is ever written and nothing past bg_bytes / obj_bytes is ever read. */
+int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+                     KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
+
+/* The fragment stage's twin in C (raster2d.frag.glsl, line for line): the instance's texel at its in-tile texel
+ * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the fragment is discarded. Else the byte-colour word the
+ * fragment writes: R | G << 8 | B << 16 | 1 << 24 (the split form's alpha byte of a shown pixel). `pal' the
+ * description's palette words (KHDAYS_DESC_WORDS in), `bgext' / `objext' the extended palettes. */
+uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
+                          const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
+                          const uint8_t *objext);
+
+#endif /* KHDAYS_RASTER2D_DRAW_H */

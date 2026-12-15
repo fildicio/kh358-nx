@@ -1214,6 +1214,19 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             frame.hd_texels = frame.vram_texels != 0u                          ? HD_TEXELS + 1u
                               : hd_texels(khdays_switch_settings()->hd_texcache) ? HD_TEXELS + 1u
                                                                                : 0u;
+            {
+                /* the levers that silently do nothing without their texture reads: said once, so an ab window
+                 * is not read as a measurement of a difference that was never drawn */
+                static int said_early, said_slim;
+                if (frame.early && !frame.vram_texels && !said_early) {
+                    said_early = 1;
+                    log_present("gpu3d: hd_3d_early does nothing without hd_3d_cache (its shaders read the DS's textures through the texture cache)");
+                }
+                if (frame.slim && !frame.hd_texels && !said_slim) {
+                    said_slim = 1;
+                    log_present("gpu3d: hd_3d_slim does nothing without hd_texcache or hd_3d_cache (its shader reads the replacements through the texture cache)");
+                }
+            }
             /* the polygons, the vertices, the texture and palette pages, the replacements */
             DkBufExtents drawn_from[4] = {inputs[0], inputs[1], inputs[3], inputs[4]};
             if (khdays_switch_settings()->gpu3d_probe && khdays_switch_settings()->probe_flat_tex &&

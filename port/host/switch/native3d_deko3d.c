@@ -761,8 +761,11 @@ static int opaque_replacement(int32_t id)
         }
         if (clear == 0u && between == 0u) {
             opaque_known[id] = 1;
-        } else if (between == 0u) {
-            opaque_known[id] = 3; /* a cut-out: noted whatever hd_3d_cutout, used only when it is on (below) */
+        } else if (between == 0u && (r->info & KHDAYS_REPLACEMENT_BC3) == 0u) {
+            /* a cut-out: noted whatever hd_3d_cutout, used only when it is on (below). Not a BC3 one: its smaller
+             * copies keep bc_encode's averaged alpha (hd_deko3d.c rounds an RGBA8 picture's only), so drawn once
+             * its far texels with in-between alpha would drop out instead of blending in a second draw */
+            opaque_known[id] = 3;
         } else if (said_not < 8) {
             ++said_not;
             log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x version %u: %zu of %zu texels clear, %zu "

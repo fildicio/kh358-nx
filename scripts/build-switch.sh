@@ -72,6 +72,11 @@ inner() {
   # cull, no default depth test without a depth target, no blend factors left disabled.
   python3 "${ROOT}/scripts/check-draw-state.py" "${ROOT}"
 
+  # The five hd_3d levers' GPU wiring (scripts/check-native3d-levers.py): cull off, a cleared depth+stencil
+  # target, the blend enabled on its targets, every shader variant's bindings against what the host binds,
+  # the lever gates (early needs cache, slim needs the texture reads). Sabotages: tools/tests/native3d_levers_test.sh.
+  python3 "${ROOT}/scripts/check-native3d-levers.py"
+
   # The game hooks diag.c holds on the PC, against the Switch's diag_stub.c
   # (scripts/check-switch-diag-hooks.py: 8 Dec, the missing scene skip).
   python3 "${ROOT}/scripts/check-switch-diag-hooks.py"

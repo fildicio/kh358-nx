@@ -539,6 +539,11 @@ typedef struct {
                              gate as upscale = fsr); ab: on and off in turn every 300 frames (lever_turn's bit 0),
                              the log's fsr_mask line names the window, its upscale pass GPU ms on vs off and the
                              frame's total; 1: on; 0: as before (upscale's grow) */
+    int mem_onescreen;   /* MEMONESC: the story's memories (the 3D on both screens, the DS's capture/swap) with the
+                             secondary screen dropped -- only the upper screen (the main view) at the gameplay
+                             layout, the lower screen's 2D compose and picture shapes skipped (ui/situation.c
+                             khdays_situation_mem_onescreen, port_days.txt's mem-onescreen sections); the log's
+                             mem_onescreen line says when it engages and why; 1: on; 0: as before (both screens) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

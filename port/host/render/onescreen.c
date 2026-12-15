@@ -15,6 +15,9 @@
 #include "../../runtime/display/frame_package.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/mods/textures.h"
+#ifdef KHDAYS_SWITCH
+#include "../switch/include/switch_sys.h" /* MEMONESC: khdays_switch_settings()->mem_onescreen */
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -389,6 +392,26 @@ static void lower_shown(const KhdaysSituationInputs *in, KhdaysSituation *s)
         s->states |= 1u << KHDAYS_ST_LOWER_SHOWN;
     }
 }
+
+#ifdef KHDAYS_SWITCH
+/* MEMONESC (settings.ini's mem_onescreen): the story's memories with the secondary screen dropped
+ * (ui/situation.c khdays_situation_mem_onescreen). One line when it engages or disengages: the
+ * reason (the situation that gates it, the swaps that decided it) and the id (the game's scene). */
+static void mem_onescreen_engage(const KhdaysSituationInputs *in, KhdaysSituation *s)
+{
+    static int engaged;
+    const int now_on = khdays_situation_mem_onescreen(s, khdays_switch_settings()->mem_onescreen);
+    if (now_on != engaged) {
+        engaged = now_on;
+        fprintf(stderr, "mem_onescreen: %s (reason: %s, game scene %d, engine swaps %u)\n",
+                now_on ? "engaged" : "disengaged", khdays_situation_name(s->scene), (int)in->scene,
+                (unsigned)in->engine_swaps);
+        khdays_log("mem_onescreen: %s (reason: %s, game scene %d, engine swaps %u)",
+                   now_on ? "engaged" : "disengaged", khdays_situation_name(s->scene), (int)in->scene,
+                   (unsigned)in->engine_swaps);
+    }
+}
+#endif
 
 /* The port's: the title's menu as the inputs have it (Ov000_RefreshMenuLayout): its first level (two
  * options, or three with THEATER MODE), the story level (NEW GAME, and CONTINUE with a save), the
@@ -1317,6 +1340,9 @@ void khdays_onescreen_prepare(const KhdaysFramePackage *p, int columns, KhdaysCo
                 now.states |= 1u << KHDAYS_ST_MISSION_PANEL;
         }
         lower_shown(&p->situation, &now);
+#ifdef KHDAYS_SWITCH
+        mem_onescreen_engage(&p->situation, &now); /* MEMONESC: the secondary screen dropped */
+#endif
         screens_content(&now);
         if (!told || now.scene != situation.scene || now.states != situation.states) {
             now.content = steady_content(now.content, !told || now.scene != situation.scene);

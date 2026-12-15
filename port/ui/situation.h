@@ -51,6 +51,9 @@ enum {
                               * memories under the game's noise (host/render/onescreen.c) */
     KHDAYS_ST_MISSION_PANEL_MOD,
     KHDAYS_ST_INFORMATION_MOD, /* a sequence replaces the native information crops */
+    KHDAYS_ST_MEM_ONESCREEN,   /* MEMONESC (settings.ini's mem_onescreen): the story's memories with the secondary
+                              * screen dropped -- the picture is the upper screen (the main view) at the gameplay
+                              * layout alone (port/ui/compositions/port_days.txt, ui/situation.c) */
     KHDAYS_STATES
 };
 
@@ -203,6 +206,13 @@ uint32_t khdays_situation_recent(uint32_t *history, int happened);
 
 /* This frame's situation (situation_decide.c). */
 void khdays_situation_decide(const KhdaysSituationFrame *frame, KhdaysSituation *out);
+
+/* MEMONESC (settings.ini's mem_onescreen): the story's memories with the secondary screen dropped.
+ * With the lever on and the situation the 3D on both screens (the capture/swap signature), sets
+ * KHDAYS_ST_MEM_ONESCREEN and clears KHDAYS_ST_LOWER_SHOWN -- the compositions then show the upper
+ * screen (the main view) alone; any other situation clears the state, so nothing else changes.
+ * Returns 1 while it engages (the caller's engage/disengage log). */
+int khdays_situation_mem_onescreen(KhdaysSituation *s, int lever_on);
 
 /* Whether a picture wider than the DS's (two screens in widescreen) shows more of what the game
  * shows: where its 3D is the game's world, not a picture inside its 2D. From the inputs alone (any

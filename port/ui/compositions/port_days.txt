@@ -133,7 +133,12 @@ shape upper 128 64 128 127 at bottom-right margin 0 0 5 6 scale 0.766667 away-fr
 # screen takes the picture's place while they show, at the DS's size, an event's
 # dialog over it; in a battle (the HUD) the two screens as one, joined in the
 # middle -- Roxas's left half and Sora's right half, the fights in step -- each
-# at its own brightness, the HUD over them.
+# at its own brightness, the HUD over them. With mem_onescreen on the secondary
+# screen is dropped ("lower-shown" stays clear, "mem-onescreen" set): the upper
+# screen -- Roxas's live view -- alone at the field's layout below, the dialog
+# over it (it is the upper screen's own).
+[field-3d-both if mem-onescreen !hud dialog]
+shape upper at bottom scale 1 at-most fixed(1)
 [field-3d-both if lower-shown !hud dialog]
 shape upper at bottom scale 1 at-most fixed(1)
 [field-3d-both if lower-shown !hud]
@@ -149,15 +154,16 @@ brightness halves
 # ----------------------------------------------------------------------------
 # The field with the 3D on both screens: the field's upper HUD and its
 # INFORMATION banner, in the same places (the lower screen's panels are not
-# there).
+# there). The banner is read off the lower screen, so mem_onescreen leaves it
+# out with the secondary screen.
 [field-3d-both]
 screens upper
 brightness upper
 [field-3d-both if !hud]
 hide3d hud
-[field-3d-both if hud info-new !mod-menu-overhaul !information-mod]
+[field-3d-both if hud info-new !mod-menu-overhaul !information-mod !mem-onescreen]
 shape lower 0 0 232 24 at top-left margin 0 5 0 0 scale 0.5 key 36 36 36 fade 0 0 16 0
-[field-3d-both if hud info-new mod-menu-overhaul !information-mod]
+[field-3d-both if hud info-new mod-menu-overhaul !information-mod !mem-onescreen]
 shape lower 0 0 232 24 at top-left margin 0 5 0 0 scale 0.75 key 36 36 36 fade 0 0 16 0
 [field-3d-both if hud]
 shape3d hud -64 -64 191.5 141 at top-left margin -37.666667 -13.666667 0 0 scale 0.666667

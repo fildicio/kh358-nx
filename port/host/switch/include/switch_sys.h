@@ -553,6 +553,11 @@ typedef struct {
                              displayed picture and never holds a frame; 1: on; 0: as before (no probe) */
     int hd_3d_once_skin;  /* native 3D: hd_3d_once for GPU-skinned polygons too (native3d_once.h's gate; 2 = ab: on and off in
                              turn every 300 frames, lever_turn's bit 0, each timed in the log's once_skin line) */
+    int mem_roxas_only;  /* MEMROXAS: with mem_onescreen engaged in the story's memories, Sora's VBlanks (engine A
+                             on the lower screen) are never captured and Roxas's are never dropped for load
+                             (host/switch/roxas_only.h) -- the game itself is untouched (it still draws both
+                             fights); only which finished pictures are taken changes; the log's mem_roxas_only
+                             line says when it engages; 1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

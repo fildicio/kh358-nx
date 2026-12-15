@@ -46,6 +46,14 @@ KO_FN uint koq_ground_at(uint at_x, uint at_y)
     return ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : KO_BACKDROP(at_x, at_y);
 }
 
+/* fsr_mask's mark (onescreen.h's KO_MARK3D): 1 where the texel's final colour comes from the 3D layer
+ * (the present's masked grow reads it from the picture's alpha byte). The ground's and a KOF_3D
+ * shape's mark: the 3D where its word shows it. */
+KO_FN uint koq_mark3d_at(uint at_x, uint at_y)
+{
+    return (KO_X3D(at_x, at_y) >> 24u) & 1u;
+}
+
 /* The KOF_NATIVE_FADE run holding image shape `i` at the texel (the walk's `group`/`group_alpha` state,
  * onescreen.h's ko_pixel_at): the run id is the shape's own for a fade shape and 0 for a plain one (so
  * plain images share run id 0 with a fade run numbered 0), the state crosses non-image shapes, and --
@@ -84,6 +92,8 @@ KO_FN float koq_group_alpha(float px, float py, uint i)
  * fx+src with no repeat/mirror/round handling (the image branch runs before them) -- kept. */
 KO_FN uint koq_image_out_rgb;
 KO_FN float koq_image_out_a;
+KO_FN uint koq_image_out_clear; /* 1 when the image drops the walk's `through`: its content is at this
+                                * texel and the mark (koq_mark3d_at's rule) must clear */
 
 KO_FN float koq_image_at(float px, float py, uint i)
 {
@@ -95,6 +105,7 @@ KO_FN float koq_image_at(float px, float py, uint i)
     uint t;
     koq_image_out_rgb = 0u;
     koq_image_out_a = 0.0f;
+    koq_image_out_clear = 0u;
     if (!(((px >= x1 && px <= x2) || (flags & KOF_REPEAT_X) != 0u) &&
           ((py >= y1 && py <= y2) || (flags & KOF_REPEAT_Y) != 0u))) {
         return 0.0f;
@@ -104,10 +115,23 @@ KO_FN float koq_image_at(float px, float py, uint i)
     t = KO_IMAGE(KO_SHAPE(i, KO_KEYS), fx + ko_float(i, KO_SRC_X), fy + ko_float(i, KO_SRC_Y));
     koq_image_out_rgb =
         (flags & KOF_DIM) != 0u ? ko_mix(0u, t & 0xffffffu, ko_float(i, KO_OPACITY)) : t & 0xffffffu;
-    koq_image_out_a = KOQ_F((t >> 24)) / 255.0f * ((flags & KOF_WEIGHT) != 0u ? ko_weight(i, px, py) : 1.0f) *
-                      koq_group_alpha(px, py, i);
+    {
+        const float a = KOQ_F((t >> 24)) / 255.0f * ((flags & KOF_WEIGHT) != 0u ? ko_weight(i, px, py) : 1.0f);
+        const float group_alpha = koq_group_alpha(px, py, i);
+        koq_image_out_a = a * group_alpha;
+        /* the walk's through for this image's run is 1.0f - (1.0f - group_through) * group_alpha
+         * (onescreen.h's fold) -- with the run's own one image that is this very expression, and a run
+         * of more than one image runs at opacity 1 (pic_quads.h's qualify) where it drops below 1 iff
+         * one image's own does. "drops below 1" is the mark clear -- and in floats it is NOT `a > 0`:
+         * an alpha the 1.0f - a rounds away clears nothing (the fuzz catches the difference) */
+        koq_image_out_clear = (1.0f - (1.0f - (1.0f - a)) * group_alpha) < 1.0f ? 1u : 0u;
+    }
     return koq_image_out_a;
 }
+
+KO_FN uint koq_shape_out_mark; /* the fragment's fsr_mask mark when the shape gives the texel: the 3D's
+                               * for a KOF_3D shape (it shows the 3D itself), else none (a 2D shape's
+                               * texel won: no 3D mark, onescreen.h's KO_MARK3D) */
 
 /* One non-image shape's fragment -- ko_pixel_at's own iteration for shape `i` (its body from the reach
  * test to the break) with the walk around it left out: the shape either gives the texel (KOQ_SHOWN set,
@@ -123,14 +147,17 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
     const float w = ko_float(i, KO_SRC_W), h = ko_float(i, KO_SRC_H);
     float fx, fy;
     uint colour;
+    koq_shape_out_mark = 0u;
     if (!(((px >= x1 && px <= x2) || (flags & KOF_REPEAT_X) != 0u) &&
           ((py >= y1 && py <= y2) || (flags & KOF_REPEAT_Y) != 0u))) {
         return 0u;
     }
     if ((flags & KOF_3D) != 0u) {
         /* the picture's 3D itself where the shape is (a field behind a page, dimmed with `dim`): the
-         * ground's own colour, `from` -1 (the ground's), and the walk breaks here */
+         * ground's own colour, `from` -1 (the ground's), and the walk breaks here -- and the ground's
+         * own mark: the texel's colour is the 3D's wherever the 3D is (KO_MARK3D's rule) */
         const uint under = koq_ground_at(at_x, at_y);
+        koq_shape_out_mark = koq_mark3d_at(at_x, at_y);
         return ((flags & KOF_DIM) != 0u ? ko_mix(0u, under, ko_float(i, KO_OPACITY)) : under) | KOQ_SHOWN;
     }
     fx = (px - x1) / sx;
@@ -232,6 +259,10 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
         const uint x3d = KO_X3D(at_x, at_y);
         if (((x3d >> 25) & 1u) != 0u) {
             colour = ko_mix(colour, x3d & 0xffffffu, KOQ_F(((x3d >> 26) & 31u)) / 31.0f);
+            /* a 3D drawn over all the 2D won where it covers the texel whole (its alpha 31) and the 3D
+             * is there; a half-covering blend keeps the 2D's mark (KO_MARK3D's rule, line for line) */
+            koq_shape_out_mark =
+                ((x3d >> 26) & 31u) == 31u && ((x3d >> 24) & 1u) != 0u ? 1u : 0u;
         }
     }
     return colour | KOQ_SHOWN | (((flags & KOF_LOWER) != 0u ? 2u : 1u) << 25);
@@ -248,6 +279,8 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
  * gave the texel, and -- when no shape gave it and an image contributed (the walk's `if (from < 0)
  * from = image_from`) -- the first contributing image's own screen. */
 #ifdef KOQ_RECORD
+KO_FN uint koq_mark; /* the frame's fsr_mask mark at the texel: what the picture's alpha byte must hold */
+
 KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, uint record_count, uint rule,
                         uint masters, float half, uint a_upper, uint over2d)
 {
@@ -255,12 +288,16 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
     int from = -1;
     int image_from = -1;
     uint contributed = 0u;
+    float mark = KOQ_F(koq_mark3d_at(at_x, at_y)); /* the records' mark, drawn in order: a replace writes
+                                                    * its own, a contributing image clears it (and a
+                                                    * later replace erases that clear with the image) */
     uint k;
     for (k = 0u; k < record_count; ++k) {
         const uint s = KOQ_RECORD(k);
         if (s == 0xffffffffu) {
             result = koq_ground_at(at_x, at_y);
             from = -1;
+            mark = KOQ_F(koq_mark3d_at(at_x, at_y));
             continue;
         }
         if ((KO_SHAPE(s, KO_FLAGS) & KOF_IMAGE) != 0u) {
@@ -278,6 +315,15 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
                 contributed = 1u;
                 image_from = (KO_SHAPE(s, KO_FLAGS) & KOF_LOWER) != 0u ? 1 : 0;
             }
+            if (koq_image_out_clear != 0u) {
+#ifdef PIC_QUADS_SABOTAGE_ALPHA /* the sabotage: the alpha factors left as the colour's (ONE,
+                                * INV_SRC_ALPHA) -- the mark OVERS instead of clearing, so a covered
+                                * 3D texel keeps its mark and the walk's do not */
+                mark = a + (1.0f - a) * mark;
+#else
+                mark = 0.0f; /* the images' pixels cover part of the texel: 2D content in it */
+#endif
+            }
             continue;
         }
         {
@@ -285,12 +331,18 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
             if ((r & KOQ_SHOWN) != 0u) {
                 result = r & 0xffffffu;
                 from = KOQ_I(((r >> 25) & 3u)) - 1;
+#ifdef PIC_QUADS_SABOTAGE_ALPHA
+                mark = KOQ_F(koq_shape_out_mark) + (1.0f - KOQ_F(koq_shape_out_mark)) * mark;
+#else
+                mark = KOQ_F(koq_shape_out_mark);
+#endif
             }
         }
     }
     if (from < 0 && contributed != 0u) {
         from = image_from;
     }
+    koq_mark = mark >= 0.5f ? 1u : 0u; /* the present reads the byte at 0.5 (present_fsr_mask.frag.glsl) */
     return ko_rule(result, from, rule, masters, px, half);
 }
 #endif /* KOQ_RECORD */

@@ -116,6 +116,9 @@ static uint backdrop_at_fn(uint at_x, uint at_y)
 }
 
 /* --- the walk's environment (port/gfx/onescreen.h's includer contract), the quad model, the frame check -- */
+static uint walk_mark; /* the walk's fsr_mask mark at the texel: KO_MARK3D's rule, a texel marked iff
+                        * its final colour came from the 3D (REPORT-quadsfsr.md) */
+#define KO_MARK3D(v) (walk_mark = (v))
 #define KO_STEPS /* the walk (ko_pixel_at) itself: what the model is checked against */
 #define KO_FN static
 #define KO_SHAPE(i, w) shape_words[(i) * KO_WORDS + (w)]
@@ -259,6 +262,14 @@ static int compare_picture(uint count, uint rule, uint masters, float half, uint
                                            a_upper, over2d, x3d_word, backdrop_word, 0u);
             const uint quads = koq_pixel_at(px, py, 1.0f / (float)scale, at_x, at_y, count + 1u, rule, masters,
                                             half, a_upper, over2d);
+            if ((walk_mark != 0u) != (koq_mark != 0u)) {
+                if (failures < 8) {
+                    fprintf(stderr, "FAIL mark walk %u != model %u at (%u, %u): %u shapes, rule %u\n",
+                            walk_mark, koq_mark, at_x, at_y, count, rule);
+                }
+                ++failures;
+                bad = 1;
+            }
             int d = 0;
             ++*pairs;
             for (uint n = 0u; n < 3u; ++n) {
@@ -309,6 +320,10 @@ static void expect_pixel(const char *what, float px, float py, float texel, uint
     int d = 0;
     CHECK(khdays_pic_quads_records(count, test_records, MAX_RECORDS) == count + 1u);
     quads = koq_pixel_at(px, py, texel, at_x, at_y, count + 1u, rule, masters, half, a_upper, over2d);
+    if ((walk_mark != 0u) != (koq_mark != 0u)) {
+        fprintf(stderr, "FAIL %s: mark walk %u != model %u at (%.2f, %.2f)\n", what, walk_mark, koq_mark, px, py);
+        ++failures;
+    }
     for (uint n = 0u; n < 3u; ++n) {
         const int v = (int)ko_channel(under, n) - (int)ko_channel(quads, n);
         if (v < 0 ? -v > d : v > d) {
@@ -347,6 +362,70 @@ static void set_shape(uint i, uint flags, float x1, float y1, float x2, float y2
     shape_words[i * KO_WORDS + KO_DST_Y2] = as_uint(y2);
     shape_words[i * KO_WORDS + KO_SCALE_X] = as_uint(sx);
     shape_words[i * KO_WORDS + KO_SCALE_Y] = as_uint(sy);
+}
+
+/* --- the fsr_mask marks (REPORT-quadsfsr.md) ---------------------------------------------------------------- */
+/* one scripted texel's mark: the walk's and the model's must agree, and the walk's must be `want`
+ * (gfx/onescreen.h's KO_MARK3D: a texel is marked iff its final colour came from the 3D). The sources
+ * are set by hand (the fuzz's are random): x3d_at_fn shows the 3D on the odd-parity texels only */
+static void expect_mark(const char *what, float px, float py, uint at_x, uint at_y, uint count, uint want)
+{
+    uint walk, model;
+    (void)ko_pixel_at(px, py, 1.0f, at_x, at_y, count, KOB_DEFAULT, 0x000f000fu, 20.0f, 1u, 0u, x3d_word,
+                      backdrop_word, 0u);
+    walk = walk_mark;
+    CHECK(khdays_pic_quads_records(count, test_records, MAX_RECORDS) == count + 1u);
+    (void)koq_pixel_at(px, py, 1.0f, at_x, at_y, count + 1u, KOB_DEFAULT, 0x000f000fu, 20.0f, 1u, 0u);
+    model = koq_mark;
+    if (walk != want) {
+        fprintf(stderr, "FAIL %s: the walk's mark %u != pinned %u at (%.2f, %.2f)\n", what, walk, want, px, py);
+        ++failures;
+    }
+    if (walk != model) {
+        fprintf(stderr, "FAIL %s: mark walk %u != model %u at (%.2f, %.2f)\n", what, walk, model, px, py);
+        ++failures;
+    }
+}
+
+static void test_marks(void)
+{
+    /* the 3D's word: bit 24 set -- x3d_at_fn keeps it on the odd-parity texels only */
+    x3d_word = 0x01000000u;
+    backdrop_word = 0x00201020u;
+    /* 1. 3D under an opaque HUD: the HUD's texel won -- no mark in it; beside the HUD the ground's own
+     * 3D shows -- marked (x3d_at_fn: (5,4) and (25,24) odd parity, the 3D is there) */
+    clear_shapes(1);
+    set_shape(0, 0u, 0.0f, 0.0f, 20.0f, 20.0f, 1.0f, 1.0f, 20.0f, 20.0f, 1.0f, 1.0f);
+    screen_words[0][4 * SCREEN_W + 5] = 0x102030u | 0xffu << 24; /* the HUD's opaque source at (5, 4) */
+    expect_mark("3d under opaque hud", 5.5f, 4.5f, 5u, 4u, 1u, 0u);
+    expect_mark("3d beside the hud", 25.5f, 24.5f, 25u, 24u, 1u, 1u);
+    /* 2. 3D under a translucent window: the window's see-through texel mixes the 3D's colour through at
+     * its opacity -- but the window's texel won, so there is no mark (KO_MARK3D's rule, line for line:
+     * "a 2D shape's texel won: no 3D mark, whatever blends over it below") */
+    clear_shapes(1);
+    set_shape(0, KOF_SEE_THROUGH, 0.0f, 0.0f, 20.0f, 20.0f, 1.0f, 1.0f, 20.0f, 20.0f, 1.0f, 1.0f);
+    screen_words[0][4 * SCREEN_W + 5] = 0x102030u | 0xffu << 24;
+    shape_words[0 * KO_WORDS + KO_SEE_THROUGH] = ko_bgr555(0x102030u) | (128u << 16); /* that colour at half */
+    expect_mark("3d under translucent window", 5.5f, 4.5f, 5u, 4u, 1u, 0u);
+    expect_mark("3d beside the window", 25.5f, 24.5f, 25u, 24u, 1u, 1u);
+    /* 3. an image over the 3D: its pixels are 2D content and clear the mark where it covers (the walk's
+     * `through` drops below 1); where its own alpha is 0 (nothing of it there) or it does not reach, the
+     * ground's mark stands */
+    clear_shapes(1);
+    set_shape(0, KOF_IMAGE, 0.0f, 0.0f, 20.0f, 20.0f, 1.0f, 1.0f, (float)IMG_SIDE, (float)IMG_SIDE, 0.0f, 0.0f);
+    shape_words[0 * KO_WORDS + KO_KEYS] = 0u;
+    image_words[4 * IMG_SIDE + 5] = 0x304050u | 0xffu << 24; /* the image's opaque texel at (5, 4) */
+    image_words[9 * IMG_SIDE + 10] = 0x304050u;              /* alpha 0 at (10, 9): nothing of it there */
+    expect_mark("image over the 3d", 5.5f, 4.5f, 5u, 4u, 1u, 0u);
+    expect_mark("the image's hole keeps the mark", 10.5f, 9.5f, 10u, 9u, 1u, 1u);
+    expect_mark("beside the image", 25.5f, 24.5f, 25u, 24u, 1u, 1u);
+    /* 4. no 3D in the picture at all: nothing anywhere gets a mark */
+    x3d_word = 0u;
+    clear_shapes(1);
+    set_shape(0, 0u, 0.0f, 0.0f, 20.0f, 20.0f, 1.0f, 1.0f, 20.0f, 20.0f, 1.0f, 1.0f);
+    expect_mark("no 3d under the hud", 5.5f, 4.5f, 5u, 4u, 1u, 0u);
+    expect_mark("no 3d beside the hud", 25.5f, 24.5f, 25u, 24u, 1u, 0u);
+    x3d_word = 0x01000000u; /* the fuzz re-randomises; keep the globals sane all the same */
 }
 
 /* --- the scripted cases ------------------------------------------------------------------------------------- */
@@ -495,6 +574,7 @@ int main(void)
     test_records_build();
     test_qualify();
     test_scripted();
+    test_marks();
     test_fuzz();
     if (failures != 0) {
         printf("pic_quads_test: FAIL (%d)\n", failures);

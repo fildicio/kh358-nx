@@ -90,8 +90,12 @@ check_tree() {
     [ -n "$mark" ] || fail "onescreen.comp.glsl: the store's alpha is not a mark variable" || return 1
     mark=${mark#float(}; mark=${mark%)}
     [ "$(grep -c "$mark = " "$sh"/onescreen.comp.glsl)" -ge 2 ] || fail "onescreen.comp.glsl: $mark is not the marked decision" || return 1
-    # pic_quads keeps its plain alpha (its path cannot carry marks: the present falls back there)
-    ! grep -q 'nx_mark3d' "$sh"/picquads.frag.glsl || fail "picquads.frag claims marks its alpha cannot carry" || return 1
+    # pic_quads' quads carry the marks too since REPORT-quadsfsr.md: the store's alpha is the fragment's
+    # mark, assigned at the record class's decision points (the ground's own, a shape's -- an image run's
+    # clears it through the blend's alpha factors, onescreen_deko3d.c's run draws)
+    grep -q 'float(mark)' "$sh"/picquads.frag.glsl || fail "picquads.frag: the store's alpha is not the mark" || return 1
+    [ "$(grep -c 'mark = ' "$sh"/picquads.frag.glsl)" -ge 2 ] \
+        || fail "picquads.frag: the mark has no decision points" || return 1
     # present_fsr_mask.frag: the bindings identical to present_easu.frag's (the host's EASU wiring serves both),
     # the mask read (the picture's alpha at the source texel), and no EASU anywhere but here and easu's
     grep '^layout' "$sh"/present_easu.frag.glsl | sed 's/Easu {/Grow {/' > "$out/easu.layout"
@@ -108,7 +112,14 @@ check_tree() {
     grep -q 'khdays_switch_fsr_mask_on() && slot != 4' "$sw/present_deko3d.cpp" || fail "the frame_gen slot is not excluded from the masked grow" || return 1
     grep -q 'khdays_onescreen_nx_picture_marks()' "$sw/present_deko3d.cpp" || fail "the present does not ask whether the picture carries marks" || return 1
     grep -q 'int khdays_onescreen_nx_picture_marks(void)' "$sw/onescreen_deko3d.c" || fail "the marks getter is gone" || return 1
-    grep -A3 'int khdays_onescreen_nx_picture_marks' "$sw/onescreen_deko3d.c" | grep -q 'quads_last' || fail "the marks getter is not the pic_quads fallback" || return 1
+    # every picture path writes the marks since REPORT-quadsfsr.md (pic_quads' quads write them in the
+    # alpha byte too), so the getter reports them unconditionally -- the old per-quads fallback is gone
+    grep -A3 'int khdays_onescreen_nx_picture_marks' "$sw/onescreen_deko3d.c" | grep -q 'return 1;' \
+        || fail "the marks getter does not report the marks every picture path writes" || return 1
+    if grep -A3 'int khdays_onescreen_nx_picture_marks' "$sw/onescreen_deko3d.c" | grep -q 'quads_last'; then
+        fail "the marks getter still excludes pic_quads (REPORT-quadsfsr.md: its quads write the marks)"
+        return 1
+    fi
     # the timings: the picture draw's delta bucketed by the slot's way, taken by the window line
     grep -q 'grow_ms\[present.grow_masked\[staging\] != 0\]' "$sw/present_deko3d.cpp" || fail "the draw's delta is not bucketed by the way it grew" || return 1
     grep -q 'present.grow_masked\[staging\] = (unsigned)masked' "$sw/present_deko3d.cpp" || fail "the slot's way is not recorded for its stamps" || return 1

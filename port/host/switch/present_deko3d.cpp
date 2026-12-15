@@ -1356,9 +1356,11 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         /* the GPU's own time for what follows (the backdrop's draw and the picture's): its start, its end after */
         present.cmdbuf.reportCounter(DkCounter_Timestamp, present.stamps.getGpuAddr() + staging * kStampBytes);
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
-        /* FSRMASK first: the masked grow where the picture is grown (the upscale = fsr gate), the picture
-         * carries the pass's marks in its alpha byte (a pic_quads picture does not: its alpha is the over
-         * blend's), and it is not frame_gen's generated frame (its alpha is LSFG's, not marks) */
+        /* FSRMASK first: the masked grow where the picture is grown (the upscale = fsr gate). The
+         * picture carries the pass's marks in its alpha byte -- every picture pass writes them, the
+         * pic_quads quads too since REPORT-quadsfsr.md (the old "a pic_quads picture does not: its
+         * alpha is the over blend's" exclusion is gone) -- and frame_gen's generated frame is not a
+         * picture pass (its alpha is LSFG's, not marks: slot 4 keeps the plain grow) */
         const int grown = rect[2] > (float)(columns * scale) + 0.5f;
         const int masked = grown && khdays_switch_fsr_mask_on() && slot != 4 &&
                            khdays_onescreen_nx_picture_marks() != 0;

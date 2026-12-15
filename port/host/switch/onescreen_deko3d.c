@@ -969,12 +969,13 @@ void khdays_onescreen_nx_quads_log(const char *label)
     memset(nx.quads_win_reason, 0, sizeof(nx.quads_win_reason));
 }
 
-/* FSRMASK: 1 when the picture just drawn carries the picture pass's marks in its alpha byte (the compute
- * and picquad paths write them; a pic_quads picture does not -- its alpha is the over blend's coverage),
- * so the present's masked grow knows whether it can trust it */
+/* FSRMASK: 1 when the picture just drawn carries the picture pass's marks in its alpha byte. Every
+ * picture path writes them now -- the compute passes and picquad's quads always did, pic_quads' quads
+ * since REPORT-quadsfsr.md (the alpha blend's per-run factors) -- so the present's masked grow can
+ * always trust the byte */
 int khdays_onescreen_nx_picture_marks(void)
 {
-    return nx.quads_last != 0 ? 0 : 1;
+    return 1;
 }
 
 /* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
@@ -1979,15 +1980,19 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
              * each shape's and each image's own, the shape list backwards (picquads.vert/frag: replace or
              * discard leaves the walk's first shape shown standing; an image's premultiplied fragment blends
              * over what is under it -- the framebuffer's over IS the walk's image stack, DESIGN.md 3).
-             * quads2d's draw block (compose2d_deko3d.c) for the state; the blend is the over (ONE,
-             * INV_SRC_ALPHA): the ground's and the shapes' fragments come at alpha 1 (replace), an image's
-             * at its own (and the picture's alpha stays 1 -- the alpha factors add, clamped) */
+             * quads2d's draw block (compose2d_deko3d.c) for the state; and FSRMASK's marks (REPORT-
+             * quadsfsr.md): the picture's alpha byte IS the mark -- a replace run (the ground's and a
+             * shape's fragments) writes it whole from the fragment (alpha ONE/ZERO), an image run clears
+             * it where the image covers (alpha ZERO/ZERO), exactly ko_pixel_at's KO_MARK3D rule. The
+             * state is per RUN of one record class: the stream interleaves images and shapes (a
+             * backwards list), each run its own draw, in stream order -- the ROP applies the draws in
+             * order, so the marks fall out of the same replace/erase mechanics as the colour */
             DkImageView view;
             DkImageView const *targets[1];
             DkRasterizerState raster;
             DkDepthStencilState depth;
             DkColorState color;
-            DkBlendState blend;
+            DkBlendState blend, over;
             DkColorWriteState write;
             DkViewport viewport;
             DkScissor scissor;
@@ -2012,10 +2017,17 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             dkColorStateSetBlendEnable(&color, 0, true); /* an image's over IS the walk's image stack:
                                                             the factors below need the blend actually on */
             dkCmdBufBindColorState(nx.cmdbuf, &color);
-            dkBlendStateDefaults(&blend);
-            dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_One,
-                                   DkBlendFactor_One);
-            dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+            dkBlendStateDefaults(&blend); /* a replace run's (the ground's and a shape's): the fragment's
+                                          * texel whole and its mark with it -- alpha ONE/ZERO writes the
+                                          * fragment's mark byte over whatever ran before */
+            dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One,
+                                   DkBlendFactor_Zero);
+            dkBlendStateDefaults(&over); /* an image run's: the walk's image stack (ONE, INV_SRC_ALPHA,
+                                          * premultiplied) and the mark cleared where the image covers --
+                                          * alpha ZERO/ZERO, and fragments with nothing at the texel
+                                          * discard (picquads.frag) so what is under keeps its mark */
+            dkBlendStateSetFactors(&over, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_Zero,
+                                   DkBlendFactor_Zero);
             dkColorWriteStateDefaults(&write);
             dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);
             dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
@@ -2046,7 +2058,30 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             scissor.width = params->width;
             scissor.height = params->height;
             dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
-            dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * (quads_count + 1u), 1u, 0u, 0u);
+            {
+                /* the records' runs by class (the two blend states above): one draw a run, in stream
+                 * order -- gl_VertexID rides the firstVertex offset (picquads.vert.glsl's record
+                 * lookup), and the class is the shape's own KOF_IMAGE (record 0 is the ground) */
+                const uint32_t *qw = (const uint32_t *)one->shapes;
+                uint32_t run = 0u;
+                int bound = -1;
+                while (run < quads_count + 1u) {
+                    const int is_image =
+                        run != 0u && (qw[(quads_count - run) * KO_WORDS + KO_FLAGS] & KOF_IMAGE) != 0u;
+                    uint32_t end = run + 1u;
+                    while (end < quads_count + 1u &&
+                           (((qw[(quads_count - end) * KO_WORDS + KO_FLAGS] & KOF_IMAGE) != 0u) ? 1 : 0) ==
+                               is_image) {
+                        ++end;
+                    }
+                    if (bound != is_image) {
+                        dkCmdBufBindBlendStates(nx.cmdbuf, 0, is_image != 0 ? &over : &blend, 1);
+                        bound = is_image;
+                    }
+                    dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * (end - run), 1u, 6u * run, 0u);
+                    run = end;
+                }
+            }
             dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL);
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
             if (quads_rule_pass != 0) {

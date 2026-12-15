@@ -15,6 +15,10 @@ reintroduction fails the build (and tools/tests/pic_quads_test.sh) before any ha
 
 Usage: check-quad-state.py [path/to/onescreen_deko3d.c]
 Exit: 0 with 'quad-state-check: PASS, ...' or 1 naming every broken contract and its fix.
+
+The alpha blend factors are part of the contract since REPORT-quadsfsr.md: the picture's alpha byte is
+fsr_mask's mark (the present's masked grow reads it at 0.5), so a replace run must write it whole
+(alpha ONE/ZERO) and an image run must clear it (alpha ZERO/ZERO) -- never the colour's factors.
 """
 import os
 import re
@@ -97,6 +101,27 @@ def check(path):
     if not ordered(block, "dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);",
                    "dkCmdBufBindColorWriteState"):
         errors.append("the colour write mask must be DkColorMask_RGBA before the write state binds")
+
+    # 5. the marks (REPORT-quadsfsr.md): the picture's alpha byte IS fsr_mask's mark. A replace run
+    # (the ground's and a shape's fragments) must write the fragment's mark whole -- alpha factors
+    # (ONE, ZERO) -- and an image run must clear it where the image covers -- alpha (ZERO, ZERO).
+    # Leaving the alpha factors as the colour's turns the byte into the over blend's coverage and the
+    # masked grow picks the wrong texels. Both tuples are contracts, byte for byte.
+    if not re.search(
+            r"dkBlendStateSetFactors\(\s*&\w+\s*,\s*DkBlendFactor_One\s*,\s*DkBlendFactor_Zero\s*,"
+            r"\s*DkBlendFactor_One\s*,\s*DkBlendFactor_Zero\s*\)", block):
+        errors.append("the replace run's blend must be (ONE, ZERO) colour and (ONE, ZERO) alpha "
+                      "(`dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_Zero, "
+                      "DkBlendFactor_One, DkBlendFactor_Zero)`): the alpha byte is fsr_mask's mark "
+                      "and the fragment writes it whole")
+    if not re.search(
+            r"dkBlendStateSetFactors\(\s*&\w+\s*,\s*DkBlendFactor_One\s*,\s*DkBlendFactor_InvSrcAlpha\s*,"
+            r"\s*DkBlendFactor_Zero\s*,\s*DkBlendFactor_Zero\s*\)", block):
+        errors.append("the image run's blend must be (ONE, INV_SRC_ALPHA) colour and (ZERO, ZERO) alpha "
+                      "(`dkBlendStateSetFactors(&over, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, "
+                      "DkBlendFactor_Zero, DkBlendFactor_Zero)`): the image over-s the colour and "
+                      "clears the mark where it covers -- the colour's alpha factors would leave the "
+                      "mark standing")
     return errors
 
 
@@ -112,7 +137,7 @@ def main():
               "blend on when factors are bound, RGBA writes.")
         return 1
     print("quad-state-check: PASS, pic_quads' draw block: cull off, no depth test, "
-          "over-blend on, RGBA writes")
+          "over-blend on, RGBA writes, mark alpha factors (replace ONE/ZERO, image ZERO/ZERO)")
     return 0
 
 

@@ -574,10 +574,12 @@ void main()
     float px = (float(at.x) + 0.5) / float(Params.scale), py = (float(at.y) + 0.5) / float(Params.scale);
     float half_x = float(Params.width) / float(Params.scale) / 2.0;
     uint c;
+    uint mark = 0u;
     int from = -1;
     if (s == 0xffffffffu)
     {
         c = koq_ground_at(at.x, at.y);
+        mark = koq_mark3d_at(at.x, at.y); // the ground's own mark: the 3D where its word shows it
     }
     else
     {
@@ -588,6 +590,14 @@ void main()
             // state), this fragment one image at its own premultiplied contribution (DESIGN.md 3)
             float a = koq_image_at(px, py, s);
             uint rgb = koq_image_out_rgb;
+            if (koq_image_out_clear == 0u)
+            {
+                // nothing of it at this texel (the walk's `through` stayed 1): what the records before
+                // it wrote stands -- the colour AND the mark (koq_image_out_clear's float rule)
+                discard;
+            }
+            // the alpha byte is the fragment's coverage here: the image run's blend clears the mark
+            // with alpha factors (ZERO, ZERO) while colour over-s (onescreen_deko3d.c's run draws)
             out_picture = vec4(float(rgb & 255u) / 255.0 * a, float((rgb >> 8u) & 255u) / 255.0 * a,
                                float((rgb >> 16u) & 255u) / 255.0 * a, a);
             return;
@@ -599,13 +609,17 @@ void main()
         }
         c = r & 0xffffffu;
         from = int((r >> 25) & 3u) - 1;
+        mark = koq_shape_out_mark; // the 3D's where a KOF_3D shape gives the texel, else none
     }
     if ((cfg & 1u) != 0u)
     {
         c = ko_rule(c, from, px, half_x);
     }
-    /* no fsr_mask mark here: this path's alpha is the over blend's coverage (the picture's alpha stays 1),
-     * so the present's masked grow reads no marks from a pic_quads picture and keeps the plain grow */
+    // fsr_mask's mark in the picture's alpha byte (REPORT-quadsfsr.md): 1 where the texel's colour
+    // came from the 3D -- the ground's and a KOF_3D shape's fragment writes the 3D's own, a 2D shape's
+    // none (koq_shape_out_mark), an image's clears it above. The replace run's alpha factors (ONE,
+    // ZERO) write the fragment's mark whole (onescreen_deko3d.c), so the byte ends as ko_pixel_at's
+    // KO_MARK3D rule and present_fsr_mask.frag.glsl's masked grow reads it there
     out_picture = vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0, float((c >> 16u) & 255u) / 255.0,
-                       1.0);
+                       float(mark));
 }

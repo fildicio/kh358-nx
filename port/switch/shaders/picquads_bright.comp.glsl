@@ -109,6 +109,8 @@ void main()
     vec4 v = imageLoad(out_picture, id);
     uint c = uint(v.x * 255.0 + 0.5) | (uint(v.y * 255.0 + 0.5) << 8u) | (uint(v.z * 255.0 + 0.5) << 16u);
     c = ko_bright(c, master);
+    // the alpha byte is fsr_mask's mark (REPORT-quadsfsr.md): the rule is colour-only, so the byte
+    // passes through untouched -- the present's masked grow still reads the picture pass's marks
     imageStore(out_picture, id,
-               vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0, float((c >> 16u) & 255u) / 255.0, 1.0));
+               vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0, float((c >> 16u) & 255u) / 255.0, v.a));
 }

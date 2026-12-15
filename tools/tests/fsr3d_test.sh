@@ -21,9 +21,10 @@ check_tree() {
     fail() { echo "fsr3d_test.sh: $1"; return 1; }
     # the struct's last field and the initializer's last line
     last=$(awk '/^typedef struct/{s=1} s&&/^    int [a-z0-9_]+;/{l=$2} /^} KhdaysSwitchSettings;/{print l; exit}' "$sw/include/switch_sys.h")
-    [ "$last" = "fsr3d;" ] || fail "fsr3d is not the struct's last field ($last)" || return 1
+    # later levers' fields may follow fsr3d (pic_piece_lean): it must be present, appended after pic_overlay
+    grep -qE '^    int fsr3d;' "$sw/include/switch_sys.h" || fail "fsr3d is not in the struct ($last)" || return 1
     tail=$(awk '/^static KhdaysSwitchSettings settings|^static .*settings = \{/{f=1} f&&/^    [0-9]/{l=$0} f&&/^};/{print l; exit}' "$sw/profile_switch.c")
-    case "$tail" in *"fsr3d"*) ;; *) fail "fsr3d is not the initializer's last line ($tail)" || return 1;; esac
+    grep -qF '0,   /* fsr3d:' "$sw/profile_switch.c" || fail "fsr3d's initializer line is missing ($tail)" || return 1
     grep -q 'strcasecmp(key, "fsr3d")' "$sw/profile_switch.c" || fail "fsr3d is not parsed" || return 1
     grep -A3 'strcasecmp(key, "fsr3d")' "$sw/profile_switch.c" | grep -q 'settings.fsr3d = 2' || fail "fsr3d ab is not parsed" || return 1
     grep -q '"fsr3d = off ' "$sw/profile_switch.c" || fail "no ini template line" || return 1

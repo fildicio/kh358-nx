@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "../../gfx/character_shadow.h"
 #include "../../runtime/display/frame_package.h"
@@ -28,6 +29,7 @@
 #include "../../shaders/bc_decode.hlsli"
 #undef uint
 #include "native3d_sort.h"
+#include "blackdiag.h"
 #include "native3d_once.h" /* hd_3d_once_skin's gate (host-tested: tools/tests/native3d_once_test.c) */
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
@@ -886,6 +888,7 @@ static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uin
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
 static int hw_now;          /* hd_hw_tex this picture: KEY_HD polygons with an image keyed KEY_HW (frame->hw_tex) */
+static uint32_t hw_polys_last[2]; /* blackdiag: the picture before's */
 static uint32_t hw_polys[2]; /* hd_hw_tex: this picture's HD polygons by the software read [0] and the images [1] */
 static int wrap_now;        /* hd_3d_ds_wrap this picture: KEY_DS polygons keyed by their wrap (frame->ds_wrap) */
 static int no_second_draws; /* hd_3d_split's kind 4: a test of the second draws' cost (wrong edges) */
@@ -1129,6 +1132,44 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                         n ? r / n : 0.0, n ? g / n : 0.0, n ? b / n : 0.0, n ? a / n : 0.0, (unsigned)disp3dcnt);
         }
     }
+    {
+        /* BLACKDIAG (15 Dec, the Darkside / Heartless cutscenes black): every picture is summarised; an episode of
+         * the list holding only the mods' polygons (or a dark game's list) says what the 3D, the camera and the HD
+         * pictures were, and what the picture before it had (blackdiag.h). Rate-limited, no effect on drawing. */
+        static KhdaysBlackDiag bd;
+        static unsigned pictures;
+        KhdaysBlackSummary bs;
+        int say;
+        ++pictures;
+        khdays_blackdiag_summarise(list, &bs);
+        say = khdays_blackdiag_step(&bd, &bs);
+        if (say != BLACKDIAG_SAY_NO) {
+            const KhdaysBlackSummary *g = &bd.last_good;
+            char clock[16] = "";
+            time_t now = time(NULL);
+            strftime(clock, sizeof(clock), "%H:%M:%S", localtime(&now));
+            if (say == BLACKDIAG_SAY_LEFT) {
+                log_present("blackdiag: %s picture %u: the black ended after %u pictures; now %d polys (mods %d, game's %d)",
+                            clock, pictures, bd.builds_in, bs.polys, bs.mods, bs.ds);
+            } else {
+                int story;
+                log_present("blackdiag: %s picture %u: %s (%s, %u pictures in), disp3dcnt 0x%x camp %d, camera at %.2f %.2f %.2f, "
+                            "%d flushes | now %d polys: mods %d (skinned %d, no picture %d, mean rgb %.1f %.1f %.1f a %.2f), the game's "
+                            "%d (HD %d, DS %d, plain %d, rgb %.1f %.1f %.1f), before clipping %d, beyond the DS %d | HD pictures "
+                            "last frame: %u by the texture unit, %u by the software shader | before the black: %d polys, mods %d, "
+                            "the game's %d (HD %d, DS %d)",
+                            clock, pictures, say == BLACKDIAG_SAY_ENTER ? "black begins" : "still black",
+                            bs.reason == BLACKDIAG_EMPTY ? "only the mods' polygons, none of the game's"
+                                                         : "the game's polygons are dark",
+                            bd.builds_in, (unsigned)disp3dcnt, khdays_camp_screen(&story),
+                            (double)list->camera[9] / 4096.0, (double)list->camera[10] / 4096.0,
+                            (double)list->camera[11] / 4096.0, bs.flushes, bs.polys, bs.mods, bs.skinned, bs.mods_nohd,
+                            bs.mod_rgb[0], bs.mod_rgb[1], bs.mod_rgb[2], bs.mod_alpha, bs.ds, bs.ds_hd, bs.ds_none, bs.plain,
+                            bs.ds_rgb[0], bs.ds_rgb[1], bs.ds_rgb[2], bs.npre, bs.beyond_ds, hw_polys_last[1], hw_polys_last[0],
+                            bd.have_good ? g->polys : -1, g->mods, g->ds, g->ds_hd, g->ds_none);
+            }
+        }
+    }
     draw_count = 0;
     corner_count = 0;
     run_count = 0;
@@ -1362,6 +1403,8 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     no_second_draws = frame->split == 4u;
     wrap_now = frame->ds_wrap != 0u;
     hw_now = frame->hw_tex != 0u && n3.hd_hw_ok && khdays_hd_nx_images_frame();
+    hw_polys_last[0] = hw_polys[0];
+    hw_polys_last[1] = hw_polys[1];
     hw_polys[0] = hw_polys[1] = 0u;
     ds_decoding = frame->ds_texels != 0u && n3.ds != NULL && frame->vram_serial != NULL;
     if (ds_decoding) {

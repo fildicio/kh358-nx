@@ -2,6 +2,8 @@
 """Compile a GLSL stage to a deko3d shader module (.dksh) with uam, embedding the result as a C
 header. Used only by the Switch build; the PC build never runs it."""
 import argparse
+import hashlib
+import shutil
 import os
 import subprocess
 import sys
@@ -53,6 +55,33 @@ def main() -> int:
         source = f.read()
     source = resolve_includes(source, os.path.dirname(os.path.abspath(args.input)),
                               {os.path.realpath(args.input)})
+    # The shared cache (build-switch.sh's KHDAYS_DKSH_CACHE): keyed by the include-resolved source,
+    # the stage and the uam binary's own bytes, so a hit is byte-for-byte what uam would make.
+    cache = os.environ.get("KHDAYS_DKSH_CACHE", "")
+    key_path = None
+    if cache and cache != "off" and os.path.isdir(cache):
+        h = hashlib.sha256()
+        with open(args.uam, "rb") as ub:
+            h.update(hashlib.sha256(ub.read()).digest())
+        h.update(args.stage.encode())
+        h.update(b"\0")
+        h.update(source.encode("utf-8"))
+        key_path = os.path.join(cache, h.hexdigest() + ".dksh")
+    if key_path and os.path.isfile(key_path) and os.path.getsize(key_path) > 0:
+        shutil.copyfile(key_path, args.output)
+    else:
+        rc = compile_uam(args, source)
+        if rc != 0:
+            return rc
+        if key_path:
+            tmp = key_path + ".%d.tmp" % os.getpid()
+            shutil.copyfile(args.output, tmp)
+            os.replace(tmp, key_path)  # atomic: a parallel build never reads half a module
+
+    return write_header(args)
+
+
+def compile_uam(args, source: str) -> int:
     # uam builds GLSL ES 3.1 as the deko3d shader language, with its own extensions beside it
     with tempfile.NamedTemporaryFile("w", suffix=".glsl", delete=False) as temp:
         temp.write(source)
@@ -66,7 +95,10 @@ def main() -> int:
             return 1
     finally:
         os.unlink(temp_path)
+    return 0
 
+
+def write_header(args) -> int:
     with open(args.output, "rb") as f:
         dksh = f.read()
     name = os.path.basename(args.output).replace(".", "_").replace("-", "_")

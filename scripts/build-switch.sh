@@ -106,8 +106,18 @@ if [[ "${IN_CONTAINER}" == "1" ]]; then
 else
   # The mount keeps the repository's own absolute path (KHDAYS_GEN's sources.cmake names its
   # files absolutely, and the path inside the container must match the path it was made at).
+  # A shared shader cache (gen-dksh.py's, content-addressed): a new worktree's first build copies
+  # the modules any earlier build compiled instead of running uam again (~1 h). KHDAYS_DKSH_CACHE=off
+  # turns it off.
+  DKSH_CACHE="${KHDAYS_DKSH_CACHE:-${HOME}/Desktop/khdaysmain/.dksh-cache}"
+  dksh_cache_args=()
+  if [[ "${DKSH_CACHE}" != "off" ]]; then
+    mkdir -p "${DKSH_CACHE}"
+    dksh_cache_args=(-v "${DKSH_CACHE}:${DKSH_CACHE}" -e KHDAYS_DKSH_CACHE="${DKSH_CACHE}")
+  fi
   docker run --rm \
     -v "${ROOT}:${ROOT}" -w "${ROOT}" \
+    ${dksh_cache_args[@]+"${dksh_cache_args[@]}"} \
     -e KHDAYS_FRAME_GEN="${KHDAYS_FRAME_GEN:-OFF}" \
     ${DEVKIT_CPUS:+--cpus="${DEVKIT_CPUS}"} \
     "${IMAGE}" \

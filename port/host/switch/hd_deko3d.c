@@ -8,6 +8,7 @@
  * again twice as large (up to MOST_WORDS), every picture placed anew in it; at the most it is emptied and
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
+#include "hd_pool.h"
 #include "hd_deko3d.h"
 #include "hd_empty.h"
 #include "overlap_switch.h"
@@ -409,10 +410,25 @@ static int missing(uint32_t id, uint32_t entries)
 }
 
 /* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
+static int place_only_drawn; /* hd_pool_smart: the pass that places what this frame draws, before the rest */
+
+/* How many pictures this frame draws are wanted and have no room (hd_pool_smart's measure). */
+static unsigned drawn_unplaced(uint32_t entries)
+{
+    unsigned n = 0;
+    for (uint32_t id = 0; id < entries; ++id) {
+        n += drawn[id] == hd.now && missing(id, entries);
+    }
+    return n;
+}
+
 static uint64_t place_wanted(uint32_t entries)
 {
     uint64_t left = 0;
     for (uint32_t id = 0; id < entries; ++id) {
+        if (place_only_drawn && drawn[id] != hd.now) {
+            continue;
+        }
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
             /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
@@ -648,14 +664,38 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         left = place_wanted(entries);
     }
     if (left > 0) {
+        static KhdaysHdPool smart_state;
+        static unsigned pool_syncs, pool_empties, pool_skips, pool_lines;
+        const int smart = khdays_switch_settings()->hd_pool_smart != 0;
+        const unsigned left_drawn = drawn_unplaced(entries);
+        ++pool_syncs;
+        if (smart && !khdays_hd_pool_empty_now(&smart_state, pool_syncs, 1u, left_drawn)) {
+            ++pool_skips; /* nothing this frame draws lacks room: no refill of the whole block */
+            left = 0;
+        } else {
         /* emptied: only what is kept and what this frame draws */
         forget_all(entries);
+        if (smart) {
+            place_only_drawn = 1; /* what this frame draws first: it always has room unless it alone is too big */
+            place_wanted(entries);
+            place_only_drawn = 0;
+            khdays_hd_pool_emptied(&smart_state, pool_syncs, drawn_unplaced(entries));
+        }
         left = place_wanted(entries);
+        ++pool_empties;
+        if (pool_lines < 24u && (pool_empties <= 8u || pool_empties % 100u == 0u)) {
+            ++pool_lines; /* POOLDIAG: said for the first 8 emptyings, then each 100th, 24 lines at most */
+            log_present("hd: pool emptied (#%u, %u skipped so far, hd_pool_smart %s): %u drawn pictures had no room "
+                        "before, %u after; %.1f of %.1f MB used after the refill",
+                        pool_empties, pool_skips, smart ? "on" : "off", left_drawn, drawn_unplaced(entries),
+                        (double)hd.end * 4.0 / 1048576.0, (double)hd.words * 4.0 / 1048576.0);
+        }
         if (!hd.full_said) {
             hd.full_said = 1;
             log_present("hd: the GPU's replacement graphics are full (%u MB): emptied, refilled as drawn%s",
                         (unsigned)((uint64_t)hd.words * 4u >> 20),
                         left > 0 ? "; a picture with no room drawn untextured" : "");
+        }
         }
     }
 

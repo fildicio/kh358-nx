@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include "../../host/switch/slow_watch.h" // absent_note's gate (pure C)
 
 #include "kh2_corridors.h"
 
@@ -416,6 +417,52 @@ static void gpu_gate_report(void)
             t.partial, t.partial_rows, t.partial_polygons, t.partial_left, t.chunks, t.chunks_left);
     }
     gpu_gates = {};
+}
+
+/* absent_note: why the player's model is not on screen (the 15 Dec session: Roxas vanished near a mission's
+ * end and the logs could not say which gate took him). The Roxas models (names with "rox") are watched per
+ * model: a draw in which every mesh was skipped (a sprite's shadow, a part its script hides, a limit mesh) or
+ * left out whole past a side of the view is absent; ABSENT_AFTER absent draws in a row log one line with the
+ * reasons of the last one and the draw's game alpha (a DS fade is the game's own), and the draw that comes
+ * back logs how long it was gone (slow_watch.h). At most ABSENT_LINES lines a session; the table holds
+ * ABSENT_SLOTS models, a full table watches no new one. */
+#define ABSENT_SLOTS 8
+#define ABSENT_AFTER 30u
+#define ABSENT_LINES 60u
+static const void *absent_keys[ABSENT_SLOTS];
+static KhdaysAbsentRun absent_runs[ABSENT_SLOTS];
+static unsigned absent_lines;
+
+static void absent_note(const char *name, const void *key, std::size_t meshes, unsigned sprite, unsigned hidden,
+                        unsigned limit_skipped, std::size_t past_view, unsigned game_alpha)
+{
+    if (name == nullptr || std::strstr(name, "rox") == nullptr)
+        return;
+    int at = -1;
+    for (int i = 0; i < ABSENT_SLOTS; ++i) {
+        if (absent_keys[i] == key) {
+            at = i;
+            break;
+        }
+        if (at < 0 && absent_keys[i] == nullptr)
+            at = i;
+    }
+    if (at < 0)
+        return; /* the table is full of other models: no new one watched */
+    absent_keys[at] = key;
+    const std::size_t skipped = static_cast<std::size_t>(sprite) + hidden + limit_skipped + past_view;
+    const unsigned before = absent_runs[at].run;
+    const int say = khdays_absent_step(&absent_runs[at], meshes != 0 && skipped >= meshes, ABSENT_AFTER);
+    if (say == KHDAYS_ABSENT_NONE || absent_lines >= ABSENT_LINES)
+        return;
+    ++absent_lines;
+    if (say == KHDAYS_ABSENT_SAY)
+        khdays_log("models: ABSENT %s: %u draws in a row drew no mesh (%zu meshes: sprite shadow %u, hidden by its "
+                   "script %u, limit %u, past the view %zu; game alpha %u of 31)",
+                   name, absent_runs[at].run, meshes, sprite, hidden, limit_skipped, past_view, game_alpha);
+    else
+        khdays_log("models: BACK %s: drawn again after %u absent draws (game alpha %u of 31)", name, before,
+                   game_alpha);
 }
 
 static void gpu_gate_draw(void) /* once a model draw, when the setting is on: the tally's clock */
@@ -1489,16 +1536,23 @@ void draw(Model &m)
     const CullFrustum planes = cull_frustum(side_x, side_y);
     const CullFrustum *planes_on = cull && khdays_host_cull_frustum() != 0 ? &planes : nullptr;
     std::size_t left_out = 0;
+    unsigned skipped_sprite = 0, skipped_hidden = 0, skipped_limit = 0; // absent_note's reasons (the mesh loop's skips)
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
         gpu_gate_draw(); // the tally's clock: its two lines every 300 model draws
     for (const Mesh &mesh : m.meshes) {
-        if (mesh.shadow_sprite && khdays_shadow_has_sprite())
+        if (mesh.shadow_sprite && khdays_shadow_has_sprite()) {
+            ++skipped_sprite;
             continue;
-        if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0)
+        }
+        if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0) {
+            ++skipped_hidden;
             continue; // a part its script hides (1:109)
-        if ((mesh.limit > 0 && !limit) || (mesh.limit < 0 && limit))
+        }
+        if ((mesh.limit > 0 && !limit) || (mesh.limit < 0 && limit)) {
+            ++skipped_limit;
             continue;
+        }
         // its picture now, and how far its texture has scrolled
         const Mesh::Picture picture = picture_now(mesh, m.frames);
         const float tex_w = picture.w, tex_h = picture.h;
@@ -1833,6 +1887,8 @@ void draw(Model &m)
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,
                    left_out, m.meshes.size());
+    absent_note(m.name.c_str(), static_cast<const void *>(&m), m.meshes.size(), skipped_sprite, skipped_hidden,
+                skipped_limit, left_out, game_alpha);
     khdays_g3d_set_clip_owner(0);
     khdays_phase_end(KHDAYS_PHASE_MODEL_SKIN, skin_at);
     if (held_draw != nullptr) {

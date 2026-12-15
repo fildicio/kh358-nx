@@ -29,6 +29,7 @@
 #include "gpu3d_trim.h"
 #include "switch_sys.h"
 #include "bench_switch.h"
+#include "slow_watch.h"
 
 #include "../../gfx/describe.h"
 #include "../../gfx/onescreen.h"
@@ -2162,11 +2163,54 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
  * path: a picture of one screen made here, or both screens self-composed as they are. */
 static void switch_frame(const KhdaysFramePackage *p);
 
+/* SLOWFRAME: a window frame over SLOW_FRAME_MS says where its time went (15 Dec session: 12 frames of 450 ms in
+ * 5 s with the GPU idle and the window thread 97% busy, and the 300-picture split line never came, 300
+ * pictures taking 2 minutes). The steps' own clocks are the HD_SPLIT ones (hd_frame) plus the CPU path's
+ * three calls; `slow_path` says which way the frame went. At most 40 lines a session, 2 s apart
+ * (slow_watch.h). Counted only: nothing here changes a picture. */
+#define SLOW_FRAME_MS 100.0
+static int slow_path; /* 1 hd_frame made the picture, 2 the CPU's compose, 3 the two screens whole, 4 early returns */
+static double slow_cpu_ms[3]; /* b_pieces_window + stage_package, compose_picture, pass_and_present (seconds) */
+static KhdaysSlowLimiter slow_limiter;
+
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
 {
     const double at = seconds_now();
+    double before[10], before_cpu[3], before_wait[2];
+    unsigned i;
+    for (i = 0; i < 10; ++i) {
+        before[i] = hd_split_ms[i];
+    }
+    for (i = 0; i < 3; ++i) {
+        before_cpu[i] = slow_cpu_ms[i];
+    }
+    before_wait[0] = hd_wait_2d_ms;
+    before_wait[1] = hd_wait_3d_ms;
+    slow_path = 4;
     switch_frame(p);
-    hd_split_ms[9] += seconds_now() - at;
+    {
+        const double cost = (seconds_now() - at) * 1000.0;
+        hd_split_ms[9] += seconds_now() - at;
+        if (khdays_slow_say(&slow_limiter, at, cost, SLOW_FRAME_MS, 2.0, 40u)) {
+            double d[10], c[3], rest;
+            for (i = 0; i < 10; ++i) {
+                d[i] = (hd_split_ms[i] - before[i]) * 1000.0;
+            }
+            for (i = 0; i < 3; ++i) {
+                c[i] = (slow_cpu_ms[i] - before_cpu[i]) * 1000.0;
+            }
+            rest = cost - d[8] - d[0] - d[1] - d[2] - d[3] - d[4] - d[5] - d[6] - d[7] - c[0] - c[1] - c[2];
+            log_present("hd: slow window frame %.0f ms (frame %u, path %d: 1 hd_frame, 2 CPU compose, 3 both whole, "
+                        "4 early): GPU idle wait %.1f, sequences %.1f, upload %.1f, 2D submit %.1f, 3D submit %.1f, "
+                        "picture %.1f, present %.1f, settle %.1f (2D %.1f, 3D %.1f), prepare %.1f; CPU path: pieces "
+                        "%.1f, compose %.1f, pass %.1f; unattributed %.1f; %d polys, wide %.2f, upper %d, "
+                        "wants %x",
+                        cost, tl_window_frame, slow_path, d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7],
+                        (hd_wait_2d_ms - before_wait[0]) * 1000.0, (hd_wait_3d_ms - before_wait[1]) * 1000.0, d[8],
+                        c[0], c[1], c[2], rest, (int)p->list3d.npolys,
+                        (double)p->list3d.widen, (int)p->upper, (unsigned)p->wants);
+        }
+    }
 }
 
 static void switch_frame(const KhdaysFramePackage *p)
@@ -2248,28 +2292,41 @@ static void switch_frame(const KhdaysFramePackage *p)
             return; /* this VBlank's 3D is the other screen's: the last picture stays shown */
         }
         if (hd_on() && !staged) {
+            slow_path = 1;
             if (hd_frame(p, &draw, columns)) {
                 one_made = 1;
                 return;
             }
+            slow_path = 2;
             khdays_onescreen_nx_idle(); /* the CPU's pass below writes what the GPU's may still read */
         }
         hd_settle(); /* (hd_pipeline's: not yet, when hd_frame was not tried) */
+        slow_path = 2;
         if (!staged) {
+            const double cpu_at = seconds_now();
             b_pieces_window(p, columns, 0, &draw); /* PARTIAL2D step 3: engine B's one-screen window */
             submitted = stage_package(p, engines_read(&draw, p->upper)); /* this composition's */
+            slow_cpu_ms[0] += seconds_now() - cpu_at;
         }
-        if (compose_picture(p, &draw, columns, submitted)) {
-            one_made = 1;
-            return; /* gpu2d_slice: the picture held -- the last complete one stays shown */
+        {
+            const double cpu_at = seconds_now();
+            const int held = compose_picture(p, &draw, columns, submitted);
+            slow_cpu_ms[1] += seconds_now() - cpu_at;
+            if (held) {
+                one_made = 1;
+                return; /* gpu2d_slice: the picture held -- the last complete one stays shown */
+            }
         }
         one_made = 1;
         pending = 1;
         if (!khdays_switch_settings()->gpu2d || hd_on()) {
+            const double cpu_at = seconds_now();
             pass_and_present(); /* nothing to overlap the pass with: no picture's delay */
+            slow_cpu_ms[2] += seconds_now() - cpu_at;
         }
         return;
     }
+    slow_path = 3;
     drop_early_3d();
     hd_settle();
     if (submitted) {

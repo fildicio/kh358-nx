@@ -173,10 +173,15 @@ int main(void)
     in.camp_screen = 0;
     in.camp_story = 1;
     in.event_runs = 0u;
-    CHECK(decided_scene(&in) == KHDAYS_SIT_CAMP_MENU, "the story camp's menu (field scene, no event) stays the camp menu");
+    in.camp_running = 1;
+    CHECK(decided_scene(&in) == KHDAYS_SIT_CAMP_MENU, "the story camp's menu (its update running) stays the camp menu");
     in.camp_screen = 4;
     CHECK(decided_scene(&in) == KHDAYS_SIT_SAVE_MENU, "the story's save screen stays the save menu");
     in.camp_screen = 0;
+    /* run90 (hardware): the Darkside shot -- the camp's overlay left loaded (screen 0), its update NOT
+     * running, and no Ov023_SceneRun either: not the camp menu */
+    in.camp_running = 0;
+    CHECK(decided_scene(&in) != KHDAYS_SIT_CAMP_MENU, "a camp overlay left loaded (not running) must not be the camp menu");
     in.event_runs = 0x7u;
     in.event_status = 1;
     CHECK(decided_scene(&in) != KHDAYS_SIT_CAMP_MENU, "a running story cutscene must not be the camp menu");

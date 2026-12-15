@@ -80,7 +80,7 @@ static int camp_open(const KhdaysSituationInputs *in)
     }
     return in->scene == SCENE_CAMP || (in->camp_story &&
 #ifndef VEILFIX_SABOTAGE
-                                      in->event_runs == 0u
+                                      in->camp_running != 0u
 #else
                                       1
 #endif

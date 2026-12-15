@@ -98,6 +98,8 @@ typedef struct KhdaysSituationInputs {
                                * Ov023_SetPendingText, Ov023_BeginClose), -1 without the event */
     uint32_t engine_swaps; /* how many of the last 8 VBlanks engine A changed screens in (the 3D on both
                                * screens) */
+    uint8_t camp_running;  /* the camp object's own update (its idle handler) ran within the last few VBlanks
+                            * (camp.c khdays_camp_running): a camp overlay merely left loaded does not count */
     uint32_t event_runs;   /* how many of the last 8 VBlanks the field's event ran in (Ov023_SceneRun): with the 3D
                                * on both screens some VBlanks' updates leave it out, and one VBlank's alone made the
                                * dialog blink (day 172's Sora memory: a VBlank in three) */

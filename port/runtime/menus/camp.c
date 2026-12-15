@@ -1453,6 +1453,14 @@ void khdays_camp_lists_free(KhdaysCampLists *lists)
     memset(lists, 0, sizeof(*lists));
 }
 
+/* The camp's own update ran lately (khdays_camp_update_ran saw its idle handler): the camp menu is
+ * really open, not a camp overlay left loaded after it closed (15 Dec: the story camp's ov025 stays loaded
+ * into the field, its screen index 0 -- the menu -- and a story cutscene got the camp menu's veil). */
+int khdays_camp_running(void)
+{
+    return seen && khdays_events_vblank_count() - seen_at <= 8u;
+}
+
 int khdays_camp_screen(int *story)
 {
     for (int i = 0; i < CAMPS; ++i) {

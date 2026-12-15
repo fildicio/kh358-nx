@@ -3561,9 +3561,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
          * dispatch bit is the proof -- whose frame the raster's gate (khdays_r2d_build) takes is DRAWN into its picture's
          * image as tile quads instead of composed; any other frame falls back to the compose, counted under its reason.
          * The engine is then marked as another path's (gl_done: no compose, no dirty-rectangle or slice bookkeeping for
-         * it) and its pre image stale (a later whole compose's verdicts must not keep dots of an image that moved). The
-         * bands, the quads and hd_2d_text keep the compose (their draws are of the compose's own image); the probe and
-         * the dump too. */
+         * it) and its pre image stale (a later whole compose's verdicts must not keep dots of an image that moved). An
+         * engine with bands, the probe and the dump keep the compose; the quads, hd_2d_text and the slices coexist. */
         r2d_drawn_submit = 0u;
         r2d_label = raster2d_on();
         if (r2d_label && probe_kind() == 0u && nx.dump == NULL) {
@@ -3572,7 +3571,19 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 if (!(dispatch & (1u << e)) || gl_done[e] || (e == 0 && whole_a)) {
                     continue;
                 }
-                if (text || band_used[0] || band_used[1] || quads_made[e] != 0u || slice_flight[e] != 0) {
+                /* The one compose-state refusal left: THIS engine's bands. Its slots' elements are drawn into the band
+                 * atlas and the compose reads that atlas in slot order (compose2d.hlsl bit 28): the raster would leave
+                 * them out. Everything else coexists, each for its own reason (STUDY step 1):
+                 *  - the over-picture quads (pic_quads) and hd_2d_text's: write_desc took their elements out of the
+                 *    description the raster reads, and they are drawn AFTER this point in the command buffer (the
+                 *    fix pass and the two draws below read and blend over nx.out[e], or draw into nx.text[e]) --
+                 *    the raster writes the same image, byte for byte, as the compose would have (the quads' only
+                 *    effect on the compose, hud_width, merely un-keeps dots: compose2d.hlsl's `quad_here`);
+                 *  - gpu2d_slice: a whole image replaces a half one; gl_done makes whole_now 0 below, which the
+                 *    slice machine answers with ABANDON (flight 0) -- the same road a gl2d engine takes;
+                 *  - the other engine's bands: they are drawn before this point and this draw touches neither the
+                 *    atlas nor the image descriptor set. */
+                if (band_used[e]) {
                     ++r2d_state_fell;
                     continue;
                 }

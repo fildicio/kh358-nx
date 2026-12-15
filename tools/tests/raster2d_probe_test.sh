@@ -75,7 +75,14 @@ grep -q 'DkVtxAttribType_Uint' "$probe" || fail "the instance records are not ve
     | grep -q 'gl_VertexID\|gl_InstanceID' \
     || fail "the probe shaders use a builtin ID (the CB1 miscompile's trigger)"
 grep -q 'DkCounter_Timestamp, r2p.marks_addr' "$probe" || fail "no begin timestamp around the draw"
-grep -q 'DkCounter_Timestamp, r2p.marks_addr + 16u' "$probe" || fail "no end timestamp around the draw"
+grep -q 'DkCounter_Timestamp, r2p.marks_addr + 48u' "$probe" || fail "no end timestamp around the draw"
+grep -q 'DkCounter_FragmentShaderInvocations, r2p.marks_addr + 16u' "$probe" && \
+    grep -q 'DkCounter_FragmentShaderInvocations, r2p.marks_addr + 64u' "$probe" || \
+    fail "the fragment-shader counter is not read before and after the draw (run79's unverifiable number)"
+# every report lies inside MARK_BYTES (the heap layout check below covers the block)
+mx=$(grep -oE 'r2p\.marks_addr \+ [0-9]+u' "$probe" | grep -oE '[0-9]+' | sort -n | tail -1)
+mb=$(grep -oE '^#define MARK_BYTES [0-9]+u' "$probe" | grep -oE '[0-9]+' | head -1)
+[ $((mx + 16)) -le "$mb" ] || fail "a counter report at +$mx runs past MARK_BYTES ($mb)"
 grep -q 'r2p.marks\[1\] == 0u || r2p.marks\[3\] == 0u' "$probe" || fail "the collect does not wait for both stamps"
 grep -q 'r2p.frames < 300u' "$probe" || fail "no 300-frame cadence"
 grep -q 'dkCmdBufBindImageDescriptorSet(r2p.cmdbuf, desc_set' "$probe" || fail "the image descriptor set is not resumed"

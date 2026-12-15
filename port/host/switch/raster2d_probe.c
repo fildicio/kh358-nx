@@ -53,7 +53,9 @@ void log_present(const char *format, ...);
 #define VERT_BYTES (CORNERS * 2u * 4u + INSTANCES * 4u * 4u) /* the corners, then the records */
 #define SHEET_BYTES (1024u * 32u) /* 1024 tiles x 8 words of 4-bit indices */
 #define PAL_BYTES (256u * 4u)     /* 16 banks x 16 RGBA8 words */
-#define MARK_BYTES 32u            /* the pair of dkCmdBufReportCounter {value, timestamp} reports */
+/* six dkCmdBufReportCounter {value, timestamp} reports: before and after the draw, each the timestamp,
+ * the fragment-shader invocations and the samples passed */
+#define MARK_BYTES 96u
 /* The heap block's layout, one offset each (15 Dec run77: the pieces were placed at shifted offsets --
  * the records past VERT_BYTES, the sheet a whole SHEET_BYTES further -- and the CPU's writes ran ~0.5 MB
  * past the block into the process heap: mallinfo's walk crashed on the damage). */
@@ -236,6 +238,8 @@ void khdays_raster2d_probe_record(DkDevice device, DkQueue queue, DkGpuAddr desc
     dkCmdBufAddMemory(r2p.cmdbuf, r2p.cmd, 0, CMD_BYTES);
     dkCmdBufAddMemory(r2p.cmdbuf, r2p.cmd, CMD_BYTES, GARBAGE);
     dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_Timestamp, r2p.marks_addr);
+    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_FragmentShaderInvocations, r2p.marks_addr + 16u);
+    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_SamplesPassed, r2p.marks_addr + 32u);
     dkCmdBufBarrier(r2p.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
     dkCmdBufBindUniformBuffer(r2p.cmdbuf, DkStage_Vertex, 0, r2p.uni_addr, UNIFORMS);
     dkCmdBufBindStorageBuffer(r2p.cmdbuf, DkStage_Fragment, 0, r2p.sheet_addr, SHEET_BYTES);
@@ -282,7 +286,9 @@ void khdays_raster2d_probe_record(DkDevice device, DkQueue queue, DkGpuAddr desc
     }
     dkCmdBufDraw(r2p.cmdbuf, DkPrimitive_Triangles, CORNERS, INSTANCES, 0u, 0u);
     dkCmdBufBarrier(r2p.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache); /* the target's writes in */
-    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_Timestamp, r2p.marks_addr + 16u);
+    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_Timestamp, r2p.marks_addr + 48u);
+    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_FragmentShaderInvocations, r2p.marks_addr + 64u);
+    dkCmdBufReportCounter(r2p.cmdbuf, DkCounter_SamplesPassed, r2p.marks_addr + 80u);
     /* the compose's own state RESUMED (persistent across lists): its image and sampler
      * descriptor sets and its frame's viewport and scissor, exactly its own values */
     dkCmdBufBindImageDescriptorSet(r2p.cmdbuf, desc_set, desc_count);
@@ -309,16 +315,28 @@ void khdays_raster2d_probe_collect(void)
         return;
     }
     armDCacheFlush((void *)r2p.marks, MARK_BYTES);
-    if (r2p.marks[1] == 0u || r2p.marks[3] == 0u) {
+    /* each report is {value, timestamp}: the six arrive when their timestamps are non-zero */
+    if (r2p.marks[1] == 0u || r2p.marks[3] == 0u || r2p.marks[5] == 0u || r2p.marks[7] == 0u ||
+        r2p.marks[9] == 0u || r2p.marks[11] == 0u) {
         if (++r2p.waited > 120u) {
             r2p.pending = 0u;
             log_present("raster2d probe: stamps never arrived (probe dropped)");
         }
         return;
     }
-    ms = r2p.marks[3] > r2p.marks[1] ? (double)(r2p.marks[3] - r2p.marks[1]) / 614400.0 : 0.0;
-    ns_frag = ms * 1.0e6 / (double)FRAGMENTS;
-    log_present("raster2d probe: %u fragments, %.3f ms, %.2f ns per fragment (pass if <= 3 ns)%s",
-                (unsigned)FRAGMENTS, ms, ns_frag, ns_frag <= 3.0 ? "" : " -- OVER BUDGET");
+    /* 15 Dec run79: the old line divided by FRAGMENTS (tiles x 64 DS dots, 524288) while each tile covers
+     * TILE_OUT^2 output texels -- and 0.17 ms for the whole 2048x1024 target would be ~49 GB/s, past the
+     * Switch's memory. So the GPU's own counters now say what ran: the fragment-shader invocations and the
+     * samples written, and the ns are per COUNTED fragment; the coverage the draw should have is printed
+     * beside them (RT_W x RT_H) */
+    {
+        const uint64_t frags = r2p.marks[8] - r2p.marks[2], samples = r2p.marks[10] - r2p.marks[4];
+        ms = r2p.marks[7] > r2p.marks[1] ? (double)(r2p.marks[7] - r2p.marks[1]) / 614400.0 : 0.0;
+        ns_frag = frags != 0u ? ms * 1.0e6 / (double)frags : 0.0;
+        log_present("raster2d probe: %.3f ms; GPU counted %llu fragment-shader runs and %llu samples written "
+                    "(the draw should cover %u texels); %.3f ns per counted fragment (pass if <= 3 ns)%s",
+                    ms, (unsigned long long)frags, (unsigned long long)samples, RT_W * RT_H, ns_frag,
+                    frags == 0u ? " -- NO FRAGMENTS COUNTED" : ns_frag <= 3.0 ? "" : " -- OVER BUDGET");
+    }
     r2p.pending = 0u;
 }

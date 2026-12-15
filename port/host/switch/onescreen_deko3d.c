@@ -1992,10 +1992,17 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             targets[0] = &view;
             dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
             dkRasterizerStateDefaults(&raster);
+            raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing -- the default-cull
+                                             trap (gl2d_switch.c's clear quad note): dkRasterizerStateDefaults
+                                             culls back faces and these quads wind back, so every fragment
+                                             was dropped silently */
             dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
-            dkDepthStencilStateDefaults(&depth);
+            memset(&depth, 0, sizeof(depth)); /* no depth target: every test off (the defaults would test
+                                                 LESS against nothing) */
             dkCmdBufBindDepthStencilState(nx.cmdbuf, &depth);
             dkColorStateDefaults(&color);
+            dkColorStateSetBlendEnable(&color, 0, true); /* an image's over IS the walk's image stack:
+                                                            the factors below need the blend actually on */
             dkCmdBufBindColorState(nx.cmdbuf, &color);
             dkBlendStateDefaults(&blend);
             dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_One,

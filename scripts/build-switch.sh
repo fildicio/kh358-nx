@@ -63,6 +63,12 @@ inner() {
   # false "elements binding bug" claim. Two files, one contract, no assuming.
   python3 "${ROOT}/scripts/check-gl2d-bindings.py"
 
+  # pic_quads' GPU draw state contract (scripts/check-quad-state.py): the 15 Dec blank-quads
+  # lesson -- a default-cull rasterizer state (or a LESS depth test against no target) on the
+  # quads draw drops every fragment silently, exactly as the 2 Dec gl2d campaign did. Fail the
+  # build on it, before any hardware run.
+  python3 "${ROOT}/scripts/check-quad-state.py"
+
   # The game hooks diag.c holds on the PC, against the Switch's diag_stub.c
   # (scripts/check-switch-diag-hooks.py: 8 Dec, the missing scene skip).
   python3 "${ROOT}/scripts/check-switch-diag-hooks.py"

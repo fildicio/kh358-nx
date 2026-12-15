@@ -68,6 +68,25 @@ static int title_screens(const KhdaysSituationInputs *in)
     return KHDAYS_SIT_TITLE;
 }
 
+/* Whether the camp is what the game shows. The story's camp overlay (ov025) stays loaded, its screen
+ * index stale (0 = the menu), after the camp is left; with the field's event running (ov023's
+ * Ov023_SceneRun in the last 8 VBlanks: a story cutscene) that leftover is not a camp, or the
+ * cutscene's 3D was covered by the camp menu's black veil (hardware: Xaldin's Darkside shots).
+ * The camp's own scene (SCENE_CAMP) always counts. */
+static int camp_open(const KhdaysSituationInputs *in)
+{
+    if (in->camp_screen == KHDAYS_CAMP_NONE) {
+        return 0;
+    }
+    return in->scene == SCENE_CAMP || (in->camp_story &&
+#ifndef VEILFIX_SABOTAGE
+                                      in->event_runs == 0u
+#else
+                                      1
+#endif
+                                     );
+}
+
 static int camp_screens(const KhdaysSituationInputs *in)
 {
     /* Mission Mode's shop: no screen of the camp's (-1) while it is open */
@@ -146,7 +165,7 @@ static int situation_of(const KhdaysSituationInputs *in)
     if (in->movie) {
         return KHDAYS_SIT_MOVIE;
     }
-    if (in->camp_screen != KHDAYS_CAMP_NONE && (in->scene == SCENE_CAMP || in->camp_story)) {
+    if (camp_open(in)) {
         return camp_screens(in);
     }
     /* the credits (no walk reaches them: from the decomp's names) */
@@ -180,7 +199,7 @@ static int situation_of(const KhdaysSituationInputs *in)
 int khdays_situation_widens(const KhdaysSituationInputs *in)
 {
     if (in->movie || loaded(in, OV_CREDITS) ||
-        (in->camp_screen != KHDAYS_CAMP_NONE && (in->scene == SCENE_CAMP || in->camp_story))) {
+        camp_open(in)) {
         return 0;
     }
     return in->scene == SCENE_FIELD || in->scene == SCENE_TITLE;

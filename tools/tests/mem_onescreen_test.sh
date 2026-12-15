@@ -50,7 +50,7 @@ build test
 if ! "$out/test"; then
     echo "mem_onescreen_test.sh: the test FAILED (it must PASS)"; exit 1
 fi
-for sab in MEM_ONESCREEN_SABOTAGE MEM_ONESCREEN_SABOTAGE_SHOWN; do
+for sab in MEM_ONESCREEN_SABOTAGE MEM_ONESCREEN_SABOTAGE_SHOWN VEILFIX_SABOTAGE; do
     build "sab_$sab" "-D$sab"
     if "$out/sab_$sab" >/dev/null 2>&1; then
         echo "mem_onescreen_test.sh: the -D$sab build PASSED (the test must catch it)"; exit 1

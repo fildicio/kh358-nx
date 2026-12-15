@@ -563,6 +563,11 @@ typedef struct {
                              compute compose (non-HD text layers + normal sprites + WIN0/WIN1; everything else falls
                              back to the compose for that frame); 2 = ab: on and off in turn every 300 frames
                              (lever_turn's bit 0); 0 off (default), 1 on */
+    int hd_pool_smart;    /* HDPOOLSMART (hd_deko3d.c, hd_pool.h): once the HD block is full, the pictures the frame
+                             draws are placed FIRST and the block is emptied and refilled only when one of them has
+                             no room (and not again for 30 syncs when that failed), not every sync for a picture
+                             nothing draws (15 Dec: 200 ms of copying a frame, pictures with no room); the same
+                             pictures, only the order and the number of refills change; 0 off (default), 1 on */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

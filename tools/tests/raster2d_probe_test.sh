@@ -122,3 +122,43 @@ if python3 "$root/scripts/check-draw-state.py" "$sab" >/dev/null 2>&1; then
 fi
 echo "raster2d_probe_test.sh: depth sabotage caught"
 echo "raster2d_probe_test.sh: PASS"
+
+# 15 Dec run77: the probe's heap layout -- every piece the CPU writes must lie inside the block it
+# allocates (the offsets were shifted and the writes ran ~0.5 MB into the process heap: a crash in
+# mallinfo). The layout macros are taken from raster2d_probe.c itself and checked on the host; a
+# sabotaged copy (the old shifted records offset) must FAIL.
+layout_check() {
+    src="$1"
+    grep -E '^#define (UNIFORMS|CORNERS|RT_W|RT_H|TILE_OUT|TILES_X|TILES_Y|INSTANCES|VERT_BYTES|SHEET_BYTES|PAL_BYTES|MARK_BYTES|OFF_[A-Z]+|HEAP_BYTES) ' "$src" > "$out/layout.h"
+    cat > "$out/layout.c" <<'C'
+#include <stdio.h>
+#include "layout.h"
+int main(void)
+{
+    struct { const char *name; unsigned at, bytes; } p[] = {
+        {"uniforms", 0u, UNIFORMS}, {"corners", OFF_CORNERS, CORNERS * 2u * 4u},
+        {"records", OFF_RECORDS, INSTANCES * 4u * 4u}, {"sheet", OFF_SHEET, SHEET_BYTES},
+        {"pal", OFF_PAL, PAL_BYTES}, {"marks", OFF_MARKS, MARK_BYTES}};
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof p / sizeof p[0]; ++i) {
+        if (p[i].at + p[i].bytes > HEAP_BYTES) { printf("layout: %s ends past the block\n", p[i].name); bad = 1; }
+        for (unsigned j = 0; j < i; ++j)
+            if (p[i].at < p[j].at + p[j].bytes && p[j].at < p[i].at + p[i].bytes) {
+                printf("layout: %s overlaps %s\n", p[i].name, p[j].name); bad = 1; }
+    }
+    return bad;
+}
+C
+    cc -O0 -I "$out" -o "$out/layout" "$out/layout.c" && "$out/layout"
+}
+mkdir -p "$out"
+if ! layout_check "$root/port/host/switch/raster2d_probe.c"; then
+    echo "raster2d_probe_test.sh: the probe's heap layout FAILED (pieces past the block or overlapping)"
+    exit 1
+fi
+sed 's/^#define OFF_RECORDS .*/#define OFF_RECORDS (UNIFORMS + VERT_BYTES)/' "$root/port/host/switch/raster2d_probe.c" > "$out/sab_layout.c"
+if layout_check "$out/sab_layout.c" >/dev/null 2>&1; then
+    echo "raster2d_probe_test.sh: the shifted-layout sabotage PASSED (the layout check must catch it)"
+    exit 1
+fi
+echo "raster2d_probe_test.sh: heap layout PASS (every piece inside the block, the run77 sabotage caught)"

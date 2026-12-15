@@ -54,6 +54,18 @@ void log_present(const char *format, ...);
 #define SHEET_BYTES (1024u * 32u) /* 1024 tiles x 8 words of 4-bit indices */
 #define PAL_BYTES (256u * 4u)     /* 16 banks x 16 RGBA8 words */
 #define MARK_BYTES 32u            /* the pair of dkCmdBufReportCounter {value, timestamp} reports */
+/* The heap block's layout, one offset each (15 Dec run77: the pieces were placed at shifted offsets --
+ * the records past VERT_BYTES, the sheet a whole SHEET_BYTES further -- and the CPU's writes ran ~0.5 MB
+ * past the block into the process heap: mallinfo's walk crashed on the damage). */
+#define OFF_CORNERS UNIFORMS
+#define OFF_RECORDS (OFF_CORNERS + CORNERS * 2u * 4u)
+#define OFF_SHEET (UNIFORMS + VERT_BYTES)
+#define OFF_PAL (OFF_SHEET + SHEET_BYTES)
+#define OFF_MARKS (OFF_PAL + PAL_BYTES)
+#define HEAP_BYTES (OFF_MARKS + MARK_BYTES)
+_Static_assert(OFF_RECORDS + INSTANCES * 4u * 4u == OFF_SHEET, "the records end where the sheet starts");
+_Static_assert(OFF_RECORDS % 16u == 0u && OFF_SHEET % 16u == 0u && OFF_PAL % 16u == 0u &&
+                   OFF_MARKS % 16u == 0u, "every piece 16-byte aligned");
 
 typedef struct {
     int state; /* <0: failed, given up; 0: not made; 1: ready */
@@ -96,7 +108,7 @@ static int r2_make(DkDevice device)
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached |
                                         DkMemBlockFlags_Code);
     r2p.heap = khdays_nx_make_block(device,
-                                    UNIFORMS + VERT_BYTES + SHEET_BYTES + PAL_BYTES + MARK_BYTES,
+                                    HEAP_BYTES,
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     r2p.cmd = khdays_nx_make_block(device, CMD_BYTES + GARBAGE,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached |
@@ -135,17 +147,17 @@ static int r2_make(DkDevice device)
 
     at = (uintptr_t)dkMemBlockGetCpuAddr(r2p.heap);
     r2p.uniforms = (uint32_t *)at;
-    r2p.corners = (uint32_t *)(at + UNIFORMS);
-    r2p.records = (uint32_t *)(at + UNIFORMS + VERT_BYTES);
-    r2p.sheet = (uint32_t *)(at + UNIFORMS + VERT_BYTES + SHEET_BYTES);
-    r2p.pal = (uint32_t *)(at + UNIFORMS + VERT_BYTES + SHEET_BYTES + PAL_BYTES);
-    r2p.marks = (uint64_t *)(at + UNIFORMS + VERT_BYTES + SHEET_BYTES + PAL_BYTES); /* the heap's tail */
+    r2p.corners = (uint32_t *)(at + OFF_CORNERS);
+    r2p.records = (uint32_t *)(at + OFF_RECORDS);
+    r2p.sheet = (uint32_t *)(at + OFF_SHEET);
+    r2p.pal = (uint32_t *)(at + OFF_PAL);
+    r2p.marks = (uint64_t *)(at + OFF_MARKS); /* the heap's tail */
     r2p.uni_addr = dkMemBlockGetGpuAddr(r2p.heap);
-    r2p.corner_addr = r2p.uni_addr + UNIFORMS;
-    r2p.rec_addr = r2p.uni_addr + UNIFORMS + VERT_BYTES;
-    r2p.sheet_addr = r2p.uni_addr + UNIFORMS + VERT_BYTES + SHEET_BYTES;
-    r2p.pal_addr = r2p.uni_addr + UNIFORMS + VERT_BYTES + SHEET_BYTES + PAL_BYTES;
-    r2p.marks_addr = r2p.pal_addr + PAL_BYTES;
+    r2p.corner_addr = r2p.uni_addr + OFF_CORNERS;
+    r2p.rec_addr = r2p.uni_addr + OFF_RECORDS;
+    r2p.sheet_addr = r2p.uni_addr + OFF_SHEET;
+    r2p.pal_addr = r2p.uni_addr + OFF_PAL;
+    r2p.marks_addr = r2p.uni_addr + OFF_MARKS;
     memcpy(r2p.corners, R2_CORNERS, sizeof(R2_CORNERS));
     /* the synthetic DS-shaped data: 1024 tiles of 4-bit indices (a gradient so neither the
      * indexed fetch nor the flip decode can flatten) and 256 palette words. Never game data;

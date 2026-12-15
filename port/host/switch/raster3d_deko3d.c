@@ -543,6 +543,7 @@ static void give_up(const char *why)
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
     uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
+    uint64_t skin_once, skin_runs; /* hd_3d_once_skin: this window's skinned two-pass polygons drawn once, and all */
     uint64_t sorted_draws; /* gpu_front_to_back: the draws the sort moved to a nearer place */
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
     uint64_t skip_frames; /* hd_3d_clip_tiles = skip: frames whose clip volumes were left out */
@@ -708,6 +709,16 @@ static int cutout_on(void)
         return khdays_bench_step()->cutout;
     }
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
+}
+
+/* hd_3d_once_skin this frame (ab: lever_turn's bit 0, the shared flip): skinned polygons' second draws skipped too */
+static int once_skin_on(void)
+{
+    if (small_list) {
+        return 0;
+    }
+    const int setting = khdays_switch_settings()->hd_3d_once_skin;
+    return setting == 2 ? khdays_switch_ab_turn() != 0 : setting != 0;
 }
 
 /* hd_3d_slim this frame (ab: odd turns, cache_turn's) */
@@ -953,6 +964,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     frame.clear_depth = io32(p->io3d, 0x54);
     frame.tex = p->tex;
     frame.cutout = cutout_on() ? 1u : 0u;
+    frame.once_skin = once_skin_on() ? 1u : 0u;
     frame.split = split_kind();
     frame.ds_texels = nx.native ? ds_texels() : 0u;
     frame.ds_probe = ds_probe_kind();
@@ -1061,6 +1073,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.sorted_draws += native ? (uint64_t)khdays_native3d_nx_sorted : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
     timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
+    timing.skin_once += native ? (uint64_t)khdays_native3d_nx_skin_once : 0u;
+    timing.skin_runs += native ? (uint64_t)khdays_native3d_nx_skin_runs : 0u;
     verts_at = ALIGN(poly_bytes, 0x100u);
     tiles_at = ALIGN(verts_at + vert_bytes, 0x100u);
     lists_bytes = tiles_at + (entries > 0 ? entries * 4u : 4u);
@@ -1599,6 +1613,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     : khdays_switch_settings()->hd_3d_clip_tiles == 2 ? (clip_tiles_on() ? " (hd_3d_clip_tiles ab: on)" : " (hd_3d_clip_tiles ab: off)")
                     : khdays_switch_settings()->hd_3d_ds_wrap == 2 ? (ds_wrap_on() ? " (hd_3d_ds_wrap ab: on)" : " (hd_3d_ds_wrap ab: off)")
                     : khdays_switch_settings()->hd_3d_cutout == 2 ? (cutout_on() ? " (hd_3d_cutout ab: once)" : " (hd_3d_cutout ab: twice)")
+                    : khdays_switch_settings()->hd_3d_once_skin == 2 ? (once_skin_on() ? " (hd_3d_once_skin ab: on)" : " (hd_3d_once_skin ab: off)")
                     : khdays_switch_settings()->hd_3d_ds_probe != 0 ? (ds_probe_kind() == 1u   ? " (hd_3d_ds_probe ab: one texel)"
                                                                      : ds_probe_kind() == 2u ? " (hd_3d_ds_probe ab: no texel read)"
                                                                      : ds_probe_kind() == 3u ? " (hd_3d_ds_probe ab: opaque)"
@@ -1634,11 +1649,26 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                                              : 0.0,
                     timing.plain_worst / GPU_TICKS_PER_MS,
                     timing.all_groups ? 100.0 * (double)timing.work_groups / (double)timing.all_groups : 0.0);
+        if (khdays_switch_settings()->hd_3d_once_skin != 0) {
+            /* hd_3d_once_skin: this window's skinned two-pass polygons drawn once of all, and the native 3D's GPU ms
+             * mean; ab keeps the other side's last window to set beside it (the windows alternate with lever_turn) */
+            static double side_ms[2] = {-1.0, -1.0};
+            const int on = once_skin_on() ? 1 : 0;
+            const double native_ms = timing.native_ticks / GPU_TICKS_PER_MS / 300.0;
+            side_ms[on] = native_ms;
+            log_present("gpu3d: once_skin %s: skinned two-pass polygons drawn once %llu of %llu a frame; native 3D "
+                        "%.2f ms each; last window on %.2f off %.2f ms (a side not yet seen: -1)",
+                        khdays_switch_settings()->hd_3d_once_skin == 2 ? (on ? "ab on" : "ab off") : "on",
+                        (unsigned long long)(timing.skin_once / 300u), (unsigned long long)(timing.skin_runs / 300u),
+                        native_ms, side_ms[1], side_ms[0]);
+        }
         if (timing.run_polys > timing.once_polys) {
             const unsigned *w = khdays_native3d_nx_why;
-            log_present("gpu3d: hd_3d_once drew twice (per frame): mod vertex alpha %u, replacement not opaque %u, "
+            log_present("gpu3d: hd_3d_once drew twice (per frame): mod vertex alpha %u, skinned mesh translucent %u, "
+                        "replacement not opaque %u, "
                         "DS texture in-between alpha %u (last tex 0x%08x), too big or no texture %u, cache full %u",
-                        w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_REPLACEMENT] / 300u, w[NX_WHY_DS_ALPHA] / 300u,
+                        w[NX_WHY_MOD_ALPHA] / 300u, w[NX_WHY_SKIN_TRANSLUCENT] / 300u, w[NX_WHY_REPLACEMENT] / 300u,
+                        w[NX_WHY_DS_ALPHA] / 300u,
                         (unsigned)khdays_native3d_nx_why_tex, w[NX_WHY_DS_BIG] / 300u, w[NX_WHY_DS_FULL] / 300u);
         }
         if (timing.clip_frames > 0) {

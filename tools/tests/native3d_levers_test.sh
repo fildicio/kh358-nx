@@ -8,7 +8,7 @@ check="$root/scripts/check-native3d-levers.py"
 python3 "$check" "$root" || { echo "native3d_levers_test.sh: FAIL (clean tree)"; exit 1; }
 work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
-for f in port/host/switch/native3d_deko3d.c port/host/switch/raster3d_deko3d.c port/host/switch/hd_deko3d.c \
+for f in port/host/switch/native3d_once.h port/host/switch/native3d_deko3d.c port/host/switch/raster3d_deko3d.c port/host/switch/hd_deko3d.c \
          port/host/switch/native3d_sort.h port/switch/CMakeLists.txt; do
     mkdir -p "$work/base/$(dirname "$f")"; cp "$root/$f" "$work/base/$f"
 done
@@ -44,7 +44,12 @@ sabotage early-no-fast  $N 'n3\.early = n3\.fast && ' 'n3.early = '
 sabotage slim-no-texels $N 'n3\.slim = n3\.texels && ' 'n3.slim = '
 sabotage vram-slot      $N 'DkStage_Fragment, 4, dkMakeTextureHandle\(frame->vram_texels' 'DkStage_Fragment, 6, dkMakeTextureHandle(frame->vram_texels'
 sabotage vtx-ssbo-count $N 'DkStage_Vertex, 0, vertex, 5\)' 'DkStage_Vertex, 0, vertex, 4)'
-sabotage once-skinned   $N 'const int once =\s*!skinned && ' 'const int once = '
+sabotage once-skinned   $N 'if \(once_skin_now\) \{' 'if (1) {'
+sabotage once-skin-gate $N 'p->translucent, textured,\s*p->replacement >= 0 && opaque_replacement\(p->replacement\)\)' '0, textured, 1)'
+sabotage once-skin-frame $N 'once_skin_now = frame->once_skin != 0u;' 'once_skin_now = 1;'
+sabotage once-skin-flip $R 'khdays_switch_ab_turn\(\) != 0 : setting != 0;\n\}\n\n/\* hd_3d_slim' '(cache_turn & 1u) != 0u : setting != 0;\n}\n\n/* hd_3d_slim'
+sabotage once-skin-getter $R 'frame\.once_skin = once_skin_on\(\) \? 1u : 0u;' 'frame.once_skin = 0u;'
+sabotage once-skin-list $N '\} else if \(khdays_switch_settings\(\)->hd_3d_once\) \{' '} else if (1) {'
 sabotage cutout-bc3     $N ' && \(r->info & KHDAYS_REPLACEMENT_BC3\) == 0u\) \{' ') {'
 sabotage descriptor-clash $R '#define VRAM_TEXELS 9' '#define VRAM_TEXELS 8'
 sabotage early-vs-cache $R 'frame\.early = early_on\(\) \? 1u : 0u;' 'frame.early = 0u;'

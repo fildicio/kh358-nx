@@ -28,6 +28,7 @@
 #include "../../shaders/bc_decode.hlsli"
 #undef uint
 #include "native3d_sort.h"
+#include "native3d_once.h" /* hd_3d_once_skin's gate (host-tested: tools/tests/native3d_once_test.c) */
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
 #include "native3d_pack_dyn_comp_dksh.h"
@@ -676,10 +677,13 @@ int khdays_native3d_nx_zcull(void)
  * texels never change but for a changing one's, never taken as opaque). */
 static uint8_t *opaque_known; /* 0 not looked at, 1 opaque, 2 not, 3 a cut-out (each texel clear or solid) */
 static int cutout_now;         /* hd_3d_cutout this picture: a cut-out drawn once (hd_deko3d.c rounds its smaller copies) */
+static int once_skin_now;      /* hd_3d_once_skin this picture: skinned polygons' second draws skipped too */
 static uint32_t *opaque_version; /* the replacement's version when looked at: looked at again when it changes */
 static int opaque_room;
 static int said_not; /* the not-opaque replacements logged */
 static int rescans;  /* changed replacements looked at again */
+int khdays_native3d_nx_skin_once;
+int khdays_native3d_nx_skin_runs;
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
 int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
 
@@ -891,6 +895,10 @@ static int flush_run(const KhdaysG3dList *list)
     khdays_native3d_nx_runs += run_count;
     for (int k = 0; k < run_count; ++k) {
         const int index = run[k] & ~RUN_ONCE;
+        if (list->polys[index].flags & KHDAYS_G3D_SKINNED) {
+            ++khdays_native3d_nx_skin_runs;
+            khdays_native3d_nx_skin_once += (run[k] & RUN_ONCE) != 0;
+        }
         if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference,
                          0)) {
             return fail_here(__LINE__);
@@ -1126,6 +1134,8 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     run_count = 0;
     khdays_native3d_nx_once = 0;
     khdays_native3d_nx_runs = 0;
+    khdays_native3d_nx_skin_once = 0;
+    khdays_native3d_nx_skin_runs = 0;
     khdays_native3d_nx_sorted = 0;
     /* the ds slots' words a polygon each (native3d_hd.hlsl reads them by the polygon's index): room for
      * every polygon, the ones past `count`'s split included (a KHDAYS_G3D_SKINNED one draws natively
@@ -1242,11 +1252,24 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         }
         if (mode != 3u && alpha == 31u &&
             ((p->flags & KHDAYS_G3D_MOD) || (textured && (format == 1u || format == 6u || p->replacement >= 0)))) {
-            /* hd_3d_once looks at the rows' alpha in the list (no_translucent_pixels): a skinned
-             * triangle's are the kernel's, so it is drawn as with hd_3d_once off (both passes) */
-            const int once =
-                !skinned && khdays_switch_settings()->hd_3d_once && list->npolys > KHDAYS_NX_LEVER_POLYS &&
-                no_translucent_pixels(list, p, textured, format, mode);
+            /* hd_3d_once looks at the rows' alpha in the list (no_translucent_pixels); a skinned
+             * triangle's are the kernel's, so hd_3d_once_skin judges it by what its rows' alpha and its
+             * texture are known to be at load (native3d_once.h's gate), or it is drawn as with the levers
+             * off (both passes) */
+            int once = 0;
+            if (list->npolys > KHDAYS_NX_LEVER_POLYS) {
+                if (skinned) {
+                    if (once_skin_now) {
+                        once = khdays_native3d_once_skin(alpha == 31u, p->translucent, textured,
+                                                         p->replacement >= 0 && opaque_replacement(p->replacement));
+                        if (!once) {
+                            ++khdays_native3d_nx_why[p->translucent ? NX_WHY_SKIN_TRANSLUCENT : NX_WHY_REPLACEMENT];
+                        }
+                    }
+                } else if (khdays_switch_settings()->hd_3d_once) {
+                    once = no_translucent_pixels(list, p, textured, format, mode);
+                }
+            }
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | lean;
@@ -1335,6 +1358,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     }
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
+    once_skin_now = frame->once_skin != 0u;
     no_second_draws = frame->split == 4u;
     wrap_now = frame->ds_wrap != 0u;
     hw_now = frame->hw_tex != 0u && n3.hd_hw_ok && khdays_hd_nx_images_frame();

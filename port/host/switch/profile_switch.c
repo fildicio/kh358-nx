@@ -258,6 +258,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* fsr3d: the 3D at the picture's N as before, until the Switch shows the EASU-grown 3D (FSR3D) */
     0,   /* pic_piece_lean: every tile a piece reaches by the generated shader, until the Switch times the piece pass (PICPIECE) */
     0,   /* pic_quads: the compute walk draws until the Switch times the whole-pictures quads (PICQUADS) */
+    256, /* hd_pool_mb: the HD graphics block held at its first 256 MB (HDPOOL, run66's close) */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -497,6 +498,7 @@ static const char settings_default_file[] =
     "pic_overlay = off      # on (with pic_fast): a picture's rest tiles whose 2D, shapes and pictures did not change since they were recorded are only replayed over the new 3D (a stored overlay, no shape walk); a tile whose input changed, or that a piece, a 3D over the 2D or an unnamed flag reaches, is walked and recorded as before; ab: on and off in turn every 300 frames (the ab turn), the log's pic_overlay line names the window and its picture ms; off: as before\n"
     "pic_piece_lean = off   # on (with hd_pic_split and pic_fold): an animated picture's tile that a piece reaches and that holds no shape, or one plain shape, is drawn by a small shader (the plain tiles' pass with the animated ground's piece walk) instead of the generated one; the same picture; a tile with any other shape stays the generated shader's; ab: on and off in turn every 300 frames (the ab turn), the log's pic_piece_lean line names the window and its animated pictures' ms; off: as before\n"
     "pic_quads = off        # on: the whole picture pass (the ground, every shape, the image layer, the brightness rule) drawn as GPU-rasterised quads (picquads.vert/frag) in the walk's priority order, the compute walk skipped; a frame with anything the quad path cannot express (a piece, a 3D over the 2D, an unnamed flag, a fade run of images, ...) keeps today's whole compute pass and its reason is counted in the log's pic_quads line; ab: on and off in turn every 300 frames (the ab turn), the log's pic_quads line names the window and its picture ms on vs off; off: as before\n"
+    "hd_pool_mb = 256       # the most MB the HD replacement graphics may take on the GPU; when full they are emptied and refilled with what is on screen (a short hitch). 0: grow up to 1 GB (can run out of memory and close the game)\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1164,6 +1166,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.pic_piece_lean);
         }
+    } else if (strcasecmp(key, "hd_pool_mb") == 0) { /* HDPOOL */
+        read_number(key, value, 0, 1024, &settings.hd_pool_mb);
     } else if (strcasecmp(key, "pic_quads") == 0) { /* PICQUADS */
         if (strcasecmp(value, "ab") == 0) {
             settings.pic_quads = 2;
@@ -1540,6 +1544,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: fsr3d=%s", settings.fsr3d == 2 ? "ab" : settings.fsr3d ? "on" : "off");
         log_present("settings: pic_piece_lean=%s", settings.pic_piece_lean == 2 ? "ab" : settings.pic_piece_lean ? "on" : "off");
         log_present("settings: pic_quads=%s", settings.pic_quads == 2 ? "ab" : settings.pic_quads ? "on" : "off");
+        log_present("settings: hd_pool_mb=%d", settings.hd_pool_mb);
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",

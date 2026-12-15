@@ -621,12 +621,21 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
 
     left = place_wanted(entries);
-    while (left > 0 && hd.words < MOST_WORDS) {
+    /* HDPOOL: hd_pool_mb holds the block's growth (run66: 512 MB, then the process out of memory) */
+    uint32_t most = MOST_WORDS;
+    if (khdays_switch_settings()->hd_pool_mb > 0) {
+        const uint64_t cap = (uint64_t)khdays_switch_settings()->hd_pool_mb << 18; /* MB -> 4-byte words */
+        most = cap < most ? (uint32_t)cap : most;
+    }
+    while (left > 0 && hd.words < most) {
         /* a larger block, everything placed anew */
         uint64_t want = (uint64_t)hd.end + left;
         uint32_t words = hd.words;
-        while (words < MOST_WORDS && words < want + want / 4u) {
-            words = words * 2u > MOST_WORDS ? MOST_WORDS : words * 2u;
+        while (words < most && words < want + want / 4u) {
+            words = words * 2u > most ? most : words * 2u;
+        }
+        if (words <= hd.words) {
+            break; /* held at hd_pool_mb: emptied and refilled below */
         }
         if (hd.words < TEXEL_WORDS && words > TEXEL_WORDS && want <= TEXEL_WORDS) {
             words = TEXEL_WORDS; /* what is wanted fits: the texture cache kept */

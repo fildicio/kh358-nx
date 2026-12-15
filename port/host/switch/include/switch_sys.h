@@ -528,6 +528,10 @@ typedef struct {
                              fallback's reason in the log's pic_quads line); ab: on and off in turn every 300
                              frames (lever_turn's bit 0), the log's pic_quads line names the window and its
                              picture ms on vs off; 1: on; 0: as before (the compute walk) */
+    int hd_pool_mb;      /* HDPOOL: the most MB the GPU's replacement graphics block may grow to (hd_deko3d.c);
+                             full at it: emptied and refilled with what is drawn (a hitch, not a close). 0: as
+                             before (doubling up to 1 GB; 15 Dec run66: 256 -> 512 MB then out of memory, the
+                             application closed after ~45 min with the HD packs) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

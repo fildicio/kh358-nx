@@ -68,6 +68,9 @@ inner() {
   # quads draw drops every fragment silently, exactly as the 2 Dec gl2d campaign did. Fail the
   # build on it, before any hardware run.
   python3 "${ROOT}/scripts/check-quad-state.py"
+  # Every draw in the Switch host code (scripts/check-draw-state.py, 15 Dec): no default back-face
+  # cull, no default depth test without a depth target, no blend factors left disabled.
+  python3 "${ROOT}/scripts/check-draw-state.py" "${ROOT}"
 
   # The game hooks diag.c holds on the PC, against the Switch's diag_stub.c
   # (scripts/check-switch-diag-hooks.py: 8 Dec, the missing scene skip).

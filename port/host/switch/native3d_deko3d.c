@@ -477,7 +477,8 @@ static void stencil_ops(State *s, DkCompareOp compare, DkStencilOp pass, DkStenc
 static void state_for(int key, int out, State *s)
 {
     memset(s, 0, sizeof(*s));
-    dkDepthStencilStateDefaults(&s->depth);
+    dkDepthStencilStateDefaults(&s->depth); /* draw-state: depth-target -- n3.depth_view is bound (dkCmdBufBindRenderTargets
+                                                 below) and every key sets its own compare/write */
     s->depth.stencilTestEnable = true;
     dkColorStateDefaults(&s->color);
     dkColorWriteStateDefaults(&s->write);

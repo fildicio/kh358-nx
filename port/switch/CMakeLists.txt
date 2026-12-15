@@ -257,6 +257,16 @@ add_custom_command(
     JOB_POOL dksh
     COMMENT "dksh: present_easu.frag")
 add_custom_command(
+    OUTPUT "${DKSH_DIR}/present_fsr_mask.frag.dksh" "${DKSH_DIR}/present_fsr_mask_frag_dksh.h"
+    COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+            --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_fsr_mask.frag.glsl"
+            --stage frag --output "${DKSH_DIR}/present_fsr_mask.frag.dksh"
+            --header "${DKSH_DIR}/present_fsr_mask_frag_dksh.h"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_fsr_mask.frag.glsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
+    JOB_POOL dksh
+    COMMENT "dksh: present_fsr_mask.frag")
+add_custom_command(
     OUTPUT "${DKSH_DIR}/present_movie.frag.dksh" "${DKSH_DIR}/present_movie_frag_dksh.h"
     COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/gen-dksh.py"
             --input "${CMAKE_CURRENT_SOURCE_DIR}/shaders/present_movie.frag.glsl"
@@ -317,6 +327,7 @@ foreach(shader ${KHDAYS_GPU_SHADERS})
 endforeach()
 add_custom_target(khdays-dksh DEPENDS
     "${DKSH_DIR}/present.vert.dksh" "${DKSH_DIR}/present.frag.dksh" "${DKSH_DIR}/present_easu.frag.dksh"
+    "${DKSH_DIR}/present_fsr_mask.frag.dksh"
     "${DKSH_DIR}/present_movie.frag.dksh"
     "${DKSH_DIR}/overlay.vert.dksh" "${DKSH_DIR}/overlay.frag.dksh" ${KHDAYS_GPU_DKSH})
 

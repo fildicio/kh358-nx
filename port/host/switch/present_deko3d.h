@@ -12,6 +12,10 @@ extern "C" {
  * taken as the console gives it. Returns 0 (and says why on stderr) when it cannot. */
 int khdays_present_init(void);
 
+/* FSRMASK: the picture draws' GPU ms by the way they grew since the last take (the masked grow's on vs the
+ * plain grow's off), each mean's count with it; cleared for the next window (khdays_fsr_mask_window_say). */
+void khdays_present_fsr_mask_take(double *on_ms, double *off_ms, unsigned *on_n, unsigned *off_n);
+
 /* Shows a finished frame: both screens, 256x192 each, 0x00RRGGBB rows, copied. Draws the whole
  * picture (the two screens over a black backdrop) and waits for the display's refresh. */
 void khdays_present_frame(const void *upper, const void *lower);

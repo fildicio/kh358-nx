@@ -604,6 +604,8 @@ void main()
     {
         c = ko_rule(c, from, px, half_x);
     }
+    /* no fsr_mask mark here: this path's alpha is the over blend's coverage (the picture's alpha stays 1),
+     * so the present's masked grow reads no marks from a pic_quads picture and keeps the plain grow */
     out_picture = vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0, float((c >> 16u) & 255u) / 255.0,
                        1.0);
 }

@@ -312,6 +312,15 @@ int khdays_switch_pic_piece_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* FSRMASK: fsr_mask's own way this frame (present_deko3d.cpp reads it before every grow): ab turns with lever_turn's
+ * bit 0 like pic_overlay above, so the log's fsr_mask windows compare pair by pair. */
+void khdays_fsr_mask_window_say(void); /* onescreen_switch.c: the log line */
+int khdays_switch_fsr_mask_on(void)
+{
+    const int setting = khdays_switch_settings()->fsr_mask;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* PICQUADS: pic_quads' own way this frame, for the picture pass outside this file (onescreen_deko3d.c
  * reads it before every picture): pic_quads = ab turns with lever_turn's bit 0 like pic_raster above, so
  * the log's pic_quads windows compare pair by pair. */
@@ -5153,6 +5162,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
+                khdays_switch_settings()->fsr_mask == 2 ||    /* and for FSRMASK's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_piece_lean == 2 || /* and for PICPIECE's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_quads != 0 || /* PICQUADS: its line every 300 frames in every
                  * mode -- ab turns with the levers (the ab-lever lesson), on just logs */
@@ -5168,6 +5178,9 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 }
                 if (khdays_switch_settings()->fsr3d == 2) {
                     khdays_fsr3d_window_say(); /* FSR3D: the window that just ran, before the flip */
+                }
+                if (khdays_switch_settings()->fsr_mask == 2) {
+                    khdays_fsr_mask_window_say(); /* FSRMASK: the window that just ran, before the flip */
                 }
                 ++lever_turn; /* the ab levers' own turn (fast, texcache, split, gl, gpu2d_split): every 300
                                  composes */

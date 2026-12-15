@@ -79,6 +79,10 @@ layout(binding = 0) uniform sampler2D upper_text;
 layout(binding = 1) uniform sampler2D lower_text;
 
 // x / 2^k rounded toward zero, as C's and HLSL's signed division
+// fsr_mask: the mark (gfx/onescreen.h's KO_MARK3D), 1 where the texel comes from the 3D layer -- the
+// store's alpha byte carries it; the present's masked grow reads it there
+uint nx_mark3d;
+
 int div_pow2(int x, uint k)
 {
     return x >= 0 ? (x >> k) : -((-x) >> k);
@@ -458,7 +462,9 @@ uint ko_rule(uint result, int from, float px, float half_x)
 uint ko_ground(float px, float half_x, uvec2 id)
 {
     uint x3d = x3d_at(id);
-    return ko_rule(((x3d >> 24u) & 1u) != 0u ? (x3d & 0xffffffu) : backdrop_at(id), -1, px, half_x);
+    uint from3d = ((x3d >> 24u) & 1u) != 0u ? 1u : 0u;
+    nx_mark3d = from3d; /* the ground's 3D where it shows, the backdrop elsewhere */
+    return ko_rule(from3d != 0u ? (x3d & 0xffffffu) : backdrop_at(id), -1, px, half_x);
 }
 
 uint ko_pixel_lean(float px, float py, uint i, float half_x, uvec2 id)
@@ -467,6 +473,7 @@ uint ko_pixel_lean(float px, float py, uint i, float half_x, uvec2 id)
     float x1 = shape_float(i, 5u), y1 = shape_float(i, 6u);
     float x2 = shape_float(i, 7u), y2 = shape_float(i, 8u);
     uint lower = (flags & 1u) != 0u ? 1u : 0u;
+    nx_mark3d = 0u; /* a shape shows here unless one of the ground returns below re-marks it */
     if (!(px >= x1 && px <= x2 && py >= y1 && py <= y2))
     {
         return ko_ground(px, half_x, id);
@@ -509,5 +516,5 @@ void main()
     float half_x = float(Params.width) / float(Params.scale) / 2.0;
     uint c = count == 0u ? ko_ground(px, half_x, id) : ko_pixel_lean(px, py, shapes._m0[first], half_x, id);
     imageStore(out_picture, ivec2(id), vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0,
-                                             float((c >> 16u) & 255u) / 255.0, 1.0));
+                                             float((c >> 16u) & 255u) / 255.0, float(nx_mark3d)));
 }

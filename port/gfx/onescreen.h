@@ -70,6 +70,14 @@
 #ifndef KO_IMAGE
 #define KO_IMAGE(image, x, y) 0u
 #endif
+/* fsr_mask's mark (KO_MARK3D): at the steps that decide what the pass's texel came from, 1 when the
+ * 3D layer won (the ground's 3D, a KOF_3D shape showing it, an over2d 3D covering the texel whole)
+ * and 0 when a 2D shape or a blend did. An assignment, not a flag: the last step reached before the
+ * return decides. The default keeps the old behaviour (no mark at all); an includer that wants the
+ * mark defines it before including, e.g. to a variable the output's alpha byte writes. */
+#ifndef KO_MARK3D
+#define KO_MARK3D(v) ((void)0)
+#endif
 #ifndef KO_X3D
 #define KO_X3D(at_x, at_y) 0u
 #endif
@@ -237,6 +245,7 @@ KO_FN uint ko_pixel_at(float px, float py, float texel, uint at_x, uint at_y, ui
             result = (flags & KOF_DIM) != 0u ? ko_mix(0u, under, ko_float(i, KO_OPACITY)) : under;
             result_set = 1u;
             from = -1;
+            KO_MARK3D(((x3d >> 24) & 1u) != 0u ? 1u : 0u); /* it shows the 3D itself where the 3D is */
             break;
         }
         fx = (px - x1) / sx;
@@ -361,10 +370,14 @@ KO_FN uint ko_pixel_at(float px, float py, float texel, uint at_x, uint at_y, ui
         result = colour;
         result_set = 1u;
         from = (flags & KOF_LOWER) != 0u ? 1 : 0;
+        KO_MARK3D(0u); /* a 2D shape's texel won: no 3D mark, whatever blends over it below */
         if (over2d != 0u) {
             KO_ENSURE_X3D();
             if (((x3d >> 25) & 1u) != 0u) {
                 result = ko_mix(result, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+                /* a 3D drawn over all the 2D won where it covers the texel whole (its alpha 31);
+                 * a half-covering blend keeps the 2D's mark: the 2D still shows in it */
+                KO_MARK3D(((x3d >> 26) & 31u) == 31u && ((x3d >> 24) & 1u) != 0u ? 1u : 0u);
             }
         }
         break;
@@ -376,6 +389,7 @@ KO_FN uint ko_pixel_at(float px, float py, float texel, uint at_x, uint at_y, ui
     if (result_set == 0u) {
         KO_ENSURE_UNDER();
         result = under;
+        KO_MARK3D(((x3d >> 24) & 1u) != 0u ? 1u : 0u); /* no shape showed: the 3D where it is */
     }
     if (through < 1.0f) {
         result = (uint)(image_r + through * (float)(result & 255u) + 0.5f) |
@@ -383,6 +397,7 @@ KO_FN uint ko_pixel_at(float px, float py, float texel, uint at_x, uint at_y, ui
                  ((uint)(image_b + through * (float)((result >> 16) & 255u) + 0.5f) << 16);
         if (from < 0)
             from = image_from;
+        KO_MARK3D(0u); /* the images' pixels covered part of the texel: 2D content in it */
     }
     return ko_rule(result, from, rule, masters, px, half);
 }
@@ -418,7 +433,9 @@ KO_FN uint ko_pixel_fast(float px, float py, float texel, uint at_x, uint at_y, 
 KO_FN uint ko_ground(uint rule, uint masters, float px, float half, uint at_x, uint at_y)
 {
     const uint x3d = KO_X3D(at_x, at_y);
-    return ko_rule(((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : KO_BACKDROP(at_x, at_y), -1, rule, masters, px, half);
+    const uint from3d = ((x3d >> 24) & 1u) != 0u ? 1u : 0u;
+    KO_MARK3D(from3d); /* the ground's 3D where it shows, the backdrop elsewhere */
+    return ko_rule(from3d != 0u ? x3d & 0xffffffu : KO_BACKDROP(at_x, at_y), -1, rule, masters, px, half);
 }
 
 /* The pass's steps for a texel whose tile one shape of the plain class alone reaches (the caller
@@ -433,6 +450,7 @@ KO_FN uint ko_pixel_lean(float px, float py, uint i, uint rule, uint masters, fl
     const float x2 = ko_float(i, KO_DST_X2), y2 = ko_float(i, KO_DST_Y2);
     const uint lower = (flags & KOF_LOWER) != 0u ? 1u : 0u;
     uint got, result;
+    KO_MARK3D(0u); /* a shape shows here unless one of the ground returns below re-marks it */
     if (!(px >= x1 && px <= x2 && py >= y1 && py <= y2)) {
         return ko_ground(rule, masters, px, half, at_x, at_y);
     }
@@ -467,6 +485,7 @@ KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, 
     uint have_x3d = 0u, have_backdrop = 0u, have_under = 0u;
     uint under = 0u, result = 0u, result_set = 0u;
     int from = -1;
+    KO_MARK3D(0u); /* a shape shows here unless the ground's mark below replaces it */
     for (i = 0u; i < shape_count; ++i) {
         const uint flags = KO_SHAPE(i, KO_FLAGS);
         const float x1 = ko_float(i, KO_DST_X1), y1 = ko_float(i, KO_DST_Y1);
@@ -584,6 +603,7 @@ KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, 
         result = colour;
         result_set = 1u;
         from = (flags & KOF_LOWER) != 0u ? 1 : 0;
+        KO_MARK3D(0u); /* a 2D shape's texel won: no 3D mark, whatever blends over it below */
         if (over2d != 0u) {
             if (have_x3d == 0u) {
                 x3d = KO_X3D(at_x, at_y);
@@ -591,6 +611,8 @@ KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, 
             }
             if (((x3d >> 25) & 1u) != 0u) {
                 result = ko_mix(result, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+                /* a 3D drawn over all the 2D won where it covers the texel whole (its alpha 31) */
+                KO_MARK3D(((x3d >> 26) & 31u) == 31u && ((x3d >> 24) & 1u) != 0u ? 1u : 0u);
             }
         }
         break;
@@ -603,6 +625,7 @@ KO_FN uint ko_pixel_walk(float px, float py, float texel, uint at_x, uint at_y, 
             under_backdrop = KO_BACKDROP(at_x, at_y);
         }
         result = ((x3d >> 24) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
+        KO_MARK3D(((x3d >> 24) & 1u) != 0u ? 1u : 0u); /* no shape showed: the 3D where it is */
     }
     return ko_rule(result, from, rule, masters, px, half);
 }

@@ -1442,6 +1442,9 @@ static void hd_settle(void)
 static int tl_had_2d, tl_had_3d, tl_had_pic; /* the last frame's passes: its 2D dispatched, its 3D, its picture */
 static unsigned tl_samples;
 static double tl_2d_ms, tl_3d_ms, tl_pic_ms, tl_overlap_ms, tl_pic_3d_ms, tl_span_ms, tl_gap_ms;
+/* FSRMASK: the frame's total GPU span (the 2D's start to the picture's end), for the fsr_mask window line */
+static double fsr_frame_ms;
+static unsigned fsr_frame_n;
 static uint64_t tl_prev_pic[2]; /* the frame before's picture, against the 3D drawn after it */
 /* the window's frames (switch_frame's calls): the last picture's and the one before's, so the timeline compares only
  * pictures of back-to-back frames (a skipped or CPU-made frame between them is not GPU idle) */
@@ -1690,6 +1693,8 @@ static void hd_timeline(void)
     }
     overlap = (double)pic[1] - (double)d2[0];
     tl_span_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* the 2D's start to the picture's end */
+    fsr_frame_ms += overlap > 0.0 ? overlap / HD_GPU_TICKS_PER_MS : 0.0; /* FSRMASK's: the frame's total */
+    ++fsr_frame_n;
     khdays_bench_add(BENCH_2D, (double)(d2[1] - d2[0]) / HD_GPU_TICKS_PER_MS);
     khdays_bench_add(BENCH_3D, (double)(d3[1] - d3[0]) / HD_GPU_TICKS_PER_MS);
     khdays_bench_add(BENCH_PIC, (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS);
@@ -1801,6 +1806,24 @@ void khdays_fsr3d_window_say(void)
                 khdays_present_height() > 720 ? "docked" : "handheld", easu_ms, on_ms, off_ms, counts[0], counts[1],
                 counts[2], counts[3]);
     fsr_light_seen = 0;
+}
+
+/* FSRMASK's window line (compose2d_deko3d.c's flip calls it, before the turn: the window that just ran): the
+ * upscale pass (the picture's grow to the screen) GPU ms by the way it grew -- masked on vs plain off -- and
+ * the frame's total GPU span beside it */
+void khdays_fsr_mask_window_say(void)
+{
+    double on_ms = 0.0, off_ms = 0.0;
+    unsigned on_n = 0, off_n = 0;
+    extern int khdays_switch_fsr_mask_on(void); /* compose2d_deko3d.c: the window that just ran's own way */
+    khdays_present_fsr_mask_take(&on_ms, &off_ms, &on_n, &off_n);
+    log_present("fsr_mask: %s window, upscale pass GPU ms mean %.2f (on) vs %.2f (off), the frame's total "
+                "GPU ms mean %.2f",
+                khdays_switch_fsr_mask_on() ? "on" : "off", on_n != 0u ? on_ms / (double)on_n : 0.0,
+                off_n != 0u ? off_ms / (double)off_n : 0.0, fsr_frame_n != 0u ? fsr_frame_ms / (double)fsr_frame_n
+                                                                              : 0.0);
+    fsr_frame_ms = 0.0;
+    fsr_frame_n = 0u;
 }
 
 /* The HD picture's N, for the game's own pictures (window_switch.c's khdays_host_frame_scale) */

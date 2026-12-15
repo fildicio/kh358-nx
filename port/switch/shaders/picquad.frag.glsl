@@ -80,6 +80,10 @@ layout(location = 1) in vec2 ds; /* the pixel's place, DS dots (the quad's slack
 layout(location = 0) out vec4 out_picture;
 
 // x / 2^k rounded toward zero, as C's and HLSL's signed division
+// fsr_mask: the mark (gfx/onescreen.h's KO_MARK3D), 1 where the texel comes from the 3D layer -- the
+// store's alpha byte carries it; the present's masked grow reads it there
+uint nx_mark3d;
+
 int div_pow2(int x, uint k)
 {
     return x >= 0 ? (x >> k) : -((-x) >> k);
@@ -429,6 +433,7 @@ void main()
     if (s == 0xffffffffu)
     {
         c = ko_ground(px, half_x, at);
+        nx_mark3d = ((x3d_at(at) >> 24u) & 1u) != 0u ? 1u : 0u; /* the ground's 3D where it shows */
     }
     else
     {
@@ -456,7 +461,8 @@ void main()
             result = got & 0xffffffu;
         }
         c = ko_rule(result, lower != 0u ? 1 : 0, px, half_x);
+        nx_mark3d = 0u; /* a shape's texel won: no 3D mark (the lean pass's rule, line for line) */
     }
     out_picture = vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0, float((c >> 16u) & 255u) / 255.0,
-                       1.0);
+                       float(nx_mark3d));
 }

@@ -969,6 +969,14 @@ void khdays_onescreen_nx_quads_log(const char *label)
     memset(nx.quads_win_reason, 0, sizeof(nx.quads_win_reason));
 }
 
+/* FSRMASK: 1 when the picture just drawn carries the picture pass's marks in its alpha byte (the compute
+ * and picquad paths write them; a pic_quads picture does not -- its alpha is the over blend's coverage),
+ * so the present's masked grow knows whether it can trust it */
+int khdays_onescreen_nx_picture_marks(void)
+{
+    return nx.quads_last != 0 ? 0 : 1;
+}
+
 /* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
  * onescreen_switch.c's timeline of the frame's three passes. 0: no picture waited since one was drawn, so
  * the stamps are not one frame's. */

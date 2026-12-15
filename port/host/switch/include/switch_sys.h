@@ -532,6 +532,13 @@ typedef struct {
                              full at it: emptied and refilled with what is drawn (a hitch, not a close). 0: as
                              before (doubling up to 1 GB; 15 Dec run66: 256 -> 512 MB then out of memory, the
                              application closed after ~45 min with the HD packs) */
+    int fsr_mask;        /* FSRMASK: the present's grow to the screen takes EASU (FSR 1) with a light RCAS on the
+                             picture texels whose colour came from the 3D layer and the plain bilinear on the rest
+                             (the picture pass marks the 3D's texels in its alpha byte) -- FSR-sharp 3D, no ringing
+                             on the 2D, HUD or text; only where the picture is grown (hd_scale 3 or less, the same
+                             gate as upscale = fsr); ab: on and off in turn every 300 frames (lever_turn's bit 0),
+                             the log's fsr_mask line names the window, its upscale pass GPU ms on vs off and the
+                             frame's total; 1: on; 0: as before (upscale's grow) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

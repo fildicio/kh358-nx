@@ -86,6 +86,10 @@ layout(binding = 0) uniform sampler2D upper_text;
 layout(binding = 1) uniform sampler2D lower_text;
 
 // x / 2^k rounded toward zero, as C's and HLSL's signed division
+// fsr_mask: the mark (gfx/onescreen.h's KO_MARK3D), 1 where the texel comes from the 3D layer -- the
+// store's alpha byte carries it; the present's masked grow reads it there
+uint nx_mark3d;
+
 int div_pow2(int x, uint k)
 {
     return x >= 0 ? (x >> k) : -((-x) >> k);
@@ -528,6 +532,7 @@ uint ko_pixel_rest(float px, float py, float texel, uint at_x, uint at_y, uint f
     int from = -1;
     uint hit = 0u, hit_kind = 0u; // the shape that gives the texel: 0 none, 1 a 3D one, 2 its colour
     uint colour = 0u;
+    nx_mark3d = 0u; /* a shape shows here unless the ground's mark below replaces it */
     for (uint n = 0u; n < count; ++n)
     {
         uint i = ko_list(first + n);
@@ -720,6 +725,7 @@ uint ko_pixel_rest(float px, float py, float texel, uint at_x, uint at_y, uint f
         {
             result = (flags & 0x4000u) != 0u ? ko_mix(0u, under, shape_float(hit, 13u)) : under;
             from = -1;
+            nx_mark3d = ((x3d >> 24u) & 1u) != 0u ? 1u : 0u; /* it shows the 3D itself where the 3D is */
         }
         else if (hit_kind == 2u)
         {
@@ -733,14 +739,18 @@ uint ko_pixel_rest(float px, float py, float texel, uint at_x, uint at_y, uint f
             }
             result = colour;
             from = (flags & 1u) != 0u ? 1 : 0;
+            nx_mark3d = 0u; /* a 2D shape's texel won: no 3D mark, whatever blends over it below */
             if (over2d != 0u && ((x3d >> 25u) & 1u) != 0u)
             {
                 result = ko_mix(result, x3d & 0xffffffu, float((x3d >> 26u) & 31u) / 31.0f);
+                /* a 3D drawn over all the 2D won where it covers the texel whole (its alpha 31) */
+                nx_mark3d = ((x3d >> 26u) & 31u) == 31u && ((x3d >> 24u) & 1u) != 0u ? 1u : 0u;
             }
         }
         else
         {
             result = under;
+            nx_mark3d = ((x3d >> 24u) & 1u) != 0u ? 1u : 0u; /* no shape showed: the 3D where it is */
         }
     }
     if (through < 1.0f)
@@ -752,6 +762,7 @@ uint ko_pixel_rest(float px, float py, float texel, uint at_x, uint at_y, uint f
         {
             from = image_from;
         }
+        nx_mark3d = 0u; /* the images' pixels covered part of the texel: 2D content in it */
     }
     return ko_rule(result, from, px, half_x);
 }
@@ -776,5 +787,5 @@ void main()
     uint over2d = Params.fast != 0u ? (Params.over2d != 0u ? 1u : 0u) : 1u;
     uint c = ko_pixel_rest(px, py, 1.0 / float(Params.scale), id.x, id.y, first, count, half_x, over2d);
     imageStore(out_picture, ivec2(id), vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0,
-                                             float((c >> 16u) & 255u) / 255.0, 1.0));
+                                             float((c >> 16u) & 255u) / 255.0, float(nx_mark3d)));
 }

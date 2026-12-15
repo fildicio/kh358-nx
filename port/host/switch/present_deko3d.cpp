@@ -28,12 +28,15 @@
 #include "present_vert_dksh.h"
 #include "present_frag_dksh.h"
 #include "present_easu_frag_dksh.h"
+#include "present_fsr_mask_frag_dksh.h"
 #include "present_movie_frag_dksh.h"
 
 /* runtime/mods/textures.c: its replacement blocks must still be the zeroes BSS left them when
  * the display comes up -- one console run met junk in the first at its first texture, so the
  * boot log says what it sees here, before the game's own code has run. */
 extern "C" const void *khdays_textures_blocks_probe(int k);
+extern "C" int khdays_switch_fsr_mask_on(void);        /* compose2d_deko3d.c: fsr_mask's own way this frame (ab) */
+extern "C" int khdays_onescreen_nx_picture_marks(void); /* onescreen_deko3d.c: the picture pass marked its texels */
 
 /* host/switch/window_switch.c: the one-screen mode (khdays_present_frame_side's overlay gate) */
 extern "C" int khdays_present_one_picture(void);
@@ -95,6 +98,7 @@ struct Present {
     dk::Fence fences[NumStaging] = {};
     dk::Shader vertex, fragment;
     dk::Shader easu; /* settings.ini upscale = fsr: FSR 1's EASU grows the GPU's picture */
+    dk::Shader fsr_mask; /* settings.ini fsr_mask: EASU (+light RCAS) on the 3D's marked texels, bilinear on the rest */
     dk::Shader movie_frag; /* the HD video's: its NV12 planes to RGB, its fade (present_movie.frag) */
     bool easu_said = false;
     uint32_t width = 1280, height = 720;
@@ -113,6 +117,12 @@ struct Present {
     unsigned draw_timed = 0;  /* the draws of it that could be read, both stamps: since the last report */
     uint64_t stamp_read[NumStaging] = {}; /* each slot's start stamp, the last one read: the slot's CPU paths leave
                                            * the stamps of its last GPU draw in place */
+    /* FSRMASK: the picture draw's GPU ms by the way it grew (the fsr_mask line's on vs off pair), and each
+     * staging slot's way -- the stamps are read a staging ring after the draw that wrote them */
+    double grow_ms[2] = {};
+    unsigned grow_n[2] = {};
+    unsigned grow_masked[NumStaging] = {};
+    bool fsr_mask_said = false;
     bool ready = false;
 };
 
@@ -425,6 +435,18 @@ extern "C" unsigned long long khdays_present_pools_bytes(void)
     return bytes;
 }
 
+/* FSRMASK: the picture draws' GPU ms by the way they grew since the last take (the fsr_mask window line's
+ * on vs off pair), each mean's count with it; cleared for the next window. */
+extern "C" void khdays_present_fsr_mask_take(double *on_ms, double *off_ms, unsigned *on_n, unsigned *off_n)
+{
+    *on_ms = present.grow_ms[1];
+    *off_ms = present.grow_ms[0];
+    *on_n = present.grow_n[1];
+    *off_n = present.grow_n[0];
+    present.grow_ms[0] = present.grow_ms[1] = 0.0;
+    present.grow_n[0] = present.grow_n[1] = 0u;
+}
+
 void khdays_present_screen_rect(int screen, int *x, int *y, int *w, int *h)
 {
     /* One screen: the window holds the composed picture, not the two screens, and the touch panel
@@ -578,6 +600,7 @@ int khdays_present_init(void)
     if (!load_shader(present_vert_dksh, present_vert_dksh_size, present.vertex, code_offset) ||
         !load_shader(present_frag_dksh, present_frag_dksh_size, present.fragment, code_offset) ||
         !load_shader(present_easu_frag_dksh, present_easu_frag_dksh_size, present.easu, code_offset) ||
+        !load_shader(present_fsr_mask_frag_dksh, present_fsr_mask_frag_dksh_size, present.fsr_mask, code_offset) ||
         !load_shader(present_movie_frag_dksh, present_movie_frag_dksh_size, present.movie_frag, code_offset)) {
         fprintf(stderr, "present: a shader module would not load\n");
         return 0;
@@ -1243,6 +1266,8 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         if (stamp[1] != 0 && stamp[1] != present.stamp_read[staging] && stamp[3] >= stamp[1]) {
             present.draw_ms += (double)(stamp[3] - stamp[1]) / 614400.0;
             ++present.draw_timed;
+            present.grow_ms[present.grow_masked[staging] != 0] += (double)(stamp[3] - stamp[1]) / 614400.0;
+            ++present.grow_n[present.grow_masked[staging] != 0];
         }
         present.stamp_read[staging] = stamp[1];
     }
@@ -1331,7 +1356,27 @@ static int present_gpu_now(const DkImage *image, int image_w, int image_h, int s
         /* the GPU's own time for what follows (the backdrop's draw and the picture's): its start, its end after */
         present.cmdbuf.reportCounter(DkCounter_Timestamp, present.stamps.getGpuAddr() + staging * kStampBytes);
         present.cmdbuf.bindTextures(DkStage_Fragment, 0, {1, &picture_handle});
-        if (khdays_switch_settings()->upscale == 1 && rect[2] > (float)(columns * scale) + 0.5f) {
+        /* FSRMASK first: the masked grow where the picture is grown (the upscale = fsr gate), the picture
+         * carries the pass's marks in its alpha byte (a pic_quads picture does not: its alpha is the over
+         * blend's), and it is not frame_gen's generated frame (its alpha is LSFG's, not marks) */
+        const int grown = rect[2] > (float)(columns * scale) + 0.5f;
+        const int masked = grown && khdays_switch_fsr_mask_on() && slot != 4 &&
+                           khdays_onescreen_nx_picture_marks() != 0;
+        present.grow_masked[staging] = (unsigned)masked;
+        if (masked) {
+            const float size[4] = {(float)(columns * scale), (float)(ScreenH * (unsigned)scale), 0.0f, 0.0f};
+            const DkShader *mask_shaders[2] = {&present.vertex, &present.fsr_mask};
+            const DkGpuAddr uniforms = present.pool_data.getGpuAddr() + kUniformOffset;
+            present.cmdbuf.bindShaders(DkStageFlag_GraphicsMask, {2, mask_shaders});
+            present.cmdbuf.bindUniformBuffer(DkStage_Fragment, 0, uniforms, kUniformSize);
+            present.cmdbuf.pushConstants(uniforms, kUniformSize, 0, sizeof(size), size);
+            if (!present.fsr_mask_said) {
+                present.fsr_mask_said = true;
+                log_present("present: fsr_mask: EASU + a light RCAS grows the %ux%u picture's 3D to %.0fx%.0f, "
+                            "the rest plain bilinear",
+                            columns * scale, ScreenH * (unsigned)scale, rect[2], rect[3]);
+            }
+        } else if (khdays_switch_settings()->upscale == 1 && grown) {
             /* FSR 1's EASU, only where the picture is grown (hd_scale 3 or less): shrinking needs none */
             const float size[4] = {(float)(columns * scale), (float)(ScreenH * (unsigned)scale), 0.0f, 0.0f};
             const DkShader *easu_shaders[2] = {&present.vertex, &present.easu};

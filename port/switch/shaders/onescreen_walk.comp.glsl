@@ -459,12 +459,17 @@ uint ko_taps(float scale)
 
 // the tile's `count` shapes from `first` in its list (every one of KO_WALK_FLAGS' class: lower, mirror x/y,
 // force, weight, dim -- no 3D, image, round, repeat or see-through), its ground read lazily
+// fsr_mask: the mark (gfx/onescreen.h's KO_MARK3D), 1 where the texel comes from the 3D layer -- the
+// store's alpha byte carries it; the present's masked grow reads it there
+uint nx_mark3d;
+
 uint ko_pixel_walk(float px, float py, float texel, uint first, uint count, float half_x, uvec2 id)
 {
     uint x3d = 0u, under_backdrop = 0u;
     uint have_x3d = 0u, have_backdrop = 0u, have_under = 0u;
     uint under = 0u, result = 0u, result_set = 0u;
     int from = -1;
+    nx_mark3d = 0u; /* a shape shows here unless the ground's mark below replaces it */
     for (uint n = 0u; n < count; ++n)
     {
         uint i = shapes._m0[first + n];
@@ -599,6 +604,7 @@ uint ko_pixel_walk(float px, float py, float texel, uint first, uint count, floa
         result = colour;
         result_set = 1u;
         from = (flags & 1u) != 0u ? 1 : 0;
+        nx_mark3d = 0u; /* a 2D shape's texel won: no 3D mark, whatever blends over it below */
         if (Params.over2d != 0u)
         {
             if (have_x3d == 0u)
@@ -609,6 +615,8 @@ uint ko_pixel_walk(float px, float py, float texel, uint first, uint count, floa
             if (((x3d >> 25u) & 1u) != 0u)
             {
                 result = ko_mix(result, x3d & 0xffffffu, float((x3d >> 26u) & 31u) / 31.0);
+                /* a 3D drawn over all the 2D won where it covers the texel whole (its alpha 31) */
+                nx_mark3d = ((x3d >> 26u) & 31u) == 31u && ((x3d >> 24u) & 1u) != 0u ? 1u : 0u;
             }
         }
         break;
@@ -624,6 +632,7 @@ uint ko_pixel_walk(float px, float py, float texel, uint first, uint count, floa
             under_backdrop = backdrop_at(id);
         }
         result = ((x3d >> 24u) & 1u) != 0u ? x3d & 0xffffffu : under_backdrop;
+        nx_mark3d = ((x3d >> 24u) & 1u) != 0u ? 1u : 0u; /* no shape showed: the 3D where it is */
     }
     return ko_rule(result, from, px, half_x);
 }
@@ -645,5 +654,5 @@ void main()
     float half_x = float(Params.width) / float(Params.scale) / 2.0;
     uint c = ko_pixel_walk(px, py, 1.0 / float(Params.scale), first, count, half_x, id);
     imageStore(out_picture, ivec2(id), vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0,
-                                             float((c >> 16u) & 255u) / 255.0, 1.0));
+                                             float((c >> 16u) & 255u) / 255.0, float(nx_mark3d)));
 }

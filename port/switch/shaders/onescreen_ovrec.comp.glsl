@@ -87,6 +87,10 @@ layout(binding = 0) uniform sampler2D upper_text;
 layout(binding = 1) uniform sampler2D lower_text;
 
 // x / 2^k rounded toward zero, as C's and HLSL's signed division
+// fsr_mask: the mark (gfx/onescreen.h's KO_MARK3D), 1 where the texel comes from the 3D layer -- the
+// store's alpha byte carries it; the present's masked grow reads it there
+uint nx_mark3d;
+
 int div_pow2(int x, uint k)
 {
     return x >= 0 ? (x >> k) : -((-x) >> k);
@@ -701,6 +705,13 @@ uint ov_texel(uvec2 id, float px, float half_x)
         x3d = x3d_at(id);
         under = ((x3d >> 24u) & 1u) != 0u ? x3d & 0xffffffu : backdrop_at(id);
     }
+    /* fsr_mask: the texel is the 3D's own where it won whole -- the ground's 3D with the walk's
+     * defaults over it (t 0, kx 0, ku 1) or a shape showing the 3D at full cover (t 0, kx 1, ku 0);
+     * anything else mixes 2D in and is not marked */
+    nx_mark3d = ((x3d >> 24u) & 1u) != 0u && ov_t0 == 0.0f && ov_t1 == 0.0f && ov_t2 == 0.0f &&
+                        ((ov_kx == 1.0f && ov_ku == 0.0f) || (ov_kx == 0.0f && ov_ku == 1.0f))
+                    ? 1u
+                    : 0u;
     return ov_eval(x3d, under, px, half_x);
 }
 
@@ -725,5 +736,5 @@ void main()
     ov_unpack(lo, hi); // the texel drawn from what is stored: the replay's own
     uint c = ov_texel(id, px, half_x);
     imageStore(out_picture, ivec2(id), vec4(float(c & 255u) / 255.0, float((c >> 8u) & 255u) / 255.0,
-                                             float((c >> 16u) & 255u) / 255.0, 1.0));
+                                             float((c >> 16u) & 255u) / 255.0, float(nx_mark3d)));
 }

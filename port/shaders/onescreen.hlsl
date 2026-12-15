@@ -92,6 +92,7 @@ groupshared uint piece_rect[TILE_PIECES * 4u];   // piece_cache: its x0, y0, x1,
 groupshared uint key_words[TILE_SHAPES * TILE_KEYS]; // key_cache: each shape's keys' words
 groupshared uint key_counts[TILE_SHAPES];        // key_cache: its keys kept (its KO_KEY_COUNT)
 static uint tile_shape_count, tile_piece_count;
+static uint nx_mark3d;                 // fsr_mask: the texel's mark, ko_*'s KO_MARK3D steps set it
 static uint shape_cached;            // shape_cache: shapes' words kept in `shape_words` (0: none, reads as before)
 static uint piece_cached, key_cached; // piece_cache/key_cache: words kept above (0: reads as before)
 static bool all_shapes, all_pieces;
@@ -147,6 +148,8 @@ uint x3d_at(uint2 at);
 uint backdrop_at(uint2 at);
 #define KO_X3D(at_x, at_y) x3d_at(uint2((at_x), (at_y)))
 #define KO_BACKDROP(at_x, at_y) backdrop_at(uint2((at_x), (at_y)))
+/* fsr_mask: the mark ko_*'s steps set (the texel came from the 3D layer), the store's alpha writes it */
+#define KO_MARK3D(v) (nx_mark3d = (v))
 #include "../gfx/onescreen.h"
 
 // The 3D at the texel, 8-bit channels, bit 24 when it shows there; drawn over
@@ -418,6 +421,8 @@ void cs_main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint t : 
                          rule, masters, backdrop_at(id.xy), mid, a_upper);
         }
     }
+    /* fsr_mask: the alpha byte carries the mark, not a colour (the picture's alpha goes no further than
+     * the present's masked grow, which reads it; every other reader takes the RGB alone) */
     out_picture[id.xy] = float4((float)(c & 255u) / 255.0f, (float)((c >> 8) & 255u) / 255.0f,
-                                (float)((c >> 16) & 255u) / 255.0f, 1.0f);
+                                (float)((c >> 16) & 255u) / 255.0f, (float)nx_mark3d);
 }

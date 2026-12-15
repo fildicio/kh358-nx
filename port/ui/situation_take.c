@@ -262,6 +262,21 @@ void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
         in->camp_screen = (int8_t)khdays_camp_screen(&story);
         in->camp_story = (uint8_t)story;
         in->camp_running = (uint8_t)khdays_camp_running();
+        {
+            /* VEILDIAG (15 Dec, the Darkside shot still got the camp menu): the camp inputs whenever they
+             * change, so the session log names which one decides the camp layout. Log only. */
+            static int32_t l_scene = -99, l_screen = -99, l_story = -1, l_running = -1;
+            static int lines;
+            const int32_t sc = (int32_t)u32_at(KHDAYS_DS_gSceneCtl + SCENE_CUR);
+            if (lines < 200 && (sc != l_scene || in->camp_screen != l_screen || in->camp_story != l_story ||
+                                in->camp_running != l_running)) {
+                ++lines;
+                khdays_log("veildiag: frame %u: scene %d, camp screen %d, camp story %d, camp running %d, events %u",
+                           (unsigned)frame, (int)sc, (int)in->camp_screen, (int)in->camp_story, (int)in->camp_running,
+                           (unsigned)in->event_runs);
+                l_scene = sc, l_screen = in->camp_screen, l_story = in->camp_story, l_running = in->camp_running;
+            }
+        }
     }
     if (tracing < 0) {
         tracing = getenv("KHDAYS_TRACE_SITUATION") != NULL;

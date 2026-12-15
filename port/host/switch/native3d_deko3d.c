@@ -888,6 +888,7 @@ static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uin
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
 static int hw_now;          /* hd_hw_tex this picture: KEY_HD polygons with an image keyed KEY_HW (frame->hw_tex) */
+extern void khdays_onescreen_switch_diag(int out[16]); /* onescreen_switch.c: the last composition's choices */
 static uint32_t hw_polys_last[2]; /* blackdiag: the picture before's */
 static uint32_t hw_polys[2]; /* hd_hw_tex: this picture's HD polygons by the software read [0] and the images [1] */
 static int wrap_now;        /* hd_3d_ds_wrap this picture: KEY_DS polygons keyed by their wrap (frame->ds_wrap) */
@@ -1149,10 +1150,33 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             time_t now = time(NULL);
             strftime(clock, sizeof(clock), "%H:%M:%S", localtime(&now));
             if (say == BLACKDIAG_SAY_LEFT) {
+                int cd[16];
+                khdays_onescreen_switch_diag(cd);
+                log_present("blackdiag: composition at the end: layout for situation %d (states 0x%x), screens %d, brightness "
+                            "mode %d, hide3d_all %d, engine A is screen %d, engine swaps %d of 8, MASTER_BRIGHT A 0x%x B 0x%x, "
+                            "bits 0x%x (the pause's, to compare with the black's)",
+                            cd[3], (unsigned)cd[14], cd[0], cd[12], cd[1], cd[7], cd[4], (unsigned)cd[5], (unsigned)cd[6],
+                            (unsigned)cd[15]);
                 log_present("blackdiag: %s picture %u: the black ended after %u pictures; now %d polys (mods %d, game's %d)",
                             clock, pictures, bd.builds_in, bs.polys, bs.mods, bs.ds);
             } else {
-                int story;
+                int story, cd[16];
+                char notes[400];
+                khdays_g3d_model_notes(notes, sizeof(notes));
+                log_present("blackdiag: mod models drawn (the latest draws, biggest first): %s | the shot's textures: %d of %d "
+                            "mod polygons have no picture; before clipping %d, now %d (clipped %d)",
+                            notes[0] ? notes : "none noted", bs.mods_nohd, bs.mods, bs.npre, bs.polys, bs.npre - bs.polys);
+                khdays_onescreen_switch_diag(cd);
+                log_present("blackdiag: composition: layout for situation %d (states 0x%x), screens %d, brightness mode %d, "
+                            "hide3d_all %d, 3D shapes %d, shapes %d, lower_whole %d, backdrop/animated/movie/pause bits 0x%x | "
+                            "engine A is screen %d, engine swaps %d of 8 | the game's fade: MASTER_BRIGHT A 0x%x B 0x%x "
+                            "(desc A 0x%x B 0x%x), BLDCNT/BLDALPHA A 0x%x | mods placed: %d of %d inside the view, box "
+                            "%.0f,%.0f..%.0f,%.0f, z %.2f..%.2f | swaps %u, third-list drops %u",
+                            cd[3], (unsigned)cd[14], cd[0], cd[12], cd[1], cd[2], cd[11], cd[10], (unsigned)cd[15], cd[7],
+                            cd[4], (unsigned)cd[5], (unsigned)cd[6], (unsigned)cd[8], (unsigned)cd[9], (unsigned)cd[13],
+                            bs.mods_inside, bs.mods, (double)bs.box[0], (double)bs.box[1], (double)bs.box[2],
+                            (double)bs.box[3], (double)bs.zrange[0], (double)bs.zrange[1],
+                            (unsigned)khdays_g3d_swap_count(), (unsigned)khdays_g3d_third_drops());
                 log_present("blackdiag: %s picture %u: %s (%s, %u pictures in), disp3dcnt 0x%x camp %d, camera at %.2f %.2f %.2f, "
                             "%d flushes | now %d polys: mods %d (skinned %d, no picture %d, mean rgb %.1f %.1f %.1f a %.2f), the game's "
                             "%d (HD %d, DS %d, plain %d, rgb %.1f %.1f %.1f), before clipping %d, beyond the DS %d | HD pictures "

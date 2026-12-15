@@ -1879,6 +1879,68 @@ static List *free_list(void)
  * starts. The DS holds whatever follows a SwapBuffers until the VBlank; here
  * it goes into the next list at once, which comes to the same picture. */
 static uint32_t swaps;
+static uint32_t third_drops;
+/* BLACKDIAG: the mod models' latest draws by name (what each recorded, what it left out) */
+#define MODEL_NOTES 12
+static struct { char name[40]; int meshes, left_out, polys; uint32_t at; } model_notes[MODEL_NOTES];
+
+int khdays_g3d_pre_count(void)
+{
+    return building->npre;
+}
+
+void khdays_g3d_model_note(const char *name, int meshes, int left_out, int polys)
+{
+    int at = -1, oldest = 0;
+    for (int i = 0; i < MODEL_NOTES; ++i) {
+        if (model_notes[i].name[0] != 0 && strncmp(model_notes[i].name, name, sizeof(model_notes[i].name) - 1) == 0) {
+            at = i;
+            break;
+        }
+        if (model_notes[i].at < model_notes[oldest].at) {
+            oldest = i;
+        }
+    }
+    if (at < 0) {
+        at = oldest;
+        snprintf(model_notes[at].name, sizeof(model_notes[at].name), "%s", name);
+    }
+    model_notes[at].meshes = meshes;
+    model_notes[at].left_out = left_out;
+    model_notes[at].polys = polys;
+    model_notes[at].at = swaps + 1u;
+}
+
+/* The notes of the last two swaps' draws, biggest first, into `out` (a line's worth); the count */
+int khdays_g3d_model_notes(char *out, size_t room)
+{
+    int n = 0, used[MODEL_NOTES] = {0};
+    size_t len = 0;
+    out[0] = 0;
+    for (int k = 0; k < 4; ++k) {
+        int best = -1;
+        for (int i = 0; i < MODEL_NOTES; ++i) {
+            if (!used[i] && model_notes[i].name[0] != 0 && model_notes[i].at + 2u >= swaps &&
+                (best < 0 || model_notes[i].polys > model_notes[best].polys)) {
+                best = i;
+            }
+        }
+        if (best < 0) {
+            break;
+        }
+        used[best] = 1;
+        ++n;
+        len += (size_t)snprintf(out + len, len < room ? room - len : 0, "%s%s: %d polys, %d of %d meshes past the view",
+                                n > 1 ? "; " : "", model_notes[best].name, model_notes[best].polys,
+                                model_notes[best].left_out, model_notes[best].meshes);
+    }
+    return n;
+} /* BLACKDIAG: a third SwapBuffers before a VBlank dropped the oldest closed list */
+
+uint32_t khdays_g3d_third_drops(void)
+{
+    return third_drops;
+}
 
 static KhdaysG3dSwapHook *swap_hooks;
 static int swap_hook_count;
@@ -1938,6 +2000,7 @@ static void swap_buffers(uint32_t params)
     into_drawing_order(l);
     if (nclosed == 2) {
         missing(MISSING_THIRD_LIST, "a third SwapBuffers before a VBlank showed the first: the oldest is dropped");
+        ++third_drops;
         closed[0] = closed[1];
         nclosed = 1;
     }

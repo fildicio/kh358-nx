@@ -24,6 +24,7 @@ int khdays_onescreen_settling(const KhdaysFramePackage *package);
  * engine A to the other screen at every VBlank, each screen's 3D in turn; the picture is the upper
  * screen's, so it is made on the VBlanks engine A shows the upper screen and the others keep it. */
 int khdays_onescreen_makes_picture(const KhdaysFramePackage *package);
+void khdays_onescreen_situation_diag(int *scene, unsigned *states); /* blackdiag: the layout's situation */
 
 /* The situation (ui/situation.h KHDAYS_SIT_*) the pictures were made for last; any thread. */
 int khdays_onescreen_scene(void);

@@ -32,6 +32,7 @@
 #include "slow_watch.h"
 
 #include "../../gfx/describe.h"
+#include "../../gfx/frame.h"
 #include "../../gfx/onescreen.h"
 #include "../../gfx/character_shadow.h"
 #include "../../gfx/g3d_interp.h"
@@ -506,6 +507,16 @@ static int lower_whole; /* this frame's composition shows the lower screen whole
 int khdays_onescreen_switch_lower_whole(void)
 {
     return lower_whole;
+}
+
+/* BLACKDIAG: the last composition the situation made (what covers the 3D when the list is only the mods'): the
+ * screens shown, 3D hidden (`hide3d all`), the 3D shapes, the situation's scene, movie/tutorial/pause, the engine
+ * A screen (p->upper), the engine A and B master brightness words. Written on the window's thread, read for a log. */
+static int comp_diag[16];
+
+void khdays_onescreen_switch_diag(int out[16])
+{
+    memcpy(out, comp_diag, sizeof(comp_diag));
 }
 
 /* Room for `n` HUD pieces, as many boxes and groups: 0 when there is none. */
@@ -2279,6 +2290,26 @@ static void switch_frame(const KhdaysFramePackage *p)
     hud_shape_count = composition.shape3d_count;
     hud_programs = p->sequence3d_images;
     lower_whole = composition.lower_whole;
+    comp_diag[0] = composition.screens;
+    comp_diag[1] = composition.hide3d_all;
+    comp_diag[2] = composition.shape3d_count;
+    {
+        unsigned states = 0;
+        khdays_onescreen_situation_diag(&comp_diag[3], &states); /* KHDAYS_SIT_* the layout was chosen for */
+        comp_diag[14] = (int)states;
+    }
+    comp_diag[4] = (int)p->situation.engine_swaps;
+    comp_diag[5] = (int)p->situation.master[0];
+    comp_diag[6] = (int)p->situation.master[1];
+    comp_diag[7] = p->upper;
+    comp_diag[8] = (int)p->desc2d[0][KD_MASTER];
+    comp_diag[9] = (int)p->desc2d[1][KD_MASTER];
+    comp_diag[10] = composition.lower_whole;
+    comp_diag[11] = composition.shape_count;
+    comp_diag[12] = composition.brightness;
+    comp_diag[13] = (int)p->situation.bldcnt[0] | ((int)p->situation.bldalpha[0] << 16);
+    comp_diag[15] = composition.hide3d_all | (composition.backdrop != NULL ? 2 : 0) | (composition.animated ? 4 : 0) |
+                    (p->situation.movie ? 8 : 0) | (p->situation.pause_mode ? 16 : 0);
     /* the card whole with its 3D in it: engine A composed so (the GPU's compose from the next submit on), and the
      * game's thread told to draw the software 3D's picture for it (KHDAYS_WANT_LAYER3D, window_switch.c) -- the
      * Switch's compose reads no raster targets, the 3D comes to it from layer3d */

@@ -1420,6 +1420,13 @@ int khdays_onescreen_settling(const KhdaysFramePackage *package)
            khdays_events_vblank_count() > package->frame + 1u;
 }
 
+/* BLACKDIAG: the situation the layout was last chosen for (KHDAYS_SIT_*) and its states */
+void khdays_onescreen_situation_diag(int *scene, unsigned *states)
+{
+    *scene = situation.scene;
+    *states = situation.states;
+}
+
 int khdays_onescreen_makes_picture(const KhdaysFramePackage *p)
 {
     if (situation.scene != KHDAYS_SIT_FIELD_3D_BOTH) {

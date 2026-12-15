@@ -886,6 +886,7 @@ static void full_row_one(void *ctx, std::int32_t vertex)
 void draw(Model &m)
 {
     const unsigned long long pose_at = khdays_phase_start(); // KHDAYS_PROFILE (phases.h)
+    const int polys_before = khdays_g3d_pre_count(); // blackdiag: what this draw recorded
     float pos[16], vecm[16], proj_f[16];
     khdays_g3d_matrices(pos, vecm, proj_f);
     DrawHeld *held_draw = nullptr;
@@ -1887,6 +1888,8 @@ void draw(Model &m)
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,
                    left_out, m.meshes.size());
+    khdays_g3d_model_note(m.name.c_str(), static_cast<int>(m.meshes.size()), static_cast<int>(left_out),
+                          khdays_g3d_pre_count() - polys_before);
     absent_note(m.name.c_str(), static_cast<const void *>(&m), m.meshes.size(), skipped_sprite, skipped_hidden,
                 skipped_limit, left_out, game_alpha);
     khdays_g3d_set_clip_owner(0);

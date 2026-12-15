@@ -18,6 +18,8 @@
 #define BLACKDIAG_LINES 48u   /* lines for the run, all episodes */
 #define BLACKDIAG_MODS_MIN 500 /* "the world is a mod's": this many mod polygons */
 #define BLACKDIAG_DARK_N 50    /* polygons of the game's to judge the colours by */
+#define BLACKDIAG_VIEW_W 342.0f /* the widest picture the 3D is clipped to (16:9), DS lines */
+#define BLACKDIAG_VIEW_H 192.0f
 #define BLACKDIAG_DARK_MAX 4.0 /* of 63: a mean first-vertex colour below this is dark */
 
 enum { BLACKDIAG_NONE = 0, BLACKDIAG_EMPTY = 1, BLACKDIAG_DARK = 2 };
@@ -26,6 +28,10 @@ enum { BLACKDIAG_SAY_NO = 0, BLACKDIAG_SAY_ENTER = 1, BLACKDIAG_SAY_AGAIN = 2, B
 typedef struct KhdaysBlackSummary {
     int polys, mods, skinned, ds, ds_hd, ds_none, plain, mods_nohd, npre, beyond_ds, flushes;
     double ds_rgb[3], mod_rgb[3], mod_alpha; /* means of the first vertex */
+    /* where the mods' polygons fall (their first vertex, screen pixels): the box, the depth range, and how many
+     * are inside the view -- none inside is the camera/placement hypothesis, all inside the composition's */
+    float box[4], zrange[2];
+    int mods_inside;
     int reason;                              /* BLACKDIAG_* */
 } KhdaysBlackSummary;
 
@@ -52,11 +58,28 @@ static inline int khdays_blackdiag_reason(const KhdaysBlackSummary *s)
 #endif
 }
 
+/* One mod polygon's first vertex into the placement summary */
+static inline void khdays_blackdiag_place(KhdaysBlackSummary *s, float x, float y, float z)
+{
+    if (x < s->box[0]) s->box[0] = x;
+    if (y < s->box[1]) s->box[1] = y;
+    if (x > s->box[2]) s->box[2] = x;
+    if (y > s->box[3]) s->box[3] = y;
+    if (z < s->zrange[0]) s->zrange[0] = z;
+    if (z > s->zrange[1]) s->zrange[1] = z;
+#ifndef BLACKDIAG_SABOTAGE_INSIDE
+    if (x >= 0.0f && x < BLACKDIAG_VIEW_W && y >= 0.0f && y < BLACKDIAG_VIEW_H && z >= -1.0f && z <= 1.0f)
+#endif
+        ++s->mods_inside;
+}
+
 static inline void khdays_blackdiag_summarise(const KhdaysG3dList *list, KhdaysBlackSummary *s)
 {
     double mr = 0, mg = 0, mb = 0, ma = 0, dr = 0, dg = 0, db = 0;
     int nm = 0, nd = 0;
     *s = (KhdaysBlackSummary){0};
+    s->box[0] = s->box[1] = s->zrange[0] = 1e9f;
+    s->box[2] = s->box[3] = s->zrange[1] = -1e9f;
     s->polys = list->npolys;
     s->npre = list->npre;
     s->beyond_ds = list->beyond_ds;
@@ -70,6 +93,7 @@ static inline void khdays_blackdiag_summarise(const KhdaysG3dList *list, KhdaysB
             s->mods_nohd += q->replacement < 0;
             if (v) {
                 mr += v->r, mg += v->g, mb += v->b, ma += v->a, ++nm;
+                khdays_blackdiag_place(s, v->x, v->y, v->z);
             }
             continue;
         }

@@ -5,6 +5,7 @@
 #ifndef KHDAYS_GFX_G3D_H
 #define KHDAYS_GFX_G3D_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* The DS's polygon and vertex RAM: what the DS draws of a list, in the
@@ -259,6 +260,15 @@ int khdays_g3d_fifo_irq(void);
 
 /* Whether a SwapBuffers has closed a list the next VBlank shows. */
 int khdays_g3d_swap_pending(void);
+
+/* How many times a third SwapBuffers before a VBlank dropped the oldest closed list (blackdiag's line). */
+uint32_t khdays_g3d_third_drops(void);
+
+/* blackdiag's: the polygons recorded so far in the list being built; a mod model's draw (name, meshes, meshes left
+ * out past the view, polygons it recorded); the latest draws' notes as text (the count). */
+int khdays_g3d_pre_count(void);
+void khdays_g3d_model_note(const char *name, int meshes, int left_out, int polys);
+int khdays_g3d_model_notes(char *out, size_t room);
 
 /* SwapBuffers so far: one per logic frame the game draws (KHDAYS_TRACE_TIMING). */
 uint32_t khdays_g3d_swap_count(void);

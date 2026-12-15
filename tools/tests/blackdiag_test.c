@@ -33,6 +33,9 @@ static void make(KhdaysG3dList *l, int mods, int ds, float rgb, int *poly_mem)
         p[i].tex = 7u << 26;
         v[i].r = v[i].g = v[i].b = mod ? 30.0f : rgb;
         v[i].a = 1.0f;
+        v[i].x = 100.0f + (float)(i % 50);
+        v[i].y = 50.0f;
+        v[i].z = 0.5f;
     }
     l->npolys = mods + ds;
     l->polys = p;
@@ -62,6 +65,16 @@ int main(void)
     /* a normal battle list (3860 mods + 450 game's polygons, lit): silent, and remembered as the good one */
     for (i = 0; i < 500; ++i) CHECK(feed(&d, 3860, 450, 40.0f, &s) == BLACKDIAG_SAY_NO);
     CHECK(s.reason == BLACKDIAG_NONE && s.ds == 450 && s.mods == 3860 && s.skinned == 12);
+    /* the placement: all inside; one off the screen and one behind the far plane are not */
+    CHECK(s.mods_inside == 3860 && s.box[0] == 100.0f && s.box[2] == 149.0f && s.zrange[1] == 0.5f);
+    {
+        KhdaysBlackSummary t = {0};
+        khdays_blackdiag_place(&t, -5.0f, 10.0f, 0.0f);
+        khdays_blackdiag_place(&t, 400.0f, 10.0f, 0.0f);
+        khdays_blackdiag_place(&t, 10.0f, 10.0f, 1.5f);
+        khdays_blackdiag_place(&t, 10.0f, 10.0f, 0.0f);
+        CHECK(t.mods_inside == 1);
+    }
     CHECK(d.have_good && d.last_good.ds == 450);
     /* the run84/run83 signature: only the mods' polygons. Two pictures: a blip; the third opens the episode */
     CHECK(feed(&d, 3872, 0, 0.0f, &s) == BLACKDIAG_SAY_NO);

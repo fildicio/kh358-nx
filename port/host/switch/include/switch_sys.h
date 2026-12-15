@@ -515,6 +515,12 @@ typedef struct {
                              game image's size (the picture composed at the display's N: 4 handheld, 6 docked), the 2D
                              not through EASU; off with dyn_res on (dyn_res's own grow); ab: on and off in turn every
                              300 frames (lever_turn's bit 0), the log's fsr3d line; 0: as before */
+    int pic_piece_lean;  /* pic_piece_lean (PICPIECE, with hd_pic_split + pic_fold): an animated picture's tile that a
+                             piece reaches and that holds no shape, or one plain shape, is drawn by onescreen_piece.comp
+                             (the lean pass with the generated shader's own piece walk for the ground) instead of
+                             the generated shader's whole shape machinery; ab: on and off in turn every 300 frames
+                             (lever_turn's bit 0), the log's pic_piece_lean line with each window's animated picture
+                             ms; 1: on; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

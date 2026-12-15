@@ -29,9 +29,11 @@
 #include "pic_tilebox.h"
 #include "pic_fast.h"
 #include "pic_overlay.h"
+#include "pic_piece.h"
 #include "compose2d_deko3d.h"
 #include "onescreen_ovrec_comp_dksh.h"
 #include "onescreen_ovrep_comp_dksh.h"
+#include "onescreen_piece_comp_dksh.h"
 #include "picquad_frag_dksh.h"
 #include "picquad_vert_dksh.h"
 #include "switch_sys.h"
@@ -46,6 +48,7 @@ extern int khdays_switch_pic_li_probe(void);     /* PICPROBE: 2 = the li tiles b
 extern int khdays_switch_picture_fast_on(void); /* ... and picture_fast's (PICFAST ab) */
 extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTER ab) */
 extern int khdays_switch_pic_overlay_on(void); /* ... and pic_overlay's (PICOVERLAY ab) */
+extern int khdays_switch_pic_piece_on(void); /* ... and pic_piece_lean's (PICPIECE ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -78,6 +81,7 @@ enum {
                                      * split_full past the slim's sub-bucket (the li tiles start after it) */
     AT_PARAMS_OVREC = 0x900,        /* pic_overlay: the record dispatch's copy of AT_PARAMS (split_full: its list) */
     AT_PARAMS_OVREP = 0xa00,        /* ... and the replay dispatch's */
+    AT_PARAMS_PIECE = 0xb00,        /* pic_piece_lean: the piece dispatch's copy of AT_PARAMS (split_lean: its list) */
     AT_QUAD_BASE = 0x700,           /* pic_raster: the quad draw's Base uniform -- the records' first word
                                      * in the lists buffer (picquad.vert.glsl) */
     AT_CMD = 0x1000,
@@ -164,6 +168,16 @@ static struct {
     DkShader ovrec, ovrep;
     int ov_ready; /* both shaders loaded */
     DkMemBlock ov_block;
+    /* pic_piece_lean (pic_piece.h): onescreen_piece.comp, and one window's census of the animated pictures */
+    DkShader piece;
+    int piece_ready;
+    int pp_last; /* the last picture drawn: 0 an animated picture in an off window, 1 in an on one, 2 not animated */
+    struct {
+        uint32_t pics_on, pics_off, timed[2], no_split;
+        uint64_t tiles, drawn, fb[KHDAYS_PPF_COUNT];
+        uint64_t ticks[2];
+        double last_ms[2]; /* the latest window's mean animated picture ms, off [0] and on [1] */
+    } pp;
     uint32_t ov_bytes, ov_want; /* the buffer's size, and the size the last plan asked for */
     KhdaysOv ov;
     uint32_t ov_scale; /* the picture's N the overlay was recorded at (a change forgets it: FSR3D, docking) */
@@ -277,6 +291,9 @@ static int open_nx(int largest)
                                             ? onescreen_ovrec_comp_dksh_size + onescreen_ovrep_comp_dksh_size +
                                                   2u * DK_SHADER_CODE_ALIGNMENT
                                             : 0u) +
+                                       (khdays_switch_settings()->pic_piece_lean
+                                            ? onescreen_piece_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT
+                                            : 0u) +
                                        (pic_raster ? picquad_vert_dksh_size + picquad_frag_dksh_size +
                                                          2u * DK_SHADER_CODE_ALIGNMENT
                                                    : 0u),
@@ -324,6 +341,12 @@ static int open_nx(int largest)
         log_present("hd: pic_overlay's shaders (onescreen_ovrec.comp %u, onescreen_ovrep.comp %u bytes) %s",
                     onescreen_ovrec_comp_dksh_size, onescreen_ovrep_comp_dksh_size,
                     nx.ov_ready ? "ready" : "would not load: every tile is walked");
+    }
+    if (khdays_switch_settings()->pic_piece_lean) {
+        nx.piece_ready = khdays_nx_load_shader(nx.code, onescreen_piece_comp_dksh, onescreen_piece_comp_dksh_size,
+                                               &nx.piece, &code_at);
+        log_present("hd: pic_piece_lean's shader (onescreen_piece.comp, %u bytes) %s", onescreen_piece_comp_dksh_size,
+                    nx.piece_ready ? "ready" : "would not load: the generated shader draws the pieces' tiles");
     }
     if (pic_raster) {
         nx.quad_ready =
@@ -443,6 +466,7 @@ static void describe(int index, const DkImage *image)
 static void pfast_say(const char *label);
 static void pfull_say(const char *label);
 static void ov_say(void);
+static void pp_say(void);
 
 /* FSR3D: the window the next picture is drawn in, and the window's picture GPU ms mean (on, off), cleared */
 void khdays_onescreen_nx_fsr3d_window(int on)
@@ -487,6 +511,10 @@ int khdays_onescreen_nx_idle(void)
         ++nx.po.timed[nx.ov_last_on];
         nx.f3.ticks[nx.f3_on] += stamp[3] - stamp[1]; /* fsr3d: the window it ran in */
         ++nx.f3.timed[nx.f3_on];
+        if (nx.pp_last < 2) {
+            nx.pp.ticks[nx.pp_last] += stamp[3] - stamp[1]; /* pic_piece_lean: an animated picture, the window it ran in */
+            ++nx.pp.timed[nx.pp_last];
+        }
         if (nx.pf_mask != 0u) {
             /* picture_fast: the stamps between the dispatches (bucket k ended at stamp[5 + 2k]); a stamp not
              * after the one before it (the front end reached it early) leaves that bucket 0 and the next
@@ -586,6 +614,9 @@ int khdays_onescreen_nx_idle(void)
             }
             if (khdays_switch_settings()->pic_overlay != 0) {
                 ov_say();
+            }
+            if (khdays_switch_settings()->pic_piece_lean != 0) {
+                pp_say();
             }
             if (khdays_switch_settings()->picture_fast == 1) {
                 pfast_say("on"); /* the 300 pictures' own window (ab: compose2d's turn boundary prints it) */
@@ -690,6 +721,51 @@ static void ov_say(void)
     nx.po.pics_on = nx.po.pics_off = 0u;
     nx.po.timed[0] = nx.po.timed[1] = 0u;
     nx.po.tiles = nx.po.replayed = nx.po.recorded = 0u;
+}
+
+/* PICPIECE: the 300-picture line -- of the animated pictures' tiles a piece reaches (a picture), those the piece pass drew
+ * and why the others stayed the generated shader's (no_split: pictures with no tile lists at all, the whole picture the
+ * unsplit pass's), and the animated pictures' GPU ms in the on windows against the off ones (an ab run shows both: each
+ * is its latest window's mean). */
+static void pp_say(void)
+{
+    static const char *const fb_names[KHDAYS_PPF_COUNT] = {"-", "off", "no_shader", "not_animated", "no_piece", "shapes"};
+    const double ms = 1.0 / GPU_TICKS_PER_MS;
+    const double pics = (double)(nx.pp.pics_on + nx.pp.pics_off);
+    const double d = pics != 0.0 ? 1.0 / pics : 0.0;
+    char fb[160];
+    size_t at = 0;
+    fb[0] = '\0';
+    for (int k = KHDAYS_PPF_NO_SHADER; k < KHDAYS_PPF_COUNT && at + 1u < sizeof(fb); ++k) {
+        if (k != KHDAYS_PPF_NOT_ANIM && k != KHDAYS_PPF_NO_PIECE && nx.pp.fb[k] != 0u) {
+            at += (size_t)snprintf(fb + at, sizeof(fb) - at, "%s%s %.1f", at != 0u ? ", " : "", fb_names[k],
+                                   (double)nx.pp.fb[k] * d);
+        }
+    }
+    if (nx.pp.no_split != 0u) {
+        at += (size_t)snprintf(fb + at, sizeof(fb) - at, "%sno_split %.1f", at != 0u ? ", " : "",
+                               (double)nx.pp.no_split * d);
+    }
+    if (fb[0] == '\0') {
+        snprintf(fb, sizeof(fb), "none");
+    }
+    for (int m = 0; m < 2; ++m) {
+        if (nx.pp.timed[m] != 0u) {
+            nx.pp.last_ms[m] = (double)nx.pp.ticks[m] * ms / (double)nx.pp.timed[m];
+        }
+    }
+    log_present("pic_piece_lean: %s window, %u animated pictures on, %u off; tiles a picture drawn by the piece pass "
+                "%.1f of %.1f; animated picture GPU ms mean %.2f (window on) vs %.2f (off); kept by the generated "
+                "shader: %s%s",
+                nx.pp.pics_on >= nx.pp.pics_off ? "on" : "off", nx.pp.pics_on, nx.pp.pics_off,
+                (double)nx.pp.drawn * d, (double)nx.pp.tiles * d, nx.pp.last_ms[1], nx.pp.last_ms[0], fb,
+                nx.piece_ready ? "" : " (its shader would not load)");
+    memset(&nx.pp.fb, 0, sizeof(nx.pp.fb));
+    memset(nx.pp.ticks, 0, sizeof(nx.pp.ticks));
+    nx.pp.pics_on = nx.pp.pics_off = 0u;
+    nx.pp.timed[0] = nx.pp.timed[1] = 0u;
+    nx.pp.no_split = 0u;
+    nx.pp.tiles = nx.pp.drawn = 0u;
 }
 
 /* PICFULL: pic_full_fast's window line -- the picture's GPU ms by pass (the stamps picture_fast's pass
@@ -919,11 +995,13 @@ static uint32_t bin_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOne
 #define KO_SCALE_X 16
 static uint32_t *split_words;
 static uint32_t split_room;
+static uint32_t *piece_words; /* pic_piece_lean: the piece pass's tiles, gathered here, then the last words of the lists */
+static uint32_t piece_room;
 static uint32_t split_ground; /* picture_fast: split_tiles' plain tiles showing the ground alone */
 
 static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x,
                             int walk, int slim_anim, int li_on, uint32_t *lean, uint32_t *walked, uint32_t *slim,
-                            uint32_t *li, uint32_t *full, int *slim_needs_full)
+                            uint32_t *li, uint32_t *full, int *slim_needs_full, int piece_active, uint32_t *piece)
 {
     const uint32_t tiles = (uint32_t)tiles_x * BIN_ROWS;
     /* pic_fast.h's rule (2): the picture animates -- every rest tile of it is the generated shader's */
@@ -939,6 +1017,16 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
         }
         split_words = grown;
         split_room = tiles * 3u;
+    }
+    uint32_t pin = 0;
+    if (piece_active && tiles > piece_room) {
+        uint32_t *grown = (uint32_t *)realloc(piece_words, (size_t)tiles * sizeof(uint32_t));
+        if (grown == NULL) {
+            piece_active = 0;
+        } else {
+            piece_words = grown;
+            piece_room = tiles;
+        }
     }
     *slim_needs_full = 0;
     split_ground = 0;
@@ -967,6 +1055,23 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
         const uint32_t placed = khdays_pic_placed(bins, tiles, t);
         if (khdays_pic_ground_only(count, placed)) {
             ++split_ground;
+        }
+        if (animated && placed != 0u) {
+            /* pic_piece_lean (pic_piece.h): a tile a piece reaches that holds no shape, or one lean shape, is the
+             * piece pass's (onescreen_piece.comp), in a list of its own after the others' */
+            const int why = khdays_pic_piece_tile(piece_active, nx.piece_ready, animated, placed, plain);
+            if (piece_active) {
+                ++nx.pp.tiles;
+                if (why == KHDAYS_PPF_OK) {
+                    ++nx.pp.drawn;
+                } else {
+                    ++nx.pp.fb[why];
+                }
+            }
+            if (why == KHDAYS_PPF_OK) {
+                piece_words[pin++] = place;
+                continue;
+            }
         }
         switch (khdays_pic_bucket(placed, plain, walks)) {
         case KHDAYS_PIC_BUCKET_LEAN:
@@ -1048,6 +1153,13 @@ static uint32_t split_tiles(const KhdaysOneScreenNxParams *params, const KhdaysO
     memcpy(split_words + front, split_words + tiles, middle * sizeof(uint32_t));
     memcpy(split_words + front + middle, split_words + high, (tiles * 2u - high) * sizeof(uint32_t));
     memcpy(split_words + front + middle + (tiles * 2u - high), split_words + tiles * 2u, lin * sizeof(uint32_t));
+    if (pin != 0u) {
+        /* the generated tiles (at the back) move down to follow the others; the piece pass's take the last words */
+        memmove(split_words + front + middle + (tiles * 2u - high) + lin, split_words + back,
+                (tiles - back) * sizeof(uint32_t));
+        memcpy(split_words + tiles - pin, piece_words, pin * sizeof(uint32_t));
+    }
+    *piece = pin;
     *lean = front;
     *walked = middle;
     *slim = tiles * 2u - high;
@@ -1296,11 +1408,27 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         khdays_switch_settings()->pic_full_fast, khdays_switch_pic_full_fast_on(),
         khdays_pic_fast_active(khdays_switch_settings()->pic_fast, khdays_switch_pic_fast_on(), nx.rest_ready));
     int rest_needs_full = 0;
+    /* pic_piece_lean: this picture's way (an animated one only; its window's, for the log's ms) */
+    const int piece_set = khdays_switch_settings()->pic_piece_lean != 0 && split_animated;
+    const int piece_on = piece_set && khdays_pic_piece_active(khdays_switch_settings()->pic_piece_lean,
+                                                              khdays_switch_pic_piece_on());
+    uint32_t split_piece = 0u;
     const uint32_t split_words_n =
         nx.lean_ready && bin_words != 0u && split_on && (!split_animated || fold)
             ? split_tiles(params, one, tiles_x, nx.walk_ready, slim_anim, li_on, &split_lean, &split_walk,
-                          &split_slim, &split_li, &split_rest_full, &rest_needs_full)
+                          &split_slim, &split_li, &split_rest_full, &rest_needs_full, piece_on, &split_piece)
             : 0u;
+    nx.pp_last = piece_set ? (piece_on ? 1 : 0) : 2;
+    if (piece_set) {
+        if (piece_on) {
+            ++nx.pp.pics_on;
+        } else {
+            ++nx.pp.pics_off;
+        }
+        if (piece_on && split_words_n == 0u) {
+            ++nx.pp.no_split;
+        }
+    }
     /* pic_overlay: the rest tiles that may be overlay tiles leave their sub-buckets for the record and replay lists
      * after them (the words in all stay the same) */
     uint32_t ov_rec_n = 0u, ov_rep_n = 0u;
@@ -1462,13 +1590,13 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 nx.pf.bucket_tiles[0] += split_lean;
                 nx.pf.bucket_tiles[1] += split_walk;
                 nx.pf.bucket_tiles[2] += pic_slim ? split_slim : 0u;
-                nx.pf.bucket_tiles[3] += split_words_n - ov_rec_n - ov_rep_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
+                nx.pf.bucket_tiles[3] += split_words_n - split_piece - ov_rec_n - ov_rep_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
                 nx.pf.bucket_tiles[4] += li_n;
                 nx.pf.ground_tiles += split_ground;
                 nx.pl.bucket_tiles[0] += split_lean;
                 nx.pl.bucket_tiles[1] += split_walk;
                 nx.pl.bucket_tiles[2] += pic_slim ? split_slim : 0u;
-                nx.pl.bucket_tiles[3] += split_words_n - ov_rec_n - ov_rep_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
+                nx.pl.bucket_tiles[3] += split_words_n - split_piece - ov_rec_n - ov_rep_n - split_lean - split_walk - (pic_slim ? split_slim : 0u) - li_n;
                 nx.pl.bucket_tiles[4] += li_n;
             }
             nx.fast_win_slim += pic_slim ? split_slim : 0u; /* PIC2 ab: the window's own truth */
@@ -1502,7 +1630,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         }
         if (ov_rec_n != 0u || ov_rep_n != 0u) {
             /* pic_overlay: the record and replay dispatches' params -- the same, their list past the core's */
-            const uint32_t base = only_shape_bytes / 4u + bin_words, core = split_words_n - ov_rec_n - ov_rep_n;
+            const uint32_t base = only_shape_bytes / 4u + bin_words, core = split_words_n - split_piece - ov_rec_n - ov_rep_n;
             KhdaysOneScreenNxParams *rec_p =
                 (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_OVREC);
             KhdaysOneScreenNxParams *rep_p =
@@ -1511,6 +1639,14 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             memcpy(rep_p, to, sizeof(*to));
             rec_p->split_full = base + core;
             rep_p->split_full = base + core + ov_rec_n;
+        }
+        if (split_piece != 0u) {
+            /* pic_piece_lean: the piece dispatch's params -- the real ones (the animated ground is its own walk), its
+             * list the last words */
+            KhdaysOneScreenNxParams *piece_p =
+                (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_PIECE);
+            memcpy(piece_p, to, sizeof(*to));
+            piece_p->split_lean = only_shape_bytes / 4u + bin_words + split_words_n - split_piece;
         }
         if (params->cull == 2u && !nx.said_bins) {
             nx.said_bins = 1;
@@ -1673,8 +1809,8 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                     pf_mask |= 2u;
                 }
             }
-            if (split_words_n - ov_rec_n - ov_rep_n > split_lean + split_walk) {
-                const uint32_t rest_n = split_words_n - ov_rec_n - ov_rep_n - split_lean - split_walk;
+            if (split_words_n - split_piece - ov_rec_n - ov_rep_n > split_lean + split_walk) {
+                const uint32_t rest_n = split_words_n - split_piece - ov_rec_n - ov_rep_n - split_lean - split_walk;
                 /* pic_slim_anim: the slim's tiles of an animated picture draw with the flat ground copy
                  * (AT_PARAMS_FLAT, bound for the lean/walk dispatches above): the flat word their
                  * backdrop_at returns is the animated ground on their piece-free tiles; the generated
@@ -1732,6 +1868,15 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                         pf_mask |= 8u;
                     }
                 }
+            }
+            if (split_piece != 0u) {
+                /* pic_piece_lean: the animated picture's lean tiles a piece reaches, the plain pass with the pieces'
+                 * ground (they write their own tiles: no barrier between) */
+                const DkBufExtents piece_u = {fixed_gpu + AT_PARAMS_PIECE, 0x100};
+                const DkShader *piece_shaders[] = {&nx.piece};
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &piece_u, 1);
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, piece_shaders, 1);
+                dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, split_piece);
             }
             if (ov_rec_n != 0u || ov_rep_n != 0u) {
                 /* pic_overlay: the dirty tiles walked and recorded, the clean ones replayed over the 3D (they

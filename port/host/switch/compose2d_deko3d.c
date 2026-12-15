@@ -304,6 +304,14 @@ int khdays_switch_fsr3d_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* PICPIECE: pic_piece_lean's own way this frame (onescreen_deko3d.c reads it before every picture): ab turns with
+ * lever_turn's bit 0 like pic_overlay above, so the log's pic_piece_lean windows compare pair by pair. */
+int khdays_switch_pic_piece_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_piece_lean;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
  * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
  * reuse2d skip dispatches nothing and leaves the ring. */
@@ -5136,6 +5144,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_piece_lean == 2 || /* and for PICPIECE's (the ab-lever lesson) */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */

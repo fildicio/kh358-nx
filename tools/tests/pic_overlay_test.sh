@@ -73,10 +73,17 @@ h="$root/port/host/switch/include/switch_sys.h"
 last=$(awk '/^} KhdaysSwitchSettings;/{print prev} {if ($0 ~ /^    int [a-z_0-9]+;/) prev=$2}' "$h")
 grep -qE '^    int pic_overlay;' "$h" || { echo "pic_overlay_test.sh: pic_overlay is not in the struct ($last)"; exit 1; }
 p="$root/port/host/switch/profile_switch.c"
+grep -qF 'int pic_overlay;' "$h" || { echo "pic_overlay_test.sh: pic_overlay is not in the struct"; exit 1; }
+# the discipline being guarded is "a new setting is appended at the END of the struct, its initializer
+# last too and in the same order" (pic_quads step 2 appended after pic_overlay) -- so check the rule:
+# the struct's last field IS the initializer's last entry, whatever the newest setting is called
+last=$(awk '/^} KhdaysSwitchSettings;/{print prev} {if ($0 ~ /^    int [a-z_0-9]+;/) prev=$2}' "$h" | tr -d ';')
+init_last=$(awk '/^static KhdaysSwitchSettings settings = \{/{f=1} f&&/^\};/{exit} f{prev=$0} END{print prev}' "$p" | sed -n 's/.*\/\* \([a-z_0-9]*\):.*/\1/p')
+[ -n "$last" ] && [ "$last" = "$init_last" ] || { echo "pic_overlay_test.sh: the struct's last field ($last) is not the initializer's last ($init_last)"; exit 1; }
 grep -qF '0,   /* pic_overlay:' "$p" || { echo "pic_overlay_test.sh: the initializer is missing"; exit 1; }
 # (the initializer's order follows the struct's: later levers' fields come after pic_overlay's)
 grep -qF '"pic_overlay = off' "$p" || { echo "pic_overlay_test.sh: the ini template line is missing"; exit 1; }
-grep -qF '"settings: pic_overlay=%s"' "$p" || { echo "pic_overlay_test.sh: the settings log line is missing"; exit 1; }
+grep -qF 'settings: pic_overlay=%s' "$p" || { echo "pic_overlay_test.sh: the settings log line is missing"; exit 1; }
 grep -qF 'strcasecmp(key, "pic_overlay")' "$p" || { echo "pic_overlay_test.sh: the parse is missing"; exit 1; }
 grep -qF '"pic_overlay: %s window, tiles replayed' "$root/port/host/switch/onescreen_deko3d.c" || { echo "pic_overlay_test.sh: the 300-picture line is missing"; exit 1; }
 echo "pic_overlay_test.sh: PASS"

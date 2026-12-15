@@ -132,6 +132,10 @@ static uint backdrop_at_fn(uint at_x, uint at_y)
 /* the quad model: the same text picquads.frag.glsl compiles, drawn as the records say */
 static uint32_t test_records[MAX_RECORDS];
 #define KOQ_RECORD(k) test_records[(k)]
+/* the shared text spells its conversions as macros: C casts here, constructors in GLSL */
+#define KOQ_F(x) ((float)(x))
+#define KOQ_U(x) ((uint)(x))
+#define KOQ_I(x) ((int)(x))
 #include "switch/shaders/picquads_math.glsl"
 
 /* the frame check and the records' build (pic_quads.h) */

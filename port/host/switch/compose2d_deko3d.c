@@ -312,6 +312,15 @@ int khdays_switch_pic_piece_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* PICQUADS: pic_quads' own way this frame, for the picture pass outside this file (onescreen_deko3d.c
+ * reads it before every picture): pic_quads = ab turns with lever_turn's bit 0 like pic_raster above, so
+ * the log's pic_quads windows compare pair by pair. */
+int khdays_switch_pic_quads_on(void)
+{
+    const int setting = khdays_switch_settings()->pic_quads;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
  * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
  * reuse2d skip dispatches nothing and leaves the ring. */
@@ -5145,6 +5154,8 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_piece_lean == 2 || /* and for PICPIECE's (the ab-lever lesson) */
+                khdays_switch_settings()->pic_quads != 0 || /* PICQUADS: its line every 300 frames in every
+                 * mode -- ab turns with the levers (the ab-lever lesson), on just logs */
                 khdays_switch_settings()->ui_fixes == 2 || /* UIFIXES: the ab turn must advance for this lever too */
                 khdays_switch_settings()->hitch_vram == 2 || /* HITCHVRAM: and for this one (the ab-lever lesson) */
                 khdays_switch_settings()->gpu2d_raster == 2 || /* RASTER2D: and for this one (the ab lesson) */
@@ -5346,6 +5357,15 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                  * window that JUST ran, never the one starting now. */
                 void khdays_onescreen_nx_raster_log(const char *label); /* onescreen_deko3d.c */
                 khdays_onescreen_nx_raster_log(khdays_pic_fast_ab_says(khdays_switch_pic_raster_on()));
+            }
+            if (khdays_switch_settings()->pic_quads != 0) {
+                /* PICQUADS: the line every 300 frames in every mode -- ab names the window that just ran
+                 * (printed after the turn flipped; the label's inversion is pic_fast.h's
+                 * khdays_pic_fast_ab_says, the same tested truth), on just says its own */
+                void khdays_onescreen_nx_quads_log(const char *label); /* onescreen_deko3d.c */
+                khdays_onescreen_nx_quads_log(khdays_switch_settings()->pic_quads == 2
+                                                  ? khdays_pic_fast_ab_says(khdays_switch_pic_quads_on())
+                                                  : "on");
             }
             if (khdays_switch_settings()->picture_fast == 2) {
                 /* PICFAST: the ab line -- the mode the window that just ran ran in (printed after the

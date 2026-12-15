@@ -2,7 +2,7 @@
 // fragment -- port/gfx/onescreen.h's ko_pixel_at broken into the pieces the rasterised path draws. This
 // file is SHARED TEXT: picquads.frag.glsl includes it (gen-dksh.py resolves the include) and
 // tools/tests/pic_quads_test.c compiles the same text as C against onescreen.h's ko_pixel walk. It must
-// stay valid in both languages: C-style casts only, no vec types, no structs (the two languages spell
+// stay valid in both languages: conversions spelled KOQ_F/KOQ_U/KOQ_I (the includer maps them to casts or constructors), no vec types, no structs (the two languages spell
 // them differently), no out parameters -- one small result travels in the file's koq_image_out_* globals.
 //
 // The includer sets up onescreen.h's macro environment first (KO_STEPS: KO_FN, KO_SHAPE, KO_KEY,
@@ -104,7 +104,7 @@ KO_FN float koq_image_at(float px, float py, uint i)
     t = KO_IMAGE(KO_SHAPE(i, KO_KEYS), fx + ko_float(i, KO_SRC_X), fy + ko_float(i, KO_SRC_Y));
     koq_image_out_rgb =
         (flags & KOF_DIM) != 0u ? ko_mix(0u, t & 0xffffffu, ko_float(i, KO_OPACITY)) : t & 0xffffffu;
-    koq_image_out_a = (float)(t >> 24) / 255.0f * ((flags & KOF_WEIGHT) != 0u ? ko_weight(i, px, py) : 1.0f) *
+    koq_image_out_a = KOQ_F((t >> 24)) / 255.0f * ((flags & KOF_WEIGHT) != 0u ? ko_weight(i, px, py) : 1.0f) *
                       koq_group_alpha(px, py, i);
     return koq_image_out_a;
 }
@@ -172,7 +172,7 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
             uint shown_count = 0u, j, m, k;
             for (j = 0u; j < nx; ++j) {
                 for (m = 0u; m < ny; ++m) {
-                    const float u = ((float)j + 0.5f) / (float)nx - 0.5f, v = ((float)m + 0.5f) / (float)ny - 0.5f;
+                    const float u = (KOQ_F(j) + 0.5f) / KOQ_F(nx) - 0.5f, v = (KOQ_F(m) + 0.5f) / KOQ_F(ny) - 0.5f;
                     float qx = fx + u * ax + v * bx, qy = fy + u * ay + v * by;
                     uint got, shown, c;
                     if (nx * ny > 1u) {
@@ -202,23 +202,23 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
                             ko_bgr555(got) == (KO_SHAPE(i, KO_SEE_THROUGH) & 0x7fffu)) {
                             /* that colour over what is under the shape, at its opacity */
                             c = ko_mix(koq_ground_at(at_x, at_y), c,
-                                       (float)((KO_SHAPE(i, KO_SEE_THROUGH) >> 16) & 255u) / 255.0f);
+                                       KOQ_F(((KO_SHAPE(i, KO_SEE_THROUGH) >> 16) & 255u)) / 255.0f);
                         }
                         ++shown_count;
                     } else {
                         c = koq_ground_at(at_x, at_y);
                     }
-                    sum0 += (float)ko_channel(c, 0u);
-                    sum1 += (float)ko_channel(c, 1u);
-                    sum2 += (float)ko_channel(c, 2u);
+                    sum0 += KOQ_F(ko_channel(c, 0u));
+                    sum1 += KOQ_F(ko_channel(c, 1u));
+                    sum2 += KOQ_F(ko_channel(c, 2u));
                 }
             }
             if (shown_count == 0u) {
                 return 0u; /* nothing of it shown here: the walk goes on */
             }
             {
-                const float n = (float)(nx * ny);
-                colour = (uint)(sum0 / n + 0.5f) | ((uint)(sum1 / n + 0.5f) << 8) | ((uint)(sum2 / n + 0.5f) << 16);
+                const float n = KOQ_F((nx * ny));
+                colour = KOQ_U((sum0 / n + 0.5f)) | (KOQ_U((sum1 / n + 0.5f)) << 8) | (KOQ_U((sum2 / n + 0.5f)) << 16);
             }
         }
     }
@@ -231,7 +231,7 @@ KO_FN uint koq_shape_at(float px, float py, float texel, uint i, uint at_x, uint
     if (over2d != 0u) {
         const uint x3d = KO_X3D(at_x, at_y);
         if (((x3d >> 25) & 1u) != 0u) {
-            colour = ko_mix(colour, x3d & 0xffffffu, (float)((x3d >> 26) & 31u) / 31.0f);
+            colour = ko_mix(colour, x3d & 0xffffffu, KOQ_F(((x3d >> 26) & 31u)) / 31.0f);
         }
     }
     return colour | KOQ_SHOWN | (((flags & KOF_LOWER) != 0u ? 2u : 1u) << 25);
@@ -267,14 +267,14 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
             const float a = koq_image_at(px, py, s);
             if (a > 0.0f) {
                 /* premultiplied over with the framebuffer's rounding: src quantised to 8 bits first */
-                const uint sr = (uint)((float)(koq_image_out_rgb & 255u) * a + 0.5f);
-                const uint sg = (uint)((float)((koq_image_out_rgb >> 8) & 255u) * a + 0.5f);
-                const uint sb = (uint)((float)((koq_image_out_rgb >> 16) & 255u) * a + 0.5f);
-                const uint sa = (uint)(a * 255.0f + 0.5f);
-                const float keep = (float)(255u - sa) / 255.0f;
-                result = ((uint)((float)sr + (float)(result & 255u) * keep + 0.5f) & 255u) |
-                         (((uint)((float)sg + (float)((result >> 8) & 255u) * keep + 0.5f) & 255u) << 8) |
-                         (((uint)((float)sb + (float)((result >> 16) & 255u) * keep + 0.5f) & 255u) << 16);
+                const uint sr = KOQ_U((KOQ_F((koq_image_out_rgb & 255u)) * a + 0.5f));
+                const uint sg = KOQ_U((KOQ_F(((koq_image_out_rgb >> 8) & 255u)) * a + 0.5f));
+                const uint sb = KOQ_U((KOQ_F(((koq_image_out_rgb >> 16) & 255u)) * a + 0.5f));
+                const uint sa = KOQ_U((a * 255.0f + 0.5f));
+                const float keep = KOQ_F((255u - sa)) / 255.0f;
+                result = (KOQ_U((KOQ_F(sr) + KOQ_F((result & 255u)) * keep + 0.5f)) & 255u) |
+                         ((KOQ_U((KOQ_F(sg) + KOQ_F(((result >> 8) & 255u)) * keep + 0.5f)) & 255u) << 8) |
+                         ((KOQ_U((KOQ_F(sb) + KOQ_F(((result >> 16) & 255u)) * keep + 0.5f)) & 255u) << 16);
                 contributed = 1u;
                 image_from = (KO_SHAPE(s, KO_FLAGS) & KOF_LOWER) != 0u ? 1 : 0;
             }
@@ -284,7 +284,7 @@ KO_FN uint koq_pixel_at(float px, float py, float texel, uint at_x, uint at_y, u
             const uint r = koq_shape_at(px, py, texel, s, at_x, at_y, a_upper, over2d);
             if ((r & KOQ_SHOWN) != 0u) {
                 result = r & 0xffffffu;
-                from = (int)((r >> 25) & 3u) - 1;
+                from = KOQ_I(((r >> 25) & 3u)) - 1;
             }
         }
     }

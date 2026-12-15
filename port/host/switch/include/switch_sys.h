@@ -521,6 +521,13 @@ typedef struct {
                              the generated shader's whole shape machinery; ab: on and off in turn every 300 frames
                              (lever_turn's bit 0), the log's pic_piece_lean line with each window's animated picture
                              ms; 1: on; 0: as before */
+    int pic_quads;       /* pic_quads (PICQUADS): the WHOLE picture pass (ground, every shape, the image
+                             layer, the brightness rule) drawn as GPU-rasterised quads (picquads.vert/frag)
+                             in the walk's priority order, one frame out of the compute walk entirely; a frame
+                             with anything the quad path cannot express keeps today's whole compute pass (the
+                             fallback's reason in the log's pic_quads line); ab: on and off in turn every 300
+                             frames (lever_turn's bit 0), the log's pic_quads line names the window and its
+                             picture ms on vs off; 1: on; 0: as before (the compute walk) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

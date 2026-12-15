@@ -33,6 +33,7 @@
 #define KHDAYS_QUADS_UNREADABLE 7 /* the shape words are not there to classify */
 #define KHDAYS_QUADS_NO_MEMORY 8  /* the records do not fit in the lists' buffer */
 #define KHDAYS_QUADS_NO_SHADERS 9 /* picquads' shaders would not load */
+#define KHDAYS_QUADS_OVERLAY 10   /* pic_overlay's replay measured faster than the quads: it keeps the frame */
 
 static const char *khdays_pic_quads_reason_name(int reason)
 {
@@ -57,6 +58,8 @@ static const char *khdays_pic_quads_reason_name(int reason)
             return "no memory";
         case KHDAYS_QUADS_NO_SHADERS:
             return "shaders";
+        case KHDAYS_QUADS_OVERLAY:
+            return "overlay faster";
         default:
             return "other";
     }

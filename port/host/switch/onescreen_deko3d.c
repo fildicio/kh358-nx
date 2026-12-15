@@ -36,6 +36,9 @@
 #include "onescreen_piece_comp_dksh.h"
 #include "picquad_frag_dksh.h"
 #include "picquad_vert_dksh.h"
+#include "picquads_vert_dksh.h"
+#include "picquads_frag_dksh.h"
+#include "picquads_bright_comp_dksh.h"
 #include "switch_sys.h"
 #include "../../gfx/onescreen_raster.h"
 
@@ -49,6 +52,7 @@ extern int khdays_switch_picture_fast_on(void); /* ... and picture_fast's (PICFA
 extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTER ab) */
 extern int khdays_switch_pic_overlay_on(void); /* ... and pic_overlay's (PICOVERLAY ab) */
 extern int khdays_switch_pic_piece_on(void); /* ... and pic_piece_lean's (PICPIECE ab) */
+extern int khdays_switch_pic_quads_on(void);   /* ... and pic_quads' (PICQUADS ab) */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -66,6 +70,38 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
 _Static_assert(KHDAYS_PIC_TURN == 300, "idle turns at 300 pictures; pic_fast.h's KHDAYS_PIC_TURN must match");
 
 #define ALIGN(v, a) (((v) + (a) - 1u) & ~((a) - 1u))
+
+/* pic_quads.h (gfx/pic_quads.h) compiles against gfx/onescreen.h's KO_ words -- here spelled out (the
+ * draw needs no walk): KOQ_WORD/KOQ_FLOAT read the picture's own shapes (khdays_quads_words, set before
+ * every qualify). The KOF_ bits must match gfx/onescreen.h's exactly (pic_quads_test's fuzz proves the
+ * classification); the later local copies in this file are the same values (benign redefinitions). */
+static const uint32_t *khdays_quads_words;
+static float khdays_quads_float(uint32_t word)
+{
+    float f;
+    memcpy(&f, &word, sizeof(f));
+    return f;
+}
+#define KOQ_WORD(i, w) (khdays_quads_words[(i)*KO_WORDS + (w)])
+#define KOQ_FLOAT(i, w) khdays_quads_float(KOQ_WORD(i, w))
+#define KOB_OWN 4u
+#define KO_FLAGS 0
+#define KO_IMAGE_GROUP 15
+#define KO_IMAGE_ALPHA 19
+#define KOF_LOWER 0x1u
+#define KOF_MIRROR_X 0x4u
+#define KOF_MIRROR_Y 0x8u
+#define KOF_REPEAT_X 0x40u
+#define KOF_REPEAT_Y 0x80u
+#define KOF_FORCE 0x100u
+#define KOF_ROUND 0x400u
+#define KOF_WEIGHT 0x800u
+#define KOF_SEE_THROUGH 0x2000u
+#define KOF_DIM 0x4000u
+#define KOF_3D 0x8000u
+#define KOF_IMAGE 0x10000u
+#define KOF_NATIVE_FADE 0x20000u
+#include "../../gfx/pic_quads.h"
 
 /* The fixed pool's pieces, by offset. */
 enum {
@@ -144,6 +180,17 @@ static struct {
     uint32_t raster_win_pics;   /* ... how many pictures the window timed ... */
     uint64_t raster_win_quads;  /* ... their quads ... */
     uint64_t raster_win_tiles;  /* ... and their tiles the compute dispatches drew over the quads */
+    DkShader quads_vert, quads_frag, quads_bright; /* pic_quads: picquads.vert/frag + the brightness pass */
+    int quads_ready;                                /* ... they loaded (pic_quads) */
+    int quads_last;    /* the picture just drawn ran by quads (1) or by the compute walk (0): the window's ms */
+    uint32_t quads_win_tried;    /* PICQUADS ab: the window's pictures the setting took on ... */
+    uint32_t quads_win_frames;   /* ... of those, the ones the quads drew ... */
+    uint32_t quads_win_reason[12]; /* ... and why the rest kept the compute pass */
+    uint32_t quads_yield;       /* pictures left that pic_overlay keeps (its replay measured faster: pic_quads = on) */
+    uint64_t quads_probe_ticks; /* the quads pictures' GPU ticks since the last verdict ... */
+    uint32_t quads_probe_pics;  /* ... and how many (the verdict every 60) */
+    uint64_t quads_ms_ticks[2]; /* every picture's GPU ticks, by the way it drew (the pic_quads line's pair) */
+    uint32_t quads_ms_pics[2];
     /* picture_fast: one window's numbers (the 300 pictures, or an ab window), reset by pfast_say */
     struct {
         uint32_t drawn, drawn_na;       /* pictures drawn, and of them by the _na shaders */
@@ -267,9 +314,9 @@ static int open_nx(int largest)
         return 0;
     }
     dkQueueMakerDefaults(&queue, nx.device);
-    /* pic_raster's quads need the graphics pipe and picquad.frag's scratch; off, the queue is today's exactly
-     * (the architect's review: off must be byte-identical) */
-    const int raster_queue = khdays_switch_settings()->pic_raster != 0;
+    /* pic_raster's quads need the graphics pipe and picquad.frag's scratch; pic_quads' its own (picquads.frag);
+     * off, the queue is today's exactly (the architect's review: off must be byte-identical) */
+    const int raster_queue = khdays_switch_settings()->pic_raster != 0 || khdays_switch_settings()->pic_quads != 0;
     queue.flags = (raster_queue ? DkQueueFlags_Graphics : 0) | DkQueueFlags_Compute | DkQueueFlags_MediumPrio;
     queue.perWarpScratchMemorySize = (raster_queue ? 16 : 8) * DK_PER_WARP_SCRATCH_MEM_ALIGNMENT; /* onescreen.comp's
         2 KB, with room (16: picquad.frag's finish, the lean's algebra compiled for the graphics pipe) */
@@ -296,7 +343,11 @@ static int open_nx(int largest)
                                             : 0u) +
                                        (pic_raster ? picquad_vert_dksh_size + picquad_frag_dksh_size +
                                                          2u * DK_SHADER_CODE_ALIGNMENT
-                                                   : 0u),
+                                                   : 0u) +
+                                       (khdays_switch_settings()->pic_quads
+                                            ? picquads_vert_dksh_size + picquads_frag_dksh_size +
+                                                  picquads_bright_comp_dksh_size + 3u * DK_SHADER_CODE_ALIGNMENT
+                                            : 0u),
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
@@ -354,6 +405,17 @@ static int open_nx(int largest)
             khdays_nx_load_shader(nx.code, picquad_frag_dksh, picquad_frag_dksh_size, &nx.quad_frag, &code_at);
         log_present("hd: pic_raster's shaders (picquad.vert %u, picquad.frag %u bytes) %s", picquad_vert_dksh_size,
                     picquad_frag_dksh_size, nx.quad_ready ? "ready" : "would not load: the lean compute draws");
+    }
+    if (khdays_switch_settings()->pic_quads != 0) {
+        nx.quads_ready = khdays_nx_load_shader(nx.code, picquads_vert_dksh, picquads_vert_dksh_size, &nx.quads_vert,
+                                               &code_at) &&
+                         khdays_nx_load_shader(nx.code, picquads_frag_dksh, picquads_frag_dksh_size, &nx.quads_frag,
+                                               &code_at) &&
+                         khdays_nx_load_shader(nx.code, picquads_bright_comp_dksh, picquads_bright_comp_dksh_size,
+                                               &nx.quads_bright, &code_at);
+        log_present("hd: pic_quads' shaders (picquads.vert %u, picquads.frag %u, picquads_bright.comp %u bytes) %s",
+                    picquads_vert_dksh_size, picquads_frag_dksh_size, picquads_bright_comp_dksh_size,
+                    nx.quads_ready ? "ready" : "would not load: the compute walk draws");
     }
     memset(dkMemBlockGetCpuAddr(nx.fixed), 0, AT_CMD);
     {
@@ -507,8 +569,28 @@ int khdays_onescreen_nx_idle(void)
         nx.waited = 1; /* the stamps now the waited picture's own, until one is drawn again */
         khdays_overlap_settled(); /* gpu_overlap: nothing in flight reads the HD buffer or the 2D's and 3D's images */
         nx.ticks += stamp[3] - stamp[1];
-        nx.po.ticks[nx.ov_last_on] += stamp[3] - stamp[1]; /* pic_overlay: the window it ran in */
-        ++nx.po.timed[nx.ov_last_on];
+        if (!nx.quads_last) { /* a quads picture is no overlay picture: its time is the pic_quads line's */
+            nx.po.ticks[nx.ov_last_on] += stamp[3] - stamp[1]; /* pic_overlay: the window it ran in */
+            ++nx.po.timed[nx.ov_last_on];
+        } else if (khdays_switch_settings()->pic_quads == 1 && khdays_switch_settings()->pic_overlay != 0) {
+            /* pic_quads = on beside pic_overlay: the overlay's replay (gameplay picture 9.4 -> 2.6 ms measured)
+             * must not be given away. Every 60 quads pictures their mean is held against the overlay's own
+             * mean (the pictures it timed, else the measured 2.6 ms); slower: the overlay keeps the next 300
+             * pictures and the quads try again after (the scene may have changed). ab never yields: it is
+             * the honest comparison. */
+            nx.quads_probe_ticks += stamp[3] - stamp[1];
+            if (++nx.quads_probe_pics == 60u) {
+                const double ms = (double)nx.quads_probe_ticks / GPU_TICKS_PER_MS / 60.0;
+                const double ref = nx.po.timed[1] != 0u
+                                       ? (double)nx.po.ticks[1] / GPU_TICKS_PER_MS / (double)nx.po.timed[1]
+                                       : 2.6;
+                if (ms > ref) {
+                    nx.quads_yield = 300u;
+                }
+                nx.quads_probe_ticks = 0u;
+                nx.quads_probe_pics = 0u;
+            }
+        }
         nx.f3.ticks[nx.f3_on] += stamp[3] - stamp[1]; /* fsr3d: the window it ran in */
         ++nx.f3.timed[nx.f3_on];
         if (nx.pp_last < 2) {
@@ -545,6 +627,8 @@ int khdays_onescreen_nx_idle(void)
         ++nx.sanim_win_pics;
         nx.raster_win_ticks += stamp[3] - stamp[1]; /* PICRASTER ab: the pic_raster window's own */
         ++nx.raster_win_pics;
+        nx.quads_ms_ticks[nx.quads_last != 0] += stamp[3] - stamp[1]; /* PICQUADS: by the way it drew */
+        ++nx.quads_ms_pics[nx.quads_last != 0];
         if (++nx.pictures_timed == 300) {
             const int split = khdays_switch_settings()->hd_pic_split;
             const int fast = khdays_switch_settings()->hd_pic_fast;
@@ -854,6 +938,35 @@ void khdays_onescreen_nx_raster_log(const char *label)
     nx.raster_win_pics = 0u;
     nx.raster_win_quads = 0;
     nx.raster_win_tiles = 0;
+}
+
+/* PICQUADS: the pic_quads line compose2d_deko3d.c prints at the ++lever_turn boundary, right after the flip
+ * -- `label` names the window that JUST ran (pic_fast.h's khdays_pic_fast_ab_says): how many of its pictures
+ * the quads drew, why the rest kept the compute pass, and the pictures' GPU ms by the way they drew (the
+ * ab pair's comparison; the means cover every picture since the setting took on). */
+void khdays_onescreen_nx_quads_log(const char *label)
+{
+    char why[192];
+    size_t at = 0;
+    int reason;
+    why[0] = '\0';
+    for (reason = 1; reason <= KHDAYS_QUADS_OVERLAY; ++reason) {
+        if (nx.quads_win_reason[reason] != 0u && at + 32u < sizeof(why)) {
+            at += (size_t)snprintf(why + at, sizeof(why) - at, "%s%s %u", at != 0u ? ", " : "",
+                                   khdays_pic_quads_reason_name(reason), nx.quads_win_reason[reason]);
+        }
+    }
+    log_present("pic_quads %s window, frames by quads %u of %u, fallbacks by reason %s, picture GPU ms mean "
+                "%.2f (on) vs %.2f (off)",
+                label, nx.quads_win_frames, nx.quads_win_tried, at != 0u ? why : "none",
+                nx.quads_ms_pics[1] != 0u
+                    ? (double)nx.quads_ms_ticks[1] / GPU_TICKS_PER_MS / (double)nx.quads_ms_pics[1]
+                    : 0.0,
+                nx.quads_ms_pics[0] != 0u
+                    ? (double)nx.quads_ms_ticks[0] / GPU_TICKS_PER_MS / (double)nx.quads_ms_pics[0]
+                    : 0.0);
+    nx.quads_win_frames = nx.quads_win_tried = 0u;
+    memset(nx.quads_win_reason, 0, sizeof(nx.quads_win_reason));
 }
 
 /* The picture waited last's own stamps (idle's wait read them): its GPU start and end (614.4 MHz ticks), for
@@ -1382,9 +1495,63 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
 {
     const uint32_t only_shape_bytes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0) * KO_WORDS * 4u;
     const int tiles_x = (int)((params->width / (params->scale > 0 ? params->scale : 1u) + BIN - 1) / BIN);
+    /* PICQUADS (settings.ini pic_quads, gfx/pic_quads.h, DESIGN.md): this picture's WHOLE pass as quads --
+     * ground, every shape, the image layer and the brightness rule in the walk's priority order
+     * (picquads.vert/frag) -- or today's whole compute walk, never a mix. The frame qualifies when every
+     * shape is class (a)/(b) (pic_quads.h's shared classification, tools/tests/pic_quads_test.c's proof),
+     * the shaders are in and it is not the tutorial's or the movies' scene (one->no_quads). Quads frames
+     * need no tile lists: the split below is their only CPU work saved */
+    const int quads_set = khdays_switch_settings()->pic_quads;
+    const int quads_turn = quads_set == 1 || (quads_set == 2 && khdays_switch_pic_quads_on());
+    const uint32_t quads_count = one->shapes != NULL ? one->shape_count : 0u;
+    uint32_t quads_reason = KHDAYS_QUADS_OK;
+    uint32_t quads_config = 1u; /* the records' config word: bit 0 folds the brightness rule per fragment */
+    int quads_frame = 0, quads_rule_pass = 0;
+    if (quads_turn) {
+        ++nx.quads_win_tried;
+        if (nx.quads_yield != 0u) {
+            --nx.quads_yield; /* pic_overlay's replay measured faster (idle's probe): it draws */
+            quads_reason = KHDAYS_QUADS_OVERLAY;
+        } else if (one->shape_count != 0u && one->shapes == NULL) {
+            quads_reason = KHDAYS_QUADS_UNREADABLE;
+        } else if (one->no_quads) {
+            quads_reason = KHDAYS_QUADS_NO_SCENE;
+        } else if (!nx.quads_ready) {
+            quads_reason = KHDAYS_QUADS_NO_SHADERS;
+        } else {
+            uint32_t i, images = 0u;
+            khdays_quads_words = (const uint32_t *)one->shapes;
+            quads_reason = khdays_pic_quads_qualify(quads_count, params->rule, params->over2d, params->piece_count,
+                                                    params->animated);
+            if (quads_reason == KHDAYS_QUADS_OK) {
+                const uint32_t upper_master = params->masters & 0xffffu, lower_master = params->masters >> 16u;
+                /* the brightness rule with images goes in one final pass (DESIGN.md 4): folded per fragment
+                 * without them (quads_config's bit 0), and skipped where every master it can pick is the
+                 * identity (ko_bright's mode 0 -- port/gfx/onescreen.h) */
+                const uint32_t rule = params->rule;
+                for (i = 0u; i < quads_count; ++i) {
+                    images += (KOQ_WORD(i, KO_FLAGS) & KOF_IMAGE) != 0u ? 1u : 0u;
+                }
+                if (images != 0u) {
+                    quads_config = 0u;
+                    quads_rule_pass =
+                        rule == 3u   ? (((upper_master >> 14) & 3u) != 0u || ((lower_master >> 14) & 3u) != 0u)
+                        : rule == 2u ? (((lower_master >> 14) & 3u) != 0u)
+                        : rule == 1u ? (((upper_master >> 14) & 3u) != 0u)
+                                     : (((lower_master >> 14) & 3u) == 2u || ((upper_master >> 14) & 3u) != 0u);
+                }
+                quads_frame = 1;
+            }
+        }
+        if (quads_frame == 0) {
+            ++nx.quads_win_reason[quads_reason];
+        }
+    }
     /* hd_cull cpu: the tile lists after the shapes, in their buffer */
     const uint32_t bin_words =
-        params->cull == 2u && tiles_x >= 1 && tiles_x * BIN <= MAX_COLUMNS + BIN - 1 ? bin_tiles(params, one, tiles_x) : 0u;
+        !quads_frame && params->cull == 2u && tiles_x >= 1 && tiles_x * BIN <= MAX_COLUMNS + BIN - 1
+            ? bin_tiles(params, one, tiles_x)
+            : 0u;
     /* hd_pic_split: the plain tiles by their own small shader (the first picture, before it loads, unsplit);
      * pic_fold: an animated picture's tiles fold into the buckets too (a tile any piece can reach the
      * generated shader's, the rest by their class) */
@@ -1414,7 +1581,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                                                               khdays_switch_pic_piece_on());
     uint32_t split_piece = 0u;
     const uint32_t split_words_n =
-        nx.lean_ready && bin_words != 0u && split_on && (!split_animated || fold)
+        !quads_frame && nx.lean_ready && bin_words != 0u && split_on && (!split_animated || fold)
             ? split_tiles(params, one, tiles_x, nx.walk_ready, slim_anim, li_on, &split_lean, &split_walk,
                           &split_slim, &split_li, &split_rest_full, &rest_needs_full, piece_on, &split_piece)
             : 0u;
@@ -1432,7 +1599,9 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     /* pic_overlay: the rest tiles that may be overlay tiles leave their sub-buckets for the record and replay lists
      * after them (the words in all stay the same) */
     uint32_t ov_rec_n = 0u, ov_rep_n = 0u;
-    if (khdays_switch_settings()->pic_overlay != 0) {
+    if (khdays_switch_settings()->pic_overlay != 0 && !quads_frame) {
+        /* (a quads frame leaves the overlay alone: what it holds is keyed on its own inputs' serials and
+         * signatures, nothing the quads draw changes, so the next walked frame replays or records as ever) */
         if (split_words_n != 0u) {
             ov_plan(params, one, tiles_x, split_animated, (upper_text != NULL ? 1u : 0u) | (lower_text != NULL ? 2u : 0u),
                     upper2d, lower2d, split_lean, &split_walk, &split_slim, &split_li, &split_rest_full, &ov_rec_n,
@@ -1473,12 +1642,13 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
      * reaching into a tile the quads do not own is overwritten there. Only with the split's lists (a lean
      * tile to draw), the shaders loaded, and never the tutorial's or the movies' scenes (one->no_quads) */
     const int raster_set = khdays_switch_settings()->pic_raster;
-    int raster_on = split_words_n != 0u && nx.quad_ready && !one->no_quads &&
+    int raster_on = split_words_n != 0u && nx.quad_ready && !one->no_quads && !quads_frame &&
                     (raster_set == 1 || (raster_set == 2 && khdays_switch_pic_raster_on()));
     uint32_t quads_n = 0u;
     const uint32_t records_at = only_shape_bytes / 4u + bin_words + split_words_n;
-    const uint32_t shape_bytes =
-        only_shape_bytes + (bin_words + split_words_n) * 4u + (raster_on ? (1u + split_lean) * 4u : 0u);
+    const uint32_t shape_bytes = only_shape_bytes + (bin_words + split_words_n) * 4u +
+                                 (raster_on ? (1u + split_lean) * 4u : 0u) +
+                                 (quads_frame ? (quads_count + 2u) * 4u : 0u);
     const uint32_t key_bytes = (uint32_t)(one->keys != NULL ? one->key_count : 0) * 4u;
     const uint32_t piece_bytes = (uint32_t)(one->pieces != NULL ? one->piece_count : 0) * PIECE_BYTES;
     const uint32_t keys_at = ALIGN(shape_bytes, 0x100u), pieces_at = ALIGN(keys_at + key_bytes, 0x100u);
@@ -1550,6 +1720,18 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
                 }
             }
         }
+        if (quads_frame) {
+            /* PICQUADS: the draw's record stream after the shapes (picquads.vert.glsl): the config word,
+             * then the ground and the shape list backwards (gfx/pic_quads.h, the walk's priority order) */
+            uint32_t *words = (uint32_t *)(lists + records_at * 4u);
+            words[0] = quads_config;
+            if (khdays_pic_quads_records(quads_count, words + 1, quads_count + 1u) != quads_count + 1u) {
+                ++nx.quads_win_reason[KHDAYS_QUADS_NO_MEMORY];
+                quads_frame = 0; /* no records: the unsplit compute pass draws, as before */
+            } else {
+                ++nx.quads_win_frames;
+            }
+        }
     }
     backdrop = backdrop_image(one, &upload);
     slot = nx.next;
@@ -1570,8 +1752,9 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
         to->split_lean = split_words_n != 0 ? only_shape_bytes / 4u + bin_words : 0u;
         to->split_full = split_words_n != 0 ? only_shape_bytes / 4u + bin_words + split_lean + split_walk : 0u;
         to->walk = split_walk != 0u ? only_shape_bytes / 4u + bin_words + split_lean : 0u;
-        if (raster_on) {
-            /* the quad draw's Base uniform: the records' first word (picquad.vert.glsl) */
+        if (raster_on || quads_frame) {
+            /* the quad draw's Base uniform: the records' first word (picquad.vert.glsl, picquads.vert.glsl --
+             * pic_quads' stream leads with the config word there, the records after it) */
             *(uint32_t *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_QUAD_BASE) = records_at;
         }
         if (pic_slim && (split_slim != 0u || li_n != 0u) && split_rest_full != 0u) {
@@ -1783,7 +1966,84 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL);
             dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
         }
-        if (split_words_n != 0) {
+        if (quads_frame) {
+            /* PICQUADS: the whole picture as quads -- the ground record's whole-picture quad first, then
+             * each shape's and each image's own, the shape list backwards (picquads.vert/frag: replace or
+             * discard leaves the walk's first shape shown standing; an image's premultiplied fragment blends
+             * over what is under it -- the framebuffer's over IS the walk's image stack, DESIGN.md 3).
+             * quads2d's draw block (compose2d_deko3d.c) for the state; the blend is the over (ONE,
+             * INV_SRC_ALPHA): the ground's and the shapes' fragments come at alpha 1 (replace), an image's
+             * at its own (and the picture's alpha stays 1 -- the alpha factors add, clamped) */
+            DkImageView view;
+            DkImageView const *targets[1];
+            DkRasterizerState raster;
+            DkDepthStencilState depth;
+            DkColorState color;
+            DkBlendState blend;
+            DkColorWriteState write;
+            DkViewport viewport;
+            DkScissor scissor;
+            const DkShader *quads_sh[2] = {&nx.quads_vert, &nx.quads_frag};
+            const DkBufExtents quads_in = {lists_gpu, shape_bytes};
+            const DkBufExtents quads_base = {fixed_gpu + AT_QUAD_BASE, 4u};
+            const DkVtxAttribState attrib = {0, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Float, 0};
+            const DkVtxBufferState vbuf = {16, 0};
+            dkImageViewDefaults(&view, &nx.picture[slot]);
+            targets[0] = &view;
+            dkCmdBufBindRenderTargets(nx.cmdbuf, targets, 1, NULL);
+            dkRasterizerStateDefaults(&raster);
+            dkCmdBufBindRasterizerState(nx.cmdbuf, &raster);
+            dkDepthStencilStateDefaults(&depth);
+            dkCmdBufBindDepthStencilState(nx.cmdbuf, &depth);
+            dkColorStateDefaults(&color);
+            dkCmdBufBindColorState(nx.cmdbuf, &color);
+            dkBlendStateDefaults(&blend);
+            dkBlendStateSetFactors(&blend, DkBlendFactor_One, DkBlendFactor_InvSrcAlpha, DkBlendFactor_One,
+                                   DkBlendFactor_One);
+            dkCmdBufBindBlendStates(nx.cmdbuf, 0, &blend, 1);
+            dkColorWriteStateDefaults(&write);
+            dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);
+            dkCmdBufBindColorWriteState(nx.cmdbuf, &write);
+            dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_GraphicsMask, quads_sh, 2);
+            dkCmdBufBindVtxBuffers(nx.cmdbuf, 0, &quads_in, 1);
+            dkCmdBufBindVtxAttribState(nx.cmdbuf, &attrib, 1);
+            dkCmdBufBindVtxBufferState(nx.cmdbuf, &vbuf, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Vertex, 0, &quads_in, 1);
+            dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Fragment, 0, buffers, 5); /* shapes, keys, ... hd */
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 0, &quads_base, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Vertex, 1, &uniforms, 1);
+            dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Fragment, 0, &uniforms, 1);
+            dkCmdBufBindImages(nx.cmdbuf, DkStage_Fragment, 0, images, DESCRIPTORS);
+            {
+                const DkResHandle text[TEXT_TEXTURES] = {dkMakeTextureHandle(DESCRIPTORS, 0),
+                                                         dkMakeTextureHandle(DESCRIPTORS + 1, 0)};
+                dkCmdBufBindTextures(nx.cmdbuf, DkStage_Fragment, 0, text, TEXT_TEXTURES);
+            }
+            viewport.x = 0.0f;
+            viewport.y = 0.0f;
+            viewport.width = (float)params->width;
+            viewport.height = (float)params->height;
+            viewport.near = 0.0f;
+            viewport.far = 1.0f;
+            dkCmdBufSetViewports(nx.cmdbuf, 0, &viewport, 1);
+            scissor.x = 0;
+            scissor.y = 0;
+            scissor.width = params->width;
+            scissor.height = params->height;
+            dkCmdBufSetScissors(nx.cmdbuf, 0, &scissor, 1);
+            dkCmdBufDraw(nx.cmdbuf, DkPrimitive_Triangles, 6u * (quads_count + 1u), 1u, 0u, 0u);
+            dkCmdBufBindRenderTargets(nx.cmdbuf, NULL, 0, NULL);
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Tiles, DkInvalidateFlags_Image);
+            if (quads_rule_pass != 0) {
+                /* DESIGN.md 4: the brightness rule after the image stack (the mix does not commute), one
+                 * cheap pass; identity masters: skipped */
+                const DkShader *bright_shaders[] = {&nx.quads_bright};
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, bright_shaders, 1);
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &uniforms, 1);
+                dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, DESCRIPTORS);
+                dkCmdBufDispatchCompute(nx.cmdbuf, (params->width + 7u) / 8u, (params->height + 7u) / 8u, 1);
+            }
+        } else if (split_words_n != 0) {
             /* each tile 8N x 8N texels, (N, N) groups of 8 x 8; both write their own tiles, so no barrier between */
             const DkShader *lean_shaders[] = {pf_na ? &nx.lean_na : &nx.lean};
             const int flat = split_animated != 0; /* pic_fold's folded picture: see AT_PARAMS_FLAT */
@@ -1927,6 +2187,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
     dkQueueSignalFence(nx.queue, &nx.made[slot], true);
     dkQueueFlush(nx.queue);
     nx.slot = slot;
+    nx.quads_last = quads_frame; /* PICQUADS: the way this picture drew, the window's ms pair */
     out->image = &nx.picture[slot];
     out->width = MAX_COLUMNS * nx.largest;
     out->height = H * nx.largest;

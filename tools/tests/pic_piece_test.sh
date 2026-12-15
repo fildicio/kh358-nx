@@ -9,6 +9,11 @@
 #      (only backdrop_at differs), and no shader proven on hardware changed.
 #  (3) the wiring: pic_piece_lean == 2 in the ++lever_turn gate, the setting in the struct and the initializer, the
 #      ini template line, the settings log line, the line the picture logs every 300 pictures, the ab turn.
+#  (4) the bindings/layout audit (scripts/check-gl2d-bindings.py -- the build's bindings-check): the piece shader's
+#      declared bindings and names, the Params block's std140 words against the host struct's pins, the fixed pool's
+#      params-copy offsets, the piece dispatch's wiring. Four sabotage copies (the pieces' SSBO moved off binding 2;
+#      a Params field dropped; the piece params copy moved onto another copy's words; the list-offset line dropped)
+#      must FAIL it -- those are the classes that draw nothing on hardware.
 #     tools/tests/pic_piece_test.sh
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -64,4 +69,34 @@ grep -qF '"pic_piece_lean = off' "$p" || { echo "pic_piece_test.sh: the ini temp
 grep -qF '"settings: pic_piece_lean=%s"' "$p" || { echo "pic_piece_test.sh: the settings log line is missing"; exit 1; }
 grep -qF 'strcasecmp(key, "pic_piece_lean")' "$p" || { echo "pic_piece_test.sh: the parse is missing"; exit 1; }
 grep -qF '"pic_piece_lean: %s window,' "$root/port/host/switch/onescreen_deko3d.c" || { echo "pic_piece_test.sh: the 300-picture line is missing"; exit 1; }
+# (4)
+ck="$root/scripts/check-gl2d-bindings.py"
+if ! python3 "$ck" --only onescreen_piece.comp.glsl >/dev/null 2>&1; then
+    echo "pic_piece_test.sh: the bindings check FAILED on the tree (it must PASS)"; exit 1
+fi
+sab="$out/sab_check"; rm -rf "$sab"; mkdir -p "$sab/sh"
+sab_case() { # name, shader-copy or -, host-copy or -
+    name=$1; shc=$2; hc=$3
+    if [ "$shc" = - ] && [ "$hc" = - ]; then echo "pic_piece_test.sh: $name sabotages nothing"; exit 1; fi
+    set -- --only onescreen_piece.comp.glsl
+    [ "$shc" = - ] || set -- "$@" --shaders "$sab/sh"
+    [ "$hc" = - ] || set -- "$@" --host "$sab/onescreen_deko3d.c"
+    if python3 "$ck" "$@" >/dev/null 2>&1; then
+        echo "pic_piece_test.sh: the $name check PASSED (the audit must catch it)"; exit 1
+    fi
+    echo "pic_piece_test.sh: $name check FAILS as required"
+}
+# the pieces' SSBO moved off binding 2 (the pass reads another slot's words: nothing drawn)
+sed 's/layout(binding = 2, std430) readonly buffer pieces/layout(binding = 3, std430) readonly buffer pieces/' \
+    "$sh/onescreen_piece.comp.glsl" > "$sab/sh/onescreen_piece.comp.glsl"
+sab_case sab_bind "$sab/sh/onescreen_piece.comp.glsl" -
+# a Params field dropped (every field after it reads another's value)
+sed '/^    uint lists;$/d' "$sh/onescreen_piece.comp.glsl" > "$sab/sh/onescreen_piece.comp.glsl"
+sab_case sab_word "$sab/sh/onescreen_piece.comp.glsl" -
+# the piece params copy moved onto the li copy's words
+sed 's/AT_PARAMS_PIECE = 0xb00,/AT_PARAMS_PIECE = 0x800,/' "$root/port/host/switch/onescreen_deko3d.c" > "$sab/onescreen_deko3d.c"
+sab_case sab_at - "$sab/onescreen_deko3d.c"
+# the piece list's offset line dropped (the pass reads slice 0's neighbours or nothing)
+sed '/piece_p->split_lean = /d' "$root/port/host/switch/onescreen_deko3d.c" > "$sab/onescreen_deko3d.c"
+sab_case sab_list - "$sab/onescreen_deko3d.c"
 echo "pic_piece_test.sh: PASS"

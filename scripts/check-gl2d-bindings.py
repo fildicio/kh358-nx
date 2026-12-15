@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """The gl2d binding audit: every shader's declared layout(binding = N) against what the emitter
-actually binds at its call sites, checked at BUILD time.
+actually binds at its call sites, checked at BUILD time. Also the pic_piece_lean family
+(onescreen_piece.comp.glsl against onescreen_deko3d.c): its declared bindings and names, the
+Params block's std140 words against the host struct's KHDAYS_PARAM_WORD pins, the fixed pool's
+params-copy offsets, and the piece dispatch's wiring -- the surfaces where a change draws
+NOTHING on hardware and no compiler complains (see REPORT-piecefix.md).
 
 Why: the emitter's binds live in C code a screen away from the GLSL that reads them, and the
 SSBO/UBO slot numbers have no compiler-checked link. The 3 Dec session produced two examples
@@ -110,15 +114,245 @@ def audit_shader(path, name, stage):
     return problems
 
 
+# ---- the pic_piece_lean family: onescreen_piece.comp.glsl against onescreen_deko3d.c ----
+# Why: this shader's bindings, its Params block and its list offsets sit in two files with no
+# compiler-checked link either; when they disagree the piece pass draws nothing (the tiles it
+# owns stay the flat ground) and only a hardware run would see it. The contract below is the
+# audited 15 Dec session's wiring (REPORT-piecefix.md): change either side, this check fails.
+HOST = os.path.join(ROOT, "port", "host", "switch", "onescreen_deko3d.c")
+HOST_HEADER = os.path.join(ROOT, "port", "host", "switch", "onescreen_deko3d.h")
+PIECE_SHADER = "onescreen_piece.comp.glsl"
+
+# shader -> (kind, binding) -> (the declared name, what the host binds there)
+PIECE_CONTRACT = {
+    PIECE_SHADER: {
+        ("comp", "ssbo", 0): ("shapes", "the lists buffer: shape words, bins, the split list (buffers[0])"),
+        ("comp", "ssbo", 2): ("pieces_1", "the pieces' 32-word records (buffers[2], lists_gpu + pieces_at)"),
+        ("comp", "ubo", 0): ("Params", "the params copy at AT_PARAMS_PIECE (piece_u, 0x100 words)"),
+        ("comp", "image", 0): ("color3d", "describe(0, color3d or the dummy)"),
+        ("comp", "image", 1): ("attr3d", "describe(1, attr3d or the dummy)"),
+        ("comp", "image", 2): ("upper2d", "describe(2, upper2d)"),
+        ("comp", "image", 3): ("lower2d", "describe(3, lower2d)"),
+        ("comp", "image", 4): ("out_picture", "describe(4, &nx.picture[slot]) -- the pass's output"),
+        ("comp", "image", 5): ("backdrop_image", "describe(5, backdrop or the dummy)"),
+        ("comp", "image", 6): ("hud_color3d", "describe(6, the dummy word)"),
+        ("comp", "image", 7): ("hud_attr3d", "describe(7, the dummy word)"),
+        ("comp", "sampler", 0): ("upper_text", "the upper's text sampler (BindSamplerDescriptorSet, 1)"),
+        ("comp", "sampler", 1): ("lower_text", "the lower's text texture -- same sampler set"),
+    },
+}
+
+# The emitter's call sites the piece contract is built on (onescreen_deko3d.c).
+PIECE_CALL_SITES = [
+    (r"const DkBufExtents buffers\[5\] = \{\s*shape_bytes[^\n]*\n\s*key_bytes[^\n]*\n\s*piece_bytes[^\n]*\n"
+     r"\s*hd\.size[^\n]*\n\s*ov_ext,",
+     "the pictures' five storage buffers in shader order (0 shapes, 1 keys, 2 pieces, 3 hd, 4 overlay)"),
+    (r"dkCmdBufBindStorageBuffers\(nx\.cmdbuf, DkStage_Compute, 0, buffers, 5\)",
+     "the pictures' buffer bind (Compute slots 0-4)"),
+    (r"const uint32_t keys_at = ALIGN\(shape_bytes, 0x100u\), pieces_at = ALIGN\(keys_at \+ key_bytes, 0x100u\)",
+     "the pieces' placement in the lists buffer (their extent's offset)"),
+    (r"memcpy\(lists \+ pieces_at, one->pieces, piece_bytes\)",
+     "the pieces' upload (the 32-word records)"),
+    (r"const DkBufExtents piece_u = \{fixed_gpu \+ AT_PARAMS_PIECE, 0x100\}",
+     "the piece dispatch's params extent (its own 0x100 copy at AT_PARAMS_PIECE)"),
+    (r"dkCmdBufBindUniformBuffers\(nx\.cmdbuf, DkStage_Compute, 0, &piece_u, 1\)",
+     "the piece dispatch's uniform bind"),
+    (r"dkCmdBufBindShaders\(nx\.cmdbuf, DkStageFlag_Compute, piece_shaders, 1\)",
+     "the piece pass's shader bind"),
+    (r"dkCmdBufDispatchCompute\(nx\.cmdbuf, params->scale, params->scale, split_piece\)",
+     "the piece dispatch (one workgroup a slice word)"),
+    (r"memcpy\(piece_p, to, sizeof\(\*to\)\)",
+     "the piece params copy (the real params, then split_lean its own list)"),
+    (r"piece_p->split_lean = only_shape_bytes / 4u \+ bin_words \+ split_words_n - split_piece",
+     "the piece list's offset (its words are the split list's last)"),
+    (r"describe\(4, &nx\.picture\[slot\]\)",
+     "the output picture's descriptor (image binding 4)"),
+    (r"dkCmdBufBindImageDescriptorSet\(nx\.cmdbuf, fixed_gpu \+ AT_DESCRIPTORS, DESCRIPTORS \+ TEXT_TEXTURES\)",
+     "the 8-image + 2-texture descriptor set"),
+    (r"dkCmdBufBindSamplerDescriptorSet\(nx\.cmdbuf, fixed_gpu \+ AT_SAMPLERS, 1\)",
+     "the text sampler set"),
+    (r"nx\.piece_ready = khdays_nx_load_shader\(nx\.code, onescreen_piece_comp_dksh, onescreen_piece_comp_dksh_size",
+     "the piece shader's compile and load"),
+    (r"onescreen_piece_comp_dksh_size \+ DK_SHADER_CODE_ALIGNMENT",
+     "the code block's room for the piece shader"),
+]
+
+# GLSL Params field -> the host struct's field (the rest share their name)
+PARAM_ALIASES = {"is_animated": "animated", "unused2": "scale2d", "unused7": "text"}
+
+# The fixed pool's regions and their bytes (the enum's own spacing: AT_DUMMY sits 0x200 after
+# AT_DESCRIPTORS). A new AT_ name must land here first -- stale contracts fail, like above.
+POOL_SIZES = {
+    "AT_PARAMS": 0x100, "AT_PARAMS_FLAT": 0x100, "AT_PARAMS_SLIM": 0x100, "AT_QUAD_BASE": 0x100,
+    "AT_PARAMS_LI": 0x100, "AT_PARAMS_OVREC": 0x100, "AT_PARAMS_OVREP": 0x100, "AT_PARAMS_PIECE": 0x100,
+    "AT_DESCRIPTORS": 0x200, "AT_DUMMY": 0x100, "AT_SAMPLERS": 0x100, "AT_CMD": 0x10000,
+}
+
+PIECE_SSBO_RE = re.compile(
+    r"layout\s*\(\s*binding\s*=\s*(\d+)\s*,\s*std430\s*\)\s*readonly\s+buffer\s+\w+\s*\{[^}]*\}\s*(\w+)\s*;")
+PIECE_UBO_RE = re.compile(
+    r"layout\s*\(\s*binding\s*=\s*(\d+)\s*,\s*std140\s*\)\s*uniform\s+\w+\s*\{([^}]*)\}\s*(\w+)\s*;")
+PIECE_IMG_RE = re.compile(
+    r"layout\s*\(\s*binding\s*=\s*(\d+)\s*,\s*(?:r32ui|rgba8)\s*\)\s*uniform\s+(?:readonly\s+|writeonly\s+)?"
+    r"u?image2D\s+(\w+)\s*;")
+PIECE_SAMP_RE = re.compile(r"layout\s*\(\s*binding\s*=\s*(\d+)\s*\)\s*uniform\s+sampler2D\s+(\w+)\s*;")
+PARAM_FIELD_RE = re.compile(r"^\s*(uint|float|uvec4)\s+(\w+)(?:\s*\[\s*(\d+)\s*\])?\s*;", re.M)
+PARAM_WORD_RE = re.compile(r"KHDAYS_PARAM_WORD\((\w+),\s*(\d+)\)")
+POOL_ENUM_RE = re.compile(r"[Tt]he fixed pool's pieces, by offset\.\s*\*/\s*enum\s*\{([^}]*)\}", re.S)
+POOL_ENTRY_RE = re.compile(r"([A-Z_0-9]+)\s*=\s*([^,\n]+),")
+
+
+def std140_word_offset(fields):
+    """(name, glsl type, array count) -> the cbuffer word each field starts at (std140 rules:
+    scalars 4 bytes, uvec4 16; a uvec4 array's stride is 16). None on an unknown type."""
+    off = 0
+    out = {}
+    for kind, name, count in fields:
+        if kind in ("uint", "float"):
+            align, size = 4, 4
+        elif kind == "uvec4":
+            align, size = 16, 16
+        else:
+            return None
+        if count is not None:
+            size = size * int(count)
+        off = (off + align - 1) // align * align
+        out[name] = off // 4
+        off += size
+    return out
+
+
+def audit_piece_shader(path, name):
+    problems = []
+    with open(path, "r", encoding="utf-8") as f:
+        src = f.read()
+    declared = {}
+    blocks = []
+    for regex, kind in ((PIECE_SSBO_RE, "ssbo"), (PIECE_IMG_RE, "image"), (PIECE_SAMP_RE, "sampler")):
+        for m in regex.finditer(src):
+            declared[(kind, int(m.group(1)))] = m.group(2)
+    for m in PIECE_UBO_RE.finditer(src):
+        declared[("ubo", int(m.group(1)))] = m.group(3)
+        blocks.append(m.group(2))
+    expected = PIECE_CONTRACT[name]
+    for key, (want, what) in expected.items():
+        kstage, kkind, kbind = key
+        if kstage != "comp":
+            continue
+        if (kkind, kbind) not in declared:
+            problems.append("%s: the contract expects %s '%s' at binding %d (%s) -- not declared"
+                            % (name, kkind, want, kbind, what))
+        elif declared[(kkind, kbind)] != want:
+            problems.append("%s: %s at binding %d is '%s' -- the contract says '%s' (%s)"
+                            % (name, kkind, kbind, declared[(kkind, kbind)], want, what))
+    for (kind, bind), var in declared.items():
+        if ("comp", kind, bind) not in expected:
+            problems.append("%s: declares %s '%s' at binding %d -- not in the contract (a new bind the host "
+                            "must match, or the contract is stale)" % (name, kind, var, bind))
+    if len(blocks) == 1:
+        problems += audit_params_layout(name, blocks[0])
+    return problems
+
+
+def audit_params_layout(name, block):
+    """The Params block's std140 words against onescreen_deko3d.h's KHDAYS_PARAM_WORD pins: a
+    field reordered or inserted here silently corrupts every field after it."""
+    problems = []
+    with open(HOST_HEADER, "r", encoding="utf-8") as f:
+        words = {m.group(1): int(m.group(2)) for m in PARAM_WORD_RE.finditer(f.read())}
+    if not words:
+        return ["%s: %s holds no KHDAYS_PARAM_WORD pins -- the contract is stale" % (name, HOST_HEADER)]
+    fields = [(m.group(1), m.group(2), m.group(3)) for m in PARAM_FIELD_RE.finditer(block)]
+    offsets = std140_word_offset(fields)
+    if offsets is None:
+        return ["%s: the Params block holds a type the audit does not know" % name]
+    for glsl_name, word in offsets.items():
+        host_name = PARAM_ALIASES.get(glsl_name, glsl_name)
+        if host_name not in words:
+            problems.append("%s: Params.%s is not pinned in onescreen_deko3d.h -- the contract is stale"
+                            % (name, glsl_name))
+        elif words[host_name] != word:
+            problems.append("%s: Params.%s compiles to cbuffer word %d, the host struct says word %d "
+                            "(KHDAYS_PARAM_WORD(%s, %d)) -- every field after a drift reads another's value"
+                            % (name, glsl_name, word, words[host_name], host_name, words[host_name]))
+    return problems
+
+
+def audit_fixed_pool(name):
+    """The fixed pool's regions: the params copies' offsets must not overlap each other or the
+    command list (AT_PARAMS_PIECE onto another copy's words is a silent stale-params bug)."""
+    problems = []
+    with open(HOST, "r", encoding="utf-8") as f:
+        src = f.read()
+    m = POOL_ENUM_RE.search(src)
+    if m is None:
+        return ["onescreen_deko3d.c: the fixed pool's enum is gone -- the contract is stale"]
+    values = {}
+    literals = {"CMD_BYTES": POOL_SIZES["AT_CMD"]}  # the command list's own #define
+    for e in POOL_ENTRY_RE.finditer(m.group(1)):
+        name_, expr = e.group(1), e.group(2).strip()
+        total, ok = 0, True
+        for part in expr.split("+"):
+            part = part.strip()
+            if part.startswith("0x") or part.isdigit():
+                total += int(part, 0)
+            elif part in values or part in literals:
+                total += values.get(part, literals.get(part))
+            else:
+                ok = False
+        if ok:
+            values[name_] = total
+        else:
+            problems.append("onescreen_deko3d.c: %s = %s is not something the audit can evaluate"
+                            % (name_, expr))
+    for want in POOL_SIZES:
+        if want not in values:
+            problems.append("onescreen_deko3d.c: %s is gone from the fixed pool's enum -- the contract is "
+                            "stale (or the piece dispatch's params copy lost its slot)" % want)
+    for got in values:
+        if got not in POOL_SIZES and got != "FIXED_BYTES":
+            problems.append("onescreen_deko3d.c: %s is new in the fixed pool's enum -- add its bytes to "
+                            "POOL_SIZES (stale contracts fail)" % got)
+    at_cmd, fixed = values.get("AT_CMD"), values.get("FIXED_BYTES")
+    if at_cmd is not None and fixed is not None and at_cmd + POOL_SIZES["AT_CMD"] != fixed:
+        problems.append("onescreen_deko3d.c: FIXED_BYTES %d is not AT_CMD %d + the command list's %d bytes"
+                        % (fixed, at_cmd, POOL_SIZES["AT_CMD"]))
+    regions = [(got, values[got], POOL_SIZES[got]) for got in values if got in POOL_SIZES and got != "FIXED_BYTES"]
+    for got, at, size in regions:
+        if size == 0x100 and at % 0x100:
+            problems.append("onescreen_deko3d.c: %s = 0x%x is not 0x100-aligned (a uniform buffer's base)"
+                            % (got, at))
+        if fixed is not None and at + size > fixed:
+            problems.append("onescreen_deko3d.c: %s = 0x%x..0x%x runs past FIXED_BYTES 0x%x"
+                            % (got, at, at + size, fixed))
+    regions.sort(key=lambda r: r[1])
+    for i in range(len(regions) - 1):
+        got, at, size = regions[i]
+        nxt, nat, _ = regions[i + 1]
+        if at + size > nat:
+            problems.append("onescreen_deko3d.c: %s (0x%x..0x%x) overlaps %s (0x%x) -- a params copy would "
+                            "read or write another's words" % (got, at, at + size, nxt, nat))
+    return problems
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--shaders", default=SHADERS)
     ap.add_argument("--emitter", default=EMITTER)
+    ap.add_argument("--host", default=HOST, help="onescreen_deko3d.c, the piece family's emitter")
+    ap.add_argument("--host-header", default=HOST_HEADER, help="onescreen_deko3d.h, the params word pins")
+    ap.add_argument("--only", nargs="*", default=None,
+                    help="audit only these shader names (the family's call sites follow them)")
     args = ap.parse_args()
+    globals()["HOST"] = args.host
+    globals()["HOST_HEADER"] = args.host_header
 
     problems = []
     stages = 0
+    want = lambda name: args.only is None or name in args.only
     for name in CONTRACT:
+        if not want(name):
+            continue
         path = os.path.join(args.shaders, name)
         stage = name.split(".")[-2]
         stage = {"vert": "vert", "frag": "frag", "comp": "comp"}[stage]
@@ -128,12 +362,28 @@ def main():
             continue
         problems += audit_shader(path, name, stage)
 
-    with open(args.emitter, "r", encoding="utf-8") as f:
-        emitter = f.read()
-    for pattern, what in CALL_SITES:
-        if not re.search(pattern, emitter):
-            problems.append("gl2d_switch.c: the bind call for %s is GONE (pattern %r) -- the "
-                            "contract is stale; update CONTRACT or restore the call" % (what, pattern))
+    if want(PIECE_SHADER):
+        path = os.path.join(args.shaders, PIECE_SHADER)
+        stages += 1
+        if not os.path.exists(path):
+            problems.append("%s: missing" % PIECE_SHADER)
+        else:
+            problems += audit_piece_shader(path, PIECE_SHADER)
+        problems += audit_fixed_pool(PIECE_SHADER)
+        with open(args.host, "r", encoding="utf-8") as f:
+            host = f.read()
+        for pattern, what in PIECE_CALL_SITES:
+            if not re.search(pattern, host):
+                problems.append("onescreen_deko3d.c: the call for %s is GONE (pattern %r) -- the contract is "
+                                "stale; update PIECE_CALL_SITES or restore the call" % (what, pattern))
+
+    if args.only is None or any(n in CONTRACT for n in args.only):
+        with open(args.emitter, "r", encoding="utf-8") as f:
+            emitter = f.read()
+        for pattern, what in CALL_SITES:
+            if not re.search(pattern, emitter):
+                problems.append("gl2d_switch.c: the bind call for %s is GONE (pattern %r) -- the "
+                                "contract is stale; update CONTRACT or restore the call" % (what, pattern))
 
     if problems:
         print("bindings-check: FAIL, %d problems" % len(problems))

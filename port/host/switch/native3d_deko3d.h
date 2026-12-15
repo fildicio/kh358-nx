@@ -28,6 +28,7 @@ typedef struct KhdaysNative3dNxFrame {
     uint32_t slim;        /* hd_3d_slim: the commonest polygons by native3d_hd.hlsl */
     uint32_t slim_ds;     /* hd_3d_slim_ds: and those without a replacement by native3d_ds_slim.hlsl (with slim) */
     uint32_t cutout;      /* hd_3d_cutout: cut-out replacements' polygons drawn once (with hd_3d_once) */
+    uint32_t once_skin;   /* hd_3d_once_skin: GPU-skinned polygons drawn once too (native3d_once.h's gate) */
     uint32_t early;       /* hd_3d_early: the translucent draws' tests before their shading */
     uint32_t split;       /* hd_3d_split: 1 HD plain, 2 DS slim plain, 3 the rest plain, 4 no second draws, 5 all plain */
     uint32_t probe;       /* hd_3d_probe: 1 plain (native3d_floor.hlsl), 2 no textures, 3 the DS's textures */
@@ -87,6 +88,8 @@ void khdays_native3d_nx_probe_collect(double skin_ms, double raster_ms, double f
 int khdays_native3d_nx_draws(void);
 
 /* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
+extern int khdays_native3d_nx_skin_once; /* of the last picture's skinned two-pass polygons (hd_3d_once_skin), the ones drawn once */
+extern int khdays_native3d_nx_skin_runs; /* and all of them, once or twice */
 extern int khdays_native3d_nx_once;
 /* ... and its draws gpu_front_to_back sorted to a nearer place (the timing line: how many the sort moved). */
 extern int khdays_native3d_nx_sorted;
@@ -96,7 +99,7 @@ extern int khdays_native3d_nx_runs;
 extern unsigned khdays_native3d_nx_layers;
 extern int khdays_native3d_nx_fail_line; /* the line in native3d_deko3d.c of the last failed prepare */
 /* hd_3d_once: why two-pass polygons were drawn twice, counted until raster3d_deko3d.c logs and clears them */
-enum { NX_WHY_MOD_ALPHA, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };
+enum { NX_WHY_MOD_ALPHA, NX_WHY_SKIN_TRANSLUCENT, NX_WHY_REPLACEMENT, NX_WHY_DS_ALPHA, NX_WHY_DS_BIG, NX_WHY_DS_FULL, NX_WHY_COUNT };
 extern unsigned khdays_native3d_nx_why[NX_WHY_COUNT];
 /* hd_3d_slim: the polygons native3d_hd.hlsl draws, and why the others with a replacement are not (raster3d_deko3d.c logs) */
 enum { NX_SLIM_HD, NX_SLIM_DS, NX_SLIM_W, NX_SLIM_DECAL, NX_SLIM_TOON, NX_SLIM_SHADOW, NX_SLIM_WIRE,

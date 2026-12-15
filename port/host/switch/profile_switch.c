@@ -262,6 +262,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* fsr_mask: the plain grow until the Switch times the masked one (FSRMASK) */
     0,   /* mem_onescreen: both screens as before, until the Switch drops the secondary (MEMONESC) */
     0,   /* raster2d_probe: no probe until asked; when on, the slim tile shader timed once every 300 frames (RASTER2DPROBE) */
+    0,   /* hd_3d_once_skin: skinned polygons drawn twice, as before, until the Switch times the one pass */
 };
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -505,6 +506,7 @@ static const char settings_default_file[] =
     "fsr_mask = off         # on: the grow to the screen takes FSR 1's EASU with a light sharpening on the picture's 3D texels (the picture pass marks the 3D's own in the picture's alpha) and the plain bilinear on the 2D, HUD and text -- sharp 3D, no ringing on the 2D; only where the picture is grown (hd_scale 3 or less, as upscale = fsr); ab: on and off in turn every 300 frames (the ab turn), the log's fsr_mask line names the window, its upscale pass GPU ms on vs off and the frame's total; off: as before\n"
     "mem_onescreen = off    # on: the story's memories (the 3D on both screens, the DS's capture/swap of the two fights) show the upper screen alone at the gameplay layout -- Roxas's live view full size -- and the lower screen's picture, noise and 2D compose are skipped (its halves and INFORMATION banner gone); off: as before (the two screens as one, joined in the middle)\n"
     "raster2d_probe = off   # on (RASTER2DPROBE, STUDY-2D-RASTER's step 1): once every 300 frames the slim tile shader is micro-benchmarked on the real GPU -- about 2M fragments of instanced 8x8 tile quads (the map entry decoded in the vertex stage, an indexed-texel + palette lookup in the fragment, synthetic DS-shaped tile/palette data) drawn into a throwaway render target nothing reads, bracketed by GPU timestamps read a frame or more later; the log's raster2d probe line: fragments, ms, ns per fragment (pass if <= 3 ns). Never the displayed picture, never a held frame; off: as before (no probe)\n"
+    "hd_3d_once_skin = off  # on (with gpu_skinning): the GPU-skinned mod polygons (characters, props) whose texture is fully opaque and whose mesh is not translucent drawn in one pass, not two, as hd_3d_once does the rest (faster 3D, the same picture); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's once_skin line; off: two passes\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1185,6 +1187,12 @@ static void read_setting(const char *key, char *value)
     } else if (strcasecmp(key, "raster2d_probe") == 0) { /* RASTER2DPROBE: off|on only (no ab: the probe
                                                           * is its own once-per-300 measurement) */
         read_switch(key, value, &settings.raster2d_probe);
+    } else if (strcasecmp(key, "hd_3d_once_skin") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hd_3d_once_skin = 2;
+        } else {
+            read_switch(key, value, &settings.hd_3d_once_skin);
+        }
     } else if (strcasecmp(key, "pic_quads") == 0) { /* PICQUADS */
         if (strcasecmp(value, "ab") == 0) {
             settings.pic_quads = 2;
@@ -1565,6 +1573,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: fsr_mask=%s", settings.fsr_mask == 2 ? "ab" : settings.fsr_mask ? "on" : "off");
         log_present("settings: mem_onescreen=%s", settings.mem_onescreen ? "on" : "off");
         log_present("settings: raster2d_probe=%s", settings.raster2d_probe ? "on" : "off");
+        log_present("settings: hd_3d_once_skin=%s", settings.hd_3d_once_skin == 2 ? "ab" : settings.hd_3d_once_skin ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",

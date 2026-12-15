@@ -23,7 +23,8 @@ Checked (comments stripped; every rule has a sabotage in tools/tests/native3d_le
                  and never write gl_FragDepth, others do not
   7 loading      each *_dksh.h included is loaded, counted in code_bytes, and built by CMake
   8 keys         KEY_* bits distinct, above the KEY()/EFFECT_KEY bits
-  9 once/cutout  once never on a skinned polygon, RUN_ONCE skips only the second draw; a BC3 picture is never
+  9 once/cutout  a skinned polygon once only by hd_3d_once_skin's host-tested gate, a list's by hd_3d_once;
+                 RUN_ONCE skips only the second draw; a BC3 picture is never
                  a cut-out (its smaller copies keep averaged alpha)
  10 frame wiring raster3d feeds frame.early/slim/cutout/vram_texels from the lever's own getter
 
@@ -296,9 +297,26 @@ def check(root):
             errors.append("8 keys: %s missing" % k)
 
     # 9. once / cutout
-    if not re.search(r"const int once = !skinned && khdays_switch_settings\(\)->hd_3d_once && list->npolys > KHDAYS_NX_LEVER_POLYS &&", squash(n3)):
-        errors.append("9 once: hd_3d_once must stay gated `!skinned && hd_3d_once && npolys > KHDAYS_NX_LEVER_POLYS` "
-                      "(a skinned triangle's rows are the kernel's; menus keep both passes)")
+    sq = squash(n3)
+    if not re.search(r"if \(list->npolys > KHDAYS_NX_LEVER_POLYS\) \{ if \(skinned\) \{ if \(once_skin_now\) \{ "
+                     r"once = khdays_native3d_once_skin\(alpha == 31u, p->translucent, textured, "
+                     r"p->replacement >= 0 && opaque_replacement\(p->replacement\)\);", sq):
+        errors.append("9 once_skin: a skinned polygon is drawn once only under `npolys > KHDAYS_NX_LEVER_POLYS`, `once_skin_now`, "
+                      "and native3d_once.h's gate fed alpha == 31, p->translucent, textured and opaque_replacement "
+                      "(the rows are the kernel's: judged by what is known at load)")
+    if not re.search(r"\} else if \(khdays_switch_settings\(\)->hd_3d_once\) \{ once = no_translucent_pixels\(list, p, textured, format, mode\);", sq):
+        errors.append("9 once: a list's polygon is drawn once only under hd_3d_once and no_translucent_pixels "
+                      "(menus, npolys <= KHDAYS_NX_LEVER_POLYS, keep both passes)")
+    if "once_skin_now = frame->once_skin != 0u;" not in n3:
+        errors.append("9 once_skin: prepare must set once_skin_now from frame->once_skin (raster3d's getter)")
+    gate_h = strip_comments(read(root, "port/host/switch/native3d_once.h"))
+    if "#include \"native3d_once.h\"" not in n3 or \
+            "return alpha31 != 0 && translucent == 0 && (textured == 0 || replacement_whole != 0);" not in gate_h:
+        errors.append("9 once_skin: native3d_once.h's gate must be included and say alpha31 && !translucent && "
+                      "(untextured || replacement_whole) (the host test proves it: native3d_once_test.sh)")
+    osg = func_body(rr, "static int once_skin_on(void)")
+    if osg is None or "khdays_switch_ab_turn()" not in osg or "small_list" not in osg:
+        errors.append("9 once_skin: once_skin_on() must be off for a menu's list and flip ab with khdays_switch_ab_turn() (lever_turn bit 0)")
     fr = func_body(n3, "static int flush_run(")
     if fr is None or not ordered(fr, "PIXELS_OPAQUE", "if ((run[k] & RUN_ONCE) || no_second_draws)", "continue;",
                                  "PIXELS_TRANSLUCENT"):
@@ -315,14 +333,14 @@ def check(root):
     # 10. frame wiring
     for needle in ("frame.vram_texels = cache_texels() ? VRAM_TEXELS + 1u : 0u;", "frame.early = early_on() ? 1u : 0u;",
                    "frame.slim = slim_on() ? 1u : 0u;", "frame.slim_ds = slim_ds_on() ? 1u : 0u;",
-                   "frame.cutout = cutout_on() ? 1u : 0u;"):
+                   "frame.cutout = cutout_on() ? 1u : 0u;", "frame.once_skin = once_skin_on() ? 1u : 0u;"):
         if needle not in rr:
             errors.append("10 frame: raster3d_deko3d.c must contain `%s`" % needle)
     hflat = squash(rr)
     if "frame.hd_texels = frame.vram_texels != 0u ? HD_TEXELS + 1u" not in hflat:
         errors.append("10 frame: frame.hd_texels must be HD_TEXELS + 1 whenever vram_texels is set (the fast shaders read both)")
     for getter, setting in (("cache_on", "hd_3d_cache"), ("early_on", "hd_3d_early"), ("slim_on", "hd_3d_slim"),
-                            ("cutout_on", "hd_3d_cutout")):
+                            ("cutout_on", "hd_3d_cutout"), ("once_skin_on", "hd_3d_once_skin")):
         g = func_body(rr, "static int %s(void)" % getter)
         if g is None or "khdays_switch_settings()->%s;" % setting not in g or "small_list" not in g:
             errors.append("10 frame: %s() must read settings->%s and be off for a menu's list (small_list)" % (getter, setting))

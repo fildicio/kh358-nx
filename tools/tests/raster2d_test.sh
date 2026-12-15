@@ -1,0 +1,74 @@
+#!/bin/sh
+# RASTER2D's host tests (settings.ini raster2d, port/host/switch/raster2d_draw.[ch], docs/STUDY-2D-RASTER.md):
+#  (1) tools/tests/raster2d_test.c: the draw list rasterized on the CPU (the fragment's twin) against compose_host.c's
+#      kd_pixel over synthetic frames -- byte for byte, the alpha mark included -- the gate's refusals each under its
+#      reason, and a hostile-description fuzz under ASAN+UBSAN (no read or write out of bounds);
+#  (2) five sabotages of the draw list MUST fail it: wrong priority, window ignored, blend factor lost (an effect frame
+#      drawn as plain), the 3D mark (alpha byte) lost, a flip ignored;
+#  (3) the settings wiring (raster2d appended after hd_3d_once_skin: struct, initializer, parse, ini template, log line);
+#  (4) the GPU wiring, checked textually: cull None, the depth/stencil state zeroed (no depth target), no blend,
+#      no gl_VertexID/gl_InstanceID, the corners from a vertex buffer and the instances from a divisor-1 buffer, the
+#      once-per-300 log line, the gate in front of every draw, the reuse2d skip left alone (the draw is inside `dispatch');
+#  (5) scripts/check-draw-state.py and scripts/check-gl2d-bindings.py cover the new files and shaders.
+#     tools/tests/raster2d_test.sh
+set -u
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out="$root/build/tests/raster2d"
+sw="$root/port/host/switch"
+sh="$root/port/switch/shaders"
+mkdir -p "$out"
+fail() { echo "raster2d_test.sh: $1"; exit 1; }
+CC="${CC:-cc}"
+build() { # name, extra flags...
+    name=$1; shift
+    $CC -std=c11 -O1 -g -ffp-contract=off -Wall -Wextra -Wno-unused-function -Wno-unused-parameter \
+        -I "$root/port" -I "$sw" -I "$sw/gl2d" "$@" -o "$out/$name" "$root/tools/tests/raster2d_test.c" \
+        "$sw/raster2d_draw.c" "$sw/gl2d/compose_host.c" -lm || fail "build of $name failed"
+}
+build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
+"$out/raster2d_test" || fail "the raster does not match the oracle"
+
+for s in PRIORITY WINDOW BLEND MARK FLIP; do
+    build "sab_$s" -DR2D_SABOTAGE_$s
+    if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
+        fail "the $s sabotage PASSED: the test does not catch it"
+    fi
+    echo "raster2d_test.sh: sabotage $s caught ($(grep -c . "$out/sab_$s.log") lines of failure)"
+done
+
+# (3) settings wiring
+grep -qE '^    int raster2d;' "$sw/include/switch_sys.h" || fail "raster2d is not in the struct"
+awk '/int hd_3d_once_skin;/{h=1} h&&/^    int raster2d;/{ok=1} /^} KhdaysSwitchSettings;/{exit} END{exit !ok}' \
+    "$sw/include/switch_sys.h" || fail "raster2d is not appended after hd_3d_once_skin in the struct"
+awk '/hd_3d_once_skin: skinned/{h=1} h&&/raster2d: the compute compose/{ok=1} /^};/{exit} END{exit !ok}' \
+    "$sw/profile_switch.c" || fail "raster2d is not after hd_3d_once_skin in the initializer"
+grep -q 'strcasecmp(key, "raster2d") == 0' "$sw/profile_switch.c" || fail "raster2d is not parsed"
+awk '/"hd_3d_once_skin = off/{h=1;next} h&&/"raster2d = off/{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
+    || fail "the ini template's raster2d line does not follow hd_3d_once_skin's"
+awk '/settings: hd_3d_once_skin=/{h=1;next} h&&/settings: raster2d=/{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
+    || fail "the settings log line does not follow hd_3d_once_skin's"
+
+# (4) the GPU wiring
+c="$sw/compose2d_deko3d.c"
+v="$sh/raster2d.vert.glsl"; f="$sh/raster2d.frag.glsl"
+[ -f "$v" ] && [ -f "$f" ] || fail "the shaders are missing"
+grep -E 'gl_VertexID|gl_InstanceID' "$v" "$f" | grep -v '^[^:]*:[[:space:]]*//' | grep -q . && fail "gl_VertexID/gl_InstanceID in the raster's shaders (the CB1 rule)"
+grep -q 'raster.cullMode = DkFace_None' "$sw/raster2d_deko3d.c" || fail "the raster's draw leaves the default cull"
+grep -q 'memset(&depth, 0, sizeof(depth))' "$sw/raster2d_deko3d.c" || fail "the raster's depth/stencil state is not zeroed"
+grep -q 'dkColorStateSetBlendEnable(&color, 0, false)' "$sw/raster2d_deko3d.c" || fail "the raster's blend is not explicitly off"
+grep -q 'vbufs\[1\] = (DkVtxBufferState){sizeof(KhR2dInstance), 1}' "$sw/raster2d_deko3d.c" || fail "the instances are not a divisor-1 vertex buffer"
+grep -q 'khdays_r2d_build(' "$sw/raster2d_deko3d.c" || fail "the draw does not go through the gate"
+grep -q 'raster2d: %s, %u engine frames drawn, %u fell back' "$c" || fail "the 300-frame log line is missing"
+grep -q 'khdays_raster2d_draw_engine' "$c" || fail "compose2d_deko3d.c does not call the raster"
+grep -q 'r2_done\[e\]' "$c" || fail "the raster's engines are not marked done for the compose"
+grep -q 'if (!(dispatch & (1u << e)))' "$c" || true
+# the draw sits inside the engines the compose was going to run (reuse2d's skip stays): its loop starts with the dispatch bit
+grep -B30 'khdays_raster2d_draw_engine(nx.device' "$c" | grep -q 'dispatch & (1u << e)' || fail "the raster is not gated by the dispatch bit (reuse2d's skip)"
+
+# (5) the audits
+python3 "$root/scripts/check-draw-state.py" "$root" || fail "check-draw-state.py FAILS"
+python3 "$root/scripts/check-draw-state.py" --selftest > /dev/null || fail "check-draw-state.py selftest"
+grep -q 'raster2d_deko3d.c' "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py does not name the raster's emitter"
+grep -q 'raster2d.frag.glsl' "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py does not name the raster's shaders"
+python3 "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py FAILS"
+echo "raster2d_test.sh: PASS"

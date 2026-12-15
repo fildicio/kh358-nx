@@ -70,6 +70,18 @@ CONTRACT = {
         ("frag", "ssbo", 0): "the synthetic tile sheet (BindStorageBuffer Fragment 0)",
         ("frag", "ssbo", 1): "the synthetic palette (BindStorageBuffer Fragment 1)",
     },
+    # RASTER2D (settings.ini raster2d): the single-target 2D raster's pair, bound by raster2d_deko3d.c
+    # (R2D_CALL_SITES below pins what it binds). The vertex stage has NO uniform and no storage: its inputs are the
+    # two vertex buffers (corners, divisor-1 quads). The fragment's five storage slots are the compose's inputs[0..4].
+    "raster2d.vert.glsl": {},
+    "raster2d.frag.glsl": {
+        ("frag", "ssbo", 0): "the description with its palette (inputs[0], BindStorageBuffers Fragment 0)",
+        ("frag", "ssbo", 1): "the layers' memory + HD map (inputs[1])",
+        ("frag", "ssbo", 2): "the sprites' memory + HD map (inputs[2])",
+        ("frag", "ssbo", 3): "the layers' extended palettes (inputs[3])",
+        ("frag", "ssbo", 4): "the sprites' extended palettes (inputs[4])",
+        ("frag", "ubo", 0): "the params page (BindUniformBuffers Fragment 0, 0x100 aligned)",
+    },
 }
 
 # The emitter's call sites the contract is built on: if any of these patterns disappears from
@@ -365,6 +377,40 @@ PROBE_CALL_SITES = [
 ]
 
 
+# ---- RASTER2D: the single-target 2D raster against raster2d_deko3d.c ----
+R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
+R2D_CALL_SITES = [
+    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Fragment, 0, inputs, 5\)",
+     "the five storage extents (Fragment slots 0-4: desc, bg, obj, bgext, objext)"),
+    (r"dkCmdBufBindUniformBuffers\(cmdbuf, DkStage_Fragment, 0, &page, 1\)",
+     "the params page (Fragment uniform slot 0)"),
+    (r"dkCmdBufBindVtxBuffer\(cmdbuf, 0, gpu \+ OFF_CORNERS, CORNER_BYTES\)",
+     "the corners' vertex buffer (never gl_VertexID -- the CB1 rule)"),
+    (r"vbufs\[1\] = \(DkVtxBufferState\)\{sizeof\(KhR2dInstance\), 1\}",
+     "the quads' vertex buffer, divisor 1 (never gl_InstanceID)"),
+    (r"attrs\[1\] = \(DkVtxAttribState\)\{1, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Uint, 0\}",
+     "the quad record as one uvec4 at location 1"),
+    (r"raster\.cullMode = DkFace_None", "cull explicitly off (the winding is unknown, culling eats the draw)"),
+    (r"memset\(&depth, 0, sizeof\(depth\)\)", "no depth target: the zeroed depth/stencil state"),
+    (r"dkColorStateSetBlendEnable\(&color, 0, false\)", "blend explicitly off (a plain overwrite)"),
+    (r"dkCmdBufSetViewports\(cmdbuf, 0, &viewport, 1\)", "the viewport on every draw (it persists across lists)"),
+    (r"dkCmdBufSetScissors\(cmdbuf, 0, &scissor, 1\)", "the scissor on every draw (it persists across lists)"),
+    (r"_Static_assert\(SLICE_AT\(1\) \+ UNIFORMS \+ INST_BYTES <= SLICE_AT\(2\)",
+     "the heap slices: an engine's quads stay inside its slice"),
+]
+
+
+def audit_r2d_host():
+    problems = []
+    with open(R2D_HOST, "r", encoding="utf-8") as f:
+        host = f.read()
+    for pattern, what in R2D_CALL_SITES:
+        if not re.search(pattern, host):
+            problems.append("raster2d_deko3d.c: the call for %s is GONE (pattern %r) -- the contract is "
+                            "stale; update R2D_CALL_SITES or restore the call" % (what, pattern))
+    return problems
+
+
 def audit_probe_host():
     problems = []
     with open(PROBE_HOST, "r", encoding="utf-8") as f:
@@ -420,6 +466,8 @@ def main():
 
     if want("raster2d_probe.vert.glsl") or want("raster2d_probe.frag.glsl"):
         problems += audit_probe_host()
+    if want("raster2d.vert.glsl") or want("raster2d.frag.glsl"):
+        problems += audit_r2d_host()
 
     if args.only is None or any(n in CONTRACT for n in args.only):
         with open(args.emitter, "r", encoding="utf-8") as f:

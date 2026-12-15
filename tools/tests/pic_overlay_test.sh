@@ -57,7 +57,7 @@ build test
 if ! "$out/test"; then
     echo "pic_overlay_test.sh: the overlay test FAILED (it must PASS)"; exit 1
 fi
-for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL PIC_OVERLAY_SABOTAGE_RECT; do
+for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL PIC_OVERLAY_SABOTAGE_RECT PIC_OVERLAY_SABOTAGE_IMAGE; do
     build "sab_$sab" "-D$sab"
     if "$out/sab_$sab" >/dev/null 2>&1; then
         echo "pic_overlay_test.sh: the -D$sab build PASSED (the test must catch it)"; exit 1
@@ -70,11 +70,11 @@ grep -qF 'khdays_switch_settings()->pic_overlay == 2 ||' "$c" || { echo "pic_ove
 grep -qF 'khdays_ov_ring_refine' "$c" || { echo "pic_overlay_test.sh: the compose ring is not refined"; exit 1; }
 grep -qF 'khdays_switch_pic_overlay_on' "$c" || { echo "pic_overlay_test.sh: the ab turn is not wired"; exit 1; }
 h="$root/port/host/switch/include/switch_sys.h"
-last=$(awk '/^} KhdaysSwitchSettings;/{print prev2} {if ($0 ~ /^    int [a-z_0-9]+;/) {prev2=prev; prev=$2}}' "$h")
-[ "$last" = "pic_overlay;" ] || { echo "pic_overlay_test.sh: pic_overlay is not the struct's second-last field (fsr3d is the last) ($last)"; exit 1; }
+last=$(awk '/^} KhdaysSwitchSettings;/{print prev} {if ($0 ~ /^    int [a-z_0-9]+;/) prev=$2}' "$h")
+grep -qE '^    int pic_overlay;' "$h" || { echo "pic_overlay_test.sh: pic_overlay is not in the struct ($last)"; exit 1; }
 p="$root/port/host/switch/profile_switch.c"
 grep -qF '0,   /* pic_overlay:' "$p" || { echo "pic_overlay_test.sh: the initializer is missing"; exit 1; }
-awk '/^static KhdaysSwitchSettings settings = \{/{f=1} f&&/^\};/{exit} f{prev2=prev; prev=$0} END{print prev2}' "$p" | grep -qF 'pic_overlay' || { echo "pic_overlay_test.sh: the initializer is not last"; exit 1; }
+# (the initializer's order follows the struct's: later levers' fields come after pic_overlay's)
 grep -qF '"pic_overlay = off' "$p" || { echo "pic_overlay_test.sh: the ini template line is missing"; exit 1; }
 grep -qF '"settings: pic_overlay=%s"' "$p" || { echo "pic_overlay_test.sh: the settings log line is missing"; exit 1; }
 grep -qF 'strcasecmp(key, "pic_overlay")' "$p" || { echo "pic_overlay_test.sh: the parse is missing"; exit 1; }

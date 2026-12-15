@@ -29,6 +29,7 @@
 #define KHDAYS_OV_KO_KEYS 14u
 #define KHDAYS_OV_KO_KEY_COUNT 15u
 #define KHDAYS_OV_KOF_LOWER 0x1u
+#define KHDAYS_OV_KOF_IMAGES 0x30000u /* KOF_IMAGE | KOF_NATIVE_FADE: words 14 and 15 are not keys */
 
 /* the flags a shape of an overlay tile may carry: the slim's and li's (pic_fast.h) -- the walk the record pass
  * implements is exactly theirs (no 3D shape, no image, no unnamed bit) */
@@ -108,7 +109,14 @@ static inline int khdays_ov_tile_class(const KhdaysOvFrame *f, uint32_t count, u
 static inline uint64_t khdays_ov_shape_sig(const uint32_t *shape, const uint32_t *keys, uint32_t key_total)
 {
     uint64_t h = KHDAYS_OV_FNV_BASIS;
-    const uint32_t first = shape[KHDAYS_OV_KO_KEYS], n = shape[KHDAYS_OV_KO_KEY_COUNT];
+    const uint32_t first = shape[KHDAYS_OV_KO_KEYS];
+    uint32_t n = shape[KHDAYS_OV_KO_KEY_COUNT];
+#ifndef PIC_OVERLAY_SABOTAGE_IMAGE
+    if ((shape[0] & KHDAYS_OV_KOF_IMAGES) != 0u) {
+        n = 0u; /* an image shape's words 14/15 are its replacement id and group, not colour keys: counted as keys
+                 * they read "unreadable" (the 15 Dec run's 120-150 tiles a picture), and hid the flag that blocks it */
+    }
+#endif
     for (uint32_t w = 0; w < KHDAYS_OV_KO_WORDS; ++w) {
         h = khdays_ov_fnv(h, shape[w]);
     }

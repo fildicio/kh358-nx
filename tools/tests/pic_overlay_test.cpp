@@ -443,6 +443,31 @@ int main(void)
                 max_diff);
         ++failures;
     }
+    {
+        /* an image shape (KOF_IMAGE, KOF_NATIVE_FADE): words 14/15 are not colour keys, so the tile reads "flags", not
+         * "unreadable"; a keyed shape whose keys lie outside the buffer still reads "unreadable" */
+        uint32_t img[20] = {0}, keyed[20] = {0};
+        KhdaysOvFrame f = {1, 0, 0};
+        img[0] = 0x10000u;
+        img[14] = 7u;
+        img[15] = 999999u;
+        keyed[14] = 5u;
+        keyed[15] = 3u;
+        const uint64_t img_sig = khdays_ov_shape_sig(img, NULL, 0u);
+        if (img_sig == 0u || khdays_ov_tile_class(&f, 1u, 0u, 0x10000u, img_sig != 0u) != KHDAYS_OVF_FLAGS) {
+            fprintf(stderr, "FAIL: an image shape's tile is not classed by its flag\n");
+            ++failures;
+        }
+        img[0] = 0x20000u;
+        if (khdays_ov_shape_sig(img, NULL, 0u) == 0u) {
+            fprintf(stderr, "FAIL: a native-fade shape's group read as keys\n");
+            ++failures;
+        }
+        if (khdays_ov_shape_sig(keyed, NULL, 0u) != 0u) {
+            fprintf(stderr, "FAIL: a keyed shape with no keys is readable\n");
+            ++failures;
+        }
+    }
     if (failures != 0)
         return 1;
     printf("PASS: record, then change only the 3D: replay == the full walk (bit for bit without ground, within one "

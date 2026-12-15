@@ -167,6 +167,25 @@ int main(void)
 
     khdays_composition_load();
 
+    /* (veilfix) a story cutscene with the story camp's overlay still loaded (stale screen 0): the field's
+     * event runs, so it is not the camp menu (Xaldin's Darkside shots were covered by a black veil) */
+    in = field_inputs(0u);
+    in.camp_screen = 0;
+    in.camp_story = 1;
+    in.event_runs = 0u;
+    CHECK(decided_scene(&in) == KHDAYS_SIT_CAMP_MENU, "the story camp's menu (field scene, no event) stays the camp menu");
+    in.camp_screen = 4;
+    CHECK(decided_scene(&in) == KHDAYS_SIT_SAVE_MENU, "the story's save screen stays the save menu");
+    in.camp_screen = 0;
+    in.event_runs = 0x7u;
+    in.event_status = 1;
+    CHECK(decided_scene(&in) != KHDAYS_SIT_CAMP_MENU, "a running story cutscene must not be the camp menu");
+    in.scene = 19; /* SCENE_CAMP: always the camp, whatever else runs */
+    CHECK(decided_scene(&in) == KHDAYS_SIT_CAMP_MENU, "the camp's own scene stays the camp menu");
+    in.camp_story = 0;
+    in.camp_screen = 1;
+    CHECK(decided_scene(&in) == KHDAYS_SIT_WORLD_SELECTOR, "Mission Mode's Holo-Missions stays the selector");
+
     /* (1) detection on: the sequence's state is the 3D on both screens. One swap alone is not it (a
      * fresh state must not flip the layout); once the sequence is on, one swap keeps it (the game
      * skips a swap now and then when its frame runs late) */

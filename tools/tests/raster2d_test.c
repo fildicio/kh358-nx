@@ -13,7 +13,11 @@
  * under their own reason and are never drawn. A fuzz over hostile descriptions runs with exact-size memories (build
  * with -fsanitize=address,undefined: tools/tests/raster2d_test.sh does) to prove no write passes the instance room
  * and no read passes a memory.
- * -DR2D_SABOTAGE_PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
+ * The Switch's compute pass does not draw back to front: the instances are binned per 8 x 8 cell (khdays_r2d_bin) and each DS dot
+ * walks its cell's list from the last entry, the first one that shows a texel winning (model_binned). That picture must equal
+ * the back-to-front one on every scene, and on frames padded with overlapping records at random places, partly off every edge.
+ * -DR2D_SABOTAGE_BINLAST (in raster2d_draw.c: a straddling record loses its last cells) / _BINORDER (the walk goes first to last)
+ * / _PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
  * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED / _RGB16 (in raster2d_draw.c) must make it FAIL.
  * hd_rgb16-packed element images are drawn (the oracle reads them decoded); a BC one or one past the HD buffer's end
  * must fall back under "hd". */
@@ -289,6 +293,64 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
     return 0;
 }
 
+/* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins */
+static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
+                         uint32_t scale, uint8_t *out)
+{
+    static uint32_t bins[KHR2D_BIN_WORDS];
+    const uint32_t W = 256u * scale;
+    khdays_r2d_bin(inst, n, bins);
+    for (int dy = 0; dy < 192; ++dy) {
+        for (int dx = 0; dx < 256; ++dx) {
+            const uint32_t cell = (uint32_t)(dy >> 3) * KHR2D_CELLS_X + (uint32_t)(dx >> 3);
+            const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u];
+            uint32_t c = 0u;
+            for (uint32_t k = 0; k < count && c == 0u; ++k) {
+#ifdef R2D_SABOTAGE_BINORDER /* the sabotage: the walk starts at the first record, so the back-most shows */
+                const KhR2dInstance *in = &inst[bins[first + k]];
+#else
+                const KhR2dInstance *in = &inst[bins[first + count - 1u - k]];
+#endif
+                const int tx = dx - ((int)in->sx - (int)KHR2D_BIAS), ty = dy - ((int)in->sy - (int)KHR2D_BIAS);
+                if (tx < 0 || tx > 7 || ty < 0 || ty > 7) {
+                    continue;
+                }
+                c = khdays_r2d_shade(in, tx, ty, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd);
+            }
+            for (uint32_t fy = 0; fy < scale; ++fy) {
+                for (uint32_t fx = 0; fx < scale; ++fx) {
+                    uint8_t *px = out + (((size_t)dy * scale + fy) * W + (size_t)dx * scale + fx) * 4u;
+                    px[0] = (uint8_t)c;
+                    px[1] = (uint8_t)(c >> 8);
+                    px[2] = (uint8_t)(c >> 16);
+                    px[3] = (uint8_t)(c >> 24);
+                }
+            }
+        }
+    }
+}
+
+/* the two pictures of one built list must be the same bytes */
+static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
+                         uint32_t scale, const char *what)
+{
+    const size_t bytes = (size_t)256u * scale * 192u * scale * 4u;
+    uint8_t *a = malloc(bytes), *b = malloc(bytes);
+    int bad = 0;
+    model_picture(f, inst, n, params, scale, a);
+    model_binned(f, inst, n, params, scale, b);
+    for (size_t i = 0; i < bytes && !bad; ++i) {
+        if (a[i] != b[i]) {
+            printf("raster2d_test: BINNED MISMATCH (%s) scale %u: pixel %zu channel %zu: back to front %u, binned %u (%d records)\n",
+                   what, scale, i / 4u, i % 4u, a[i], b[i], n);
+            bad = 1;
+        }
+    }
+    free(a);
+    free(b);
+    return bad;
+}
+
 static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
 {
     static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
@@ -316,6 +378,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
         bad = 1;
     } else {
         model_picture(f, inst, n, params, scale, got);
+        bad |= same_pictures(f, inst, n, params, scale, "scene");
         for (size_t i = 0; i < (size_t)W * H * 4u && !bad; ++i) {
             if (want[i] != got[i]) {
                 printf("raster2d_test: MISMATCH scale %u engine %c: pixel %zu channel %zu: oracle %u, raster %u "
@@ -588,6 +651,37 @@ int main(void)
             }
         }
         bad |= run_frame(&f, 1, &t, 0); /* the gate falls back; a drawn one must match */
+        frame_free(&f);
+    }
+    /* 1d: the bins' walk on frames padded with overlapping records anywhere the screen is touched: partly off the left and top
+     * (origin -7..-1), the right and bottom (to 255 / 191), straddling cells, many on one cell -- same picture as back to front */
+    for (int i = 0; i < 40 && !bad; ++i) {
+        Frame f;
+        static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+        uint32_t params[KHR2D_PARAM_WORDS];
+        int n = 0;
+        make_frame(&f, i & 1);
+        f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
+        n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES, params);
+        if (n >= 0) {
+            const int extra = 200 + (int)rn(400);
+            for (int e = 0; e < extra; ++e, ++n) {
+                KhR2dInstance *in = &inst[n];
+                in->sx = KHR2D_BIAS - 7u + rn(256u + 7u); /* origin -7 .. 255 */
+                in->sy = KHR2D_BIAS - 7u + rn(192u + 7u);
+                if (e % 3 == 0) { /* a cluster on one cell, overlapping */
+                    in->sx = KHR2D_BIAS + 64u + rn(5u) - 2u;
+                    in->sy = KHR2D_BIAS + 40u + rn(5u) - 2u;
+                }
+                in->at = rn(0x4000u) & ~0x1fu;
+                in->flags = (rn(2) ? KHR2D_F_256 : 0u) | (rn(2) ? KHR2D_F_HFLIP : 0u) | (rn(2) ? KHR2D_F_VFLIP : 0u) |
+                            (rn(2) ? KHR2D_F_OBJ : 0u) | (rn(5) << KHR2D_LAYER_SHIFT) | (rn(512u) << KHR2D_PARAM_SHIFT);
+            }
+            bad |= same_pictures(&f, inst, n, params, 1u + (uint32_t)(i % 3), "padded");
+        } else {
+            printf("raster2d_test: a padded scene's frame fell back\n");
+            bad = 1;
+        }
         frame_free(&f);
     }
     /* 2: backdrop shows through: an empty frame is all zero, alpha 0 (the 3D shows through) */

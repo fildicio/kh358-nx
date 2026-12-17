@@ -9,11 +9,11 @@
 
 #include "raster2d_draw.h"
 
-/* Records, into `cmdbuf', the clear of `image' (the engine's picture at `scale') and the one draw of its quads, when the
- * gate (khdays_r2d_build) takes the frame: returns 1 (the image is complete, a Full barrier recorded, no render target
- * left bound), or 0 with nothing recorded and the fall back counted under its reason. `inputs' are the compose's own
+/* Records, into `cmdbuf', the one compute pass that writes every pixel of the engine's picture (`image' is nx.out[engine] at
+ * `scale', reached through the compose's image descriptors: its set must be bound), when the gate (khdays_r2d_build) takes
+ * the frame: returns 1 (the image is complete, a Full barrier recorded), or 0 with nothing recorded and the fall back counted under its reason. `inputs' are the compose's own
  * five storage extents for this engine (desc with its palette, layers' memory, sprites' memory, their extended
- * palettes), then the HD buffer the elements' images sit in (khdays_hd_nx_buffer): bound to the fragment stage's slots 0-5. `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
+ * palettes), then the HD buffer the elements' images sit in (khdays_hd_nx_buffer): bound to the compute stage's slots 0-5 (6 is the records and their cell lists). `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
  * (bg_bytes / obj_bytes long, HD maps included); `hd' the CPU view of inputs[5] (inputs[5].size bytes, NULL when none):
  * the gate refuses an element whose image is packed or outside it (the shader reads it raw). */
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[6],

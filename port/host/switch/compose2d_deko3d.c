@@ -42,6 +42,7 @@
 #include "raster2d_deko3d.h" /* RASTER2D (settings.ini raster2d): the single-target 2D raster */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
+#include "raster2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
 #include "compose2d_noel_tex_comp_dksh.h"
@@ -1080,6 +1081,10 @@ static int open_nx(void)
                                                         ((const uint32_t *)compose2d_split_empty_comp_dksh)[4]))[5];
             scratch = e0 > scratch ? e0 : scratch;
         }
+    }
+    { /* raster2d's compute pass runs on this queue too (its own code block; the scratch is this queue's) */
+        const uint32_t r2 = ((const uint32_t *)(raster2d_comp_dksh + ((const uint32_t *)raster2d_comp_dksh)[4]))[5];
+        scratch = r2 > scratch ? r2 : scratch;
     }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {

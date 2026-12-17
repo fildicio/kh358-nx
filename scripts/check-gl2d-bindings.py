@@ -70,18 +70,18 @@ CONTRACT = {
         ("frag", "ssbo", 0): "the synthetic tile sheet (BindStorageBuffer Fragment 0)",
         ("frag", "ssbo", 1): "the synthetic palette (BindStorageBuffer Fragment 1)",
     },
-    # RASTER2D (settings.ini raster2d): the single-target 2D raster's pair, bound by raster2d_deko3d.c
-    # (R2D_CALL_SITES below pins what it binds). The vertex stage has NO uniform and no storage: its inputs are the
-    # two vertex buffers (corners, divisor-1 quads). The fragment's five storage slots are the compose's inputs[0..4].
-    "raster2d.vert.glsl": {},
-    "raster2d.frag.glsl": {
-        ("frag", "ssbo", 0): "the description with its palette (inputs[0], BindStorageBuffers Fragment 0)",
-        ("frag", "ssbo", 1): "the layers' memory + HD map (inputs[1])",
-        ("frag", "ssbo", 2): "the sprites' memory + HD map (inputs[2])",
-        ("frag", "ssbo", 3): "the layers' extended palettes (inputs[3])",
-        ("frag", "ssbo", 4): "the sprites' extended palettes (inputs[4])",
-        ("frag", "ssbo", 5): "the HD buffer, the elements' images (inputs[5], khdays_hd_nx_buffer)",
-        ("frag", "ubo", 0): "the params page (BindUniformBuffers Fragment 0, 0x100 aligned)",
+    # RASTER2D (settings.ini raster2d): the single-target 2D raster's compute pass, bound by raster2d_deko3d.c
+    # (R2D_CALL_SITES below pins what it binds). Its slots 0-4 are the compose's inputs[0..4].
+    "raster2d.comp.glsl": {
+        ("comp", "ssbo", 0): "the description with its palette (inputs[0], BindStorageBuffers Compute 0)",
+        ("comp", "ssbo", 1): "the layers' memory + HD map (inputs[1])",
+        ("comp", "ssbo", 2): "the sprites' memory + HD map (inputs[2])",
+        ("comp", "ssbo", 3): "the layers' extended palettes (inputs[3])",
+        ("comp", "ssbo", 4): "the sprites' extended palettes (inputs[4])",
+        ("comp", "ssbo", 5): "the HD buffer, the elements' images (inputs[5], khdays_hd_nx_buffer)",
+        ("comp", "ssbo", 6): "the records then their cell lists (raster2d's heap slice, bufs[6])",
+        ("comp", "ubo", 0): "the params page (BindUniformBuffers Compute 0, 0x100 aligned)",
+        ("comp", "image", 0): "the engine's picture, rgba8: the compose's image handle 1 + e (BindImages Compute 0)",
     },
 }
 
@@ -381,23 +381,18 @@ PROBE_CALL_SITES = [
 # ---- RASTER2D: the single-target 2D raster against raster2d_deko3d.c ----
 R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
 R2D_CALL_SITES = [
-    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Fragment, 0, inputs, 6\)",
-     "the six storage extents (Fragment slots 0-5: desc, bg, obj, bgext, objext, hd)"),
-    (r"dkCmdBufBindUniformBuffers\(cmdbuf, DkStage_Fragment, 0, &page, 1\)",
-     "the params page (Fragment uniform slot 0)"),
-    (r"dkCmdBufBindVtxBuffer\(cmdbuf, 0, gpu \+ OFF_CORNERS, CORNER_BYTES\)",
-     "the corners' vertex buffer (never gl_VertexID -- the CB1 rule)"),
-    (r"vbufs\[1\] = \(DkVtxBufferState\)\{sizeof\(KhR2dInstance\), 1\}",
-     "the quads' vertex buffer, divisor 1 (never gl_InstanceID)"),
-    (r"attrs\[1\] = \(DkVtxAttribState\)\{1, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Uint, 0\}",
-     "the quad record as one uvec4 at location 1"),
-    (r"raster\.cullMode = DkFace_None", "cull explicitly off (the winding is unknown, culling eats the draw)"),
-    (r"memset\(&depth, 0, sizeof\(depth\)\)", "no depth target: the zeroed depth/stencil state"),
-    (r"dkColorStateSetBlendEnable\(&color, 0, false\)", "blend explicitly off (a plain overwrite)"),
-    (r"dkCmdBufSetViewports\(cmdbuf, 0, &viewport, 1\)", "the viewport on every draw (it persists across lists)"),
-    (r"dkCmdBufSetScissors\(cmdbuf, 0, &scissor, 1\)", "the scissor on every draw (it persists across lists)"),
-    (r"_Static_assert\(SLICE_AT\(1\) \+ UNIFORMS \+ INST_BYTES <= SLICE_AT\(2\)",
-     "the heap slices: an engine's quads stay inside its slice"),
+    (r"dkCmdBufBindShaders\(cmdbuf, DkStageFlag_Compute, sh, 1\)", "the compute shader (no graphics pipeline)"),
+    (r"memcpy\(bufs, inputs, 6u \* sizeof\(DkBufExtents\)\)", "the six storage extents first (Compute slots 0-5: desc, bg, obj, bgext, objext, hd)"),
+    (r"bufs\[6\]\.addr = gpu \+ SLICE_AT\(engine\) \+ UNIFORMS",
+     "the records' buffer: the engine's slice (Compute slot 6, the cell lists after the records)"),
+    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Compute, 0, bufs, 7\)", "the seven storage extents (Compute slots 0-6)"),
+    (r"dkCmdBufBindUniformBuffers\(cmdbuf, DkStage_Compute, 0, &page_ext, 1\)", "the params page (Compute uniform slot 0)"),
+    (r"dkMakeImageHandle\(1u \+ \(uint32_t\)engine\)", "the compose's own handle of engine e's picture (rgba8, UsageLoadStore)"),
+    (r"dkCmdBufBindImages\(cmdbuf, DkStage_Compute, 0, &target, 1\)", "the picture as image slot 0"),
+    (r"dkCmdBufDispatchCompute\(cmdbuf, 256u / 8u, 192u / 8u, 1\)", "a thread a DS dot: 32 x 24 groups of 8 x 8"),
+    (r"dkCmdBufBarrier\(cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image\)", "the picture visible to what reads it next"),
+    (r"_Static_assert\(SLICE_AT\(1\) \+ UNIFORMS \+ BIN_AT \+ BIN_BYTES <= SLICE_AT\(2\)",
+     "the heap slices: an engine's cell lists stay inside its slice"),
 ]
 
 
@@ -467,7 +462,7 @@ def main():
 
     if want("raster2d_probe.vert.glsl") or want("raster2d_probe.frag.glsl"):
         problems += audit_probe_host()
-    if want("raster2d.vert.glsl") or want("raster2d.frag.glsl"):
+    if want("raster2d.comp.glsl"):
         problems += audit_r2d_host()
 
     if args.only is None or any(n in CONTRACT for n in args.only):

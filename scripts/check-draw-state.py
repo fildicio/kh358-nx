@@ -87,6 +87,11 @@ def check_text(name, text):
 REQUIRED = ("raster2d_deko3d.c", "raster2d_probe.c", "compose2d_deko3d.c")
 
 
+# raster2d is a compute pass (17 Dec: its fragment draw faulted the GPU on hardware): no draw state of its own, and the
+# file must stay free of any graphics call so the two paths are never both there
+R2D_GRAPHICS = re.compile(r"dkCmdBufDraw|BindRenderTargets|DkStageFlag_GraphicsMask|BindRasterizerState|BindVtxBuffer|DkStage_Fragment")
+
+
 def check_tree(root):
     d = os.path.join(root, "port", "host", "switch")
     problems, files = [], 0
@@ -98,7 +103,12 @@ def check_tree(root):
             continue
         files += 1
         with open(os.path.join(d, f), encoding="utf-8", errors="replace") as h:
-            problems += check_text(f, h.read())
+            text = h.read()
+        problems += check_text(f, text)
+        if f == "raster2d_deko3d.c":
+            for i, line in enumerate(text.split("\n")):
+                if R2D_GRAPHICS.search(line):
+                    problems.append(f"{f}:{i + 1}: a graphics call in raster2d's compute pass ({line.strip()})")
     return problems, files
 
 

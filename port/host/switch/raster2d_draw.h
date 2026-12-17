@@ -1,10 +1,11 @@
 /* RASTER2D (settings.ini raster2d = off|on|ab, docs/STUDY-2D-RASTER.md): the single-target 2D raster.
  *
  * A qualifying engine frame is DRAWN into the picture's image (nx.out[e], the image the compute compose writes)
- * instead of composed: every text BG layer tile and every sprite tile becomes one instanced 8x8 quad, in the DS's
- * back-to-front priority order, ONE draw (the ROP keeps the order of one draw's primitives); the fragment fetches an
- * indexed texel and its palette colour, discards transparent texels, and applies WIN0/WIN1 per fragment. Painter's
- * order IS kd_compose's "topmost shown thing" when nothing blends, so the picture is bit-identical to the compose's.
+ * instead of composed: every text BG layer tile and every sprite tile becomes one 8x8 record, in the DS's
+ * back-to-front priority order; a compute pass (raster2d.comp.glsl) runs a thread a DS dot, which walks the records that
+ * touch its 8x8 cell (khdays_r2d_bin's lists) from the front-most, fetches an indexed texel and its palette colour,
+ * skips transparent texels, and applies WIN0/WIN1 per dot. "The front-most record with a texel" IS kd_compose's "topmost
+ * shown thing" when nothing blends, so the picture is bit-identical to the compose's.
  *
  * What it takes (khdays_r2d_build's gate, every refusal counted under one reason, never a guess):
  *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no 3D in the engine, no widescreen;
@@ -14,7 +15,7 @@
  *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a layer's slot
  *    (its alpha blends), a fractional place, a finer image and a semi-transparent one refuse the frame;
  *  - brighter / darker (BLDCNT's effect 2 / 3, EVY up to 16) are drawn: a pixel of a first-target layer, where the
- *    window lets the effects show (the mask's bit 5), is lifted by the fragment itself (kd_brighten / kd_darken: on 5 bits,
+ *    window lets the effects show (the mask's bit 5), is lifted by the shader itself (kd_brighten / kd_darken: on 5 bits,
  *    then kd_fine, or on 8 bits with KDF_FINE). The backdrop is never in this picture (kd_split gives 0 there), and the
  *    MASTER brightness is not either: the one-screen pass applies it (kd_split: "no master brightness"). A blend (effect 1),
  *    a semi-transparent sprite or element need kd_blend's 5-bit saturating arithmetic of the pixel UNDER them, which
@@ -23,12 +24,12 @@
  *  - only mode-0 (normal) sprites, not rotated/scaled, whose box is their size, in 8..64 multiples of 8;
  *  - no replaced (HD) tile under anything drawn (the HD map word of every drawn tile is read: a non-zero one refuses,
  *    the area-filtered HD texel is the compose's alone);
- *  - windows WIN0/WIN1 ARE taken (kd_mask's rule per fragment); the sprite window (a mode-2 sprite) is not.
+ *  - windows WIN0/WIN1 ARE taken (kd_mask's rule per dot); the sprite window (a mode-2 sprite) is not.
  * Everything else falls back to the compose for that frame; reuse2d's skip of unchanged frames is untouched (the raster
  * only replaces a compose that was going to run).
  *
- * Design for later (NOT built): the 2D target's own resolution -- the draw is at the picture's current size
- * (W*scale x H*scale); a separate size would need only the viewport and one scale word (the fragment works in DS dots).
+ * Design for later (NOT built): the 2D target's own resolution -- the pass is at the picture's current size
+ * (W*scale x H*scale); a separate size would need only the scale word (the shader works in DS dots).
  *
  * Plain C: shared by the Switch code and tools/tests/raster2d_test.c, which proves it against compose_host.c. */
 #ifndef KHDAYS_RASTER2D_DRAW_H
@@ -37,7 +38,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One quad: an 8x8 tile of a layer or a sprite, 16 bytes (one uvec4 in the vertex stage, divisor 1).
+/* One quad: an 8x8 tile of a layer or a sprite, 16 bytes (one uvec4 in the shader's buffer).
  *  sx, sy  the tile's top-left in DS dots, plus KHR2D_BIAS (so it is unsigned): the quad is culled before it is made
  *          unless it touches the 256x192 screen, so both fit 0..263 + 8;
  *  at      the tile's character byte address, already masked to its memory;
@@ -74,11 +75,27 @@ typedef struct KhR2dInstance {
 #define KHR2D_MAX_INSTANCES (4u * 33u * 25u + 128u * 64u * 2u)
 _Static_assert(KHR2D_MAX_INSTANCES == 19684u, "the instance room the Switch's block is sized for");
 
-/* The fragment stage's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
+/* The compute pass's cell lists (raster2d.comp.glsl): the screen is 32 x 24 cells of 8 x 8 DS dots; each cell lists, in draw
+ * order, the instances whose 8 x 8 box touches it. `bins' is KHR2D_BIN_WORDS words: cell c = y * 32 + x has its first list
+ * word's index at bins[2c] (counted from the block's start) and its length at bins[2c + 1]; the lists follow the 768
+ * headers. The worst case is 4 cells an instance (an instance straddles at most four). */
+#define KHR2D_CELLS_X 32u
+#define KHR2D_CELLS_Y 24u
+#define KHR2D_CELLS (KHR2D_CELLS_X * KHR2D_CELLS_Y)
+#define KHR2D_BIN_HEAD (2u * KHR2D_CELLS)
+#define KHR2D_BIN_WORDS (KHR2D_BIN_HEAD + 4u * KHR2D_MAX_INSTANCES)
+_Static_assert(KHR2D_CELLS == 768u, "768 cell headers");
+
+/* Bins `n' instances (draw order) into `bins'; returns the words used (the headers and the lists: bins[0 .. return)),
+ * never more than KHR2D_BIN_WORDS. Cells outside the screen get nothing. */
+uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
+
+/* The shader's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
  * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,
  * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six), [20] the brightness effect (0 for none:
  * bits 0-5 the first targets, 8-9 the effect 2 brighter / 3 darker, 16-20 EVY, bit 24 the 8-bit arithmetic of KDF_FINE),
- * [21..23] padding (the page's last uvec4). */
+ * [21] the description's and [22] the HD buffer's words the reads stay under, [23] padding. The Switch's emitter adds one more
+ * uvec4 (raster2d_deko3d.c): [24] the picture's scale, [25] the word where the cell lists start in the records' buffer. */
 #define KHR2D_PARAM_WORDS 24u
 
 /* Why a frame falls back (the log's reasons, in this order). */
@@ -95,7 +112,7 @@ enum KhR2dReason {
 _Static_assert(KHR2D_FB_KINDS == 7u, "the 300-frame log line prints seven reasons");
 extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 
-/* Builds the engine's quads into `out' (room for `cap'), and the fragment's `params' (KHR2D_PARAM_WORDS words).
+/* Builds the engine's quads into `out' (room for `cap'), and the shader's `params' (KHR2D_PARAM_WORDS words).
  * `desc' is the engine's description words as the compose reads them; `bg' / `obj' the engine's layer and sprite
  * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long); `hd' the HD buffer's CPU view (hd_words
  * words, NULL when there is none: then any element with texels falls back). Returns the quad count (> 0 or 0 for a
@@ -104,9 +121,9 @@ extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                      const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
 
-/* The fragment stage's twin in C (raster2d.frag.glsl, line for line): the instance's texel at its in-tile texel
- * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the fragment is discarded. Else the byte-colour word the
- * fragment writes: R | G << 8 | B << 16 | 1 << 24 (the split form's alpha byte of a shown pixel). `pal' the
+/* The per-dot stage's twin in C (raster2d.comp.glsl's shade_record, line for line): the instance's texel at its in-tile texel
+ * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the dot shows nothing of this record. Else the byte-colour word the
+ * shader writes: R | G << 8 | B << 16 | 1 << 24 (the split form's alpha byte of a shown pixel). `pal' the
  * description's palette words (KHDAYS_DESC_WORDS in), `bgext' / `objext' the extended palettes, `hd' the HD buffer the
  * elements' images sit in (gpu_hd.c's layout: the first texel's slot at image * 4, hd_rgb16's format 1 decoded). */
 uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],

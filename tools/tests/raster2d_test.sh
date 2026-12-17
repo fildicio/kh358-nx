@@ -1,17 +1,16 @@
 #!/bin/sh
 # RASTER2D's host tests (settings.ini raster2d, port/host/switch/raster2d_draw.[ch], docs/STUDY-2D-RASTER.md):
-#  (1) tools/tests/raster2d_test.c: the draw list rasterized on the CPU (the fragment's twin) against compose_host.c's
+#  (1) tools/tests/raster2d_test.c: the draw list rasterized on the CPU (the shader's per-dot twin, back to front and as the compute pass's binned front-to-back walk) against compose_host.c's
 #      kd_pixel over synthetic frames -- byte for byte, the alpha mark included -- the gate's refusals each under its
 #      reason, and a hostile-description fuzz under ASAN+UBSAN (no read or write out of bounds);
-#  (2) nine sabotages of the draw list MUST fail it: wrong priority, window ignored, blend factor lost (an effect frame
+#  (2) the sabotages MUST fail it: the cell lists losing cells (BINLAST) or walked the wrong way (BINORDER), wrong priority, window ignored, blend factor lost (an effect frame
 #      drawn as plain), the 3D mark (alpha byte) lost, a flip ignored, elements drawn under everything, the left-out
 #      parts drawn, a BLOCKY image read a texel a DS pixel, a layer's direct image drawn, brightness ignored, the windows'
 #      effect bit ignored, every layer a first target, the 5-bit / 8-bit arithmetic swapped, an EVY past 16 drawn, the
 #      master brightness applied to the picture, a read past the fragment's bounds (desc / hd) trusted;
 #  (3) the settings wiring (raster2d appended after hd_3d_once_skin: struct, initializer, parse, ini template, log line);
-#  (4) the GPU wiring, checked textually: cull None, the depth/stencil state zeroed (no depth target), no blend,
-#      no gl_VertexID/gl_InstanceID, the corners from a vertex buffer and the instances from a divisor-1 buffer, the
-#      once-per-300 log line, the gate in front of every draw, the reuse2d skip left alone (the draw is inside `dispatch');
+#  (4) the GPU wiring, checked textually: a compute pass only (no graphics call, the old shaders gone), a thread a DS dot,
+#      the cell lists walked front to back, desc/hd read only through their bounded helpers, the once-per-300 log line, the gate in front of every draw, the reuse2d skip left alone (the draw is inside `dispatch');
 #  (5) scripts/check-draw-state.py and scripts/check-gl2d-bindings.py cover the new files and shaders.
 #     tools/tests/raster2d_test.sh
 set -u
@@ -31,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED; do
+for s in BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -53,19 +52,24 @@ awk '/settings: hd_3d_once_skin=/{h=1;next} h&&/settings: raster2d=/{ok=1} END{e
 
 # (4) the GPU wiring
 c="$sw/compose2d_deko3d.c"
-v="$sh/raster2d.vert.glsl"; f="$sh/raster2d.frag.glsl"
-[ -f "$v" ] && [ -f "$f" ] || fail "the shaders are missing"
-grep -E 'gl_VertexID|gl_InstanceID' "$v" "$f" | grep -v '^[^:]*:[[:space:]]*//' | grep -q . && fail "gl_VertexID/gl_InstanceID in the raster's shaders (the CB1 rule)"
-grep -q 'raster.cullMode = DkFace_None' "$sw/raster2d_deko3d.c" || fail "the raster's draw leaves the default cull"
-grep -q 'memset(&depth, 0, sizeof(depth))' "$sw/raster2d_deko3d.c" || fail "the raster's depth/stencil state is not zeroed"
-grep -q 'dkColorStateSetBlendEnable(&color, 0, false)' "$sw/raster2d_deko3d.c" || fail "the raster's blend is not explicitly off"
-grep -q 'vbufs\[1\] = (DkVtxBufferState){sizeof(KhR2dInstance), 1}' "$sw/raster2d_deko3d.c" || fail "the instances are not a divisor-1 vertex buffer"
-grep -q 'khdays_r2d_build(' "$sw/raster2d_deko3d.c" || fail "the draw does not go through the gate"
-# uam drops the SSBO bounds check: the fragment reads desc and hd only through desc_word / hd_word (a read past a
+f="$sh/raster2d.comp.glsl"
+[ -f "$f" ] || fail "the compute shader is missing"
+[ ! -e "$sh/raster2d.vert.glsl" ] && [ ! -e "$sh/raster2d.frag.glsl" ] || fail "the old vertex/fragment shaders are still there (one path only)"
+r="$sw/raster2d_deko3d.c"
+grep -E 'dkCmdBufDraw|BindRenderTargets|GraphicsMask|BindRasterizerState|BindVtxBuffer' "$r" | grep -v '^[[:space:]]*/\*\|^ \*' | grep -q . && fail "a graphics call in the raster's emitter (it is a compute pass)"
+grep -q 'dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1)' "$r" || fail "the pass is not a thread a DS dot"
+grep -q 'dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, &target, 1)' "$r" || fail "the picture is not bound as the compute image"
+grep -q 'khdays_r2d_build(' "$r" || fail "the draw does not go through the gate"
+grep -q 'khdays_r2d_bin(' "$r" || fail "the records are not binned"
+# uam drops the SSBO bounds check: the shader reads desc and hd only through desc_word / hd_word (a read past a
 # buffer is a GPU page fault on the Switch -- the Moogle shop's)
 [ "$(grep -c 'desc\._m0\[' "$f")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$f")" = 1 ] ||
-    fail "the fragment reads desc or hd outside desc_word / hd_word"
-grep -q 'params\[21\] > inputs\[0\].size / 4u' "$sw/raster2d_deko3d.c" || fail "the draw does not check the description's bound"
+    fail "the shader reads desc or hd outside desc_word / hd_word"
+# the walk is front to back and stops at the first record that shows a texel
+grep -q 'for (uint k = count; k > 0u; --k)' "$f" || fail "the shader does not walk its cell's list from the last record"
+grep -q 'if (shade_record())' "$f" || fail "the shader does not stop at the first record that shows"
+grep -q 'discard;' "$f" && fail "discard in the compute shader"
+grep -q 'page\[21\] > inputs\[0\].size / 4u' "$r" || fail "the draw does not check the description's bound"
 grep -q 'raster2d: %s, %u engine frames drawn, %u fell back' "$c" || fail "the 300-frame log line is missing"
 grep -q 'khdays_raster2d_draw_engine' "$c" || fail "compose2d_deko3d.c does not call the raster"
 grep -q 'r2_done\[e\]' "$c" || fail "the raster's engines are not marked done for the compose"
@@ -97,6 +101,6 @@ qa=$(grep -n 'the quads themselves' "$c" | head -1 | cut -d: -f1)
 python3 "$root/scripts/check-draw-state.py" "$root" || fail "check-draw-state.py FAILS"
 python3 "$root/scripts/check-draw-state.py" --selftest > /dev/null || fail "check-draw-state.py selftest"
 grep -q 'raster2d_deko3d.c' "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py does not name the raster's emitter"
-grep -q 'raster2d.frag.glsl' "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py does not name the raster's shaders"
+grep -q 'raster2d.comp.glsl' "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py does not name the raster's shader"
 python3 "$root/scripts/check-gl2d-bindings.py" || fail "check-gl2d-bindings.py FAILS"
 echo "raster2d_test.sh: PASS"

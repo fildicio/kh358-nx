@@ -696,3 +696,69 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
 #endif
     return c;
 }
+
+/* the cells an instance's box touches, clipped to the screen: sx / sy carry KHR2D_BIAS, so (s >> 3) - 1 is the cell of dot
+ * s - 8 whatever its sign. Returns 0 when the box misses the screen. */
+static int cell_span(const KhR2dInstance *in, int *x0, int *x1, int *y0, int *y1)
+{
+    if (in->sx > 0xffffu || in->sy > 0xffffu) {
+        return 0;
+    }
+    *x0 = (int)(in->sx >> 3) - 1;
+    *x1 = (int)((in->sx + 7u) >> 3) - 1;
+    *y0 = (int)(in->sy >> 3) - 1;
+    *y1 = (int)((in->sy + 7u) >> 3) - 1;
+#ifdef R2D_SABOTAGE_BINLAST /* the sabotage: a straddling instance loses its last column and row of cells */
+    if (*x1 > *x0) {
+        --*x1;
+    }
+    if (*y1 > *y0) {
+        --*y1;
+    }
+#endif
+    *x0 = *x0 < 0 ? 0 : *x0;
+    *y0 = *y0 < 0 ? 0 : *y0;
+    *x1 = *x1 > (int)KHR2D_CELLS_X - 1 ? (int)KHR2D_CELLS_X - 1 : *x1;
+    *y1 = *y1 > (int)KHR2D_CELLS_Y - 1 ? (int)KHR2D_CELLS_Y - 1 : *y1;
+    return *x0 <= *x1 && *y0 <= *y1;
+}
+
+uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins)
+{
+    uint32_t fill[KHR2D_CELLS], total = 0u;
+    int x0, x1, y0, y1, i, x, y;
+    for (i = 0; i < (int)KHR2D_CELLS; ++i) {
+        bins[2 * i + 1] = 0u;
+    }
+    for (i = 0; i < n; ++i) {
+        if (cell_span(&inst[i], &x0, &x1, &y0, &y1)) {
+            for (y = y0; y <= y1; ++y) {
+                for (x = x0; x <= x1; ++x) {
+                    ++bins[2u * ((uint32_t)y * KHR2D_CELLS_X + (uint32_t)x) + 1u];
+                }
+            }
+        }
+    }
+    for (i = 0; i < (int)KHR2D_CELLS; ++i) { /* the lists, one after another */
+        bins[2 * i] = KHR2D_BIN_HEAD + total;
+        total += bins[2 * i + 1];
+        fill[i] = 0u;
+    }
+    if (total > 4u * KHR2D_MAX_INSTANCES) { /* cannot happen for n <= KHR2D_MAX_INSTANCES: stay inside the block anyway */
+        for (i = 0; i < (int)KHR2D_CELLS; ++i) {
+            bins[2 * i + 1] = 0u;
+        }
+        return KHR2D_BIN_HEAD;
+    }
+    for (i = 0; i < n; ++i) { /* in draw order, so each list is too */
+        if (cell_span(&inst[i], &x0, &x1, &y0, &y1)) {
+            for (y = y0; y <= y1; ++y) {
+                for (x = x0; x <= x1; ++x) {
+                    const uint32_t c = (uint32_t)y * KHR2D_CELLS_X + (uint32_t)x;
+                    bins[bins[2u * c] + fill[c]++] = (uint32_t)i;
+                }
+            }
+        }
+    }
+    return KHR2D_BIN_HEAD + total;
+}

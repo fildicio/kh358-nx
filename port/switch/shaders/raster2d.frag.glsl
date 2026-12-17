@@ -1,6 +1,7 @@
 // RASTER2D's fragment stage: the tile's indexed texel through its palette (compose.h's kd_text / kd_sprite_texel
 // without the HD and left-out branches, which the gate has refused), WIN0/WIN1 per fragment (kd_mask), transparent
-// texels discarded. The colour is kd_fine(BGR555) with the split form's alpha byte 1/255 (a shown 2D pixel; the
+// texels discarded. An element's piece (palette mode 3) reads its record and its image's texel instead
+// (kd_element_texel on whole DS pixels, then the colour kd_element_layer_walk / kd_element_sprites give it). The colour is kd_fine(BGR555) with the split form's alpha byte 1/255 (a shown 2D pixel; the
 // cleared image is 0: the 3D shows through). raster2d_draw.c's khdays_r2d_shade is this stage line for line --
 // tools/tests/raster2d_test.sh proves THAT one against the oracle. Bindings 0-4 are the compose's own inputs[0..4]
 // (the description with its palette, the layers' and the sprites' memories, their extended palettes).
@@ -30,6 +31,11 @@ layout(binding = 4, std430) readonly buffer objext_mem
 {
     uint _m0[];
 } objext_mem_1;
+
+layout(binding = 5, std430) readonly buffer hd_buf
+{
+    uint _m0[];
+} hd;
 
 layout(binding = 0, std140) uniform type_R2d
 {
@@ -72,6 +78,54 @@ uint mem_word(bool obj, uint a)
     return bg_mem_1._m0[a >> 2];
 }
 
+/* BGR555 as kd_fine gives it, with the split form's alpha byte of a shown pixel */
+vec4 shown555(uint col)
+{
+    const uint r = col & 31u;
+    const uint g = (col >> 5) & 31u;
+    const uint b = (col >> 10) & 31u;
+    return vec4(float((r << 3) | (r >> 2)) / 255.0, float((g << 3) | (g >> 2)) / 255.0,
+                float((b << 3) | (b >> 2)) / 255.0, 1.0 / 255.0);
+}
+
+uint pal16(uint i)
+{
+    return (desc._m0[R.a.z + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu;
+}
+
+/* an element's piece: the record's box clips it, the image's texel is k texels a DS pixel in (a BLOCKY image's block) */
+void element_piece(uint flags)
+{
+    const uint k = flags >> 24;
+    const uint rec = R.a.z + 256u + ((flags >> 9) & 0xfffu) * 8u;
+    const ivec2 rel = ivec2(int(tile.x & 0xffffu), int(tile.x >> 16)) + clamp(ivec2(floor(loc)), ivec2(0), ivec2(7));
+    const ivec2 box = ivec2(int(uintBitsToFloat(desc._m0[rec + 3u])), int(uintBitsToFloat(desc._m0[rec + 4u])));
+    if (rel.x >= box.x || rel.y >= box.y) {
+        discard;
+    }
+    const uint slot = desc._m0[rec];
+    const uint t = hd._m0[hd._m0[desc._m0[rec + 5u] * 4u] + uint(rel.y) * k * desc._m0[rec + 6u] + uint(rel.x) * k];
+    const bool sprites = (flags & 8u) != 0u;
+    if ((slot & 8u) != 0u) {
+        if ((t >> 24) < 128u) {
+            discard;
+        }
+        out_color = vec4(float(t & 255u) / 255.0, float((t >> 8) & 255u) / 255.0, float((t >> 16) & 255u) / 255.0,
+                         1.0 / 255.0);
+        return;
+    }
+    if ((t & 0x100u) == 0u) {
+        discard;
+    }
+    const uint ext = (flags >> 21) & 7u;
+    if (!sprites && (t & 0x200u) != 0u && ext != 0u) {
+        const uint a = ((ext - 1u) * 0x2000u + ((t >> 12) & 15u) * 512u + (t & 255u) * 2u) & 0x7ffeu;
+        out_color = shown555((bgext_mem_1._m0[a >> 2] >> ((a & 2u) * 8u)) & 0x7fffu);
+        return;
+    }
+    out_color = shown555(pal16((sprites ? 256u : 0u) + (t & 255u)));
+}
+
 void main()
 {
     const uint flags = tile.y;
@@ -89,6 +143,10 @@ void main()
         if (((mask >> ((flags >> 6) & 7u)) & 1u) == 0u) {
             discard;
         }
+    }
+    if (((flags >> 4) & 3u) == 3u) {
+        element_piece(flags);
+        return;
     }
     const uint px = (flags & 2u) != 0u ? 7u - uint(t.x) : uint(t.x);
     const uint py = (flags & 4u) != 0u ? 7u - uint(t.y) : uint(t.y);

@@ -3588,12 +3588,13 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     continue;
                 }
                 {
-                    const DkBufExtents r2_in[5] = {
+                    const DkBufExtents r2_in[6] = {
                         {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
                         {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
                         {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
                         {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
                         {fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT], area_bytes(b ? BOBJEXT : AOBJEXT)},
+                        hd, /* the elements' images */
                     };
                     if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
                                                     (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_in,

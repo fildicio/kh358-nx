@@ -8,7 +8,11 @@
  *
  * What it takes (khdays_r2d_build's gate, every refusal counted under one reason, never a guess):
  *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no 3D in the engine, no widescreen;
- *  - no elements and no parts left out (they show with the layers);
+ *  - elements (gfx/elements.h) are drawn in their slot, after the layer's tiles / the sprites of their priority, the
+ *    topmost record last; the left-out map cells and sprites are not drawn. Only the ones that are the compose's own
+ *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on
+ *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a layer's slot
+ *    (its alpha blends), a fractional place, a finer image and a semi-transparent one refuse the frame;
  *  - no colour effect (BLDCNT's mode 0; blend / brighten / darken need kd_blend's 5-bit saturating arithmetic, which
  *    fixed-function blending is not) and no semi-transparent sprite (the same blend);
  *  - only KDK_TEXT layers of a power-of-two size, no mosaic;
@@ -45,8 +49,18 @@
 #define KHR2D_PM_DIRECT 0u
 #define KHR2D_PM_BGEXT 1u
 #define KHR2D_PM_OBJEXT 2u
+#define KHR2D_PM_ELEMENT 3u
 #define KHR2D_LAYER_SHIFT 6
 #define KHR2D_PARAM_SHIFT 9
+/* An ELEMENT quad (palette mode 3) is an 8x8 piece of an element's box instead: bit 3 says its slot is the sprites',
+ *  bits 6-8 are the layer bit as above, bits 9-20 the record's index, bits 21-23 the layer's extended palette slot,
+ *  bits 24-31 the texels a DS pixel (1 = one, more = a BLOCKY image's blocks); `at' is the piece's place inside the box in
+ *  DS pixels, x | y << 16. The record itself (box, image, texel size) is read from the description at KHR2D_EL_AT. */
+#define KHR2D_EL_INDEX_SHIFT 9
+#define KHR2D_EL_EXT_SHIFT 21
+#define KHR2D_EL_K_SHIFT 24
+#define KHR2D_EL_AT 256u /* the records' first word after the description's palette (compose.h KD_ELEMENT) */
+#define KHR2D_MAX_ELEMENTS 1024u /* the port's own table (compose2d_deko3d.c write_desc) */
 typedef struct KhR2dInstance {
     uint32_t sx, sy, at, flags;
 } KhR2dInstance;
@@ -69,7 +83,7 @@ enum KhR2dReason {
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn */
-    KHR2D_FB_BOUNDS,   /* the memory or the instance room is too small for what the frame names */
+    KHR2D_FB_BOUNDS,   /* the memory, the records or the instance room is too small for what the frame names */
     KHR2D_FB_KINDS
 };
 _Static_assert(KHR2D_FB_KINDS == 7u, "the 300-frame log line prints seven reasons");
@@ -86,9 +100,10 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
 /* The fragment stage's twin in C (raster2d.frag.glsl, line for line): the instance's texel at its in-tile texel
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the fragment is discarded. Else the byte-colour word the
  * fragment writes: R | G << 8 | B << 16 | 1 << 24 (the split form's alpha byte of a shown pixel). `pal' the
- * description's palette words (KHDAYS_DESC_WORDS in), `bgext' / `objext' the extended palettes. */
+ * description's palette words (KHDAYS_DESC_WORDS in), `bgext' / `objext' the extended palettes, `hd' the HD buffer the
+ * elements' images sit in (gpu_hd.c's layout: the first texel's index at image * 4). */
 uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
                           const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
-                          const uint8_t *objext);
+                          const uint8_t *objext, const uint32_t *hd);
 
 #endif /* KHDAYS_RASTER2D_DRAW_H */

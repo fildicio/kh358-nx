@@ -13,9 +13,9 @@
  * gate (khdays_r2d_build) takes the frame: returns 1 (the image is complete, a Full barrier recorded, no render target
  * left bound), or 0 with nothing recorded and the fall back counted under its reason. `inputs' are the compose's own
  * five storage extents for this engine (desc with its palette, layers' memory, sprites' memory, their extended
- * palettes): bound to the fragment stage's slots 0-4. `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
+ * palettes), then the HD buffer the elements' images sit in (khdays_hd_nx_buffer): bound to the fragment stage's slots 0-5. `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
  * (bg_bytes / obj_bytes long, HD maps included). */
-int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[5],
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[6],
                                 const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                                 const DkImage *image, uint32_t scale);
 

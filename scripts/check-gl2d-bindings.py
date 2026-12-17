@@ -80,6 +80,7 @@ CONTRACT = {
         ("frag", "ssbo", 2): "the sprites' memory + HD map (inputs[2])",
         ("frag", "ssbo", 3): "the layers' extended palettes (inputs[3])",
         ("frag", "ssbo", 4): "the sprites' extended palettes (inputs[4])",
+        ("frag", "ssbo", 5): "the HD buffer, the elements' images (inputs[5], khdays_hd_nx_buffer)",
         ("frag", "ubo", 0): "the params page (BindUniformBuffers Fragment 0, 0x100 aligned)",
     },
 }
@@ -380,8 +381,8 @@ PROBE_CALL_SITES = [
 # ---- RASTER2D: the single-target 2D raster against raster2d_deko3d.c ----
 R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
 R2D_CALL_SITES = [
-    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Fragment, 0, inputs, 5\)",
-     "the five storage extents (Fragment slots 0-4: desc, bg, obj, bgext, objext)"),
+    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Fragment, 0, inputs, 6\)",
+     "the six storage extents (Fragment slots 0-5: desc, bg, obj, bgext, objext, hd)"),
     (r"dkCmdBufBindUniformBuffers\(cmdbuf, DkStage_Fragment, 0, &page, 1\)",
      "the params page (Fragment uniform slot 0)"),
     (r"dkCmdBufBindVtxBuffer\(cmdbuf, 0, gpu \+ OFF_CORNERS, CORNER_BYTES\)",

@@ -64,7 +64,7 @@ static int make(DkDevice device)
     return 1;
 }
 
-int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[5],
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[6],
                                 const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                                 const DkImage *image, uint32_t scale)
 {
@@ -146,7 +146,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
             const DkShader *sh[2] = {&r2d.vert, &r2d.frag};
             dkCmdBufBindShaders(cmdbuf, DkStageFlag_GraphicsMask, sh, 2);
         }
-        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Fragment, 0, inputs, 5);
+        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Fragment, 0, inputs, 6);
         dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Fragment, 0, &page, 1);
         dkCmdBufBindVtxBuffer(cmdbuf, 0, gpu + OFF_CORNERS, CORNER_BYTES);
         dkCmdBufBindVtxBuffer(cmdbuf, 1, gpu + SLICE_AT(engine) + UNIFORMS, (uint32_t)n * (uint32_t)sizeof(KhR2dInstance));

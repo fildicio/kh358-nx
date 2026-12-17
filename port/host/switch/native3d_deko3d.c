@@ -74,6 +74,7 @@
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
+void khdays_nx_free_block(DkMemBlock block);
 void log_present(const char *format, ...);
 
 #define TARGETS 6
@@ -185,7 +186,7 @@ static void close_nx(void)
     DkMemBlock *blocks[] = {&n3.code, &n3.params, &n3.images, &n3.corners, &n3.ds};
     for (unsigned i = 0; i < sizeof(blocks) / sizeof(blocks[0]); ++i) {
         if (*blocks[i] != NULL) {
-            dkMemBlockDestroy(*blocks[i]);
+            khdays_nx_free_block(*blocks[i]);
             *blocks[i] = NULL;
         }
     }
@@ -199,7 +200,7 @@ static int corners_room(uint32_t bytes)
         return 1;
     }
     if (n3.corners != NULL) {
-        dkMemBlockDestroy(n3.corners);
+        khdays_nx_free_block(n3.corners);
     }
     n3.corners_bytes = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
     n3.corners = khdays_nx_make_block(n3.device, n3.corners_bytes,

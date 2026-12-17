@@ -3612,6 +3612,17 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 }
             }
         }
+        {
+            /* the fault map's other half (17 Dec, the shop's page fault): when the raster's engines change */
+            static unsigned last_mask, lines, composes;
+            const unsigned mask = (unsigned)r2_done[0] | (unsigned)r2_done[1] << 1;
+            ++composes;
+            if (mask != last_mask && lines < 200u) {
+                ++lines;
+                log_present("raster2d: drawn engines %u -> %u at compose %u", last_mask, mask, composes);
+            }
+            last_mask = mask;
+        }
         /* hd_2d_reuse: a PRE_EACH dot whose verdict, 3D bits and first colour match the compose before keeps
          * that compose's pixels (compose2d*.comp.glsl's dots pass sets bit 2, the pixels pass skips it) */
         int use_dirty[2] = {0, 0}, whole3d[2] = {0, 0};

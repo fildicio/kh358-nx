@@ -227,12 +227,37 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
     return 1;
 }
 
+/* The GPU fault map (17 Dec, the shop's page fault): every block's GPU range when made and when freed, so the
+ * address deko3d prints at a fault names its block (or a freed one). The maker is the caller's offset from this
+ * function (addr2line it against the ELF's khdays_nx_make_block). */
+static unsigned block_lines;
+
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags)
 {
     DkMemBlockMaker maker;
+    DkMemBlock block;
     dkMemBlockMakerDefaults(&maker, device, ALIGN(size, DK_MEMBLOCK_ALIGNMENT));
     maker.flags = flags;
-    return dkMemBlockCreate(&maker);
+    block = dkMemBlockCreate(&maker);
+    if (block != NULL && block_lines < 400u) {
+        const unsigned long long at = (unsigned long long)dkMemBlockGetGpuAddr(block);
+        ++block_lines;
+        log_present("gpu block: made 0x%010llx..0x%010llx (%u KB, flags 0x%x) by make_block%+lld", at,
+                    at + dkMemBlockGetSize(block), (unsigned)(dkMemBlockGetSize(block) >> 10), (unsigned)flags,
+                    (long long)((intptr_t)__builtin_return_address(0) - (intptr_t)&khdays_nx_make_block));
+    }
+    return block;
+}
+
+void khdays_nx_free_block(DkMemBlock block)
+{
+    if (block_lines < 400u) {
+        const unsigned long long at = (unsigned long long)dkMemBlockGetGpuAddr(block);
+        ++block_lines;
+        log_present("gpu block: freed 0x%010llx..0x%010llx by make_block%+lld", at, at + dkMemBlockGetSize(block),
+                    (long long)((intptr_t)__builtin_return_address(0) - (intptr_t)&khdays_nx_make_block));
+    }
+    dkMemBlockDestroy(block);
 }
 
 static int open_nx(void)
@@ -316,7 +341,7 @@ static int lists_room(uint32_t bytes)
         return 1;
     }
     if (nx.lists != NULL) {
-        dkMemBlockDestroy(nx.lists);
+        khdays_nx_free_block(nx.lists);
     }
     nx.lists_bytes = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
     nx.lists =

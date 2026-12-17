@@ -56,6 +56,7 @@ extern int khdays_switch_pic_quads_on(void);   /* ... and pic_quads' (PICQUADS a
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
+void khdays_nx_free_block(DkMemBlock block);
 
 #define MAX_COLUMNS 768 /* gpu2d.h KHDAYS_GPU2D_MAX_COLUMNS */
 #define H 192
@@ -462,7 +463,7 @@ static int room(DkMemBlock *block, uint32_t *have, uint32_t bytes, uint32_t flag
         return 1;
     }
     if (*block != NULL) {
-        dkMemBlockDestroy(*block);
+        khdays_nx_free_block(*block);
     }
     *have = ALIGN(bytes + bytes / 2, DK_MEMBLOCK_ALIGNMENT);
     *block = khdays_nx_make_block(nx.device, *have, flags);

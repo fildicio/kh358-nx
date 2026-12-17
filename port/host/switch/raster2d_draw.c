@@ -114,13 +114,26 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
 /* an element's texel at `slot' (its entry's first slot + the texel's index): the compose's nx_texel
  * (gen-switch-compute.py's word form). Format 0 (bits 28-31) is the word itself; hd_rgb16's format 1 two RGB565
  * halves a word from slot / 2, expanded (c << 3) | (c >> 2) a channel, opaque. */
-static uint32_t hd_texel(const uint32_t *hd, uint32_t slot)
+/* a word of the description or the HD buffer, 0 past `words' (params[21] / [22]): uam drops the SSBO bounds check
+ * (fincs-edit in its nv50_ir_lowering_nvc0.cpp), so on the Switch a read past a buffer is a GPU page fault, not the
+ * 0 a robust PC driver gives -- the fragment's desc_word / hd_word, read for read */
+static uint32_t word_in(const uint32_t *mem, uint32_t i, uint32_t words)
+{
+#ifdef R2D_SABOTAGE_UNBOUNDED /* the sabotage: the read trusted as it is */
+    (void)words;
+    return mem[i];
+#else
+    return i < words ? mem[i] : 0u;
+#endif
+}
+
+static uint32_t hd_texel(const uint32_t *hd, uint32_t slot, uint32_t words)
 {
     uint32_t h, r, g, b;
     if ((slot >> 28) == 0u) {
-        return hd[slot];
+        return word_in(hd, slot, words);
     }
-    h = (hd[(slot & 0x0fffffffu) >> 1] >> ((slot & 1u) << 4)) & 0xffffu;
+    h = (word_in(hd, (slot & 0x0fffffffu) >> 1, words) >> ((slot & 1u) << 4)) & 0xffffu;
     r = (h >> 11) & 31u;
     g = (h >> 5) & 63u;
     b = h & 31u;
@@ -478,7 +491,10 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     }
     /* the brightness effect (0 when there is none): first targets, the effect, EVY, and which arithmetic (KDF_FINE) */
     params[20] = 0u;
-    params[21] = params[22] = params[23] = 0u;
+    /* the fragment's read bounds: the description up to its element records' end, the HD buffer whole */
+    params[21] = left_at(desc, count);
+    params[22] = hd != NULL ? (uint32_t)(hd_words < 0xffffffffu ? hd_words : 0xffffffffu) : 0u;
+    params[23] = 0u;
 #ifndef R2D_SABOTAGE_BRIGHT /* the sabotage: brighten / darken ignored */
     if (((desc[KD_BLEND] >> 16) & 3u) >= 2u) {
         params[20] = (desc[KD_BLEND] & 0x3fu) | (((desc[KD_BLEND] >> 16) & 3u) << 8) | (((desc[KD_COEF] >> 16) & 31u) << 16) |
@@ -558,24 +574,26 @@ static uint32_t pack555(uint32_t col, uint32_t fx)
 static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uint32_t params[KHR2D_PARAM_WORDS],
                               const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd, uint32_t fx)
 {
-    const uint32_t f = in->flags, k = f >> KHR2D_EL_K_SHIFT;
-    const uint32_t *r = desc + params[2] + KHR2D_EL_AT + ((f >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS;
+    const uint32_t f = in->flags, k = f >> KHR2D_EL_K_SHIFT, dw = params[21], hw = params[22];
+    const uint32_t r = params[2] + KHR2D_EL_AT + ((f >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS;
     const uint32_t rx = (in->at & 0xffffu) + (uint32_t)tx, ry = (in->at >> 16) + (uint32_t)ty;
     const int sprites = (f & KHR2D_F_OBJ) != 0u;
+    const uint32_t ew_bits = word_in(desc, r + KE_W, dw), eh_bits = word_in(desc, r + KE_H, dw);
+    const uint32_t first = word_in(hd, word_in(desc, r + KE_IMAGE, dw) * 4u, hw), iw = word_in(desc, r + KE_IW, dw);
     float ew, eh;
     uint32_t t, i;
-    memcpy(&ew, &r[KE_W], 4);
-    memcpy(&eh, &r[KE_H], 4);
+    memcpy(&ew, &ew_bits, 4);
+    memcpy(&eh, &eh_bits, 4);
     if (rx >= (uint32_t)ew || ry >= (uint32_t)eh) {
         return 0u;
     }
 #ifdef R2D_SABOTAGE_ELTEXEL /* the sabotage: a BLOCKY image read a texel a DS pixel */
     (void)k;
-    t = hd_texel(hd, hd[r[KE_IMAGE] * 4u] + ry * r[KE_IW] + rx);
+    t = hd_texel(hd, first + ry * iw + rx, hw);
 #else
-    t = hd_texel(hd, hd[r[KE_IMAGE] * 4u] + ry * k * r[KE_IW] + rx * k);
+    t = hd_texel(hd, first + ry * k * iw + rx * k, hw);
 #endif
-    if ((r[KE_SLOT] & KES_DIRECT) != 0u) {
+    if ((word_in(desc, r + KE_SLOT, dw) & KES_DIRECT) != 0u) {
 #ifdef R2D_SABOTAGE_DIRECT
         if ((t >> 24) < (sprites ? 128u : 1u)) {
 #else
@@ -599,7 +617,7 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
         return pack555(((uint32_t)bgext[a] | ((uint32_t)bgext[a + 1u] << 8)) & 0x7fffu, fx);
     }
     i = (sprites ? 256u : 0u) + (t & 0xffu);
-    return pack555((desc[params[2] + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu, fx);
+    return pack555((word_in(desc, params[2] + (i >> 1), dw) >> ((i & 1u) * 16u)) & 0x7fffu, fx);
 }
 
 static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
@@ -655,7 +673,7 @@ static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, in
         col = (uint32_t)objext[a] | ((uint32_t)objext[a + 1u] << 8);
     } else {
         const uint32_t i = param + index;
-        col = (desc[params[2] + (i >> 1)] >> ((i & 1u) * 16u)) & 0xffffu;
+        col = (word_in(desc, params[2] + (i >> 1), params[21]) >> ((i & 1u) * 16u)) & 0xffffu;
     }
     return pack555(col & 0x7fffu, fx);
 }

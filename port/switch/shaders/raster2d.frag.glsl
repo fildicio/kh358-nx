@@ -42,7 +42,8 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 a;     /* bg mask, sprite memory mask, the palette's first word in the description, the windows' bits */
     uvec4 b;     /* WININ, WINOUT, WIN0X, WIN1X */
     uvec4 wy[3]; /* the windows' line bits: window 0's six words, then window 1's */
-    uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none) */
+    uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none);
+                  * y, z: the description's and the HD buffer's words the reads stay under */
 } R;
 
 layout(location = 0) flat in uvec2 tile;
@@ -70,6 +71,24 @@ uint win_y(uint window, int row)
 {
     const uint i = window * 6u + (uint(row) >> 5);
     return (R.wy[i >> 2][i & 3u] >> (uint(row) & 31u)) & 1u;
+}
+
+/* a word of the description or the HD buffer, 0 past its bound (R.c.y / R.c.z): uam drops the SSBO bounds check, so
+ * a read past a buffer would be a GPU page fault -- these two are the only reads of desc and hd (raster2d_test.sh) */
+uint desc_word(uint i)
+{
+    if (i < R.c.y) {
+        return desc._m0[i];
+    }
+    return 0u;
+}
+
+uint hd_word(uint i)
+{
+    if (i < R.c.z) {
+        return hd._m0[i];
+    }
+    return 0u;
 }
 
 /* the 32-bit word of the layers' or the sprites' memory: an if, never a ?: over two buffers (only the bound one may be read) */
@@ -115,7 +134,7 @@ vec4 shown555(uint col)
 
 uint pal16(uint i)
 {
-    return (desc._m0[R.a.z + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu;
+    return (desc_word(R.a.z + (i >> 1)) >> ((i & 1u) * 16u)) & 0x7fffu;
 }
 
 /* an element's texel at `slot': the compose's nx_texel (gen-switch-compute.py's word form) -- format 0 the word itself,
@@ -123,9 +142,9 @@ uint pal16(uint i)
 uint hd_texel(uint slot)
 {
     if ((slot >> 28) == 0u) {
-        return hd._m0[slot];
+        return hd_word(slot);
     }
-    const uint h = (hd._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    const uint h = (hd_word((slot & 268435455u) >> 1) >> ((slot & 1u) << 4)) & 65535u;
     const uint r = (h >> 11u) & 31u;
     const uint g = (h >> 5u) & 63u;
     const uint b = h & 31u;
@@ -138,12 +157,12 @@ void element_piece(uint flags)
     const uint k = flags >> 24;
     const uint rec = R.a.z + 256u + ((flags >> 9) & 0xfffu) * 8u;
     const ivec2 rel = ivec2(int(tile.x & 0xffffu), int(tile.x >> 16)) + clamp(ivec2(floor(loc)), ivec2(0), ivec2(7));
-    const ivec2 box = ivec2(int(uintBitsToFloat(desc._m0[rec + 3u])), int(uintBitsToFloat(desc._m0[rec + 4u])));
+    const ivec2 box = ivec2(int(uintBitsToFloat(desc_word(rec + 3u))), int(uintBitsToFloat(desc_word(rec + 4u))));
     if (rel.x >= box.x || rel.y >= box.y) {
         discard;
     }
-    const uint slot = desc._m0[rec];
-    const uint t = hd_texel(hd._m0[desc._m0[rec + 5u] * 4u] + uint(rel.y) * k * desc._m0[rec + 6u] + uint(rel.x) * k);
+    const uint slot = desc_word(rec);
+    const uint t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + uint(rel.y) * k * desc_word(rec + 6u) + uint(rel.x) * k);
     const bool sprites = (flags & 8u) != 0u;
     if ((slot & 8u) != 0u) {
         if ((t >> 24) < 128u) {
@@ -214,7 +233,7 @@ void main()
         col = (objext_mem_1._m0[a >> 2] >> ((a & 2u) * 8u)) & 0xffffu;
     } else {
         const uint i = param + index;
-        col = (desc._m0[R.a.z + (i >> 1)] >> ((i & 1u) * 16u)) & 0xffffu;
+        col = (desc_word(R.a.z + (i >> 1)) >> ((i & 1u) * 16u)) & 0xffffu;
     }
     col &= 0x7fffu;
     out_color = shown555(col);

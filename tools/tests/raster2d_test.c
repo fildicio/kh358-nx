@@ -624,10 +624,43 @@ int main(void)
         make_frame(&f, 1);
         f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
         hd_one(&f, i == 0 ? 64u : (1u << 28) | (2u * 80u - 16u));
+        memset(f.hd + 64, 0xff, 16u * 4u); /* opaque texels, no windows: the element shows */
+        f.desc[KD_FLAGS] &= ~(7u << KDF_WIN_ON_SHIFT);
         n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES,
                              params);
+        if (n >= 0) { /* the fragment's bounds (params 21 / 22): past them a read is 0, never the memory (a GPU fault) */
+            uint32_t shown = 0u, leaked = 0u;
+            for (int q = 0; q < n; ++q) {
+                const int ox = (int)inst[q].sx - (int)KHR2D_BIAS, oy = (int)inst[q].sy - (int)KHR2D_BIAS;
+                for (int ty = 0; ty < 8; ++ty) {
+                    for (int tx = 0; tx < 8; ++tx) {
+                        uint32_t cut[KHR2D_PARAM_WORDS];
+                        if (ox + tx < 0 || ox + tx >= 256 || oy + ty < 0 || oy + ty >= 192 ||
+                            ((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) != KHR2D_PM_ELEMENT) {
+                            continue;
+                        }
+                        shown += khdays_r2d_shade(&inst[q], tx, ty, ox + tx, oy + ty, params, f.desc, f.bg, f.obj, f.bgext,
+                                                  f.objext, f.hd) != 0u;
+                        for (int b = 21; b <= 22; ++b) {
+                            memcpy(cut, params, sizeof(cut));
+                            cut[b] = 0u;
+                            leaked += khdays_r2d_shade(&inst[q], tx, ty, ox + tx, oy + ty, cut, f.desc, f.bg, f.obj,
+                                                       f.bgext, f.objext, f.hd) != 0u;
+                        }
+                    }
+                }
+            }
+            if (shown == 0u || leaked != 0u || params[21] != KHDAYS_DESC_WORDS + KHR2D_EL_AT + f.desc[KD_ELEMENTS] * KE_WORDS ||
+                params[22] != f.hd_words) {
+                printf("raster2d_test: the fragment's read bounds: %u texels shown, %u read past a bound, bounds %u / %u\n",
+                       shown, leaked, params[21], params[22]);
+                n = -1000;
+            }
+        }
         frame_free(&f);
-        if (n < 0) {
+        if (n == -1000) {
+            bad = 1;
+        } else if (n < 0) {
             printf("raster2d_test: a %s element image inside the HD buffer fell back (%d)\n", i == 0 ? "plain" : "rgb16", n);
             bad = 1;
         }

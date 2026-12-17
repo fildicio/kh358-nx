@@ -7,7 +7,7 @@
 #      drawn as plain), the 3D mark (alpha byte) lost, a flip ignored, elements drawn under everything, the left-out
 #      parts drawn, a BLOCKY image read a texel a DS pixel, a layer's direct image drawn, brightness ignored, the windows'
 #      effect bit ignored, every layer a first target, the 5-bit / 8-bit arithmetic swapped, an EVY past 16 drawn, the
-#      master brightness applied to the picture;
+#      master brightness applied to the picture, a read past the fragment's bounds (desc / hd) trusted;
 #  (3) the settings wiring (raster2d appended after hd_3d_once_skin: struct, initializer, parse, ini template, log line);
 #  (4) the GPU wiring, checked textually: cull None, the depth/stencil state zeroed (no depth target), no blend,
 #      no gl_VertexID/gl_InstanceID, the corners from a vertex buffer and the instances from a divisor-1 buffer, the
@@ -31,7 +31,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16; do
+for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -61,6 +61,11 @@ grep -q 'memset(&depth, 0, sizeof(depth))' "$sw/raster2d_deko3d.c" || fail "the 
 grep -q 'dkColorStateSetBlendEnable(&color, 0, false)' "$sw/raster2d_deko3d.c" || fail "the raster's blend is not explicitly off"
 grep -q 'vbufs\[1\] = (DkVtxBufferState){sizeof(KhR2dInstance), 1}' "$sw/raster2d_deko3d.c" || fail "the instances are not a divisor-1 vertex buffer"
 grep -q 'khdays_r2d_build(' "$sw/raster2d_deko3d.c" || fail "the draw does not go through the gate"
+# uam drops the SSBO bounds check: the fragment reads desc and hd only through desc_word / hd_word (a read past a
+# buffer is a GPU page fault on the Switch -- the Moogle shop's)
+[ "$(grep -c 'desc\._m0\[' "$f")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$f")" = 1 ] ||
+    fail "the fragment reads desc or hd outside desc_word / hd_word"
+grep -q 'params\[21\] > inputs\[0\].size / 4u' "$sw/raster2d_deko3d.c" || fail "the draw does not check the description's bound"
 grep -q 'raster2d: %s, %u engine frames drawn, %u fell back' "$c" || fail "the 300-frame log line is missing"
 grep -q 'khdays_raster2d_draw_engine' "$c" || fail "compose2d_deko3d.c does not call the raster"
 grep -q 'r2_done\[e\]' "$c" || fail "the raster's engines are not marked done for the compose"

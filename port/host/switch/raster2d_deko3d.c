@@ -107,6 +107,10 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         ++r2d.fell[-n - 1];
         return 0;
     }
+    if (params[21] > inputs[0].size / 4u) { /* the description bound shorter than the records the gate read */
+        ++r2d.fell[KHR2D_FB_BOUNDS];
+        return 0;
+    }
     memcpy(base + SLICE_AT(engine), params, sizeof(params));
     ++r2d.drawn;
     if (!r2d.first_logged) { /* the hardware's first raster2d frame: what it drew, if the GPU faults right after */

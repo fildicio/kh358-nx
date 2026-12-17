@@ -14,8 +14,9 @@
  * with -fsanitize=address,undefined: tools/tests/raster2d_test.sh does) to prove no write passes the instance room
  * and no read passes a memory.
  * -DR2D_SABOTAGE_PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
- * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED (in raster2d_draw.c) must make it FAIL.
- * An element's image packed in the HD buffer (hd_rgb16 / BC) or past its end must fall back under "hd". */
+ * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED / _RGB16 (in raster2d_draw.c) must make it FAIL.
+ * hd_rgb16-packed element images are drawn (the oracle reads them decoded); a BC one or one past the HD buffer's end
+ * must fall back under "hd". */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,7 @@ typedef struct {
     uint32_t *desc;
     uint8_t *bg, *obj, *bgext, *objext;
     uint32_t *hd; /* the elements' images, NULL when the frame has none */
+    uint32_t *hd_oracle; /* the same decoded (hd_rgb16 images as RGBA8 words) for the oracle, NULL when hd has none packed */
     size_t bg_bytes, obj_bytes, hd_words;
     int engine_b;
 } Frame;
@@ -60,6 +62,7 @@ static void frame_alloc(Frame *f, int engine_b)
     f->bgext = calloc(0x9000, 1);
     f->objext = calloc(0x4800, 1);
     f->hd = NULL;
+    f->hd_oracle = NULL;
     f->hd_words = 0u;
 }
 static void frame_free(Frame *f)
@@ -70,6 +73,7 @@ static void frame_free(Frame *f)
     free(f->bgext);
     free(f->objext);
     free(f->hd);
+    free(f->hd_oracle);
 }
 
 static void fill_biased(uint8_t *mem, size_t n)
@@ -148,7 +152,7 @@ static void make_frame(Frame *f, int engine_b)
  * (k = 1) or BLOCKY k x k blocks of one (k = 2, 3), boxes on whole DS pixels (some off the screen), a random left-out
  * set (map cells, sprites), now and then a KES_PICTURE record or a layer of no kind. `cv' counts the kinds made. */
 typedef struct {
-    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture;
+    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed;
 } ElCover;
 static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
 {
@@ -164,6 +168,7 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
     hd = calloc(64u + 16u * 24u * 24u * 9u, 4);
     f->hd = hd;
     f->hd_words = 64u + 16u * 24u * 24u * 9u;
+    f->hd_oracle = calloc(f->hd_words, 4);
     d[KD_ELEMENTS] = count;
     for (uint32_t e = 0; e < count; ++e) {
         uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
@@ -210,6 +215,20 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
                     hd[words + (v * k + b / k) * iw + u * k + b % k] = t;
                 }
             }
+        }
+        memcpy(f->hd_oracle + nimg * 4u, hd + nimg * 4u, 12u);
+        memcpy(f->hd_oracle + words, hd + words, (size_t)iw * ih * 4u);
+        if (direct && rn(3) == 0u) { /* hd_rgb16: packed two 565 halves a word, the oracle reads them decoded */
+            for (uint32_t j = 0; j < iw * ih; ++j) {
+                const uint32_t c = hd[words + j];
+                const uint32_t r5 = (c >> 3) & 31u, g6 = (c >> 10) & 63u, b5 = (c >> 19) & 31u;
+                const uint32_t h = (r5 << 11) | (g6 << 5) | b5;
+                f->hd_oracle[words + j] = ((r5 << 3) | (r5 >> 2)) | (((g6 << 2) | (g6 >> 4)) << 8) |
+                                          (((b5 << 3) | (b5 >> 2)) << 16) | 0xff000000u;
+                hd[words + j / 2u] = (j & 1u) != 0u ? hd[words + j / 2u] | (h << 16) : h;
+            }
+            hd[nimg * 4u] = (words << 1) | (1u << 28);
+            ++cv->packed;
         }
         words += iw * ih;
         ++nimg;
@@ -276,7 +295,8 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     uint32_t params[KHR2D_PARAM_WORDS], cparams[32];
     const uint32_t W = 256u * scale, H = 192u * scale;
     uint8_t *want = malloc((size_t)W * H * 4u), *got = malloc((size_t)W * H * 4u);
-    khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, f->hd, NULL};
+    khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, f->hd_oracle != NULL ? f->hd_oracle : f->hd,
+                                      NULL};
     int n, bad = 0;
     memset(cparams, 0, sizeof(cparams));
     cparams[0] = scale;
@@ -362,8 +382,8 @@ static void m_el_order(Frame *f)
     memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
     r[KE_WORDS + KE_SLOT] = KES_SPRITES | 1u; /* a lower priority number after a higher: the compose's first-record pick differs */
 }
-/* an element whose image the HD table holds packed (hd_rgb16: the format in the first word's top bits) or past the
- * buffer's end: the fragment would read it raw, far outside the buffer (the Moogle shop's GPU page fault) */
+/* an element whose image the HD table holds BC-packed (hd_bc: format 2 in the first word's top bits) or past the
+ * buffer's end, plain or hd_rgb16-packed (format 1, slots): the fragment would read far outside the buffer */
 static void hd_one(Frame *f, uint32_t first)
 {
     one_element(f, KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
@@ -373,8 +393,9 @@ static void hd_one(Frame *f, uint32_t first)
     f->hd[1] = 4u;
     f->hd[2] = 4u;
 }
-static void m_el_packed(Frame *f) { hd_one(f, (1u << 28) | 64u); }
+static void m_el_packed(Frame *f) { hd_one(f, (2u << 28) | 64u); }
 static void m_el_past_end(Frame *f) { hd_one(f, 65u); }
+static void m_el_rgb16_past_end(Frame *f) { hd_one(f, (1u << 28) | (2u * 80u - 15u)); }
 static void m_el_many(Frame *f) { f->desc[KD_ELEMENTS] = KHR2D_MAX_ELEMENTS + 1u; }
 static void m_leftout_range(Frame *f)
 {
@@ -539,10 +560,10 @@ int main(void)
             frame_free(&f);
         }
         if (!bad && (el_drawn < el_frames / 4u || cv.layer_el < 100u || cv.sprite_el < 100u || cv.blocky < 40u ||
-                     cv.direct < 40u || cv.leftout < 100u || cv.picture < 5u)) {
+                     cv.direct < 40u || cv.leftout < 100u || cv.picture < 5u || cv.packed < 40u)) {
             printf("raster2d_test: too few element frames drew (%u of %u) or too little covered: layer %u sprite %u blocky %u "
-                   "direct %u left-out %u picture %u\n",
-                   el_drawn, el_frames, cv.layer_el, cv.sprite_el, cv.blocky, cv.direct, cv.leftout, cv.picture);
+                   "direct %u left-out %u picture %u packed %u\n",
+                   el_drawn, el_frames, cv.layer_el, cv.sprite_el, cv.blocky, cv.direct, cv.leftout, cv.picture, cv.packed);
             bad = 1;
         }
     }
@@ -552,6 +573,9 @@ int main(void)
         ElCover cv;
         memset(&cv, 0, sizeof(cv));
         make_element_frame(&f, i & 1, &cv);
+        free(f.hd); /* the decoded images: this case writes texels by their plain index */
+        f.hd = f.hd_oracle;
+        f.hd_oracle = NULL;
         f.desc[KD_FLAGS] |= 0xfu << KDF_BG_ON_SHIFT;
         f.desc[KD_ELEMENTS] = 1u;
         f.desc[KD_LEFT_OUT] = 0u;
@@ -589,21 +613,22 @@ int main(void)
     bad |= refusal("semi element", m_el_semi, KHR2D_FB_EFFECT);
     bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);
     bad |= refusal("too many elements", m_el_many, KHR2D_FB_BOUNDS);
-    bad |= refusal("packed element image", m_el_packed, KHR2D_FB_HD);
+    bad |= refusal("BC element image", m_el_packed, KHR2D_FB_HD);
     bad |= refusal("element image past the HD buffer", m_el_past_end, KHR2D_FB_HD);
-    { /* the same element with a plain image ending exactly at the buffer's end still draws (the bound is not off by one) */
+    bad |= refusal("hd_rgb16 element image past the HD buffer", m_el_rgb16_past_end, KHR2D_FB_HD);
+    for (int i = 0; i < 2; ++i) { /* plain and hd_rgb16 images ending exactly at the buffer's end still draw (no off by one) */
         Frame f;
         static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
         uint32_t params[KHR2D_PARAM_WORDS];
         int n;
         make_frame(&f, 1);
         f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
-        hd_one(&f, 64u);
+        hd_one(&f, i == 0 ? 64u : (1u << 28) | (2u * 80u - 16u));
         n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES,
                              params);
         frame_free(&f);
         if (n < 0) {
-            printf("raster2d_test: a plain element image inside the HD buffer fell back (%d)\n", n);
+            printf("raster2d_test: a %s element image inside the HD buffer fell back (%d)\n", i == 0 ? "plain" : "rgb16", n);
             bad = 1;
         }
     }

@@ -118,6 +118,20 @@ uint pal16(uint i)
     return (desc._m0[R.a.z + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu;
 }
 
+/* an element's texel at `slot': the compose's nx_texel (gen-switch-compute.py's word form) -- format 0 the word itself,
+ * hd_rgb16's format 1 two RGB565 halves a word, opaque; the gate refuses any other format */
+uint hd_texel(uint slot)
+{
+    if ((slot >> 28) == 0u) {
+        return hd._m0[slot];
+    }
+    const uint h = (hd._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    const uint r = (h >> 11u) & 31u;
+    const uint g = (h >> 5u) & 63u;
+    const uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
 /* an element's piece: the record's box clips it, the image's texel is k texels a DS pixel in (a BLOCKY image's block) */
 void element_piece(uint flags)
 {
@@ -129,7 +143,7 @@ void element_piece(uint flags)
         discard;
     }
     const uint slot = desc._m0[rec];
-    const uint t = hd._m0[hd._m0[desc._m0[rec + 5u] * 4u] + uint(rel.y) * k * desc._m0[rec + 6u] + uint(rel.x) * k];
+    const uint t = hd_texel(hd._m0[desc._m0[rec + 5u] * 4u] + uint(rel.y) * k * desc._m0[rec + 6u] + uint(rel.x) * k);
     const bool sprites = (flags & 8u) != 0u;
     if ((slot & 8u) != 0u) {
         if ((t >> 24) < 128u) {

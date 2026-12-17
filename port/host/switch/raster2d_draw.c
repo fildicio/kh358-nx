@@ -111,21 +111,44 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
     return EL_DRAW;
 }
 
-/* an element's texels must be plain words inside the HD buffer: the fragment reads hd[first + ...] raw, so a packed
- * image (hd_rgb16 / BC: the format in the first word's top 4 bits, hd_deko3d.c's write_entry, which the compose's
- * nx_texel decodes) or one past the buffer's end reads far outside it -- a GPU page fault, not a wrong colour */
-static int image_plain(const uint32_t *r, const uint32_t *hd, size_t hd_words)
+/* an element's texel at `slot' (its entry's first slot + the texel's index): the compose's nx_texel
+ * (gen-switch-compute.py's word form). Format 0 (bits 28-31) is the word itself; hd_rgb16's format 1 two RGB565
+ * halves a word from slot / 2, expanded (c << 3) | (c >> 2) a channel, opaque. */
+static uint32_t hd_texel(const uint32_t *hd, uint32_t slot)
 {
-    const uint64_t at = (uint64_t)r[KE_IMAGE] * 4u;
+    uint32_t h, r, g, b;
+    if ((slot >> 28) == 0u) {
+        return hd[slot];
+    }
+    h = (hd[(slot & 0x0fffffffu) >> 1] >> ((slot & 1u) << 4)) & 0xffffu;
+    r = (h >> 11) & 31u;
+    g = (h >> 5) & 63u;
+    b = h & 31u;
+#ifdef R2D_SABOTAGE_RGB16 /* the sabotage: the 565 channels widened without their low bits */
+    return (r << 3) | ((g << 2) << 8) | ((b << 3) << 16) | 0xff000000u;
+#endif
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 0xff000000u;
+}
+
+/* an element's texels must all be inside the HD buffer in a format hd_texel reads: the fragment trusts the entry, so a
+ * BC image (formats 2 / 3: hd_deko3d.c's write_entry; nx_texel cannot read it either) or one past the buffer's end
+ * reads far outside it -- a GPU page fault, not a wrong colour (the Moogle shop's, when format 1 was read raw too) */
+static int image_readable(const uint32_t *r, const uint32_t *hd, size_t hd_words)
+{
+    const uint64_t at = (uint64_t)r[KE_IMAGE] * 4u, n = (uint64_t)r[KE_IW] * r[KE_IH];
     uint64_t first;
-#ifdef R2D_SABOTAGE_PACKED /* the sabotage: the HD entry trusted as it is (the Moogle shop's page fault) */
+#ifdef R2D_SABOTAGE_PACKED /* the sabotage: the HD entry trusted as it is */
     return 1;
 #endif
-    if (hd == NULL || at + 3u >= hd_words) {
+    if (hd == NULL || at + 3u >= hd_words || n == 0u) {
         return 0;
     }
     first = hd[at];
-    return (first >> 28) == 0u && first + (uint64_t)r[KE_IW] * r[KE_IH] <= hd_words;
+    if ((first >> 28) == 0u) {
+        return first + n <= hd_words;
+    }
+    first &= 0x0fffffffu;
+    return (hd[at] >> 28) == 1u && first + n <= 0x10000000u && (first + n - 1u) >> 1 < hd_words;
 }
 
 /* the tile offset (a multiple of 8) of a box's first piece that touches the screen */
@@ -294,7 +317,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
             }
             sprite_prio = r[KE_SLOT] & KES_NUMBER_MASK;
         }
-        unplain |= cls == EL_DRAW && !image_plain(r, hd, hd_words);
+        unplain |= cls == EL_DRAW && !image_readable(r, hd, hd_words);
     }
     if (unplain != 0u) { /* after the loop: an elements / effect refusal keeps its own reason */
         return FAIL(KHR2D_FB_HD);
@@ -548,9 +571,9 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
     }
 #ifdef R2D_SABOTAGE_ELTEXEL /* the sabotage: a BLOCKY image read a texel a DS pixel */
     (void)k;
-    t = hd[hd[r[KE_IMAGE] * 4u] + ry * r[KE_IW] + rx];
+    t = hd_texel(hd, hd[r[KE_IMAGE] * 4u] + ry * r[KE_IW] + rx);
 #else
-    t = hd[hd[r[KE_IMAGE] * 4u] + ry * k * r[KE_IW] + rx * k];
+    t = hd_texel(hd, hd[r[KE_IMAGE] * 4u] + ry * k * r[KE_IW] + rx * k);
 #endif
     if ((r[KE_SLOT] & KES_DIRECT) != 0u) {
 #ifdef R2D_SABOTAGE_DIRECT

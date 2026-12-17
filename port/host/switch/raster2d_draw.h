@@ -88,7 +88,7 @@ enum KhR2dReason {
     KHR2D_FB_EFFECT,   /* a blend, a semi-transparent sprite or element, an EVY past 16 */
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
-    KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image packed or past the HD buffer */
+    KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image BC-packed or past the HD buffer */
     KHR2D_FB_BOUNDS,   /* the memory, the records or the instance room is too small for what the frame names */
     KHR2D_FB_KINDS
 };
@@ -108,7 +108,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the fragment is discarded. Else the byte-colour word the
  * fragment writes: R | G << 8 | B << 16 | 1 << 24 (the split form's alpha byte of a shown pixel). `pal' the
  * description's palette words (KHDAYS_DESC_WORDS in), `bgext' / `objext' the extended palettes, `hd' the HD buffer the
- * elements' images sit in (gpu_hd.c's layout: the first texel's index at image * 4). */
+ * elements' images sit in (gpu_hd.c's layout: the first texel's slot at image * 4, hd_rgb16's format 1 decoded). */
 uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
                           const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
                           const uint8_t *objext, const uint32_t *hd);

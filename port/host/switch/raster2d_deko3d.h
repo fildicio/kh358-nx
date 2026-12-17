@@ -22,5 +22,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
 
 /* The window's counters (the 300-frame line): engine frames drawn, and those that fell back, per reason. Reset by reading. */
 void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS]);
+/* The "engine" fall backs by cause (a frame counts once under each cause it has). Reset by reading. */
+void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS]);
 
 #endif

@@ -11,6 +11,24 @@ const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS] = {"engine", "elements"
 
 #define FAIL(r) (-((int)(r) + 1))
 
+const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS] = {"3d", "not split", "display", "blank", "wide"};
+
+uint32_t khdays_r2d_engine_causes(const uint32_t *desc)
+{
+    const uint32_t flags = desc[KD_FLAGS];
+    uint32_t c = 0u;
+#ifdef R2D_SABOTAGE_CAUSES /* the sabotage: a 3D engine is counted as not split (the census would blame the wrong cause) */
+    c |= (flags & KDF_BG0_IS_3D) != 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
+#else
+    c |= (flags & KDF_BG0_IS_3D) != 0u ? 1u << KHR2D_EC_3D : 0u;
+#endif
+    c |= (flags & KDF_SPLIT) == 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
+    c |= (flags & KDF_DISPLAY_MASK) != 1u ? 1u << KHR2D_EC_DISPLAY : 0u;
+    c |= (flags & KDF_FORCED_BLANK) != 0u ? 1u << KHR2D_EC_BLANK : 0u;
+    c |= desc[KD_WIDE] != 0u ? 1u << KHR2D_EC_WIDE : 0u;
+    return c;
+}
+
 static uint32_t rd32(const uint8_t *p)
 {
     uint32_t v;
@@ -251,8 +269,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     uint32_t order[4], prio_of[4], shown = 0u, tiles = 0u;
     int p, i;
 
-    if ((flags & KDF_SPLIT) == 0u || (flags & KDF_DISPLAY_MASK) != 1u || (flags & KDF_FORCED_BLANK) != 0u ||
-        (flags & KDF_BG0_IS_3D) != 0u || desc[KD_WIDE] != 0u) {
+    if (khdays_r2d_engine_causes(desc) != 0u) {
         return FAIL(KHR2D_FB_ENGINE);
     }
     if (count > KHR2D_MAX_ELEMENTS) {

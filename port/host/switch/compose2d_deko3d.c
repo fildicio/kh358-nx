@@ -5403,6 +5403,14 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             r2d_n[1] != 0u ? r2d_ms[1] / (double)r2d_n[1] : 0.0, r2d_n[1],
                             r2d_n[0] != 0u ? r2d_ms[0] / (double)r2d_n[0] : 0.0, r2d_n[0]);
                 r2d_state_fell = 0u;
+                {
+                    uint32_t ec[KHR2D_EC_KINDS];
+                    khdays_raster2d_engine_causes(ec);
+                    log_present("raster2d: engine causes: %s %u, %s %u, %s %u, %s %u, %s %u",
+                                khdays_r2d_engine_cause_name[0], ec[0], khdays_r2d_engine_cause_name[1], ec[1],
+                                khdays_r2d_engine_cause_name[2], ec[2], khdays_r2d_engine_cause_name[3], ec[3],
+                                khdays_r2d_engine_cause_name[4], ec[4]);
+                }
                 r2d_ms[0] = r2d_ms[1] = 0.0;
                 r2d_n[0] = r2d_n[1] = 0u;
             }

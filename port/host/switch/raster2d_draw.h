@@ -112,6 +112,19 @@ enum KhR2dReason {
 _Static_assert(KHR2D_FB_KINDS == 7u, "the 300-frame log line prints seven reasons");
 extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 
+/* The "engine" reason's causes, one bit each (step 5's census: which of them the real frames hit). */
+enum KhR2dEngineCause {
+    KHR2D_EC_3D = 0, /* BG0 is the 3D (3D and 2D on one screen) */
+    KHR2D_EC_NOSPLIT,
+    KHR2D_EC_DISPLAY, /* not the layers' display mode */
+    KHR2D_EC_BLANK,   /* forced blank */
+    KHR2D_EC_WIDE,
+    KHR2D_EC_KINDS
+};
+extern const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS];
+/* The causes `desc' has (bit KHR2D_EC_*); 0 when the engine itself is drawable. The gate's own test. */
+uint32_t khdays_r2d_engine_causes(const uint32_t *desc);
+
 /* Builds the engine's quads into `out' (room for `cap'), and the shader's `params' (KHR2D_PARAM_WORDS words).
  * `desc' is the engine's description words as the compose reads them; `bg' / `obj' the engine's layer and sprite
  * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long); `hd' the HD buffer's CPU view (hd_words

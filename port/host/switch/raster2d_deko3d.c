@@ -45,7 +45,7 @@ static struct {
     int first_logged;
     DkMemBlock code, heap;
     DkShader comp;
-    uint32_t drawn, fell[KHR2D_FB_KINDS];
+    uint32_t drawn, fell[KHR2D_FB_KINDS], causes[KHR2D_EC_KINDS];
 } r2d;
 
 /* CPU-cached staging, the engines one after the other */
@@ -93,6 +93,12 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
                          KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
         ++r2d.fell[-n - 1];
+        if (-n - 1 == KHR2D_FB_ENGINE) {
+            const uint32_t c = khdays_r2d_engine_causes(desc);
+            for (int k = 0; k < KHR2D_EC_KINDS; ++k) {
+                r2d.causes[k] += (c >> k) & 1u;
+            }
+        }
         return 0;
     }
     if (page[21] > inputs[0].size / 4u) { /* the description bound shorter than the records the gate read */
@@ -150,4 +156,10 @@ void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS])
     memcpy(fell, r2d.fell, sizeof(r2d.fell));
     r2d.drawn = 0u;
     memset(r2d.fell, 0, sizeof(r2d.fell));
+}
+
+void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS])
+{
+    memcpy(causes, r2d.causes, sizeof(r2d.causes));
+    memset(r2d.causes, 0, sizeof(r2d.causes));
 }

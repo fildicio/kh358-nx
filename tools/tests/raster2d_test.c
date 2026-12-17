@@ -17,6 +17,7 @@
  * walks its cell's list from the last entry, the first one that shows a texel winning (model_binned). That picture must equal
  * the back-to-front one on every scene, and on frames padded with overlapping records at random places, partly off every edge.
  * -DR2D_SABOTAGE_BINLAST (in raster2d_draw.c: a straddling record loses its last cells) / _BINORDER (the walk goes first to last)
+ * -DR2D_SABOTAGE_CAUSES (in raster2d_draw.c: a 3D engine is counted as not split)
  * / _PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
  * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED / _RGB16 (in raster2d_draw.c) must make it FAIL.
  * hd_rgb16-packed element images are drawn (the oracle reads them decoded); a BC one or one past the HD buffer's end
@@ -412,6 +413,26 @@ static int refusal(const char *name, void (*mutate)(Frame *), enum KhR2dReason r
     }
     return 0;
 }
+/* step 5's census: the engine refusal's cause is the one the mutation made (and only it) */
+static int engine_cause(const char *name, void (*mutate)(Frame *), enum KhR2dEngineCause cause)
+{
+    Frame f;
+    uint32_t c;
+    make_frame(&f, 1);
+    if (khdays_r2d_engine_causes(f.desc) != 0u) {
+        printf("raster2d_test: %s: the plain frame already has engine causes 0x%x\n", name, khdays_r2d_engine_causes(f.desc));
+        frame_free(&f);
+        return 1;
+    }
+    mutate(&f);
+    c = khdays_r2d_engine_causes(f.desc);
+    frame_free(&f);
+    if (c != 1u << cause) {
+        printf("raster2d_test: %s: expected the engine cause '%s', got 0x%x\n", name, khdays_r2d_engine_cause_name[cause], c);
+        return 1;
+    }
+    return 0;
+}
 static void m_effect(Frame *f) { f->desc[KD_BLEND] |= 1u << 16; }
 static void m_evy(Frame *f) { f->desc[KD_BLEND] |= 3u << 16; f->desc[KD_COEF] = 17u << 16; }
 static void m_affine(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_AFFINE | (f->desc[KD_LAYERS + KDL_KIND] & ~0xffu); }
@@ -765,6 +786,11 @@ int main(void)
     bad |= refusal("forced blank", m_blank, KHR2D_FB_ENGINE);
     bad |= refusal("vram display", m_vram, KHR2D_FB_ENGINE);
     bad |= refusal("wide", m_wide, KHR2D_FB_ENGINE);
+    bad |= engine_cause("3D engine", m_3d, KHR2D_EC_3D);
+    bad |= engine_cause("not split", m_nosplit, KHR2D_EC_NOSPLIT);
+    bad |= engine_cause("forced blank", m_blank, KHR2D_EC_BLANK);
+    bad |= engine_cause("vram display", m_vram, KHR2D_EC_DISPLAY);
+    bad |= engine_cause("wide", m_wide, KHR2D_EC_WIDE);
     bad |= refusal("mode-1 sprite", m_semi, KHR2D_FB_SPRITE);
     bad |= refusal("sprite window", m_objwin, KHR2D_FB_SPRITE);
     bad |= refusal("rotscale sprite", m_rotscale, KHR2D_FB_SPRITE);

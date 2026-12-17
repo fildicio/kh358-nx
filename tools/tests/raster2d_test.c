@@ -7,12 +7,14 @@
  * picture pass reads: 0 where only the 3D shows through, 1 where the 2D is opaque) included.
  * Elements (the port's own images, port/gfx/elements.h) are drawn in their slots with KD_LEFT_OUT honoured: indexed
  * images in layer and sprite slots, direct images in sprite slots, BLOCKY images of k texels a DS pixel.
- * Frames the gate refuses (blend effect, affine, mosaic, mode-1/2 sprites, unmatched elements, 3D, HD tiles) must be counted
+ * Brighter / darker (effects 2 and 3, EVY up to 16) are drawn by the fragment: random first targets, windows' effect
+ * bit, 5-bit and KDF_FINE arithmetic, elements, and a KD_MASTER set (the one-screen pass applies it, never the picture).
+ * Frames the gate refuses (blend effect, EVY past 16, affine, mosaic, mode-1/2 sprites, unmatched elements, 3D, HD tiles) must be counted
  * under their own reason and are never drawn. A fuzz over hostile descriptions runs with exact-size memories (build
  * with -fsanitize=address,undefined: tools/tests/raster2d_test.sh does) to prove no write passes the instance room
  * and no read passes a memory.
  * -DR2D_SABOTAGE_PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
- * _ELTEXEL / _DIRECT (in raster2d_draw.c) must make it FAIL. */
+ * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER (in raster2d_draw.c) must make it FAIL. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -325,7 +327,7 @@ static int refusal(const char *name, void (*mutate)(Frame *), enum KhR2dReason r
     return 0;
 }
 static void m_effect(Frame *f) { f->desc[KD_BLEND] |= 1u << 16; }
-static void m_effect_bright(Frame *f) { f->desc[KD_BLEND] |= 2u << 16; }
+static void m_evy(Frame *f) { f->desc[KD_BLEND] |= 3u << 16; f->desc[KD_COEF] = 17u << 16; }
 static void m_affine(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_AFFINE | (f->desc[KD_LAYERS + KDL_KIND] & ~0xffu); }
 static void m_bitmap(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_BITMAP256; }
 static void m_mosaic(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] |= KDL_MOSAIC; }
@@ -559,7 +561,7 @@ int main(void)
     }
     /* 3: the gate's refusals, each under its own reason */
     bad |= refusal("blend", m_effect, KHR2D_FB_EFFECT);
-    bad |= refusal("brighten", m_effect_bright, KHR2D_FB_EFFECT);
+    bad |= refusal("EVY past 16", m_evy, KHR2D_FB_EFFECT);
     bad |= refusal("affine", m_affine, KHR2D_FB_LAYER);
     bad |= refusal("bitmap", m_bitmap, KHR2D_FB_LAYER);
     bad |= refusal("mosaic", m_mosaic, KHR2D_FB_LAYER);
@@ -582,14 +584,51 @@ int main(void)
     bad |= refusal("box != size", m_bigbox, KHR2D_FB_SPRITE);
     bad |= refusal("HD layer tile", m_hd_bg, KHR2D_FB_HD);
     bad |= refusal("HD sprite tile", m_hd_obj, KHR2D_FB_HD);
-    /* 4: frames with an effect that the plain gate would draw wrong: the sabotaged gate accepts them, the oracle blends */
+    /* 4: blend frames (effect 1): the gate falls back; the sabotaged one draws them without the blend, the oracle blends */
     for (int i = 0; i < 12 && !bad; ++i) {
         Frame f;
         make_frame(&f, i & 1);
-        f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((1u + (uint32_t)(i % 3)) << 16) | 0x3f3fu;
+        f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (1u << 16) | 0x3f3fu;
         f.desc[KD_COEF] = 8u | (8u << 8) | (6u << 16);
-        bad |= run_frame(&f, 1, &t, 0); /* may fall back (EFFECT); if it draws it must match */
+        bad |= run_frame(&f, 1, &t, 0);
         frame_free(&f);
+    }
+    /* 5: brighter / darker, drawn: random first targets and windows, both arithmetics, EVY 0..16 (and past it, which
+     * the gate refuses; the sabotage draws it), a KD_MASTER that must not show in the picture, elements too */
+    {
+        uint32_t fx_drawn = 0u, fx_master = 0u, fx_fine5 = 0u, fx_el = 0u;
+        for (int i = 0; i < 150 && !bad; ++i) {
+            Frame f;
+            ElCover cv;
+            const uint32_t before = t.drawn, effect = 2u + (uint32_t)(i & 1);
+            memset(&cv, 0, sizeof(cv));
+            if (i % 3 == 2) {
+                make_element_frame(&f, (i >> 1) & 1, &cv);
+            } else {
+                make_frame(&f, (i >> 1) & 1);
+            }
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (effect << 16);
+            f.desc[KD_COEF] = rn(5) == 0u ? rn(32) << 16 : rn(17) << 16;
+            if (i % 4 != 0) {
+                f.desc[KD_FLAGS] |= KDF_FINE;
+            } else {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            }
+            if (i % 5 == 0) {
+                f.desc[KD_MASTER] = ((1u + (uint32_t)(i / 5 & 1)) << 14) | (1u + rn(16));
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            fx_drawn += t.drawn - before;
+            fx_master += i % 5 == 0 && t.drawn != before;
+            fx_fine5 += (f.desc[KD_FLAGS] & KDF_FINE) == 0u && t.drawn != before;
+            fx_el += i % 3 == 2 && t.drawn != before;
+            frame_free(&f);
+        }
+        if (!bad && (fx_drawn < 90u || fx_master < 10u || fx_fine5 < 15u || fx_el < 10u)) {
+            printf("raster2d_test: too few effect frames drew: %u of 150, master %u, 5-bit %u, elements %u\n", fx_drawn,
+                   fx_master, fx_fine5, fx_el);
+            bad = 1;
+        }
     }
     bad |= fuzz(150);
     if (!bad && t.fell[KHR2D_FB_EFFECT] == 0u) {

@@ -205,8 +205,15 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     if (count > KHR2D_MAX_ELEMENTS) {
         return FAIL(KHR2D_FB_BOUNDS);
     }
-#ifndef R2D_SABOTAGE_BLEND /* the sabotage: a colour effect drawn as if there were none (the blend factor lost) */
-    if (((desc[KD_BLEND] >> 16) & 3u) != 0u) {
+    /* brighten / darken are per-pixel (the fragment); a blend needs the pixel under it (kd_blend's 5-bit floor), which
+     * fixed-function blending cannot give: refused. An EVY past 16 is the compose's own carry between channels. */
+#ifndef R2D_SABOTAGE_BLEND /* the sabotage: a blend drawn as if there were none (the blend factor lost) */
+    if (((desc[KD_BLEND] >> 16) & 3u) == 1u) {
+        return FAIL(KHR2D_FB_EFFECT);
+    }
+#endif
+#ifndef R2D_SABOTAGE_EVY /* the sabotage: an EVY the DS clamps to 16 drawn by the compose's overflowing arithmetic */
+    if (((desc[KD_BLEND] >> 16) & 3u) >= 2u && ((desc[KD_COEF] >> 16) & 31u) > 16u) {
         return FAIL(KHR2D_FB_EFFECT);
     }
 #endif
@@ -425,6 +432,15 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     for (i = 0; i < 12; ++i) {
         params[8 + i] = desc[KD_WINY + (uint32_t)i];
     }
+    /* the brightness effect (0 when there is none): first targets, the effect, EVY, and which arithmetic (KDF_FINE) */
+    params[20] = 0u;
+    params[21] = params[22] = params[23] = 0u;
+#ifndef R2D_SABOTAGE_BRIGHT /* the sabotage: brighten / darken ignored */
+    if (((desc[KD_BLEND] >> 16) & 3u) >= 2u) {
+        params[20] = (desc[KD_BLEND] & 0x3fu) | (((desc[KD_BLEND] >> 16) & 3u) << 8) | (((desc[KD_COEF] >> 16) & 31u) << 16) |
+                     ((flags & KDF_FINE) != 0u ? 1u << 24 : 0u);
+    }
+#endif
     return (int)n;
 }
 
@@ -449,16 +465,54 @@ static uint32_t win_x(uint32_t win, int x)
 #define R2D_ALPHA (1u << 24)
 #endif
 
-/* BGR555 as the fragment writes it (kd_fine) */
-static uint32_t pack555(uint32_t col)
+/* kd_brighten / kd_darken on one channel: `top' is its full value (31, or 255 in the fine arithmetic) */
+static uint32_t lift(uint32_t v, uint32_t top, uint32_t fx)
 {
-    const uint32_t r = col & 31u, g = (col >> 5) & 31u, b = (col >> 10) & 31u;
-    return ((r << 3) | (r >> 2)) | ((((g << 3) | (g >> 2))) << 8) | ((((b << 3) | (b >> 2))) << 16) | R2D_ALPHA;
+    const uint32_t evy = (fx >> 16) & 31u;
+    return ((fx >> 8) & 3u) == 2u ? v + (((top - v) * evy) >> 4) : v - ((v * evy) >> 4);
+}
+
+/* the effect word that applies to a pixel of `layer' under the window mask `mask', else 0: the layer is a first
+ * target and the window lets the effects show (kd_compose's `mask & 0x20' and `blendw & (1 << layer0)') */
+static uint32_t effect_of(const uint32_t params[KHR2D_PARAM_WORDS], uint32_t mask, uint32_t layer)
+{
+    const uint32_t w = params[20];
+#ifdef R2D_SABOTAGE_EFFWIN /* the sabotage: the windows' effect bit ignored */
+    mask |= 0x20u;
+#endif
+#ifdef R2D_SABOTAGE_EFFTARGET /* the sabotage: every layer a first target */
+    layer = 0u;
+    return ((w >> 8) & 3u) != 0u && ((mask >> 5) & 1u) != 0u ? w | 1u : 0u;
+#endif
+    return ((w >> 8) & 3u) != 0u && ((mask >> 5) & 1u) != 0u && ((w >> layer) & 1u) != 0u ? w : 0u;
+}
+
+/* BGR555 as the fragment writes it (kd_fine), brightened first on 5 bits, or after it on 8 (KDF_FINE) */
+static uint32_t pack555(uint32_t col, uint32_t fx)
+{
+#ifdef R2D_SABOTAGE_FINE5 /* the sabotage: the 5-bit and the 8-bit arithmetic swapped */
+    const uint32_t fine = fx != 0u && (fx >> 24) == 0u;
+#else
+    const uint32_t fine = fx != 0u && (fx >> 24) != 0u;
+#endif
+    uint32_t out = R2D_ALPHA, n;
+    for (n = 0u; n < 3u; ++n) {
+        uint32_t v = (col >> (5u * n)) & 31u;
+        if (fx != 0u && !fine) {
+            v = lift(v, 31u, fx);
+        }
+        v = (v << 3) | (v >> 2);
+        if (fine) {
+            v = lift(v, 255u, fx);
+        }
+        out |= v << (8u * n);
+    }
+    return out;
 }
 
 /* an element quad's texel (kd_element_texel's, then kd_element_layer_walk's / kd_element_sprites' colour for it) */
 static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uint32_t params[KHR2D_PARAM_WORDS],
-                              const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd)
+                              const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd, uint32_t fx)
 {
     const uint32_t f = in->flags, k = f >> KHR2D_EL_K_SHIFT;
     const uint32_t *r = desc + params[2] + KHR2D_EL_AT + ((f >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS;
@@ -485,6 +539,11 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
 #endif
             return 0u;
         }
+        if (fx != 0u) { /* a direct colour is 8 bits, in KDF_FINE only (the gate) */
+            for (i = 0u; i < 24u; i += 8u) {
+                t = (t & ~(255u << i)) | (lift((t >> i) & 255u, 255u, fx) << i);
+            }
+        }
         return (t & 0xffffffu) | R2D_ALPHA;
     }
     if ((t & KET_OPAQUE) == 0u) {
@@ -493,15 +552,15 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
     if (!sprites && (t & KET_EXTENDED) != 0u && ((f >> KHR2D_EL_EXT_SHIFT) & 7u) != 0u) {
         const uint32_t a = ((((f >> KHR2D_EL_EXT_SHIFT) & 7u) - 1u) * 0x2000u + ((t >> KET_EXT_PAL_SHIFT) & 15u) * 512u +
                             (t & 0xffu) * 2u) & 0x7ffeu;
-        return pack555(((uint32_t)bgext[a] | ((uint32_t)bgext[a + 1u] << 8)) & 0x7fffu);
+        return pack555(((uint32_t)bgext[a] | ((uint32_t)bgext[a + 1u] << 8)) & 0x7fffu, fx);
     }
     i = (sprites ? 256u : 0u) + (t & 0xffu);
-    return pack555((desc[params[2] + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu);
+    return pack555((desc[params[2] + (i >> 1)] >> ((i & 1u) * 16u)) & 0x7fffu, fx);
 }
 
-uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
-                          const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
-                          const uint8_t *objext, const uint32_t *hd)
+static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
+                       const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
+                       const uint8_t *objext, const uint32_t *hd)
 {
     const uint32_t f = in->flags, windows = params[3];
     const uint8_t *const mem = (f & KHR2D_F_OBJ) != 0u ? obj : bg;
@@ -513,12 +572,12 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
 #endif
     const uint32_t py = (f & KHR2D_F_VFLIP) != 0u ? 7u - (uint32_t)ty : (uint32_t)ty;
     const uint32_t pm = (f >> KHR2D_PM_SHIFT) & 3u, param = f >> KHR2D_PARAM_SHIFT;
-    uint32_t index, col, a;
+    uint32_t index, col, a, mask = 0x3fu, fx;
     if (tx < 0 || tx > 7 || ty < 0 || ty > 7 || dot_y < 0 || dot_y > 191) {
         return 0u;
     }
     if (windows != 0u) {
-        uint32_t mask = params[5] & 0x3fu;
+        mask = params[5] & 0x3fu;
         if ((windows & 2u) != 0u && ((params[8 + 6 + (uint32_t)dot_y / 32u] >> ((uint32_t)dot_y & 31u)) & 1u) != 0u &&
             win_x(params[7], dot_x) != 0u) {
             mask = (params[4] >> 8) & 0x3fu;
@@ -531,8 +590,9 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
             return 0u;
         }
     }
+    fx = effect_of(params, mask, (f >> KHR2D_LAYER_SHIFT) & 7u);
     if (pm == KHR2D_PM_ELEMENT) {
-        return shade_element(in, tx, ty, params, desc, bgext, hd);
+        return shade_element(in, tx, ty, params, desc, bgext, hd, fx);
     }
     if ((f & KHR2D_F_256) != 0u) {
         index = mem[(in->at + py * 8u + px) & mmask];
@@ -553,5 +613,24 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
         const uint32_t i = param + index;
         col = (desc[params[2] + (i >> 1)] >> ((i & 1u) * 16u)) & 0xffffu;
     }
-    return pack555(col & 0x7fffu);
+    return pack555(col & 0x7fffu, fx);
+}
+
+uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
+                          const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
+                          const uint8_t *objext, const uint32_t *hd)
+{
+    uint32_t c = shade_dot(in, tx, ty, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd);
+#ifdef R2D_SABOTAGE_MASTER /* the sabotage: KD_MASTER applied here (the screen pass applies it, never the 2D picture) */
+    if (c != 0u) {
+        const uint32_t m = desc[KD_MASTER], factor = m & 31u;
+        uint32_t n;
+        for (n = 0u; n < 24u; n += 8u) {
+            uint32_t v = (c >> n) & 255u;
+            v = ((m >> 14) & 3u) == 1u ? v + (255u - v) * factor / 16u : ((m >> 14) & 3u) == 2u ? v - v * factor / 16u : v;
+            c = (c & ~(255u << n)) | ((v & 255u) << n);
+        }
+    }
+#endif
+    return c;
 }

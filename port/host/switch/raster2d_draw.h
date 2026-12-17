@@ -13,8 +13,12 @@
  *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on
  *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a layer's slot
  *    (its alpha blends), a fractional place, a finer image and a semi-transparent one refuse the frame;
- *  - no colour effect (BLDCNT's mode 0; blend / brighten / darken need kd_blend's 5-bit saturating arithmetic, which
- *    fixed-function blending is not) and no semi-transparent sprite (the same blend);
+ *  - brighter / darker (BLDCNT's effect 2 / 3, EVY up to 16) are drawn: a pixel of a first-target layer, where the
+ *    window lets the effects show (the mask's bit 5), is lifted by the fragment itself (kd_brighten / kd_darken: on 5 bits,
+ *    then kd_fine, or on 8 bits with KDF_FINE). The backdrop is never in this picture (kd_split gives 0 there), and the
+ *    MASTER brightness is not either: the one-screen pass applies it (kd_split: "no master brightness"). A blend (effect 1),
+ *    a semi-transparent sprite or element need kd_blend's 5-bit saturating arithmetic of the pixel UNDER them, which
+ *    fixed-function blending is not and a read of the target would need a barrier a quad: refused (reason "effect");
  *  - only KDK_TEXT layers of a power-of-two size, no mosaic;
  *  - only mode-0 (normal) sprites, not rotated/scaled, whose box is their size, in 8..64 multiples of 8;
  *  - no replaced (HD) tile under anything drawn (the HD map word of every drawn tile is read: a non-zero one refuses,
@@ -72,14 +76,16 @@ _Static_assert(KHR2D_MAX_INSTANCES == 19684u, "the instance room the Switch's bl
 
 /* The fragment stage's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
  * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,
- * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six). */
-#define KHR2D_PARAM_WORDS 20u
+ * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six), [20] the brightness effect (0 for none:
+ * bits 0-5 the first targets, 8-9 the effect 2 brighter / 3 darker, 16-20 EVY, bit 24 the 8-bit arithmetic of KDF_FINE),
+ * [21..23] padding (the page's last uvec4). */
+#define KHR2D_PARAM_WORDS 24u
 
 /* Why a frame falls back (the log's reasons, in this order). */
 enum KhR2dReason {
     KHR2D_FB_ENGINE = 0, /* not the split form / not layers shown / a 3D engine / widescreen */
     KHR2D_FB_ELEMENTS,
-    KHR2D_FB_EFFECT,   /* a colour effect or a semi-transparent sprite */
+    KHR2D_FB_EFFECT,   /* a blend, a semi-transparent sprite or element, an EVY past 16 */
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn */

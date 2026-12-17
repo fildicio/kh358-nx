@@ -5,7 +5,9 @@
 #      reason, and a hostile-description fuzz under ASAN+UBSAN (no read or write out of bounds);
 #  (2) nine sabotages of the draw list MUST fail it: wrong priority, window ignored, blend factor lost (an effect frame
 #      drawn as plain), the 3D mark (alpha byte) lost, a flip ignored, elements drawn under everything, the left-out
-#      parts drawn, a BLOCKY image read a texel a DS pixel, a layer's direct image drawn;
+#      parts drawn, a BLOCKY image read a texel a DS pixel, a layer's direct image drawn, brightness ignored, the windows'
+#      effect bit ignored, every layer a first target, the 5-bit / 8-bit arithmetic swapped, an EVY past 16 drawn, the
+#      master brightness applied to the picture;
 #  (3) the settings wiring (raster2d appended after hd_3d_once_skin: struct, initializer, parse, ini template, log line);
 #  (4) the GPU wiring, checked textually: cull None, the depth/stencil state zeroed (no depth target), no blend,
 #      no gl_VertexID/gl_InstanceID, the corners from a vertex buffer and the instances from a divisor-1 buffer, the
@@ -29,7 +31,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT; do
+for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"

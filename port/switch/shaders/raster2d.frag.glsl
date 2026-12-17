@@ -42,6 +42,7 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 a;     /* bg mask, sprite memory mask, the palette's first word in the description, the windows' bits */
     uvec4 b;     /* WININ, WINOUT, WIN0X, WIN1X */
     uvec4 wy[3]; /* the windows' line bits: window 0's six words, then window 1's */
+    uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none) */
 } R;
 
 layout(location = 0) flat in uvec2 tile;
@@ -49,6 +50,8 @@ layout(location = 1) flat in ivec2 origin;
 layout(location = 2) in vec2 loc;
 
 layout(location = 0) out vec4 out_color;
+
+uint fx; /* the effect word that applies to this fragment's layer under its window mask, else 0 */
 
 uint win_x(uint win, int x)
 {
@@ -78,14 +81,36 @@ uint mem_word(bool obj, uint a)
     return bg_mem_1._m0[a >> 2];
 }
 
+/* kd_brighten / kd_darken on a channel of full value `top' */
+uvec3 lift(uvec3 v, uint top)
+{
+    const uint evy = (fx >> 16) & 31u;
+    if (((fx >> 8) & 3u) == 2u) {
+        return v + (((uvec3(top) - v) * evy) >> 4u);
+    }
+    return v - ((v * evy) >> 4u);
+}
+
+/* the colour's 8-bit channels as the output: the alpha byte of a shown pixel, brightened with the effect's own
+ * arithmetic (kd_compose: 5 bits then kd_fine, or 8 bits with KDF_FINE) */
+vec4 shown(uvec3 c, bool wide)
+{
+    if (fx != 0u && !wide && (fx >> 24) == 0u) {
+        c = lift(c, 31u);
+    }
+    if (!wide) {
+        c = (c << 3u) | (c >> 2u);
+    }
+    if (fx != 0u && (fx >> 24) != 0u) {
+        c = lift(c, 255u);
+    }
+    return vec4(vec3(c) / 255.0, 1.0 / 255.0);
+}
+
 /* BGR555 as kd_fine gives it, with the split form's alpha byte of a shown pixel */
 vec4 shown555(uint col)
 {
-    const uint r = col & 31u;
-    const uint g = (col >> 5) & 31u;
-    const uint b = (col >> 10) & 31u;
-    return vec4(float((r << 3) | (r >> 2)) / 255.0, float((g << 3) | (g >> 2)) / 255.0,
-                float((b << 3) | (b >> 2)) / 255.0, 1.0 / 255.0);
+    return shown(uvec3(col & 31u, (col >> 5) & 31u, (col >> 10) & 31u), false);
 }
 
 uint pal16(uint i)
@@ -110,8 +135,7 @@ void element_piece(uint flags)
         if ((t >> 24) < 128u) {
             discard;
         }
-        out_color = vec4(float(t & 255u) / 255.0, float((t >> 8) & 255u) / 255.0, float((t >> 16) & 255u) / 255.0,
-                         1.0 / 255.0);
+        out_color = shown(uvec3(t & 255u, (t >> 8) & 255u, (t >> 16) & 255u), true);
         return;
     }
     if ((t & 0x100u) == 0u) {
@@ -132,8 +156,9 @@ void main()
     const ivec2 t = clamp(ivec2(floor(loc)), ivec2(0), ivec2(7)); /* the DS dot's texel in the tile */
     const ivec2 dot = origin + t;                                 /* the DS dot it lands on */
     const uint windows = R.a.w;
+    uint mask = 0x3fu;
     if (windows != 0u) {
-        uint mask = R.b.y & 0x3fu;
+        mask = R.b.y & 0x3fu;
         if ((windows & 2u) != 0u && win_y(1u, dot.y) != 0u && win_x(R.b.w, dot.x) != 0u) {
             mask = (R.b.x >> 8) & 0x3fu;
         }
@@ -144,6 +169,7 @@ void main()
             discard;
         }
     }
+    fx = (((R.c.x >> 8) & 3u) != 0u && ((mask >> 5) & 1u) != 0u && ((R.c.x >> ((flags >> 6) & 7u)) & 1u) != 0u) ? R.c.x : 0u;
     if (((flags >> 4) & 3u) == 3u) {
         element_piece(flags);
         return;
@@ -177,9 +203,5 @@ void main()
         col = (desc._m0[R.a.z + (i >> 1)] >> ((i & 1u) * 16u)) & 0xffffu;
     }
     col &= 0x7fffu;
-    const uint r = col & 31u;
-    const uint g = (col >> 5) & 31u;
-    const uint b = (col >> 10) & 31u;
-    out_color = vec4(float((r << 3) | (r >> 2)) / 255.0, float((g << 3) | (g >> 2)) / 255.0,
-                     float((b << 3) | (b >> 2)) / 255.0, 1.0 / 255.0);
+    out_color = shown555(col);
 }

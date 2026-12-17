@@ -113,6 +113,17 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     }
     memcpy(base + SLICE_AT(engine), params, sizeof(params));
     ++r2d.drawn;
+    {
+        /* the fault map: whether the raster drew quads or only cleared, when that changes for an engine */
+        static int had_quads[2] = {-1, -1};
+        static unsigned quad_lines;
+        if ((n > 0) != had_quads[engine] && quad_lines < 200u) {
+            ++quad_lines;
+            log_present("raster2d: engine %d now draws %d quads (scale %u, target 0x%010llx)", engine, n, scale,
+                        (unsigned long long)dkImageGetGpuAddr(image));
+        }
+        had_quads[engine] = n > 0;
+    }
     if (!r2d.first_logged) { /* the hardware's first raster2d frame: what it drew, if the GPU faults right after */
         r2d.first_logged = 1;
         log_present("raster2d: first frame drawn: engine %d, %d quads, %u elements, hd %u words", engine, n,

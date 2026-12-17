@@ -245,6 +245,24 @@ DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags)
         log_present("gpu block: made 0x%010llx..0x%010llx (%u KB, flags 0x%x) by make_block%+lld", at,
                     at + dkMemBlockGetSize(block), (unsigned)(dkMemBlockGetSize(block) >> 10), (unsigned)flags,
                     (long long)((intptr_t)__builtin_return_address(0) - (intptr_t)&khdays_nx_make_block));
+        if ((flags & DkMemBlockFlags_Image) != 0u) {
+            /* an image block's tiled images live at a second GPU mapping (deko3d's m_gpuAddrGeneric), not at
+             * the address above: a probe image at offset 0 reads its start (nothing is drawn with it) */
+            DkImageLayoutMaker lm;
+            DkImageLayout layout;
+            DkImage probe;
+            dkImageLayoutMakerDefaults(&lm, device);
+            lm.format = DkImageFormat_RGBA8_Unorm;
+            lm.dimensions[0] = 8;
+            lm.dimensions[1] = 8;
+            dkImageLayoutInitialize(&layout, &lm);
+            dkImageInitialize(&probe, &layout, block, 0);
+            {
+                const unsigned long long img = (unsigned long long)dkImageGetGpuAddr(&probe);
+                log_present("gpu block: image map 0x%010llx..0x%010llx (the tiled images of 0x%010llx)", img,
+                            img + dkMemBlockGetSize(block), at);
+            }
+        }
     }
     return block;
 }

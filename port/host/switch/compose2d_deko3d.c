@@ -4872,6 +4872,22 @@ static void queue_died(void)
                     last_gl == 3u ? "e0 and e1" : last_gl == 1u ? "e0" : last_gl == 2u ? "e1" : "no engine",
                     (unsigned)last_elements[0], (unsigned)last_elements[1], what);
     }
+    {
+        /* the fault map's image half: a texture read faults at its descriptor's address (Maxwell's TIC: word 1 the
+         * low 32 bits, word 2's low 16 the high ones), so each of the compose's descriptors and images is said */
+        const uint32_t *tic = (const uint32_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESCRIPTORS);
+        const DkImage *image[IMAGES + 3] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1],
+                                            &nx.bands, &nx.scroll, &nx.text[0], &nx.text[1]};
+        for (int i = 0; i <= IMAGES; ++i, tic += 8) {
+            log_present("gpu2d: fault map: descriptor %d at 0x%02x%08x (words %08x %08x %08x %08x)", i,
+                        (unsigned)(tic[2] & 0xffffu), (unsigned)tic[1], (unsigned)tic[0], (unsigned)tic[1],
+                        (unsigned)tic[2], (unsigned)tic[3]);
+        }
+        for (int i = 0; i < IMAGES + 3; ++i) {
+            log_present("gpu2d: fault map: image %d at 0x%010llx", i,
+                        (unsigned long long)dkImageGetGpuAddr(image[i]));
+        }
+    }
     if (nx.dump != NULL && dump_done == 0u) {
         /* the list the channel was reading when it faulted, the first file of all (64 KB, one write): its
          * words say which command carried the fault -- 29 Nov's was a method error in a constant buffer's

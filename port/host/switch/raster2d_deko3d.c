@@ -12,6 +12,7 @@
 #include <switch.h>
 
 #include "raster2d_deko3d.h"
+#include "../../gfx/frame.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
@@ -38,6 +39,7 @@ _Static_assert(SLICE_AT(1) + UNIFORMS + INST_BYTES <= SLICE_AT(2), "an engine's 
 
 static struct {
     int state; /* <0 failed, 0 not made, 1 ready */
+    int first_logged;
     DkMemBlock code, heap;
     DkShader vert, frag;
     uint32_t drawn, fell[KHR2D_FB_KINDS];
@@ -66,7 +68,7 @@ static int make(DkDevice device)
 
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[6],
                                 const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                                const DkImage *image, uint32_t scale)
+                                const uint32_t *hd, const DkImage *image, uint32_t scale)
 {
     DkRasterizerState raster;
     DkDepthStencilState depth;
@@ -99,7 +101,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     base = (uint8_t *)dkMemBlockGetCpuAddr(r2d.heap);
     gpu = dkMemBlockGetGpuAddr(r2d.heap);
     /* the quads straight into the engine's slice of the GPU's block: at most KHR2D_MAX_INSTANCES (the cap) */
-    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes,
+    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? inputs[5].size / 4u : 0u,
                          (KhR2dInstance *)(base + SLICE_AT(engine) + UNIFORMS), KHR2D_MAX_INSTANCES, params);
     if (n < 0) {
         ++r2d.fell[-n - 1];
@@ -107,6 +109,11 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     }
     memcpy(base + SLICE_AT(engine), params, sizeof(params));
     ++r2d.drawn;
+    if (!r2d.first_logged) { /* the hardware's first raster2d frame: what it drew, if the GPU faults right after */
+        r2d.first_logged = 1;
+        log_present("raster2d: first frame drawn: engine %d, %d quads, %u elements, hd %u words", engine, n,
+                    desc[KD_ELEMENTS], (unsigned)(inputs[5].size / 4u));
+    }
 
     dkImageViewDefaults(&view, image);
     targets[0] = &view;

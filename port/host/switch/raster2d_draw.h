@@ -88,7 +88,7 @@ enum KhR2dReason {
     KHR2D_FB_EFFECT,   /* a blend, a semi-transparent sprite or element, an EVY past 16 */
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
-    KHR2D_FB_HD,       /* a replaced tile under something drawn */
+    KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image packed or past the HD buffer */
     KHR2D_FB_BOUNDS,   /* the memory, the records or the instance room is too small for what the frame names */
     KHR2D_FB_KINDS
 };
@@ -97,11 +97,12 @@ extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 
 /* Builds the engine's quads into `out' (room for `cap'), and the fragment's `params' (KHR2D_PARAM_WORDS words).
  * `desc' is the engine's description words as the compose reads them; `bg' / `obj' the engine's layer and sprite
- * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long). Returns the quad count (> 0 or 0 for a
+ * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long); `hd' the HD buffer's CPU view (hd_words
+ * words, NULL when there is none: then any element with texels falls back). Returns the quad count (> 0 or 0 for a
  * frame that draws nothing but the backdrop), or -(reason + 1) when the frame falls back; nothing past `cap'
  * instances is ever written and nothing past bg_bytes / obj_bytes is ever read. */
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                     KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
+                     const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
 
 /* The fragment stage's twin in C (raster2d.frag.glsl, line for line): the instance's texel at its in-tile texel
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the fragment is discarded. Else the byte-colour word the

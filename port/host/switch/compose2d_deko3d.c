@@ -3600,6 +3600,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                                     (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_in,
                                                     fixed + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG),
                                                     fixed + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ),
+                                                    khdays_hd_nx_block() != NULL
+                                                        ? (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block())
+                                                        : NULL,
                                                     &nx.out[e], (uint32_t)scale)) {
                         r2_done[e] = 1;
                         gl_done[e] = 1;

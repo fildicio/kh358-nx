@@ -111,6 +111,23 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
     return EL_DRAW;
 }
 
+/* an element's texels must be plain words inside the HD buffer: the fragment reads hd[first + ...] raw, so a packed
+ * image (hd_rgb16 / BC: the format in the first word's top 4 bits, hd_deko3d.c's write_entry, which the compose's
+ * nx_texel decodes) or one past the buffer's end reads far outside it -- a GPU page fault, not a wrong colour */
+static int image_plain(const uint32_t *r, const uint32_t *hd, size_t hd_words)
+{
+    const uint64_t at = (uint64_t)r[KE_IMAGE] * 4u;
+    uint64_t first;
+#ifdef R2D_SABOTAGE_PACKED /* the sabotage: the HD entry trusted as it is (the Moogle shop's page fault) */
+    return 1;
+#endif
+    if (hd == NULL || at + 3u >= hd_words) {
+        return 0;
+    }
+    first = hd[at];
+    return (first >> 28) == 0u && first + (uint64_t)r[KE_IW] * r[KE_IH] <= hd_words;
+}
+
 /* the tile offset (a multiple of 8) of a box's first piece that touches the screen */
 static uint32_t first_piece(int32_t origin)
 {
@@ -187,14 +204,14 @@ static int left_obj(const uint32_t *desc, uint32_t count, uint32_t i)
 }
 
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                     KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS])
+                     const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS])
 {
     const uint32_t flags = desc[KD_FLAGS];
     const int engine_b = (flags & KDF_ENGINE_B) != 0u;
     const uint32_t bgmask = engine_b ? 0x1ffffu : 0x7ffffu, objmask = engine_b ? 0x1ffffu : 0x3ffffu;
     const uint32_t hd_bg = engine_b ? 0x8000u : 0x20000u, hd_obj = engine_b ? 0x8000u : 0x10000u;
     const uint32_t count = desc[KD_ELEMENTS];
-    uint32_t n = 0u, mode_scan, e, sprite_prio = 0u;
+    uint32_t n = 0u, mode_scan, e, sprite_prio = 0u, unplain = 0u;
     uint32_t order[4], prio_of[4], shown = 0u, tiles = 0u;
     int p, i;
 
@@ -277,6 +294,10 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
             }
             sprite_prio = r[KE_SLOT] & KES_NUMBER_MASK;
         }
+        unplain |= cls == EL_DRAW && !image_plain(r, hd, hd_words);
+    }
+    if (unplain != 0u) { /* after the loop: an elements / effect refusal keeps its own reason */
+        return FAIL(KHR2D_FB_HD);
     }
 #ifdef R2D_SABOTAGE_ELORDER /* the sabotage: every element drawn first, under the layers and sprites */
     for (p = 0; p < 8; ++p) {

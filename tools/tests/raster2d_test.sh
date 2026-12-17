@@ -31,7 +31,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER; do
+for s in PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"

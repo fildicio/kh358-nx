@@ -14,7 +14,8 @@
  * with -fsanitize=address,undefined: tools/tests/raster2d_test.sh does) to prove no write passes the instance room
  * and no read passes a memory.
  * -DR2D_SABOTAGE_PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
- * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER (in raster2d_draw.c) must make it FAIL. */
+ * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED (in raster2d_draw.c) must make it FAIL.
+ * An element's image packed in the HD buffer (hd_rgb16 / BC) or past its end must fall back under "hd". */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +43,7 @@ typedef struct {
     uint32_t *desc;
     uint8_t *bg, *obj, *bgext, *objext;
     uint32_t *hd; /* the elements' images, NULL when the frame has none */
-    size_t bg_bytes, obj_bytes;
+    size_t bg_bytes, obj_bytes, hd_words;
     int engine_b;
 } Frame;
 
@@ -59,6 +60,7 @@ static void frame_alloc(Frame *f, int engine_b)
     f->bgext = calloc(0x9000, 1);
     f->objext = calloc(0x4800, 1);
     f->hd = NULL;
+    f->hd_words = 0u;
 }
 static void frame_free(Frame *f)
 {
@@ -161,6 +163,7 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
     }
     hd = calloc(64u + 16u * 24u * 24u * 9u, 4);
     f->hd = hd;
+    f->hd_words = 64u + 16u * 24u * 24u * 9u;
     d[KD_ELEMENTS] = count;
     for (uint32_t e = 0; e < count; ++e) {
         uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
@@ -279,7 +282,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     cparams[0] = scale;
     cparams[1] = W;
     cparams[2] = H;
-    n = khdays_r2d_build(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, inst, KHR2D_MAX_INSTANCES, params);
+    n = khdays_r2d_build(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, inst, KHR2D_MAX_INSTANCES, params);
     ++t->frames;
     if (n < 0) {
         ++t->fell[-n - 1];
@@ -318,7 +321,7 @@ static int refusal(const char *name, void (*mutate)(Frame *), enum KhR2dReason r
     make_frame(&f, 1);
     f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
     mutate(&f);
-    n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, inst, KHR2D_MAX_INSTANCES, params);
+    n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES, params);
     frame_free(&f);
     if (n != -((int)reason + 1)) {
         printf("raster2d_test: %s: expected the fall back '%s', got %d\n", name, khdays_r2d_reason_name[reason], n);
@@ -359,6 +362,19 @@ static void m_el_order(Frame *f)
     memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
     r[KE_WORDS + KE_SLOT] = KES_SPRITES | 1u; /* a lower priority number after a higher: the compose's first-record pick differs */
 }
+/* an element whose image the HD table holds packed (hd_rgb16: the format in the first word's top bits) or past the
+ * buffer's end: the fragment would read it raw, far outside the buffer (the Moogle shop's GPU page fault) */
+static void hd_one(Frame *f, uint32_t first)
+{
+    one_element(f, KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->hd_words = 64u + 16u;
+    f->hd = calloc(f->hd_words, 4);
+    f->hd[0] = first;
+    f->hd[1] = 4u;
+    f->hd[2] = 4u;
+}
+static void m_el_packed(Frame *f) { hd_one(f, (1u << 28) | 64u); }
+static void m_el_past_end(Frame *f) { hd_one(f, 65u); }
 static void m_el_many(Frame *f) { f->desc[KD_ELEMENTS] = KHR2D_MAX_ELEMENTS + 1u; }
 static void m_leftout_range(Frame *f)
 {
@@ -460,7 +476,7 @@ static int fuzz(uint32_t rounds)
         d[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
         d[KD_BLEND] &= ~0x30000u;
         cap = rn(4) == 0u ? rn(2000) : KHR2D_MAX_INSTANCES;
-        n = khdays_r2d_build(d, f.bg, bgp + bgp / 8u, f.obj, objp + objp / 8u, room, cap, params);
+        n = khdays_r2d_build(d, f.bg, bgp + bgp / 8u, f.obj, objp + objp / 8u, NULL, 0u, room, cap, params);
         if (n >= 0 && (uint32_t)n > cap) {
             printf("raster2d_test: fuzz: %d quads past the cap %u\n", n, cap);
             return 1;
@@ -473,8 +489,9 @@ static int fuzz(uint32_t rounds)
         }
         n >= 0 ? ++built : ++refused;
         /* a too-small memory must refuse, not read */
-        n = khdays_r2d_build(d, f.bg, 0x1000u, f.obj, 0x1000u, room, KHR2D_MAX_INSTANCES, params);
+        n = khdays_r2d_build(d, f.bg, 0x1000u, f.obj, 0x1000u, NULL, 0u, room, KHR2D_MAX_INSTANCES, params);
         if (n != -(int)(KHR2D_FB_BOUNDS + 1) && n != -(int)(KHR2D_FB_ENGINE + 1) && n != -(int)(KHR2D_FB_ELEMENTS + 1) &&
+            n != -(int)(KHR2D_FB_HD + 1) &&
             n != -(int)(KHR2D_FB_EFFECT + 1) && n != -(int)(KHR2D_FB_LAYER + 1) && n != -(int)(KHR2D_FB_SPRITE + 1)) {
             printf("raster2d_test: fuzz: a tiny memory was not refused (%d)\n", n);
             return 1;
@@ -572,6 +589,24 @@ int main(void)
     bad |= refusal("semi element", m_el_semi, KHR2D_FB_EFFECT);
     bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);
     bad |= refusal("too many elements", m_el_many, KHR2D_FB_BOUNDS);
+    bad |= refusal("packed element image", m_el_packed, KHR2D_FB_HD);
+    bad |= refusal("element image past the HD buffer", m_el_past_end, KHR2D_FB_HD);
+    { /* the same element with a plain image ending exactly at the buffer's end still draws (the bound is not off by one) */
+        Frame f;
+        static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+        uint32_t params[KHR2D_PARAM_WORDS];
+        int n;
+        make_frame(&f, 1);
+        f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
+        hd_one(&f, 64u);
+        n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES,
+                             params);
+        frame_free(&f);
+        if (n < 0) {
+            printf("raster2d_test: a plain element image inside the HD buffer fell back (%d)\n", n);
+            bad = 1;
+        }
+    }
     bad |= refusal("left-out cell past the bits", m_leftout_range, KHR2D_FB_BOUNDS);
     bad |= refusal("3D engine", m_3d, KHR2D_FB_ENGINE);
     bad |= refusal("not split", m_nosplit, KHR2D_FB_ENGINE);

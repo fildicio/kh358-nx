@@ -463,8 +463,9 @@ static uint64_t place_wanted(uint32_t entries)
         }
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
-            if (!khdays_textures_reload((int)id)) {
-                continue; /* hd_tex_ram_mb: freed, and its file would not read again: not drawn */
+            if (khdays_textures_try_resident((int)id) != 1) {
+                continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 3), or lost: not placed, so not
+                           * drawn this frame (the game's own texture); asked again next frame, placed once it is read */
             }
             /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
              * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never
@@ -723,6 +724,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
 
     /* what this frame draws: its polygons' 3D pictures, its elements' images */
     ++hd.now;
+    khdays_textures_set_frame(hd.now); /* hd_tex_ram_mb: the reload worker's waits are counted in these */
     for (int32_t i = 0; i < p->list3d.npolys; ++i) {
         const int32_t r = p->list3d.polys[i].replacement;
         if (r >= 0 && (uint32_t)r < entries) {
@@ -1318,11 +1320,13 @@ void khdays_hd_nx_images_log(void)
                 "left to the software shader %u (of them newly after %u copies %u), no room %u",
                 hw.why_none, hw.why_white, hw.why_soft, (unsigned)HW_RECOPY_LIMIT, hw.why_recopy, hw.why_full);
     {
-        unsigned long long ev_n, ev_bytes, re_n, resident;
+        unsigned long long ev_n, ev_bytes, re_n, resident, on3, sync, wn, wsum, wmax;
         khdays_textures_lru_stats(&ev_n, &ev_bytes, &re_n, &resident);
-        log_present("hd_tex_ram: cap %d MB, CPU texels kept from files %.1f MB; evicted %llu (%.1f MB), reloaded %llu",
+        khdays_textures_reload_stats(&on3, &sync, &wn, &wsum, &wmax);
+        log_present("hd_tex_ram: cap %d MB, CPU texels kept from files %.1f MB; evicted %llu (%.1f MB), reloaded %llu; "
+                    "reloads on core 3 %llu, sync %llu; frames a picture waited for its texels: max %llu, mean %.2f (%llu)",
                     khdays_switch_settings()->hd_tex_ram_mb, (double)resident / 1048576.0, ev_n,
-                    (double)ev_bytes / 1048576.0, re_n);
+                    (double)ev_bytes / 1048576.0, re_n, on3, sync, wmax, wn ? (double)wsum / (double)wn : 0.0, wn);
     }
     hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_full = 0u;
     hw.copies = 0u;

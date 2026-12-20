@@ -148,6 +148,16 @@ void khdays_textures_read_end(int id);
 void khdays_textures_set_cpu_cap_mb(unsigned mb);
 void khdays_textures_gpu_has(int id);
 int khdays_textures_evicted(int id); /* 1: texels freed, to be read again on demand */
+/* Render-thread callers that can wait a frame (hd_deko3d.c's place_wanted, native3d's opaque scan): 1 texels in memory,
+ * 0 freed and asked of the reload worker (a thread pinned to core 3; the caller does without the picture this frame
+ * and asks again next), -1 lost (its file would not read again). Without a worker (the PC, or it did not start) a
+ * freed one is read on the calling thread, as khdays_textures_reload. Callers that cannot wait (read_begin itself,
+ * between place and fill) still read on their own thread; the stats count both. */
+int khdays_textures_try_resident(int id);
+void khdays_textures_set_frame(uint64_t frame); /* the render thread's frame number: the wait is counted in frames */
+void khdays_textures_reload_stop(void);         /* joins the worker (the host closing); later asks read on the caller */
+void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long *sync, unsigned long long *waits,
+                                  unsigned long long *wait_sum, unsigned long long *wait_max);
 int khdays_textures_reload(int id);  /* texels in memory now (read again if freed)? 0: lost, it cannot be drawn */
 void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,
                                unsigned long long *reloaded_n, unsigned long long *resident_bytes);

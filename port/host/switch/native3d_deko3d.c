@@ -730,6 +730,10 @@ static int opaque_replacement(int32_t id)
     if (opaque_known[id] != 0 && ++rescans > 64) {
         return 0; /* a texture that keeps changing: not looked at again and again (a megapixel's scan each) */
     }
+    if (khdays_textures_evicted(id) && khdays_textures_try_resident(id) != 1) {
+        return 0; /* hd_tex_ram_mb: freed texels are being read again on core 3 (or lost): not looked at, asked again next
+                   * frame (nothing is remembered, so the scan runs once they are back) */
+    }
     opaque_known[id] = 2;
     opaque_version[id] = khdays_textures_version(id);
     r = khdays_textures_replacement(id);

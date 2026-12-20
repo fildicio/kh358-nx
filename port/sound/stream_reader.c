@@ -413,7 +413,8 @@ int khdays_streams_sample(void *context, int handle, uint64_t index, int32_t *sa
         s->wanted = index + 1;
     }
     if (streams->async) {
-        if (index >= s->made) {
+        /* a prepare the feeder has not applied yet: `made` and the window are still the old stream's */
+        if (s->has_pend || s->feed_generation != s->generation || index >= s->made) {
             goto done; /* the feeder is not there yet: the channel reads its ring, as when it falls behind */
         }
     } else {

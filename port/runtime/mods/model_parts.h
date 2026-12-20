@@ -438,6 +438,7 @@ struct Model {
     std::vector<int> mix_order;         // the joints in the order poses are mixed: each after its `mix_parent`
     Spine spine;                        // `spine` (end -1: none)
     int draws = 0;                      // for the session log's diagnosis
+    u32 drawn_vblank = 0;               // the vblank of its last draw_begin (0: none yet): models_evict.h's age
     bool room = false;                  // a room of a world its own mod replaces: drawn with HD graphics off too
     std::array<float, 3> low{}, high{}; // its size at rest (a placed model's, khdays_models_placed_bounds)
     bool character = false;             // a mod's character's (runtime/characters): the same

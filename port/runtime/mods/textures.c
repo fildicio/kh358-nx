@@ -8,6 +8,7 @@
 #include "../../gfx/mips.h" /* khdays_bc_words: a .kbc's blocks' words */
 #include "kbc_adapt.h"
 #include "kept_bytes.h"
+#include "texlru.h"
 #include "replacement_vet.h"
 #include "names.h"
 #include "../core/origin.h"
@@ -341,8 +342,23 @@ typedef struct Replacement {
     KhdaysTextureReplacement texture;
     char *name;
     volatile LONG version; /* for one that changes, its version; else 0 */
-    SRWLOCK lock;          /* for one that changes, guards its texels */
+    SRWLOCK lock;          /* for one that changes, guards its texels; for a `lockable` one, its texels' life */
+    /* hd_tex_ram_mb: a texture read from a file (a mod's PNG or .kbc) can have its CPU texels freed once the GPU
+     * has them and be read again from `src` when wanted. `lockable` is set when the entry is made (never later):
+     * every reader (khdays_textures_read_begin) then holds `lock` shared, the free and the reload hold it
+     * exclusive. state: 0 texels in memory, 1 freed (reloadable), 2 freed and the file would not read again. */
+    char *src;
+    int src_kind, src_alpha, src_least;
+    volatile LONG lockable;
+    volatile LONG state;
 } Replacement;
+#define SRC_PNG 1
+#define SRC_KBC 2       /* a .kbc as it is */
+#define SRC_KBC_ADAPT 3 /* a .kbc through kbc_adapt (take_kbc's choice) */
+typedef struct TexSource {
+    const char *path;
+    int kind, alpha, least;
+} TexSource;
 static Replacement *volatile blocks[32];
 static volatile LONG nreplacements;
 /* The bytes of texels the replacements keep (kept_bytes.h), by what they are: only add_alone (under `adding`) writes them;
@@ -533,10 +549,216 @@ static uint32_t *kbc_copy(const uint8_t *kbc, size_t size, int *width, int *heig
     return out;
 }
 
+/* --- hd_tex_ram_mb: the CPU texels of the textures read from a file, freed once the GPU has them -----------------
+ * Who reads a replacement's texels (`rgba`) and when: the GPU upload (hd_deko3d.c place_wanted/fill on the render
+ * thread, between read_begin/_end; the PC's gpu_hd.c likewise), native3d_deko3d.c's opaque scan (render thread),
+ * this file's vet (game thread, as a list is shown), the animated faces / UI images / tile sheets (changing or
+ * add_info ones: never freed here). Only an entry made by add_src with a file (`src`) and ON_DEMAND is `lockable`;
+ * it is freed only after the GPU has it (khdays_textures_gpu_has) and while no reader holds its lock. */
+static SRWLOCK lru_lock = SRWLOCK_INIT; /* guards `lru`; taken before an entry's lock only with TryAcquire */
+static KhdaysTexLru lru;
+static volatile uint64_t cpu_cap_bytes; /* 0: no cap */
+
+/* take_kbc's treatment of the blocks read (kbc_adapt.h): `words` as they are, or the adapted copy (the originals
+ * freed); NULL (words freed, `why` said) when the material would not draw the same. Also the reload's, so a
+ * reloaded texture is the one first registered. */
+static uint32_t *kbc_adapt(uint32_t *words, int w, int h, uint32_t *info, uint32_t flags, int alpha, int least,
+                           int more, const char **why)
+{
+    const int choice =
+        khdays_kbc_choice((*info & KHDAYS_REPLACEMENT_BC1) != 0, (flags & 1u) != 0, alpha, least, more, why);
+    if (choice == KHDAYS_KBC_REFUSE) {
+        free(words); /* an opaque material's BC3 draws its own alpha; a cut-out's soft one would all draw */
+        return NULL;
+    }
+    if (choice == KHDAYS_KBC_TO_BC1) {
+        /* hd_bc_more: the colour blocks alone, as BC1 (kbc_adapt.h), every level's */
+        const uint32_t n = khdays_bc_words((uint32_t)w, (uint32_t)h, 2u);
+        uint32_t *bc1 = (uint32_t *)malloc((size_t)n * 4u);
+        if (bc1 == NULL) {
+            free(words);
+            *why = "no memory for the BC1 copy";
+            return NULL;
+        }
+        khdays_kbc_bc3_to_bc1(words, bc1, n / 2u);
+        free(words);
+        words = bc1;
+        *info = KHDAYS_REPLACEMENT_BC1;
+    } else if (choice == KHDAYS_KBC_CUT_BASE) {
+        /* hd_bc_more: the base level's alphas cut at the material's cutoff (kbc_adapt.h) */
+        khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
+    }
+    return words;
+}
+
+static void free_texels(const Replacement *e, void *texels)
+{
+    if (e->src_kind == SRC_PNG) {
+        khdays_png_free((uint8_t *)texels);
+    } else {
+        free(texels);
+    }
+}
+
+/* Entry `id` (state 1, its lock held exclusive): its file read again exactly as the first time. 0 and state 2 when
+ * the file is gone or is not the same texture (never different texels under the same size). */
+static int reload_locked(int id, Replacement *e)
+{
+    uint32_t *words = NULL, info = 0, flags = 0;
+    int w = 0, h = 0;
+    const char *error = "no memory";
+    if (e->src_kind == SRC_PNG) {
+        words = (uint32_t *)khdays_png_read(e->src, &w, &h, &error);
+    } else {
+        words = kbc_read(e->src, &w, &h, &info, &flags, &error);
+        if (words != NULL && e->src_kind == SRC_KBC_ADAPT) {
+            words = kbc_adapt(words, w, h, &info, flags, e->src_alpha, e->src_least,
+                              (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC_MORE) != 0, &error);
+        }
+    }
+    if (words != NULL && (w != e->texture.width || h != e->texture.height ||
+                          (e->src_kind != SRC_PNG && (info | KHDAYS_REPLACEMENT_ON_DEMAND) != e->texture.info))) {
+        free_texels(e, words);
+        words = NULL;
+        error = "it is not the texture first read";
+    }
+    if (words == NULL) {
+        e->state = 2;
+        fprintf(stderr, "textures: %s cannot be read again (%s): it is not drawn\n", e->src, error);
+#ifdef KHDAYS_SWITCH
+        log_present("textures: %s cannot be read again (%s): it is not drawn", e->src, error);
+#endif
+        return 0;
+    }
+    {
+        const uint64_t bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
+        InterlockedExchangePointer((void *volatile *)&e->texture.rgba, words);
+        e->state = 0;
+        InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
+        InterlockedAdd64((volatile LONG64 *)&kept_on_demand, (LONG64)bytes);
+        AcquireSRWLockExclusive(&lru_lock);
+        khdays_texlru_reloaded(&lru, (uint32_t)id);
+        ReleaseSRWLockExclusive(&lru_lock);
+    }
+    return 1;
+}
+
+static void trim(void);
+/* Entry `id`'s texels in memory if they can be: read again when freed. Not called with `id`'s lock held. */
+static int make_resident(int id)
+{
+    Replacement *e = entry(id);
+    int ok;
+    if (!e->lockable || e->state == 0) {
+        return e->texture.rgba != NULL;
+    }
+    AcquireSRWLockExclusive(&e->lock);
+    if (e->state == 1) {
+        ok = reload_locked(id, e);
+        ReleaseSRWLockExclusive(&e->lock);
+        if (ok) {
+            trim(); /* the reload may have passed the cap: another one goes */
+        }
+        return ok;
+    }
+    ok = e->state == 0;
+    ReleaseSRWLockExclusive(&e->lock);
+    return ok;
+}
+
+/* Frees `id`'s texels (the lru lock held): only when nobody holds its lock -- a reader or a reload makes it wait. */
+static int evict_locked(uint32_t id)
+{
+    Replacement *e = entry((int)id);
+    void *old;
+    uint64_t bytes;
+    if (!e->lockable || !TryAcquireSRWLockExclusive(&e->lock)) {
+        return 0;
+    }
+    if (e->state != 0 || e->texture.rgba == NULL) {
+        ReleaseSRWLockExclusive(&e->lock);
+        return 0;
+    }
+    old = (void *)e->texture.rgba;
+    InterlockedExchangePointer((void *volatile *)&e->texture.rgba, NULL);
+    e->state = 1;
+    free_texels(e, old);
+    bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
+    InterlockedAdd64((volatile LONG64 *)&kept_total, -(LONG64)bytes);
+    InterlockedAdd64((volatile LONG64 *)&kept_on_demand, -(LONG64)bytes);
+    khdays_texlru_evicted(&lru, id);
+    ReleaseSRWLockExclusive(&e->lock);
+    return 1;
+}
+
+/* Frees the least recently needed texels the GPU holds until the bytes kept are under the cap. */
+static void trim(void)
+{
+    const uint64_t cap = cpu_cap_bytes;
+    int busy = 0;
+    if (cap == 0u) {
+        return;
+    }
+    AcquireSRWLockExclusive(&lru_lock);
+    while (busy < 64) {
+        const int64_t v = khdays_texlru_victim(&lru, cap);
+        if (v < 0) {
+            break;
+        }
+        if (!evict_locked((uint32_t)v)) {
+            khdays_texlru_touch(&lru, (uint32_t)v); /* held right now: it is not the least recently needed */
+            ++busy;
+        }
+    }
+    ReleaseSRWLockExclusive(&lru_lock);
+}
+
+void khdays_textures_set_cpu_cap_mb(unsigned mb)
+{
+    const uint64_t cap = (uint64_t)mb * 1048576ull;
+    if (cap != cpu_cap_bytes) {
+        cpu_cap_bytes = cap;
+        trim();
+    }
+}
+
+void khdays_textures_gpu_has(int id)
+{
+    if (id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && entry(id)->lockable) {
+        AcquireSRWLockExclusive(&lru_lock);
+        khdays_texlru_release_ok(&lru, (uint32_t)id);
+        ReleaseSRWLockExclusive(&lru_lock);
+        trim();
+    }
+}
+
+int khdays_textures_evicted(int id)
+{
+    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && entry(id)->state == 1;
+}
+
+int khdays_textures_reload(int id)
+{
+    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && make_resident(id);
+}
+
+void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,
+                               unsigned long long *reloaded_n, unsigned long long *resident_bytes)
+{
+    AcquireSRWLockExclusive(&lru_lock);
+    *evicted_n = lru.evicted_n;
+    *evicted_bytes = lru.evicted_bytes;
+    *reloaded_n = lru.reloaded_n;
+    *resident_bytes = lru.resident_bytes;
+    ReleaseSRWLockExclusive(&lru_lock);
+}
+
 /* One adder at a time (a model built on a worker adds its textures while the game's thread may too):
  * defined below with add_alone; every registration goes through it, so the entry count only ever
  * grows (a stale count would leave entries above it unseen and unplaced). */
 static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing);
+static int add_src(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
+                   const TexSource *src, int *taken);
 
 /* The .kbc (hd_bc, KHDAYS_HOST_HD_BC) a mod has for `name`'s texture: graphics/<name>.kbc as the
  * PNG's own name, else the "<file>/tex/<texture>" one (as the PNG lookup below), registered at the
@@ -545,7 +767,7 @@ static int blocks_for(const char *name, u32 param)
 {
     char relative[200], path[MAX_PATH];
     const char *error;
-    int width, height, ow, oh, id;
+    int width, height, ow, oh, id, taken = 0;
     uint32_t info, flags, *words;
     snprintf(relative, sizeof(relative), "graphics/%s.kbc", name);
     if (!khdays_mods_find(relative, path, sizeof(path))) {
@@ -568,12 +790,18 @@ static int blocks_for(const char *name, u32 param)
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path,
                 width, height, ow, oh);
     }
-    id = add(name, width, height, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0);
+    {
+        TexSource from;
+        from.path = path;
+        from.kind = SRC_KBC;
+        from.alpha = from.least = 0;
+        id = add_src(name, width, height, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0, &from, &taken);
+    }
     if (id < 0) {
         free(words); /* add_alone said why */
         return -1;
     }
-    if (entry(id)->texture.rgba != words) {
+    if (!taken) {
         free(words); /* the name was registered while this one was read */
     } else if (trace) {
         fprintf(stderr, "textures: %s drawn instead from %s (%dx%d, %s)\n", name, path, width, height,
@@ -598,7 +826,7 @@ static int replacement_for_body(const char *name, u32 param)
     const char *error = NULL;
     int width, height, ow, oh, n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     u8 *pixels;
-    int id;
+    int id, taken = 0;
     const int known = find_entry(name, n);
     if (known >= 0)
         return known;
@@ -633,12 +861,18 @@ static int replacement_for_body(const char *name, u32 param)
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path, width,
                 height, ow, oh);
     }
-    id = add(name, width, height, (const uint32_t *)pixels, KHDAYS_REPLACEMENT_ON_DEMAND, 0);
+    {
+        TexSource from;
+        from.path = path;
+        from.kind = SRC_PNG;
+        from.alpha = from.least = 0;
+        id = add_src(name, width, height, (const uint32_t *)pixels, KHDAYS_REPLACEMENT_ON_DEMAND, 0, &from, &taken);
+    }
     if (id < 0) {
         khdays_png_free(pixels); /* add_alone said why */
         return -1;
     }
-    if (entry(id)->texture.rgba != (const uint32_t *)pixels) {
+    if (!taken) {
         khdays_png_free(pixels); /* the name was registered while this one was read */
     } else if (trace) {
         fprintf(stderr, "textures: %s drawn instead from %s (%dx%d)\n", name, path, width, height);
@@ -659,19 +893,32 @@ int khdays_textures_add(const char *name, int width, int height, const uint8_t *
 /* A new entry, counted once whole: one that changes has its version and lock
  * before any other thread sees it (the card keeps no smaller sizes of those,
  * host/render/gpu_hd.c). */
-static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing);
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
+                     const TexSource *src, int *taken);
 /* One adder at a time (a model built on a worker adds its textures while the game's thread may too); the readers
  * need no lock: an entry is whole before the count takes it in. */
-static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
+static int add_src(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
+                   const TexSource *src, int *taken)
 {
     static SRWLOCK adding = SRWLOCK_INIT;
     int id;
+    if (taken != NULL) {
+        *taken = 0;
+    }
     AcquireSRWLockExclusive(&adding);
-    id = add_alone(name, width, height, texels, info, changing);
+    id = add_alone(name, width, height, texels, info, changing, src, taken);
     ReleaseSRWLockExclusive(&adding);
+    if (id >= 0 && src != NULL) {
+        trim(); /* the texels just kept may take the bytes over the cap */
+    }
     return id;
 }
-static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
+static int add(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing)
+{
+    return add_src(name, width, height, texels, info, changing, NULL, NULL);
+}
+static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
+                     const TexSource *src, int *taken)
 {
     const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
     const int known = find_entry(name, n);
@@ -684,7 +931,7 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     }
 #endif
     if (known >= 0)
-        return entry(known)->texture.rgba != NULL ? known : -1;
+        return entry(known)->texture.rgba != NULL || entry(known)->state == 1 ? known : -1;
     e = new_entry(n, name);
     if (e == NULL) {
         fprintf(stderr, "textures: no memory for %s: it is not drawn\n", name);
@@ -696,16 +943,38 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     e->texture.info = info;
     {
         const uint64_t bytes = khdays_replacement_bytes(width, height, info);
-        kept_total += bytes;
+        InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
         kept_registered++;
         if (changing)
-            kept_changing += bytes;
+            InterlockedAdd64((volatile LONG64 *)&kept_changing, (LONG64)bytes);
         else if (info & KHDAYS_REPLACEMENT_ON_DEMAND)
-            kept_on_demand += bytes;
+            InterlockedAdd64((volatile LONG64 *)&kept_on_demand, (LONG64)bytes);
+        if (src != NULL && !changing && (info & KHDAYS_REPLACEMENT_ON_DEMAND) != 0u) {
+            /* before the count takes the entry in: no reader ever sees it without its lock */
+            e->src = _strdup(src->path);
+            if (e->src != NULL) {
+                AcquireSRWLockExclusive(&lru_lock);
+                if (khdays_texlru_add(&lru, (uint32_t)n, bytes)) {
+                    InitializeSRWLock(&e->lock);
+                    e->src_kind = src->kind;
+                    e->src_alpha = src->alpha;
+                    e->src_least = src->least;
+                    e->state = 0;
+                    e->lockable = 1;
+                } else {
+                    free(e->src);
+                    e->src = NULL;
+                }
+                ReleaseSRWLockExclusive(&lru_lock);
+            }
+        }
     }
     if (changing) {
         InitializeSRWLock(&e->lock);
         e->version = 1;
+    }
+    if (taken != NULL) {
+        *taken = 1;
     }
     InterlockedExchange(&nreplacements, n + 1);
     return n;
@@ -728,10 +997,10 @@ int khdays_textures_add_info(const char *name, int width, int height, const uint
  * to read, its size is a different PNG's (where one was given), or the treatment would change what is
  * drawn: the caller registers the PNG's texels instead. */
 /* add_kbc's checks and registration of the blocks read (`words`, kept or freed here). */
-static int take_kbc(const char *name, const char *path, uint32_t *words, int w, int h, uint32_t info, uint32_t flags,
-                    int width, int height, int alpha, int least, const char **why)
+static int take_kbc(const char *name, const char *path, const char *file, uint32_t *words, int w, int h,
+                    uint32_t info, uint32_t flags, int width, int height, int alpha, int least, const char **why)
 {
-    int id, choice;
+    int id;
     const int more = (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC_MORE) != 0;
     if ((width != 0 || height != 0) && (w != width || h != height)) {
         fprintf(stderr, "textures: %s is %dx%d, its PNG %dx%d: the PNG is drawn (staged again)\n", path, w, h, width,
@@ -740,36 +1009,26 @@ static int take_kbc(const char *name, const char *path, uint32_t *words, int w, 
         *why = "the .kbc's size is not its PNG's (stage again)";
         return -1;
     }
-    choice = khdays_kbc_choice((info & KHDAYS_REPLACEMENT_BC1) != 0, (flags & 1u) != 0, alpha, least, more, why);
-    if (choice == KHDAYS_KBC_REFUSE) {
-        free(words); /* an opaque material's BC3 draws its own alpha; a cut-out's soft one would all draw */
+    words = kbc_adapt(words, w, h, &info, flags, alpha, least, more, why);
+    if (words == NULL) {
         return -1;
     }
-    if (choice == KHDAYS_KBC_TO_BC1) {
-        /* hd_bc_more: the colour blocks alone, as BC1 (kbc_adapt.h), every level's */
-        const uint32_t n = khdays_bc_words((uint32_t)w, (uint32_t)h, 2u);
-        uint32_t *bc1 = (uint32_t *)malloc((size_t)n * 4u);
-        if (bc1 == NULL) {
-            free(words);
-            *why = "no memory for the BC1 copy";
+    {
+        TexSource from;
+        int taken;
+        from.path = file;
+        from.kind = SRC_KBC_ADAPT;
+        from.alpha = alpha;
+        from.least = least;
+        id = add_src(name, w, h, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0, file != NULL ? &from : NULL, &taken);
+        if (id < 0) {
+            free(words); /* add_alone said why */
+            *why = "the texture table refused it";
             return -1;
         }
-        khdays_kbc_bc3_to_bc1(words, bc1, n / 2u);
-        free(words);
-        words = bc1;
-        info = KHDAYS_REPLACEMENT_BC1;
-    } else if (choice == KHDAYS_KBC_CUT_BASE) {
-        /* hd_bc_more: the base level's alphas cut at the material's cutoff (kbc_adapt.h) */
-        khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
-    }
-    id = add(name, w, h, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0);
-    if (id < 0) {
-        free(words); /* add_alone said why */
-        *why = "the texture table refused it";
-        return -1;
-    }
-    if (entry(id)->texture.rgba != words) {
-        free(words); /* the name was already registered */
+        if (!taken) {
+            free(words); /* the name was already registered */
+        }
     }
     return id;
 }
@@ -806,7 +1065,7 @@ int khdays_textures_add_kbc_why(const char *name, const char *png_path, int widt
         *why = strcmp(error, "no file") == 0 ? "no .kbc beside it (not staged)" : error;
         return -1;
     }
-    return take_kbc(name, path, words, w, h, info, flags, width, height, alpha, least, why);
+    return take_kbc(name, path, path, words, w, h, info, flags, width, height, alpha, least, why);
 }
 
 int khdays_textures_add_kbc(const char *name, const char *png_path, int width, int height, int alpha, int least)
@@ -832,7 +1091,7 @@ int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size
         *why = error;
         return -1;
     }
-    return take_kbc(name, name, words, w, h, info, flags, width, height, alpha, least, why);
+    return take_kbc(name, name, NULL, words, w, h, info, flags, width, height, alpha, least, why);
 }
 
 int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
@@ -874,16 +1133,57 @@ uint32_t khdays_textures_version(int id)
 
 void khdays_textures_read_begin(int id)
 {
-    if (entry(id)->version != 0) {
-        AcquireSRWLockShared(&entry(id)->lock);
+    Replacement *e = entry(id);
+    if (e->lockable) {
+        /* freed texels are read again first; the shared lock then keeps them (a free needs it exclusive), and
+         * one freed between the reload and the lock is read again */
+        for (;;) {
+            make_resident(id);
+            AcquireSRWLockExclusive(&lru_lock);
+            khdays_texlru_touch(&lru, (uint32_t)id);
+            ReleaseSRWLockExclusive(&lru_lock);
+            AcquireSRWLockShared(&e->lock);
+            if (e->state != 1) {
+                break; /* in memory, or lost (state 2: rgba is NULL, the reader checks) */
+            }
+            ReleaseSRWLockShared(&e->lock);
+        }
+    } else if (e->version != 0) {
+        AcquireSRWLockShared(&e->lock);
     }
 }
 
 void khdays_textures_read_end(int id)
 {
-    if (entry(id)->version != 0) {
-        ReleaseSRWLockShared(&entry(id)->lock);
+    Replacement *e = entry(id);
+    if (e->lockable || e->version != 0) {
+        ReleaseSRWLockShared(&e->lock);
     }
+}
+
+/* A reader that does not wait for a reload (the cutblack2 vet): 1 with the texels held (khdays_textures_read_end),
+ * 0 with nothing held when they are freed or lost. */
+static int try_read(int id)
+{
+    Replacement *e = entry(id);
+    if (!e->lockable) {
+        if (e->version != 0) {
+            AcquireSRWLockShared(&e->lock);
+        }
+        if (e->texture.rgba == NULL) {
+            if (e->version != 0) {
+                ReleaseSRWLockShared(&e->lock);
+            }
+            return 0;
+        }
+        return 1;
+    }
+    AcquireSRWLockShared(&e->lock);
+    if (e->state != 0 || e->texture.rgba == NULL) {
+        ReleaseSRWLockShared(&e->lock);
+        return 0;
+    }
+    return 1;
 }
 
 /* --- The dump ------------------------------------------------------------------- */
@@ -1066,11 +1366,16 @@ static int vet(int id, const char *name, u32 param, u32 pltt)
     if (ds == NULL) {
         return id;
     }
+    if (!try_read(id)) { /* hd_tex_ram_mb: its texels are freed (the GPU has them): it was vetted when first drawn */
+        free(ds);
+        return id;
+    }
     khdays_tex_decode(pages, param, pltt, ds);
     verdict = khdays_vet_replacement((r->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? 1
                                      : (r->texture.info & KHDAYS_REPLACEMENT_BC3) != 0 ? 3 : 0,
                                      r->texture.rgba, (u32)r->texture.width, (u32)r->texture.height, ds,
                                      (u32)(width * height));
+    khdays_textures_read_end(id);
     free(ds);
     ++vet_checked;
 #ifdef TEXTURES_CUTBLACK2_SABOTAGE

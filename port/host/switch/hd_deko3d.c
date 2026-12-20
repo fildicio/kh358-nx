@@ -133,15 +133,23 @@ uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y)
 /* hd_rgb16: is every texel of the picture opaque (RGB565 has no alpha)? The scan runs at placement
  * only (the picture's bytes are copied once then anyway); a picture that never changes keeps its
  * texels, so no lock is needed here (khdays_textures_read_* for the changing ones). */
-static int opaque(const KhdaysTextureReplacement *r)
+static int opaque(uint32_t id, const KhdaysTextureReplacement *r)
 {
-    const uint8_t *rgba = (const uint8_t *)r->rgba;
-    for (uint32_t k = (uint32_t)(r->width * r->height); k > 0; --k) {
-        if (rgba[k * 4u - 1u] != 255u) {
-            return 0;
+    int all = 1;
+    khdays_textures_read_begin((int)id); /* hd_tex_ram_mb: the texels read again if freed, and kept while scanned */
+    if (r->rgba == NULL) {
+        all = 0; /* lost: fill writes it clear */
+    } else {
+        const uint8_t *rgba = (const uint8_t *)r->rgba;
+        for (uint32_t k = (uint32_t)(r->width * r->height); k > 0; --k) {
+            if (rgba[k * 4u - 1u] != 255u) {
+                all = 0;
+                break;
+            }
         }
     }
-    return 1;
+    khdays_textures_read_end((int)id);
+    return all;
 }
 
 /* One level's texels packed two per word (hd_rgb16), each halfword dithered by its own (x, y). */
@@ -348,6 +356,14 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     ++rf_total;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    if (r->rgba == NULL) { /* hd_tex_ram_mb: freed and its file gone since (lost): drawn clear, never garbage */
+        memset(out, 0, (size_t)words_of(id, r) * 4u);
+        if (empty_on()) {
+            table()[EMPTY_SUMS + id] = 0u;
+        }
+        khdays_textures_read_end((int)id);
+        return;
+    }
     {
         /* REFILLS2: was this refill's texels the same as the refill before's (a needless redraw)? */
         const uint64_t h = rf_hash_of(r->rgba, fmts[id] >= 8 ? (size_t)words_of(id, r) * 4u : (size_t)bytes);
@@ -419,7 +435,8 @@ static int missing(uint32_t id, uint32_t entries)
         return 0;
     }
     r = khdays_textures_replacement((int)id);
-    return r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0 && (!on_demand(r) || drawn[id] == hd.now) &&
+    return r != NULL && (r->rgba != NULL || khdays_textures_evicted((int)id)) && r->width > 0 && r->height > 0 &&
+           (!on_demand(r) || drawn[id] == hd.now) &&
            (!evicted[id] || drawn[id] == hd.now); /* hd_pool_lru: an evicted one only when drawn again */
 }
 
@@ -445,6 +462,9 @@ static uint64_t place_wanted(uint32_t entries)
         }
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            if (!khdays_textures_reload((int)id)) {
+                continue; /* hd_tex_ram_mb: freed, and its file would not read again: not drawn */
+            }
             /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
              * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never
              * changes (a movie's frame or a face's texture is written again) is packed when every texel is
@@ -465,7 +485,7 @@ static uint64_t place_wanted(uint32_t entries)
                 fmts[id] = 5;
             } else if (khdays_textures_version((int)id) != 0) {
                 fmts[id] = 6;
-            } else if (!opaque(r)) {
+            } else if (!opaque(id, r)) {
                 fmts[id] = 3;
             } else if ((uint64_t)TABLE * 4u + hd.end + ((slots_of(id, r) + 1u) >> 1) <= (1u << 27)) {
                 fmts[id] = 2;
@@ -488,6 +508,9 @@ static uint64_t place_wanted(uint32_t entries)
             ++hd.layout;
             fill(id, r);
             write_entry(id);
+            if (is3d[id]) {
+                khdays_textures_gpu_has((int)id); /* hd_tex_ram_mb: the card has it; the CPU copy may be freed */
+            }
         }
     }
     return left;
@@ -603,6 +626,10 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
             const uint32_t *gpu = table() + TABLE * 4u + places[id];
             uint32_t cpu_ink = 0, gpu_ink = 0, differ = 0;
             khdays_textures_read_begin((int)id);
+            if (r->rgba == NULL) {
+                khdays_textures_read_end((int)id);
+                continue;
+            }
             for (uint32_t i = 0; i < n; ++i) {
                 const uint32_t c = r->rgba[i];
                 if (fp) { /* hd_rgb16: the copy is packed -- compared in 565 space (the dither included) */
@@ -640,6 +667,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     if (hd.state < 0) {
         return 0;
     }
+    khdays_textures_set_cpu_cap_mb((unsigned)khdays_switch_settings()->hd_tex_ram_mb); /* only moves when changed */
     if (hd.state == 0) {
         if (khdays_present_device() == NULL || (!make_block(FIRST_WORDS) && !make_block(FALLBACK_WORDS))) {
             hd.state = -1;
@@ -1288,6 +1316,13 @@ void khdays_hd_nx_images_log(void)
     log_present("hd_hw_tex: pictures a frame asked for and not given an image (cutblack2), in 300 frames: no plan %u, not on the card (white) %u, "
                 "left to the software shader %u (of them newly after %u copies %u), no room %u",
                 hw.why_none, hw.why_white, hw.why_soft, (unsigned)HW_RECOPY_LIMIT, hw.why_recopy, hw.why_full);
+    {
+        unsigned long long ev_n, ev_bytes, re_n, resident;
+        khdays_textures_lru_stats(&ev_n, &ev_bytes, &re_n, &resident);
+        log_present("hd_tex_ram: cap %d MB, CPU texels kept from files %.1f MB; evicted %llu (%.1f MB), reloaded %llu",
+                    khdays_switch_settings()->hd_tex_ram_mb, (double)resident / 1048576.0, ev_n,
+                    (double)ev_bytes / 1048576.0, re_n);
+    }
     hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_full = 0u;
     hw.copies = 0u;
     hw.copied_bytes = 0u;

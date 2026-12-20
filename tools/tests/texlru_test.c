@@ -1,0 +1,102 @@
+/* texlru_test: the cap/LRU logic of hd_tex_ram_mb (port/runtime/mods/texlru.h) and a reload-after-evict model of how
+ * textures.c uses it: texels freed under the cap are made again from their "file" byte for byte, never garbage. */
+#include "../../port/runtime/mods/texlru.h"
+
+#include <stdio.h>
+
+static int failures;
+#define CHECK(c)                                                                                                      \
+    do {                                                                                                              \
+        if (!(c)) {                                                                                                   \
+            printf("FAIL line %d: %s\n", __LINE__, #c);                                                               \
+            ++failures;                                                                                               \
+        }                                                                                                             \
+    } while (0)
+
+/* a model of textures.c: per id a buffer (NULL when freed) read from a "file" (a pattern of the id) */
+#define N 8
+#define BYTES 1000u
+static uint8_t *buf[N];
+static KhdaysTexLru lru;
+static unsigned file_reads;
+
+static void file_read(uint32_t id, uint8_t *out)
+{
+    ++file_reads;
+    for (uint32_t i = 0; i < BYTES; ++i) {
+        out[i] = (uint8_t)(id * 31u + i);
+    }
+}
+static void make(uint32_t id)
+{
+    buf[id] = (uint8_t *)malloc(BYTES);
+    file_read(id, buf[id]);
+    CHECK(khdays_texlru_add(&lru, id, BYTES));
+}
+static void trim(uint64_t cap)
+{
+    for (;;) {
+        const int64_t v = khdays_texlru_victim(&lru, cap);
+        if (v < 0) {
+            break;
+        }
+        free(buf[v]);
+        buf[v] = NULL;
+        khdays_texlru_evicted(&lru, (uint32_t)v);
+    }
+}
+static const uint8_t *need(uint32_t id, uint64_t cap) /* read_begin: reloaded when freed */
+{
+    if (buf[id] == NULL) {
+        buf[id] = (uint8_t *)malloc(BYTES);
+        file_read(id, buf[id]);
+        khdays_texlru_reloaded(&lru, id);
+        trim(cap);
+    }
+    khdays_texlru_touch(&lru, id);
+    return buf[id];
+}
+
+int main(void)
+{
+    const uint64_t cap = 3u * BYTES;
+    for (uint32_t id = 0; id < 6; ++id) {
+        make(id);
+    }
+    /* nothing may go before the GPU has it */
+    trim(cap);
+    CHECK(lru.resident_bytes == 6u * BYTES && lru.evicted_n == 0);
+    for (uint32_t id = 0; id < 6; ++id) {
+        khdays_texlru_release_ok(&lru, id);
+    }
+    khdays_texlru_touch(&lru, 0); /* 0 was needed last: 1,2,3 are the least recent, so they go */
+    trim(cap);
+    CHECK(lru.resident_bytes == cap);
+    CHECK(buf[1] == NULL && buf[2] == NULL && buf[3] == NULL);
+    CHECK(buf[0] != NULL && buf[4] != NULL && buf[5] != NULL);
+    CHECK(lru.evicted_n == 3 && lru.evicted_bytes == 3u * BYTES);
+    /* no cap: nothing goes */
+    CHECK(khdays_texlru_victim(&lru, 0) < 0);
+    /* reload after evict: the same bytes the first read made, and the cap holds again */
+    {
+        uint8_t want[BYTES];
+        const uint8_t *got;
+        const unsigned reads = file_reads;
+        file_read(2, want);
+        got = need(2, cap);
+        CHECK(got != NULL && memcmp(got, want, BYTES) == 0);
+        CHECK(file_reads == reads + 2); /* the check's own read and the reload's */
+        CHECK(lru.reloaded_n == 1);
+        CHECK(lru.resident_bytes == cap); /* another one went to make room */
+        CHECK(buf[2] != NULL && buf[4] == NULL && buf[0] != NULL && buf[5] != NULL); /* 4: needed longest ago */
+    }
+    for (uint32_t id = 0; id < 6; ++id) {
+        free(buf[id]);
+    }
+    free(lru.s);
+    if (failures != 0) {
+        return 1;
+    }
+    printf("texlru_test: PASS\n");
+    return 0;
+}

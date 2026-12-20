@@ -1279,7 +1279,16 @@ static void record_package(const KhdaysFramePackage *p)
             const uint32_t head[3] = {ids[k], r != NULL ? (uint32_t)r->width : 0, r != NULL ? (uint32_t)r->height : 0};
             fwrite(head, sizeof(head), 1, f);
             if (r != NULL) {
-                fwrite(r->rgba, sizeof(uint32_t), (size_t)r->width * (size_t)r->height, f);
+                khdays_textures_read_begin((int)ids[k]); /* hd_tex_ram_mb: freed texels read again, kept while written */
+                if (r->rgba != NULL) {
+                    fwrite(r->rgba, sizeof(uint32_t), (size_t)r->width * (size_t)r->height, f);
+                } else {
+                    for (size_t z = (size_t)r->width * (size_t)r->height; z > 0; --z) {
+                        const uint32_t clear = 0u;
+                        fwrite(&clear, sizeof(clear), 1, f);
+                    }
+                }
+                khdays_textures_read_end((int)ids[k]);
             }
         }
         free(ids);

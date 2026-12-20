@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <unistd.h>
 
 /* present_deko3d.cpp's channel to the SD (extern "C" there): the sound's health beside the
@@ -291,7 +292,28 @@ static void *sound_thread(void *unused)
         if (atomic_load_explicit(&closing, memory_order_relaxed)) {
             break;
         }
-        khdays_sound_bridge_advance(khdays_clock_cycles());
+        {
+            /* The start-up crackle's evidence: the clock is the counter (clock.c), so a burst the ring drops is
+             * this thread arriving late, not the clock running ahead. An advance over 20 ms, or a pass that
+             * began over 40 ms after the last, is logged with the dropped count: whichever it is names what
+             * held this thread (the bridge's lock, or the driver's own SD reads inside the advance). */
+            static double last_pass_ms;
+            static unsigned told;
+            struct timespec t0, t1;
+            double began, took;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            khdays_sound_bridge_advance(khdays_clock_cycles());
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            began = t0.tv_sec * 1000.0 + t0.tv_nsec / 1e6;
+            took = (t1.tv_sec - t0.tv_sec) * 1000.0 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+            if ((took > 20.0 || (last_pass_ms != 0.0 && began - last_pass_ms > 40.0)) && told < 30) {
+                ++told;
+                log_present("sound: the thread was late: %.1f ms since the last pass, the advance took %.1f ms, "
+                            "dropped so far %u", last_pass_ms != 0.0 ? began - last_pass_ms : 0.0, took,
+                            dropped_put);
+            }
+            last_pass_ms = began;
+        }
         if (queued == BUFFERS) {
             const int freed = khdays_switch_sys_audout_wait(2);
             if (freed > 0) {

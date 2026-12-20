@@ -1458,6 +1458,33 @@ static void make_folders(const char *path)
     }
 }
 
+/* NSP builds may be granted all four CPU cores (main.npdm core mask 0-3, scripts/package-nsp.sh); an NRO under
+ * hbmenu gets three. One short thread on core 3 proves it: a thread on a core the process lacks cannot start. */
+static void core3_test_thread(void *arg)
+{
+    (void)arg;
+    log_present("cores: core 3 available, test thread ran on core %d", (int)svcGetCurrentProcessorNumber());
+}
+
+static void core3_probe(void)
+{
+    u64 mask = 0;
+    Thread thread;
+
+    if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || !(mask & (1ull << 3))) {
+        log_present("cores: core 3 not granted (mask 0x%x)", (unsigned)mask);
+        return;
+    }
+    if (R_SUCCEEDED(threadCreate(&thread, core3_test_thread, NULL, NULL, 0x4000, 0x2C, 3))) {
+        if (R_SUCCEEDED(threadStart(&thread))) {
+            threadWaitForExit(&thread);
+        }
+        threadClose(&thread);
+    } else {
+        log_present("cores: core 3 in the mask but the test thread did not start");
+    }
+}
+
 void khdays_switch_settings_load(void)
 {
     static int done; /* the one read: khdays_host_start, before any thread asks */
@@ -1516,6 +1543,7 @@ void khdays_switch_settings_load(void)
         }
         start[size] = '\0';
         read_text(start);
+        core3_probe();
         log_present("settings: cpu_trim=%s cpu_census=%s cpu2=%s",
                     settings.cpu_trim == 2 ? "ab" : settings.cpu_trim ? "on" : "off",
                     settings.cpu_census ? "on" : "off",

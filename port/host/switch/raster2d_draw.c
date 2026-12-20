@@ -12,6 +12,8 @@ const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS] = {"engine", "elements"
 #define FAIL(r) (-((int)(r) + 1))
 
 const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS] = {"3d", "not split", "display", "blank", "wide"};
+const char *const khdays_r2d_element_cause_name[KHR2D_XC_KINDS] = {"fraction", "finer", "no fine", "semi", "order", "bc/hd",
+                                                                   "direct+3d", "direct 2 layers"};
 
 static int left_obj(const uint32_t *desc, uint32_t count, uint32_t i);
 enum { EL_SKIP, EL_DRAW, EL_NOMATCH, EL_SEMI };
@@ -19,7 +21,7 @@ typedef struct ElPlace {
     int32_t x, y;
     uint32_t w, h, k;
 } ElPlace;
-static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl);
+static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl, uint32_t *why);
 static const uint32_t *record(const uint32_t *desc, uint32_t e);
 
 /* STEP 5: a 3D engine (BG0 = the 3D, shown) the raster does NOT take; 0 when it does. The split form leaves the 3D out of the
@@ -30,10 +32,14 @@ static const uint32_t *record(const uint32_t *desc, uint32_t e);
  * backdrop, kd_split's first branch, also reads the alpha). Priority order: a layer is behind BG0 when its priority is the
  * same or later in the order (higher number, or the same and a higher layer number); the sprites of a priority are in FRONT
  * of the layers of it. Every record in BG0's own slot refuses (where it sits against the 3D is the compose's own walk). */
-static uint32_t cause_3d(const uint32_t *desc)
+/* STEP 6: with the 3D layer's words (`l3d_ok') whatever is behind the 3D is no cause any more -- only an element in BG0's own slot
+ * is, and (with something behind or the backdrop a second target) a frame without KDF_FINE. *behind is set when something IS
+ * behind or the backdrop is a second target: then the 3D needs its MARKER (khdays_r2d_build3d). */
+static uint32_t cause_3d(const uint32_t *desc, int l3d_ok, int *behind)
 {
     const uint32_t flags = desc[KD_FLAGS], count = desc[KD_ELEMENTS];
-    uint32_t prio0, i;
+    uint32_t prio0, i, refuse = 0u;
+    *behind = 0;
     if ((flags & KDF_BG0_IS_3D) == 0u || (flags & (1u << KDF_BG_ON_SHIFT)) == 0u) {
         return 0u; /* BG0 off: kd_split sees no 3D at all */
     }
@@ -43,21 +49,24 @@ static uint32_t cause_3d(const uint32_t *desc)
     prio0 = (desc[KD_LAYERS + KDL_KIND] >> 8) & 3u;
 #ifndef R2D_SABOTAGE_3DBACKDROP /* the sabotage: the backdrop as a second target (the translucent 3D over it) not seen */
     if (((desc[KD_BLEND] >> 8) & (1u << 5)) != 0u) {
-        return 1u;
+        *behind = 1;
+        refuse |= 1u;
     }
 #endif
 #ifndef R2D_SABOTAGE_3DBEHIND /* the sabotage: whatever is behind the 3D drawn as if it were not (the compose shows it where the 3D is clear) */
     for (uint32_t b = 1u; b < 4u; ++b) {
         const uint32_t kind = desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND];
         if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) != 0u && (kind & 0xffu) != KDK_NONE && ((kind >> 8) & 3u) >= prio0) {
-            return 1u;
+            *behind = 1;
+            refuse |= 1u;
         }
     }
     if ((flags & KDF_OBJ_ON) != 0u) {
         for (i = 0u; i < 128u; ++i) {
             const uint32_t size = desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE];
             if ((size & KDS_SHOWN) != 0u && ((size >> KDS_PRIO_SHIFT) & 3u) > prio0 && !left_obj(desc, count, i)) {
-                return 1u;
+                *behind = 1;
+                refuse |= 1u;
             }
         }
     }
@@ -66,30 +75,79 @@ static uint32_t cause_3d(const uint32_t *desc)
         const uint32_t *r = record(desc, i);
         const uint32_t slot = r[KE_SLOT], n = slot & KES_NUMBER_MASK;
         ElPlace pl;
-        if (element_class(desc, r, &pl) == EL_SKIP) {
+        if (element_class(desc, r, &pl, NULL) == EL_SKIP) {
             continue;
         }
+        if ((slot & KES_SPRITES) == 0u && n == 0u) {
+            return 1u; /* an element in the 3D's own slot: where it sits against the 3D is the compose's own walk */
+        }
         if ((slot & KES_SPRITES) != 0u ? n > prio0
-                                       : n == 0u || ((desc[KD_LAYERS + n * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u) >= prio0) {
-            return 1u;
+                                       : ((desc[KD_LAYERS + n * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u) >= prio0) {
+            *behind = 1;
+            refuse |= 1u;
         }
     }
+    if (!l3d_ok) {
+        return refuse;
+    }
+#ifndef R2D_SABOTAGE_3DFINE /* the sabotage: the 8-bit arithmetic taken for a frame that is not KDF_FINE */
+    if (*behind != 0 && (flags & KDF_FINE) == 0u) {
+        return 1u;
+    }
+#endif
     return 0u;
 }
 
 uint32_t khdays_r2d_engine_causes(const uint32_t *desc)
 {
+    return khdays_r2d_engine_causes3d(desc, 0);
+}
+
+uint32_t khdays_r2d_engine_causes3d(const uint32_t *desc, int l3d_ok)
+{
     const uint32_t flags = desc[KD_FLAGS];
     uint32_t c = 0u;
+    int behind;
 #ifdef R2D_SABOTAGE_CAUSES /* the sabotage: a 3D engine is counted as not split (the census would blame the wrong cause) */
-    c |= cause_3d(desc) != 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
+    c |= cause_3d(desc, l3d_ok, &behind) != 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
 #else
-    c |= cause_3d(desc) != 0u ? 1u << KHR2D_EC_3D : 0u;
+    c |= cause_3d(desc, l3d_ok, &behind) != 0u ? 1u << KHR2D_EC_3D : 0u;
 #endif
     c |= (flags & KDF_SPLIT) == 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
     c |= (flags & KDF_DISPLAY_MASK) != 1u ? 1u << KHR2D_EC_DISPLAY : 0u;
     c |= (flags & KDF_FORCED_BLANK) != 0u ? 1u << KHR2D_EC_BLANK : 0u;
     c |= desc[KD_WIDE] != 0u ? 1u << KHR2D_EC_WIDE : 0u;
+    return c;
+}
+
+static int image_readable(const uint32_t *r, const uint32_t *hd, size_t hd_words);
+static int layer_direct(const uint32_t *r);
+
+uint32_t khdays_r2d_element_causes(const uint32_t *desc, const uint32_t *hd, size_t hd_words)
+{
+    const uint32_t count = desc[KD_ELEMENTS];
+    uint32_t c = 0u, direct_layers = 0u, sprite_prio = 0u, e;
+    if (count > KHR2D_MAX_ELEMENTS) {
+        return 0u;
+    }
+    for (e = 0u; e < count; ++e) {
+        const uint32_t *r = record(desc, e);
+        ElPlace pl;
+        const int cls = element_class(desc, r, &pl, &c);
+        if (cls != EL_DRAW) {
+            continue;
+        }
+        if ((r[KE_SLOT] & KES_SPRITES) != 0u) {
+            c |= (r[KE_SLOT] & KES_NUMBER_MASK) < sprite_prio ? 1u << KHR2D_XC_ORDER : 0u;
+            sprite_prio = (r[KE_SLOT] & KES_NUMBER_MASK) > sprite_prio ? r[KE_SLOT] & KES_NUMBER_MASK : sprite_prio;
+        }
+        if (layer_direct(r)) {
+            direct_layers |= 1u << (r[KE_SLOT] & KES_NUMBER_MASK);
+        }
+        c |= image_readable(r, hd, hd_words) ? 0u : 1u << KHR2D_XC_BC;
+    }
+    c |= direct_layers != 0u && (desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u ? 1u << KHR2D_XC_DIRECT3D : 0u;
+    c |= (direct_layers & (direct_layers - 1u)) != 0u ? 1u << KHR2D_XC_DIRECT2 : 0u;
     return c;
 }
 
@@ -139,7 +197,7 @@ static const uint32_t *record(const uint32_t *desc, uint32_t e)
  * of a DS pixel reads the same texel, which a BLOCKY image of k-sized blocks promises for k > 1); EL_SEMI: a sprites'
  * element the DS blends; EL_NOMATCH: anything the raster cannot make byte for byte -- a direct image in a layer's slot
  * (its alpha blends over what is under it; the gate cannot see the texels) or a fractional / finer / odd place. */
-static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
+static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl, uint32_t *why)
 {
     const uint32_t flags = desc[KD_FLAGS], slot = r[KE_SLOT], iw = r[KE_IW], ih = r[KE_IH];
     const int sprites = (slot & KES_SPRITES) != 0u;
@@ -155,25 +213,30 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
         return EL_SKIP;
     }
     if (sprites && ((slot >> KES_SEMI_SHIFT) & 1u) != 0u) {
+        if (why != NULL) {
+            *why |= 1u << KHR2D_XC_SEMI;
+        }
         return EL_SEMI;
     }
-    if ((slot & KES_DIRECT) != 0u) {
-#ifndef R2D_SABOTAGE_DIRECT /* the sabotage: a layer's direct image drawn as if its alpha were 0 or 1 */
-        if (!sprites) {
-            return EL_NOMATCH;
+    if ((slot & KES_DIRECT) != 0u && (flags & KDF_FINE) == 0u) {
+        if (why != NULL) {
+            *why |= 1u << KHR2D_XC_NOFINE; /* a direct colour is cut to 5 bits there */
         }
-#endif
-        if ((flags & KDF_FINE) == 0u) {
-            return EL_NOMATCH; /* a direct colour is cut to 5 bits there */
-        }
+        return EL_NOMATCH;
     }
     for (i = 0u; i < 4u; ++i) {
         memcpy(&v[i], &r[KE_X + i], 4);
         if (!(v[i] > -16384.0f && v[i] < 16384.0f) || v[i] != (float)(int)v[i]) {
+            if (why != NULL) {
+                *why |= 1u << KHR2D_XC_FRACTION;
+            }
             return EL_NOMATCH;
         }
     }
     if (v[2] < 1.0f || v[3] < 1.0f) {
+        if (why != NULL) {
+            *why |= 1u << KHR2D_XC_FRACTION;
+        }
         return EL_NOMATCH;
     }
     pl->x = (int32_t)v[0];
@@ -182,10 +245,20 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl)
     pl->h = (uint32_t)v[3];
     if (iw % pl->w != 0u || ih % pl->h != 0u || iw / pl->w != ih / pl->h || iw / pl->w > 255u ||
         (iw != pl->w && (slot & KES_BLOCKY) == 0u)) {
+        if (why != NULL) {
+            *why |= 1u << KHR2D_XC_FINER;
+        }
         return EL_NOMATCH;
     }
     pl->k = iw / pl->w;
     return EL_DRAW;
+}
+
+/* a direct image in a LAYER's slot: its alpha blends over the layer's own colour and shows what is under it (the fold in
+ * khdays_r2d_dot) */
+static int layer_direct(const uint32_t *r)
+{
+    return (r[KE_SLOT] & KES_DIRECT) != 0u && (r[KE_SLOT] & KES_SPRITES) == 0u;
 }
 
 /* an element's texel at `slot' (its entry's first slot + the texel's index): the compose's nx_texel
@@ -280,7 +353,7 @@ static int emit_slot(const uint32_t *desc, uint32_t count, int sprites, uint32_t
         const uint32_t *r = record(desc, e);
         ElPlace pl;
         if (((r[KE_SLOT] & KES_SPRITES) != 0u) != (sprites != 0) || (r[KE_SLOT] & KES_NUMBER_MASK) != number ||
-            element_class(desc, r, &pl) != EL_DRAW) {
+            element_class(desc, r, &pl, NULL) != EL_DRAW) {
             continue;
         }
         if (!emit_element(desc, e, &pl, sprites ? 4u : number, out, cap, n)) {
@@ -319,18 +392,32 @@ static int left_obj(const uint32_t *desc, uint32_t count, uint32_t i)
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                      const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS])
 {
+    return khdays_r2d_build3d(desc, bg, bg_bytes, obj, obj_bytes, hd, hd_words, 0, out, cap, params);
+}
+
+int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+                       const uint32_t *hd, size_t hd_words, int l3d_ok, KhR2dInstance *out, uint32_t cap,
+                       uint32_t params[KHR2D_PARAM_WORDS])
+{
     const uint32_t flags = desc[KD_FLAGS];
     const int engine_b = (flags & KDF_ENGINE_B) != 0u;
     const uint32_t bgmask = engine_b ? 0x1ffffu : 0x7ffffu, objmask = engine_b ? 0x1ffffu : 0x3ffffu;
     const uint32_t hd_bg = engine_b ? 0x8000u : 0x20000u, hd_obj = engine_b ? 0x8000u : 0x10000u;
     const uint32_t count = desc[KD_ELEMENTS];
-    uint32_t n = 0u, mode_scan, e, sprite_prio = 0u, unplain = 0u;
+    uint32_t n = 0u, mode_scan, e, sprite_prio = 0u, unplain = 0u, direct_layers = 0u;
     uint32_t order[4], prio_of[4], shown = 0u, tiles = 0u;
     int p, i;
 
-    if (khdays_r2d_engine_causes(desc) != 0u) {
+    int marker = 0, behind;
+    if (khdays_r2d_engine_causes3d(desc, l3d_ok) != 0u) {
         return FAIL(KHR2D_FB_ENGINE);
     }
+    if (l3d_ok && cause_3d(desc, 1, &behind) == 0u && behind != 0) {
+        marker = (flags & KDF_BG0_IS_3D) != 0u && (flags & (1u << KDF_BG_ON_SHIFT)) != 0u;
+    }
+#ifdef R2D_SABOTAGE_3DMARK /* the sabotage: the 3D's marker not drawn (what is behind the 3D shows as if the 3D were not there) */
+    marker = 0;
+#endif
     if (count > KHR2D_MAX_ELEMENTS) {
         return FAIL(KHR2D_FB_BOUNDS);
     }
@@ -395,7 +482,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     for (e = 0u; e < count; ++e) {
         const uint32_t *r = record(desc, e);
         ElPlace pl;
-        const int cls = element_class(desc, r, &pl);
+        const int cls = element_class(desc, r, &pl, NULL);
         if (cls == EL_SEMI) {
             return FAIL(KHR2D_FB_EFFECT);
         }
@@ -408,7 +495,21 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
             }
             sprite_prio = r[KE_SLOT] & KES_NUMBER_MASK;
         }
+        if (cls == EL_DRAW && layer_direct(r)) {
+            direct_layers |= 1u << (r[KE_SLOT] & KES_NUMBER_MASK);
+        }
         unplain |= cls == EL_DRAW && !image_readable(r, hd, hd_words);
+    }
+    /* direct images in a layer's slot: kd_pixel lets the FIRST layer (lowest number) that lets what is under it show do so; one
+     * layer's fold is exact, two layers' would need each one's colour at the dot. And not over the 3D, whose alpha it would mix with. */
+#ifdef R2D_SABOTAGE_DIRECT2 /* the sabotage: direct images in two layers' slots taken */
+    if (direct_layers != 0u && (flags & KDF_BG0_IS_3D) != 0u) {
+#elif defined(R2D_SABOTAGE_DIRECT3D) /* the sabotage: direct images over the 3D taken */
+    if ((direct_layers & (direct_layers - 1u)) != 0u) {
+#else
+    if (direct_layers != 0u && ((flags & KDF_BG0_IS_3D) != 0u || (direct_layers & (direct_layers - 1u)) != 0u)) {
+#endif
+        return FAIL(KHR2D_FB_ELEMENTS);
     }
     if (unplain != 0u) { /* after the loop: an elements / effect refusal keeps its own reason */
         return FAIL(KHR2D_FB_HD);
@@ -434,6 +535,17 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
                 const uint32_t b = order[s];
                 if (b != (uint32_t)k || prio_of[s] != (uint32_t)p) {
                     continue;
+                }
+                if (marker && b == 0u) { /* the 3D layer's place in the order: a quad a cell, met by the dot's walk (khdays_r2d_dot) */
+                    uint32_t cy, cx;
+                    for (cy = 0u; cy < KHR2D_CELLS_Y; ++cy) {
+                        for (cx = 0u; cx < KHR2D_CELLS_X; ++cx) {
+                            if (!emit(out, cap, &n, (int32_t)(cx * 8u), (int32_t)(cy * 8u), 0u,
+                                      (KHR2D_PM_ELEMENT << KHR2D_PM_SHIFT) | (KHR2D_EL_MARKER << KHR2D_EL_INDEX_SHIFT))) {
+                                return FAIL(KHR2D_FB_BOUNDS);
+                            }
+                        }
+                    }
                 }
                 if ((tiles & (1u << b)) != 0u) {
                     const uint32_t base = KD_LAYERS + b * KD_LAYER_WORDS, kind = desc[base + KDL_KIND];
@@ -572,7 +684,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
     /* the fragment's read bounds: the description up to its element records' end, the HD buffer whole */
     params[21] = left_at(desc, count);
     params[22] = hd != NULL ? (uint32_t)(hd_words < 0xffffffffu ? hd_words : 0xffffffffu) : 0u;
-    params[23] = 0u;
+    params[23] = marker ? desc[KD_BLEND] : 0u;
 #ifndef R2D_SABOTAGE_BRIGHT /* the sabotage: brighten / darken ignored */
     if (((desc[KD_BLEND] >> 16) & 3u) >= 2u) {
         params[20] = (desc[KD_BLEND] & 0x3fu) | (((desc[KD_BLEND] >> 16) & 3u) << 8) | (((desc[KD_COEF] >> 16) & 31u) << 16) |
@@ -650,7 +762,8 @@ static uint32_t pack555(uint32_t col, uint32_t fx)
 
 /* an element quad's texel (kd_element_texel's, then kd_element_layer_walk's / kd_element_sprites' colour for it) */
 static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uint32_t params[KHR2D_PARAM_WORDS],
-                              const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd, uint32_t fx)
+                              const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd, uint32_t fx, uint32_t *fold_t,
+                              uint32_t *fold_fx)
 {
     const uint32_t f = in->flags, k = f >> KHR2D_EL_K_SHIFT, dw = params[21], hw = params[22];
     const uint32_t r = params[2] + KHR2D_EL_AT + ((f >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS;
@@ -672,11 +785,17 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
     t = hd_texel(hd, first + ry * k * iw + rx * k, hw);
 #endif
     if ((word_in(desc, r + KE_SLOT, dw) & KES_DIRECT) != 0u) {
-#ifdef R2D_SABOTAGE_DIRECT
-        if ((t >> 24) < (sprites ? 128u : 1u)) {
-#else
-        if ((t >> 24) < 128u) { /* a sprites' slot takes no part of what is under it */
+        if (!sprites) {
+#ifndef R2D_SABOTAGE_DIRECT /* the sabotage: a layer's direct image drawn as if it were a sprites' (opaque from half its alpha) */
+            if ((t >> 24) == 0u) {
+                return 0u;
+            }
+            *fold_t = t; /* the alpha blends: khdays_r2d_dot folds the layer */
+            *fold_fx = fx;
+            return (t & 0xffffffu) | R2D_ALPHA;
 #endif
+        }
+        if ((t >> 24) < 128u) { /* a sprites' slot takes no part of what is under it */
             return 0u;
         }
         if (fx != 0u) { /* a direct colour is 8 bits, in KDF_FINE only (the gate) */
@@ -698,9 +817,30 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
     return pack555((word_in(desc, params[2] + (i >> 1), dw) >> ((i & 1u) * 16u)) & 0x7fffu, fx);
 }
 
+/* kd_mask's window part on the params page: the layer mask (bits 0-3 the layers, 4 the sprites, 5 the effects) at the DS dot */
+static uint32_t dot_window_mask(const uint32_t params[KHR2D_PARAM_WORDS], int dot_x, int dot_y)
+{
+    const uint32_t windows = params[3];
+    uint32_t mask = 0x3fu;
+    if (windows != 0u) {
+        mask = params[5] & 0x3fu;
+        if ((windows & 2u) != 0u && ((params[8 + 6 + (uint32_t)dot_y / 32u] >> ((uint32_t)dot_y & 31u)) & 1u) != 0u &&
+            win_x(params[7], dot_x) != 0u) {
+            mask = (params[4] >> 8) & 0x3fu;
+        }
+        if ((windows & 1u) != 0u && ((params[8 + (uint32_t)dot_y / 32u] >> ((uint32_t)dot_y & 31u)) & 1u) != 0u &&
+            win_x(params[6], dot_x) != 0u) {
+            mask = params[4] & 0x3fu;
+        }
+    }
+    return mask;
+}
+
+/* `raw' (the fold's reads of the layer under a direct image): no brightness, the colour as the layer has it; `fold_t' is set (to
+ * the texel) when the record is a direct image in a layer's slot, `fold_fx' to the effect word its layer has here */
 static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
                        const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
-                       const uint8_t *objext, const uint32_t *hd)
+                       const uint8_t *objext, const uint32_t *hd, int raw, uint32_t *fold_t, uint32_t *fold_fx)
 {
     const uint32_t f = in->flags, windows = params[3];
     const uint8_t *const mem = (f & KHR2D_F_OBJ) != 0u ? obj : bg;
@@ -717,22 +857,14 @@ static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, in
         return 0u;
     }
     if (windows != 0u) {
-        mask = params[5] & 0x3fu;
-        if ((windows & 2u) != 0u && ((params[8 + 6 + (uint32_t)dot_y / 32u] >> ((uint32_t)dot_y & 31u)) & 1u) != 0u &&
-            win_x(params[7], dot_x) != 0u) {
-            mask = (params[4] >> 8) & 0x3fu;
-        }
-        if ((windows & 1u) != 0u && ((params[8 + (uint32_t)dot_y / 32u] >> ((uint32_t)dot_y & 31u)) & 1u) != 0u &&
-            win_x(params[6], dot_x) != 0u) {
-            mask = params[4] & 0x3fu;
-        }
+        mask = dot_window_mask(params, dot_x, dot_y);
         if (((mask >> ((f >> KHR2D_LAYER_SHIFT) & 7u)) & 1u) == 0u) {
             return 0u;
         }
     }
-    fx = effect_of(params, mask, (f >> KHR2D_LAYER_SHIFT) & 7u);
+    fx = raw ? 0u : effect_of(params, mask, (f >> KHR2D_LAYER_SHIFT) & 7u);
     if (pm == KHR2D_PM_ELEMENT) {
-        return shade_element(in, tx, ty, params, desc, bgext, hd, fx);
+        return shade_element(in, tx, ty, params, desc, bgext, hd, fx, fold_t, fold_fx);
     }
     if ((f & KHR2D_F_256) != 0u) {
         index = mem[(in->at + py * 8u + px) & mmask];
@@ -760,7 +892,8 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
                           const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
                           const uint8_t *objext, const uint32_t *hd)
 {
-    uint32_t c = shade_dot(in, tx, ty, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd);
+    uint32_t fold_t = 0u, fold_fx = 0u;
+    uint32_t c = shade_dot(in, tx, ty, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd, 0, &fold_t, &fold_fx);
 #ifdef R2D_SABOTAGE_MASTER /* the sabotage: KD_MASTER applied here (the screen pass applies it, never the 2D picture) */
     if (c != 0u) {
         const uint32_t m = desc[KD_MASTER], factor = m & 31u;
@@ -773,6 +906,261 @@ uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, in
     }
 #endif
     return c;
+}
+
+/* kd_mix8 / kd_mix_split (compose.h) on the split form's words: t of a, 1 - t of b */
+static uint32_t mix_split(uint32_t a, uint32_t b, float t)
+{
+    const float fa = (a >> 24) == 0u ? 1.0f : (float)((a >> 24) - 1u) / 254.0f;
+    const float fb = (b >> 24) == 0u ? 1.0f : (float)((b >> 24) - 1u) / 254.0f;
+    const uint32_t ka = (a >> 24) == 0u ? 0u : a & 0xffffffu, kb = (b >> 24) == 0u ? 0u : b & 0xffffffu;
+    const float f = fa * t + fb * (1.0f - t);
+    uint32_t mixed = 0u, sh;
+    if ((a >> 24) == 0u && (b >> 24) == 0u) {
+        return 0u;
+    }
+    for (sh = 0u; sh < 24u; sh += 8u) {
+        const float v = (float)((ka >> sh) & 255u) * t + (float)((kb >> sh) & 255u) * (1.0f - t);
+        mixed |= (uint32_t)(v + 0.5f) << sh;
+    }
+    return mixed | ((1u + (uint32_t)(f * 254.0f + 0.5f)) << 24);
+}
+
+static int dot_record(const KhR2dInstance *in, int dot_x, int dot_y, int raw, const uint32_t params[KHR2D_PARAM_WORDS],
+                      const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext, const uint8_t *objext,
+                      const uint32_t *hd, uint32_t *word, uint32_t *fold_t, uint32_t *fold_fx)
+{
+    const int tx = dot_x - ((int)in->sx - (int)KHR2D_BIAS), ty = dot_y - ((int)in->sy - (int)KHR2D_BIAS);
+    if (tx < 0 || tx > 7 || ty < 0 || ty > 7) {
+        return 0;
+    }
+    *fold_t = 0u;
+    *word = shade_dot(in, tx, ty, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd, raw, fold_t, fold_fx);
+    return *word != 0u;
+}
+
+/* kd_element_layer_walk's walk of a layer's slot from the record `kk' (a direct texel `t'), then what kd_pixel makes of a layer
+ * that lets what is under it show: the first layer to do so (the gate: the only one with direct images) mixed with the pixel
+ * without it (kd_through, kd_mix_split) */
+static uint32_t fold_layer(const KhR2dInstance *inst, const uint32_t *list, uint32_t kk, uint32_t t, uint32_t fxl, int dot_x,
+                           int dot_y, const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg,
+                           const uint8_t *obj, const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd)
+{
+    const uint32_t layer = (inst[list[kk]].flags >> KHR2D_LAYER_SHIFT) & 7u;
+    float r = 0.0f, g = 0.0f, bl = 0.0f, through = 1.0f;
+    uint32_t k = kk, under = 0u, rgb = 0u, seen = 0u, word, ft, ffx, n_word = 0u, i;
+    int have_under = 0, solid = 0;
+    for (;;) {
+        int found = 0;
+        if ((t >> 24) == 255u && through >= 1.0f) {
+            rgb = t & 0xffffffu;
+            solid = 1;
+            break;
+        }
+        {
+            const float a = (float)(t >> 24) / 255.0f;
+            r += through * a * (float)(t & 255u);
+            g += through * a * (float)((t >> 8) & 255u);
+            bl += through * a * (float)((t >> 16) & 255u);
+            through *= 1.0f - a;
+        }
+        if (!(through > 0.0f)) {
+            break;
+        }
+        while (k > 0u) {
+            const KhR2dInstance *in;
+            --k;
+            in = &inst[list[k]];
+            if (((in->flags >> KHR2D_LAYER_SHIFT) & 7u) != layer) {
+                continue;
+            }
+            if (dot_record(in, dot_x, dot_y, 1, params, desc, bg, obj, bgext, objext, hd, &word, &ft, &ffx)) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            break;
+        }
+        if (ft != 0u) {
+            t = ft;
+            continue;
+        }
+        under = word & 0xffffffu;
+        have_under = 1;
+        break;
+    }
+    if (!solid) {
+        if (have_under || !(through > 0.0f)) {
+            r += through * (float)(under & 255u);
+            g += through * (float)((under >> 8) & 255u);
+            bl += through * (float)((under >> 16) & 255u);
+            rgb = (uint32_t)(r + 0.5f) | ((uint32_t)(g + 0.5f) << 8) | ((uint32_t)(bl + 0.5f) << 16);
+        } else {
+            const float kf = 1.0f / (1.0f - through);
+            seen = (uint32_t)(through * 127.0f + 0.5f);
+            seen = seen < 1u ? 0u : seen > 127u ? 127u : seen;
+            rgb = (uint32_t)(r * kf + 0.5f) | ((uint32_t)(g * kf + 0.5f) << 8) | ((uint32_t)(bl * kf + 0.5f) << 16);
+        }
+    }
+    if (fxl != 0u) { /* the layer's own brightness, on the 8-bit colour (KDF_FINE: the gate) */
+        for (i = 0u; i < 24u; i += 8u) {
+            rgb = (rgb & ~(255u << i)) | (lift((rgb >> i) & 255u, 255u, fxl) << i);
+        }
+    }
+    rgb |= R2D_ALPHA;
+#ifdef R2D_SABOTAGE_FOLDMIX /* the sabotage: a layer that lets the pixel under it show is drawn as its own colour, opaque */
+    seen = 0u;
+#endif
+    if (seen == 0u) {
+        return rgb;
+    }
+    /* what the pixel is with the layer taken out: the next record of any other layer or the sprites that shows */
+    for (k = kk; k > 0u;) {
+        const KhR2dInstance *in;
+        --k;
+        in = &inst[list[k]];
+        if (((in->flags >> KHR2D_LAYER_SHIFT) & 7u) == layer) {
+            continue;
+        }
+        if (dot_record(in, dot_x, dot_y, 0, params, desc, bg, obj, bgext, objext, hd, &n_word, &ft, &ffx)) {
+            break;
+        }
+        n_word = 0u;
+    }
+    return mix_split(rgb, n_word, 1.0f - (float)seen / 127.0f);
+}
+
+static int is_marker(const KhR2dInstance *in)
+{
+    return ((in->flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
+           ((in->flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER;
+}
+
+/* kd_blend8 / kd_brighten8 / kd_darken8 (compose.h) */
+static uint32_t blend8(uint32_t a, uint32_t b, uint32_t eva, uint32_t evb)
+{
+    uint32_t acc = 0u, sh;
+    for (sh = 0u; sh < 24u; sh += 8u) {
+        const uint32_t v = (((a >> sh) & 255u) * eva + ((b >> sh) & 255u) * evb) >> 4;
+        acc |= (v > 255u ? 255u : v) << sh;
+    }
+    return acc;
+}
+
+static uint32_t brighten8(uint32_t a, uint32_t evy)
+{
+    uint32_t acc = 0u, sh;
+    for (sh = 0u; sh < 24u; sh += 8u) {
+        const uint32_t v = (a >> sh) & 255u;
+        acc |= (v + (((255u - v) * evy) >> 4)) << sh;
+    }
+    return acc;
+}
+
+static uint32_t darken8(uint32_t a, uint32_t evy)
+{
+    uint32_t acc = 0u, sh;
+    for (sh = 0u; sh < 24u; sh += 8u) {
+        const uint32_t v = (a >> sh) & 255u;
+        acc |= (v - ((v * evy) >> 4)) << sh;
+    }
+    return acc;
+}
+
+/* STEP 6: kd_split where the 3D layer is the front-most thing that shows (a3 = its alpha at the dot, 1..31, not the moved ones):
+ * `c1' / `l1' the next thing behind it (the colour as the layer has it, its layer 0-3, 4 the sprites; `found' 0: nothing, the backdrop).
+ * The 3D alone (an opaque 3D, or translucent over nothing the backdrop blends with) is 0 -- the one-screen pass draws the 3D itself;
+ * else K + F x X with K, F from composing the 3D black and white (kd_compose's 8-bit arithmetic, kd_split's alpha byte). */
+static uint32_t split_3d(const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, uint32_t a3, uint32_t mask, int found,
+                         uint32_t l1, uint32_t c1)
+{
+    const uint32_t blendw = params[23], effect = (blendw >> 16) & 3u, evy = (desc[KD_COEF] >> 16) & 31u;
+    uint32_t k, w, f, pass;
+    if (a3 >= 31u) {
+        return 0u;
+    }
+    if (!found) {
+        uint32_t kb = 0u, sh;
+        const uint32_t eva = a3 / 2u, bd = desc[KD_BACKDROP] & 0x7fffu;
+#ifdef R2D_SABOTAGE_3DBACKDROP /* the sabotage: the translucent 3D over the backdrop (a second target) is the 3D alone */
+        return 0u;
+#endif
+        if (((blendw >> 8) & (1u << 5)) == 0u) {
+            return 0u;
+        }
+        for (sh = 0u; sh < 24u; sh += 8u) {
+            const uint32_t c5 = (bd >> (sh / 8u * 5u)) & 31u, c8 = (c5 << 3) | (c5 >> 2);
+            kb |= (c8 * (16u - eva) / 16u) << sh;
+        }
+        return kb | ((1u + (eva * 254u + 8u) / 16u) << 24);
+    }
+    for (pass = 0u; pass < 2u; ++pass) {
+        const uint32_t f0 = pass == 0u ? 0u : 0xffffffu;
+        uint32_t r = f0;
+        if (((blendw >> 8) & (1u << l1)) != 0u
+#ifdef R2D_SABOTAGE_3DBLEND /* the sabotage: the 3D's alpha never blends with the thing behind it */
+            && 0
+#endif
+        ) {
+            r = blend8(f0, c1, a3 / 2u, 16u - a3 / 2u);
+        } else if ((mask & 0x20u) != 0u && (blendw & 1u) != 0u) {
+            r = effect == 2u ? brighten8(f0, evy) : effect == 3u ? darken8(f0, evy) : f0;
+        }
+        if (pass == 0u) {
+            k = r;
+        } else {
+            w = r;
+        }
+    }
+    f = ((w >> 8) & 255u) > ((k >> 8) & 255u) ? ((w >> 8) & 255u) - ((k >> 8) & 255u) : 0u;
+    return (k & 0xffffffu) | ((1u + (f * 254u + 127u) / 255u) << 24);
+}
+
+uint32_t khdays_r2d_dot(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
+                        const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
+                        const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd, const uint32_t *l3d)
+{
+    uint32_t k, word, ft, ffx;
+    for (k = count; k > 0u; --k) {
+        const KhR2dInstance *in = &inst[list[k - 1u]];
+        if (is_marker(in)) { /* the 3D layer's place in the order */
+            const uint32_t mask = dot_window_mask(params, dot_x, dot_y), sx = ((uint32_t)dot_x + desc[KD_HOFS3D]) & 511u;
+            uint32_t a3 = 31u, c1 = 0u, l1 = 5u, j;
+            int found = 0;
+            if (in->sx - KHR2D_BIAS > (uint32_t)dot_x || (uint32_t)dot_x - (in->sx - KHR2D_BIAS) > 7u ||
+                in->sy - KHR2D_BIAS > (uint32_t)dot_y || (uint32_t)dot_y - (in->sy - KHR2D_BIAS) > 7u) {
+                continue;
+            }
+            if (params[3] != 0u && (mask & 1u) == 0u) {
+                continue; /* the windows hide layer 0 here */
+            }
+            if (sx < 256u) { /* kd_alpha3d / kd_moved3d: past the 3D's 256 columns the 3D is opaque nothing */
+                const uint32_t w = l3d != NULL ? l3d[(uint32_t)dot_y * 256u + sx] : 0u;
+                a3 = l3d == NULL || ((w >> 29) & 1u) != 0u ? 0u : (w >> 24) & 31u;
+            }
+            if (a3 == 0u) {
+                continue; /* the 3D layer is not shown at this dot */
+            }
+            for (j = k - 1u; j > 0u && a3 < 31u;) {
+                const KhR2dInstance *under = &inst[list[--j]];
+                if (dot_record(under, dot_x, dot_y, 1, params, desc, bg, obj, bgext, objext, hd, &word, &ft, &ffx)) {
+                    found = 1;
+                    l1 = (under->flags >> KHR2D_LAYER_SHIFT) & 7u;
+                    c1 = word & 0xffffffu;
+                    break;
+                }
+            }
+            return split_3d(params, desc, a3, mask, found, l1, c1);
+        }
+        if (dot_record(in, dot_x, dot_y, 0, params, desc, bg, obj, bgext, objext, hd, &word, &ft, &ffx)) {
+            if (ft != 0u) {
+                return fold_layer(inst, list, k - 1u, ft, ffx, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd);
+            }
+            return word;
+        }
+    }
+    return 0u;
 }
 
 /* the cells an instance's box touches, clipped to the screen: sx / sy carry KHR2D_BIAS, so (s >> 3) - 1 is the cell of dot

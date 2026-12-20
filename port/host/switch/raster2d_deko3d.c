@@ -45,7 +45,7 @@ static struct {
     int first_logged;
     DkMemBlock code, heap;
     DkShader comp;
-    uint32_t drawn, fell[KHR2D_FB_KINDS], causes[KHR2D_EC_KINDS];
+    uint32_t drawn, fell[KHR2D_FB_KINDS], causes[KHR2D_EC_KINDS], el_causes[KHR2D_XC_KINDS];
 } r2d;
 
 /* CPU-cached staging, the engines one after the other */
@@ -72,7 +72,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     uint8_t *base;
     DkGpuAddr gpu;
     uint32_t bin_words;
-    int n;
+    int n, l3d_ok;
 
     if (r2d.state < 0 || (engine != 0 && engine != 1) || scale < 1u || scale > 4u) {
         return 0;
@@ -89,14 +89,22 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     base = (uint8_t *)dkMemBlockGetCpuAddr(r2d.heap);
     gpu = dkMemBlockGetGpuAddr(r2d.heap);
     memset(page, 0, sizeof(page));
-    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, stage_inst,
-                         KHR2D_MAX_INSTANCES, page);
+    /* the 3D layer's words in the block (engine A's layer3d, the compose's source3d 1): then 2D behind the 3D is drawn too */
+    l3d_ok = areas->bytes[KHR2D_AREA_L3D] == KHR2D_L3D_WORDS * 4u;
+    n = khdays_r2d_build3d(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, l3d_ok, stage_inst,
+                           KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
         ++r2d.fell[-n - 1];
         if (-n - 1 == KHR2D_FB_ENGINE) {
-            const uint32_t c = khdays_r2d_engine_causes(desc);
+            const uint32_t c = khdays_r2d_engine_causes3d(desc, l3d_ok);
             for (int k = 0; k < KHR2D_EC_KINDS; ++k) {
                 r2d.causes[k] += (c >> k) & 1u;
+            }
+        }
+        if (-n - 1 == KHR2D_FB_ELEMENTS || -n - 1 == KHR2D_FB_EFFECT || -n - 1 == KHR2D_FB_HD) {
+            const uint32_t c = khdays_r2d_element_causes(desc, hd, hd != NULL ? hd_ext.size / 4u : 0u);
+            for (int k = 0; k < KHR2D_XC_KINDS; ++k) {
+                r2d.el_causes[k] += (c >> k) & 1u;
             }
         }
         return 0;
@@ -167,4 +175,10 @@ void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS])
 {
     memcpy(causes, r2d.causes, sizeof(r2d.causes));
     memset(r2d.causes, 0, sizeof(r2d.causes));
+}
+
+void khdays_raster2d_element_causes(uint32_t causes[KHR2D_XC_KINDS])
+{
+    memcpy(causes, r2d.el_causes, sizeof(r2d.el_causes));
+    memset(r2d.el_causes, 0, sizeof(r2d.el_causes));
 }

@@ -3600,9 +3600,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     const DkBufExtents r2_block = {fixed_gpu, nx.fixed_bytes};
                     const KhR2dAreas r2_areas = {
                         {AT_DESC + e * DESC_ROOM, nx.area_at[b ? BBG : ABG], nx.area_at[b ? BOBJ : AOBJ],
-                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT]},
+                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT], AT_LAYER3D},
                         {desc_bytes[e], area_bytes(b ? BBG : ABG), area_bytes(b ? BOBJ : AOBJ), area_bytes(b ? BBGEXT : ABGEXT),
-                         area_bytes(b ? BOBJEXT : AOBJEXT)},
+                         area_bytes(b ? BOBJEXT : AOBJEXT), e == 0 ? SCREEN_BYTES : 0u}, /* engine A's layer3d (source3d 1), B has none */
                     };
                     if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
                                                     (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_block,
@@ -5414,6 +5414,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                 khdays_r2d_engine_cause_name[0], ec[0], khdays_r2d_engine_cause_name[1], ec[1],
                                 khdays_r2d_engine_cause_name[2], ec[2], khdays_r2d_engine_cause_name[3], ec[3],
                                 khdays_r2d_engine_cause_name[4], ec[4]);
+                }
+                {
+                    uint32_t xc[KHR2D_XC_KINDS];
+                    khdays_raster2d_element_causes(xc);
+                    log_present("raster2d: element causes (frames refused for elements / effect / hd, once under each): %s %u, %s %u, "
+                                "%s %u, %s %u, %s %u, %s %u, %s %u, %s %u",
+                                khdays_r2d_element_cause_name[0], xc[0], khdays_r2d_element_cause_name[1], xc[1],
+                                khdays_r2d_element_cause_name[2], xc[2], khdays_r2d_element_cause_name[3], xc[3],
+                                khdays_r2d_element_cause_name[4], xc[4], khdays_r2d_element_cause_name[5], xc[5],
+                                khdays_r2d_element_cause_name[6], xc[6], khdays_r2d_element_cause_name[7], xc[7]);
                 }
                 r2d_ms[0] = r2d_ms[1] = 0.0;
                 r2d_n[0] = r2d_n[1] = 0u;

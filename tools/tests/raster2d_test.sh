@@ -30,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP; do
+for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -59,7 +59,7 @@ r="$sw/raster2d_deko3d.c"
 grep -E 'dkCmdBufDraw|BindRenderTargets|GraphicsMask|BindRasterizerState|BindVtxBuffer' "$r" | grep -v '^[[:space:]]*/\*\|^ \*' | grep -q . && fail "a graphics call in the raster's emitter (it is a compute pass)"
 grep -q 'dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1)' "$r" || fail "the pass is not a thread a DS dot"
 grep -q 'dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, &target, 1)' "$r" || fail "the picture is not bound as the compute image"
-grep -q 'khdays_r2d_build(' "$r" || fail "the draw does not go through the gate"
+grep -q 'khdays_r2d_build3d(' "$r" || fail "the draw does not go through the gate"
 grep -q 'khdays_r2d_bin(' "$r" || fail "the records are not binned"
 # uam drops the SSBO bounds check: the shader reads desc and hd only through desc_word / hd_word (a read past a
 # buffer is a GPU page fault on the Switch -- the Moogle shop's)

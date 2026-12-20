@@ -3597,9 +3597,9 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     const DkBufExtents r2_block = {fixed_gpu, nx.fixed_bytes};
                     const KhR2dAreas r2_areas = {
                         {AT_DESC + e * DESC_ROOM, nx.area_at[b ? BBG : ABG], nx.area_at[b ? BOBJ : AOBJ],
-                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT]},
+                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT], AT_LAYER3D},
                         {desc_bytes[e], area_bytes(b ? BBG : ABG), area_bytes(b ? BOBJ : AOBJ), area_bytes(b ? BBGEXT : ABGEXT),
-                         area_bytes(b ? BOBJEXT : AOBJEXT)},
+                         area_bytes(b ? BOBJEXT : AOBJEXT), e == 0 ? SCREEN_BYTES : 0u}, /* engine A's layer3d (source3d 1), B has none */
                     };
                     if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
                                                     (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_block,

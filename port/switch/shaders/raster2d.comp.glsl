@@ -40,10 +40,10 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 b;     /* WININ, WINOUT, WIN0X, WIN1X */
     uvec4 wy[3]; /* the windows' line bits: window 0's six words, then window 1's */
     uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none);
-                  * y, z: the description's and the HD buffer's words the reads stay under */
+                  * y, z: the description's and the HD buffer's words the reads stay under; w: the BLEND word (the 3D's marker) */
     uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer */
-    uvec4 e[3];  /* the areas in the block: [k] the word offset, [5 + k] the word size, k = description, layers, sprites,
-                  * layers' ext. palettes, sprites' ext. palettes (raster2d_draw.h's KhR2dAreas) */
+    uvec4 e[3];  /* the areas in the block: [k] the word offset, [6 + k] the word size, k = description, layers, sprites,
+                  * layers' ext. palettes, sprites' ext. palettes, the 3D layer's words (raster2d_draw.h's KhR2dAreas) */
 } R;
 
 uvec2 tile;  /* the record's character address, flags */
@@ -53,6 +53,9 @@ uvec3 out_rgb; /* the colour a record shows: 8-bit channels (the alpha byte of a
 bool raw_mode; /* the fold's reads of the layer under a direct image: no brightness */
 uint fold_t;   /* set to the texel by a direct image in a LAYER's slot (its alpha blends: fold_resolve), else 0 */
 uint fold_fx;  /* the effect word its layer has here */
+bool marker_hit; /* the 3D layer's marker met where the 3D shows (STEP 6: resolve_3d) */
+uint marker_a3;  /* the 3D's alpha there, 1..31 */
+uint g_mask;     /* the window mask of the dot, for the record last shaded */
 
 uint fx; /* the effect word that applies to this fragment's layer under its window mask, else 0 */
 
@@ -78,7 +81,7 @@ uint win_y(uint window, int row)
 /* word i of area k, the last word of it when i is past it (0 for an empty area): the only read of the block */
 uint area_word(uint k, uint i)
 {
-    const uint size = R.e[(k + 5u) >> 2][(k + 5u) & 3u];
+    const uint size = R.e[(k + 6u) >> 2][(k + 6u) & 3u];
     if (size == 0u) {
         return 0u;
     }
@@ -163,9 +166,32 @@ uint hd_texel(uint slot)
     return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
 }
 
+/* the 3D layer's marker (an element piece whose record index is 0xfff): the 3D shows at the dot where its alpha (bits 24-28 of the
+ * layer3d word, kd_alpha3d) is not 0 and the word's moved bit 29 (kd_moved3d) is clear; past the 3D's 256 columns (its scroll
+ * KD_HOFS3D = word 11) it is opaque */
+bool marker_piece()
+{
+    const ivec2 dot = origin + loc;
+    const uint sx = (uint(dot.x) + desc_word(11u)) & 511u;
+    uint a3 = 31u;
+    if (sx < 256u) {
+        const uint w = area_word(5u, uint(dot.y) * 256u + sx);
+        a3 = ((w >> 29) & 1u) != 0u ? 0u : (w >> 24) & 31u;
+    }
+    if (a3 == 0u) {
+        return false;
+    }
+    marker_hit = true;
+    marker_a3 = a3;
+    return true;
+}
+
 /* an element's piece: the record's box clips it, the image's texel is k texels a DS pixel in (a BLOCKY image's block) */
 bool element_piece(uint flags)
 {
+    if (((flags >> 9) & 0xfffu) == 0xfffu) {
+        return marker_piece();
+    }
     const uint k = flags >> 24;
     const uint rec = R.a.z + 256u + ((flags >> 9) & 0xfffu) * 8u;
     const ivec2 rel = ivec2(int(tile.x & 0xffffu), int(tile.x >> 16)) + loc;
@@ -224,6 +250,7 @@ bool shade_record()
             return false;
         }
     }
+    g_mask = mask;
     fx = (!raw_mode && ((R.c.x >> 8) & 3u) != 0u && ((mask >> 5) & 1u) != 0u && ((R.c.x >> ((flags >> 6) & 7u)) & 1u) != 0u) ? R.c.x : 0u;
     if (((flags >> 4) & 3u) == 3u) {
         return element_piece(flags);
@@ -275,6 +302,7 @@ bool eval_record(uint idx, ivec2 dot, bool raw)
     loc = rel;
     raw_mode = raw;
     fold_t = 0u;
+    marker_hit = false;
     return shade_record();
 }
 
@@ -388,6 +416,83 @@ void fold_resolve(ivec2 dot, uint lbase, uint kk)
     res_a8 = 1u + uint(f * 254.0 + 0.5);
 }
 
+/* STEP 6: kd_split where the 3D layer is the front-most thing that shows (the marker's dot, its alpha marker_a3): res_rgb / res_a8
+ * the picture's word. raster2d_draw.c's split_3d is this function line for line. */
+uvec3 blend8(uvec3 a, uvec3 b, uint eva, uint evb)
+{
+    return min((a * eva + b * evb) >> 4u, uvec3(255u));
+}
+
+uvec3 brighten8(uvec3 a, uint evy)
+{
+    return a + (((uvec3(255u) - a) * evy) >> 4u);
+}
+
+uvec3 darken8(uvec3 a, uint evy)
+{
+    return a - ((a * evy) >> 4u);
+}
+
+void resolve_3d(ivec2 dot, uint lbase, uint kk)
+{
+    const uint a3 = marker_a3, mask = g_mask, blendw = R.c.w;
+    const uint effect = (blendw >> 16u) & 3u;
+    const uint evy = (desc_word(5u) >> 16u) & 31u;
+    bool found = false;
+    uint l1 = 5u;
+    uvec3 c1 = uvec3(0u);
+    res_rgb = uvec3(0u);
+    res_a8 = 0u;
+    if (a3 >= 31u) {
+        return;
+    }
+    uint k = kk;
+    while (k > 0u) {
+        --k;
+        const uint idx = lists._m0[lbase + k];
+        if (eval_record(idx, dot, true)) {
+            found = true;
+            l1 = layer_of(idx);
+            c1 = out_rgb;
+            break;
+        }
+    }
+    if (!found) {
+        if (((blendw >> 8u) & 32u) == 0u) {
+            return;
+        }
+        const uint eva = a3 / 2u;
+        const uint bd = desc_word(2u) & 0x7fffu;
+        uvec3 kb;
+        for (uint c = 0u; c < 3u; ++c) {
+            const uint c5 = (bd >> (c * 5u)) & 31u;
+            const uint c8 = (c5 << 3u) | (c5 >> 2u);
+            kb[c] = c8 * (16u - eva) / 16u;
+        }
+        res_rgb = kb;
+        res_a8 = 1u + (eva * 254u + 8u) / 16u;
+        return;
+    }
+    uvec3 kw[2];
+    for (uint pass = 0u; pass < 2u; ++pass) {
+        const uvec3 f0 = pass == 0u ? uvec3(0u) : uvec3(255u);
+        uvec3 r = f0;
+        if (((blendw >> 8u) & (1u << l1)) != 0u) {
+            r = blend8(f0, c1, a3 / 2u, 16u - a3 / 2u);
+        } else if ((mask & 32u) != 0u && (blendw & 1u) != 0u) {
+            if (effect == 2u) {
+                r = brighten8(f0, evy);
+            } else if (effect == 3u) {
+                r = darken8(f0, evy);
+            }
+        }
+        kw[pass] = r;
+    }
+    const uint f = kw[1].y > kw[0].y ? kw[1].y - kw[0].y : 0u;
+    res_rgb = kw[0];
+    res_a8 = 1u + (f * 254u + 127u) / 255u;
+}
+
 void main()
 {
     const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
@@ -408,8 +513,12 @@ void main()
         origin = o;
         loc = rel;
         fold_t = 0u;
+        marker_hit = false;
         if (shade_record()) {
-            if (fold_t != 0u) {
+            if (marker_hit) {
+                resolve_3d(dot, R.d.y + first, k - 1u);
+                colour = vec4(vec3(res_rgb) / 255.0, float(res_a8) / 255.0);
+            } else if (fold_t != 0u) {
                 fold_resolve(dot, R.d.y + first, k - 1u);
                 colour = vec4(vec3(res_rgb) / 255.0, float(res_a8) / 255.0);
             } else {

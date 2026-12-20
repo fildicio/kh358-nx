@@ -8,8 +8,11 @@
  * shown thing" when nothing blends, so the picture is bit-identical to the compose's.
  *
  * What it takes (khdays_r2d_build's gate, every refusal counted under one reason, never a guess):
- *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no widescreen; a 3D engine (BG0 = the 3D) only when NOTHING of the 2D is behind the 3D and the backdrop is not a second
- *    target (step 5: the picture leaves the 3D out, so a dot with nothing in front is 0 whatever the 3D's alpha);
+ *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no widescreen; a 3D engine (BG0 = the 3D): when
+ *    NOTHING of the 2D is behind the 3D and the backdrop is not a second target the picture leaves the 3D out (step 5: a dot
+ *    with nothing in front is 0 whatever the 3D's alpha); with the 3D layer's words (khdays_r2d_build3d, step 6) layers, sprites and
+ *    elements BEHIND the 3D and the backdrop as BLDCNT's second target are drawn too: the 3D's place in the order is a marker the
+ *    dot's walk meets, and there the pixel is kd_split's K + F x X from the 3D's alpha and the thing behind it (KDF_FINE only);
  *  - elements (gfx/elements.h) are drawn in their slot, after the layer's tiles / the sprites of their priority, the
  *    topmost record last; the left-out map cells and sprites are not drawn. Only the ones that are the compose's own
  *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on
@@ -69,6 +72,7 @@
 #define KHR2D_EL_INDEX_SHIFT 9
 #define KHR2D_EL_EXT_SHIFT 21
 #define KHR2D_EL_K_SHIFT 24
+#define KHR2D_EL_MARKER 0xfffu /* the element index of the 3D layer's MARKER quads (see khdays_r2d_build3d) */
 #define KHR2D_EL_AT 256u /* the records' first word after the description's palette (compose.h KD_ELEMENT) */
 #define KHR2D_MAX_ELEMENTS 1024u /* the port's own table (compose2d_deko3d.c write_desc) */
 typedef struct KhR2dInstance {
@@ -99,7 +103,7 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
  * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,
  * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six), [20] the brightness effect (0 for none:
  * bits 0-5 the first targets, 8-9 the effect 2 brighter / 3 darker, 16-20 EVY, bit 24 the 8-bit arithmetic of KDF_FINE),
- * [21] the description's and [22] the HD buffer's words the reads stay under, [23] padding. The Switch's emitter adds one more
+ * [21] the description's and [22] the HD buffer's words the reads stay under, [23] the BLEND word (KD_BLEND, for the 3D's marker). The Switch's emitter adds one more
  * uvec4 (raster2d_deko3d.c): [24] the picture's scale, [25] the word where the cell lists start in the records' buffer. */
 #define KHR2D_PARAM_WORDS 24u
 
@@ -107,7 +111,10 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
  * address; 14 / 20 Dec: reads through five separate bindings of the same block faulted with the address's high half lost).
  * `at' is each area's byte offset in the block, `bytes' its size; both multiples of 4. Order: description, layers' memory,
  * sprites' memory, layers' extended palettes, sprites' extended palettes. */
-enum { KHR2D_AREA_DESC = 0, KHR2D_AREA_BG, KHR2D_AREA_OBJ, KHR2D_AREA_BGEXT, KHR2D_AREA_OBJEXT, KHR2D_AREAS };
+enum { KHR2D_AREA_DESC = 0, KHR2D_AREA_BG, KHR2D_AREA_OBJ, KHR2D_AREA_BGEXT, KHR2D_AREA_OBJEXT, KHR2D_AREA_L3D, KHR2D_AREAS };
+/* The sixth area is the 3D layer's 256 x 192 words (KHR2D_L3D_WORDS: alpha in bits 24-28, the moved bit 29: the compose's own
+ * layer3d, source3d 1), which only engine A has; a size of 0 says "no 3D words": a 3D engine with 2D behind its 3D falls back. */
+#define KHR2D_L3D_WORDS (256u * 192u)
 typedef struct KhR2dAreas {
     uint32_t at[KHR2D_AREAS];
     uint32_t bytes[KHR2D_AREAS];
@@ -143,8 +150,13 @@ enum KhR2dEngineCause {
     KHR2D_EC_KINDS
 };
 extern const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS];
-/* The causes `desc' has (bit KHR2D_EC_*); 0 when the engine itself is drawable. The gate's own test. */
+/* The causes `desc' has (bit KHR2D_EC_*); 0 when the engine itself is drawable. The gate's own test. `l3d_ok' (khdays_r2d_engine_causes3d):
+ * the 3D layer's words are given (KHR2D_AREA_L3D, khdays_r2d_dot's `l3d'), so 2D BEHIND the 3D, and the backdrop as BLDCNT's second
+ * target, are taken (STEP 6: the picture is then K + F x X per dot as kd_split makes it, from the 3D's alpha); without them
+ * (khdays_r2d_engine_causes) any 3D engine with something behind its 3D, or with the backdrop a second target, is a cause. A frame
+ * with 2D behind the 3D needs KDF_FINE (the 8-bit arithmetic). */
 uint32_t khdays_r2d_engine_causes(const uint32_t *desc);
+uint32_t khdays_r2d_engine_causes3d(const uint32_t *desc, int l3d_ok);
 
 /* The "elements" census (a frame's elements, counted by what is wrong with each, one bit each; the Switch prints them with the
  * 300-frame line): FRACTION a place or size that is not whole DS pixels, FINER an image finer than a DS pixel that is not a BLOCKY
@@ -175,6 +187,13 @@ uint32_t khdays_r2d_element_causes(const uint32_t *desc, const uint32_t *hd, siz
  * instances is ever written and nothing past bg_bytes / obj_bytes is ever read. */
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                      const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
+/* The same with the 3D layer's words available (`l3d_ok'): a 3D engine whose 3D has 2D behind it or the backdrop as a second target
+ * is drawn too -- the 3D's place in the draw order is a MARKER (768 quads, one a cell, element index KHR2D_EL_MARKER, layer 0) the
+ * dot's walk meets where the 3D layer would be: there the picture is what kd_split makes of the 3D's alpha and the next thing
+ * behind (khdays_r2d_dot's `l3d'). */
+int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+                       const uint32_t *hd, size_t hd_words, int l3d_ok, KhR2dInstance *out, uint32_t cap,
+                       uint32_t params[KHR2D_PARAM_WORDS]);
 
 /* The compute pass's thread in C (raster2d.comp.glsl's main, line for line): the DS dot (dot_x, dot_y)'s word out of the cell's
  * list `list' (`count' indexes into `inst', draw order, as khdays_r2d_bin makes it), walked from the last: the first record that
@@ -182,7 +201,7 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
  * is folded as kd_element_layer_walk and kd_pixel's kd_through / kd_mix_split do. Else the word khdays_r2d_shade gives. */
 uint32_t khdays_r2d_dot(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
                         const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
-                        const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd);
+                        const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd, const uint32_t *l3d);
 
 /* The per-dot stage's twin in C (raster2d.comp.glsl's shade_record, line for line): the instance's texel at its in-tile texel
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the dot shows nothing of this record. Else the byte-colour word the

@@ -272,6 +272,7 @@ static KhdaysSwitchSettings settings = {
     96,  /* hd_tex_ram_mb: 96 MB of HD texture texels kept on the CPU once the GPU has them (the least recently used freed, read again on demand); 0 no cap */
     0,  /* shader_harden: [graphics] shader_harden: 1 every .dksh is checked (sizes inside the module, a valid shader of the stage), each shader of a code block made with room for it starts on DK_SHADER_CODE_ALIGNMENT with DK_SHADER_CODE_UNUSABLE_SIZE reserved after it, and the shader cache is invalidated once before a block's first use; 0: as before */
     0,  /* clear_skip: [graphics] clear_skip: 1 the native 3D's per-frame clears (colour targets and depth/stencil) are left out when the values, targets and drawn area equal the last clear's and nothing was drawn since (clear_skip.h); a skipped count is logged every 300 frames; 0: cleared every frame, as before */
+    0,  /* render_prio: [graphics] render_prio: 1 the window thread (present and compose) runs at priority 0x2C and every other pinned helper thread (not the sound, music, video or log threads) at 0x3B or lower-priority, so the helpers on cores 1 and 2 cannot starve the present; 0: priorities as the threads were made (thread_prio.h) */
 };
 
 /* models.cpp's models_evict (the runtime does not include switch_sys.h) */
@@ -576,7 +577,8 @@ static const char settings_default_file[] =
     "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n"
     "shader_harden = off    # on: every shader module's sizes checked and the made shader checked valid (a bad one logged and refused, not run), each code block's shaders spaced with deko3d's unusable tail after them, the shader cache invalidated once before a block's first dispatch/draw (the raster2d first-dispatch fault); off: as before\n"
-    "clear_skip = off       # on: the native 3D leaves out a frame's render-target clears when they repeat the last ones (same targets, values and area) with nothing drawn since (an empty 3D frame); the count is logged every 300 frames; off: cleared every frame\n";
+    "clear_skip = off       # on: the native 3D leaves out a frame's render-target clears when they repeat the last ones (same targets, values and area) with nothing drawn since (an empty 3D frame); the count is logged every 300 frames; off: cleared every frame\n"
+    "render_prio = off      # on: the window thread (present + compose) raised to priority 0x2C, the pinned helper threads (the HUD's, the game's tasks, the compose helper, model imports, decode-ahead, SDL threads; not sound, music, video or the log) held at 0x3B, so helpers on cores 1 and 2 cannot starve the present; the priorities are logged; off: as made\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -1239,6 +1241,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.models_evict);
     } else if (strcasecmp(key, "hd_tex_ram_mb") == 0) {
         read_number(key, value, 0, 1024, &settings.hd_tex_ram_mb);
+    } else if (strcasecmp(key, "render_prio") == 0) {
+        read_switch(key, value, &settings.render_prio);
     } else if (strcasecmp(key, "clear_skip") == 0) {
         read_switch(key, value, &settings.clear_skip);
     } else if (strcasecmp(key, "shader_harden") == 0) {
@@ -1666,6 +1670,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: hw_compress=%s", settings.hw_compress == 2 ? "ab (on: flags are fixed at creation)"
                                                 : settings.hw_compress ? "on" : "off");
         log_present("settings: hd_tex_ram_mb=%d%s", settings.hd_tex_ram_mb, settings.hd_tex_ram_mb == 0 ? " (no cap)" : "");
+        log_present("settings: render_prio=%s", settings.render_prio ? "on" : "off");
         log_present("settings: clear_skip=%s", settings.clear_skip ? "on" : "off");
         log_present("settings: shader_harden=%s", settings.shader_harden ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

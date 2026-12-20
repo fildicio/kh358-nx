@@ -66,6 +66,10 @@ static uint32_t *places, *versions, *drawn, *fills, room;
  * and which pictures were evicted (not refilled until drawn again) */
 static uint32_t *spans;
 static uint8_t *evicted;
+/* hd_pool_lru: a picture some frame's 3D polygons used (the only stamps every frame refreshes reliably): the
+ * only ones eviction may take. The 2D reads pictures through paths that do not stamp `drawn` (20 Dec: the
+ * command menu's frame was evicted and never came back), so 2D pictures are never evicted. */
+static uint8_t *is3d;
 static KhdaysHdHoles holes;
 static int lru_on(void)
 {
@@ -520,7 +524,19 @@ static unsigned evict_lru(uint32_t entries, uint64_t need, uint64_t *words_out, 
     if (ids == NULL) {
         return 0u;
     }
-    n = khdays_hd_lru_pick(drawn, spans, entries, hd.now, need, ids, entries, &freed, &oldest);
+    {
+        /* only the 3D's pictures are candidates: a span of 0 is skipped by the pick */
+        uint32_t *cand = (uint32_t *)malloc((entries ? entries : 1u) * sizeof(uint32_t));
+        if (cand == NULL) {
+            free(ids);
+            return 0u;
+        }
+        for (uint32_t id = 0; id < entries; ++id) {
+            cand[id] = is3d[id] ? spans[id] : 0u;
+        }
+        n = khdays_hd_lru_pick(drawn, cand, entries, hd.now, need, ids, entries, &freed, &oldest);
+        free(cand);
+    }
     for (unsigned i = 0; i < n; ++i) {
         const uint32_t id = ids[i];
         const uint32_t at = places[id], len = spans[id];
@@ -655,8 +671,9 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         fmts = (uint8_t *)realloc(fmts, n * sizeof(uint8_t));
         spans = (uint32_t *)realloc(spans, n * sizeof(uint32_t));
         evicted = (uint8_t *)realloc(evicted, n * sizeof(uint8_t));
+        is3d = (uint8_t *)realloc(is3d, n * sizeof(uint8_t));
         if (places == NULL || versions == NULL || drawn == NULL || fills == NULL || fmts == NULL || spans == NULL ||
-            evicted == NULL) {
+            evicted == NULL || is3d == NULL) {
             hd.state = -1;
             log_present("hd: no memory for the replacement graphics' places");
             return 0;
@@ -671,6 +688,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         fmts[id] = 1;
         spans[id] = 0u;
         evicted[id] = 0;
+        is3d[id] = 0;
         write_entry(id);
     }
     hd.known = entries;
@@ -681,6 +699,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         const int32_t r = p->list3d.polys[i].replacement;
         if (r >= 0 && (uint32_t)r < entries) {
             drawn[r] = hd.now;
+            is3d[r] = 1;
         }
     }
     for (int e = 0; e < 2; ++e) {

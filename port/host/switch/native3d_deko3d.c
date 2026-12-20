@@ -252,6 +252,14 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     n3.code = khdays_nx_make_code_block(device, code_bytes, 44,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    /* the per-frame lists at a DS frame's worst (2048 polygons) so the render thread never reallocs mid-play
+     * (they double from there on demand, as before) */
+    if (draws == NULL && (draws = (Draw *)malloc(2048u * sizeof(Draw))) != NULL) {
+        draw_room = 2048;
+    }
+    if (run == NULL && (run = (int *)malloc(2048u * sizeof(int))) != NULL) {
+        run_room = 2048;
+    }
     if (n3.code == NULL || n3.params == NULL || !corners_room(1u << 16) ||
         !khdays_nx_load_shader(n3.code, native3d_vert_dksh, native3d_vert_dksh_size, &n3.vs, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_frag_dksh, native3d_frag_dksh_size, &n3.ps, &code_at) ||

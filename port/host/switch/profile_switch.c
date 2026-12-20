@@ -271,6 +271,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hw_compress: render targets plain until the Switch measures the compression */
     96,  /* hd_tex_ram_mb: 96 MB of HD texture texels kept on the CPU once the GPU has them (the least recently used freed, read again on demand); 0 no cap */
     0,  /* shader_harden: [graphics] shader_harden: 1 every .dksh is checked (sizes inside the module, a valid shader of the stage), each shader of a code block made with room for it starts on DK_SHADER_CODE_ALIGNMENT with DK_SHADER_CODE_UNUSABLE_SIZE reserved after it, and the shader cache is invalidated once before a block's first use; 0: as before */
+    0,  /* clear_skip: [graphics] clear_skip: 1 the native 3D's per-frame clears (colour targets and depth/stencil) are left out when the values, targets and drawn area equal the last clear's and nothing was drawn since (clear_skip.h); a skipped count is logged every 300 frames; 0: cleared every frame, as before */
 };
 
 /* models.cpp's models_evict (the runtime does not include switch_sys.h) */
@@ -574,7 +575,8 @@ static const char settings_default_file[] =
     "load_freeze = off      # on (LOAD_FREEZE): a game file the loads keep asking for read whole off the SD once and kept in the file cache's kept bytes, so its later loads are RAM hits instead of more SD seeks (the long tail of small files the evidence log loads thousands of times a window); ab: read ahead in one 300-frame window and read on demand in the next (the ab turn), each window's mode in the log's load_freeze line; off: every load reads the bytes it asks for\n"
     "dump_graphics = off    # on: every DS texture the 3D shows written once as a PNG to saves/dump/graphics (for an HD pack; slow while on)\n"
     "gpu_front_to_back = off # on (with native3d): the opaque 3D draws sorted nearest-first, so the GPU's early depth test rejects the pixels the nearer ones already cover instead of shading every overlapping room piece (the same picture, the draws' order alone); off: the list's order\n"
-    "shader_harden = off    # on: every shader module's sizes checked and the made shader checked valid (a bad one logged and refused, not run), each code block's shaders spaced with deko3d's unusable tail after them, the shader cache invalidated once before a block's first dispatch/draw (the raster2d first-dispatch fault); off: as before\n";
+    "shader_harden = off    # on: every shader module's sizes checked and the made shader checked valid (a bad one logged and refused, not run), each code block's shaders spaced with deko3d's unusable tail after them, the shader cache invalidated once before a block's first dispatch/draw (the raster2d first-dispatch fault); off: as before\n"
+    "clear_skip = off       # on: the native 3D leaves out a frame's render-target clears when they repeat the last ones (same targets, values and area) with nothing drawn since (an empty 3D frame); the count is logged every 300 frames; off: cleared every frame\n";
 
 /* profile.c's trim: the spaces and tabs off both ends, the '\r' off the last. */
 static char *trim(char *s)
@@ -1237,6 +1239,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.models_evict);
     } else if (strcasecmp(key, "hd_tex_ram_mb") == 0) {
         read_number(key, value, 0, 1024, &settings.hd_tex_ram_mb);
+    } else if (strcasecmp(key, "clear_skip") == 0) {
+        read_switch(key, value, &settings.clear_skip);
     } else if (strcasecmp(key, "shader_harden") == 0) {
         read_switch(key, value, &settings.shader_harden);
     } else if (strcasecmp(key, "hw_compress") == 0) {
@@ -1662,6 +1666,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: hw_compress=%s", settings.hw_compress == 2 ? "ab (on: flags are fixed at creation)"
                                                 : settings.hw_compress ? "on" : "off");
         log_present("settings: hd_tex_ram_mb=%d%s", settings.hd_tex_ram_mb, settings.hd_tex_ram_mb == 0 ? " (no cap)" : "");
+        log_present("settings: clear_skip=%s", settings.clear_skip ? "on" : "off");
         log_present("settings: shader_harden=%s", settings.shader_harden ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",

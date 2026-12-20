@@ -71,6 +71,7 @@
 #include "native3d_ds_decode_comp_dksh.h"
 #include "native3d_z_frag_dksh.h"
 #include "gpu3d_probe.h"
+#include "clear_skip.h"
 
 /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
@@ -161,6 +162,9 @@ static struct {
     int split;   /* hd_3d_split: 1 the HD shader's polygons plain, 2 the DS slim shader's, 3 the rest's (ps_fast), 4 no second
                   * (translucent) draws, 5 all plain; 0 real */
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
+    KhClearSkip clear_skip; /* clear_skip: the armed clear */
+    uint32_t clear_frames;
+    uint64_t clear_logged_skipped, clear_logged_sent;
 } n3;
 
 static uint32_t *corners;
@@ -242,6 +246,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
     n3.device = device;
+    kh_cs_reset(&n3.clear_skip); /* new targets: nothing is cleared yet */
     n3.max_width = max_width;
     n3.max_height = max_height;
     n3.code = khdays_nx_make_code_block(device, code_bytes, 44,
@@ -1784,7 +1789,26 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
 
     /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image
      * drawn instead); an empty pixel (alpha 0) takes the first translucent colour drawn on it whole */
-    if (!(frame->disp3dcnt & 0x4000u)) {
+    /* clear_skip: a frame whose clears repeat the last frame's (same colour, depth, id, targets, area) with
+     * nothing drawn since (an empty frame) leaves the targets as the last clear made them */
+    int skip_clears = 0;
+    if (khdays_switch_settings()->clear_skip && !probe.on) {
+        const uint32_t key[8] = {cc, cd, frame->disp3dcnt & 0x4000u, (uint32_t)frame->fine, (uint32_t)n3.outputs,
+                                 (uint32_t)drawn_w, (uint32_t)drawn_h, 0u};
+        skip_clears = kh_cs_clear(&n3.clear_skip, key, sizeof(key));
+        if (++n3.clear_frames >= 300u) {
+            log_present("clear_skip: %llu of %llu clears left out in %u frames (%llu skipped, %llu sent in all)",
+                        (unsigned long long)(n3.clear_skip.skipped - n3.clear_logged_skipped),
+                        (unsigned long long)(n3.clear_skip.skipped + n3.clear_skip.sent - n3.clear_logged_skipped -
+                                             n3.clear_logged_sent),
+                        n3.clear_frames, (unsigned long long)n3.clear_skip.skipped,
+                        (unsigned long long)n3.clear_skip.sent);
+            n3.clear_logged_skipped = n3.clear_skip.skipped;
+            n3.clear_logged_sent = n3.clear_skip.sent;
+            n3.clear_frames = 0;
+        }
+    }
+    if (!skip_clears && !(frame->disp3dcnt & 0x4000u)) {
         const float cmax = frame->fine ? 255.0f : 63.0f;
         float rgb[3], clear[TARGETS][4];
         for (int c = 0; c < 3; ++c) {
@@ -1812,7 +1836,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
             }
         }
     }
-    dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    if (!skip_clears) {
+        dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    }
     if (probe.on && khdays_switch_settings()->probe_tiny_viewport) {
         const DkScissor tiny = {0, 0, 1, 1}; /* no pixels: the vertices, triangles and fixed costs alone */
         dkCmdBufSetScissors(cmd, 0, &tiny, 1);
@@ -1823,6 +1849,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         was = &states[0];
         dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, states[0].write_mask, (uint8_t)id, states[0].compare_mask);
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        kh_cs_drawn(&n3.clear_skip);
         if (khdays_native3d_nx_zcull()) {
             /* the clear image's depth is the shader's: Z-cull forgets what it knew of the cleared depth */
             dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Zcull);
@@ -1831,6 +1858,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     if (probe.on) {
         probe_stamp(cmd, PROBE3D_AT_CLEARS);
+    }
+    if (draw_count > 0) {
+        kh_cs_drawn(&n3.clear_skip); /* clear_skip: the targets are drawn to from here */
     }
     for (int i = 0; i < draw_count; ++i) {
         const Draw *d = &draws[i];

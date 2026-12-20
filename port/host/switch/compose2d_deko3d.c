@@ -5412,6 +5412,16 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                 khdays_r2d_engine_cause_name[2], ec[2], khdays_r2d_engine_cause_name[3], ec[3],
                                 khdays_r2d_engine_cause_name[4], ec[4]);
                 }
+                {
+                    uint32_t xc[KHR2D_XC_KINDS];
+                    khdays_raster2d_element_causes(xc);
+                    log_present("raster2d: element causes (frames refused for elements / effect / hd, once under each): %s %u, %s %u, "
+                                "%s %u, %s %u, %s %u, %s %u, %s %u, %s %u",
+                                khdays_r2d_element_cause_name[0], xc[0], khdays_r2d_element_cause_name[1], xc[1],
+                                khdays_r2d_element_cause_name[2], xc[2], khdays_r2d_element_cause_name[3], xc[3],
+                                khdays_r2d_element_cause_name[4], xc[4], khdays_r2d_element_cause_name[5], xc[5],
+                                khdays_r2d_element_cause_name[6], xc[6], khdays_r2d_element_cause_name[7], xc[7]);
+                }
                 r2d_ms[0] = r2d_ms[1] = 0.0;
                 r2d_n[0] = r2d_n[1] = 0u;
             }

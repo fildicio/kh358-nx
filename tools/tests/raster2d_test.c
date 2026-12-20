@@ -161,11 +161,13 @@ static void make_frame(Frame *f, int engine_b)
  * (k = 1) or BLOCKY k x k blocks of one (k = 2, 3), boxes on whole DS pixels (some off the screen), a random left-out
  * set (map cells, sprites), now and then a KES_PICTURE record or a layer of no kind. `cv' counts the kinds made. */
 typedef struct {
-    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed;
+    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px;
 } ElCover;
+static int g_fold_mode; /* 1: every layer element in one layer's slot, half of them direct, clustered so they overlap each other and the tiles */
+static uint32_t g_partial_px; /* pixels whose alpha byte says the 2D lets the 3D through (the mix of a layer that shows what is under it) */
 static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
 {
-    uint32_t *d, nimg = 0u, words = 64u, count = 1u + rn(10), prio = 0u;
+    uint32_t *d, nimg = 0u, words = 64u, count = 1u + rn(10), prio = 0u, dlayer = rn(4);
     uint32_t *hd;
     make_frame(f, engine_b);
     d = f->desc;
@@ -183,10 +185,14 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
         uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
         const int sprites = rn(2) != 0u;
         const uint32_t k = rn(3) == 0u ? 1u + rn(3) : 1u, w = 1u + rn(24), h = 1u + rn(24);
-        const uint32_t direct = sprites && rn(2) != 0u, iw = w * k, ih = h * k;
-        const int32_t x = (int32_t)rn(300) - 40, y = (int32_t)rn(230) - 30;
+        const uint32_t direct = sprites ? rn(2) != 0u : g_fold_mode ? rn(2) != 0u : rn(3) == 0u, iw = w * k, ih = h * k;
+        const int32_t x = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(300) - 40,
+                      y = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(230) - 30;
         float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
-        uint32_t slot = sprites ? KES_SPRITES | prio : rn(4);
+        uint32_t slot = sprites ? KES_SPRITES | prio : direct || g_fold_mode ? dlayer : rn(4); /* the direct images of one layer's slot */
+        if (g_fold_mode == 2 && !sprites && rn(2) != 0u) {
+            slot = (dlayer + 1u) & 3u; /* a second layer's slot (the gate refuses a frame with direct images in two) */
+        }
         if (sprites) {
             prio += rn(2) != 0u && prio < 3u; /* the records stay in priority order */
         }
@@ -249,6 +255,7 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
         cv->sprite_el += sprites;
         cv->blocky += k > 1u;
         cv->direct += direct;
+        cv->layer_direct += direct && !sprites;
     }
     if (rn(3) != 0u) { /* what the elements stand for: some map cells and sprites left out */
         uint32_t *lo = d + KHDAYS_DESC_WORDS + 256u + count * KE_WORDS;
@@ -298,7 +305,8 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
     return 0;
 }
 
-/* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins */
+/* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins
+ * (khdays_r2d_dot: the shader's thread, a direct image in a layer's slot folded) */
 static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
                          uint32_t scale, uint8_t *out)
 {
@@ -309,19 +317,16 @@ static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const
         for (int dx = 0; dx < 256; ++dx) {
             const uint32_t cell = (uint32_t)(dy >> 3) * KHR2D_CELLS_X + (uint32_t)(dx >> 3);
             const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u];
-            uint32_t c = 0u;
-            for (uint32_t k = 0; k < count && c == 0u; ++k) {
+            uint32_t c;
 #ifdef R2D_SABOTAGE_BINORDER /* the sabotage: the walk starts at the first record, so the back-most shows */
-                const KhR2dInstance *in = &inst[bins[first + k]];
-#else
-                const KhR2dInstance *in = &inst[bins[first + count - 1u - k]];
-#endif
-                const int tx = dx - ((int)in->sx - (int)KHR2D_BIAS), ty = dy - ((int)in->sy - (int)KHR2D_BIAS);
-                if (tx < 0 || tx > 7 || ty < 0 || ty > 7) {
-                    continue;
-                }
-                c = khdays_r2d_shade(in, tx, ty, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd);
+            uint32_t rev[KHR2D_BIN_WORDS > 4096u ? 4096u : KHR2D_BIN_WORDS];
+            for (uint32_t k = 0; k < count && k < 4096u; ++k) {
+                rev[k] = bins[first + count - 1u - k];
             }
+            c = khdays_r2d_dot(inst, rev, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd);
+#else
+            c = khdays_r2d_dot(inst, bins + first, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd);
+#endif
             for (uint32_t fy = 0; fy < scale; ++fy) {
                 for (uint32_t fx = 0; fx < scale; ++fx) {
                     uint8_t *px = out + (((size_t)dy * scale + fy) * W + (size_t)dx * scale + fx) * 4u;
@@ -335,6 +340,18 @@ static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const
     }
 }
 
+/* whether the frame has a direct image in a layer's slot: the back-to-front painter cannot make those (a fold needs the layer under) */
+static int has_fold(const uint32_t *desc)
+{
+    for (uint32_t e = 0; e < desc[KD_ELEMENTS] && e < KHR2D_MAX_ELEMENTS; ++e) {
+        const uint32_t slot = desc[KHDAYS_DESC_WORDS + 256u + e * KE_WORDS + KE_SLOT];
+        if ((slot & KES_DIRECT) != 0u && (slot & KES_SPRITES) == 0u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* the two pictures of one built list must be the same bytes */
 static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
                          uint32_t scale, const char *what)
@@ -344,7 +361,7 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     int bad = 0;
     model_picture(f, inst, n, params, scale, a);
     model_binned(f, inst, n, params, scale, b);
-    for (size_t i = 0; i < bytes && !bad; ++i) {
+    for (size_t i = 0; i < bytes && !bad && !has_fold(f->desc); ++i) {
         if (a[i] != b[i]) {
             printf("raster2d_test: BINNED MISMATCH (%s) scale %u: pixel %zu channel %zu: back to front %u, binned %u (%d records)\n",
                    what, scale, i / 4u, i % 4u, a[i], b[i], n);
@@ -383,7 +400,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
         printf("raster2d_test: the oracle refused a frame\n");
         bad = 1;
     } else {
-        model_picture(f, inst, n, params, scale, got);
+        model_binned(f, inst, n, params, scale, got);
         bad |= same_pictures(f, inst, n, params, scale, "scene");
         for (size_t i = 0; i < (size_t)W * H * 4u && !bad; ++i) {
             if (want[i] != got[i]) {
@@ -392,6 +409,9 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
                        scale, f->engine_b ? 'B' : 'A', i / 4u, i % 4u, want[i], got[i], f->desc[KD_FLAGS], n);
                 bad = 1;
             }
+        }
+        for (size_t i = 3; i < (size_t)W * H * 4u && has_fold(f->desc); i += 4u) {
+            g_partial_px += got[i] > 1u;
         }
         t->compared_px += W * H;
     }
@@ -461,7 +481,15 @@ static uint32_t *one_element(Frame *f, uint32_t slot, float x, float y, float w,
     return r;
 }
 static void m_el_fraction(Frame *f) { one_element(f, KES_SPRITES, 3.5f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
-static void m_el_direct_layer(Frame *f) { one_element(f, KES_DIRECT, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_el_direct_layer(Frame *f) { one_element(f, KES_DIRECT, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); f->desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE; } /* cut to 5 bits */
+static void m_el_direct_sprite_nofine(Frame *f) { one_element(f, KES_DIRECT | KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); f->desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE; }
+static void m_el_direct_two(Frame *f)
+{
+    uint32_t *r = one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->desc[KD_ELEMENTS] = 2u;
+    memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
+    r[KE_WORDS + KE_SLOT] = KES_DIRECT | 2u; /* a second layer's slot */
+}
 static void m_el_finer(Frame *f) { one_element(f, KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 8u, 8u); } /* 2 texels, not BLOCKY */
 static void m_el_semi(Frame *f) { one_element(f, KES_SPRITES | (1u << KES_SEMI_SHIFT), 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
 static void m_el_order(Frame *f)
@@ -545,6 +573,7 @@ static void m_3d_behind_sprite(Frame *f)
 static void m_3d_backdrop(Frame *f) { set_3d(f, 1); f->desc[KD_BLEND] |= 1u << 13; }
 static void m_3d_el_slot0(Frame *f) { set_3d(f, 1); one_element(f, 0u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
 static void m_3d_el_behind(Frame *f) { set_3d(f, 1); f->desc[KD_FLAGS] |= KDF_OBJ_ON; one_element(f, KES_SPRITES | 3u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_el_direct_3d(Frame *f) { set_3d(f, 1); one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); } /* over the 3D: its alpha would mix */
 static void m_3d_off(Frame *f) { set_3d(f, 0); f->desc[KD_FLAGS] &= ~(1u << KDF_BG_ON_SHIFT); } /* the flag, BG0 off: a plain engine */
 static void m_nosplit(Frame *f) { f->desc[KD_FLAGS] &= ~KDF_SPLIT; }
 static void m_blank(Frame *f) { f->desc[KD_FLAGS] |= KDF_FORCED_BLANK; }
@@ -704,6 +733,57 @@ int main(void)
             bad = 1;
         }
     }
+    /* 1f: a direct image in a layer's slot (alpha: 0..255 texels, 1/3 of them partial), folded as kd_element_layer_walk and
+     * kd_pixel's see-through mix do: elements of one layer's slot overlapping each other (direct over direct, over indexed ones) and
+     * the layer's tiles, brighter / darker, windows, the 5-bit master; the dots that mix the 2D with the 3D (alpha byte past 1) counted */
+    {
+        ElCover cv;
+        uint32_t fold_drawn = 0u;
+        memset(&cv, 0, sizeof(cv));
+        g_fold_mode = 1;
+        for (int i = 0; i < 160 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_element_frame(&f, i & 1, &cv);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            if (i % 3 == 1) {
+                f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((2u + (uint32_t)(i & 1)) << 16);
+                f.desc[KD_COEF] = rn(17) << 16;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            fold_drawn += (t.drawn != before) && has_fold(f.desc);
+            frame_free(&f);
+        }
+        g_fold_mode = 2; /* two layers: refused when both have direct images, else drawn and exact */
+        for (int i = 0; i < 80 && !bad; ++i) {
+            Frame f;
+            make_element_frame(&f, i & 1, &cv);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            bad |= run_frame(&f, 1, &t, 0);
+            frame_free(&f);
+        }
+        /* over the 3D (engine A): a direct image in a layer in front of it mixes with the 3D's alpha, which the raster does not read */
+        g_fold_mode = 1;
+        for (int i = 0; i < 60 && !bad; ++i) {
+            Frame f;
+            make_element_frame(&f, 0, &cv);
+            set_3d(&f, 1u + rn(3));
+            f.l3d = malloc(256u * 192u * 4u);
+            for (uint32_t j = 0; j < 256u * 192u; ++j) {
+                const uint32_t a = rn(4) == 0u ? 0u : rn(3) == 0u ? 31u : rn(32);
+                f.l3d[j] = (rnd() & 0xffffffu) | (a << 24);
+            }
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            bad |= run_frame(&f, 1, &t, 0);
+            frame_free(&f);
+        }
+        g_fold_mode = 0;
+        if (!bad && (fold_drawn < 40u || cv.layer_direct < 100u || g_partial_px < 1000u)) {
+            printf("raster2d_test: too few folds: %u frames with a layer's direct image drawn, %u such elements, %u see-through pixels\n",
+                   fold_drawn, cv.layer_direct, g_partial_px);
+            bad = 1;
+        }
+    }
     /* 1c: a layer's direct image blends by its alpha: the gate must fall back, whatever a sabotaged one draws wrong */
     for (int i = 0; i < 12 && !bad; ++i) {
         Frame f;
@@ -816,7 +896,10 @@ int main(void)
     bad |= refusal("mosaic", m_mosaic, KHR2D_FB_LAYER);
     bad |= refusal("odd size", m_odd_size, KHR2D_FB_LAYER);
     bad |= refusal("fractional element", m_el_fraction, KHR2D_FB_ELEMENTS);
-    bad |= refusal("direct element in a layer", m_el_direct_layer, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element in a layer without KDF_FINE", m_el_direct_layer, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element in a sprites' slot without KDF_FINE", m_el_direct_sprite_nofine, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct elements in two layers", m_el_direct_two, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element over the 3D", m_el_direct_3d, KHR2D_FB_ELEMENTS);
     bad |= refusal("finer element", m_el_finer, KHR2D_FB_ELEMENTS);
     bad |= refusal("semi element", m_el_semi, KHR2D_FB_EFFECT);
     bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);

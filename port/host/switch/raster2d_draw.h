@@ -13,8 +13,12 @@
  *  - elements (gfx/elements.h) are drawn in their slot, after the layer's tiles / the sprites of their priority, the
  *    topmost record last; the left-out map cells and sprites are not drawn. Only the ones that are the compose's own
  *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on
- *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a layer's slot
- *    (its alpha blends), a fractional place, a finer image and a semi-transparent one refuse the frame;
+ *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a LAYER's slot is drawn when
+ *    KDF_FINE is on (8-bit colours), on a plain 2D engine, and only one layer's slot has them: its alpha is folded per dot as
+ *    kd_element_layer_walk does (the elements over what is under them, the layer's own colour last), and a layer that lets
+ *    what is under it show is mixed with the pixel without it as kd_pixel does (kd_through / kd_mix_split: the alpha byte then
+ *    says how much of the 3D shows). A fractional place, a finer image, a semi-transparent one, direct images in two layers' slots,
+ *    over the 3D, or without KDF_FINE refuse the frame (khdays_r2d_element_causes counts which);
  *  - brighter / darker (BLDCNT's effect 2 / 3, EVY up to 16) are drawn: a pixel of a first-target layer, where the
  *    window lets the effects show (the mask's bit 5), is lifted by the shader itself (kd_brighten / kd_darken: on 5 bits,
  *    then kd_fine, or on 8 bits with KDF_FINE). The backdrop is never in this picture (kd_split gives 0 there), and the
@@ -142,6 +146,27 @@ extern const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS];
 /* The causes `desc' has (bit KHR2D_EC_*); 0 when the engine itself is drawable. The gate's own test. */
 uint32_t khdays_r2d_engine_causes(const uint32_t *desc);
 
+/* The "elements" census (a frame's elements, counted by what is wrong with each, one bit each; the Switch prints them with the
+ * 300-frame line): FRACTION a place or size that is not whole DS pixels, FINER an image finer than a DS pixel that is not a BLOCKY
+ * one of whole blocks, NOFINE a direct image without KDF_FINE (its colours are cut to 5 bits), SEMI a semi-transparent sprites'
+ * element, ORDER sprites' elements out of priority order, BC an image the HD buffer's view cannot give (BC blocks, past the end),
+ * DIRECT3D a direct image in a layer's slot on a 3D engine, DIRECT2 direct images in the slots of two layers. */
+enum KhR2dElementCause {
+    KHR2D_XC_FRACTION = 0,
+    KHR2D_XC_FINER,
+    KHR2D_XC_NOFINE,
+    KHR2D_XC_SEMI,
+    KHR2D_XC_ORDER,
+    KHR2D_XC_BC,
+    KHR2D_XC_DIRECT3D,
+    KHR2D_XC_DIRECT2,
+    KHR2D_XC_KINDS
+};
+extern const char *const khdays_r2d_element_cause_name[KHR2D_XC_KINDS];
+/* The causes (bit KHR2D_XC_*) of `desc's elements; 0 when every element the frame shows is one the raster makes. `hd' / `hd_words'
+ * as for khdays_r2d_build. */
+uint32_t khdays_r2d_element_causes(const uint32_t *desc, const uint32_t *hd, size_t hd_words);
+
 /* Builds the engine's quads into `out' (room for `cap'), and the shader's `params' (KHR2D_PARAM_WORDS words).
  * `desc' is the engine's description words as the compose reads them; `bg' / `obj' the engine's layer and sprite
  * memories WITH their HD maps past the pages (bg_bytes / obj_bytes long); `hd' the HD buffer's CPU view (hd_words
@@ -150,6 +175,14 @@ uint32_t khdays_r2d_engine_causes(const uint32_t *desc);
  * instances is ever written and nothing past bg_bytes / obj_bytes is ever read. */
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                      const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS]);
+
+/* The compute pass's thread in C (raster2d.comp.glsl's main, line for line): the DS dot (dot_x, dot_y)'s word out of the cell's
+ * list `list' (`count' indexes into `inst', draw order, as khdays_r2d_bin makes it), walked from the last: the first record that
+ * shows a texel wins -- and a direct image in a LAYER's slot (its alpha: a texel under it, or the layers and sprites under the layer)
+ * is folded as kd_element_layer_walk and kd_pixel's kd_through / kd_mix_split do. Else the word khdays_r2d_shade gives. */
+uint32_t khdays_r2d_dot(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
+                        const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
+                        const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd);
 
 /* The per-dot stage's twin in C (raster2d.comp.glsl's shade_record, line for line): the instance's texel at its in-tile texel
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the dot shows nothing of this record. Else the byte-colour word the

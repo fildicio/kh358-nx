@@ -28,6 +28,7 @@
 /* the SDL the screens call, declared by the shim and implemented below */
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -261,6 +262,37 @@ bool load_shader(const unsigned char *dksh, unsigned size, dk::Shader &shader, u
 
 /* A texture's image, laid out and placed in one of the blocks (a freed place reused when it fits,
  * a new block grown when nothing does). Returns false only when memory is out. */
+/* A texture's room given back (20 Dec, hardware: the shop and menu screens made a new 64 MB block four times in
+ * 27 minutes, 256 MB never given back -- the session's whole growth -- and at 35 minutes dkMemBlockCreate failed
+ * and the game aborted). The freed places were kept one by one and never joined, so a picture of another size
+ * found no single place big enough and a new block was made. Now a freed place joins its neighbours, and a free
+ * place at the block's end lowers `used`: the room is found again. Kept sorted by offset. */
+void release_place(ImageBlock &block, uint32_t offset, uint32_t bytes)
+{
+    FreePlace place{offset, bytes};
+    auto it = block.freed.begin();
+    while (it != block.freed.end() && it->offset < place.offset) {
+        ++it;
+    }
+    it = block.freed.insert(it, place);
+    if (it + 1 != block.freed.end() && it->offset + it->bytes >= (it + 1)->offset) { /* joins the next */
+        const uint32_t end = std::max(it->offset + it->bytes, (it + 1)->offset + (it + 1)->bytes);
+        it->bytes = end - it->offset;
+        block.freed.erase(it + 1);
+    }
+    if (it != block.freed.begin() && (it - 1)->offset + (it - 1)->bytes >= it->offset) { /* joins the one before */
+        auto prev = it - 1;
+        const uint32_t end = std::max(prev->offset + prev->bytes, it->offset + it->bytes);
+        prev->bytes = end - prev->offset;
+        block.freed.erase(it);
+        it = prev;
+    }
+    if (!block.freed.empty() && block.freed.back().offset + block.freed.back().bytes >= block.used) {
+        block.used = block.freed.back().offset; /* the end is free: the bump pointer takes it back */
+        block.freed.pop_back();
+    }
+}
+
 bool place_image(int w, int h, dk::ImageLayout *layout, int *block_out, uint32_t *offset_out)
 {
     dk::ImageLayoutMaker{r.device}
@@ -275,7 +307,15 @@ bool place_image(int w, int h, dk::ImageLayout *layout, int *block_out, uint32_t
             const FreePlace place = block.freed[k];
             const uint32_t at = (place.offset + align - 1) & ~(align - 1);
             if (at + bytes <= place.offset + place.bytes) {
+                /* the place's room before and after the picture stays free (20 Dec: it was lost) */
                 block.freed.erase(block.freed.begin() + (long)k);
+                if (place.offset + place.bytes > at + bytes) {
+                    block.freed.insert(block.freed.begin() + (long)k,
+                                       FreePlace{at + bytes, place.offset + place.bytes - (at + bytes)});
+                }
+                if (at > place.offset) {
+                    block.freed.insert(block.freed.begin() + (long)k, FreePlace{place.offset, at - place.offset});
+                }
                 *block_out = b;
                 *offset_out = at;
                 return true;
@@ -288,6 +328,20 @@ bool place_image(int w, int h, dk::ImageLayout *layout, int *block_out, uint32_t
             *offset_out = at;
             return true;
         }
+    }
+    {
+        /* 20 Dec: a new screens' block is the leak's sign: what the old ones held when it was needed */
+        uint64_t free_bytes = 0, largest = 0, places = 0;
+        for (const ImageBlock &b : backend.images) {
+            free_bytes += kImageBlockBytes - b.used;
+            for (const FreePlace &f : b.freed) {
+                free_bytes += f.bytes, largest = std::max<uint64_t>(largest, f.bytes), ++places;
+            }
+        }
+        log_present("screens: a new image block (%zu so far) for a %dx%d picture (%u KB): free %llu KB in %llu places, "
+                    "the largest %llu KB", backend.images.size() + 1, w, h, bytes / 1024u,
+                    (unsigned long long)(free_bytes / 1024u), (unsigned long long)places,
+                    (unsigned long long)(largest / 1024u));
     }
     const DkMemBlock block = khdays_nx_make_block(
         r.device, kImageBlockBytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
@@ -1007,7 +1061,7 @@ void SDL_DestroyTexture(SDL_Texture *texture)
     r.bound_handle = -1; /* the slot's handle may have been the one bound */
     forget_pending(texture); /* its kept picture, if a pass could not stage it */
     backend.descriptor_used[texture->descriptor] = 0;
-    backend.images[(size_t)texture->block].freed.push_back({texture->offset, texture->bytes});
+    release_place(backend.images[(size_t)texture->block], texture->offset, texture->bytes);
     free(texture);
 }
 

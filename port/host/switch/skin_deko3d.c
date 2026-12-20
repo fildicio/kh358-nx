@@ -34,6 +34,10 @@
 void log_present(const char *format, ...); /* present_deko3d.cpp's */
 DkDevice khdays_present_device(void);      /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at); /* raster3d_deko3d.c's */
 uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
@@ -243,7 +247,7 @@ static int open_locked(void)
     if (khdays_switch_settings()->gpu_skinning == 0)
         return 0;
     device = khdays_present_device();
-    skin.code = khdays_nx_make_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + 2u * DK_SHADER_CODE_ALIGNMENT,
+    skin.code = khdays_nx_make_code_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + 2u * DK_SHADER_CODE_ALIGNMENT, 2,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     skin.neutral = khdays_nx_make_block(device, NEUTRAL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     skin.stage = khdays_nx_make_block(device, STAGE_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);

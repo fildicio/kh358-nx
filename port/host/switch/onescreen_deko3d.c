@@ -53,6 +53,10 @@ extern int khdays_switch_pic_raster_on(void);  /* ... and pic_raster's (PICRASTE
 extern int khdays_switch_pic_overlay_on(void); /* ... and pic_overlay's (PICOVERLAY ab) */
 extern int khdays_switch_pic_piece_on(void); /* ... and pic_piece_lean's (PICPIECE ab) */
 extern int khdays_switch_pic_quads_on(void);   /* ... and pic_quads' (PICQUADS ab) */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);           /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -332,7 +336,7 @@ static int open_nx(int largest)
     const int walk = khdays_switch_settings()->hd_pic_walk;
     const int pic_fast = khdays_switch_settings()->pic_fast;
     const int pic_raster = khdays_switch_settings()->pic_raster;
-    nx.code = khdays_nx_make_block(nx.device,
+    nx.code = khdays_nx_make_code_block(nx.device,
                                    onescreen_comp_dksh_size + onescreen_lean_comp_dksh_size +
                                        (walk ? onescreen_walk_comp_dksh_size : 0u) + 3u * DK_SHADER_CODE_ALIGNMENT +
                                        (pic_fast ? onescreen_rest_comp_dksh_size + DK_SHADER_CODE_ALIGNMENT : 0u) +
@@ -354,6 +358,7 @@ static int open_nx(int largest)
                                             ? picquads_vert_dksh_size + picquads_frag_dksh_size +
                                                   picquads_bright_comp_dksh_size + 3u * DK_SHADER_CODE_ALIGNMENT
                                             : 0u),
+                                   16,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.stamps = khdays_nx_make_block(nx.device, 0x100, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
@@ -1871,6 +1876,7 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
 
     dkCmdBufClear(nx.cmdbuf);
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
+    khdays_nx_shader_publish(nx.cmdbuf, nx.code); /* shader_harden: the cache invalidated before the first use */
     if (upload) {
         DkImageView view;
         const DkCopyBuf src = {dkMemBlockGetGpuAddr(nx.backdrop_staging), 0, 0};

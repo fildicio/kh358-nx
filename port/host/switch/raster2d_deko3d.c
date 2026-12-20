@@ -17,6 +17,10 @@
 #include "../../gfx/frame.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 void log_present(const char *format, ...);
@@ -62,13 +66,14 @@ static int make(DkDevice device)
         log_present("raster2d: shader is %u KB, code block %u KB", (unsigned)(raster2d_comp_dksh_size / 1024u),
                     (unsigned)(code_bytes / 1024u));
     }
-    r2d.code = khdays_nx_make_block(device, code_bytes > CODE_BYTES ? code_bytes : CODE_BYTES,
+    r2d.code = khdays_nx_make_code_block(device, code_bytes > CODE_BYTES ? code_bytes : CODE_BYTES, 1,
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     r2d.heap = khdays_nx_make_block(device, HEAP_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (r2d.code == NULL || r2d.heap == NULL) {
         return 0;
     }
-    return khdays_nx_load_shader(r2d.code, raster2d_comp_dksh, raster2d_comp_dksh_size, &r2d.comp, &code_at);
+    return khdays_nx_load_shader_stage(r2d.code, raster2d_comp_dksh, raster2d_comp_dksh_size, &r2d.comp, &code_at,
+                                       DkStage_Compute);
 }
 
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
@@ -159,6 +164,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         bufs[1] = hd_ext;
         bufs[2].addr = gpu + SLICE_AT(engine) + UNIFORMS;
         bufs[2].size = BIN_AT + (uint32_t)bin_words * 4u;
+        khdays_nx_shader_publish(cmdbuf, r2d.code); /* shader_harden: the shader cache invalidated before first use */
         dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, sh, 1);
         dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Compute, 0, bufs, 3);
         dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Compute, 0, &page_ext, 1);

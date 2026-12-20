@@ -71,8 +71,14 @@
 #include "native3d_ds_decode_comp_dksh.h"
 #include "native3d_z_frag_dksh.h"
 #include "gpu3d_probe.h"
+#include "clear_skip.h"
+#include "occl_probe.h"
 
 /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -158,6 +164,9 @@ static struct {
     int split;   /* hd_3d_split: 1 the HD shader's polygons plain, 2 the DS slim shader's, 3 the rest's (ps_fast), 4 no second
                   * (translucent) draws, 5 all plain; 0 real */
     int probe;   /* hd_3d_probe: ps_probe's (1 plain, 2 no textures, 3 the DS's textures), 0 the real ones */
+    KhClearSkip clear_skip; /* clear_skip: the armed clear */
+    uint32_t clear_frames;
+    uint64_t clear_logged_skipped, clear_logged_sent;
 } n3;
 
 static uint32_t *corners;
@@ -182,6 +191,19 @@ static struct {
     Probe3dWindow window;
     uint64_t at;
 } probe;
+
+/* occl_probe (occl_probe.h): the one probe frame in OCCL_PERIOD. `on` is the prepared picture's (set in prepare, so the
+ * mod draws are told apart); the queries are recorded in the draw loop and read back at khdays_native3d_nx_occl_collect. */
+static struct {
+    OcclSampler sampler;
+    int on;           /* the prepared picture is the probe frame */
+    int recorded;     /* its queries await their collect */
+    DkMemBlock block;
+    OcclQuery q[OCCL_MAX_QUERIES];
+    int count;
+    uint32_t unqueried;
+    uint32_t frame_no;
+} occl;
 
 static void close_nx(void)
 {
@@ -239,11 +261,20 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
     n3.device = device;
+    kh_cs_reset(&n3.clear_skip); /* new targets: nothing is cleared yet */
     n3.max_width = max_width;
     n3.max_height = max_height;
-    n3.code = khdays_nx_make_block(device, code_bytes,
+    n3.code = khdays_nx_make_code_block(device, code_bytes, 44,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    /* the per-frame lists at a DS frame's worst (2048 polygons) so the render thread never reallocs mid-play
+     * (they double from there on demand, as before) */
+    if (draws == NULL && (draws = (Draw *)malloc(2048u * sizeof(Draw))) != NULL) {
+        draw_room = 2048;
+    }
+    if (run == NULL && (run = (int *)malloc(2048u * sizeof(int))) != NULL) {
+        run_room = 2048;
+    }
     if (n3.code == NULL || n3.params == NULL || !corners_room(1u << 16) ||
         !khdays_nx_load_shader(n3.code, native3d_vert_dksh, native3d_vert_dksh_size, &n3.vs, &code_at) ||
         !khdays_nx_load_shader(n3.code, native3d_frag_dksh, native3d_frag_dksh_size, &n3.ps, &code_at) ||
@@ -627,7 +658,7 @@ static int add_polygon(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int
 {
     const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
     const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
-    const int mod = probe.on && (p->flags & KHDAYS_G3D_MOD) != 0;
+    const int mod = (probe.on || occl.on) && (p->flags & KHDAYS_G3D_MOD) != 0;
     Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
     if (!corners_for(n)) {
         return fail_here(__LINE__);
@@ -1474,6 +1505,14 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
         memset(&probe.counts, 0, sizeof(probe.counts));
         khdays_probe3d_tex_frame(&probe.tex);
     }
+    occl.on = 0;
+    if (khdays_switch_settings()->occl_probe && khdays_occl_sampler_frame(&occl.sampler, 1)) {
+        if (occl.block == NULL) {
+            occl.block = khdays_nx_make_block(n3.device, 16u * OCCL_SLOTS,
+                                              DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        }
+        occl.on = occl.block != NULL;
+    }
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
     once_skin_now = frame->once_skin != 0u;
@@ -1781,7 +1820,26 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
 
     /* the rear plane: the clear colour, depth and polygon ID as the targets' clear values (the clear image
      * drawn instead); an empty pixel (alpha 0) takes the first translucent colour drawn on it whole */
-    if (!(frame->disp3dcnt & 0x4000u)) {
+    /* clear_skip: a frame whose clears repeat the last frame's (same colour, depth, id, targets, area) with
+     * nothing drawn since (an empty frame) leaves the targets as the last clear made them */
+    int skip_clears = 0;
+    if (khdays_switch_settings()->clear_skip && !probe.on) {
+        const uint32_t key[8] = {cc, cd, frame->disp3dcnt & 0x4000u, (uint32_t)frame->fine, (uint32_t)n3.outputs,
+                                 (uint32_t)drawn_w, (uint32_t)drawn_h, 0u};
+        skip_clears = kh_cs_clear(&n3.clear_skip, key, sizeof(key));
+        if (++n3.clear_frames >= 300u) {
+            log_present("clear_skip: %llu of %llu clears left out in %u frames (%llu skipped, %llu sent in all)",
+                        (unsigned long long)(n3.clear_skip.skipped - n3.clear_logged_skipped),
+                        (unsigned long long)(n3.clear_skip.skipped + n3.clear_skip.sent - n3.clear_logged_skipped -
+                                             n3.clear_logged_sent),
+                        n3.clear_frames, (unsigned long long)n3.clear_skip.skipped,
+                        (unsigned long long)n3.clear_skip.sent);
+            n3.clear_logged_skipped = n3.clear_skip.skipped;
+            n3.clear_logged_sent = n3.clear_skip.sent;
+            n3.clear_frames = 0;
+        }
+    }
+    if (!skip_clears && !(frame->disp3dcnt & 0x4000u)) {
         const float cmax = frame->fine ? 255.0f : 63.0f;
         float rgb[3], clear[TARGETS][4];
         for (int c = 0; c < 3; ++c) {
@@ -1809,7 +1867,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
             }
         }
     }
-    dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    if (!skip_clears) {
+        dkCmdBufClearDepthStencil(cmd, true, (float)rear_depth / 16777216.0f, 0xff, (uint8_t)id);
+    }
     if (probe.on && khdays_switch_settings()->probe_tiny_viewport) {
         const DkScissor tiny = {0, 0, 1, 1}; /* no pixels: the vertices, triangles and fixed costs alone */
         dkCmdBufSetScissors(cmd, 0, &tiny, 1);
@@ -1820,6 +1880,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         was = &states[0];
         dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, states[0].write_mask, (uint8_t)id, states[0].compare_mask);
         dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+        kh_cs_drawn(&n3.clear_skip);
         if (khdays_native3d_nx_zcull()) {
             /* the clear image's depth is the shader's: Z-cull forgets what it knew of the cleared depth */
             dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Zcull);
@@ -1828,6 +1889,20 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     if (probe.on) {
         probe_stamp(cmd, PROBE3D_AT_CLEARS);
+    }
+    if (draw_count > 0) {
+        kh_cs_drawn(&n3.clear_skip); /* clear_skip: the targets are drawn to from here */
+    }
+    if (occl.on) {
+        /* every report starts "unwritten" so a missing one is not read as 0 samples */
+        uint64_t *words = (uint64_t *)dkMemBlockGetCpuAddr(occl.block);
+        for (int w = 0; w < 2 * OCCL_SLOTS; ++w) {
+            words[w] = OCCL_REPORT_UNWRITTEN;
+        }
+        occl.count = 0;
+        occl.unqueried = 0;
+        ++occl.frame_no;
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(occl.block) + 16u * OCCL_AT_START);
     }
     for (int i = 0; i < draw_count; ++i) {
         const Draw *d = &draws[i];
@@ -1865,11 +1940,34 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
             ++probe.counts.draws[group];
             probe.counts.corners[group] += d->key < 0 ? 3u : d->count;
         }
-        if (d->key < 0) {
-            dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
-        } else {
-            dkCmdBufDraw(cmd, DkPrimitive_Triangles, d->count, 1, d->first, 0);
+        {
+            /* occl_probe: a model draw (a mod's) wrapped in a samples-passed query, drawn as always */
+            const int query = occl.on && d->mod && d->key >= 0;
+            int q = -1;
+            if (query) {
+                if (occl.count < OCCL_MAX_QUERIES) {
+                    q = occl.count++;
+                    occl.q[q].tris = d->count / 3u;
+                    occl.q[q].verts = d->count;
+                    dkCmdBufResetCounter(cmd, DkCounter_SamplesPassed);
+                } else {
+                    ++occl.unqueried;
+                }
+            }
+            if (d->key < 0) {
+                dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+            } else {
+                dkCmdBufDraw(cmd, DkPrimitive_Triangles, d->count, 1, d->first, 0);
+            }
+            if (q >= 0) {
+                dkCmdBufReportCounter(cmd, DkCounter_SamplesPassed,
+                                      dkMemBlockGetGpuAddr(occl.block) + 16u * (uint32_t)OCCL_AT_QUERY(q));
+            }
         }
+    }
+    if (occl.on) {
+        dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(occl.block) + 16u * OCCL_AT_END);
+        occl.recorded = 1;
     }
 
     if (probe.on && probe.segments.count > 0) {
@@ -1910,6 +2008,20 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         probe.inflight = probe.counts;
         probe.recorded = 1;
     }
+}
+
+/* occl_probe: the probe frame's reports, read once its picture is finished */
+void khdays_native3d_nx_occl_collect(void)
+{
+    OcclResult r;
+    char line[600];
+    if (!occl.recorded) {
+        return;
+    }
+    occl.recorded = 0;
+    khdays_occl_collect((const uint64_t *)dkMemBlockGetCpuAddr(occl.block), occl.q, occl.count, occl.unqueried, &r);
+    khdays_occl_format(&r, occl.frame_no, line, sizeof(line));
+    log_present("%s", line);
 }
 
 void khdays_native3d_nx_probe_collect(double skin_ms, double raster_ms, double finish_ms)

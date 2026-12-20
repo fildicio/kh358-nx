@@ -37,6 +37,8 @@
 
 /* raster3d_deko3d.c's own */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 void log_present(const char *format, ...);
@@ -186,13 +188,13 @@ static int open(DkDevice device)
 
     g.device = device;
     gl2d_init(&g.ctx, &emitter);
-    g.code = khdays_nx_make_block(device,
+    g.code = khdays_nx_make_code_block(device,
                                   gl2d_layer_vert_dksh_size + gl2d_text_frag_dksh_size +
                                       gl2d_affine_frag_dksh_size + gl2d_sprites_vert_dksh_size +
                                       gl2d_sprites_frag_dksh_size + gl2d_elements_vert_dksh_size +
                                       gl2d_elements_frag_dksh_size + gl2d_stack_comp_dksh_size +
                                       gl2d_clear_vert_dksh_size + gl2d_clear_frag_dksh_size +
-                                      10u * DK_SHADER_CODE_ALIGNMENT,
+                                      10u * DK_SHADER_CODE_ALIGNMENT, 10,
                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     g.scratch = khdays_nx_make_block(device, 2u * SCRATCH_ROOM,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);

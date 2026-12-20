@@ -36,6 +36,7 @@
 #include "switch_sys.h"
 #include "bench_switch.h"
 #include "dynres.h"
+#include "dksh_check.h"
 #include "raster3d_work.h"
 #include "sequence_switch.h"
 
@@ -200,31 +201,128 @@ static uint8_t (*box)[5]; /* tiles x0, x1, y0, y1; [4]: a sequence polygon kept 
 static int box_room;
 static uint32_t *tile_list, tile_list_room;
 
-/* Loads a .dksh into `code` at *code_at (moved past it). Shared with compose2d_deko3d.c. */
-int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
-                          uint32_t *code_at)
+/* shader_harden's code blocks: the ones made by khdays_nx_make_code_block (sized with the unusable tail per
+ * shader). The loader reserves the tail only in these (a block sized the old way would run out), and
+ * khdays_nx_shader_publish invalidates the shader cache once per block, before its first use. */
+#define HARD_BLOCKS 24
+static struct {
+    DkMemBlock block;
+    int pending;
+} hard[HARD_BLOCKS];
+static int hard_n;
+static volatile int hard_pending_any; /* read without the lock: set when a loaded shader awaits its publish */
+static Mutex hard_lock;
+
+static int hard_find(DkMemBlock code)
 {
-    /* a .dksh module's own header (SampleFramework/CShader.cpp's) */
-    const uint32_t *header = (const uint32_t *)dksh;
-    const uint32_t control_size = header[2], code_size = header[3];
+    for (int i = 0; i < hard_n; ++i) {
+        if (hard[i].block == code) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* A .dksh module into `code` at *code_at (moved past it). Shared with the other deko3d files. With
+ * shader_harden: the module's sizes are checked (dksh_check.h), the shader is placed on the alignment with the
+ * unusable tail after it (blocks from khdays_nx_make_code_block), the made shader must be valid, and `stage`
+ * (a DkStage, or -1 for any) must match; a refusal is logged and returns 0. */
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage)
+{
+    const int harden = khdays_switch_settings()->shader_harden;
     DkShaderMaker maker;
+    KhDkshLayout layout;
+    uint32_t at, next;
     void *control;
-    if (size < 24 || code_size == 0 || control_size + code_size > size ||
-        *code_at + code_size > dkMemBlockGetSize(code)) {
+    int hi, rc;
+    if (!harden) {
+        /* a .dksh module's own header (SampleFramework/CShader.cpp's) */
+        const uint32_t *header = (const uint32_t *)dksh;
+        const uint32_t control_size = header[2], code_size = header[3];
+        if (size < 24 || code_size == 0 || control_size + code_size > size ||
+            *code_at + code_size > dkMemBlockGetSize(code)) {
+            return 0;
+        }
+        control = malloc(control_size);
+        if (control == NULL) {
+            return 0;
+        }
+        memcpy(control, dksh, control_size);
+        memcpy((uint8_t *)dkMemBlockGetCpuAddr(code) + *code_at, dksh + control_size, code_size);
+        dkShaderMakerDefaults(&maker, code, *code_at);
+        maker.control = control;
+        dkShaderInitialize(shader, &maker);
+        free(control);
+        *code_at = ALIGN(*code_at + code_size, DK_SHADER_CODE_ALIGNMENT);
+        return 1;
+    }
+    mutexLock(&hard_lock);
+    hi = hard_find(code);
+    rc = khdays_dksh_layout(dksh, size, &layout);
+    if (rc == KH_DKSH_OK) {
+        rc = khdays_dksh_place(*code_at, layout.code_sz, (uint32_t)dkMemBlockGetSize(code), hi >= 0, &at, &next);
+    }
+    if (rc != KH_DKSH_OK) {
+        log_present("shader_harden: refused (%d) module of %u bytes at %u in a %u-byte block", rc, size, *code_at,
+                    (unsigned)dkMemBlockGetSize(code));
+        mutexUnlock(&hard_lock);
         return 0;
     }
-    control = malloc(control_size);
+    control = malloc(layout.control_sz);
     if (control == NULL) {
+        mutexUnlock(&hard_lock);
         return 0;
     }
-    memcpy(control, dksh, control_size);
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(code) + *code_at, dksh + control_size, code_size);
-    dkShaderMakerDefaults(&maker, code, *code_at);
+    memcpy(control, dksh, layout.control_sz);
+    memcpy((uint8_t *)dkMemBlockGetCpuAddr(code) + at, dksh + layout.control_sz, layout.code_sz);
+    dkShaderMakerDefaults(&maker, code, at);
     maker.control = control;
     dkShaderInitialize(shader, &maker);
     free(control);
-    *code_at = ALIGN(*code_at + code_size, DK_SHADER_CODE_ALIGNMENT);
+    if (!dkShaderIsValid(shader) || (stage >= 0 && (int)dkShaderGetStage(shader) != stage)) {
+        log_present("shader_harden: shader at %u is %s (stage %d, wanted %d)", at,
+                    dkShaderIsValid(shader) ? "the wrong stage" : "not valid", (int)dkShaderGetStage(shader), stage);
+        mutexUnlock(&hard_lock);
+        return 0;
+    }
+    if (hi >= 0) {
+        hard[hi].pending = 1;
+        hard_pending_any = 1;
+    }
+    log_present("shader_harden: shader at 0x%x, %u code bytes, block used 0x%x of 0x%x%s", at, layout.code_sz, next,
+                (unsigned)dkMemBlockGetSize(code), hi >= 0 ? "" : " (block without the tail)");
+    *code_at = next;
+    mutexUnlock(&hard_lock);
     return 1;
+}
+
+int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                          uint32_t *code_at)
+{
+    return khdays_nx_load_shader_stage(code, dksh, size, shader, code_at, -1);
+}
+
+/* Records, once per hardened code block and before the first draw/dispatch that uses it, the invalidation of
+ * the shader cache (with the descriptors and images, the same set compose2d's frame opens with). */
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code)
+{
+    int due = 0;
+    if (!hard_pending_any) {
+        return;
+    }
+    mutexLock(&hard_lock);
+    const int hi = hard_find(code);
+    if (hi >= 0 && hard[hi].pending) {
+        hard[hi].pending = 0;
+        due = 1;
+    }
+    mutexUnlock(&hard_lock);
+    if (due) {
+        dkCmdBufBarrier(cmd, DkBarrier_None,
+                        DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
+        log_present("shader_harden: shader cache invalidated before the first use of a code block");
+    }
 }
 
 /* The GPU fault map (17 Dec, the shop's page fault): every block's GPU range when made and when freed, so the
@@ -278,6 +376,27 @@ void khdays_nx_free_block(DkMemBlock block)
     dkMemBlockDestroy(block);
 }
 
+/* A code block for up to `shaders` shaders whose modules sum to `bytes` (alignment slack included, as the
+ * callers always sized it). With shader_harden it also holds the unusable tail after each, and the loader
+ * then places shaders in it with the tail reserved. */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags)
+{
+    const int harden = khdays_switch_settings()->shader_harden;
+    DkMemBlock block = khdays_nx_make_block(
+        device, bytes + (harden ? (shaders + 1u) * (uint32_t)(DK_SHADER_CODE_UNUSABLE_SIZE) : 0u), flags);
+    if (harden && block != NULL) {
+        mutexLock(&hard_lock);
+        if (hard_n < HARD_BLOCKS) {
+            hard[hard_n].block = block;
+            hard[hard_n++].pending = 0;
+        } else {
+            log_present("shader_harden: more code blocks than the table holds; this one is not hardened");
+        }
+        mutexUnlock(&hard_lock);
+    }
+    return block;
+}
+
 static int open_nx(void)
 {
     DkQueueMaker queue;
@@ -302,8 +421,8 @@ static int open_nx(void)
     nx.queue = dkQueueCreate(&queue);
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
-    nx.code = khdays_nx_make_block(nx.device,
-                                   raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT,
+    nx.code = khdays_nx_make_code_block(nx.device,
+                                   raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT, 2,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.finished = khdays_nx_make_block(nx.device, FINISHED_BYTES + STAMPS * 16u,
@@ -1611,6 +1730,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
             khdays_native3d_nx_probe_collect(
                 stamp[13] != 0 && stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0,
                 compute_ms, (double)(stamp[7] - stamp[5]) / GPU_TICKS_PER_MS);
+        }
+        if (inflight_native && khdays_switch_settings()->occl_probe) {
+            khdays_native3d_nx_occl_collect();
         }
         /* the skinning kernel's own span (its 7th and 8th stamps) and its validate (skin_deko3d.c) */
         if (khdays_switch_settings()->gpu_skinning != 0) {

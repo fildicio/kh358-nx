@@ -586,8 +586,21 @@ void khdays_switch_sys_cores_report(void)
                        pinned[i].who, pinned[i].core, share);
     }
     mutexUnlock(&pinned_lock);
-    log_present("cpu: busy over 5 s: core 0 %.0f%%, core 1 %.0f%%, core 2 %.0f%% (pinned threads only); %s", busy[0],
-                busy[1], busy[2], at ? line : "none above 0.5%");
+    log_present("cpu: busy over 5 s: core 0 %.0f%%, core 1 %.0f%%, core 2 %.0f%%, core 3 %.0f%% (pinned threads only); %s",
+                busy[0], busy[1], busy[2], busy[3], at ? line : "none above 0.5%");
+}
+
+/* Core 3 when the process has it (the 4-core NSP's main.npdm; hbmenu's NRO gets cores 0-2), else `fallback`:
+ * for latency-tolerant background work (loading, the log, decoding ahead) -- never the sound, which the
+ * system's own services share core 3 with. */
+int khdays_switch_sys_pin_spare(int fallback, const char *who)
+{
+    static int have3 = -1;
+    if (have3 < 0) {
+        u64 mask = 0;
+        have3 = R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && (mask & (1ull << 3)) != 0;
+    }
+    return khdays_switch_sys_pin(have3 ? 3 : fallback, who);
 }
 
 int khdays_switch_sys_pin(int core, const char *who)

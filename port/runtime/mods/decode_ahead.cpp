@@ -173,7 +173,7 @@ void *decode_main(void *arg)
     std::unique_ptr<Job> job(static_cast<Job *>(arg));
     /* the third core's spare time is the import worker's; this takes the idle one beside it and
      * stays below the game (model_load.cpp's import_main's pin and priority) */
-    khdays_switch_sys_pin(1, "decode ahead");
+    khdays_switch_sys_pin_spare(1, "decode ahead");
     khdays_switch_sys_raise(-8, "decode ahead");
     run(*job);
     return nullptr;

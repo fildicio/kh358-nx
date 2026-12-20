@@ -339,7 +339,7 @@ void *import_main(void *arg)
 {
     std::unique_ptr<std::shared_ptr<Import>> job(static_cast<std::shared_ptr<Import> *>(arg));
     // the third core's spare time: its compose helper and sound come first
-    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_pin_spare(2, "a model's import");
     khdays_switch_sys_raise(-8, "a model's import");
     run_import(**job);
     return nullptr;
@@ -1867,7 +1867,7 @@ void run_build(Build &b)
 void *build_main(void *arg)
 {
     std::unique_ptr<std::shared_ptr<Build>> job(static_cast<std::shared_ptr<Build> *>(arg));
-    khdays_switch_sys_pin(2, "a model's import");
+    khdays_switch_sys_pin_spare(2, "a model's import");
     khdays_switch_sys_raise(-8, "a model's import");
     run_build(**job);
     return nullptr;

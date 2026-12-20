@@ -633,7 +633,7 @@ size_t ram_preload_prime(KhdaysRamPreload *primer, const char *name, size_t want
 
 void preload_files(std::vector<std::string> paths)
 {
-    khdays_switch_sys_pin(2, "the ROM's preload");
+    khdays_switch_sys_pin_spare(2, "the ROM's preload");
     // the HD fonts first: a text box's first use of one decoded its PNG on the game's thread
     for (const char *font : {"text/font_eu_08.nftr", "text/font_eu_08s.nftr", "text/font_eu_10.nftr",
                              "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
@@ -1268,7 +1268,7 @@ std::unordered_set<std::string> list_folder(const fs::path &folder, std::vector<
 
 void walk_mods()
 {
-    khdays_switch_sys_pin(2, "the mods' index");
+    khdays_switch_sys_pin_spare(2, "the mods' index");
     std::unordered_map<std::string, std::unordered_set<std::string>> all;
     std::vector<fs::path> todo;
     for (int i = 0; i < khdays_mods_started_count(); ++i)

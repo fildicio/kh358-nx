@@ -59,6 +59,7 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
 /* Moves the calling thread to CPU core `core` (0-2 are the application's), says so in the log under
  * `who`; the core it then runs on, or -1. */
 int khdays_switch_sys_pin(int core, const char *who);
+int khdays_switch_sys_pin_spare(int fallback, const char *who); /* core 3 when granted (the 4-core NSP), else fallback */
 /* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
 void khdays_switch_sys_cores_report(void);
 /* cpu_census (CPU2): per-thread CPU time for every thread we create or know (docs/ai-tasks/cpu-census.md).

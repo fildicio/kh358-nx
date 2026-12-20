@@ -1983,13 +1983,22 @@ void evict_unused(u32 now)
     static u32 looked = 0;
     if (now - looked < kEvery)
         return;
-    looked = now;
 #ifdef KHDAYS_SWITCH
     if (khdays_switch_models_evict() == 0)
         return;
 #endif
     if (active != nullptr || depth != 0)
-        return;
+        return; /* 20 Dec: tried again at the next draw, not 600 vblanks later (the turn is not used up) */
+    looked = now;
+    unsigned never = 0;
+    /* 20 Dec (hardware: 153 models, 0 freed, out of memory at 35 min): a model loaded but never drawn (a room
+     * built ahead, an import never shown) kept drawn_vblank 0 = "never evicted" for the whole session. The first
+     * pass that sees it stamps it now: it is then freed like any other once not drawn for the usual time. */
+    for (auto &entry : models)
+        if (entry.second != nullptr && entry.second->drawn_vblank == 0) {
+            entry.second->drawn_vblank = std::max<u32>(1U, now);
+            ++never;
+        }
     std::vector<std::unordered_map<std::string, std::unique_ptr<Model>>::iterator> held;
     std::vector<unsigned> drawn;
     std::vector<unsigned char> rooms;
@@ -2015,8 +2024,12 @@ void evict_unused(u32 now)
         std::erase_if(holders, [&](const Holder &h) { return h.body == gone; });
         models.erase(it);
     }
-    if (n != 0)
-        khdays_log("models: freed %u unused models (%.1f MB), map now %zu", n, bytes / 1048576.0, models.size());
+    {
+        static unsigned passes;
+        if (n != 0 || (++passes % 10u) == 1u)
+            khdays_log("models: freed %u unused models (%.1f MB), map now %zu (pass: %zu held, %u first seen undrawn)", n,
+                       bytes / 1048576.0, models.size(), held.size(), never);
+    }
 }
 
 } // namespace khdays::model_parts

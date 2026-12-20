@@ -236,6 +236,19 @@ static void lock_held_end(const char *where)
     }
 }
 
+/* Every holder of the bridge's lock but the sound thread's own advance goes through these two: the hold is timed
+ * and a long one logged with the function's name. */
+static void lock_enter(void)
+{
+    AcquireSRWLockExclusive(&lock);
+    lock_held_begin();
+}
+static void lock_leave(const char *where)
+{
+    lock_held_end(where);
+    ReleaseSRWLockExclusive(&lock);
+}
+
 /* Called on the game's thread (by the hooks) before taking the lock, or by
  * the dump. */
 const KhdaysSoundArchive *khdays_sound_bridge_archive(void)
@@ -326,11 +339,11 @@ void khdays_sound_bridge_walk_steps(int owns)
 int khdays_sound_bridge_footstep(char *out_archive, int out_archive_size, char *out_entry, int out_entry_size)
 {
     int known;
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     known = footstep_archive[0] != '\0';
     snprintf(out_archive, (size_t)out_archive_size, "%s", footstep_archive);
     snprintf(out_entry, (size_t)out_entry_size, "%s", footstep_entry);
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_footstep");
     return known;
 }
 
@@ -368,9 +381,9 @@ int khdays_sound_bridge_room_music(void)
 
 void khdays_sound_bridge_music_kinds(const unsigned char *kinds, int count)
 {
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     khdays_sound_mods_music_kinds(kinds, count);
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_music_kinds");
 }
 
 void khdays_sound_bridge_room(const char *world, int room, const char *folder)
@@ -378,9 +391,10 @@ void khdays_sound_bridge_room(const char *world, int room, const char *folder)
     if (driver == NULL || !khdays_sound_mods_present()) {
         return;
     }
-    AcquireSRWLockExclusive(&lock);
+    khdays_sound_mods_room_scan(world, room, folder); /* the room's file lookups, outside the lock */
+    lock_enter();
     khdays_sound_mods_room(world, room, folder);
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_mods_room");
 }
 
 void khdays_sound_bridge_hold_new_music(int hold)
@@ -433,10 +447,10 @@ void khdays_sound_sequence_started(int arm7_player, int kind, int number, int en
         char fs_archive[64], fs_entry[64];
         InterlockedAnd(&walk_players, ~(1 << arm7_player));
         if (footstep_of(identifier, fs_archive, sizeof(fs_archive), fs_entry, sizeof(fs_entry))) {
-            AcquireSRWLockExclusive(&lock);
+            lock_enter();
             snprintf(footstep_archive, sizeof(footstep_archive), "%s", fs_archive);
             snprintf(footstep_entry, sizeof(footstep_entry), "%s", fs_entry);
-            ReleaseSRWLockExclusive(&lock);
+            lock_leave("khdays_sound_sequence_started");
             if (InterlockedCompareExchange(&walk_expected, 0, 0) > 0) {
                 InterlockedDecrement(&walk_expected); /* the walk's own, heard */
             } else if (walk_steps) {
@@ -460,11 +474,10 @@ void khdays_sound_sequence_started(int arm7_player, int kind, int number, int en
         return;
     }
     khdays_sound_mods_prepare(a); /* the slow first scan, outside the lock */
-    AcquireSRWLockExclusive(&lock);
-    lock_held_begin();
+    khdays_sound_mods_lookup(a, kind, number, entry); /* this sequence's file lookup, outside the lock */
+    lock_enter();
     khdays_sound_mods_sequence(a, arm7_player, kind, number, entry, command_tag);
-    lock_held_end("khdays_sound_mods_sequence");
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_mods_sequence");
 }
 
 void khdays_sound_player_assigned(int arm7_player, int archive_player)
@@ -475,14 +488,14 @@ void khdays_sound_player_assigned(int arm7_player, int archive_player)
     if (arm7_player < 0 || arm7_player > 15) {
         return;
     }
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     sequence_category[arm7_player] = category;
     if (hw.trace) {
         static const char *const names[KHDAYS_SOUND_CATEGORIES] = {"music", "effects", "voices", "movies"};
         fprintf(stderr, "sound: sequence player %d plays for %s (%s)\n", arm7_player,
                 a != NULL ? khdays_sound_archive_player_name(a, archive_player) : "?", names[category]);
     }
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_player_assigned");
 }
 
 /* Sets each channel's gain from its category: a stream's stream player's, a sequence note's ARM7
@@ -539,9 +552,9 @@ static void update_gains(void)
 
 void khdays_sound_bridge_set_volumes(int volume, int music, int effects, int voices, int movies)
 {
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     khdays_sound_bus_set(&bus, volume, music, effects, voices, movies);
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_set_volumes");
 }
 
 void khdays_sound_movie_channels(u32 mask)
@@ -907,15 +920,13 @@ void khdays_sound_wave_archive_loaded(int wave_archive, const void *address)
     a = khdays_sound_bridge_archive();
     khdays_sound_mods_prepare(a); /* the slow scans, outside the lock */
     khdays_sound_mods_wave_archive_scan(a, wave_archive, (u32)((const unsigned char *)address - khdays_window));
-    AcquireSRWLockExclusive(&lock);
-    lock_held_begin();
+    lock_enter();
     if (hw.source == NULL) {
         hw.source = &heard_source; /* before any stream is prepared: only the replaced waves */
     }
     khdays_sound_mods_wave_archive(a, wave_archive,
                                    (u32)((const unsigned char *)address - khdays_window)); /* its DS address */
-    lock_held_end("khdays_sound_mods_wave_archive");
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_mods_wave_archive");
 }
 
 void khdays_sound_stream_prepared(int player, int stream_number, int channels, const u8 *channel, u32 ring,
@@ -945,7 +956,10 @@ void khdays_sound_stream_prepared(int player, int stream_number, int channels, c
         const u32 blocks = *(const u32 *)(h + 0x2c), block_samples = *(const u32 *)(h + 0x34);
         const KhdaysOriginalLoop loop = {*(const u16 *)(h + 0x1c), h[0x19], *(const u32 *)(h + 0x20),
                                          blocks != 0 ? (blocks - 1) * block_samples + *(const u32 *)(h + 0x3c) : 0};
-        AcquireSRWLockExclusive(&lock);
+        if (khdays_sound_mods_present()) {
+            khdays_sound_mods_lookup(a, KHDAYS_SOUND_STREAM, stream_number, 0); /* its file lookup, outside the lock */
+        }
+        lock_enter();
         stream_category[player] = category;
         if (music_held && category == KHDAYS_SOUND_MUSIC) {
             InterlockedOr(&held_streams, 1 << player);
@@ -980,7 +994,7 @@ void khdays_sound_stream_prepared(int player, int stream_number, int channels, c
         slot->at = file_at;
         khdays_streams_prepared(streams, &prepared, (KhdaysStreamFile){slot, read_stream});
     }
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_stream_prepared");
 }
 
 /* Loads the ARM7 binary's driver segment from the ROM, for the native
@@ -1095,7 +1109,7 @@ static const KhdaysSnd7Driver *stopped_driver;
 
 void khdays_sound_bridge_stop(void)
 {
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     stopped_driver = driver;
     driver = NULL;
     {
@@ -1105,7 +1119,7 @@ void khdays_sound_bridge_stop(void)
     }
     shared_work = 0;
     InterlockedExchange(&movie_channels, 0);
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_stop");
     AcquireSRWLockExclusive(&reply_lock);
     reply_head = 0;
     reply_count = 0;
@@ -1116,7 +1130,7 @@ void khdays_sound_bridge_stop(void)
 void khdays_sound_bridge_restart(void)
 {
     const u64 now = khdays_clock_cycles();
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     if (stopped_driver != NULL) {
         khdays_sound_hw_write(&hw, 0x104, 2, 0x200);
         next_sample = driver_time = now;
@@ -1127,7 +1141,7 @@ void khdays_sound_bridge_restart(void)
         driver = stopped_driver->start(&hw, &host, now) ? stopped_driver : NULL;
         stopped_driver = NULL;
     }
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_restart");
 }
 
 /* KHDAYS_TRACE_SOUND_COMMANDS: counts the commands the ARM9 sends, by id, and
@@ -1199,8 +1213,7 @@ int khdays_sound_bridge_word(u32 data, u32 err)
         }
     }
     khdays_sound_mods_prepare(khdays_sound_bridge_archive()); /* once, outside the lock */
-    AcquireSRWLockExclusive(&lock);
-    lock_held_begin();
+    lock_enter();
     advance_locked(khdays_clock_cycles());
     note_shared_work(data);
     {
@@ -1211,8 +1224,7 @@ int khdays_sound_bridge_word(u32 data, u32 err)
         }
     }
     flush_output();
-    lock_held_end("khdays_sound_bridge_word");
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_word");
     take_replies();
     return 1;
 }
@@ -1234,7 +1246,7 @@ void khdays_sound_bridge_event(u64 cycle)
     if (driver == NULL) {
         return;
     }
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     /* What the game reads (the shared work, the replies) changes only when
      * the driver does something: an alarm, or a word (which is taken at
      * once). So the game's thread catches the driver up only for an alarm
@@ -1246,7 +1258,7 @@ void khdays_sound_bridge_event(u64 cycle)
         QueryPerformanceCounter(&t1);
         catchup_ticks += t1.QuadPart - t0.QuadPart;
     }
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_event");
     take_replies();
 }
 
@@ -1255,10 +1267,10 @@ static double take_ms(LONG64 *ticks)
 {
     LARGE_INTEGER frequency;
     LONG64 taken;
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     taken = *ticks;
     *ticks = 0;
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("take_ms");
     QueryPerformanceFrequency(&frequency);
     return taken * 1000.0 / (double)frequency.QuadPart;
 }
@@ -1275,11 +1287,11 @@ double khdays_sound_bridge_take_driver_ms(void)
 
 void khdays_sound_bridge_set_output(int ds_exact, int rate)
 {
-    AcquireSRWLockExclusive(&lock);
+    lock_enter();
     pending_pc = !ds_exact && rate > 0;
     pending_rate = pending_pc ? (u32)rate : KHDAYS_SOUND_RATE;
     if (frame_count == 0) {
         flush_output();
     }
-    ReleaseSRWLockExclusive(&lock);
+    lock_leave("khdays_sound_bridge_set_output");
 }

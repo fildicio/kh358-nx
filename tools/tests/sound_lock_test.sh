@@ -19,7 +19,7 @@ m="$root/port/runtime/sound/sound_mods.c"
 for call in khdays_sound_mods_sequence khdays_sound_mods_wave_archive\( ; do
     line=$(grep -n "^ *$call" "$b" | head -1 | cut -d: -f1)
     prev=$(head -n "$line" "$b" | grep -n "khdays_sound_mods_prepare" | tail -1 | cut -d: -f1)
-    lock=$(head -n "$line" "$b" | grep -n "AcquireSRWLockExclusive(&lock)" | tail -1 | cut -d: -f1)
+    lock=$(head -n "$line" "$b" | grep -n "lock_enter();" | tail -1 | cut -d: -f1)
     if [ -z "$prev" ] || [ "$prev" -ge "$lock" ]; then
         echo "sound_lock_test.sh: $call is not preceded by the prepare outside the lock"
         exit 1

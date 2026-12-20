@@ -1021,22 +1021,64 @@ static Entry *folder_file(const char *folder, const char *name, const char *iden
 
 /* The files of the place the player is in: an added room's own (music and music_battle in its `folder`), else the
  * mods' sounds/rooms/<world>/<room> and <room>_battle. */
-static void find_room_files(const char *folder)
+static void look_for_room_files(const char *world, int room, const char *folder, Entry **field_out, Entry **battle_out)
 {
     char field[160], battle[160];
-    room_field = room_battle = NULL;
-    if (room_index < 0 || room_world[0] == '\0') {
+    *field_out = *battle_out = NULL;
+    if (room < 0 || world[0] == '\0') {
         return;
     }
-    snprintf(field, sizeof(field), "rooms/%s/%d", room_world, room_index);
-    snprintf(battle, sizeof(battle), "rooms/%s/%d_battle", room_world, room_index);
+    snprintf(field, sizeof(field), "rooms/%s/%d", world, room);
+    snprintf(battle, sizeof(battle), "rooms/%s/%d_battle", world, room);
     if (folder != NULL && folder[0] != '\0') {
-        room_field = folder_file(folder, "music", field);
-        room_battle = folder_file(folder, "music_battle", battle);
+        *field_out = folder_file(folder, "music", field);
+        *battle_out = folder_file(folder, "music_battle", battle);
     } else {
-        room_field = entry_find(field);
-        room_battle = entry_find(battle);
+        *field_out = entry_find(field);
+        *battle_out = entry_find(battle);
     }
+}
+
+/* The last room looked for outside the bridge's lock (khdays_sound_mods_room_scan): the locked call takes it. */
+static struct {
+    char world[160], folder[260];
+    int room, valid;
+    Entry *field, *battle;
+} scanned;
+
+static int scanned_is(const char *world, int room, const char *folder)
+{
+    return scanned.valid && scanned.room == room && strcmp(scanned.world, world) == 0 &&
+           strcmp(scanned.folder, folder != NULL ? folder : "") == 0;
+}
+
+/* The game's thread, outside the bridge's lock: the room's files looked for (the SD's directory reads and file
+ * attributes took ~80 ms inside the lock: the sound thread's advance waited and the music stopped). */
+void khdays_sound_mods_room_scan(const char *world, int room, const char *folder)
+{
+    Entry *field, *battle;
+    if (!khdays_sound_mods_rooms_present() || (room == room_index && strcmp(world, room_world) == 0) ||
+        scanned_is(world, room, folder)) {
+        return;
+    }
+    look_for_room_files(world, room, folder, &field, &battle);
+    snprintf(scanned.world, sizeof(scanned.world), "%s", world);
+    snprintf(scanned.folder, sizeof(scanned.folder), "%s", folder != NULL ? folder : "");
+    scanned.room = room;
+    scanned.field = field;
+    scanned.battle = battle;
+    scanned.valid = 1;
+}
+
+static void find_room_files(const char *folder)
+{
+    if (scanned_is(room_world, room_index, folder)) {
+        room_field = scanned.field;
+        room_battle = scanned.battle;
+        scanned.valid = 0;
+        return;
+    }
+    look_for_room_files(room_world, room_index, folder, &room_field, &room_battle); /* not scanned: the slow way */
 }
 
 /* The room's file for a track of kind `music` where the player is: its field's for a field's track, its battle's
@@ -1086,6 +1128,17 @@ static Entry *music_now(int p)
         e = entry_for(sequence[p].identifier, NULL);
     }
     return e != NULL ? e : &original_heard;
+}
+
+/* The game's thread, outside the bridge's lock: the mods' lookup of the sequence's own file (a new identifier
+ * is a directory read on the SD, ~80 ms: inside the lock the music stopped), kept for the locked call. */
+void khdays_sound_mods_lookup(const KhdaysSoundArchive *archive, int kind, int number, int entry)
+{
+    char identifier[160];
+    if (khdays_sound_mods_present() && archive != NULL &&
+        khdays_sound_archive_identifier(archive, kind, number, entry, identifier, sizeof(identifier))) {
+        (void)entry_find(identifier);
+    }
 }
 
 void khdays_sound_mods_sequence(const KhdaysSoundArchive *archive, int arm7_player, int kind, int number, int entry,

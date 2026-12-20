@@ -405,6 +405,12 @@ void khdays_unpack_leave(const void *context, unsigned char *dest, const unsigne
     unlock();
 }
 
+/* The bytes kept (the 5-minute memory line's): a plain read, a line's worth of exactness. */
+unsigned long long khdays_unpack_cache_bytes(void)
+{
+    return (unsigned long long)used_bytes;
+}
+
 int khdays_unpack_stats_line(char *line, unsigned int room)
 {
     lock();

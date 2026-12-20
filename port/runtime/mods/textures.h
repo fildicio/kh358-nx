@@ -140,4 +140,9 @@ uint32_t khdays_textures_version(int id);
 void khdays_textures_read_begin(int id);
 void khdays_textures_read_end(int id);
 
+/* What the replacements keep in memory, for the 5-minute "mem: consumers:" line: all texels' bytes, of those the 3D's
+ * on-demand textures, of those the changing ones' (movie frames, atlases), and how many are registered. Never freed. */
+void khdays_textures_kept(unsigned long long *total, unsigned long long *on_demand, unsigned long long *changing,
+                          unsigned *registered);
+
 #endif

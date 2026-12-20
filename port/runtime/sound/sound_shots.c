@@ -32,6 +32,18 @@ static int voice_count, voice_room;
 static volatile LONG heard; /* voice_count, read without the lock */
 static int next_id;
 
+/* The decoded files' bytes and count (the 5-minute memory line's): never freed, one a distinct path. */
+void khdays_sound_shots_kept(unsigned long long *bytes, unsigned *count)
+{
+    unsigned long long b = 0;
+    AcquireSRWLockShared(&lock);
+    for (int i = 0; i < file_count; ++i)
+        b += files[i]->sound.frames * (unsigned long long)files[i]->sound.channels * sizeof(int16_t);
+    *count = (unsigned)file_count;
+    ReleaseSRWLockShared(&lock);
+    *bytes = b;
+}
+
 int khdays_sound_shot_file(const char *path)
 {
     int found = -1, usable = 0;

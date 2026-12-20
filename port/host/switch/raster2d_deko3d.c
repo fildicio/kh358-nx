@@ -55,7 +55,14 @@ static uint32_t stage_bins[KHR2D_BIN_WORDS];
 static int make(DkDevice device)
 {
     uint32_t code_at = 0;
-    r2d.code = khdays_nx_make_block(device, CODE_BYTES,
+    /* 20 Dec, hardware: step 7's shader is 146 KB and the fixed 128 KB block refused it -- the raster never ran.
+     * The block is sized from the shader itself now (plus the load's alignment room). */
+    const uint32_t code_bytes = ((uint32_t)raster2d_comp_dksh_size + 0x1000u + 0xffffu) & ~0xffffu;
+    if (code_bytes > CODE_BYTES) {
+        log_present("raster2d: shader is %u KB, code block %u KB", (unsigned)(raster2d_comp_dksh_size / 1024u),
+                    (unsigned)(code_bytes / 1024u));
+    }
+    r2d.code = khdays_nx_make_block(device, code_bytes > CODE_BYTES ? code_bytes : CODE_BYTES,
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     r2d.heap = khdays_nx_make_block(device, HEAP_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (r2d.code == NULL || r2d.heap == NULL) {

@@ -8,7 +8,8 @@
  * shown thing" when nothing blends, so the picture is bit-identical to the compose's.
  *
  * What it takes (khdays_r2d_build's gate, every refusal counted under one reason, never a guess):
- *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no 3D in the engine, no widescreen;
+ *  - the one-screen split form (KDF_SPLIT), the layers shown, not forced blank, no widescreen; a 3D engine (BG0 = the 3D) only when NOTHING of the 2D is behind the 3D and the backdrop is not a second
+ *    target (step 5: the picture leaves the 3D out, so a dot with nothing in front is 0 whatever the 3D's alpha);
  *  - elements (gfx/elements.h) are drawn in their slot, after the layer's tiles / the sprites of their priority, the
  *    topmost record last; the left-out map cells and sprites are not drawn. Only the ones that are the compose's own
  *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on

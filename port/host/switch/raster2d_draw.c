@@ -13,14 +13,78 @@ const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS] = {"engine", "elements"
 
 const char *const khdays_r2d_engine_cause_name[KHR2D_EC_KINDS] = {"3d", "not split", "display", "blank", "wide"};
 
+static int left_obj(const uint32_t *desc, uint32_t count, uint32_t i);
+enum { EL_SKIP, EL_DRAW, EL_NOMATCH, EL_SEMI };
+typedef struct ElPlace {
+    int32_t x, y;
+    uint32_t w, h, k;
+} ElPlace;
+static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl);
+static const uint32_t *record(const uint32_t *desc, uint32_t e);
+
+/* STEP 5: a 3D engine (BG0 = the 3D, shown) the raster does NOT take; 0 when it does. The split form leaves the 3D out of the
+ * picture (kd_split: K + F x X), and where nothing of the 2D is in front of the 3D the pixel is 0 whatever the 3D's alpha is
+ * (the 3D's own layer: kd_split's `return 0u'), where a 2D texel is in front it is that texel with alpha 1 (no blend: the gate
+ * refuses effect 1 and the semi-transparent). Taken: nothing of the 2D BEHIND the 3D (else the pixel depends on the 3D's alpha per
+ * dot: the compose reads layer3d, the raster does not), and the backdrop not a second target (the translucent 3D over the
+ * backdrop, kd_split's first branch, also reads the alpha). Priority order: a layer is behind BG0 when its priority is the
+ * same or later in the order (higher number, or the same and a higher layer number); the sprites of a priority are in FRONT
+ * of the layers of it. Every record in BG0's own slot refuses (where it sits against the 3D is the compose's own walk). */
+static uint32_t cause_3d(const uint32_t *desc)
+{
+    const uint32_t flags = desc[KD_FLAGS], count = desc[KD_ELEMENTS];
+    uint32_t prio0, i;
+    if ((flags & KDF_BG0_IS_3D) == 0u || (flags & (1u << KDF_BG_ON_SHIFT)) == 0u) {
+        return 0u; /* BG0 off: kd_split sees no 3D at all */
+    }
+    if ((desc[KD_LAYERS + KDL_KIND] & 0xffu) != KDK_3D || count > KHR2D_MAX_ELEMENTS) {
+        return 1u;
+    }
+    prio0 = (desc[KD_LAYERS + KDL_KIND] >> 8) & 3u;
+#ifndef R2D_SABOTAGE_3DBACKDROP /* the sabotage: the backdrop as a second target (the translucent 3D over it) not seen */
+    if (((desc[KD_BLEND] >> 8) & (1u << 5)) != 0u) {
+        return 1u;
+    }
+#endif
+#ifndef R2D_SABOTAGE_3DBEHIND /* the sabotage: whatever is behind the 3D drawn as if it were not (the compose shows it where the 3D is clear) */
+    for (uint32_t b = 1u; b < 4u; ++b) {
+        const uint32_t kind = desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND];
+        if ((flags & (1u << (KDF_BG_ON_SHIFT + b))) != 0u && (kind & 0xffu) != KDK_NONE && ((kind >> 8) & 3u) >= prio0) {
+            return 1u;
+        }
+    }
+    if ((flags & KDF_OBJ_ON) != 0u) {
+        for (i = 0u; i < 128u; ++i) {
+            const uint32_t size = desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE];
+            if ((size & KDS_SHOWN) != 0u && ((size >> KDS_PRIO_SHIFT) & 3u) > prio0 && !left_obj(desc, count, i)) {
+                return 1u;
+            }
+        }
+    }
+#endif
+    for (i = 0u; i < count; ++i) {
+        const uint32_t *r = record(desc, i);
+        const uint32_t slot = r[KE_SLOT], n = slot & KES_NUMBER_MASK;
+        ElPlace pl;
+        if (element_class(desc, r, &pl) == EL_SKIP) {
+            continue;
+        }
+        if ((slot & KES_SPRITES) != 0u ? n > prio0
+                                       : n == 0u || ((desc[KD_LAYERS + n * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u) >= prio0) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
 uint32_t khdays_r2d_engine_causes(const uint32_t *desc)
 {
     const uint32_t flags = desc[KD_FLAGS];
     uint32_t c = 0u;
 #ifdef R2D_SABOTAGE_CAUSES /* the sabotage: a 3D engine is counted as not split (the census would blame the wrong cause) */
-    c |= (flags & KDF_BG0_IS_3D) != 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
+    c |= cause_3d(desc) != 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
 #else
-    c |= (flags & KDF_BG0_IS_3D) != 0u ? 1u << KHR2D_EC_3D : 0u;
+    c |= cause_3d(desc) != 0u ? 1u << KHR2D_EC_3D : 0u;
 #endif
     c |= (flags & KDF_SPLIT) == 0u ? 1u << KHR2D_EC_NOSPLIT : 0u;
     c |= (flags & KDF_DISPLAY_MASK) != 1u ? 1u << KHR2D_EC_DISPLAY : 0u;
@@ -64,11 +128,6 @@ static int pow2_in(uint32_t v, uint32_t lo, uint32_t hi)
 }
 
 /* What the compose's kd_element_texel makes of one element record, for this frame. */
-enum { EL_SKIP, EL_DRAW, EL_NOMATCH, EL_SEMI };
-typedef struct ElPlace {
-    int32_t x, y;
-    uint32_t w, h, k;
-} ElPlace;
 
 static const uint32_t *record(const uint32_t *desc, uint32_t e)
 {
@@ -299,7 +358,9 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
             continue;
         }
         /* a layer of no kind draws no tiles, but an element still takes its slot */
-        if ((kind & 0xffu) != KDK_NONE) {
+        if (i == 0 && (flags & KDF_BG0_IS_3D) != 0u) {
+            /* the 3D (engine_causes passed it: nothing behind, no element in its slot): no tiles, the picture leaves it out */
+        } else if ((kind & 0xffu) != KDK_NONE) {
             if ((kind & 0xffu) != KDK_TEXT || (kind & KDL_MOSAIC) != 0u) {
                 return FAIL(KHR2D_FB_LAYER);
             }

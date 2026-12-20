@@ -50,6 +50,7 @@ typedef struct {
     uint32_t *desc;
     uint8_t *bg, *obj, *bgext, *objext;
     uint32_t *hd; /* the elements' images, NULL when the frame has none */
+    uint32_t *l3d; /* the 3D layer's 256 x 192 words for the oracle (alpha in bits 24-28), NULL when the frame has none */
     uint32_t *hd_oracle; /* the same decoded (hd_rgb16 images as RGBA8 words) for the oracle, NULL when hd has none packed */
     size_t bg_bytes, obj_bytes, hd_words;
     int engine_b;
@@ -69,6 +70,7 @@ static void frame_alloc(Frame *f, int engine_b)
     f->objext = calloc(0x4800, 1);
     f->hd = NULL;
     f->hd_oracle = NULL;
+    f->l3d = NULL;
     f->hd_words = 0u;
 }
 static void frame_free(Frame *f)
@@ -80,6 +82,7 @@ static void frame_free(Frame *f)
     free(f->objext);
     free(f->hd);
     free(f->hd_oracle);
+    free(f->l3d);
 }
 
 static void fill_biased(uint8_t *mem, size_t n)
@@ -360,12 +363,13 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     const uint32_t W = 256u * scale, H = 192u * scale;
     uint8_t *want = malloc((size_t)W * H * 4u), *got = malloc((size_t)W * H * 4u);
     khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, f->hd_oracle != NULL ? f->hd_oracle : f->hd,
-                                      NULL};
+                                      f->l3d};
     int n, bad = 0;
     memset(cparams, 0, sizeof(cparams));
     cparams[0] = scale;
     cparams[1] = W;
     cparams[2] = H;
+    cparams[3] = f->l3d != NULL ? 1u : 0u;
     n = khdays_r2d_build(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, inst, KHR2D_MAX_INSTANCES, params);
     ++t->frames;
     if (n < 0) {
@@ -493,7 +497,55 @@ static void m_leftout_range(Frame *f)
     f->desc[base + KDL_HOFS] = 0u;
     f->desc[base + KDL_VOFS] = 1000u;
 }
-static void m_3d(Frame *f) { f->desc[KD_FLAGS] |= KDF_BG0_IS_3D; }
+static void m_3d(Frame *f) { f->desc[KD_FLAGS] |= KDF_BG0_IS_3D | (1u << KDF_BG_ON_SHIFT); } /* BG0 a text layer: not the 3D's kind */
+
+/* STEP 5: a 3D engine the raster takes (engine A only: the DS's 3D is engine A's). BG0 = the 3D at priority `p0'; every other
+ * layer strictly in front of it (a lower priority number) or off, the sprites at its priority or in front (the same priority is
+ * IN FRONT for a sprite, behind for a layer); no blend (the effect, if any, is brighter / darker), the backdrop not a second
+ * target. The 3D's own words (alpha, colour, the moved bit) are random in `l3d', which the oracle reads and the raster never does. */
+static void set_3d(Frame *f, uint32_t p0)
+{
+    uint32_t *d = f->desc;
+    d[KD_FLAGS] |= KDF_BG0_IS_3D | (1u << KDF_BG_ON_SHIFT);
+    d[KD_LAYERS + KDL_KIND] = KDK_3D | (p0 << 8);
+    for (uint32_t b = 1u; b < 4u; ++b) {
+        uint32_t *kind = &d[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND];
+        if (p0 == 0u) {
+            d[KD_FLAGS] &= ~(1u << (KDF_BG_ON_SHIFT + b));
+        } else {
+            *kind = (*kind & ~0x300u) | (rn(p0) << 8);
+        }
+    }
+    for (uint32_t s = 0; s < 128u; ++s) {
+        uint32_t *size = &d[KD_SPRITES + s * KD_SPRITE_WORDS + KDS_SIZE];
+        *size = (*size & KDS_SHOWN) != 0u ? (*size & ~(3u << KDS_PRIO_SHIFT)) | (rn(p0 + 1u) << KDS_PRIO_SHIFT) : *size;
+    }
+    d[KD_BLEND] &= ~(1u << 13);
+    d[KD_HOFS3D] = rn(512);
+}
+static void make_3d_frame(Frame *f)
+{
+    make_frame(f, 0);
+    set_3d(f, rn(4));
+    f->l3d = malloc(256u * 192u * 4u);
+    for (uint32_t i = 0; i < 256u * 192u; ++i) {
+        const uint32_t a = rn(4) == 0u ? 0u : rn(3) == 0u ? 31u : rn(32);
+        f->l3d[i] = (rnd() & 0xffffffu) | (a << 24) | (rn(8) == 0u ? 1u << 29 : 0u);
+    }
+}
+/* each way the raster must NOT take a 3D engine (on a plain frame made one: the other things all in front) */
+static void m_3d_behind_layer(Frame *f) { set_3d(f, 0); f->desc[KD_LAYERS + KD_LAYER_WORDS + KDL_KIND] = KDK_TEXT; f->desc[KD_FLAGS] |= 2u << KDF_BG_ON_SHIFT; } /* BG1, the same priority */
+static void m_3d_behind_sprite(Frame *f)
+{
+    set_3d(f, 1);
+    f->desc[KD_FLAGS] |= KDF_OBJ_ON;
+    f->desc[KD_SPRITES + KDS_SIZE] = 8u | (8u << 8) | KDS_SHOWN | (2u << KDS_PRIO_SHIFT);
+    f->desc[KD_SPRITES + KDS_BOX] = 8u << 8 | 8u << 16;
+}
+static void m_3d_backdrop(Frame *f) { set_3d(f, 1); f->desc[KD_BLEND] |= 1u << 13; }
+static void m_3d_el_slot0(Frame *f) { set_3d(f, 1); one_element(f, 0u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_3d_el_behind(Frame *f) { set_3d(f, 1); f->desc[KD_FLAGS] |= KDF_OBJ_ON; one_element(f, KES_SPRITES | 3u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_3d_off(Frame *f) { set_3d(f, 0); f->desc[KD_FLAGS] &= ~(1u << KDF_BG_ON_SHIFT); } /* the flag, BG0 off: a plain engine */
 static void m_nosplit(Frame *f) { f->desc[KD_FLAGS] &= ~KDF_SPLIT; }
 static void m_blank(Frame *f) { f->desc[KD_FLAGS] |= KDF_FORCED_BLANK; }
 static void m_vram(Frame *f) { f->desc[KD_FLAGS] = (f->desc[KD_FLAGS] & ~KDF_DISPLAY_MASK) | 2u; }
@@ -706,6 +758,46 @@ int main(void)
         }
         frame_free(&f);
     }
+    /* 1e: STEP 5, a 3D engine (BG0 = the 3D, a random alpha / colour per dot): the 2D in front of it drawn, the dots of the 3D
+     * alone 0 whatever its alpha, byte for byte against kd_split; a frame with the effect off or brighter / darker */
+    {
+        uint32_t d3 = 0u, over = 0u, bare = 0u;
+        for (int i = 0; i < 90 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_3d_frame(&f);
+            if (i % 3 == 1) {
+                f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu & ~(1u << 13)) | ((2u + (uint32_t)(i & 1)) << 16);
+                f.desc[KD_COEF] = rn(17) << 16;
+            }
+            if (i % 5 == 2) {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 1);
+            d3 += t.drawn != before;
+            {
+                static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+                uint32_t params[KHR2D_PARAM_WORDS];
+                const int n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst,
+                                               KHR2D_MAX_INSTANCES, params);
+                over += n > 0;
+                bare += n == 0;
+            }
+            frame_free(&f);
+        }
+        /* BG0 flagged 3D but off: a plain engine, taken */
+        for (int i = 0; i < 6 && !bad; ++i) {
+            Frame f;
+            make_frame(&f, 0);
+            m_3d_off(&f);
+            bad |= run_frame(&f, 1, &t, 1);
+            frame_free(&f);
+        }
+        if (!bad && (d3 < 80u || over < 60u)) {
+            printf("raster2d_test: too few 3D frames drew (%u of 90, with quads %u, empty %u)\n", d3, over, bare);
+            bad = 1;
+        }
+    }
     /* 2: backdrop shows through: an empty frame is all zero, alpha 0 (the 3D shows through) */
     {
         Frame f;
@@ -788,6 +880,11 @@ int main(void)
     bad |= refusal("vram display", m_vram, KHR2D_FB_ENGINE);
     bad |= refusal("wide", m_wide, KHR2D_FB_ENGINE);
     bad |= engine_cause("3D engine", m_3d, KHR2D_EC_3D);
+    bad |= engine_cause("3D with a layer behind it", m_3d_behind_layer, KHR2D_EC_3D);
+    bad |= engine_cause("3D with a sprite behind it", m_3d_behind_sprite, KHR2D_EC_3D);
+    bad |= engine_cause("3D, the backdrop a second target", m_3d_backdrop, KHR2D_EC_3D);
+    bad |= engine_cause("3D with an element in its slot", m_3d_el_slot0, KHR2D_EC_3D);
+    bad |= engine_cause("3D with an element behind it", m_3d_el_behind, KHR2D_EC_3D);
     bad |= engine_cause("not split", m_nosplit, KHR2D_EC_NOSPLIT);
     bad |= engine_cause("forced blank", m_blank, KHR2D_EC_BLANK);
     bad |= engine_cause("vram display", m_vram, KHR2D_EC_DISPLAY);

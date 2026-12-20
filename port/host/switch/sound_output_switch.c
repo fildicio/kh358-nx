@@ -17,8 +17,6 @@
 #include "menu_cue_mix.h"
 #include "music_stream.h"
 
-#include "sound_ring.h"
-
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -44,16 +42,14 @@ static atomic_int closing;
 
 /* The samples the bridge made, handed over by khdays_host_audio. */
 static pthread_mutex_t ring_lock = PTHREAD_MUTEX_INITIALIZER;
-static SoundRing ring; /* a second of room: a burst after a stall (sound_ring.h) is kept, not dropped */
+static int16_t ring[OUT_SAMPLES * BUFFERS * 2];
+static unsigned ring_read, ring_write; /* stereo frames: the ring holds one less than its room */
 
 /* The ring's whole-life counts, for the SD's health line: what went in and what came out
  * (a gap that grows is the two rates disagreeing, which the ring's fill alone can hide),
  * what a full ring had to drop, and how often the resampler ran out of held samples (the
  * music's gaps: a starved pass plays silence where a note should be). */
-#define made_count ring.made
-#define took_count ring.took
-#define dropped_put ring.dropped
-static unsigned starved_head, starved_tail;
+static unsigned made_count, took_count, dropped_put, starved_head, starved_tail;
 
 /* The loudest sample the passes since the last health line made (the sound thread's own): a line
  * that says peak 0 while the game plays is the mix itself silent -- the driver never given any
@@ -63,15 +59,31 @@ static unsigned window_peak;
 static void ring_put(const int16_t *frames, int count)
 {
     pthread_mutex_lock(&ring_lock);
-    sound_ring_put(&ring, frames, count);
+    for (int i = 0; i < count; ++i) {
+        const unsigned next = (ring_write + 1) % (unsigned)(OUT_SAMPLES * BUFFERS);
+        if (next == ring_read) {
+            dropped_put += (unsigned)(count - i);
+            break; /* full: the feeder is behind (it never is); the oldest is dropped */
+        }
+        ring[ring_write * 2] = frames[i * 2];
+        ring[ring_write * 2 + 1] = frames[i * 2 + 1];
+        ring_write = next;
+    }
+    made_count += (unsigned)count;
     pthread_mutex_unlock(&ring_lock);
 }
 
 static int ring_take(int16_t *out, int count)
 {
-    int taken;
+    int taken = 0;
     pthread_mutex_lock(&ring_lock);
-    taken = sound_ring_take(&ring, out, count);
+    while (taken < count && ring_read != ring_write) {
+        out[taken * 2] = ring[ring_read * 2];
+        out[taken * 2 + 1] = ring[ring_read * 2 + 1];
+        ring_read = (ring_read + 1) % (unsigned)(OUT_SAMPLES * BUFFERS);
+        ++taken;
+    }
+    took_count += (unsigned)taken;
     pthread_mutex_unlock(&ring_lock);
     return taken;
 }
@@ -163,14 +175,7 @@ static void resample(int16_t *out)
     static int16_t hold[2 * (OUT_SAMPLES * 2) * 2]; /* a pass's whole read, whatever the rate */
     static int held;
     static double position; /* where between held samples the device is, below one whole sample */
-    unsigned fill;
-    double step;
-    pthread_mutex_lock(&ring_lock);
-    fill = sound_ring_fill(&ring);
-    pthread_mutex_unlock(&ring_lock);
-    /* a burst the ring kept after a stall is played down at up to 2% faster, not left as latency */
-    step = KHDAYS_SOUND_RATE * khdays_clock_rate() / (double)OUT_RATE *
-           sound_ring_catchup(fill, (unsigned)(OUT_SAMPLES * LEAD_MS / BUFFER_MS));
+    const double step = KHDAYS_SOUND_RATE * khdays_clock_rate() / (double)OUT_RATE;
     const int muted_now = atomic_load_explicit(&muted, memory_order_relaxed);
     const int room = (int)(sizeof(hold) / (2 * sizeof(hold[0])));
     int need;
@@ -328,11 +333,12 @@ static void *sound_thread(void *unused)
              * (its count stands still, its appends fail) and a route past it (all healthy). */
             unsigned long long played = 0;
             unsigned in_flight = 0, fails = 0;
-            const unsigned fill = sound_ring_fill(&ring);
+            const unsigned fill =
+                (ring_write + OUT_SAMPLES * BUFFERS - ring_read) % (unsigned)(OUT_SAMPLES * BUFFERS);
             khdays_switch_sys_audout_health(&played, &in_flight, &fails);
             log_present("sound: the ring at %u of %d frames, the time at %.3f, made %u took %u, "
                         "dropped %u, starved %u+%u, peak %u, played %llu, held %u, fails %u",
-                        fill, RING_FRAMES_MAX, khdays_clock_rate(), made_count, took_count,
+                        fill, OUT_SAMPLES * BUFFERS, khdays_clock_rate(), made_count, took_count,
                         dropped_put, starved_head, starved_tail, window_peak, played, in_flight,
                         fails);
             window_peak = 0;

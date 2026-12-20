@@ -5,6 +5,7 @@
 // animation (room_animation.cpp) by the game's frames, stopped while the game is paused.
 
 #include "model_parts.h"
+#include "models_evict.h"
 #include "../core/phases.h"
 #include "../core/split.h"
 
@@ -28,6 +29,7 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
+extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
@@ -1969,6 +1971,54 @@ void forget_gone(u32 now)
     std::erase_if(kh2_actors, [&](const auto &e) { return frame - e.second.drawn_frame > kActorGap; });
 }
 
+// models_evict (models_evict.h): the models not drawn for a long time freed, so the map stops growing for the session
+// (20 Dec: 178 models, 2.4 GB). Run by draw_begin at depth 0, on the game's thread between draws: no `active`, no draw
+// in progress, and every frame it drew is long sealed (the GPU skinning's requests copy their data and the registry is
+// only keyed by the mesh's address, forgotten below; the arena's bytes are never reused). What points at a model --
+// the KH2 actors and the weapon holders -- is dropped with it. A model needed again is not in the map: draw_begin
+// loads it exactly as on its first use. Looked over every ten seconds.
+void evict_unused(u32 now)
+{
+    constexpr u32 kEvery = 600; // vblanks
+    static u32 looked = 0;
+    if (now - looked < kEvery)
+        return;
+    looked = now;
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_models_evict() == 0)
+        return;
+#endif
+    if (active != nullptr || depth != 0)
+        return;
+    std::vector<std::unordered_map<std::string, std::unique_ptr<Model>>::iterator> held;
+    std::vector<unsigned> drawn;
+    std::vector<unsigned char> rooms;
+    for (auto it = models.begin(); it != models.end(); ++it)
+        if (it->second != nullptr) {
+            held.push_back(it);
+            drawn.push_back(it->second->drawn_vblank);
+            rooms.push_back(it->second->room ? 1 : 0);
+        }
+    std::vector<unsigned> victims(KHDAYS_MODELS_EVICT_BATCH);
+    const unsigned n = khdays_models_evict_pick(drawn.data(), rooms.data(), static_cast<unsigned>(held.size()), now,
+                                                KHDAYS_MODELS_EVICT_FLOOR, victims.data(), KHDAYS_MODELS_EVICT_BATCH);
+    double bytes = 0;
+    for (unsigned v = 0; v < n; ++v) {
+        const auto it = held[victims[v]];
+        const Model *gone = it->second.get();
+        for (const Mesh &mesh : gone->meshes) {
+            khdays_host_gpu_skin_forget(&mesh); // a mesh later placed at this address can't answer an old one's
+            bytes += static_cast<double>(mesh.vertices.size() * sizeof(mesh.vertices[0]) +
+                                         mesh.indices.size() * sizeof(mesh.indices[0]));
+        }
+        std::erase_if(kh2_actors, [&](const auto &e) { return e.second.model == gone; });
+        std::erase_if(holders, [&](const Holder &h) { return h.body == gone; });
+        models.erase(it);
+    }
+    if (n != 0)
+        khdays_log("models: freed %u unused models (%.1f MB), map now %zu", n, bytes / 1048576.0, models.size());
+}
+
 } // namespace khdays::model_parts
 
 using namespace khdays::model_parts;
@@ -1995,6 +2045,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         drawn_lately[KHDAYS_REF(render_obj)] = khdays_events_vblank_count();
     if (depth == 0) {
         forget_gone(khdays_events_vblank_count());
+        evict_unused(khdays_events_vblank_count());
         room_preload_poll(); /* a world's rooms built ahead (room_preload.cpp): the one finished kept, the
                                  next queued one started while the worker is otherwise idle */
         begun_object = render_obj;
@@ -2168,6 +2219,8 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         }
     }
     active = it != models.end() ? it->second.get() : nullptr;
+    if (active != nullptr)
+        active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count()); // 0 is "never drawn": not evicted
     if (lit && active != nullptr && active->room)
         light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {

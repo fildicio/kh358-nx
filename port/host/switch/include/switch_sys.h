@@ -572,6 +572,10 @@ typedef struct {
                              pictures (never one drawn this or the last frame) until the drawn ones fit, instead of
                              emptying and refilling everything (700-780 ms frames); emptying stays the last resort;
                              0 off (default), 1 on */
+    int models_evict;     /* models_evict (models.cpp, models_evict.h): an HD model not drawn for 30 s (a room: 2 min)
+                             is freed (its meshes, vertex data, skin registrations), oldest first, only while more
+                             than 32 are loaded; a model needed again reloads as on first use (20 Dec: 178 models,
+                             2.4 GB after 22 minutes); 0 off, 1 on (default) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -1225,6 +1225,7 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.raster2d);
         }
+        settings.raster2d = 1; /* TEST BUILD ONLY: the new 2D forced on */
     } else if (strcasecmp(key, "hd_pool_smart") == 0) { /* HDPOOLSMART */
         read_switch(key, value, &settings.hd_pool_smart);
     } else if (strcasecmp(key, "hd_pool_lru") == 0) { /* HDPOOLLRU */

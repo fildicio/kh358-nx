@@ -585,6 +585,10 @@ typedef struct {
     int hd_tex_ram_mb;    /* hd_tex_ram_mb (textures.c): the CPU bytes the HD replacement textures read from a file
                              (mod PNG / .kbc) may keep once the GPU has them; the least recently used are freed
                              and read again from their file when wanted. 96 (default); 0 = no cap */
+    int occl_probe;       /* occl_probe (occl_probe.h): 1 (diagnostic): once every 300 frames, for that one frame, each HD
+                             model draw of the native 3D wrapped in a samples-passed query, and the log's `occl_probe:`
+                             line says how many drew no sample at all (hidden) and their share of triangles and
+                             corners; no other change. 0 (default): off */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

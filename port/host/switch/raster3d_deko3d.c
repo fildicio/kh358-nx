@@ -1569,6 +1569,9 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                 stamp[13] != 0 && stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0,
                 compute_ms, (double)(stamp[7] - stamp[5]) / GPU_TICKS_PER_MS);
         }
+        if (inflight_native && khdays_switch_settings()->occl_probe) {
+            khdays_native3d_nx_occl_collect();
+        }
         /* the skinning kernel's own span (its 7th and 8th stamps) and its validate (skin_deko3d.c) */
         if (khdays_switch_settings()->gpu_skinning != 0) {
             const double skin_ms = stamp[15] >= stamp[13] ? (double)(stamp[15] - stamp[13]) / GPU_TICKS_PER_MS : 0.0;

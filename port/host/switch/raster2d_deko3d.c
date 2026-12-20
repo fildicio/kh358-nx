@@ -130,6 +130,13 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         return 0;
     }
     bin_words = khdays_r2d_bin(stage_inst, n, stage_bins);
+    {
+        uint32_t rec_b, bind_b, copy_b;
+        if (!khdays_r2d_extents(n, bin_words, BIN_AT, &rec_b, &bind_b, &copy_b)) { /* a zero or out-of-range size: the compose draws it */
+            ++r2d.fell[KHR2D_FB_BOUNDS];
+            return 0;
+        }
+    }
     page[24] = scale;
     page[25] = BIN_AT / 4u;
     memcpy(base + SLICE_AT(engine), page, sizeof(page));
@@ -160,7 +167,11 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         const DkBufExtents page_ext = {gpu + SLICE_AT(engine), UNIFORMS};
         DkBufExtents bufs[3];
         const DkShader *sh[1] = {&r2d.comp};
+        if (hd_ext.size == 0u) {
+            hd_ext = block; /* no HD memory (addr 0, size 0 -- an invalid binding): the block stands in, the shader reads 0 words of it */
+        }
         bufs[0] = block; /* the whole `fixed' block: ONE base address, the areas are word offsets in the page */
+        /* no HD memory (addr 0, size 0 -- an invalid binding): the block stands in, the shader's reads stay under the page's 0 words */
         bufs[1] = hd_ext;
         bufs[2].addr = gpu + SLICE_AT(engine) + UNIFORMS;
         bufs[2].size = BIN_AT + (uint32_t)bin_words * 4u;

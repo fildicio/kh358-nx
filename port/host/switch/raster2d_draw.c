@@ -1345,6 +1345,11 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins)
     for (i = 0; i < (int)KHR2D_CELLS; ++i) {
         bins[2 * i + 1] = 0u;
     }
+#ifdef R2D_SABOTAGE_EMPTYBIN /* the sabotage: an empty frame returns no words at all (a zero-size copy and binding) */
+    if (n == 0) {
+        return 0u;
+    }
+#endif
     for (i = 0; i < n; ++i) {
         if (cell_span(&inst[i], &x0, &x1, &y0, &y1)) {
             for (y = y0; y <= y1; ++y) {
@@ -1376,6 +1381,19 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins)
         }
     }
     return KHR2D_BIN_HEAD + total;
+}
+
+int khdays_r2d_extents(int n, uint32_t bin_words, uint32_t bin_at_bytes, uint32_t *records_bytes, uint32_t *bind_bytes,
+                       uint32_t *copy_bytes)
+{
+    if (n < 0 || (uint32_t)n > KHR2D_MAX_INSTANCES || bin_words < KHR2D_BIN_HEAD || bin_words > KHR2D_BIN_WORDS ||
+        bin_at_bytes < (uint32_t)n * (uint32_t)sizeof(KhR2dInstance)) {
+        return 0;
+    }
+    *records_bytes = (uint32_t)(n > 0 ? n : 1) * (uint32_t)sizeof(KhR2dInstance);
+    *copy_bytes = bin_words * 4u;
+    *bind_bytes = bin_at_bytes + *copy_bytes;
+    return *records_bytes != 0u && *copy_bytes != 0u && *bind_bytes != 0u;
 }
 
 int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t page[KHR2D_PAGE_WORDS])

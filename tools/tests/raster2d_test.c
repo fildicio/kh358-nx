@@ -784,6 +784,100 @@ static int fuzz(uint32_t rounds)
     return 0;
 }
 
+/* An empty engine frame (T6 hardware, 20 Dec: the shop's engine 1): no layers, no sprites, no elements, the backdrop only,
+ * with the layers on or forced blank. The twin matches the oracle, the lists are valid (every cell empty, in range), and the
+ * sizes the emitter hands deko3d are non-zero and inside the room. */
+/* Text replaced by shorter text, and elements that have all gone invalid: the frame keeps its old left-out cells (the map
+ * cells the old elements stood for) with fewer records or none that can show. mode 0: half the records, the left-out words
+ * moved to where the shorter list puts them; 1: every record's image emptied (iw 0), cells still left out; 2: every record
+ * on a layer that is off (an empty frame once the tiles are left out). Twin against the oracle every time. */
+static int stale_text(int engine_b, int mode, uint32_t scale, uint32_t *drawn)
+{
+    ElCover cv;
+    Frame f;
+    Tally t;
+    uint32_t *d, count, lo_words[KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS];
+    int bad;
+    memset(&cv, 0, sizeof(cv));
+    memset(&t, 0, sizeof(t));
+    make_element_frame(&f, engine_b, &cv);
+    d = f.desc;
+    count = d[KD_ELEMENTS];
+    memcpy(lo_words, d + KHDAYS_DESC_WORDS + 256u + count * KE_WORDS, sizeof(lo_words));
+    if (d[KD_LEFT_OUT] == 0u) {
+        for (uint32_t i = 0; i < KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS; ++i) {
+            lo_words[i] = rnd() & rnd();
+        }
+        d[KD_LEFT_OUT] = 1u;
+    }
+    if (mode == 0) {
+        count = count > 1u ? count / 2u : 0u;
+        d[KD_ELEMENTS] = count;
+    } else {
+        for (uint32_t k = 0; k < count; ++k) {
+            uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + k * KE_WORDS;
+            if (mode == 1) {
+                r[KE_IW] = 0u;
+            } else {
+                r[KE_SLOT] &= ~KES_SPRITES;
+            }
+        }
+        if (mode == 2) {
+            d[KD_FLAGS] &= ~(KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT));
+        }
+    }
+    memcpy(d + KHDAYS_DESC_WORDS + 256u + count * KE_WORDS, lo_words, sizeof(lo_words));
+    bad = run_frame(&f, scale, &t, 0);
+    *drawn += t.drawn;
+    frame_free(&f);
+    return bad;
+}
+
+static int empty_frame(int engine_b, int bg_on, int obj_on, uint32_t scale)
+{
+    static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+    static uint32_t bins[KHR2D_BIN_WORDS];
+    Tally t;
+    Frame f;
+    uint32_t params[KHR2D_PARAM_WORDS], rec_b = 0u, bind_b = 0u, copy_b = 0u, words;
+    int n, bad = 0;
+    memset(&t, 0, sizeof(t));
+    make_frame(&f, engine_b);
+    f.desc[KD_FLAGS] &= ~(KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT));
+    f.desc[KD_FLAGS] |= (obj_on ? KDF_OBJ_ON : 0u) | (bg_on ? 0xfu << KDF_BG_ON_SHIFT : 0u);
+    f.desc[KD_ELEMENTS] = 0u;
+    for (int l = 0; l < 4; ++l) {
+        f.desc[KD_LAYERS + (uint32_t)l * KD_LAYER_WORDS + KDL_KIND] = KDK_NONE; /* no layer shows */
+    }
+    memset(f.obj, 0, f.obj_bytes); /* no sprite shows */
+    n = khdays_r2d_build3d(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, 0, inst, KHR2D_MAX_INSTANCES, params);
+    if (n < 0) {
+        printf("raster2d_test: the empty frame fell back (%d): the gate must take it or refuse it with a count\n", n);
+        frame_free(&f);
+        return 0; /* refusing is always safe */
+    }
+    words = khdays_r2d_bin(inst, n, bins);
+    if (!khdays_r2d_extents(n, words, ((KHR2D_MAX_INSTANCES * 16u) + 255u) & ~255u, &rec_b, &bind_b, &copy_b) || rec_b == 0u ||
+        copy_b == 0u || bind_b == 0u || words < KHR2D_BIN_HEAD || words > KHR2D_BIN_WORDS) {
+        printf("raster2d_test: empty frame (n %d): bad sizes: words %u records %u bind %u copy %u\n", n, words, rec_b, bind_b, copy_b);
+        bad = 1;
+    }
+    for (uint32_t c = 0; c < KHR2D_CELLS && !bad; ++c) {
+        if (bins[2u * c + 1u] != 0u && n == 0) {
+            printf("raster2d_test: an empty frame's cell %u has entries\n", c);
+            bad = 1;
+        } else if (bins[2u * c] < KHR2D_BIN_HEAD || bins[2u * c] + bins[2u * c + 1u] > words) {
+            printf("raster2d_test: cell %u's list is out of range\n", c);
+            bad = 1;
+        }
+    }
+    if (!bad) {
+        bad |= run_frame(&f, scale, &t, 0);
+    }
+    frame_free(&f);
+    return bad;
+}
+
 int main(void)
 {
     Tally t;
@@ -1255,6 +1349,19 @@ int main(void)
                 printf("raster2d_test: an unaligned area was accepted\n");
                 bad = 1;
             }
+        }
+    }
+    for (int i = 0; i < 24 && !bad; ++i) {
+        bad |= empty_frame(i & 1, (i >> 1) & 1, (i >> 2) & 1, 1u + (uint32_t)(i % 3));
+    }
+    {
+        uint32_t stale_drawn = 0u;
+        for (int i = 0; i < 90 && !bad; ++i) {
+            bad |= stale_text(i & 1, (i / 2) % 3, 1u + (uint32_t)(i % 3), &stale_drawn);
+        }
+        if (!bad && stale_drawn < 30u) {
+            printf("raster2d_test: the stale-text frames mostly fell back (%u of 90 drawn)\n", stale_drawn);
+            bad = 1;
         }
     }
     bad |= fuzz(150);

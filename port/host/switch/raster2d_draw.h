@@ -102,6 +102,12 @@ _Static_assert(KHR2D_CELLS == 768u, "768 cell headers");
 /* Bins `n' instances (draw order) into `bins'; returns the words used (the headers and the lists: bins[0 .. return)),
  * never more than KHR2D_BIN_WORDS. Cells outside the screen get nothing. */
 uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
+/* The byte sizes the emitter hands deko3d for a frame of n records whose lists took bin_words words: *records_bytes the
+ * records' room (never 0: an empty frame still binds a valid buffer), *bind_bytes the storage buffer's size (the room up to
+ * bin_at_bytes, then the lists), *copy_bytes the lists' copy. Returns 0 when any is 0 or out of range (the emitter then
+ * refuses the frame: the compose draws it). An empty frame (n == 0) is valid: the cell headers are KHR2D_BIN_HEAD words. */
+int khdays_r2d_extents(int n, uint32_t bin_words, uint32_t bin_at_bytes, uint32_t *records_bytes, uint32_t *bind_bytes,
+                       uint32_t *copy_bytes);
 
 /* The shader's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
  * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,

@@ -309,6 +309,11 @@ bool place_image(int w, int h, dk::ImageLayout *layout, int *block_out, uint32_t
             if (at + bytes <= place.offset + place.bytes) {
                 /* the place's room before and after the picture stays free (20 Dec: it was lost) */
                 block.freed.erase(block.freed.begin() + (long)k);
+                if (!khdays_switch_settings()->screens_join) {
+                    *block_out = b; /* the old way (screens_join off): the place's leftover room is not kept */
+                    *offset_out = at;
+                    return true;
+                }
                 if (place.offset + place.bytes > at + bytes) {
                     block.freed.insert(block.freed.begin() + (long)k,
                                        FreePlace{at + bytes, place.offset + place.bytes - (at + bytes)});
@@ -1061,7 +1066,11 @@ void SDL_DestroyTexture(SDL_Texture *texture)
     r.bound_handle = -1; /* the slot's handle may have been the one bound */
     forget_pending(texture); /* its kept picture, if a pass could not stage it */
     backend.descriptor_used[texture->descriptor] = 0;
-    release_place(backend.images[(size_t)texture->block], texture->offset, texture->bytes);
+    if (khdays_switch_settings()->screens_join) {
+        release_place(backend.images[(size_t)texture->block], texture->offset, texture->bytes);
+    } else {
+        backend.images[(size_t)texture->block].freed.push_back({texture->offset, texture->bytes}); /* the old way */
+    }
     free(texture);
 }
 

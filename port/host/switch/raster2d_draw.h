@@ -27,9 +27,11 @@
  *  - brighter / darker (BLDCNT's effect 2 / 3, EVY up to 16) are drawn: a pixel of a first-target layer, where the
  *    window lets the effects show (the mask's bit 5), is lifted by the shader itself (kd_brighten / kd_darken: on 5 bits,
  *    then kd_fine, or on 8 bits with KDF_FINE). The backdrop is never in this picture (kd_split gives 0 there), and the
- *    MASTER brightness is not either: the one-screen pass applies it (kd_split: "no master brightness"). A blend (effect 1),
- *    a semi-transparent sprite or element need kd_blend's 5-bit saturating arithmetic of the pixel UNDER them, which
- *    fixed-function blending is not and a read of the target would need a barrier a quad: refused (reason "effect");
+ *    MASTER brightness is not either: the one-screen pass applies it (kd_split: "no master brightness"). A BLEND (effect 1) and a semi-transparent sprites' element need
+ *    the thing under them, which the walk has: blend_tail takes the next record of another layer that shows (else the backdrop) and
+ *    mixes as kd_compose does (kd_blend's 5-bit saturating arithmetic, kd_blend8 with KDF_FINE; EVA / EVB as the compose has them),
+ *    on a plain engine without direct images in a layer's slot (else refused, "effect"). An EVY past 16 is drawn too (the compose's
+ *    carry between channels, lift_acc). A mode-1 sprite (the OAM's own) still refuses (reason "sprite");
  *  - only KDK_TEXT layers of a power-of-two size, no mosaic;
  *  - only mode-0 (normal) sprites, not rotated/scaled, whose box is their size, in 8..64 multiples of 8;
  *  - no replaced (HD) tile under anything drawn (the HD map word of every drawn tile is read: a non-zero one refuses,
@@ -104,7 +106,7 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
 /* The shader's uniform page (std140), words: [0] bg mask, [1] sprite memory mask, [2] the palette's first
  * word in the description, [3] the windows' enable bits (KDF_WIN_ON), [4] WININ, [5] WINOUT, [6] WIN0X, [7] WIN1X,
  * [8..19] the windows' line bits (KD_WINY: window 0's six words, window 1's six), [20] the brightness effect (0 for none:
- * bits 0-5 the first targets, 8-9 the effect 2 brighter / 3 darker, 16-20 EVY, bit 24 the 8-bit arithmetic of KDF_FINE),
+ * bits 0-5 the first targets, 8-9 the effect 2 brighter / 3 darker, 16-20 EVY, bit 24 the 8-bit arithmetic of KDF_FINE; bit 25: a blend frame, blend_tail runs for the first thing that shows),
  * [21] the description's and [22] the HD buffer's words the reads stay under, [23] the BLEND word (KD_BLEND, for the 3D's marker). The Switch's emitter adds one more
  * uvec4 (raster2d_deko3d.c): [24] the picture's scale, [25] the word where the cell lists start in the records' buffer. */
 #define KHR2D_PARAM_WORDS 24u
@@ -132,7 +134,7 @@ int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t pag
 enum KhR2dReason {
     KHR2D_FB_ENGINE = 0, /* not the split form / not layers shown / a 3D engine / widescreen */
     KHR2D_FB_ELEMENTS,
-    KHR2D_FB_EFFECT,   /* a blend, a semi-transparent sprite or element, an EVY past 16 */
+    KHR2D_FB_EFFECT,   /* a blend or a semi-transparent element on a 3D engine or with a direct image in a layer's slot */
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image BC-packed or past the HD buffer */

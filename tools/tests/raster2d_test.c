@@ -164,8 +164,9 @@ static void make_frame(Frame *f, int engine_b)
  * (k = 1) or BLOCKY k x k blocks of one (k = 2, 3), boxes on whole DS pixels (some off the screen), a random left-out
  * set (map cells, sprites), now and then a KES_PICTURE record or a layer of no kind. `cv' counts the kinds made. */
 typedef struct {
-    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px, fine;
+    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px, fine, semi;
 } ElCover;
+static int g_semi_mode; /* 1: about half the sprites' elements are semi-transparent (KES_SEMI_SHIFT) */
 static int g_fold_mode; /* 1: every layer element in one layer's slot, half of them direct, clustered so they overlap each other and the tiles */
 static uint32_t g_partial_px; /* pixels whose alpha byte says the 2D lets the 3D through (the mix of a layer that shows what is under it) */
 static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
@@ -207,6 +208,10 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
         }
         if (direct) {
             slot |= KES_DIRECT;
+        }
+        if (sprites && g_semi_mode && rn(2) != 0u) {
+            slot |= 1u << KES_SEMI_SHIFT;
+            ++cv->semi;
         }
         if (rn(5) == 0u) {
             slot |= KES_FINE; /* a flag alone: the geometry decides */
@@ -387,7 +392,7 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     int bad = 0;
     model_picture(f, inst, n, params, scale, a);
     model_binned(f, inst, n, params, scale, b);
-    int painter = !has_fold(f->desc); /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
+    int painter = !has_fold(f->desc) && (params[20] & (1u << 25)) == 0u; /* nor a blend (it needs the second thing that shows) */ /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
     for (int q = 0; q < n && painter; ++q) {
         painter = !(((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
                     (((inst[q].flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER ||
@@ -519,8 +524,6 @@ static int engine_cause3d(const char *name, void (*mutate)(Frame *), int l3d_ok,
     }
     return 0;
 }
-static void m_effect(Frame *f) { f->desc[KD_BLEND] |= 1u << 16; }
-static void m_evy(Frame *f) { f->desc[KD_BLEND] |= 3u << 16; f->desc[KD_COEF] = 17u << 16; }
 static void m_affine(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_AFFINE | (f->desc[KD_LAYERS + KDL_KIND] & ~0xffu); }
 static void m_bitmap(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_BITMAP256; }
 static void m_mosaic(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] |= KDL_MOSAIC; }
@@ -551,7 +554,12 @@ static void m_el_direct_two(Frame *f)
     memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
     r[KE_WORDS + KE_SLOT] = KES_DIRECT | 2u; /* a second layer's slot */
 }
-static void m_el_semi(Frame *f) { one_element(f, KES_SPRITES | (1u << KES_SEMI_SHIFT), 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_blend_direct(Frame *f) /* a blend with a direct image in a layer's slot (its fold is not combined with the blend) */
+{
+    one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->desc[KD_FLAGS] |= KDF_FINE;
+    f->desc[KD_BLEND] |= 1u << 16;
+}
 static void m_el_order(Frame *f)
 {
     uint32_t *r = one_element(f, KES_SPRITES | 2u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
@@ -1022,8 +1030,6 @@ int main(void)
         frame_free(&f);
     }
     /* 3: the gate's refusals, each under its own reason */
-    bad |= refusal("blend", m_effect, KHR2D_FB_EFFECT);
-    bad |= refusal("EVY past 16", m_evy, KHR2D_FB_EFFECT);
     bad |= refusal("affine", m_affine, KHR2D_FB_LAYER);
     bad |= refusal("bitmap", m_bitmap, KHR2D_FB_LAYER);
     bad |= refusal("mosaic", m_mosaic, KHR2D_FB_LAYER);
@@ -1033,7 +1039,6 @@ int main(void)
     bad |= refusal("direct element in a sprites' slot without KDF_FINE", m_el_direct_sprite_nofine, KHR2D_FB_ELEMENTS);
     bad |= refusal("direct elements in two layers", m_el_direct_two, KHR2D_FB_ELEMENTS);
     bad |= refusal("direct element over the 3D", m_el_direct_3d, KHR2D_FB_ELEMENTS);
-    bad |= refusal("semi element", m_el_semi, KHR2D_FB_EFFECT);
     bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);
     bad |= refusal("too many elements", m_el_many, KHR2D_FB_BOUNDS);
     bad |= refusal("BC element image", m_el_packed, KHR2D_FB_HD);
@@ -1116,14 +1121,65 @@ int main(void)
     bad |= refusal("box != size", m_bigbox, KHR2D_FB_SPRITE);
     bad |= refusal("HD layer tile", m_hd_bg, KHR2D_FB_HD);
     bad |= refusal("HD sprite tile", m_hd_obj, KHR2D_FB_HD);
-    /* 4: blend frames (effect 1): the gate falls back; the sabotaged one draws them without the blend, the oracle blends */
-    for (int i = 0; i < 12 && !bad; ++i) {
-        Frame f;
-        make_frame(&f, i & 1);
-        f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (1u << 16) | 0x3f3fu;
-        f.desc[KD_COEF] = 8u | (8u << 8) | (6u << 16);
-        bad |= run_frame(&f, 1, &t, 0);
-        frame_free(&f);
+    /* 4 (STEP 7B): blend frames (effect 1) and semi-transparent sprites' elements, drawn: random first / second targets (the
+     * backdrop included), EVA / EVB 0..16 and now and then up to 31 (the compose does not cut them), windows' effect bit, 5-bit
+     * (saturating at 31) and KDF_FINE arithmetic, elements in the layers' and the sprites' slots, 1x..3x; refused (reason "effect")
+     * on a 3D engine and with a direct image in a layer's slot */
+    {
+        uint32_t b_drawn = 0u, b_semi = 0u, b_fine5 = 0u, b_back = 0u, b_semi_frames = 0u, b_big = 0u;
+        for (int i = 0; i < 300 && !bad; ++i) {
+            Frame f;
+            ElCover cv;
+            const uint32_t before = t.drawn;
+            memset(&cv, 0, sizeof(cv));
+            g_semi_mode = i % 3 != 1;
+            if (i % 2 == 0) {
+                make_element_frame(&f, (i >> 1) & 1, &cv);
+            } else {
+                make_frame(&f, (i >> 1) & 1);
+            }
+            g_semi_mode = 0;
+            /* the effect: a blend, mostly; none or brighter now and then, where the semi elements alone blend (the DS's mode-1 sprite) */
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((i % 7 == 2 ? 0u : i % 7 == 5 ? 2u : 1u) << 16);
+            if (i % 4 != 3) { /* mostly with targets that meet: layers first, the others (and the backdrop) second */
+                f.desc[KD_BLEND] |= (rnd() & 0x3fu) | (rnd() & 0x3f00u) | (rn(2) != 0u ? 1u << 13 : 0u);
+            }
+            f.desc[KD_COEF] = rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
+            if (i % 5 == 0) {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            } else {
+                f.desc[KD_FLAGS] |= KDF_FINE;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            b_drawn += t.drawn - before;
+            b_semi += cv.semi != 0u && t.drawn != before;
+            b_fine5 += (f.desc[KD_FLAGS] & KDF_FINE) == 0u && t.drawn != before;
+            b_back += ((f.desc[KD_BLEND] >> 8) & (1u << 5)) != 0u && t.drawn != before;
+            b_big += ((f.desc[KD_COEF] & 31u) > 16u || ((f.desc[KD_COEF] >> 8) & 31u) > 16u) && t.drawn != before;
+            b_semi_frames += cv.semi != 0u;
+            frame_free(&f);
+        }
+        if (!bad && (b_drawn < 120u || b_semi < 20u || b_fine5 < 15u || b_back < 30u || b_big < 8u)) {
+            printf("raster2d_test: too few blend frames drew: %u of 300, with semi elements %u, 5-bit %u, backdrop second %u, EVA/EVB past 16 %u\n",
+                   b_drawn, b_semi, b_fine5, b_back, b_big);
+            bad = 1;
+        }
+        (void)b_semi_frames;
+        bad |= refusal("blend with a direct image in a layer's slot", m_blend_direct, KHR2D_FB_EFFECT);
+        for (int i = 0; i < 12 && !bad; ++i) { /* a blend, or a semi element, on a 3D engine (its alpha mixes with the blend): "effect" */
+            Frame f;
+            static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+            uint32_t params[KHR2D_PARAM_WORDS];
+            make_3d_frame(&f);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu & ~(1u << 13)) | (1u << 16);
+            if (khdays_r2d_build3d(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, 1, inst, KHR2D_MAX_INSTANCES,
+                                   params) != -(int)KHR2D_FB_EFFECT - 1) {
+                printf("raster2d_test: a blend on a 3D engine was not refused as 'effect'\n");
+                bad = 1;
+            }
+            frame_free(&f);
+        }
     }
     /* 5: brighter / darker, drawn: random first targets and windows, both arithmetics, EVY 0..16 (and past it, which
      * the gate refuses; the sabotage draws it), a KD_MASTER that must not show in the picture, elements too */
@@ -1202,10 +1258,6 @@ int main(void)
         }
     }
     bad |= fuzz(150);
-    if (!bad && t.fell[KHR2D_FB_EFFECT] == 0u) {
-        printf("raster2d_test: no blend frame fell back\n");
-        bad = 1;
-    }
     printf("raster2d_test: %u frames (%u drawn, %u compared pixels, empty-frame draws %u), fell back: effect %u\n", t.frames,
            t.drawn, t.compared_px, alpha_zero, t.fell[KHR2D_FB_EFFECT]);
     printf(bad ? "raster2d_test: FAIL\n" : "raster2d_test: PASS\n");

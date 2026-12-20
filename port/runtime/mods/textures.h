@@ -140,8 +140,20 @@ uint32_t khdays_textures_version(int id);
 void khdays_textures_read_begin(int id);
 void khdays_textures_read_end(int id);
 
+/* hd_tex_ram_mb (switch_sys.h): the most MB of CPU texels the textures read from a file (a mod's PNG / .kbc, the
+ * 3D's on-demand ones) keep once the GPU has them (khdays_textures_gpu_has); the least recently needed are freed
+ * and read again from their file by read_begin (or khdays_textures_reload). 0: no cap (the default here). A freed
+ * entry has rgba NULL, and khdays_textures_evicted says so; every reader of such an entry's texels holds
+ * read_begin/_end (it reloads and keeps them), none keeps the pointer past read_end. */
+void khdays_textures_set_cpu_cap_mb(unsigned mb);
+void khdays_textures_gpu_has(int id);
+int khdays_textures_evicted(int id); /* 1: texels freed, to be read again on demand */
+int khdays_textures_reload(int id);  /* texels in memory now (read again if freed)? 0: lost, it cannot be drawn */
+void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,
+                               unsigned long long *reloaded_n, unsigned long long *resident_bytes);
+
 /* What the replacements keep in memory, for the 5-minute "mem: consumers:" line: all texels' bytes, of those the 3D's
- * on-demand textures, of those the changing ones' (movie frames, atlases), and how many are registered. Never freed. */
+ * on-demand textures, of those the changing ones' (movie frames, atlases), and how many are registered. Never freed but by hd_tex_ram_mb's eviction (textures.h above: counted down when freed, up when read again). */
 void khdays_textures_kept(unsigned long long *total, unsigned long long *on_demand, unsigned long long *changing,
                           unsigned *registered);
 

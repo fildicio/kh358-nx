@@ -108,7 +108,6 @@ void khdays_stall_part_add(int part, unsigned long long since) { (void)part; (vo
 unsigned long long khdays_phase_start(void) { return 0; }
 void khdays_phase_end(int phase, unsigned long long started) { (void)phase; (void)started; }
 int khdays_switch_create_directory(const char *p) { (void)p; return 0; }
-unsigned khdays_bc_words(unsigned w, unsigned h, unsigned per) { return w * h * per / 16; }
 void khdays_tex_decode(const KhdaysVramPages *v, unsigned param, unsigned pltt, unsigned *out)
 {
     (void)v; (void)pltt;

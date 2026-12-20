@@ -1,0 +1,120 @@
+/* texlru: which replacement's CPU texels to free when the bytes the CPU keeps pass the cap (hd_tex_ram_mb).
+ * Pure bookkeeping, no memory of the texels' own and no locks (textures.c holds its lock around every call):
+ * per id its byte count, the tick it was last needed on the CPU, whether it may be freed (`cand`: the GPU has
+ * a copy) and whether its texels are in memory now. tools/tests/texlru_test.sh. */
+#ifndef KHDAYS_TEXLRU_H
+#define KHDAYS_TEXLRU_H
+
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct KhdaysTexLruSlot {
+    uint64_t bytes, last;
+    uint8_t known, cand, resident;
+} KhdaysTexLruSlot;
+
+typedef struct KhdaysTexLru {
+    KhdaysTexLruSlot *s;
+    uint32_t room;
+    uint64_t tick;
+    uint64_t resident_bytes; /* of every known entry in memory */
+    uint64_t evicted_n, evicted_bytes, reloaded_n;
+} KhdaysTexLru;
+
+static inline int khdays_texlru_room(KhdaysTexLru *l, uint32_t id)
+{
+    if (id >= l->room) {
+        uint32_t n = l->room ? l->room : 256u;
+        KhdaysTexLruSlot *grown;
+        while (n <= id) {
+            n *= 2u;
+        }
+        grown = (KhdaysTexLruSlot *)realloc(l->s, (size_t)n * sizeof(*grown));
+        if (grown == NULL) {
+            return 0;
+        }
+        memset(grown + l->room, 0, (size_t)(n - l->room) * sizeof(*grown));
+        l->s = grown;
+        l->room = n;
+    }
+    return 1;
+}
+
+/* `id` with `bytes` of texels in memory, just made (it was needed now). 0: no memory (then it is never freed). */
+static inline int khdays_texlru_add(KhdaysTexLru *l, uint32_t id, uint64_t bytes)
+{
+    if (!khdays_texlru_room(l, id)) {
+        return 0;
+    }
+    l->s[id].bytes = bytes;
+    l->s[id].last = ++l->tick;
+    l->s[id].known = l->s[id].resident = 1;
+    l->s[id].cand = 0;
+    l->resident_bytes += bytes;
+    return 1;
+}
+
+static inline void khdays_texlru_touch(KhdaysTexLru *l, uint32_t id)
+{
+    if (id < l->room && l->s[id].known) {
+        l->s[id].last = ++l->tick;
+    }
+}
+
+/* The GPU holds `id`'s texels: its CPU copy may now be freed. */
+static inline void khdays_texlru_release_ok(KhdaysTexLru *l, uint32_t id)
+{
+    if (id < l->room && l->s[id].known) {
+        l->s[id].cand = 1;
+    }
+}
+
+/* The entry to free next while the kept bytes are over `cap` (0: no cap): the least recently needed one that is
+ * in memory and may be freed; -1 when under the cap or none may be. */
+static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
+{
+    int64_t best = -1;
+    if (cap == 0u || l->resident_bytes <= cap) {
+        return -1;
+    }
+    for (uint32_t id = 0; id < l->room; ++id) {
+        const KhdaysTexLruSlot *e = &l->s[id];
+        if (!e->known || !e->cand || !e->resident) {
+            continue;
+        }
+#ifdef TEXLRU_SABOTAGE
+        if (best < 0 || e->last > l->s[best].last) { /* the most recently used first: the test must fail */
+#else
+        if (best < 0 || e->last < l->s[best].last) {
+#endif
+            best = (int64_t)id;
+        }
+    }
+    return best;
+}
+
+/* `id`'s texels were freed / read again (or could not be: forget it, `lost`). */
+static inline void khdays_texlru_evicted(KhdaysTexLru *l, uint32_t id)
+{
+    KhdaysTexLruSlot *e = &l->s[id];
+    if (e->resident) {
+        e->resident = 0;
+        l->resident_bytes -= e->bytes;
+        ++l->evicted_n;
+        l->evicted_bytes += e->bytes;
+    }
+}
+
+static inline void khdays_texlru_reloaded(KhdaysTexLru *l, uint32_t id)
+{
+    KhdaysTexLruSlot *e = &l->s[id];
+    if (!e->resident) {
+        e->resident = 1;
+        e->last = ++l->tick;
+        l->resident_bytes += e->bytes;
+        ++l->reloaded_n;
+    }
+}
+
+#endif

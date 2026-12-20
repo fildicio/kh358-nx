@@ -1,0 +1,21 @@
+#!/bin/sh
+# texlru_test: hd_tex_ram_mb's cap/LRU logic and reload-after-evict (plain must PASS, the sabotage must FAIL), and the
+# wiring: the setting in all four places of profile_switch.c, the cap set and the texels read under the lock.
+#     tools/tests/texlru_test.sh
+set -u
+root=$(cd "$(dirname "$0")/../.." && pwd)
+out="$root/build/tests/texlru"
+mkdir -p "$out"
+fail() { echo "texlru_test.sh: $1"; exit 1; }
+build() { cc -O2 -std=c11 -Wall -Wextra $2 -o "$out/$1" "$root/tools/tests/texlru_test.c" || exit 1; }
+build test ""
+build sab -DTEXLRU_SABOTAGE
+"$out/test" || fail "the plain build FAILED (it must PASS)"
+"$out/sab" >/dev/null 2>&1 && fail "the sabotage build PASSED (the test must catch it)"
+ps="$root/port/host/switch/profile_switch.c"
+[ "$(grep -c 'hd_tex_ram_mb' "$ps")" -ge 5 ] || fail "profile_switch.c: initializer, ini template, parse, log line (and the setting) missing"
+grep -qF 'int hd_tex_ram_mb;' "$root/port/host/switch/include/switch_sys.h" || fail "the setting is missing"
+grep -qF 'khdays_textures_set_cpu_cap_mb(' "$root/port/host/switch/hd_deko3d.c" || fail "the cap is never set"
+grep -qF 'khdays_textures_gpu_has(' "$root/port/host/switch/hd_deko3d.c" || fail "nothing is ever freed (gpu_has)"
+grep -qF 'TryAcquireSRWLockExclusive(&e->lock)' "$root/port/runtime/mods/textures.c" || fail "the free does not take the entry's lock"
+echo "texlru_test.sh: PASS (plain passes, sabotage caught)"

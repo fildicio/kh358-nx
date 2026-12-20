@@ -164,7 +164,7 @@ static void make_frame(Frame *f, int engine_b)
  * (k = 1) or BLOCKY k x k blocks of one (k = 2, 3), boxes on whole DS pixels (some off the screen), a random left-out
  * set (map cells, sprites), now and then a KES_PICTURE record or a layer of no kind. `cv' counts the kinds made. */
 typedef struct {
-    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px;
+    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px, fine;
 } ElCover;
 static int g_fold_mode; /* 1: every layer element in one layer's slot, half of them direct, clustered so they overlap each other and the tiles */
 static uint32_t g_partial_px; /* pixels whose alpha byte says the 2D lets the 3D through (the mix of a layer that shows what is under it) */
@@ -187,8 +187,11 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
     for (uint32_t e = 0; e < count; ++e) {
         uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
         const int sprites = rn(2) != 0u;
-        const uint32_t k = rn(3) == 0u ? 1u + rn(3) : 1u, w = 1u + rn(24), h = 1u + rn(24);
-        const uint32_t direct = sprites ? rn(2) != 0u : g_fold_mode ? rn(2) != 0u : rn(3) == 0u, iw = w * k, ih = h * k;
+        const int fine = rn(4) == 0u; /* an image read by its output place: any size, not tied to the place's (finer, magnified, odd ratios) */
+        const uint32_t k = !fine && rn(3) == 0u ? 1u + rn(3) : 1u, w = 1u + rn(24), h = 1u + rn(24);
+        const uint32_t iw = fine ? 1u + rn(3u * w) : w * k, ih = fine ? 1u + rn(3u * h) : h * k;
+        const uint32_t gw = fine ? iw : w, gh = fine ? ih : h; /* the texels drawn at random: the whole image, or one a block */
+        const uint32_t direct = sprites ? rn(2) != 0u : g_fold_mode ? rn(2) != 0u : rn(3) == 0u;
         const int32_t x = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(300) - 40,
                       y = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(230) - 30;
         float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
@@ -219,8 +222,8 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
         hd[nimg * 4u] = words;
         hd[nimg * 4u + 1u] = iw;
         hd[nimg * 4u + 2u] = ih;
-        for (uint32_t v = 0; v < h; ++v) {
-            for (uint32_t u = 0; u < w; ++u) {
+        for (uint32_t v = 0; v < gh; ++v) {
+            for (uint32_t u = 0; u < gw; ++u) {
                 uint32_t t = rnd();
                 if (direct) {
                     t = (rn(4) == 0u ? 0u : (t & 0xffffffu)) | ((rn(3) == 0u ? rn(256) : rn(2) ? 255u : 0u) << 24);
@@ -257,6 +260,7 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
         cv->layer_el += !sprites;
         cv->sprite_el += sprites;
         cv->blocky += k > 1u;
+        cv->fine += fine && (iw != w || ih != h);
         cv->direct += direct;
         cv->layer_direct += direct && !sprites;
     }
@@ -310,6 +314,7 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
 
 /* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins
  * (khdays_r2d_dot: the shader's thread, a direct image in a layer's slot folded) */
+static uint32_t g_dep_dots, g_differ_dots; /* dots a record read by its output place reached; those where the places then differ */
 static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
                          uint32_t scale, uint8_t *out)
 {
@@ -320,19 +325,37 @@ static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const
         for (int dx = 0; dx < 256; ++dx) {
             const uint32_t cell = (uint32_t)(dy >> 3) * KHR2D_CELLS_X + (uint32_t)(dx >> 3);
             const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u];
-            uint32_t c;
+            uint32_t c = 0u, words[16];
+            int dep = 0;
 #ifdef R2D_SABOTAGE_BINORDER /* the sabotage: the walk starts at the first record, so the back-most shows */
             uint32_t rev[KHR2D_BIN_WORDS > 4096u ? 4096u : KHR2D_BIN_WORDS];
             for (uint32_t k = 0; k < count && k < 4096u; ++k) {
                 rev[k] = bins[first + count - 1u - k];
             }
-            c = khdays_r2d_dot(inst, rev, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
+#define R2D_LIST rev
 #else
-            c = khdays_r2d_dot(inst, bins + first, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
+#define R2D_LIST (bins + first)
 #endif
+            /* the shader's main: walk the dot at place (0, 0); only when a record read by its place was reached, walk every place */
+            khdays_r2d_set_place(scale, 0u, 0u);
+            words[0] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
+            dep = khdays_r2d_place_dep();
+            g_dep_dots += dep != 0;
+            if (dep) {
+                for (uint32_t py = 0; py < scale; ++py) {
+                    for (uint32_t px = 0; px < scale; ++px) {
+                        khdays_r2d_set_place(scale, px, py);
+                        words[py * scale + px] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj,
+                                                                f->bgext, f->objext, f->hd, f->l3d);
+                        g_differ_dots += words[py * scale + px] != words[0];
+                    }
+                }
+            }
+#undef R2D_LIST
             for (uint32_t fy = 0; fy < scale; ++fy) {
                 for (uint32_t fx = 0; fx < scale; ++fx) {
                     uint8_t *px = out + (((size_t)dy * scale + fy) * W + (size_t)dx * scale + fx) * 4u;
+                    c = dep ? words[fy * scale + fx] : words[0];
                     px[0] = (uint8_t)c;
                     px[1] = (uint8_t)(c >> 8);
                     px[2] = (uint8_t)(c >> 16);
@@ -367,7 +390,8 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     int painter = !has_fold(f->desc); /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
     for (int q = 0; q < n && painter; ++q) {
         painter = !(((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
-                    ((inst[q].flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER);
+                    (((inst[q].flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER ||
+                     (inst[q].flags >> KHR2D_EL_K_SHIFT) == 0u)); /* nor an element read by its output place (k 0) */
     }
     for (size_t i = 0; i < bytes && !bad && painter; ++i) {
         if (a[i] != b[i]) {
@@ -417,6 +441,18 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
                        "(flags 0x%x, %d quads)\n",
                        scale, f->engine_b ? 'B' : 'A', i / 4u, i % 4u, want[i], got[i], f->desc[KD_FLAGS], n);
                 bad = 1;
+                if (getenv("R2D_DEBUG")) {
+                    const size_t px = i / 4u;
+                    const int ddx = (int)(px % W) / (int)scale, ddy = (int)(px / W) / (int)scale;
+                    for (uint32_t e = 0; e < f->desc[KD_ELEMENTS]; ++e) {
+                        const uint32_t *r = f->desc + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
+                        float v[4];
+                        memcpy(v, r + KE_X, 16);
+                        printf("  el %u slot %x at %g,%g size %gx%g img %ux%u first %u (dot %d,%d)\n", e, r[KE_SLOT], v[0], v[1], v[2], v[3],
+                               r[KE_IW], r[KE_IH], f->hd[r[KE_IMAGE] * 4], ddx, ddy);
+                    }
+                    printf("  left-out %u blend %x coef %x flags %x\n", f->desc[KD_LEFT_OUT], f->desc[KD_BLEND], f->desc[KD_COEF], f->desc[KD_FLAGS]);
+                }
             }
         }
         for (size_t i = 3; i < (size_t)W * H * 4u; i += 4u) {
@@ -515,7 +551,6 @@ static void m_el_direct_two(Frame *f)
     memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
     r[KE_WORDS + KE_SLOT] = KES_DIRECT | 2u; /* a second layer's slot */
 }
-static void m_el_finer(Frame *f) { one_element(f, KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 8u, 8u); } /* 2 texels, not BLOCKY */
 static void m_el_semi(Frame *f) { one_element(f, KES_SPRITES | (1u << KES_SEMI_SHIFT), 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
 static void m_el_order(Frame *f)
 {
@@ -777,10 +812,12 @@ int main(void)
             frame_free(&f);
         }
         if (!bad && (el_drawn < el_frames / 4u || cv.layer_el < 100u || cv.sprite_el < 100u || cv.blocky < 40u ||
-                     cv.direct < 40u || cv.leftout < 100u || cv.picture < 5u || cv.packed < 40u)) {
+                     cv.direct < 40u || cv.leftout < 100u || cv.picture < 5u || cv.packed < 40u || cv.fine < 150u ||
+                     g_differ_dots < 3000u)) {
             printf("raster2d_test: too few element frames drew (%u of %u) or too little covered: layer %u sprite %u blocky %u "
-                   "direct %u left-out %u picture %u packed %u\n",
-                   el_drawn, el_frames, cv.layer_el, cv.sprite_el, cv.blocky, cv.direct, cv.leftout, cv.picture, cv.packed);
+                   "direct %u left-out %u picture %u packed %u fine %u (dots where the places differ %u)\n",
+                   el_drawn, el_frames, cv.layer_el, cv.sprite_el, cv.blocky, cv.direct, cv.leftout, cv.picture, cv.packed,
+                   cv.fine, g_differ_dots);
             bad = 1;
         }
     }
@@ -996,7 +1033,6 @@ int main(void)
     bad |= refusal("direct element in a sprites' slot without KDF_FINE", m_el_direct_sprite_nofine, KHR2D_FB_ELEMENTS);
     bad |= refusal("direct elements in two layers", m_el_direct_two, KHR2D_FB_ELEMENTS);
     bad |= refusal("direct element over the 3D", m_el_direct_3d, KHR2D_FB_ELEMENTS);
-    bad |= refusal("finer element", m_el_finer, KHR2D_FB_ELEMENTS);
     bad |= refusal("semi element", m_el_semi, KHR2D_FB_EFFECT);
     bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);
     bad |= refusal("too many elements", m_el_many, KHR2D_FB_BOUNDS);

@@ -195,8 +195,8 @@ static const uint32_t *record(const uint32_t *desc, uint32_t e)
 /* EL_SKIP: it draws nothing here (its layer / the sprites are off, a one-screen picture in the split form, no texels);
  * EL_DRAW: its box and `k' texels a DS pixel are the compose's own (whole DS pixels, whole texels a pixel: every place
  * of a DS pixel reads the same texel, which a BLOCKY image of k-sized blocks promises for k > 1); EL_SEMI: a sprites'
- * element the DS blends; EL_NOMATCH: anything the raster cannot make byte for byte -- a direct image in a layer's slot
- * (its alpha blends over what is under it; the gate cannot see the texels) or a fractional / finer / odd place. */
+ * element the DS blends; EL_NOMATCH: anything the raster cannot make byte for byte -- a fractional place or a direct colour cut to 5 bits.
+ * EL_DRAW's k is the texels a DS pixel, or 0: the image is read at each output place (nearest, kd_element_texel's float algebra). */
 static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl, uint32_t *why)
 {
     const uint32_t flags = desc[KD_FLAGS], slot = r[KE_SLOT], iw = r[KE_IW], ih = r[KE_IH];
@@ -243,14 +243,18 @@ static int element_class(const uint32_t *desc, const uint32_t *r, ElPlace *pl, u
     pl->y = (int32_t)v[1];
     pl->w = (uint32_t)v[2];
     pl->h = (uint32_t)v[3];
-    if (iw % pl->w != 0u || ih % pl->h != 0u || iw / pl->w != ih / pl->h || iw / pl->w > 255u ||
-        (iw != pl->w && (slot & KES_BLOCKY) == 0u)) {
-        if (why != NULL) {
-            *why |= 1u << KHR2D_XC_FINER;
-        }
-        return EL_NOMATCH;
+    if (iw % pl->w == 0u && ih % pl->h == 0u && iw / pl->w == ih / pl->h && iw / pl->w <= 255u &&
+        (iw == pl->w || (slot & KES_BLOCKY) != 0u)
+#ifdef R2D_SABOTAGE_FINER /* the sabotage: every image drawn as a whole-pixel one (k texels a DS pixel), the nearest-per-place read lost */
+        || 1
+#endif
+    ) {
+        pl->k = iw / pl->w ? iw / pl->w : 1u;
+        return EL_DRAW;
     }
-    pl->k = iw / pl->w;
+    /* any other image is sampled by the compose per output place (kd_element_texel's nearest read at a non-integer ratio, or
+     * magnified): k = 0 says "the place decides" (shade_element's general read, which needs the output place) */
+    pl->k = 0u;
     return EL_DRAW;
 }
 
@@ -760,10 +764,30 @@ static uint32_t pack555(uint32_t col, uint32_t fx)
     return out;
 }
 
+/* The output place inside the DS dot the walk is for (the shader's place_x / place_y, R.d.x the scale): the compose composes an
+ * output pixel at its own place, KD_SUB_X = (place + 0.5) / scale, and an element whose image is not read a texel a DS pixel
+ * (k == 0 in its quad) reads a texel by that place. `place_dep' says a record of that kind was reached inside its box in the
+ * walk since the place was set: only then can another place of the dot differ, so the caller walks every place of the dot. */
+static uint32_t g_scale = 1u, g_place_x, g_place_y;
+static int g_place_dep;
+
+void khdays_r2d_set_place(uint32_t scale, uint32_t place_x, uint32_t place_y)
+{
+    g_scale = scale != 0u ? scale : 1u;
+    g_place_x = place_x;
+    g_place_y = place_y;
+    g_place_dep = 0;
+}
+
+int khdays_r2d_place_dep(void)
+{
+    return g_place_dep;
+}
+
 /* an element quad's texel (kd_element_texel's, then kd_element_layer_walk's / kd_element_sprites' colour for it) */
-static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uint32_t params[KHR2D_PARAM_WORDS],
-                              const uint32_t *desc, const uint8_t *bgext, const uint32_t *hd, uint32_t fx, uint32_t *fold_t,
-                              uint32_t *fold_fx)
+static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y,
+                              const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bgext,
+                              const uint32_t *hd, uint32_t fx, uint32_t *fold_t, uint32_t *fold_fx)
 {
     const uint32_t f = in->flags, k = f >> KHR2D_EL_K_SHIFT, dw = params[21], hw = params[22];
     const uint32_t r = params[2] + KHR2D_EL_AT + ((f >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS;
@@ -778,11 +802,42 @@ static uint32_t shade_element(const KhR2dInstance *in, int tx, int ty, const uin
     if (rx >= (uint32_t)ew || ry >= (uint32_t)eh) {
         return 0u;
     }
-#ifdef R2D_SABOTAGE_ELTEXEL /* the sabotage: a BLOCKY image read a texel a DS pixel */
-    (void)k;
-    t = hd_texel(hd, first + ry * iw + rx, hw);
+    if (k == 0u) {
+        /* kd_element_texel's own read at the output place (fx, fy = the dot + KD_SUB_X / Y), nearest: the place test, then
+         * u = (fx - ex) * iw / ew, v likewise, clamped into the image. Float as the compose does it (-ffp-contract=off: the
+         * product and the quotient are never fused with an add) */
+        const uint32_t ih = word_in(desc, r + KE_IH, dw);
+        const uint32_t ex_bits = word_in(desc, r + KE_X, dw), ey_bits = word_in(desc, r + KE_Y, dw);
+        float ex, ey, pfx, pfy;
+        uint32_t u, v;
+        memcpy(&ex, &ex_bits, 4);
+        memcpy(&ey, &ey_bits, 4);
+        g_place_dep = 1;
+        pfx = (float)dot_x + ((float)g_place_x + 0.5f) / (float)g_scale;
+        pfy = (float)dot_y + ((float)g_place_y + 0.5f) / (float)g_scale;
+        if (pfx < ex || pfy < ey || pfx >= ex + ew || pfy >= ey + eh || iw == 0u || ih == 0u) {
+            return 0u;
+        }
+#ifdef R2D_SABOTAGE_FINER2 /* the sabotage: the place inside the DS pixel ignored (the pixel's corner) */
+        u = (uint32_t)(((float)dot_x - ex) * (float)iw / ew);
+        v = (uint32_t)(((float)dot_y - ey) * (float)ih / eh);
 #else
-    t = hd_texel(hd, first + ry * k * iw + rx * k, hw);
+        u = (uint32_t)((pfx - ex) * (float)iw / ew);
+        v = (uint32_t)((pfy - ey) * (float)ih / eh);
+#endif
+        u = u < iw ? u : iw - 1u;
+        v = v < ih ? v : ih - 1u;
+        t = hd_texel(hd, first + v * iw + u, hw);
+    } else
+#ifdef R2D_SABOTAGE_ELTEXEL /* the sabotage: a BLOCKY image read a texel a DS pixel */
+    {
+        (void)k;
+        t = hd_texel(hd, first + ry * iw + rx, hw);
+    }
+#else
+    {
+        t = hd_texel(hd, first + ry * k * iw + rx * k, hw);
+    }
 #endif
     if ((word_in(desc, r + KE_SLOT, dw) & KES_DIRECT) != 0u) {
         if (!sprites) {
@@ -864,7 +919,7 @@ static uint32_t shade_dot(const KhR2dInstance *in, int tx, int ty, int dot_x, in
     }
     fx = raw ? 0u : effect_of(params, mask, (f >> KHR2D_LAYER_SHIFT) & 7u);
     if (pm == KHR2D_PM_ELEMENT) {
-        return shade_element(in, tx, ty, params, desc, bgext, hd, fx, fold_t, fold_fx);
+        return shade_element(in, tx, ty, dot_x, dot_y, params, desc, bgext, hd, fx, fold_t, fold_fx);
     }
     if ((f & KHR2D_F_256) != 0u) {
         index = mem[(in->at + py * 8u + px) & mmask];

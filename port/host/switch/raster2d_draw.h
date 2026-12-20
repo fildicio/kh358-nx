@@ -16,11 +16,13 @@
  *  - elements (gfx/elements.h) are drawn in their slot, after the layer's tiles / the sprites of their priority, the
  *    topmost record last; the left-out map cells and sprites are not drawn. Only the ones that are the compose's own
  *    byte for byte: indexed images (any slot) or direct ones in a sprites' slot (opaque from half alpha), placed on
- *    whole DS pixels with whole texels a pixel (or a BLOCKY image of whole blocks). A direct image in a LAYER's slot is drawn when
+ *    whole DS pixels; an image of whole texels a DS pixel (or a BLOCKY image of whole blocks) is read a texel a pixel, any other (finer,
+ *    magnified, odd ratio) by the nearest texel at each OUTPUT place as kd_element_texel does (the quad's k is 0; the shader walks
+ *    such a dot once a place). A direct image in a LAYER's slot is drawn when
  *    KDF_FINE is on (8-bit colours), on a plain 2D engine, and only one layer's slot has them: its alpha is folded per dot as
  *    kd_element_layer_walk does (the elements over what is under them, the layer's own colour last), and a layer that lets
  *    what is under it show is mixed with the pixel without it as kd_pixel does (kd_through / kd_mix_split: the alpha byte then
- *    says how much of the 3D shows). A fractional place, a finer image, a semi-transparent one, direct images in two layers' slots,
+ *    says how much of the 3D shows). A fractional place, a semi-transparent one, direct images in two layers' slots,
  *    over the 3D, or without KDF_FINE refuse the frame (khdays_r2d_element_causes counts which);
  *  - brighter / darker (BLDCNT's effect 2 / 3, EVY up to 16) are drawn: a pixel of a first-target layer, where the
  *    window lets the effects show (the mask's bit 5), is lifted by the shader itself (kd_brighten / kd_darken: on 5 bits,
@@ -159,8 +161,7 @@ uint32_t khdays_r2d_engine_causes(const uint32_t *desc);
 uint32_t khdays_r2d_engine_causes3d(const uint32_t *desc, int l3d_ok);
 
 /* The "elements" census (a frame's elements, counted by what is wrong with each, one bit each; the Switch prints them with the
- * 300-frame line): FRACTION a place or size that is not whole DS pixels, FINER an image finer than a DS pixel that is not a BLOCKY
- * one of whole blocks, NOFINE a direct image without KDF_FINE (its colours are cut to 5 bits), SEMI a semi-transparent sprites'
+ * 300-frame line): FRACTION a place or size that is not whole DS pixels, FINER (no longer a cause: such an image is read by its output place), NOFINE a direct image without KDF_FINE (its colours are cut to 5 bits), SEMI a semi-transparent sprites'
  * element, ORDER sprites' elements out of priority order, BC an image the HD buffer's view cannot give (BC blocks, past the end),
  * DIRECT3D a direct image in a layer's slot on a 3D engine, DIRECT2 direct images in the slots of two layers. */
 enum KhR2dElementCause {
@@ -202,6 +203,14 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
 uint32_t khdays_r2d_dot(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
                         const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
                         const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd, const uint32_t *l3d);
+
+/* The output place the next dot walks are for (the shader's place_x / place_y inside the dot, `scale' the picture's): the compose
+ * composes each output pixel at its place, and an element whose image is not a whole number of texels a DS pixel (its quad's k is 0:
+ * a finer image, a non-integer ratio, a magnified one) reads the texel nearest that place (kd_element_texel). khdays_r2d_place_dep
+ * is 1 when a walk since the place was set reached such an element inside its box: only then can the dot's other places differ, and
+ * the caller (the shader's main) walks the dot once a place. khdays_r2d_dot is the place (0, 0) of scale 1 until this is called. */
+void khdays_r2d_set_place(uint32_t scale, uint32_t place_x, uint32_t place_y);
+int khdays_r2d_place_dep(void);
 
 /* The per-dot stage's twin in C (raster2d.comp.glsl's shade_record, line for line): the instance's texel at its in-tile texel
  * (tx, ty), at the DS dot (dot_x, dot_y), or 0 where the dot shows nothing of this record. Else the byte-colour word the

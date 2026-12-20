@@ -56,6 +56,8 @@ uint fold_fx;  /* the effect word its layer has here */
 bool marker_hit; /* the 3D layer's marker met where the 3D shows (STEP 6: resolve_3d) */
 uint marker_a3;  /* the 3D's alpha there, 1..31 */
 uint g_mask;     /* the window mask of the dot, for the record last shaded */
+uint place_x, place_y; /* the output place inside the DS dot being walked (0 .. scale - 1) */
+bool place_dep;  /* a record read by its place (an element with k == 0) was reached inside its box: the dot's places can differ */
 
 uint fx; /* the effect word that applies to this fragment's layer under its window mask, else 0 */
 
@@ -200,7 +202,29 @@ bool element_piece(uint flags)
         return false;
     }
     const uint slot = desc_word(rec);
-    const uint t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + uint(rel.y) * k * desc_word(rec + 6u) + uint(rel.x) * k);
+    uint t;
+    if (k == 0u) {
+        /* kd_element_texel's own nearest read at the output place: the place test, u = (fx - ex) * iw / ew (raster2d_draw.c's
+         * shade_element line for line) */
+        const uint iw = desc_word(rec + 6u), ih = desc_word(rec + 7u);
+        const float ex = uintBitsToFloat(desc_word(rec + 1u)), ey = uintBitsToFloat(desc_word(rec + 2u));
+        const float ew = uintBitsToFloat(desc_word(rec + 3u)), eh = uintBitsToFloat(desc_word(rec + 4u));
+        const float sc = float(R.d.x);
+        const ivec2 dot = origin + loc;
+        const float pfx = float(dot.x) + (float(place_x) + 0.5) / sc;
+        const float pfy = float(dot.y) + (float(place_y) + 0.5) / sc;
+        place_dep = true;
+        if (pfx < ex || pfy < ey || pfx >= ex + ew || pfy >= ey + eh || iw == 0u || ih == 0u) {
+            return false;
+        }
+        uint u = uint((pfx - ex) * float(iw) / ew);
+        uint v = uint((pfy - ey) * float(ih) / eh);
+        u = u < iw ? u : iw - 1u;
+        v = v < ih ? v : ih - 1u;
+        t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + v * iw + u);
+    } else {
+        t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + uint(rel.y) * k * desc_word(rec + 6u) + uint(rel.x) * k);
+    }
     const bool sprites = (flags & 8u) != 0u;
     if ((slot & 8u) != 0u) {
         if (!sprites) { /* a layer's slot: the alpha blends over the layer's own colour and shows what is under it */
@@ -493,12 +517,9 @@ void resolve_3d(ivec2 dot, uint lbase, uint kk)
     res_a8 = 1u + (f * 254u + 127u) / 255u;
 }
 
-void main()
+/* the colour of the DS dot `dot' at the place (place_x, place_y): the walk of its cell's list */
+vec4 walk_dot(ivec2 dot, uint first, uint count)
 {
-    const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
-    const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
-    const uint first = lists._m0[R.d.y + cell * 2u];
-    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
     vec4 colour = vec4(0.0);
     raw_mode = false;
     /* the front-most record first: the first that shows a texel is what the last quad drawn would have left */
@@ -527,10 +548,35 @@ void main()
             break;
         }
     }
+    return colour;
+}
+
+void main()
+{
+    const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
+    const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
+    const uint first = lists._m0[R.d.y + cell * 2u];
+    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
     const int scale = int(R.d.x);
+    place_x = 0u;
+    place_y = 0u;
+    place_dep = false;
+    const vec4 colour = walk_dot(dot, first, count);
+    if (!place_dep) {
+        /* nothing in the walk reads the place: every output pixel of the dot is this colour */
+        for (int fy = 0; fy < scale; ++fy) {
+            for (int fx2 = 0; fx2 < scale; ++fx2) {
+                imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
+            }
+        }
+        return;
+    }
+    /* an element read by its place: the dot walked once a place (the compose composes each output pixel at its own place) */
     for (int fy = 0; fy < scale; ++fy) {
         for (int fx2 = 0; fx2 < scale; ++fx2) {
-            imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
+            place_x = uint(fx2);
+            place_y = uint(fy);
+            imageStore(out_image, dot * scale + ivec2(fx2, fy), walk_dot(dot, first, count));
         }
     }
 }

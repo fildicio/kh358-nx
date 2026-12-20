@@ -8,43 +8,26 @@
 // instead (kd_element_texel on whole DS pixels, then the colour kd_element_layer_walk / kd_element_sprites give it). The
 // colour is kd_fine(BGR555) with the split form's alpha byte 1/255 (a shown 2D pixel; 0: the 3D shows through).
 // raster2d_draw.c's khdays_r2d_shade is this stage line for line -- tools/tests/raster2d_test.sh proves THAT one against
-// the oracle and the bins' walk against the back-to-front picture. Bindings 0-4 are the compose's own inputs[0..4]
-// (the description with its palette, the layers' and the sprites' memories, their extended palettes), 5 the HD buffer,
-// 6 the records then the cell lists.
+// the oracle and the bins' walk against the back-to-front picture. Binding 0 is the compose's whole `fixed' block
+// (the description with its palette, the layers' and the sprites' memories, their extended palettes are areas of it, found
+// through the page), 1 the HD buffer, 2 the records then the cell lists.
 #version 460
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(binding = 0, std430) readonly buffer type_desc
+/* The compose's whole `fixed' block as ONE storage buffer (one base address): the description, the layers', sprites' and
+ * extended-palette memories are areas of it, each at a word offset with a word size in the page (R.e). Five bindings of
+ * the one block faulted on hardware with the address's high half lost. Every read goes through area_word (uint math only). */
+layout(binding = 0, std430) readonly buffer fixed_block
 {
     uint _m0[];
-} desc;
+} fixed_words;
 
-layout(binding = 1, std430) readonly buffer bg_mem
-{
-    uint _m0[];
-} bg_mem_1;
-
-layout(binding = 2, std430) readonly buffer obj_mem
-{
-    uint _m0[];
-} obj_mem_1;
-
-layout(binding = 3, std430) readonly buffer bgext_mem
-{
-    uint _m0[];
-} bgext_mem_1;
-
-layout(binding = 4, std430) readonly buffer objext_mem
-{
-    uint _m0[];
-} objext_mem_1;
-
-layout(binding = 5, std430) readonly buffer hd_buf
+layout(binding = 1, std430) readonly buffer hd_buf
 {
     uint _m0[];
 } hd;
 
-layout(binding = 6, std430) readonly buffer inst_buf
+layout(binding = 2, std430) readonly buffer inst_buf
 {
     uint _m0[];
 } lists;
@@ -59,6 +42,8 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none);
                   * y, z: the description's and the HD buffer's words the reads stay under */
     uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer */
+    uvec4 e[3];  /* the areas in the block: [k] the word offset, [5 + k] the word size, k = description, layers, sprites,
+                  * layers' ext. palettes, sprites' ext. palettes (raster2d_draw.h's KhR2dAreas) */
 } R;
 
 uvec2 tile;  /* the record's character address, flags */
@@ -87,12 +72,22 @@ uint win_y(uint window, int row)
     return (R.wy[i >> 2][i & 3u] >> (uint(row) & 31u)) & 1u;
 }
 
+/* word i of area k, the last word of it when i is past it (0 for an empty area): the only read of the block */
+uint area_word(uint k, uint i)
+{
+    const uint size = R.e[(k + 5u) >> 2][(k + 5u) & 3u];
+    if (size == 0u) {
+        return 0u;
+    }
+    return fixed_words._m0[R.e[k >> 2][k & 3u] + min(i, size - 1u)];
+}
+
 /* a word of the description or the HD buffer, 0 past its bound (R.c.y / R.c.z): uam drops the SSBO bounds check, so
  * a read past a buffer would be a GPU page fault -- these two are the only reads of desc and hd (raster2d_test.sh) */
 uint desc_word(uint i)
 {
     if (i < R.c.y) {
-        return desc._m0[i];
+        return area_word(0u, i);
     }
     return 0u;
 }
@@ -109,9 +104,9 @@ uint hd_word(uint i)
 uint mem_word(bool obj, uint a)
 {
     if (obj) {
-        return obj_mem_1._m0[a >> 2];
+        return area_word(2u, a >> 2);
     }
-    return bg_mem_1._m0[a >> 2];
+    return area_word(1u, a >> 2);
 }
 
 /* kd_brighten / kd_darken on a channel of full value `top' */
@@ -191,7 +186,7 @@ bool element_piece(uint flags)
     const uint ext = (flags >> 21) & 7u;
     if (!sprites && (t & 0x200u) != 0u && ext != 0u) {
         const uint a = ((ext - 1u) * 0x2000u + ((t >> 12) & 15u) * 512u + (t & 255u) * 2u) & 0x7ffeu;
-        out_color = shown555((bgext_mem_1._m0[a >> 2] >> ((a & 2u) * 8u)) & 0x7fffu);
+        out_color = shown555((area_word(3u, a >> 2) >> ((a & 2u) * 8u)) & 0x7fffu);
         return true;
     }
     out_color = shown555(pal16((sprites ? 256u : 0u) + (t & 255u)));
@@ -242,10 +237,10 @@ bool shade_record()
     uint col;
     if (pm == 1u) {
         const uint a = (param + index * 2u) & 0x7ffeu;
-        col = (bgext_mem_1._m0[a >> 2] >> ((a & 2u) * 8u)) & 0xffffu;
+        col = (area_word(3u, a >> 2) >> ((a & 2u) * 8u)) & 0xffffu;
     } else if (pm == 2u) {
         const uint a = (param + index * 2u) & 0x1ffeu;
-        col = (objext_mem_1._m0[a >> 2] >> ((a & 2u) * 8u)) & 0xffffu;
+        col = (area_word(4u, a >> 2) >> ((a & 2u) * 8u)) & 0xffffu;
     } else {
         const uint i = param + index;
         col = (desc_word(R.a.z + (i >> 1)) >> ((i & 1u) * 16u)) & 0xffffu;

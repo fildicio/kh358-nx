@@ -98,6 +98,22 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins);
  * uvec4 (raster2d_deko3d.c): [24] the picture's scale, [25] the word where the cell lists start in the records' buffer. */
 #define KHR2D_PARAM_WORDS 24u
 
+/* The five areas the shader reads out of the compose's `fixed' block, which it binds ONCE as a single storage buffer (one base
+ * address; 14 / 20 Dec: reads through five separate bindings of the same block faulted with the address's high half lost).
+ * `at' is each area's byte offset in the block, `bytes' its size; both multiples of 4. Order: description, layers' memory,
+ * sprites' memory, layers' extended palettes, sprites' extended palettes. */
+enum { KHR2D_AREA_DESC = 0, KHR2D_AREA_BG, KHR2D_AREA_OBJ, KHR2D_AREA_BGEXT, KHR2D_AREA_OBJEXT, KHR2D_AREAS };
+typedef struct KhR2dAreas {
+    uint32_t at[KHR2D_AREAS];
+    uint32_t bytes[KHR2D_AREAS];
+} KhR2dAreas;
+/* The page's words 28..: [28 + k] the area k's word offset in the block, [33 + k] its size in words (the shader reads
+ * fixed[off + min(i, size - 1)], 0 when the size is 0). The page is KHR2D_PAGE_WORDS long (words 24, 25: scale and the lists' start). */
+#define KHR2D_AREA_AT 28u
+#define KHR2D_PAGE_WORDS 40u
+/* Writes the page's area words; returns 0 (nothing written) when an area is not 4-aligned or lies past `block_bytes'. */
+int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t page[KHR2D_PAGE_WORDS]);
+
 /* Why a frame falls back (the log's reasons, in this order). */
 enum KhR2dReason {
     KHR2D_FB_ENGINE = 0, /* not the split form / not layers shown / a 3D engine / widescreen */

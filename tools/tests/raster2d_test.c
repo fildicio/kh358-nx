@@ -17,6 +17,7 @@
  * walks its cell's list from the last entry, the first one that shows a texel winning (model_binned). That picture must equal
  * the back-to-front one on every scene, and on frames padded with overlapping records at random places, partly off every edge.
  * -DR2D_SABOTAGE_BINLAST (in raster2d_draw.c: a straddling record loses its last cells) / _BINORDER (the walk goes first to last)
+ * -DR2D_SABOTAGE_AREAS (in raster2d_draw.c: the page's size words are bytes, not words)
  * -DR2D_SABOTAGE_CAUSES (in raster2d_draw.c: a 3D engine is counted as not split)
  * / _PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
  * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED / _RGB16 (in raster2d_draw.c) must make it FAIL.
@@ -841,6 +842,45 @@ int main(void)
             printf("raster2d_test: too few effect frames drew: %u of 150, master %u, 5-bit %u, elements %u\n", fx_drawn,
                    fx_master, fx_fine5, fx_el);
             bad = 1;
+        }
+    }
+    /* 6: the areas' words the CPU writes into the page are the areas' word offsets and sizes (the shader reads
+     * fixed[off + min(i, size - 1)] with them; a wrong one is a read outside its area, a GPU fault) */
+    for (int i = 0; i < 400 && !bad; ++i) {
+        KhR2dAreas ar;
+        uint32_t page[KHR2D_PAGE_WORDS], block = 0x100000u + (rn(1000u) << 12);
+        memset(page, 0xa5, sizeof(page));
+        for (uint32_t k = 0; k < KHR2D_AREAS; ++k) {
+            ar.at[k] = (rn(block / 8u)) * 4u;
+            ar.bytes[k] = rn((block - ar.at[k]) / 4u / 2u + 1u) * 4u;
+        }
+        if (!khdays_r2d_areas(&ar, block, page)) {
+            printf("raster2d_test: areas inside the block were refused\n");
+            bad = 1;
+            break;
+        }
+        for (uint32_t k = 0; k < KHR2D_AREAS && !bad; ++k) {
+            if (page[KHR2D_AREA_AT + k] != ar.at[k] / 4u || page[KHR2D_AREA_AT + KHR2D_AREAS + k] != ar.bytes[k] / 4u ||
+                (page[KHR2D_AREA_AT + k] + page[KHR2D_AREA_AT + KHR2D_AREAS + k]) * 4u > block) {
+                printf("raster2d_test: area %u: page offset %u size %u, wanted %u / %u words\n", k, page[KHR2D_AREA_AT + k],
+                       page[KHR2D_AREA_AT + KHR2D_AREAS + k], ar.at[k] / 4u, ar.bytes[k] / 4u);
+                bad = 1;
+            }
+        }
+        /* an area past the block, or not word aligned, is refused */
+        if (!bad) {
+            KhR2dAreas bd = ar;
+            bd.bytes[i % KHR2D_AREAS] = block - bd.at[i % KHR2D_AREAS] + 4u;
+            if (khdays_r2d_areas(&bd, block, page)) {
+                printf("raster2d_test: an area past the block was accepted\n");
+                bad = 1;
+            }
+            bd = ar;
+            bd.at[i % KHR2D_AREAS] |= 2u;
+            if (khdays_r2d_areas(&bd, block, page)) {
+                printf("raster2d_test: an unaligned area was accepted\n");
+                bad = 1;
+            }
         }
     }
     bad |= fuzz(150);

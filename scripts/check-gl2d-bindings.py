@@ -71,15 +71,11 @@ CONTRACT = {
         ("frag", "ssbo", 1): "the synthetic palette (BindStorageBuffer Fragment 1)",
     },
     # RASTER2D (settings.ini raster2d): the single-target 2D raster's compute pass, bound by raster2d_deko3d.c
-    # (R2D_CALL_SITES below pins what it binds). Its slots 0-4 are the compose's inputs[0..4].
+    # (R2D_CALL_SITES below pins what it binds). Slot 0 is the compose's whole fixed block.
     "raster2d.comp.glsl": {
-        ("comp", "ssbo", 0): "the description with its palette (inputs[0], BindStorageBuffers Compute 0)",
-        ("comp", "ssbo", 1): "the layers' memory + HD map (inputs[1])",
-        ("comp", "ssbo", 2): "the sprites' memory + HD map (inputs[2])",
-        ("comp", "ssbo", 3): "the layers' extended palettes (inputs[3])",
-        ("comp", "ssbo", 4): "the sprites' extended palettes (inputs[4])",
-        ("comp", "ssbo", 5): "the HD buffer, the elements' images (inputs[5], khdays_hd_nx_buffer)",
-        ("comp", "ssbo", 6): "the records then their cell lists (raster2d's heap slice, bufs[6])",
+        ("comp", "ssbo", 0): "the compose's whole fixed block, ONE binding (bufs[0]; the areas are word offsets in the page)",
+        ("comp", "ssbo", 1): "the HD buffer, the elements' images (bufs[1], khdays_hd_nx_buffer)",
+        ("comp", "ssbo", 2): "the records then their cell lists (raster2d's heap slice, bufs[2])",
         ("comp", "ubo", 0): "the params page (BindUniformBuffers Compute 0, 0x100 aligned)",
         ("comp", "image", 0): "the engine's picture, rgba8: the compose's image handle 1 + e (BindImages Compute 0)",
     },
@@ -382,10 +378,11 @@ PROBE_CALL_SITES = [
 R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
 R2D_CALL_SITES = [
     (r"dkCmdBufBindShaders\(cmdbuf, DkStageFlag_Compute, sh, 1\)", "the compute shader (no graphics pipeline)"),
-    (r"memcpy\(bufs, inputs, 6u \* sizeof\(DkBufExtents\)\)", "the six storage extents first (Compute slots 0-5: desc, bg, obj, bgext, objext, hd)"),
-    (r"bufs\[6\]\.addr = gpu \+ SLICE_AT\(engine\) \+ UNIFORMS",
-     "the records' buffer: the engine's slice (Compute slot 6, the cell lists after the records)"),
-    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Compute, 0, bufs, 7\)", "the seven storage extents (Compute slots 0-6)"),
+    (r"bufs\[0\] = block;", "the whole fixed block (Compute slot 0)"),
+    (r"bufs\[1\] = hd_ext;", "the HD buffer (Compute slot 1)"),
+    (r"bufs\[2\]\.addr = gpu \+ SLICE_AT\(engine\) \+ UNIFORMS",
+     "the records' buffer: the engine's slice (Compute slot 2, the cell lists after the records)"),
+    (r"dkCmdBufBindStorageBuffers\(cmdbuf, DkStage_Compute, 0, bufs, 3\)", "the three storage extents (Compute slots 0-2)"),
     (r"dkCmdBufBindUniformBuffers\(cmdbuf, DkStage_Compute, 0, &page_ext, 1\)", "the params page (Compute uniform slot 0)"),
     (r"dkMakeImageHandle\(1u \+ \(uint32_t\)engine\)", "the compose's own handle of engine e's picture (rgba8, UsageLoadStore)"),
     (r"dkCmdBufBindImages\(cmdbuf, DkStage_Compute, 0, &target, 1\)", "the picture as image slot 0"),

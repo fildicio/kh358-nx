@@ -779,3 +779,22 @@ uint32_t khdays_r2d_bin(const KhR2dInstance *inst, int n, uint32_t *bins)
     }
     return KHR2D_BIN_HEAD + total;
 }
+
+int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t page[KHR2D_PAGE_WORDS])
+{
+    for (uint32_t k = 0; k < KHR2D_AREAS; ++k) {
+        if ((areas->at[k] & 3u) != 0u || (areas->bytes[k] & 3u) != 0u || areas->at[k] > block_bytes ||
+            areas->bytes[k] > block_bytes - areas->at[k]) {
+            return 0;
+        }
+    }
+    for (uint32_t k = 0; k < KHR2D_AREAS; ++k) {
+        page[KHR2D_AREA_AT + k] = areas->at[k] / 4u;
+#ifdef R2D_SABOTAGE_AREAS /* the sabotage: the size words are bytes, not words (the shader would read past an area) */
+        page[KHR2D_AREA_AT + KHR2D_AREAS + k] = areas->bytes[k];
+#else
+        page[KHR2D_AREA_AT + KHR2D_AREAS + k] = areas->bytes[k] / 4u;
+#endif
+    }
+    return 1;
+}

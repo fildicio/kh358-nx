@@ -30,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED; do
+for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -63,13 +63,20 @@ grep -q 'khdays_r2d_build(' "$r" || fail "the draw does not go through the gate"
 grep -q 'khdays_r2d_bin(' "$r" || fail "the records are not binned"
 # uam drops the SSBO bounds check: the shader reads desc and hd only through desc_word / hd_word (a read past a
 # buffer is a GPU page fault on the Switch -- the Moogle shop's)
-[ "$(grep -c 'desc\._m0\[' "$f")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$f")" = 1 ] ||
-    fail "the shader reads desc or hd outside desc_word / hd_word"
+[ "$(grep -c 'fixed_words\._m0\[' "$f")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$f")" = 1 ] ||
+    fail "the shader reads the fixed block or hd outside area_word / hd_word"
+# the fixed block is ONE binding, uint math only, and area_word is the only way in (20 Dec: five bindings of it lost an address's high half)
+grep -qE 'binding = 0, std430\) readonly buffer fixed_block' "$f" || fail "binding 0 is not the whole fixed block"
+grep -E 'bg_mem|obj_mem|bgext_mem|objext_mem|type_desc' "$f" | grep -v '^//' | grep -q . && fail "an area is still its own binding"
+[ "$(grep -c 'binding = [0-9]*, std430' "$f")" = 3 ] || fail "the shader does not bind exactly three storage buffers"
+grep -q 'min(i, size - 1u)' "$f" || fail "area_word does not clamp to the area's size"
+grep -q 'khdays_r2d_areas(areas, block.size, page)' "$r" || fail "the draw does not write the areas' words through the checked function"
+grep -q 'bufs\[0\] = block;' "$r" || fail "the whole block is not storage slot 0"
 # the walk is front to back and stops at the first record that shows a texel
 grep -q 'for (uint k = count; k > 0u; --k)' "$f" || fail "the shader does not walk its cell's list from the last record"
 grep -q 'if (shade_record())' "$f" || fail "the shader does not stop at the first record that shows"
 grep -q 'discard;' "$f" && fail "discard in the compute shader"
-grep -q 'page\[21\] > inputs\[0\].size / 4u' "$r" || fail "the draw does not check the description's bound"
+grep -q 'page\[21\] > areas->bytes\[KHR2D_AREA_DESC\] / 4u' "$r" || fail "the draw does not check the description's bound"
 grep -q 'raster2d: %s, %u engine frames drawn, %u fell back' "$c" || fail "the 300-frame log line is missing"
 grep -q 'khdays_raster2d_draw_engine' "$c" || fail "compose2d_deko3d.c does not call the raster"
 grep -q 'r2_done\[e\]' "$c" || fail "the raster's engines are not marked done for the compose"

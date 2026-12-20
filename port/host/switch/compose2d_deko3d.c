@@ -3593,16 +3593,17 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     continue;
                 }
                 {
-                    const DkBufExtents r2_in[6] = {
-                        {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
-                        {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
-                        {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
-                        {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
-                        {fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT], area_bytes(b ? BOBJEXT : AOBJEXT)},
-                        hd, /* the elements' images */
+                    /* ONE binding of the whole block, the areas as word offsets (raster2d_draw.h's KhR2dAreas) */
+                    const DkBufExtents r2_block = {fixed_gpu, nx.fixed_bytes};
+                    const KhR2dAreas r2_areas = {
+                        {AT_DESC + e * DESC_ROOM, nx.area_at[b ? BBG : ABG], nx.area_at[b ? BOBJ : AOBJ],
+                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT]},
+                        {desc_bytes[e], area_bytes(b ? BBG : ABG), area_bytes(b ? BOBJ : AOBJ), area_bytes(b ? BBGEXT : ABGEXT),
+                         area_bytes(b ? BOBJEXT : AOBJEXT)},
                     };
                     if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
-                                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_in,
+                                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_block,
+                                                    &r2_areas, hd,
                                                     fixed + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG),
                                                     fixed + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ),
                                                     khdays_hd_nx_block() != NULL

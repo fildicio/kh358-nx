@@ -33,7 +33,7 @@ void log_present(const char *format, ...);
 #define SLICE_BYTES (UNIFORMS + BIN_AT + ALIGN256(BIN_BYTES))
 #define SLICE_AT(e) ((uint32_t)(e) * SLICE_BYTES)
 #define HEAP_BYTES SLICE_AT(2)
-#define KHR2D_PAGE_WORDS 28u /* the builder's KHR2D_PARAM_WORDS, then the page's last uvec4: scale, the lists' first word */
+_Static_assert(KHR2D_AREA_AT + 2u * KHR2D_AREAS == KHR2D_PAGE_WORDS, "the page ends with the areas' words");
 _Static_assert(KHR2D_PAGE_WORDS * 4u <= UNIFORMS, "the page fits its room");
 _Static_assert(sizeof(KhR2dInstance) == 16u, "one uvec4 a record (the shader reads four words each)");
 _Static_assert(SLICE_BYTES % 256u == 0u, "the uniform pages are 0x100-aligned");
@@ -64,8 +64,8 @@ static int make(DkDevice device)
     return khdays_nx_load_shader(r2d.code, raster2d_comp_dksh, raster2d_comp_dksh_size, &r2d.comp, &code_at);
 }
 
-int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[6],
-                                const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
+                                const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                                 const uint32_t *hd, const DkImage *image, uint32_t scale)
 {
     uint32_t page[KHR2D_PAGE_WORDS];
@@ -89,7 +89,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     base = (uint8_t *)dkMemBlockGetCpuAddr(r2d.heap);
     gpu = dkMemBlockGetGpuAddr(r2d.heap);
     memset(page, 0, sizeof(page));
-    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? inputs[5].size / 4u : 0u, stage_inst,
+    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, stage_inst,
                          KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
         ++r2d.fell[-n - 1];
@@ -101,7 +101,11 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         }
         return 0;
     }
-    if (page[21] > inputs[0].size / 4u) { /* the description bound shorter than the records the gate read */
+    if (!khdays_r2d_areas(areas, block.size, page)) { /* an area outside the block: never let the shader read it */
+        ++r2d.fell[KHR2D_FB_BOUNDS];
+        return 0;
+    }
+    if (page[21] > areas->bytes[KHR2D_AREA_DESC] / 4u) { /* the description bound shorter than the records the gate read */
         ++r2d.fell[KHR2D_FB_BOUNDS];
         return 0;
     }
@@ -126,7 +130,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     if (!r2d.first_logged) { /* the hardware's first raster2d frame: what it drew, if the GPU faults right after */
         r2d.first_logged = 1;
         log_present("raster2d: first frame drawn: engine %d, %d quads, %u elements, hd %u words", engine, n,
-                    desc[KD_ELEMENTS], (unsigned)(inputs[5].size / 4u));
+                    desc[KD_ELEMENTS], (unsigned)(hd_ext.size / 4u));
     }
 
     {
@@ -134,13 +138,14 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
          * rgba8, the image compose2d.comp writes at its binding 2 */
         const DkResHandle target = dkMakeImageHandle(1u + (uint32_t)engine);
         const DkBufExtents page_ext = {gpu + SLICE_AT(engine), UNIFORMS};
-        DkBufExtents bufs[7];
+        DkBufExtents bufs[3];
         const DkShader *sh[1] = {&r2d.comp};
-        memcpy(bufs, inputs, 6u * sizeof(DkBufExtents));
-        bufs[6].addr = gpu + SLICE_AT(engine) + UNIFORMS;
-        bufs[6].size = BIN_AT + (uint32_t)bin_words * 4u;
+        bufs[0] = block; /* the whole `fixed' block: ONE base address, the areas are word offsets in the page */
+        bufs[1] = hd_ext;
+        bufs[2].addr = gpu + SLICE_AT(engine) + UNIFORMS;
+        bufs[2].size = BIN_AT + (uint32_t)bin_words * 4u;
         dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, sh, 1);
-        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Compute, 0, bufs, 7);
+        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Compute, 0, bufs, 3);
         dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Compute, 0, &page_ext, 1);
         dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, &target, 1);
         dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1);

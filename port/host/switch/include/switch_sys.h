@@ -576,6 +576,11 @@ typedef struct {
                              is freed (its meshes, vertex data, skin registrations), oldest first, only while more
                              than 32 are loaded; a model needed again reloads as on first use (20 Dec: 178 models,
                              2.4 GB after 22 minutes); 0 off, 1 on (default) */
+    int hw_compress;      /* hw_compress (hw_compress.h): DkImageFlags_HwCompression on the depth target and on every
+                             colour target only rendered and sampled (compose2d's hd_2d_text images); the targets
+                             compute load/stores or the 2D engine copies stay plain. Same picture, less memory
+                             traffic. Flags are fixed at creation, so ab (2) cannot flip: it means on.
+                             0 off (default), 1 on, 2 ab (= on) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

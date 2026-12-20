@@ -29,6 +29,7 @@
 #include "../../shaders/bc_decode.hlsli"
 #undef uint
 #include "native3d_sort.h"
+#include "hw_compress.h"
 #include "blackdiag.h"
 #include "../../gfx/g3d_ledger.h"
 #include "native3d_once.h" /* hd_3d_once_skin's gate (host-tested: tools/tests/native3d_once_test.c) */
@@ -320,9 +321,14 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
-        maker.flags = i < TARGETS                    ? DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore
-                      : khdays_native3d_nx_zcull() ? DkImageFlags_UsageRender | DkImageFlags_HwCompression
-                                                   : DkImageFlags_UsageRender;
+        /* hw_compress: the depth always; the colour targets are bound as compute images (load/store): plain */
+        maker.flags = i < TARGETS ? khdays_hwc_flags(DkImageFlags_UsageRender | DkImageFlags_UsageLoadStore,
+                                                     DkImageFlags_HwCompression, khdays_switch_settings()->hw_compress,
+                                                     HWC_LOADSTORE)
+                      : khdays_native3d_nx_zcull()
+                          ? DkImageFlags_UsageRender | DkImageFlags_HwCompression
+                          : khdays_hwc_flags(DkImageFlags_UsageRender, DkImageFlags_HwCompression,
+                                             khdays_switch_settings()->hw_compress, HWC_DEPTH);
         /* hd_depth24: the DS's 24-bit depth in the GPU's own 32-bit depth and stencil (half the bytes a test,
          * its depth compression and Z-cull); else a float's, 64 bits a pixel */
         maker.format = i < TARGETS                            ? formats[i]

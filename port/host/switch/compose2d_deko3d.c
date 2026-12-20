@@ -18,6 +18,7 @@
  * (queue_died). */
 #include "compose2d_deko3d.h"
 #include "pic_overlay.h"
+#include "hw_compress.h"
 
 #include <deko3d.h>
 #include <switch.h>
@@ -949,7 +950,9 @@ static int text_images(void)
         return !nx.text_broken;
     }
     dkImageLayoutMakerDefaults(&maker, nx.device);
-    maker.flags = DkImageFlags_UsageRender; /* drawn into by the quads, then read as a texture */
+    /* drawn into by the quads, then read as a texture (hw_compress: compressed, no load/store or copy touches it) */
+    maker.flags = khdays_hwc_flags(DkImageFlags_UsageRender, DkImageFlags_HwCompression,
+                                   khdays_switch_settings()->hw_compress, HWC_RENDER_SAMPLED);
     maker.format = DkImageFormat_RGBA8_Unorm;
     maker.dimensions[0] = W * (uint32_t)nx.largest;
     maker.dimensions[1] = H * (uint32_t)nx.largest;

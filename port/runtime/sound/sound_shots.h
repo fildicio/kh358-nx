@@ -12,6 +12,8 @@ extern "C" {
 
 /* `path` (a WAV, FLAC or Ogg file) decoded once and kept: its number, -1 when it cannot be (said once). */
 int khdays_sound_shot_file(const char *path);
+/* The decoded files' bytes and count (the 5-minute memory line's). */
+void khdays_sound_shots_kept(unsigned long long *bytes, unsigned *count);
 
 /* File `file` heard from its start at `volume` (1 the file's own) and `pan` (-1 left, 0 the middle, 1 right): 0 when
  * `file` is no file's. */

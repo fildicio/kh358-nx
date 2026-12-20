@@ -7,6 +7,7 @@
 #include "../../gfx/character_shadow.h"
 #include "../../gfx/mips.h" /* khdays_bc_words: a .kbc's blocks' words */
 #include "kbc_adapt.h"
+#include "kept_bytes.h"
 #include "replacement_vet.h"
 #include "names.h"
 #include "../core/origin.h"
@@ -344,6 +345,19 @@ typedef struct Replacement {
 } Replacement;
 static Replacement *volatile blocks[32];
 static volatile LONG nreplacements;
+/* The bytes of texels the replacements keep (kept_bytes.h), by what they are: only add_alone (under `adding`) writes them;
+ * the 5-minute "mem: consumers:" line reads them (a torn read of a 64-bit counter there is a line, not a decision). */
+static volatile uint64_t kept_total, kept_on_demand, kept_changing;
+static volatile LONG kept_registered;
+
+void khdays_textures_kept(unsigned long long *total, unsigned long long *on_demand, unsigned long long *changing,
+                          unsigned *registered)
+{
+    *total = kept_total;
+    *on_demand = kept_on_demand;
+    *changing = kept_changing;
+    *registered = (unsigned)kept_registered;
+}
 
 /* Which block holds entry `id`. */
 static unsigned long block_of(int id)
@@ -680,6 +694,15 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     e->texture.height = height;
     e->texture.rgba = texels;
     e->texture.info = info;
+    {
+        const uint64_t bytes = khdays_replacement_bytes(width, height, info);
+        kept_total += bytes;
+        kept_registered++;
+        if (changing)
+            kept_changing += bytes;
+        else if (info & KHDAYS_REPLACEMENT_ON_DEMAND)
+            kept_on_demand += bytes;
+    }
     if (changing) {
         InitializeSRWLock(&e->lock);
         e->version = 1;

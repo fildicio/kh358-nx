@@ -632,25 +632,74 @@ static KhdaysRomReader *stream_rom; /* the sound's own reads of the ROM */
  * runs from `top` to `bottom`, and the stream is at `at` in it; FS_ReadFile
  * reads no further than the archive's end), or, if loaded, at `at` in
  * memory. */
-static struct {
+typedef struct StreamFile {
     int in_memory;
     u32 top, bottom, at;
-} stream_file[KHDAYS_STREAM_PLAYERS];
+} StreamFile;
+/* Each prepare's own slot (the feeder's thread reads the file of the prepare it applied while the next prepare
+ * of that player is written): a slot is reused only after STREAM_SLOTS more prepares of the same player. */
+#define STREAM_SLOTS 8
+static StreamFile stream_file[KHDAYS_STREAM_PLAYERS][STREAM_SLOTS];
+static unsigned stream_slot_next[KHDAYS_STREAM_PLAYERS];
 
+/* The sound thread never reads the SD: this runs on the stream feeder's thread (stream_reader.h, async). A read
+ * over 5 ms is logged: the evidence of what the SD costs while the ROM's preload runs beside it. */
 static u32 read_stream(void *context, u32 offset, void *destination, u32 size)
 {
-    const int player = (int)(size_t)context;
-    if (stream_file[player].in_memory) {
-        memcpy(destination, KHDAYS_W(stream_file[player].at + offset), size);
+    const StreamFile *file = (const StreamFile *)context;
+    if (file->in_memory) {
+        memcpy(destination, KHDAYS_W(file->at + offset), size);
         return size;
     } else {
-        const u32 from = stream_file[player].top + stream_file[player].at + offset;
-        const u32 left = from < stream_file[player].bottom ? stream_file[player].bottom - from : 0;
+        const u32 from = file->top + file->at + offset;
+        const u32 left = from < file->bottom ? file->bottom - from : 0;
+        LARGE_INTEGER t0, t1, frequency;
+        static unsigned told;
         if (size > left) {
             size = left;
         }
+        QueryPerformanceCounter(&t0);
         khdays_rom_reader_read(stream_rom, from, destination, size);
+        QueryPerformanceCounter(&t1);
+        QueryPerformanceFrequency(&frequency);
+        if ((t1.QuadPart - t0.QuadPart) * 1000 > 5 * frequency.QuadPart && told < 30) {
+            ++told;
+            khdays_log("sound: a stream's read of %u bytes took %.1f ms (the stream feeder's thread)", size,
+                       (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)frequency.QuadPart);
+        }
         return size;
+    }
+}
+
+static SRWLOCK streams_lock = SRWLOCK_INIT; /* stream_reader's short steps; a leaf: nothing is taken inside it */
+static void streams_take(void *unused)
+{
+    (void)unused;
+    AcquireSRWLockExclusive(&streams_lock);
+}
+static void streams_drop(void *unused)
+{
+    (void)unused;
+    ReleaseSRWLockExclusive(&streams_lock);
+}
+
+static void (*feeder_init)(void);
+void khdays_sound_bridge_set_feeder_init(void (*init)(void))
+{
+    feeder_init = init;
+}
+
+/* The stream feeder: reads the streams' files ahead, off the sound thread. */
+static DWORD WINAPI stream_feeder(LPVOID unused)
+{
+    (void)unused;
+    if (feeder_init != NULL) {
+        feeder_init();
+    }
+    for (;;) {
+        if (!khdays_streams_feed(streams)) {
+            Sleep(1);
+        }
     }
 }
 
@@ -910,6 +959,8 @@ void khdays_sound_stream_prepared(int player, int stream_number, int channels, c
         streams = khdays_streams_new((const int8_t *)KHDAYS_W(KHDAYS_NNS_ADPCM_INDEX_TABLE),
                                      (const int16_t *)KHDAYS_W(KHDAYS_NNS_ADPCM_STEP_TABLE));
         stream_rom = khdays_rom_reader_new();
+        khdays_streams_set_async(streams, streams_take, streams_drop, NULL);
+        CreateThread(NULL, 0, stream_feeder, NULL, 0, NULL);
         if (stream_check < 0) {
             stream_check = getenv("KHDAYS_STREAM_CHECK") != NULL;
         }
@@ -921,11 +972,14 @@ void khdays_sound_stream_prepared(int player, int stream_number, int channels, c
         QueryPerformanceCounter(&delay_prepared[player]);
         InterlockedExchange(&delay_waiting[player], stream_number + 1);
     }
-    stream_file[player].in_memory = in_memory;
-    stream_file[player].top = top;
-    stream_file[player].bottom = bottom;
-    stream_file[player].at = file_at;
-    khdays_streams_prepared(streams, &prepared, (KhdaysStreamFile){(void *)(size_t)player, read_stream});
+    {
+        StreamFile *slot = &stream_file[player][stream_slot_next[player]++ % STREAM_SLOTS];
+        slot->in_memory = in_memory;
+        slot->top = top;
+        slot->bottom = bottom;
+        slot->at = file_at;
+        khdays_streams_prepared(streams, &prepared, (KhdaysStreamFile){slot, read_stream});
+    }
     ReleaseSRWLockExclusive(&lock);
 }
 

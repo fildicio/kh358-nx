@@ -274,6 +274,7 @@ static KhdaysSwitchSettings settings = {
     0,  /* clear_skip: [graphics] clear_skip: 1 the native 3D's per-frame clears (colour targets and depth/stencil) are left out when the values, targets and drawn area equal the last clear's and nothing was drawn since (clear_skip.h); a skipped count is logged every 300 frames; 0: cleared every frame, as before */
     0,  /* render_prio: [graphics] render_prio: 1 the window thread (present and compose) runs at priority 0x2C and every other pinned helper thread (not the sound, music, video or log threads) at 0x3B or lower-priority, so the helpers on cores 1 and 2 cannot starve the present; 0: priorities as the threads were made (thread_prio.h) */
     0,   /* occl_probe: a diagnostic, off in play */
+    0,   /* screens_join: off (the old way) until the black menu panels are explained */
 };
 
 /* models.cpp's models_evict (the runtime does not include switch_sys.h) */
@@ -538,6 +539,7 @@ static const char settings_default_file[] =
     "hw_compress = off      # on: the depth target and the colour targets only drawn and sampled (hd_2d_text's) use the GPU's memory compression (less memory traffic, the same picture); the load/store targets stay plain; ab: same as on (image flags are fixed when made)\n"
     "hd_tex_ram_mb = 96    # how many MB of HD texture texels read from a file (mod PNG/.kbc) the CPU may keep once the GPU holds them, the least recently used freed and read again from the file when drawn again (0-1024; 0: no cap, as before)\n"
     "occl_probe = off      # diagnostic: on: once every 300 frames the HD model draws are queried (samples passed) and the log's occl_probe line says how many were fully hidden; needs gpu3d, hd_graphics\n"
+    "screens_join = off    # on: freed HD-screen picture room is joined and reused (memory fix); off: the old way\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1251,6 +1253,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.shader_harden);
     } else if (strcasecmp(key, "occl_probe") == 0) {
         read_switch(key, value, &settings.occl_probe);
+    } else if (strcasecmp(key, "screens_join") == 0) {
+        read_switch(key, value, &settings.screens_join);
     } else if (strcasecmp(key, "hw_compress") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hw_compress = 2; /* image flags are fixed at creation: ab is on */
@@ -1678,6 +1682,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: clear_skip=%s", settings.clear_skip ? "on" : "off");
         log_present("settings: shader_harden=%s", settings.shader_harden ? "on" : "off");
         log_present("settings: occl_probe=%s", settings.occl_probe ? "on" : "off");
+        log_present("settings: screens_join=%s", settings.screens_join ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",

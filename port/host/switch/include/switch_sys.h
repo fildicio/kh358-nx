@@ -592,6 +592,9 @@ typedef struct {
                              model draw of the native 3D wrapped in a samples-passed query, and the log's `occl_probe:`
                              line says how many drew no sample at all (hidden) and their share of triangles and
                              corners; no other change. 0 (default): off */
+    int screens_join;     /* screens_join (screens_deko3d.cpp release_place): 1: a freed HD-screen picture's room joins its
+                             neighbours and the block's end is taken back (the 20 Dec memory fix); 0 (default, the old
+                             way): freed places kept one by one -- 20 Dec hardware: black menu panels with the fix on */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -2906,6 +2906,7 @@ static uint32_t r2d_frames, r2d_taken, r2d_refused[KHR2D_REF_KINDS];
  * before the ab turn flips), the engine frames that fell back for the compose's own state (the raster's gate counts its
  * own reasons), and the compose submits' GPU ms apart: those that drew an engine and those that did not */
 static int r2d_label;
+static unsigned r2d_mask_last; /* the engines the raster drew in the last submit (bit e) -- queue_died says it */
 static uint32_t r2d_state_fell, r2d_drawn_submit; /* the last submit's drawn engines (read at its wait) */
 static double r2d_ms[2];
 static uint32_t r2d_n[2];
@@ -3631,6 +3632,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 log_present("raster2d: drawn engines %u -> %u at compose %u", last_mask, mask, composes);
             }
             last_mask = mask;
+            r2d_mask_last = mask;
         }
         /* hd_2d_reuse: a PRE_EACH dot whose verdict, 3D bits and first colour match the compose before keeps
          * that compose's pixels (compose2d*.comp.glsl's dots pass sets bit 2, the pixels pass skips it) */
@@ -4877,8 +4879,11 @@ static void queue_died(void)
            the frame's element counts, the raster's own draws */
         char what[128];
         khdays_gl2d_describe(what, sizeof(what));
-        log_present("gpu2d: the faulted compose: the raster path took %s; elements e0 %u, e1 %u; %s",
+        /* last_gl is gl2d's alone: raster2d's own engines are r2d_mask_last (the 21 Dec shop fault read "no engine" here
+         * while the raster had drawn engine 1 in every compose since the last mask line) */
+        log_present("gpu2d: the faulted compose: the gl2d path took %s; raster2d drew engines mask %u (%u quads-draws this submit); elements e0 %u, e1 %u; %s",
                     last_gl == 3u ? "e0 and e1" : last_gl == 1u ? "e0" : last_gl == 2u ? "e1" : "no engine",
+                    r2d_mask_last, (unsigned)r2d_drawn_submit,
                     (unsigned)last_elements[0], (unsigned)last_elements[1], what);
     }
     {

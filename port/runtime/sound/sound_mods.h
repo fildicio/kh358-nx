@@ -55,6 +55,10 @@ void khdays_sound_mods_room(const char *world, int room, const char *folder);
  * shows what it played before. */
 void khdays_sound_mods_sequence(const KhdaysSoundArchive *archive, int arm7_player, int kind, int number, int entry,
                                 u32 command_tag);
+/* The game's thread, outside the bridge's lock, before khdays_sound_mods_sequence / _room: the slow file lookups
+ * (the SD's directory reads), kept for the locked call. */
+void khdays_sound_mods_lookup(const KhdaysSoundArchive *archive, int kind, int number, int entry);
+void khdays_sound_mods_room_scan(const char *world, int room, const char *folder);
 
 /* The game's thread: stream `stream` prepared on stream player
  * `stream_player`, from its sample `start` at `rate`, looping as `loop`

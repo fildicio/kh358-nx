@@ -16,6 +16,7 @@
  * The map itself -- which region is where -- is docs/PLATFORM.md, "Memory". */
 #include "../../runtime/core/game_heap.h"
 #include "../../runtime/core/io.h"
+#include "../../runtime/core/memory_regions.h"
 #include "../../runtime/core/runtime.h"
 #include "../../runtime/core/session_log.h"
 #include "../../runtime/core/window.h"
@@ -106,6 +107,62 @@ static uint32_t mem_reslimit; /* the process's ResourceLimit handle, asked once.
                                * kernel's answer is the process's own limit, not a new reference
                                * to give back. 0 = not (or not yet) answered. */
 
+/* The memory breakdown (idea from sonofskywalker3/khdays-358-android's memory_parts, which reads Linux's
+ * smaps; here newlib's heap and a walk of the address space with svcQueryMemory). The walk is a few hundred
+ * regions at most, so it runs only on the 5-minute line and when the heap's allocated bytes have grown by
+ * MEM_BREAKDOWN_STEP since the last breakdown -- never per frame. memory_regions.c adds the regions up. */
+struct mem_info2 { /* newlib's struct mallinfo2 (size_t fields: no 2 GiB wrap), when libc has the function */
+    size_t arena, ordblks, smblks, hblks, hblkhd, usmblks, fsmblks, uordblks, fordblks, keepcost;
+};
+extern struct mem_info2 khdays_mallinfo2(void) __asm__("mallinfo2") __attribute__((weak));
+typedef struct mem_query { /* libnx's MemoryInfo */
+    uint64_t addr, size;
+    uint32_t type, attr, perm, ipc_refcount, device_refcount, pad;
+} mem_query;
+uint32_t svcQueryMemory(mem_query *info, uint32_t *page_info, uint64_t addr); /* a Result */
+
+#define MEM_BREAKDOWN_STEP (200ull * 1048576ull)
+static unsigned long long mem_breakdown_last; /* the heap's allocated bytes at the last breakdown */
+
+static unsigned long long mem_heap_allocated(unsigned long long *arena)
+{
+    if (khdays_mallinfo2 != NULL) {
+        const struct mem_info2 i2 = khdays_mallinfo2();
+        *arena = i2.arena;
+        return i2.uordblks;
+    }
+    const struct mallinfo mi = mallinfo(); /* int bytes: shown as unsigned, good to 4 GiB */
+    *arena = (unsigned)mi.arena;
+    return (unsigned)mi.uordblks;
+}
+
+static void mem_breakdown(const char *when)
+{
+    KhdaysMemoryRegions sum;
+    khdays_memory_regions_begin(&sum);
+    uint64_t addr = 0;
+    for (unsigned guard = 0; guard < 4096u; guard++) { /* the address space is a few hundred regions */
+        mem_query q;
+        uint32_t page = 0;
+        if (svcQueryMemory(&q, &page, addr) != 0u) {
+            break;
+        }
+        khdays_memory_regions_add(&sum, q.type, q.perm, q.size, q.device_refcount);
+        const uint64_t next = q.addr + q.size;
+        if (q.size == 0u || next <= addr) { /* the last region ends at the top: the sum wraps to 0 */
+            break;
+        }
+        addr = next;
+    }
+    unsigned long long arena = 0;
+    const unsigned long long allocated = mem_heap_allocated(&arena);
+    char line[320];
+    khdays_memory_regions_format(&sum, line, sizeof(line));
+    log_present("mem: %s: breakdown: newlib allocated %.1f MB of arena %.1f MB; regions: %s", when,
+                allocated / MEM_MB, arena / MEM_MB, line);
+    mem_breakdown_last = allocated;
+}
+
 void khdays_mem_report(const char *when)
 {
     const int applet = appletGetAppletType();
@@ -181,6 +238,7 @@ void khdays_mem_report(const char *when)
  * (onescreen_switch.c), the boot's own line comes from khdays_memory_map below. */
 #define MEM_REPORT_TICKS (5ull * 60ull * 19200000ull)
 static uint64_t mem_report_next;
+static void mem_growth_check(uint64_t now);
 
 void khdays_mem_tick(void)
 {
@@ -189,11 +247,31 @@ void khdays_mem_tick(void)
         mem_report_next = now + MEM_REPORT_TICKS;
         return;
     }
+    mem_growth_check(now);
     if (now < mem_report_next) {
         return;
     }
     mem_report_next = now + MEM_REPORT_TICKS;
     khdays_mem_report("5 min");
+    mem_breakdown("5 min");
+}
+
+/* Between the 5-minute lines: every 10 s look at the heap's allocated bytes (mallinfo walks the heap, so
+ * not per frame) and log a breakdown when they are MEM_BREAKDOWN_STEP over the last one. Called with the
+ * 5-minute tick, from the frame. */
+#define MEM_GROWTH_TICKS (10ull * 19200000ull)
+static uint64_t mem_growth_next;
+
+static void mem_growth_check(uint64_t now)
+{
+    if (now < mem_growth_next) {
+        return;
+    }
+    mem_growth_next = now + MEM_GROWTH_TICKS;
+    unsigned long long arena = 0;
+    if (khdays_memory_regions_grown(mem_heap_allocated(&arena), mem_breakdown_last, MEM_BREAKDOWN_STEP)) {
+        mem_breakdown("grown 200 MB");
+    }
 }
 
 #define GRANULE 0x10000u

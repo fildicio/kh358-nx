@@ -39,8 +39,9 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 a;     /* bg mask, sprite memory mask, the palette's first word in the description, the windows' bits */
     uvec4 b;     /* WININ, WINOUT, WIN0X, WIN1X */
     uvec4 wy[3]; /* the windows' line bits: window 0's six words, then window 1's */
-    uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none);
-                  * y, z: the description's and the HD buffer's words the reads stay under; w: the BLEND word (the 3D's marker) */
+    uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none; bit 25: a blend frame,
+                  * blend_tail runs for the first thing that shows -- bit 24 then says KDF_FINE too);
+                  * y, z: the description's and the HD buffer's words the reads stay under; w: the BLEND word (the 3D's marker, blend_tail) */
     uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer */
     uvec4 e[3];  /* the areas in the block: [k] the word offset, [6 + k] the word size, k = description, layers, sprites,
                   * layers' ext. palettes, sprites' ext. palettes, the 3D layer's words (raster2d_draw.h's KhR2dAreas) */
@@ -56,6 +57,8 @@ uint fold_fx;  /* the effect word its layer has here */
 bool marker_hit; /* the 3D layer's marker met where the 3D shows (STEP 6: resolve_3d) */
 uint marker_a3;  /* the 3D's alpha there, 1..31 */
 uint g_mask;     /* the window mask of the dot, for the record last shaded */
+uint place_x, place_y; /* the output place inside the DS dot being walked (0 .. scale - 1) */
+bool place_dep;  /* a record read by its place (an element with k == 0) was reached inside its box: the dot's places can differ */
 
 uint fx; /* the effect word that applies to this fragment's layer under its window mask, else 0 */
 
@@ -115,14 +118,24 @@ uint mem_word(bool obj, uint a)
     return area_word(1u, a >> 2);
 }
 
-/* kd_brighten / kd_darken on a channel of full value `top' */
+/* kd_brighten / kd_darken (5-bit channels: `top' 31) or kd_brighten8 / kd_darken8 (`top' 255) on a whole colour: each channel's result is
+ * ORed in at its shift as the compose does, so an EVY past 16 carries into the channel above (a brighten past `top', a darken below 0
+ * wraps the unsigned value); the channels are taken from the word after (raster2d_draw.c's lift_acc, line for line) */
+uint lift1(uint v, uint top, uint evy, bool up)
+{
+    return up ? v + (((top - v) * evy) >> 4u) : v - ((v * evy) >> 4u);
+}
+
+uvec3 liftv(uvec3 v, uint top, uint evy, bool up)
+{
+    const uint bits = top == 31u ? 5u : 8u;
+    const uint acc = lift1(v.x, top, evy, up) | (lift1(v.y, top, evy, up) << bits) | (lift1(v.z, top, evy, up) << (2u * bits));
+    return uvec3(acc & top, (acc >> bits) & top, (acc >> (2u * bits)) & top);
+}
+
 uvec3 lift(uvec3 v, uint top)
 {
-    const uint evy = (fx >> 16) & 31u;
-    if (((fx >> 8) & 3u) == 2u) {
-        return v + (((uvec3(top) - v) * evy) >> 4u);
-    }
-    return v - ((v * evy) >> 4u);
+    return liftv(v, top, (fx >> 16) & 31u, ((fx >> 8) & 3u) == 2u);
 }
 
 /* the colour's 8-bit channels as the output, brightened with the effect's own arithmetic (kd_compose: 5 bits then kd_fine,
@@ -200,7 +213,29 @@ bool element_piece(uint flags)
         return false;
     }
     const uint slot = desc_word(rec);
-    const uint t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + uint(rel.y) * k * desc_word(rec + 6u) + uint(rel.x) * k);
+    uint t;
+    if (k == 0u) {
+        /* kd_element_texel's own nearest read at the output place: the place test, u = (fx - ex) * iw / ew (raster2d_draw.c's
+         * shade_element line for line) */
+        const uint iw = desc_word(rec + 6u), ih = desc_word(rec + 7u);
+        const float ex = uintBitsToFloat(desc_word(rec + 1u)), ey = uintBitsToFloat(desc_word(rec + 2u));
+        const float ew = uintBitsToFloat(desc_word(rec + 3u)), eh = uintBitsToFloat(desc_word(rec + 4u));
+        const float sc = float(R.d.x);
+        const ivec2 dot = origin + loc;
+        const float pfx = float(dot.x) + (float(place_x) + 0.5) / sc;
+        const float pfy = float(dot.y) + (float(place_y) + 0.5) / sc;
+        place_dep = true;
+        if (pfx < ex || pfy < ey || pfx >= ex + ew || pfy >= ey + eh || iw == 0u || ih == 0u) {
+            return false;
+        }
+        uint u = uint((pfx - ex) * float(iw) / ew);
+        uint v = uint((pfy - ey) * float(ih) / eh);
+        u = u < iw ? u : iw - 1u;
+        v = v < ih ? v : ih - 1u;
+        t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + v * iw + u);
+    } else {
+        t = hd_texel(hd_word(desc_word(rec + 5u) * 4u) + uint(rel.y) * k * desc_word(rec + 6u) + uint(rel.x) * k);
+    }
     const bool sprites = (flags & 8u) != 0u;
     if ((slot & 8u) != 0u) {
         if (!sprites) { /* a layer's slot: the alpha blends over the layer's own colour and shows what is under it */
@@ -425,12 +460,12 @@ uvec3 blend8(uvec3 a, uvec3 b, uint eva, uint evb)
 
 uvec3 brighten8(uvec3 a, uint evy)
 {
-    return a + (((uvec3(255u) - a) * evy) >> 4u);
+    return liftv(a, 255u, evy, true);
 }
 
 uvec3 darken8(uvec3 a, uint evy)
 {
-    return a - ((a * evy) >> 4u);
+    return liftv(a, 255u, evy, false);
 }
 
 void resolve_3d(ivec2 dot, uint lbase, uint kk)
@@ -493,12 +528,75 @@ void resolve_3d(ivec2 dot, uint lbase, uint kk)
     res_a8 = 1u + (f * 254u + 127u) / 255u;
 }
 
-void main()
+/* whether the record whose flags word is `flags' is a semi-transparent sprites' element (KES_SEMI_SHIFT 4 of its slot word) */
+bool record_is_semi(uint flags)
 {
-    const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
-    const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
-    const uint first = lists._m0[R.d.y + cell * 2u];
-    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
+    const uint e = (flags >> 9) & 0xfffu;
+    if (((flags >> 4) & 3u) != 3u || (flags & 8u) == 0u || e == 0xfffu) {
+        return false;
+    }
+    return ((desc_word(R.a.z + 256u + e * 8u) >> 4u) & 1u) != 0u;
+}
+
+/* kd_compose's blend (kd_blend on 5 bits, kd_blend8 with KDF_FINE) of the first thing that shows (the record at list position `kk', the
+ * colour `plain' as it was shaded) with the second, on a plain engine: taken when the window lets the effects show (mask bit 5) and the
+ * first is a semi-transparent sprites' element, or BLDCNT's effect is 1 and its layer a first target -- and the next record of another
+ * layer (the sprites are one) that shows, else the backdrop (layer 5), is a second target. raster2d_draw.c's blend_tail line for line. */
+vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
+{
+    const uint first_idx = lists._m0[lbase + kk];
+    const uint layer0 = layer_of(first_idx);
+    const uint mask = g_mask, blendw = R.c.w, effect = (blendw >> 16u) & 3u;
+    if ((mask & 32u) == 0u) {
+        return plain;
+    }
+    if (!record_is_semi(lists._m0[first_idx * 4u + 3u]) && !(effect == 1u && ((blendw >> layer0) & 1u) != 0u)) {
+        return plain;
+    }
+    bool found = false;
+    uint l1 = 5u, k = kk;
+    uvec3 c1 = uvec3(0u);
+    while (k > 0u) {
+        --k;
+        const uint idx = lists._m0[lbase + k];
+        if (layer_of(idx) == layer0) {
+            continue;
+        }
+        if (eval_record(idx, dot, true)) {
+            found = true;
+            l1 = layer_of(idx);
+            c1 = out_rgb;
+            break;
+        }
+    }
+    if (!found) {
+        const uint bd = desc_word(2u) & 0x7fffu;
+        for (uint c = 0u; c < 3u; ++c) {
+            const uint c5 = (bd >> (c * 5u)) & 31u;
+            c1[c] = (c5 << 3u) | (c5 >> 2u);
+        }
+    }
+    if (((blendw >> 8u) & (1u << l1)) == 0u) {
+        return plain;
+    }
+    if (!eval_record(first_idx, dot, true)) {
+        return plain;
+    }
+    const uvec3 c0 = out_rgb;
+    const uint coef = desc_word(5u), eva = coef & 31u, evb = (coef >> 8u) & 31u;
+    uvec3 rgb;
+    if (((R.c.x >> 24u) & 1u) != 0u) {
+        rgb = blend8(c0, c1, eva, evb);
+    } else {
+        const uvec3 v = min(((c0 >> 3u) * eva + (c1 >> 3u) * evb) >> 4u, uvec3(31u));
+        rgb = (v << 3u) | (v >> 2u);
+    }
+    return vec4(vec3(rgb) / 255.0, 1.0 / 255.0);
+}
+
+/* the colour of the DS dot `dot' at the place (place_x, place_y): the walk of its cell's list */
+vec4 walk_dot(ivec2 dot, uint first, uint count)
+{
     vec4 colour = vec4(0.0);
     raw_mode = false;
     /* the front-most record first: the first that shows a texel is what the last quad drawn would have left */
@@ -523,14 +621,42 @@ void main()
                 colour = vec4(vec3(res_rgb) / 255.0, float(res_a8) / 255.0);
             } else {
                 colour = vec4(vec3(out_rgb) / 255.0, 1.0 / 255.0);
+                if (((R.c.x >> 25u) & 1u) != 0u) { /* a blend frame: the first thing with the second (blend_tail) */
+                    colour = blend_tail(dot, R.d.y + first, k - 1u, colour);
+                }
             }
             break;
         }
     }
+    return colour;
+}
+
+void main()
+{
+    const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
+    const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
+    const uint first = lists._m0[R.d.y + cell * 2u];
+    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
     const int scale = int(R.d.x);
+    place_x = 0u;
+    place_y = 0u;
+    place_dep = false;
+    const vec4 colour = walk_dot(dot, first, count);
+    if (!place_dep) {
+        /* nothing in the walk reads the place: every output pixel of the dot is this colour */
+        for (int fy = 0; fy < scale; ++fy) {
+            for (int fx2 = 0; fx2 < scale; ++fx2) {
+                imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
+            }
+        }
+        return;
+    }
+    /* an element read by its place: the dot walked once a place (the compose composes each output pixel at its own place) */
     for (int fy = 0; fy < scale; ++fy) {
         for (int fx2 = 0; fx2 < scale; ++fx2) {
-            imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
+            place_x = uint(fx2);
+            place_y = uint(fy);
+            imageStore(out_image, dot * scale + ivec2(fx2, fy), walk_dot(dot, first, count));
         }
     }
 }

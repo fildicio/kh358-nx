@@ -13,6 +13,8 @@ void log_present(const char *format, ...);
 #include <string.h>
 #include <switch.h>
 
+#include "thread_prio.h"
+
 static PadState pad;
 
 /* The clocks khdays_switch_sys_fast_clocks raised, with their rates before, for the exit. */
@@ -613,6 +615,23 @@ int khdays_switch_sys_pin(int core, const char *who)
     log_present("cores: %s on core %d, asked %d: 0x%x, now on %d", who, before, core, rc, after);
     if (R_SUCCEEDED(rc)) {
         remember_pinned(who, core);
+    }
+    {
+        /* render_prio: the window thread (present + compose) first, the helpers no better than 0x3B (thread_prio.h);
+         * the priority each thread ends with is logged, render_prio or not (the table of who runs ahead of whom) */
+        s32 prio = 0;
+        if (R_SUCCEEDED(svcGetThreadPriority(&prio, CUR_THREAD_HANDLE))) {
+            if (khdays_switch_settings()->render_prio) {
+                const int target = kh_thread_prio_target(who, (int)prio);
+                if (target != (int)prio) {
+                    const Result prc = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)target);
+                    log_present("priority: %s from 0x%x to 0x%x (render_prio): 0x%x", who, (unsigned)prio,
+                                (unsigned)target, prc);
+                    return R_SUCCEEDED(rc) ? after : -1;
+                }
+            }
+            log_present("priority: %s at 0x%x", who, (unsigned)prio);
+        }
     }
     return R_SUCCEEDED(rc) ? after : -1;
 }

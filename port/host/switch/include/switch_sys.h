@@ -585,6 +585,9 @@ typedef struct {
     int hd_tex_ram_mb;    /* hd_tex_ram_mb (textures.c): the CPU bytes the HD replacement textures read from a file
                              (mod PNG / .kbc) may keep once the GPU has them; the least recently used are freed
                              and read again from their file when wanted. 96 (default); 0 = no cap */
+    int shader_harden; /* [graphics] shader_harden: 1 every .dksh is checked (sizes inside the module, a valid shader of the stage), each shader of a code block made with room for it starts on DK_SHADER_CODE_ALIGNMENT with DK_SHADER_CODE_UNUSABLE_SIZE reserved after it, and the shader cache is invalidated once before a block's first use; 0: as before */
+    int clear_skip; /* [graphics] clear_skip: 1 the native 3D's per-frame clears (colour targets and depth/stencil) are left out when the values, targets and drawn area equal the last clear's and nothing was drawn since (clear_skip.h); a skipped count is logged every 300 frames; 0: cleared every frame, as before */
+    int render_prio; /* [graphics] render_prio: 1 the window thread (present and compose) runs at priority 0x2C and every other pinned helper thread (not the sound, music, video or log threads) at 0x3B or lower-priority, so the helpers on cores 1 and 2 cannot starve the present; 0: priorities as the threads were made (thread_prio.h) */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

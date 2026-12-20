@@ -638,25 +638,21 @@ void main()
     const uint first = lists._m0[R.d.y + cell * 2u];
     const uint count = lists._m0[R.d.y + cell * 2u + 1u];
     const int scale = int(R.d.x);
-    place_x = 0u;
-    place_y = 0u;
-    place_dep = false;
-    const vec4 colour = walk_dot(dot, first, count);
-    if (!place_dep) {
-        /* nothing in the walk reads the place: every output pixel of the dot is this colour */
-        for (int fy = 0; fy < scale; ++fy) {
-            for (int fx2 = 0; fx2 < scale; ++fx2) {
-                imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
-            }
-        }
-        return;
-    }
-    /* an element read by its place: the dot walked once a place (the compose composes each output pixel at its own place) */
-    for (int fy = 0; fy < scale; ++fy) {
-        for (int fx2 = 0; fx2 < scale; ++fx2) {
+    /* 20 Dec, hardware: two call sites of walk_dot (one of them two loops deep) faulted the GPU on the first frame,
+     * step 6's single walk did not. ONE call site, ONE flat loop over the places: the dot is walked at place 0;
+     * if nothing read the place, its colour fills every place and the loop ends; else each place is walked. */
+    const int places = scale * scale;
+    bool same = false;
+    vec4 colour = vec4(0.0);
+    for (int p = 0; p < places; ++p) {
+        const int fx2 = p % scale, fy = p / scale;
+        if (!same) {
             place_x = uint(fx2);
             place_y = uint(fy);
-            imageStore(out_image, dot * scale + ivec2(fx2, fy), walk_dot(dot, first, count));
+            place_dep = false;
+            colour = walk_dot(dot, first, count);
+            same = p == 0 && !place_dep; /* nothing in the walk reads the place: every output pixel is this colour */
         }
+        imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
     }
 }

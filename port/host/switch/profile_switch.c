@@ -268,6 +268,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_pool_smart: a full HD block emptied and refilled by id order every sync, until the Switch tries the smart one */
     0,   /* hd_pool_lru: a full HD block emptied whole, until the Switch tries evicting the least recently drawn */
     1,   /* models_evict: HD models not drawn for 30 s freed (the map was never erased: 2.4 GB in 22 minutes) */
+    0,   /* hw_compress: render targets plain until the Switch measures the compression */
 };
 
 /* models.cpp's models_evict (the runtime does not include switch_sys.h) */
@@ -529,6 +530,7 @@ static const char settings_default_file[] =
     "hd_pool_smart = off   # on (HDPOOLSMART): a full HD block places what the frame draws first and is emptied only when a drawn picture has no room, not every sync (15 Dec: 200 ms of copying a frame, the character and HUD text missing); off: as before\n"
     "hd_pool_lru = off     # on (HDPOOLLRU): a full HD block evicts only the least recently drawn pictures (never one drawn this or the last frame) until the drawn ones fit, not everything (a 700-780 ms frame, 8 times in 4 minutes); emptying all stays the last resort; off: as before\n"
     "models_evict = on      # off: HD models are kept for the whole session; on: one not drawn for 30 s (a room: 2 min) is freed, oldest first, while more than 32 are loaded (reloaded as on first use if needed again)\n"
+    "hw_compress = off      # on: the depth target and the colour targets only drawn and sampled (hd_2d_text's) use the GPU's memory compression (less memory traffic, the same picture); the load/store targets stay plain; ab: same as on (image flags are fixed when made)\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1229,6 +1231,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_pool_lru);
     } else if (strcasecmp(key, "models_evict") == 0) {
         read_switch(key, value, &settings.models_evict);
+    } else if (strcasecmp(key, "hw_compress") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.hw_compress = 2; /* image flags are fixed at creation: ab is on */
+        } else {
+            read_switch(key, value, &settings.hw_compress);
+        }
     } else if (strcasecmp(key, "pic_quads") == 0) { /* PICQUADS */
         if (strcasecmp(value, "ab") == 0) {
             settings.pic_quads = 2;
@@ -1615,6 +1623,8 @@ void khdays_switch_settings_load(void)
         log_present("settings: hd_pool_smart=%s", settings.hd_pool_smart ? "on" : "off");
         log_present("settings: hd_pool_lru=%s", settings.hd_pool_lru ? "on" : "off");
         log_present("settings: models_evict=%s", settings.models_evict ? "on" : "off");
+        log_present("settings: hw_compress=%s", settings.hw_compress == 2 ? "ab (on: flags are fixed at creation)"
+                                                : settings.hw_compress ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",

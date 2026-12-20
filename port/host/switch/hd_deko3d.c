@@ -61,6 +61,15 @@ static struct {
 } hd;
 
 static uint32_t *places, *versions, *drawn, *fills, room;
+/* hd_pool_lru: per placed picture its words (texels + summary; 0: not placed), the holes evicted pictures left,
+ * and which pictures were evicted (not refilled until drawn again) */
+static uint32_t *spans;
+static uint8_t *evicted;
+static KhdaysHdHoles holes;
+static int lru_on(void)
+{
+    return khdays_switch_settings()->hd_pool_lru != 0;
+}
 static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16), 8 BC1 and
                          9 BC3 blocks (hd_bc), 3-7 why it stays RGBA8 (the log's line), 0 not placed yet */
 
@@ -406,7 +415,8 @@ static int missing(uint32_t id, uint32_t entries)
         return 0;
     }
     r = khdays_textures_replacement((int)id);
-    return r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0 && (!on_demand(r) || drawn[id] == hd.now);
+    return r != NULL && r->rgba != NULL && r->width > 0 && r->height > 0 && (!on_demand(r) || drawn[id] == hd.now) &&
+           (!evicted[id] || drawn[id] == hd.now); /* hd_pool_lru: an evicted one only when drawn again */
 }
 
 /* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
@@ -459,12 +469,18 @@ static uint64_t place_wanted(uint32_t entries)
                 fmts[id] = 7;
             }
             const uint32_t n = words_of(id, r) + summary_words(id, r); /* gpu2d_empty: its summary after it */
-            if ((uint64_t)hd.end + n > hd.words) {
+            unsigned hole_at = 0u;
+            if (lru_on() && khdays_hd_holes_take(&holes, n, &hole_at)) {
+                places[id] = hole_at; /* hd_pool_lru: the room an evicted picture left */
+            } else if ((uint64_t)hd.end + n > hd.words) {
                 left += n;
                 continue;
+            } else {
+                places[id] = hd.end;
+                hd.end += n;
             }
-            places[id] = hd.end;
-            hd.end += n;
+            spans[id] = n;
+            evicted[id] = 0;
             ++hd.layout;
             fill(id, r);
             write_entry(id);
@@ -481,13 +497,48 @@ static void forget_all(uint32_t entries)
     ++hd.layout;
     for (uint32_t id = 0; id < entries; ++id) {
         places[id] = NOWHERE;
+        spans[id] = 0u;
+        evicted[id] = 0;
         write_entry(id);
     }
+    khdays_hd_holes_reset(&holes);
     hd.end = first_end();
     table()[TABLE * 4u] = WHITE;
     if (empty_on()) {
         memset(table() + EMPTY_SUMS, 0, TABLE * 4u); /* every id's, past the replacements known too */
     }
+}
+
+/* hd_pool_lru: evicts the least recently drawn pictures (never one drawn this or the last frame) until `need`
+ * words are free in total. Returns how many; adds to the sync's totals. */
+static unsigned evict_lru(uint32_t entries, uint64_t need, uint64_t *words_out, unsigned *oldest_out)
+{
+    unsigned long long freed = 0u;
+    unsigned oldest = 0u, n;
+    unsigned *ids = (unsigned *)malloc((entries ? entries : 1u) * sizeof(unsigned));
+    if (ids == NULL) {
+        return 0u;
+    }
+    n = khdays_hd_lru_pick(drawn, spans, entries, hd.now, need, ids, entries, &freed, &oldest);
+    for (unsigned i = 0; i < n; ++i) {
+        const uint32_t id = ids[i];
+        const uint32_t at = places[id], len = spans[id];
+        places[id] = NOWHERE;
+        write_entry(id); /* the entry first (the overlap guard waits for a draw still reading it) */
+        spans[id] = 0u;
+        evicted[id] = 1;
+        khdays_hd_holes_release(&holes, at, len, &hd.end);
+    }
+    if (n != 0u) {
+        ++hd.changes;
+        ++hd.layout;
+        *words_out += freed;
+        if (oldest > *oldest_out) {
+            *oldest_out = oldest;
+        }
+    }
+    free(ids);
+    return n;
 }
 
 static int make_block(uint32_t words)
@@ -601,7 +652,10 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         drawn = (uint32_t *)realloc(drawn, n * sizeof(uint32_t));
         fills = (uint32_t *)realloc(fills, n * sizeof(uint32_t));
         fmts = (uint8_t *)realloc(fmts, n * sizeof(uint8_t));
-        if (places == NULL || versions == NULL || drawn == NULL || fills == NULL || fmts == NULL) {
+        spans = (uint32_t *)realloc(spans, n * sizeof(uint32_t));
+        evicted = (uint8_t *)realloc(evicted, n * sizeof(uint8_t));
+        if (places == NULL || versions == NULL || drawn == NULL || fills == NULL || fmts == NULL || spans == NULL ||
+            evicted == NULL) {
             hd.state = -1;
             log_present("hd: no memory for the replacement graphics' places");
             return 0;
@@ -614,6 +668,8 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         drawn[id] = 0;
         fills[id] = 0;
         fmts[id] = 1;
+        spans[id] = 0u;
+        evicted[id] = 0;
         write_entry(id);
     }
     hd.known = entries;
@@ -663,7 +719,49 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         forget_all(entries);
         left = place_wanted(entries);
     }
-    if (left > 0) {
+    int lru_done = 0;
+    if (left > 0 && lru_on()) {
+        /* hd_pool_lru: the drawn pictures first; for those with no room the least recently drawn are evicted, a
+         * few at a time, not the whole block. Fragmentation can leave a picture without a hole big enough: after
+         * LRU_ROUNDS the old emptying is the last resort. */
+        enum { LRU_ROUNDS = 8 };
+        static unsigned lru_events, lru_lines, lru_fallbacks;
+        uint64_t freed = 0, need;
+        unsigned oldest = 0, evictions = 0;
+        place_only_drawn = 1;
+        need = place_wanted(entries);
+        place_only_drawn = 0;
+        for (int round = 0; need > 0 && round < LRU_ROUNDS; ++round) {
+            const unsigned n = evict_lru(entries, need, &freed, &oldest);
+            if (n == 0u) {
+                break;
+            }
+            evictions += n;
+            place_only_drawn = 1;
+            need = place_wanted(entries);
+            place_only_drawn = 0;
+        }
+        if (evictions != 0u) {
+            ++lru_events;
+            if (lru_lines < 24u && (lru_events <= 8u || lru_events % 50u == 0u)) {
+                ++lru_lines;
+                log_present("hd: evicted %u pictures (%.1f MB), oldest drawn %u frames ago", evictions,
+                            (double)freed * 4.0 / 1048576.0, oldest);
+            }
+        }
+        if (need == 0) {
+            place_wanted(entries); /* what is kept: only into the room that is left, nothing evicted for it */
+            left = 0;
+            lru_done = 1;
+        } else {
+            ++lru_fallbacks;
+            if (lru_fallbacks <= 8u || lru_fallbacks % 50u == 0u) {
+                log_present("hd: eviction could not make room (%u drawn pictures short, #%u): emptying the pool",
+                            drawn_unplaced(entries), lru_fallbacks);
+            }
+        }
+    }
+    if (left > 0 && !lru_done) {
         static KhdaysHdPool smart_state;
         static unsigned pool_syncs, pool_empties, pool_skips, pool_lines;
         const int smart = khdays_switch_settings()->hd_pool_smart != 0;

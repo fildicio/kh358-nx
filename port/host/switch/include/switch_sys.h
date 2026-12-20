@@ -568,6 +568,10 @@ typedef struct {
                              no room (and not again for 30 syncs when that failed), not every sync for a picture
                              nothing draws (15 Dec: 200 ms of copying a frame, pictures with no room); the same
                              pictures, only the order and the number of refills change; 0 off (default), 1 on */
+    int hd_pool_lru;      /* HDPOOLLRU (hd_deko3d.c, hd_pool.h): a full HD block evicts only the least recently drawn
+                             pictures (never one drawn this or the last frame) until the drawn ones fit, instead of
+                             emptying and refilling everything (700-780 ms frames); emptying stays the last resort;
+                             0 off (default), 1 on */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

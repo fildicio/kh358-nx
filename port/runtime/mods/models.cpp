@@ -12,6 +12,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#ifdef KHDAYS_SWITCH
+#include <malloc.h> // mallinfo (khdays_models_log_maps)
+#endif
 #include "../../host/switch/slow_watch.h" // absent_note's gate (pure C)
 
 #include "kh2_corridors.h"
@@ -382,6 +385,7 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
 }
 
 extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: the log the SD keeps */
+void khdays_models_log_maps(const char *why); /* defined after placed_models: the maps' sizes at a model load */
 
 // gpu_skinning's tally (gpu_skinning on or validate): why mesh draws stay on the CPU and what the
 // request made of the rest, two lines in the logs every 300 model draws (gpu_gate_draw). A mesh draw is
@@ -2158,8 +2162,10 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                 std::fprintf(stderr, "models: %s drawn%s\n", name, loaded ? ", replaced" : "");
             }
         }
-        if (!importing)
+        if (!importing) {
             it = models.emplace(key, std::move(loaded)).first;
+            khdays_models_log_maps("model");
+        }
     }
     active = it != models.end() ? it->second.get() : nullptr;
     if (lit && active != nullptr && active->room)
@@ -2556,6 +2562,7 @@ bool khdays_models_offline_pose(const char *file, unsigned offset, const std::ve
                 }
             }
         it = models.emplace(key, std::move(loaded)).first;
+        khdays_models_log_maps("offline-pose");
     }
     Model *m = it->second.get();
     if (m == nullptr || nodes.size() != m->node_rest_inverse.size())
@@ -2602,10 +2609,33 @@ Model *placed(const char *path)
             std::fprintf(stderr, "models: %s drawn at its place (%zu meshes)\n", path, model->meshes.size());
         }
         it = placed_models.emplace(path, std::move(model)).first;
+        khdays_models_log_maps("placed");
     }
     return it->second.get();
 }
 } // namespace
+
+// Growth proof (20 Dec: free memory fell 1085 -> 641 MB in 26 min): at each model load (a scene or room change)
+// the entries in `models` and `placed_models` and malloc's bytes in use. At most one line a 5 s, so a room's
+// burst of loads says it once.
+void khdays_models_log_maps(const char *why)
+{
+    static std::chrono::steady_clock::time_point last;
+    static bool said = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (said && now - last < std::chrono::seconds(5))
+        return;
+    said = true;
+    last = now;
+#ifdef KHDAYS_SWITCH
+    const struct mallinfo info = mallinfo();
+    khdays_log("models: maps after a %s load: %zu models, %zu placed_models, malloc in use %.1f MB", why,
+               models.size(), placed_models.size(), static_cast<double>(info.uordblks) / 1048576.0);
+#else
+    khdays_log("models: maps after a %s load: %zu models, %zu placed_models, malloc in use n/a (host)", why,
+               models.size(), placed_models.size());
+#endif
+}
 
 extern "C" int khdays_models_placed_bounds(const char *path, float low[3], float high[3])
 {

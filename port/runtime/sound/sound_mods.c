@@ -18,7 +18,13 @@
 /* The decoded files kept, at most (a few minutes of stereo music is tens of
  * MB): past it, the least recently used that nothing plays are let go, and
  * decoded again if they are wanted again. */
+#ifdef KHDAYS_SWITCH
+/* 20 Dec hardware: the newlib heap grew to its limit (3.2 GB process) over a 31-minute session; the Switch keeps a
+ * smaller share of decoded sounds (a file let go is decoded again when wanted: the decoder's queue, a moment). */
+#define KEPT_BYTES (192u * 1024 * 1024)
+#else
 #define KEPT_BYTES (384u * 1024 * 1024)
+#endif
 
 /* --- The files, by identifier ---------------------------------------------------------- */
 
@@ -128,6 +134,24 @@ static void keep_within_budget(void)
         khdays_replacement_free(&oldest->file);
         oldest->state = LET_GO;
     }
+}
+
+/* For the 5-minute "mem: consumers:" line (any thread; a list that only grows, entries never freed): the decoded files
+ * kept now, how many, and how many entries there are. */
+void khdays_sound_mods_kept(unsigned long long *bytes, unsigned *ready, unsigned *total)
+{
+    unsigned long long b = 0;
+    unsigned r = 0, t = 0;
+    for (const Entry *e = entries; e != NULL; e = e->next) {
+        ++t;
+        if (e->state == READY) {
+            ++r;
+            b += e->file.frames * (u64)e->file.channels * sizeof(int16_t);
+        }
+    }
+    *bytes = b;
+    *ready = r;
+    *total = t;
 }
 
 static int trace;

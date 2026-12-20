@@ -71,7 +71,15 @@ void *virtmemAddReservation(void *mem, size_t size);
 void log_present(const char *format, ...); /* present_deko3d.cpp's queue, as window_switch.c asks */
 unsigned long long khdays_rom_reads(unsigned long long *bytes);            /* runtime/core/rom.cpp */
 void khdays_rom_file_cache_bytes(unsigned long long *used, unsigned long long *cap); /* rom.cpp */
-unsigned long long khdays_present_pools_bytes(void);                       /* present_deko3d.cpp */
+unsigned long long khdays_present_pools_bytes(void);
+/* The 5-minute line's other consumers: each counted where it is kept (never walked per frame). */
+void khdays_textures_kept(unsigned long long *total, unsigned long long *on_demand, unsigned long long *changing,
+                          unsigned *registered);
+void khdays_sound_mods_kept(unsigned long long *bytes, unsigned *ready, unsigned *total);
+void khdays_sound_shots_kept(unsigned long long *bytes, unsigned *count);
+unsigned long long khdays_unpack_cache_bytes(void);
+void khdays_models_kept(unsigned long long *mesh_bytes, unsigned long long *entries, unsigned long long *real,
+                        unsigned long long *tables);                       /* present_deko3d.cpp */
 /* The window's own numbers (the definitions are at this file's end, after the window is known). */
 static double mem_window_mb(void);
 static void mem_window_kind(char *out, size_t size);
@@ -152,6 +160,21 @@ void khdays_mem_report(const char *when)
                 "rom read %.1f MB, gpu pools %.1f MB",
                 when, mem_window_mb(), window_kind, cache_used / MEM_MB,
                 cache_cap / MEM_MB, rom_bytes / MEM_MB, khdays_present_pools_bytes() / MEM_MB);
+    {
+        unsigned long long tex = 0, tex_demand = 0, tex_changing = 0, snd = 0, shots = 0, mesh = 0, map_n = 0, real = 0,
+                           tables = 0;
+        unsigned tex_n = 0, snd_ready = 0, snd_all = 0, shots_n = 0;
+        khdays_textures_kept(&tex, &tex_demand, &tex_changing, &tex_n);
+        khdays_sound_mods_kept(&snd, &snd_ready, &snd_all);
+        khdays_sound_shots_kept(&shots, &shots_n);
+        khdays_models_kept(&mesh, &map_n, &real, &tables);
+        log_present("mem: %s: consumers2: replacement texels %.1f MB in %u (3D on-demand %.1f MB, changing %.1f MB), "
+                    "sound mods %.1f MB in %u of %u files, sound shots %.1f MB in %u, "
+                    "models %llu held of %llu map entries %.1f MB, game-object tables %llu entries, unpack_cache %.1f MB",
+                    when, tex / MEM_MB, tex_n, tex_demand / MEM_MB, tex_changing / MEM_MB, snd / MEM_MB, snd_ready,
+                    snd_all, shots / MEM_MB, shots_n, real, map_n, mesh / MEM_MB, tables,
+                    khdays_unpack_cache_bytes() / MEM_MB);
+    }
 }
 
 /* The 5-minute tick (19.2 MHz system ticks), counted from the first call: the frame asks

@@ -9,6 +9,7 @@
 #include "../core/phases.h"
 #include "../core/split.h"
 
+#include <atomic>
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -1977,10 +1978,47 @@ void forget_gone(u32 now)
 // only keyed by the mesh's address, forgotten below; the arena's bytes are never reused). What points at a model --
 // the KH2 actors and the weapon holders -- is dropped with it. A model needed again is not in the map: draw_begin
 // loads it exactly as on its first use. Looked over every ten seconds.
+// What the game's thread's model tables hold, for the 5-minute "mem: consumers:" line (the present thread reads it;
+// the tables are only walked here, every ten seconds, on the game's thread -- never per frame, never from the reader).
+struct ModelStats {
+    std::atomic<unsigned long long> mesh_bytes{0}, entries{0}, real{0}, actors{0}, holders{0}, lately{0},
+        grounds{0}, states{0}, node_results{0};
+};
+ModelStats model_stats;
+
+void publish_model_stats(u32 now)
+{
+    constexpr u32 kEvery = 600; // vblanks
+    static u32 looked = 0;
+    if (now - looked < kEvery)
+        return;
+    looked = now;
+    unsigned long long bytes = 0, real = 0;
+    const auto count = [&](const Model &m) {
+        for (const Mesh &mesh : m.meshes)
+            bytes += mesh.vertices.size() * sizeof(mesh.vertices[0]) + mesh.indices.size() * sizeof(mesh.indices[0]);
+        bytes += m.joints.size() * sizeof(Joint);
+        ++real;
+    };
+    for (const auto &entry : models)
+        if (entry.second != nullptr)
+            count(*entry.second);
+    model_stats.mesh_bytes = bytes;
+    model_stats.real = real;
+    model_stats.entries = models.size();
+    model_stats.actors = kh2_actors.size();
+    model_stats.holders = holders.size();
+    model_stats.lately = drawn_lately.size();
+    model_stats.grounds = grounds.size();
+    model_stats.states = actor_states.size();
+    model_stats.node_results = node_results.size();
+}
+
 void evict_unused(u32 now)
 {
     constexpr u32 kEvery = 600; // vblanks
     static u32 looked = 0;
+    publish_model_stats(now);
     if (now - looked < kEvery)
         return;
 #ifdef KHDAYS_SWITCH
@@ -2035,6 +2073,18 @@ void evict_unused(u32 now)
 } // namespace khdays::model_parts
 
 using namespace khdays::model_parts;
+
+// The 5-minute memory line's (memory_switch.c): the numbers the game's thread last published.
+extern "C" void khdays_models_kept(unsigned long long *mesh_bytes, unsigned long long *entries, unsigned long long *real,
+                                   unsigned long long *tables)
+{
+    *mesh_bytes = model_stats.mesh_bytes;
+    *entries = model_stats.entries;
+    *real = model_stats.real;
+    // the maps keyed by the game's objects (kh2 actors, holders, last draws, grounds, actor states, node results)
+    *tables = model_stats.actors + model_stats.holders + model_stats.lately + model_stats.grounds +
+              model_stats.states + model_stats.node_results;
+}
 
 extern "C" void khdays_walk_model_draw(unsigned model_resource); /* runtime/input/walk.h */
 extern "C" void khdays_walk_model_draw_end(void);

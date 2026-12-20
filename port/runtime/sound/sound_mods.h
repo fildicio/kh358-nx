@@ -17,6 +17,9 @@
  * nothing here does anything. */
 int khdays_sound_mods_present(void);
 
+/* The decoded files kept now (bytes, how many) and the entries known: the 5-minute memory line's. */
+void khdays_sound_mods_kept(unsigned long long *bytes, unsigned *ready, unsigned *total);
+
 /* KHDAYS_TRACE_SOUND: each replacement as it starts and ends. */
 void khdays_sound_mods_trace(int on);
 

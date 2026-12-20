@@ -7,6 +7,7 @@
 #endif
 
 #include "g3d.h"
+#include "g3d_ledger.h"
 #include "../runtime/core/phases.h"
 #include "character_shadow.h"
 
@@ -1880,6 +1881,10 @@ static List *free_list(void)
  * it goes into the next list at once, which comes to the same picture. */
 static uint32_t swaps;
 static uint32_t third_drops;
+/* g3d_ledger.h: what each swap closed, the swap numbers of the closed lists, the counters of the list being built */
+static G3dLedger ledger;
+static G3dLedgerLive ledger_live;
+static uint32_t closed_swap[2];
 /* BLACKDIAG: the mod models' latest draws by name (what each recorded, what it left out) */
 #define MODEL_NOTES 12
 static struct { char name[40]; int meshes, left_out, polys; uint32_t at; } model_notes[MODEL_NOTES];
@@ -2001,12 +2006,26 @@ static void swap_buffers(uint32_t params)
         }
     }
     into_drawing_order(l);
+    {
+        int32_t game = 0, mods = 0;
+        for (int32_t i = 0; i < original_pre; ++i) {
+            if (l->pre[i].flags & (KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED)) {
+                ++mods;
+            } else {
+                ++game;
+            }
+        }
+        g3d_ledger_swap(&ledger, &ledger_live, swaps, game, mods, l->flushes);
+    }
     if (nclosed == 2) {
         missing(MISSING_THIRD_LIST, "a third SwapBuffers before a VBlank showed the first: the oldest is dropped");
         ++third_drops;
+        g3d_ledger_dropped(&ledger, closed_swap[0]);
         closed[0] = closed[1];
+        closed_swap[0] = closed_swap[1];
         nclosed = 1;
     }
+    closed_swap[nclosed] = swaps;
     closed[nclosed++] = l;
     building = free_list();
     clear_list(building);
@@ -2038,12 +2057,42 @@ int khdays_g3d_build_slot(void)
 int khdays_g3d_vblank(void)
 {
     if (nclosed == 0) {
+        ++ledger.vblanks_empty;
         return 0;
     }
     shown = closed[0];
+    g3d_ledger_shown(&ledger, closed_swap[0]);
     closed[0] = closed[1];
+    closed_swap[0] = closed_swap[1];
     --nclosed;
     return 1;
+}
+
+/* g3d_ledger.h's: the model path's counters (models.cpp), and the last swaps as a line of text */
+void khdays_g3d_ledger_draw(int claimed)
+{
+    ++ledger_live.draws;
+    ledger_live.claimed += claimed != 0;
+}
+
+void khdays_g3d_ledger_shape(int eaten, int depth)
+{
+    if (eaten) {
+        ++ledger_live.eaten;
+    } else {
+        ++ledger_live.passed;
+    }
+    if (depth > ledger_live.depth) {
+        ledger_live.depth = depth;
+    }
+}
+
+int khdays_g3d_ledger_text(char *out, size_t room, unsigned count, uint32_t *vblanks_empty)
+{
+    if (vblanks_empty != NULL) {
+        *vblanks_empty = ledger.vblanks_empty;
+    }
+    return g3d_ledger_format(&ledger, swaps, count, out, room);
 }
 
 const KhdaysG3dList *khdays_g3d_shown(void)

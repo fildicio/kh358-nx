@@ -264,6 +264,14 @@ int khdays_g3d_swap_pending(void);
 /* How many times a third SwapBuffers before a VBlank dropped the oldest closed list (blackdiag's line). */
 uint32_t khdays_g3d_third_drops(void);
 
+/* g3d_ledger.h: the model path's counters for the list being built (a model draw begun and whether a mod claimed it;
+ * a shape list the mod path ate or left to the game, with the draw nesting), and the last `count` swaps as one line
+ * (polygons of the game and of the mods, flushes, eaten/passed shape lists, whether dropped or shown); the notes
+ * written, and the VBlanks that found no list waiting. */
+void khdays_g3d_ledger_draw(int claimed);
+void khdays_g3d_ledger_shape(int eaten, int depth);
+int khdays_g3d_ledger_text(char *out, size_t room, unsigned count, uint32_t *vblanks_empty);
+
 /* blackdiag's: the polygons recorded so far in the list being built; a mod model's draw (name, meshes, meshes left
  * out past the view, polygons it recorded); the latest draws' notes as text (the count). */
 int khdays_g3d_pre_count(void);

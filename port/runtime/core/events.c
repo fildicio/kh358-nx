@@ -242,9 +242,11 @@ void khdays_events_update(void)
                                            (khdays_onescreen_states() & (1u << KHDAYS_ST_MEM_ONESCREEN)) != 0u,
                                            khdays_display_engine_alternating(), (IO16(0x304) & 0x8000) != 0,
                                            fs_drop, late, KHDAYS_ROXAS_ONLY_MAX_RUN);
-            if (was != (int)switch_roxas_only.engaged) {
+            static unsigned long long roxas_log_at;
+            if (was != (int)switch_roxas_only.engaged && (roxas_log_at == 0u || vblank_count - roxas_log_at >= 60u)) {
+                roxas_log_at = vblank_count ? vblank_count : 1u;
                 log_present("mem_roxas_only: %s (Sora's VBlanks not captured, Roxas's not dropped for load; "
-                            "swaps seen %d)", switch_roxas_only.engaged ? "engaged" : "disengaged",
+                            "swaps seen %d of 8, scene+state: mem_onescreen engaged)", switch_roxas_only.engaged ? "engaged" : "disengaged",
                             khdays_display_engine_alternating());
             }
             if (!take && khdays_switch_mem_roxas_only() != 0) {

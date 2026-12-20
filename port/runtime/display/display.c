@@ -1856,10 +1856,10 @@ void khdays_display_note_swap(void)
     engine_upper = a_upper;
 }
 
-/* engine A swapped screens in the last 8 VBlanks */
+/* how many of the last 8 VBlanks engine A swapped screens in */
 int khdays_display_engine_alternating(void)
 {
-    return engine_swaps != 0u;
+    return (int)engine_swaps;
 }
 
 void khdays_display_vblank(u32 frame)

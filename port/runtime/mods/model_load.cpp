@@ -26,6 +26,7 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 #include <pthread.h>
 extern "C" int khdays_switch_sys_pin(int core, const char *who);
+extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
 extern "C" void khdays_switch_sys_raise(int steps, const char *who);
 #endif
 

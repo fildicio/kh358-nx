@@ -35,6 +35,7 @@ extern "C" int khdays_switch_decode_ahead_setting(void); /* profile_switch.c: 0 
 
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_sys_pin(int core, const char *who);        /* switch_sys.c */
+extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
 extern "C" void khdays_switch_sys_raise(int steps, const char *who);      /* switch_sys.c */
 extern "C" void log_present(const char *format, ...); /* host/switch's present thread's line to the SD (C linkage: a C++ declaration would not link) */
 #endif

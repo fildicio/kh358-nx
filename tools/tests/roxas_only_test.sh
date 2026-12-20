@@ -12,8 +12,9 @@ build() { cc -O2 -std=c11 -Wall -Wextra -I "$root/port/host/switch" $2 -o "$out/
 build test ""
 build sab1 -DROXAS_ONLY_SABOTAGE_ROXAS
 build sab2 -DROXAS_ONLY_SABOTAGE_NOCAP
+build sab3 -DROXAS_ONLY_SABOTAGE_LOOSE
 "$out/test" || fail "the plain build FAILED (it must PASS)"
-for s in sab1 sab2; do
+for s in sab1 sab2 sab3; do
     "$out/$s" 2>/dev/null && fail "the $s build PASSED (the test must catch it)"
 done
 h="$root/port/host/switch/include/switch_sys.h"

@@ -23,6 +23,9 @@
 extern "C" {
 #endif
 
+#define KHDAYS_ROXAS_ONLY_ENTER_SWAPS 6 /* of the last 8 VBlanks, to engage */
+#define KHDAYS_ROXAS_ONLY_STAY_SWAPS 3  /* ... to stay engaged */
+
 typedef struct KhdaysRoxasOnly {
     unsigned sora_dropped; /* Sora's pictures not captured */
     unsigned roxas_kept;   /* Roxas's pictures taken that frame_skip would have dropped */
@@ -31,12 +34,20 @@ typedef struct KhdaysRoxasOnly {
 } KhdaysRoxasOnly;
 
 /* 1: this step's picture is dropped. `fs_drop`: frame_skip's answer; `late`: the step came over a frame
- * late; `roxas_turn`: engine A is on the upper screen (POWCNT1 bit 15); `alternating`: engine A swapped
- * screens in the last 8 VBlanks; `engaged`: mem_onescreen shows the sequence. */
-static inline int khdays_roxas_only_step(KhdaysRoxasOnly *s, int lever, int engaged, int alternating,
+ * late; `roxas_turn`: engine A is on the upper screen (POWCNT1 bit 15); `swaps`: how many of the last 8 VBlanks engine A
+ * swapped screens in; `engaged`: mem_onescreen shows the sequence. */
+static inline int khdays_roxas_only_step(KhdaysRoxasOnly *s, int lever, int engaged, int swaps,
                                          int roxas_turn, int fs_drop, int late, unsigned max_run)
 {
-    const int active = lever && engaged && alternating;
+    /* Fail safe: the memories swap engine A on (nearly) every VBlank; an ordinary cutscene whose 3D
+     * lands on both screens now and then swaps rarely. Engage only on a near-every-VBlank swap rate, keep
+     * on a looser one (the game skips a swap now and then); when unsure, draw normally. */
+#ifdef ROXAS_ONLY_SABOTAGE_LOOSE
+    const int enter = 1, stay = 1; /* any swap at all engages: an ordinary cutscene is caught */
+#else
+    const int enter = KHDAYS_ROXAS_ONLY_ENTER_SWAPS, stay = KHDAYS_ROXAS_ONLY_STAY_SWAPS;
+#endif
+    const int active = lever && engaged && swaps >= (s->engaged ? stay : enter);
     s->engaged = (unsigned)active;
     if (!active) {
         s->sora_run = 0;

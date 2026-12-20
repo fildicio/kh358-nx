@@ -20,6 +20,16 @@ typedef struct KhdaysStreamFile {
     uint32_t (*read)(void *context, uint32_t offset, void *destination, uint32_t size);
 } KhdaysStreamFile;
 
+typedef struct KhdaysStreams KhdaysStreams;
+
+/* Async mode, for the sound thread (real time): the file is read by khdays_streams_feed, called in a loop from a
+ * thread of its own, never by khdays_streams_sample, which then only returns what the feeder has made ahead (0 when
+ * it has not: the channel reads its ring). `lock` guards the streams' shared state; it is held only for short
+ * steps, never over a read of the file, and is not the caller's own lock. Without this call everything is made on
+ * demand by khdays_streams_sample, as the offline tools and tests want. */
+void khdays_streams_set_async(KhdaysStreams *streams, void (*lock)(void *), void (*unlock)(void *),
+                              void *context);
+
 /* What PrepareStrm (0x0201ce18) has set up when it returns TRUE. */
 typedef struct KhdaysStreamPrepared {
     int player;                                /* the stream player, 0-3 */
@@ -32,7 +42,6 @@ typedef struct KhdaysStreamPrepared {
     int mono;                                  /* a channel past the file's is silent, not a copy of the first */
 } KhdaysStreamPrepared;
 
-typedef struct KhdaysStreams KhdaysStreams;
 
 /* The streams, with NitroSystem's IMA-ADPCM tables as the game has them
  * (cAdpcmIndexTable: 16 entries; cAdpcmStepSizeTable: 89). */
@@ -52,6 +61,10 @@ int khdays_streams_sample(void *streams, int handle, uint64_t index, int32_t *sa
  * PCM8, 2 PCM16), for comparing with the ring; 0 if the handle is no longer
  * bound. */
 uint32_t khdays_streams_ring_address(const KhdaysStreams *streams, int handle, uint64_t index, int *unit);
+
+/* The feeder's one step: makes one step for a stream that has fewer samples ahead than it should, the file read
+ * outside the lock. Returns 1 if it made one (call again), 0 if there was nothing to do (sleep a millisecond). */
+int khdays_streams_feed(KhdaysStreams *streams);
 
 /* The stream player (0-3) a channel's handle is from, and which of the
  * stream's channels it plays. */

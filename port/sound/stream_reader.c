@@ -17,6 +17,8 @@ enum { FORMAT_PCM8, FORMAT_PCM16, FORMAT_ADPCM }; /* the file's (StrmFormat) */
 #define WINDOW (1u << 18)
 /* How much each step makes: a quarter of the ring, as each load does. */
 #define STEP_BYTES 512u
+/* Async: how many samples the feeder keeps made beyond the highest a channel has asked for (~0.5 s at 32 kHz). */
+#define FEED_AHEAD 16384u
 /* A handle: the player (2 bits), the channel (4), the prepare it is from
  * (24) -- below 1 << 30, which the waves' handles have (runtime/sound/sound_mods.h). */
 #define GENERATION_MASK 0xffffffu
@@ -29,8 +31,14 @@ typedef struct AdpcmState {
 typedef struct Stream {
     int active;
     unsigned generation; /* one more at each prepare: a channel bound before is not this stream's */
-    KhdaysStreamPrepared prepared;
+    KhdaysStreamPrepared prepared; /* the decode's copy (the feeder's, or the caller's when not async) */
     KhdaysStreamFile file;
+    KhdaysStreamPrepared pub;      /* what bind and the ring's address read (under the lock) */
+    KhdaysStreamPrepared pend;     /* async: a prepare the feeder has not applied yet */
+    KhdaysStreamFile pend_file;
+    int has_pend;
+    unsigned feed_generation; /* async: the generation the decode state is of */
+    uint64_t wanted;          /* async: one past the highest index a channel asked for */
     /* The file's header (NNSSndStrmData, offsets from the file's start). */
     int format;                  /* +0x18 */
     int loop;                    /* +0x19 */
@@ -62,7 +70,25 @@ struct KhdaysStreams {
     Stream stream[KHDAYS_STREAM_PLAYERS];
     int8_t index_table[16];
     int16_t step_table[89];
+    int async;
+    void (*lock)(void *);
+    void (*unlock)(void *);
+    void *lock_context;
 };
+
+static void take(const KhdaysStreams *streams)
+{
+    if (streams->lock != NULL) {
+        streams->lock(streams->lock_context);
+    }
+}
+
+static void drop(const KhdaysStreams *streams)
+{
+    if (streams->unlock != NULL) {
+        streams->unlock(streams->lock_context);
+    }
+}
 
 static void *grow(uint8_t **buffer, uint32_t *size, uint32_t need)
 {
@@ -91,17 +117,10 @@ KhdaysStreams *khdays_streams_new(const int8_t *index_table, const int16_t *step
 
 /* PrepareStrm's own steps for the state (the first sample, the dirty start
  * of IMA-ADPCM inside a block), with the header's fields. */
-void khdays_streams_prepared(KhdaysStreams *streams, const KhdaysStreamPrepared *prepared, KhdaysStreamFile file)
+/* The decode state of a prepare: the player's, which only the thread that makes the steps touches. */
+static void apply_prepared(Stream *s, const KhdaysStreamPrepared *prepared, KhdaysStreamFile file)
 {
-    Stream *s;
     const uint8_t *h = prepared->header;
-    if (prepared->player < 0 || prepared->player >= KHDAYS_STREAM_PLAYERS || prepared->channels < 1 ||
-        prepared->channels > KHDAYS_STREAM_CHANNELS) {
-        return;
-    }
-    s = &streams->stream[prepared->player];
-    s->active = 1;
-    ++s->generation;
     s->prepared = *prepared;
     s->file = file;
     s->format = h[0x18];
@@ -118,8 +137,23 @@ void khdays_streams_prepared(KhdaysStreams *streams, const KhdaysStreamPrepared 
     s->dirty = s->cur_sample != 0 && s->format == FORMAT_ADPCM;
     s->finished = s->blocks == 0 || s->block_samples == 0;
     memset(s->adpcm, 0, sizeof(s->adpcm));
-    s->unit = s->format == FORMAT_PCM8 ? 1 : 2;
+}
+
+void khdays_streams_prepared(KhdaysStreams *streams, const KhdaysStreamPrepared *prepared, KhdaysStreamFile file)
+{
+    Stream *s;
+    if (prepared->player < 0 || prepared->player >= KHDAYS_STREAM_PLAYERS || prepared->channels < 1 ||
+        prepared->channels > KHDAYS_STREAM_CHANNELS) {
+        return;
+    }
+    s = &streams->stream[prepared->player];
+    take(streams);
+    s->active = 1;
+    ++s->generation;
+    s->pub = *prepared;
+    s->unit = prepared->header[0x18] == FORMAT_PCM8 ? 1 : 2;
     s->made = 0;
+    s->wanted = 0;
     for (int ch = 0; ch < prepared->channels; ++ch) {
         if (s->window[ch] == NULL) {
             s->window[ch] = malloc(WINDOW * 2);
@@ -130,6 +164,22 @@ void khdays_streams_prepared(KhdaysStreams *streams, const KhdaysStreamPrepared 
             }
         }
     }
+    if (streams->async) {
+        s->pend = *prepared; /* the feeder applies it: the caller never waits on the file */
+        s->pend_file = file;
+        s->has_pend = 1;
+    } else {
+        apply_prepared(s, prepared, file);
+    }
+    drop(streams);
+}
+
+void khdays_streams_set_async(KhdaysStreams *streams, void (*lock)(void *), void (*unlock)(void *), void *context)
+{
+    streams->lock = lock;
+    streams->unlock = unlock;
+    streams->lock_context = context;
+    streams->async = 1;
 }
 
 /* DecodeAdpcm (MakeWaveData's): NitroSystem's IMA-ADPCM, its sample kept
@@ -313,24 +363,41 @@ static int decode_handle(int handle, int *player, int *index, unsigned *generati
 int khdays_streams_bind(void *context, int channel, uint32_t sad, uint32_t len, int format)
 {
     KhdaysStreams *streams = context;
-    for (int p = 0; p < KHDAYS_STREAM_PLAYERS; ++p) {
+    int found = -1;
+    take(streams);
+    for (int p = 0; p < KHDAYS_STREAM_PLAYERS && found < 0; ++p) {
         const Stream *s = &streams->stream[p];
-        if (!s->active || format != (s->unit == 1 ? 0 : 1) || len * 4 != s->prepared.ring_bytes) {
+        if (!s->active || format != (s->unit == 1 ? 0 : 1) || len * 4 != s->pub.ring_bytes) {
             continue;
         }
-        for (int i = 0; i < s->prepared.channels; ++i) {
-            if (s->prepared.channel[i] == channel && s->prepared.ring + (uint32_t)i * s->prepared.ring_bytes == sad) {
-                return p | i << 2 | (int)((s->generation & GENERATION_MASK) << 6);
+        for (int i = 0; i < s->pub.channels; ++i) {
+            if (s->pub.channel[i] == channel && s->pub.ring + (uint32_t)i * s->pub.ring_bytes == sad) {
+                found = p | i << 2 | (int)((s->generation & GENERATION_MASK) << 6);
+                break;
             }
         }
     }
-    return -1;
+    drop(streams);
+    return found;
+}
+
+/* Stores a made step in the window (the lock held). */
+static void store_step(Stream *s)
+{
+    const uint32_t step_samples = STEP_BYTES / s->unit;
+    for (int ch = 0; ch < s->pub.channels; ++ch) {
+        for (uint32_t i = 0; i < step_samples; ++i) {
+            const uint32_t slot = (uint32_t)((s->made + i) % WINDOW);
+            memcpy(s->window[ch] + slot * s->unit, s->step[ch] + i * s->unit, s->unit);
+        }
+    }
+    s->made += step_samples;
 }
 
 int khdays_streams_sample(void *context, int handle, uint64_t index, int32_t *sample)
 {
     KhdaysStreams *streams = context;
-    int player, channel;
+    int player, channel, ok = 0;
     unsigned generation;
     Stream *s;
     const uint8_t *at;
@@ -338,26 +405,66 @@ int khdays_streams_sample(void *context, int handle, uint64_t index, int32_t *sa
         return 0;
     }
     s = &streams->stream[player];
+    take(streams);
     if (!s->active || (s->generation & GENERATION_MASK) != generation) {
-        return 0;
+        goto done;
     }
-    while (index >= s->made) {
-        const uint32_t step_samples = STEP_BYTES / s->unit;
-        make_step(streams, s, STEP_BYTES);
-        for (int ch = 0; ch < s->prepared.channels; ++ch) {
-            for (uint32_t i = 0; i < step_samples; ++i) {
-                const uint32_t slot = (uint32_t)((s->made + i) % WINDOW);
-                memcpy(s->window[ch] + slot * s->unit, s->step[ch] + i * s->unit, s->unit);
-            }
+    if (index >= s->wanted) {
+        s->wanted = index + 1;
+    }
+    if (streams->async) {
+        /* a prepare the feeder has not applied yet: `made` and the window are still the old stream's */
+        if (s->has_pend || s->feed_generation != s->generation || index >= s->made) {
+            goto done; /* the feeder is not there yet: the channel reads its ring, as when it falls behind */
         }
-        s->made += step_samples;
+    } else {
+        while (index >= s->made) {
+            make_step(streams, s, STEP_BYTES);
+            store_step(s);
+        }
     }
     if (index + WINDOW < s->made) {
-        return 0; /* further back than it keeps: the channel reads its ring */
+        goto done; /* further back than it keeps: the channel reads its ring */
     }
     at = s->window[channel] + (uint32_t)(index % WINDOW) * s->unit;
     *sample = s->unit == 1 ? (int32_t)(int8_t)at[0] * 256 : (int32_t)(int16_t)(at[0] | at[1] << 8);
-    return 1;
+    ok = 1;
+done:
+    drop(streams);
+    return ok;
+}
+
+int khdays_streams_feed(KhdaysStreams *streams)
+{
+    for (int p = 0; p < KHDAYS_STREAM_PLAYERS; ++p) {
+        Stream *s = &streams->stream[p];
+        unsigned generation;
+        take(streams);
+        if (s->has_pend) {
+            KhdaysStreamPrepared prepared = s->pend;
+            const KhdaysStreamFile file = s->pend_file;
+            s->has_pend = 0;
+            generation = s->generation;
+            drop(streams);
+            apply_prepared(s, &prepared, file); /* only this thread touches the decode state */
+            take(streams);
+            s->feed_generation = generation;
+        }
+        if (!s->active || s->has_pend || s->feed_generation != s->generation || s->made >= s->wanted + FEED_AHEAD) {
+            drop(streams);
+            continue;
+        }
+        generation = s->generation;
+        drop(streams);
+        make_step(streams, s, STEP_BYTES); /* the file's reads: nobody waits on them */
+        take(streams);
+        if (s->generation == generation && !s->has_pend) {
+            store_step(s);
+        }
+        drop(streams);
+        return 1;
+    }
+    return 0;
 }
 
 uint32_t khdays_streams_ring_address(const KhdaysStreams *streams, int handle, uint64_t index, int *unit)
@@ -365,17 +472,19 @@ uint32_t khdays_streams_ring_address(const KhdaysStreams *streams, int handle, u
     int player, channel;
     unsigned generation;
     const Stream *s;
-    uint32_t ring_samples;
+    uint32_t ring_samples, at = 0;
     if (!decode_handle(handle, &player, &channel, &generation)) {
         return 0;
     }
     s = &streams->stream[player];
-    if (!s->active || (s->generation & GENERATION_MASK) != generation) {
-        return 0;
+    take(streams);
+    if (s->active && (s->generation & GENERATION_MASK) == generation) {
+        ring_samples = s->pub.ring_bytes / s->unit;
+        *unit = (int)s->unit;
+        at = s->pub.ring + (uint32_t)channel * s->pub.ring_bytes + (uint32_t)(index % ring_samples) * s->unit;
     }
-    ring_samples = s->prepared.ring_bytes / s->unit;
-    *unit = (int)s->unit;
-    return s->prepared.ring + (uint32_t)channel * s->prepared.ring_bytes + (uint32_t)(index % ring_samples) * s->unit;
+    drop(streams);
+    return at;
 }
 
 uint32_t khdays_streams_ring_samples(const KhdaysStreams *streams, int handle)
@@ -383,14 +492,17 @@ uint32_t khdays_streams_ring_samples(const KhdaysStreams *streams, int handle)
     int player, channel;
     unsigned generation;
     const Stream *s;
+    uint32_t samples = 0;
     if (!decode_handle(handle, &player, &channel, &generation)) {
         return 0;
     }
     s = &streams->stream[player];
-    if (!s->active || (s->generation & GENERATION_MASK) != generation) {
-        return 0;
+    take(streams);
+    if (s->active && (s->generation & GENERATION_MASK) == generation) {
+        samples = s->pub.ring_bytes / s->unit;
     }
-    return s->prepared.ring_bytes / s->unit;
+    drop(streams);
+    return samples;
 }
 
 int khdays_streams_handle_player(int handle)

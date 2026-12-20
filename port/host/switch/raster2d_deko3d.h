@@ -9,17 +9,25 @@
 
 #include "raster2d_draw.h"
 
-/* Records, into `cmdbuf', the clear of `image' (the engine's picture at `scale') and the one draw of its quads, when the
- * gate (khdays_r2d_build) takes the frame: returns 1 (the image is complete, a Full barrier recorded, no render target
- * left bound), or 0 with nothing recorded and the fall back counted under its reason. `inputs' are the compose's own
- * five storage extents for this engine (desc with its palette, layers' memory, sprites' memory, their extended
- * palettes): bound to the fragment stage's slots 0-4. `bg' / `obj' are the CPU mirrors of inputs[1] / inputs[2]
- * (bg_bytes / obj_bytes long, HD maps included). */
-int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[5],
-                                const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                                const DkImage *image, uint32_t scale);
+/* Records, into `cmdbuf', the one compute pass that writes every pixel of the engine's picture (`image' is nx.out[engine] at
+ * `scale', reached through the compose's image descriptors: its set must be bound), when the gate (khdays_r2d_build) takes
+ * the frame: returns 1 (the image is complete, a Full barrier recorded), or 0 with nothing recorded and the fall back counted under its reason.
+ * `block' is the compose's whole `fixed' block (bound as ONE storage buffer, slot 0), `areas' where this engine's description, layers',
+ * sprites' and extended-palette memories sit in it (khdays_r2d_areas puts their word offsets and sizes in the shader's page);
+ * `hd_ext' the HD buffer the elements' images sit in (khdays_hd_nx_buffer, slot 1; 2 is the records and their cell lists).
+ * `bg' / `obj' are the CPU mirrors of the layers' / sprites' memory (bg_bytes / obj_bytes long, HD maps included); `hd' the CPU
+ * view of hd_ext (hd_ext.size bytes, NULL when none): the gate refuses an element whose image is packed or outside it. */
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
+                                const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes,
+                                const uint8_t *obj, size_t obj_bytes, const uint32_t *hd, const DkImage *image, uint32_t scale);
 
 /* The window's counters (the 300-frame line): engine frames drawn, and those that fell back, per reason. Reset by reading. */
 void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS]);
+/* The "engine" fall backs by cause (a frame counts once under each cause it has). Reset by reading. */
+void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS]);
+
+/* The "elements" / "effect" / "hd" fall backs by what is wrong with their elements (KhR2dElementCause; a frame counts once under
+ * each cause it has). Reset by reading. */
+void khdays_raster2d_element_causes(uint32_t causes[KHR2D_XC_KINDS]);
 
 #endif

@@ -132,6 +132,7 @@ static void music_feed_thread_init(void)
 void khdays_sound_output_open(void)
 {
     khdays_music_stream_set_thread_init(music_feed_thread_init);
+    khdays_sound_bridge_set_feeder_init(music_feed_thread_init); /* the music streams' file reads: off the sound thread */
     /* the device is opened by khdays_host_sound_start's thread */
 }
 

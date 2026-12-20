@@ -17,6 +17,9 @@ int khdays_sound_bridge_start(void);
  * for the game that ended dropped; then, the static module loaded again,
  * started anew. The PC's output goes on. */
 void khdays_sound_bridge_stop(void);
+
+/* A function run first on the stream feeder's thread (the Switch pins it); set before the first stream. */
+void khdays_sound_bridge_set_feeder_init(void (*init)(void));
 void khdays_sound_bridge_restart(void);
 
 /* The game's thread: a word the ARM9 sent on the sound's tag. The driver is

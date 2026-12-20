@@ -304,7 +304,7 @@ set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.
     native3d.frag native3d_z.frag native3d_tex.frag native3d_tex_z.frag native3d_fast.frag native3d_fast_z.frag native3d_floor.frag native3d_floor_z.frag native3d_notex.frag native3d_notex_z.frag native3d_ds.frag native3d_ds_z.frag native3d_early_z.frag native3d_hd.vert native3d_hd.frag native3d_hd_early.frag native3d_hd_plain.frag native3d_hd_plain_early.frag native3d_ds_slim.frag native3d_ds_slim_early.frag native3d_ds_lean.frag native3d_ds_lean_early.frag native3d_ds_lean_rr.frag native3d_ds_lean_rr_early.frag native3d_ds_lean_cc.frag native3d_ds_lean_cc_early.frag native3d_ds_decode.comp native3d_rear.vert native3d_rear.frag native3d_hd_hw.vert native3d_hd_hw.frag native3d_hd_hw_early.frag
     quads2d.vert quads2d.frag quads2d_fix.comp quads2d_band_clear.comp
     raster2d_probe.vert raster2d_probe.frag
-    raster2d.vert raster2d.frag
+    raster2d.comp
     picquad.vert picquad.frag
     picquads.vert picquads.frag picquads_bright.comp
     gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag

@@ -43,6 +43,7 @@
 #include "raster2d_deko3d.h" /* RASTER2D (settings.ini raster2d): the single-target 2D raster */
 #include "pic_fast.h"      /* PIC2: the ab line's just-ran label (its truth, tested in pic_fast_test.c) */
 #include "compose2d_comp_dksh.h"
+#include "raster2d_comp_dksh.h"
 #include "compose2d_tex_comp_dksh.h"
 #include "compose2d_noel_comp_dksh.h"
 #include "compose2d_noel_tex_comp_dksh.h"
@@ -1083,6 +1084,10 @@ static int open_nx(void)
                                                         ((const uint32_t *)compose2d_split_empty_comp_dksh)[4]))[5];
             scratch = e0 > scratch ? e0 : scratch;
         }
+    }
+    { /* raster2d's compute pass runs on this queue too (its own code block; the scratch is this queue's) */
+        const uint32_t r2 = ((const uint32_t *)(raster2d_comp_dksh + ((const uint32_t *)raster2d_comp_dksh)[4]))[5];
+        scratch = r2 > scratch ? r2 : scratch;
     }
     nx.device = khdays_present_device();
     if (nx.device == NULL) {
@@ -3591,17 +3596,22 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     continue;
                 }
                 {
-                    const DkBufExtents r2_in[5] = {
-                        {fixed_gpu + AT_DESC + (DkGpuAddr)e * DESC_ROOM, desc_bytes[e]},
-                        {fixed_gpu + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG)},
-                        {fixed_gpu + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ)},
-                        {fixed_gpu + nx.area_at[b ? BBGEXT : ABGEXT], area_bytes(b ? BBGEXT : ABGEXT)},
-                        {fixed_gpu + nx.area_at[b ? BOBJEXT : AOBJEXT], area_bytes(b ? BOBJEXT : AOBJEXT)},
+                    /* ONE binding of the whole block, the areas as word offsets (raster2d_draw.h's KhR2dAreas) */
+                    const DkBufExtents r2_block = {fixed_gpu, nx.fixed_bytes};
+                    const KhR2dAreas r2_areas = {
+                        {AT_DESC + e * DESC_ROOM, nx.area_at[b ? BBG : ABG], nx.area_at[b ? BOBJ : AOBJ],
+                         nx.area_at[b ? BBGEXT : ABGEXT], nx.area_at[b ? BOBJEXT : AOBJEXT], AT_LAYER3D},
+                        {desc_bytes[e], area_bytes(b ? BBG : ABG), area_bytes(b ? BOBJ : AOBJ), area_bytes(b ? BBGEXT : ABGEXT),
+                         area_bytes(b ? BOBJEXT : AOBJEXT), e == 0 ? SCREEN_BYTES : 0u}, /* engine A's layer3d (source3d 1), B has none */
                     };
                     if (khdays_raster2d_draw_engine(nx.device, nx.cmdbuf, e,
-                                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_in,
+                                                    (const uint32_t *)(fixed + AT_DESC + (size_t)e * DESC_ROOM), r2_block,
+                                                    &r2_areas, hd,
                                                     fixed + nx.area_at[b ? BBG : ABG], area_bytes(b ? BBG : ABG),
                                                     fixed + nx.area_at[b ? BOBJ : AOBJ], area_bytes(b ? BOBJ : AOBJ),
+                                                    khdays_hd_nx_block() != NULL
+                                                        ? (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block())
+                                                        : NULL,
                                                     &nx.out[e], (uint32_t)scale)) {
                         r2_done[e] = 1;
                         gl_done[e] = 1;
@@ -3610,6 +3620,17 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                     }
                 }
             }
+        }
+        {
+            /* the fault map's other half (17 Dec, the shop's page fault): when the raster's engines change */
+            static unsigned last_mask, lines, composes;
+            const unsigned mask = (unsigned)r2_done[0] | (unsigned)r2_done[1] << 1;
+            ++composes;
+            if (mask != last_mask && lines < 200u) {
+                ++lines;
+                log_present("raster2d: drawn engines %u -> %u at compose %u", last_mask, mask, composes);
+            }
+            last_mask = mask;
         }
         /* hd_2d_reuse: a PRE_EACH dot whose verdict, 3D bits and first colour match the compose before keeps
          * that compose's pixels (compose2d*.comp.glsl's dots pass sets bit 2, the pixels pass skips it) */
@@ -4860,6 +4881,22 @@ static void queue_died(void)
                     last_gl == 3u ? "e0 and e1" : last_gl == 1u ? "e0" : last_gl == 2u ? "e1" : "no engine",
                     (unsigned)last_elements[0], (unsigned)last_elements[1], what);
     }
+    {
+        /* the fault map's image half: a texture read faults at its descriptor's address (Maxwell's TIC: word 1 the
+         * low 32 bits, word 2's low 16 the high ones), so each of the compose's descriptors and images is said */
+        const uint32_t *tic = (const uint32_t *)((const uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_DESCRIPTORS);
+        const DkImage *image[IMAGES + 3] = {&nx.dummy, &nx.out[0], &nx.out[1], &nx.pre[0], &nx.pre[1],
+                                            &nx.bands, &nx.scroll, &nx.text[0], &nx.text[1]};
+        for (int i = 0; i <= IMAGES; ++i, tic += 8) {
+            log_present("gpu2d: fault map: descriptor %d at 0x%02x%08x (words %08x %08x %08x %08x)", i,
+                        (unsigned)(tic[2] & 0xffffu), (unsigned)tic[1], (unsigned)tic[0], (unsigned)tic[1],
+                        (unsigned)tic[2], (unsigned)tic[3]);
+        }
+        for (int i = 0; i < IMAGES + 3; ++i) {
+            log_present("gpu2d: fault map: image %d at 0x%010llx", i,
+                        (unsigned long long)dkImageGetGpuAddr(image[i]));
+        }
+    }
     if (nx.dump != NULL && dump_done == 0u) {
         /* the list the channel was reading when it faulted, the first file of all (64 KB, one write): its
          * words say which command carried the fault -- 29 Nov's was a method error in a constant buffer's
@@ -5370,6 +5407,24 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             r2d_n[1] != 0u ? r2d_ms[1] / (double)r2d_n[1] : 0.0, r2d_n[1],
                             r2d_n[0] != 0u ? r2d_ms[0] / (double)r2d_n[0] : 0.0, r2d_n[0]);
                 r2d_state_fell = 0u;
+                {
+                    uint32_t ec[KHR2D_EC_KINDS];
+                    khdays_raster2d_engine_causes(ec);
+                    log_present("raster2d: engine causes: %s %u, %s %u, %s %u, %s %u, %s %u",
+                                khdays_r2d_engine_cause_name[0], ec[0], khdays_r2d_engine_cause_name[1], ec[1],
+                                khdays_r2d_engine_cause_name[2], ec[2], khdays_r2d_engine_cause_name[3], ec[3],
+                                khdays_r2d_engine_cause_name[4], ec[4]);
+                }
+                {
+                    uint32_t xc[KHR2D_XC_KINDS];
+                    khdays_raster2d_element_causes(xc);
+                    log_present("raster2d: element causes (frames refused for elements / effect / hd, once under each): %s %u, %s %u, "
+                                "%s %u, %s %u, %s %u, %s %u, %s %u, %s %u",
+                                khdays_r2d_element_cause_name[0], xc[0], khdays_r2d_element_cause_name[1], xc[1],
+                                khdays_r2d_element_cause_name[2], xc[2], khdays_r2d_element_cause_name[3], xc[3],
+                                khdays_r2d_element_cause_name[4], xc[4], khdays_r2d_element_cause_name[5], xc[5],
+                                khdays_r2d_element_cause_name[6], xc[6], khdays_r2d_element_cause_name[7], xc[7]);
+                }
                 r2d_ms[0] = r2d_ms[1] = 0.0;
                 r2d_n[0] = r2d_n[1] = 0u;
             }

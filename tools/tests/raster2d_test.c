@@ -5,11 +5,27 @@
  * flips, 1D/2D tiling, extended palettes, the vertical wrap), priorities, WIN0/WIN1 incl. wrapping windows,
  * palettes, at 1x/2x/3x, both engines. The picture must match byte for byte, the alpha byte (the 3D mark the
  * picture pass reads: 0 where only the 3D shows through, 1 where the 2D is opaque) included.
- * Frames the gate refuses (blend effect, affine, mosaic, mode-1/2 sprites, elements, 3D, HD tiles) must be counted
+ * Elements (the port's own images, port/gfx/elements.h) are drawn in their slots with KD_LEFT_OUT honoured: indexed
+ * images in layer and sprite slots, direct images in sprite slots, BLOCKY images of k texels a DS pixel, and (step 6A) direct
+ * images in a LAYER's slot, their alpha folded per dot (khdays_r2d_dot) against the oracle's kd_element_layer_walk / kd_through.
+ * Step 6B: a 3D engine with 2D behind its 3D and the backdrop a second target, from the 3D's words (section 1h).
+ * -DR2D_SABOTAGE_FOLDMIX / _DIRECT2 / _DIRECT3D / _3DMARK / _3DBLEND / _3DFINE (6A, 6B) must make it FAIL too.
+ * Brighter / darker (effects 2 and 3, EVY up to 16) are drawn by the fragment: random first targets, windows' effect
+ * bit, 5-bit and KDF_FINE arithmetic, elements, and a KD_MASTER set (the one-screen pass applies it, never the picture).
+ * Frames the gate refuses (blend effect, EVY past 16, affine, mosaic, mode-1/2 sprites, unmatched elements, 3D, HD tiles) must be counted
  * under their own reason and are never drawn. A fuzz over hostile descriptions runs with exact-size memories (build
  * with -fsanitize=address,undefined: tools/tests/raster2d_test.sh does) to prove no write passes the instance room
  * and no read passes a memory.
- * -DR2D_SABOTAGE_PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP (in raster2d_draw.c) must make it FAIL. */
+ * The Switch's compute pass does not draw back to front: the instances are binned per 8 x 8 cell (khdays_r2d_bin) and each DS dot
+ * walks its cell's list from the last entry, the first one that shows a texel winning (model_binned). That picture must equal
+ * the back-to-front one on every scene, and on frames padded with overlapping records at random places, partly off every edge.
+ * -DR2D_SABOTAGE_BINLAST (in raster2d_draw.c: a straddling record loses its last cells) / _BINORDER (the walk goes first to last)
+ * -DR2D_SABOTAGE_AREAS (in raster2d_draw.c: the page's size words are bytes, not words)
+ * -DR2D_SABOTAGE_CAUSES (in raster2d_draw.c: a 3D engine is counted as not split)
+ * / _PRIORITY / _WINDOW / _BLEND / _MARK / _FLIP / _ELORDER / _LEFTOUT /
+ * _ELTEXEL / _DIRECT / _BRIGHT / _EFFWIN / _EFFTARGET / _FINE5 / _EVY / _MASTER / _PACKED / _RGB16 (in raster2d_draw.c) must make it FAIL.
+ * hd_rgb16-packed element images are drawn (the oracle reads them decoded); a BC one or one past the HD buffer's end
+ * must fall back under "hd". */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,7 +52,10 @@ static uint32_t rn(uint32_t n)
 typedef struct {
     uint32_t *desc;
     uint8_t *bg, *obj, *bgext, *objext;
-    size_t bg_bytes, obj_bytes;
+    uint32_t *hd; /* the elements' images, NULL when the frame has none */
+    uint32_t *l3d; /* the 3D layer's 256 x 192 words for the oracle (alpha in bits 24-28), NULL when the frame has none */
+    uint32_t *hd_oracle; /* the same decoded (hd_rgb16 images as RGBA8 words) for the oracle, NULL when hd has none packed */
+    size_t bg_bytes, obj_bytes, hd_words;
     int engine_b;
 } Frame;
 
@@ -52,6 +71,10 @@ static void frame_alloc(Frame *f, int engine_b)
     f->obj = calloc(f->obj_bytes, 1);
     f->bgext = calloc(0x9000, 1);
     f->objext = calloc(0x4800, 1);
+    f->hd = NULL;
+    f->hd_oracle = NULL;
+    f->l3d = NULL;
+    f->hd_words = 0u;
 }
 static void frame_free(Frame *f)
 {
@@ -60,6 +83,9 @@ static void frame_free(Frame *f)
     free(f->obj);
     free(f->bgext);
     free(f->objext);
+    free(f->hd);
+    free(f->hd_oracle);
+    free(f->l3d);
 }
 
 static void fill_biased(uint8_t *mem, size_t n)
@@ -134,6 +160,125 @@ static void make_frame(Frame *f, int engine_b)
     }
 }
 
+/* A frame with elements: 1-10 records in the layers' and the sprites' slots, images that are DS-resolution pictures
+ * (k = 1) or BLOCKY k x k blocks of one (k = 2, 3), boxes on whole DS pixels (some off the screen), a random left-out
+ * set (map cells, sprites), now and then a KES_PICTURE record or a layer of no kind. `cv' counts the kinds made. */
+typedef struct {
+    uint32_t layer_el, sprite_el, blocky, direct, leftout, picture, packed, layer_direct, partial_px, fine, semi;
+} ElCover;
+static int g_semi_mode; /* 1: about half the sprites' elements are semi-transparent (KES_SEMI_SHIFT) */
+static int g_fold_mode; /* 1: every layer element in one layer's slot, half of them direct, clustered so they overlap each other and the tiles */
+static uint32_t g_partial_px; /* pixels whose alpha byte says the 2D lets the 3D through (the mix of a layer that shows what is under it) */
+static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
+{
+    uint32_t *d, nimg = 0u, words = 64u, count = 1u + rn(10), prio = 0u, dlayer = rn(4);
+    uint32_t *hd;
+    make_frame(f, engine_b);
+    d = f->desc;
+    d[KD_FLAGS] |= KDF_OBJ_ON | (rn(2) != 0u ? 0xfu << KDF_BG_ON_SHIFT : 0u);
+    d[KD_FLAGS] &= ~(KDF_OBJ_ON * (uint32_t)(rn(5) == 0u));
+    if (rn(6) == 0u) {
+        d[KD_LAYERS + rn(4) * KD_LAYER_WORDS + KDL_KIND] = KDK_NONE;
+    }
+    hd = calloc(64u + 16u * 24u * 24u * 9u, 4);
+    f->hd = hd;
+    f->hd_words = 64u + 16u * 24u * 24u * 9u;
+    f->hd_oracle = calloc(f->hd_words, 4);
+    d[KD_ELEMENTS] = count;
+    for (uint32_t e = 0; e < count; ++e) {
+        uint32_t *r = d + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
+        const int sprites = rn(2) != 0u;
+        const int fine = rn(4) == 0u; /* an image read by its output place: any size, not tied to the place's (finer, magnified, odd ratios) */
+        const uint32_t k = !fine && rn(3) == 0u ? 1u + rn(3) : 1u, w = 1u + rn(24), h = 1u + rn(24);
+        const uint32_t iw = fine ? 1u + rn(3u * w) : w * k, ih = fine ? 1u + rn(3u * h) : h * k;
+        const uint32_t gw = fine ? iw : w, gh = fine ? ih : h; /* the texels drawn at random: the whole image, or one a block */
+        const uint32_t direct = sprites ? rn(2) != 0u : g_fold_mode ? rn(2) != 0u : rn(3) == 0u;
+        const int32_t x = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(300) - 40,
+                      y = g_fold_mode && !sprites ? (int32_t)(40u + rn(30)) : (int32_t)rn(230) - 30;
+        float fx = (float)x, fy = (float)y, fw = (float)w, fh = (float)h;
+        uint32_t slot = sprites ? KES_SPRITES | prio : direct || g_fold_mode ? dlayer : rn(4); /* the direct images of one layer's slot */
+        if (g_fold_mode == 2 && !sprites && rn(2) != 0u) {
+            slot = (dlayer + 1u) & 3u; /* a second layer's slot (the gate refuses a frame with direct images in two) */
+        }
+        if (sprites) {
+            prio += rn(2) != 0u && prio < 3u; /* the records stay in priority order */
+        }
+        if (k > 1u) {
+            slot |= KES_BLOCKY;
+        }
+        if (direct) {
+            slot |= KES_DIRECT;
+        }
+        if (sprites && g_semi_mode && rn(2) != 0u) {
+            slot |= 1u << KES_SEMI_SHIFT;
+            ++cv->semi;
+        }
+        if (rn(5) == 0u) {
+            slot |= KES_FINE; /* a flag alone: the geometry decides */
+        }
+        r[KE_SLOT] = slot;
+        memcpy(&r[KE_X], &fx, 4);
+        memcpy(&r[KE_Y], &fy, 4);
+        memcpy(&r[KE_W], &fw, 4);
+        memcpy(&r[KE_H], &fh, 4);
+        r[KE_IMAGE] = nimg;
+        r[KE_IW] = iw;
+        r[KE_IH] = ih;
+        hd[nimg * 4u] = words;
+        hd[nimg * 4u + 1u] = iw;
+        hd[nimg * 4u + 2u] = ih;
+        for (uint32_t v = 0; v < gh; ++v) {
+            for (uint32_t u = 0; u < gw; ++u) {
+                uint32_t t = rnd();
+                if (direct) {
+                    t = (rn(4) == 0u ? 0u : (t & 0xffffffu)) | ((rn(3) == 0u ? rn(256) : rn(2) ? 255u : 0u) << 24);
+                } else {
+                    const uint32_t c = rn(4);
+                    t = c == 0u ? 0u : c == 1u ? KET_OPAQUE | (t & 0xffu)
+                                               : KET_OPAQUE | KET_EXTENDED | (t & 0xffu) | ((t >> 8 & 15u) << KET_EXT_PAL_SHIFT);
+                }
+                for (uint32_t b = 0; b < k * k; ++b) {
+                    hd[words + (v * k + b / k) * iw + u * k + b % k] = t;
+                }
+            }
+        }
+        memcpy(f->hd_oracle + nimg * 4u, hd + nimg * 4u, 12u);
+        memcpy(f->hd_oracle + words, hd + words, (size_t)iw * ih * 4u);
+        if (direct && rn(3) == 0u) { /* hd_rgb16: packed two 565 halves a word, the oracle reads them decoded */
+            for (uint32_t j = 0; j < iw * ih; ++j) {
+                const uint32_t c = hd[words + j];
+                const uint32_t r5 = (c >> 3) & 31u, g6 = (c >> 10) & 63u, b5 = (c >> 19) & 31u;
+                const uint32_t h = (r5 << 11) | (g6 << 5) | b5;
+                f->hd_oracle[words + j] = ((r5 << 3) | (r5 >> 2)) | (((g6 << 2) | (g6 >> 4)) << 8) |
+                                          (((b5 << 3) | (b5 >> 2)) << 16) | 0xff000000u;
+                hd[words + j / 2u] = (j & 1u) != 0u ? hd[words + j / 2u] | (h << 16) : h;
+            }
+            hd[nimg * 4u] = (words << 1) | (1u << 28);
+            ++cv->packed;
+        }
+        words += iw * ih;
+        ++nimg;
+        if (rn(12) == 0u) {
+            r[KE_SLOT] |= KES_PICTURE;
+            ++cv->picture;
+        }
+        cv->layer_el += !sprites;
+        cv->sprite_el += sprites;
+        cv->blocky += k > 1u;
+        cv->fine += fine && (iw != w || ih != h);
+        cv->direct += direct;
+        cv->layer_direct += direct && !sprites;
+    }
+    if (rn(3) != 0u) { /* what the elements stand for: some map cells and sprites left out */
+        uint32_t *lo = d + KHDAYS_DESC_WORDS + 256u + count * KE_WORDS;
+        d[KD_LEFT_OUT] = 1u;
+        for (uint32_t i = 0; i < KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS; ++i) {
+            lo[i] = rn(3) == 0u ? rnd() & rnd() : 0u;
+        }
+        ++cv->leftout;
+    }
+}
+
 typedef struct {
     uint32_t frames, drawn, compared_px, fell[KHR2D_FB_KINDS];
 } Tally;
@@ -153,7 +298,7 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
                 if (dx < 0 || dx >= 256 || dy < 0 || dy >= 192) {
                     continue;
                 }
-                c = khdays_r2d_shade(&inst[q], tx, ty, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext);
+                c = khdays_r2d_shade(&inst[q], tx, ty, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd);
                 if (c == 0u) {
                     continue;
                 }
@@ -172,19 +317,115 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
     return 0;
 }
 
+/* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins
+ * (khdays_r2d_dot: the shader's thread, a direct image in a layer's slot folded) */
+static uint32_t g_dep_dots, g_differ_dots; /* dots a record read by its output place reached; those where the places then differ */
+static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
+                         uint32_t scale, uint8_t *out)
+{
+    static uint32_t bins[KHR2D_BIN_WORDS];
+    const uint32_t W = 256u * scale;
+    khdays_r2d_bin(inst, n, bins);
+    for (int dy = 0; dy < 192; ++dy) {
+        for (int dx = 0; dx < 256; ++dx) {
+            const uint32_t cell = (uint32_t)(dy >> 3) * KHR2D_CELLS_X + (uint32_t)(dx >> 3);
+            const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u];
+            uint32_t c = 0u, words[16];
+            int dep = 0;
+#ifdef R2D_SABOTAGE_BINORDER /* the sabotage: the walk starts at the first record, so the back-most shows */
+            uint32_t rev[KHR2D_BIN_WORDS > 4096u ? 4096u : KHR2D_BIN_WORDS];
+            for (uint32_t k = 0; k < count && k < 4096u; ++k) {
+                rev[k] = bins[first + count - 1u - k];
+            }
+#define R2D_LIST rev
+#else
+#define R2D_LIST (bins + first)
+#endif
+            /* the shader's main: walk the dot at place (0, 0); only when a record read by its place was reached, walk every place */
+            khdays_r2d_set_place(scale, 0u, 0u);
+            words[0] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
+            dep = khdays_r2d_place_dep();
+            g_dep_dots += dep != 0;
+            if (dep) {
+                for (uint32_t py = 0; py < scale; ++py) {
+                    for (uint32_t px = 0; px < scale; ++px) {
+                        khdays_r2d_set_place(scale, px, py);
+                        words[py * scale + px] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj,
+                                                                f->bgext, f->objext, f->hd, f->l3d);
+                        g_differ_dots += words[py * scale + px] != words[0];
+                    }
+                }
+            }
+#undef R2D_LIST
+            for (uint32_t fy = 0; fy < scale; ++fy) {
+                for (uint32_t fx = 0; fx < scale; ++fx) {
+                    uint8_t *px = out + (((size_t)dy * scale + fy) * W + (size_t)dx * scale + fx) * 4u;
+                    c = dep ? words[fy * scale + fx] : words[0];
+                    px[0] = (uint8_t)c;
+                    px[1] = (uint8_t)(c >> 8);
+                    px[2] = (uint8_t)(c >> 16);
+                    px[3] = (uint8_t)(c >> 24);
+                }
+            }
+        }
+    }
+}
+
+/* whether the frame has a direct image in a layer's slot: the back-to-front painter cannot make those (a fold needs the layer under) */
+static int has_fold(const uint32_t *desc)
+{
+    for (uint32_t e = 0; e < desc[KD_ELEMENTS] && e < KHR2D_MAX_ELEMENTS; ++e) {
+        const uint32_t slot = desc[KHDAYS_DESC_WORDS + 256u + e * KE_WORDS + KE_SLOT];
+        if ((slot & KES_DIRECT) != 0u && (slot & KES_SPRITES) == 0u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* the two pictures of one built list must be the same bytes */
+static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
+                         uint32_t scale, const char *what)
+{
+    const size_t bytes = (size_t)256u * scale * 192u * scale * 4u;
+    uint8_t *a = malloc(bytes), *b = malloc(bytes);
+    int bad = 0;
+    model_picture(f, inst, n, params, scale, a);
+    model_binned(f, inst, n, params, scale, b);
+    int painter = !has_fold(f->desc) && (params[20] & (1u << 25)) == 0u; /* nor a blend (it needs the second thing that shows) */ /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
+    for (int q = 0; q < n && painter; ++q) {
+        painter = !(((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
+                    (((inst[q].flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER ||
+                     (inst[q].flags >> KHR2D_EL_K_SHIFT) == 0u)); /* nor an element read by its output place (k 0) */
+    }
+    for (size_t i = 0; i < bytes && !bad && painter; ++i) {
+        if (a[i] != b[i]) {
+            printf("raster2d_test: BINNED MISMATCH (%s) scale %u: pixel %zu channel %zu: back to front %u, binned %u (%d records)\n",
+                   what, scale, i / 4u, i % 4u, a[i], b[i], n);
+            bad = 1;
+        }
+    }
+    free(a);
+    free(b);
+    return bad;
+}
+
 static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
 {
     static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
     uint32_t params[KHR2D_PARAM_WORDS], cparams[32];
     const uint32_t W = 256u * scale, H = 192u * scale;
     uint8_t *want = malloc((size_t)W * H * 4u), *got = malloc((size_t)W * H * 4u);
-    khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, NULL, NULL};
+    khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, f->hd_oracle != NULL ? f->hd_oracle : f->hd,
+                                      f->l3d};
     int n, bad = 0;
     memset(cparams, 0, sizeof(cparams));
     cparams[0] = scale;
     cparams[1] = W;
     cparams[2] = H;
-    n = khdays_r2d_build(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, inst, KHR2D_MAX_INSTANCES, params);
+    cparams[3] = f->l3d != NULL ? 1u : 0u;
+    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, f->l3d != NULL, inst,
+                           KHR2D_MAX_INSTANCES, params);
     ++t->frames;
     if (n < 0) {
         ++t->fell[-n - 1];
@@ -197,14 +438,30 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
         printf("raster2d_test: the oracle refused a frame\n");
         bad = 1;
     } else {
-        model_picture(f, inst, n, params, scale, got);
+        model_binned(f, inst, n, params, scale, got);
+        bad |= same_pictures(f, inst, n, params, scale, "scene");
         for (size_t i = 0; i < (size_t)W * H * 4u && !bad; ++i) {
             if (want[i] != got[i]) {
                 printf("raster2d_test: MISMATCH scale %u engine %c: pixel %zu channel %zu: oracle %u, raster %u "
                        "(flags 0x%x, %d quads)\n",
                        scale, f->engine_b ? 'B' : 'A', i / 4u, i % 4u, want[i], got[i], f->desc[KD_FLAGS], n);
                 bad = 1;
+                if (getenv("R2D_DEBUG")) {
+                    const size_t px = i / 4u;
+                    const int ddx = (int)(px % W) / (int)scale, ddy = (int)(px / W) / (int)scale;
+                    for (uint32_t e = 0; e < f->desc[KD_ELEMENTS]; ++e) {
+                        const uint32_t *r = f->desc + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
+                        float v[4];
+                        memcpy(v, r + KE_X, 16);
+                        printf("  el %u slot %x at %g,%g size %gx%g img %ux%u first %u (dot %d,%d)\n", e, r[KE_SLOT], v[0], v[1], v[2], v[3],
+                               r[KE_IW], r[KE_IH], f->hd[r[KE_IMAGE] * 4], ddx, ddy);
+                    }
+                    printf("  left-out %u blend %x coef %x flags %x\n", f->desc[KD_LEFT_OUT], f->desc[KD_BLEND], f->desc[KD_COEF], f->desc[KD_FLAGS]);
+                }
             }
+        }
+        for (size_t i = 3; i < (size_t)W * H * 4u; i += 4u) {
+            g_partial_px += got[i] > 1u;
         }
         t->compared_px += W * H;
     }
@@ -223,7 +480,7 @@ static int refusal(const char *name, void (*mutate)(Frame *), enum KhR2dReason r
     make_frame(&f, 1);
     f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
     mutate(&f);
-    n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, inst, KHR2D_MAX_INSTANCES, params);
+    n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES, params);
     frame_free(&f);
     if (n != -((int)reason + 1)) {
         printf("raster2d_test: %s: expected the fall back '%s', got %d\n", name, khdays_r2d_reason_name[reason], n);
@@ -231,15 +488,187 @@ static int refusal(const char *name, void (*mutate)(Frame *), enum KhR2dReason r
     }
     return 0;
 }
-static void m_effect(Frame *f) { f->desc[KD_BLEND] |= 1u << 16; }
-static void m_effect_bright(Frame *f) { f->desc[KD_BLEND] |= 2u << 16; }
+/* step 5's census: the engine refusal's cause is the one the mutation made (and only it) */
+static int engine_cause(const char *name, void (*mutate)(Frame *), enum KhR2dEngineCause cause)
+{
+    Frame f;
+    uint32_t c;
+    make_frame(&f, 1);
+    if (khdays_r2d_engine_causes(f.desc) != 0u) {
+        printf("raster2d_test: %s: the plain frame already has engine causes 0x%x\n", name, khdays_r2d_engine_causes(f.desc));
+        frame_free(&f);
+        return 1;
+    }
+    mutate(&f);
+    c = khdays_r2d_engine_causes(f.desc);
+    frame_free(&f);
+    if (c != 1u << cause) {
+        printf("raster2d_test: %s: expected the engine cause '%s', got 0x%x\n", name, khdays_r2d_engine_cause_name[cause], c);
+        return 1;
+    }
+    return 0;
+}
+static int engine_cause3d(const char *name, void (*mutate)(Frame *), int l3d_ok, enum KhR2dEngineCause cause, int want)
+{
+    Frame f;
+    uint32_t c;
+    make_frame(&f, 0);
+    f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
+    mutate(&f);
+    c = khdays_r2d_engine_causes3d(f.desc, l3d_ok);
+    frame_free(&f);
+    if (((c >> cause) & 1u) != (uint32_t)want) {
+        printf("raster2d_test: %s (3D words %d): cause '%s' is %u, wanted %d\n", name, l3d_ok, khdays_r2d_engine_cause_name[cause],
+               (c >> cause) & 1u, want);
+        return 1;
+    }
+    return 0;
+}
 static void m_affine(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_AFFINE | (f->desc[KD_LAYERS + KDL_KIND] & ~0xffu); }
 static void m_bitmap(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] = KDK_BITMAP256; }
 static void m_mosaic(Frame *f) { f->desc[KD_LAYERS + KDL_KIND] |= KDL_MOSAIC; }
 static void m_odd_size(Frame *f) { f->desc[KD_LAYERS + KDL_WIDTH] = 300u; }
-static void m_elements(Frame *f) { f->desc[KD_ELEMENTS] = 1u; }
-static void m_leftout(Frame *f) { f->desc[KD_LEFT_OUT] = 1u; }
-static void m_3d(Frame *f) { f->desc[KD_FLAGS] |= KDF_BG0_IS_3D; }
+
+/* one element record by hand, for the refusals: a 4x4 indexed image in the sprites' slot of priority 0 */
+static uint32_t *one_element(Frame *f, uint32_t slot, float x, float y, float w, float h, uint32_t iw, uint32_t ih)
+{
+    uint32_t *r = f->desc + KHDAYS_DESC_WORDS + 256u;
+    f->desc[KD_ELEMENTS] = 1u;
+    r[KE_SLOT] = slot;
+    memcpy(&r[KE_X], &x, 4);
+    memcpy(&r[KE_Y], &y, 4);
+    memcpy(&r[KE_W], &w, 4);
+    memcpy(&r[KE_H], &h, 4);
+    r[KE_IMAGE] = 0u;
+    r[KE_IW] = iw;
+    r[KE_IH] = ih;
+    return r;
+}
+static void m_el_fraction(Frame *f) { one_element(f, KES_SPRITES, 3.5f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_el_direct_layer(Frame *f) { one_element(f, KES_DIRECT, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); f->desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE; } /* cut to 5 bits */
+static void m_el_direct_sprite_nofine(Frame *f) { one_element(f, KES_DIRECT | KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); f->desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE; }
+static void m_el_direct_two(Frame *f)
+{
+    uint32_t *r = one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->desc[KD_ELEMENTS] = 2u;
+    memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
+    r[KE_WORDS + KE_SLOT] = KES_DIRECT | 2u; /* a second layer's slot */
+}
+static void m_blend_direct(Frame *f) /* a blend with a direct image in a layer's slot (its fold is not combined with the blend) */
+{
+    one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->desc[KD_FLAGS] |= KDF_FINE;
+    f->desc[KD_BLEND] |= 1u << 16;
+}
+static void m_el_order(Frame *f)
+{
+    uint32_t *r = one_element(f, KES_SPRITES | 2u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->desc[KD_ELEMENTS] = 2u;
+    memcpy(r + KE_WORDS, r, KE_WORDS * 4u);
+    r[KE_WORDS + KE_SLOT] = KES_SPRITES | 1u; /* a lower priority number after a higher: the compose's first-record pick differs */
+}
+/* an element whose image the HD table holds BC-packed (hd_bc: format 2 in the first word's top bits) or past the
+ * buffer's end, plain or hd_rgb16-packed (format 1, slots): the fragment would read far outside the buffer */
+static void hd_one(Frame *f, uint32_t first)
+{
+    one_element(f, KES_SPRITES, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u);
+    f->hd_words = 64u + 16u;
+    f->hd = calloc(f->hd_words, 4);
+    f->hd[0] = first;
+    f->hd[1] = 4u;
+    f->hd[2] = 4u;
+}
+static void m_el_packed(Frame *f) { hd_one(f, (2u << 28) | 64u); }
+static void m_el_past_end(Frame *f) { hd_one(f, 65u); }
+static void m_el_rgb16_past_end(Frame *f) { hd_one(f, (1u << 28) | (2u * 80u - 15u)); }
+static void m_el_many(Frame *f) { f->desc[KD_ELEMENTS] = KHR2D_MAX_ELEMENTS + 1u; }
+static void m_leftout_range(Frame *f)
+{
+    /* a 1024-tall layer 3: its lower rows name cells past the 4 x 4096 bits the port writes */
+    const uint32_t base = KD_LAYERS + 3u * KD_LAYER_WORDS;
+    f->desc[KD_LEFT_OUT] = 1u;
+    f->desc[base + KDL_KIND] = KDK_TEXT;
+    f->desc[base + KDL_WIDTH] = 1024u;
+    f->desc[base + KDL_HEIGHT] = 1024u;
+    f->desc[base + KDL_HOFS] = 0u;
+    f->desc[base + KDL_VOFS] = 1000u;
+}
+static void m_3d(Frame *f) { f->desc[KD_FLAGS] |= KDF_BG0_IS_3D | (1u << KDF_BG_ON_SHIFT); } /* BG0 a text layer: not the 3D's kind */
+
+/* STEP 5: a 3D engine the raster takes (engine A only: the DS's 3D is engine A's). BG0 = the 3D at priority `p0'; every other
+ * layer strictly in front of it (a lower priority number) or off, the sprites at its priority or in front (the same priority is
+ * IN FRONT for a sprite, behind for a layer); no blend (the effect, if any, is brighter / darker), the backdrop not a second
+ * target. The 3D's own words (alpha, colour, the moved bit) are random in `l3d', which the oracle reads and the raster never does. */
+static void set_3d(Frame *f, uint32_t p0)
+{
+    uint32_t *d = f->desc;
+    d[KD_FLAGS] |= KDF_BG0_IS_3D | (1u << KDF_BG_ON_SHIFT);
+    d[KD_LAYERS + KDL_KIND] = KDK_3D | (p0 << 8);
+    for (uint32_t b = 1u; b < 4u; ++b) {
+        uint32_t *kind = &d[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND];
+        if (p0 == 0u) {
+            d[KD_FLAGS] &= ~(1u << (KDF_BG_ON_SHIFT + b));
+        } else {
+            *kind = (*kind & ~0x300u) | (rn(p0) << 8);
+        }
+    }
+    for (uint32_t s = 0; s < 128u; ++s) {
+        uint32_t *size = &d[KD_SPRITES + s * KD_SPRITE_WORDS + KDS_SIZE];
+        *size = (*size & KDS_SHOWN) != 0u ? (*size & ~(3u << KDS_PRIO_SHIFT)) | (rn(p0 + 1u) << KDS_PRIO_SHIFT) : *size;
+    }
+    d[KD_BLEND] &= ~(1u << 13);
+    d[KD_HOFS3D] = rn(512);
+}
+static void make_3d_frame(Frame *f)
+{
+    make_frame(f, 0);
+    set_3d(f, rn(4));
+    f->l3d = malloc(256u * 192u * 4u);
+    for (uint32_t i = 0; i < 256u * 192u; ++i) {
+        const uint32_t a = rn(4) == 0u ? 0u : rn(3) == 0u ? 31u : rn(32);
+        f->l3d[i] = (rnd() & 0xffffffu) | (a << 24) | (rn(8) == 0u ? 1u << 29 : 0u);
+    }
+}
+/* STEP 6: BG0 = the 3D at a random priority with the other layers and sprites wherever they are (behind it too), the backdrop a
+ * random second target; the 3D's words random as make_3d_frame's */
+static void make_3d_behind_frame(Frame *f, int with_elements, ElCover *cv)
+{
+    uint32_t *d;
+    if (with_elements) {
+        make_element_frame(f, 0, cv);
+    } else {
+        make_frame(f, 0);
+    }
+    d = f->desc;
+    d[KD_FLAGS] |= KDF_BG0_IS_3D | (1u << KDF_BG_ON_SHIFT) | KDF_FINE;
+    d[KD_LAYERS + KDL_KIND] = KDK_3D | (rn(4) << 8);
+    d[KD_HOFS3D] = rn(512);
+    if (rn(3) == 0u) { /* brighter / darker on the 3D and the rest */
+        d[KD_BLEND] = (d[KD_BLEND] & 0x3f3fu) | ((2u + rn(2)) << 16);
+        d[KD_COEF] = rn(17) << 16;
+    }
+    d[KD_BLEND] |= rn(2) != 0u ? 1u : 0u; /* the 3D a first target now and then */
+    f->l3d = malloc(256u * 192u * 4u);
+    for (uint32_t i = 0; i < 256u * 192u; ++i) {
+        const uint32_t a = rn(5) == 0u ? 0u : rn(4) == 0u ? 31u : rn(32);
+        f->l3d[i] = (rnd() & 0xffffffu) | (a << 24) | (rn(8) == 0u ? 1u << 29 : 0u);
+    }
+}
+/* each way the raster must NOT take a 3D engine (on a plain frame made one: the other things all in front) */
+static void m_3d_behind_layer(Frame *f) { set_3d(f, 0); f->desc[KD_LAYERS + KD_LAYER_WORDS + KDL_KIND] = KDK_TEXT; f->desc[KD_FLAGS] |= 2u << KDF_BG_ON_SHIFT; } /* BG1, the same priority */
+static void m_3d_behind_sprite(Frame *f)
+{
+    set_3d(f, 1);
+    f->desc[KD_FLAGS] |= KDF_OBJ_ON;
+    f->desc[KD_SPRITES + KDS_SIZE] = 8u | (8u << 8) | KDS_SHOWN | (2u << KDS_PRIO_SHIFT);
+    f->desc[KD_SPRITES + KDS_BOX] = 8u << 8 | 8u << 16;
+}
+static void m_3d_backdrop(Frame *f) { set_3d(f, 1); f->desc[KD_BLEND] |= 1u << 13; }
+static void m_3d_el_slot0(Frame *f) { set_3d(f, 1); one_element(f, 0u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_3d_el_behind(Frame *f) { set_3d(f, 1); f->desc[KD_FLAGS] |= KDF_OBJ_ON; one_element(f, KES_SPRITES | 3u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); }
+static void m_el_direct_3d(Frame *f) { set_3d(f, 1); one_element(f, KES_DIRECT | 1u, 3.0f, 4.0f, 4.0f, 4.0f, 4u, 4u); } /* over the 3D: its alpha would mix */
+static void m_3d_behind_nofine(Frame *f) { m_3d_behind_layer(f); f->desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE; }
+static void m_3d_off(Frame *f) { set_3d(f, 0); f->desc[KD_FLAGS] &= ~(1u << KDF_BG_ON_SHIFT); } /* the flag, BG0 off: a plain engine */
 static void m_nosplit(Frame *f) { f->desc[KD_FLAGS] &= ~KDF_SPLIT; }
 static void m_blank(Frame *f) { f->desc[KD_FLAGS] |= KDF_FORCED_BLANK; }
 static void m_vram(Frame *f) { f->desc[KD_FLAGS] = (f->desc[KD_FLAGS] & ~KDF_DISPLAY_MASK) | 2u; }
@@ -317,11 +746,18 @@ static int fuzz(uint32_t rounds)
             d[sb + KDS_X] = rnd();
             d[sb + KDS_TILE] = rnd();
         }
+        if (rn(2) != 0u) { /* hostile element records and left-out words (no image memory: they may only refuse or skip) */
+            d[KD_ELEMENTS] = rn(3) == 0u ? rnd() : rn(40);
+            d[KD_LEFT_OUT] = rn(2);
+            for (uint32_t k = 0; k < 64u; ++k) {
+                d[KHDAYS_DESC_WORDS + 256u + rn(40u * KE_WORDS)] = rn(3) == 0u ? rnd() : rn(8);
+            }
+        }
         d[KD_OBJ] = rnd();
         d[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
         d[KD_BLEND] &= ~0x30000u;
         cap = rn(4) == 0u ? rn(2000) : KHR2D_MAX_INSTANCES;
-        n = khdays_r2d_build(d, f.bg, bgp + bgp / 8u, f.obj, objp + objp / 8u, room, cap, params);
+        n = khdays_r2d_build(d, f.bg, bgp + bgp / 8u, f.obj, objp + objp / 8u, NULL, 0u, room, cap, params);
         if (n >= 0 && (uint32_t)n > cap) {
             printf("raster2d_test: fuzz: %d quads past the cap %u\n", n, cap);
             return 1;
@@ -334,8 +770,9 @@ static int fuzz(uint32_t rounds)
         }
         n >= 0 ? ++built : ++refused;
         /* a too-small memory must refuse, not read */
-        n = khdays_r2d_build(d, f.bg, 0x1000u, f.obj, 0x1000u, room, KHR2D_MAX_INSTANCES, params);
+        n = khdays_r2d_build(d, f.bg, 0x1000u, f.obj, 0x1000u, NULL, 0u, room, KHR2D_MAX_INSTANCES, params);
         if (n != -(int)(KHR2D_FB_BOUNDS + 1) && n != -(int)(KHR2D_FB_ENGINE + 1) && n != -(int)(KHR2D_FB_ELEMENTS + 1) &&
+            n != -(int)(KHR2D_FB_HD + 1) &&
             n != -(int)(KHR2D_FB_EFFECT + 1) && n != -(int)(KHR2D_FB_LAYER + 1) && n != -(int)(KHR2D_FB_SPRITE + 1)) {
             printf("raster2d_test: fuzz: a tiny memory was not refused (%d)\n", n);
             return 1;
@@ -368,6 +805,220 @@ int main(void)
                with_win, with_obj);
         bad = 1;
     }
+    /* 1b: frames with elements and left-out parts: drawn when the gate can match them, else it must fall back */
+    {
+        ElCover cv;
+        uint32_t el_drawn = 0u, el_frames = 0u;
+        memset(&cv, 0, sizeof(cv));
+        for (int i = 0; i < 240 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_element_frame(&f, i & 1, &cv);
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            el_drawn += t.drawn - before;
+            ++el_frames;
+            frame_free(&f);
+        }
+        if (!bad && (el_drawn < el_frames / 4u || cv.layer_el < 100u || cv.sprite_el < 100u || cv.blocky < 40u ||
+                     cv.direct < 40u || cv.leftout < 100u || cv.picture < 5u || cv.packed < 40u || cv.fine < 150u ||
+                     g_differ_dots < 3000u)) {
+            printf("raster2d_test: too few element frames drew (%u of %u) or too little covered: layer %u sprite %u blocky %u "
+                   "direct %u left-out %u picture %u packed %u fine %u (dots where the places differ %u)\n",
+                   el_drawn, el_frames, cv.layer_el, cv.sprite_el, cv.blocky, cv.direct, cv.leftout, cv.picture, cv.packed,
+                   cv.fine, g_differ_dots);
+            bad = 1;
+        }
+    }
+    /* 1f: a direct image in a layer's slot (alpha: 0..255 texels, 1/3 of them partial), folded as kd_element_layer_walk and
+     * kd_pixel's see-through mix do: elements of one layer's slot overlapping each other (direct over direct, over indexed ones) and
+     * the layer's tiles, brighter / darker, windows, the 5-bit master; the dots that mix the 2D with the 3D (alpha byte past 1) counted */
+    {
+        ElCover cv;
+        uint32_t fold_drawn = 0u;
+        memset(&cv, 0, sizeof(cv));
+        g_fold_mode = 1;
+        for (int i = 0; i < 160 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_element_frame(&f, i & 1, &cv);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            if (i % 3 == 1) {
+                f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((2u + (uint32_t)(i & 1)) << 16);
+                f.desc[KD_COEF] = rn(17) << 16;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            fold_drawn += (t.drawn != before) && has_fold(f.desc);
+            frame_free(&f);
+        }
+        g_fold_mode = 2; /* two layers: refused when both have direct images, else drawn and exact */
+        for (int i = 0; i < 80 && !bad; ++i) {
+            Frame f;
+            make_element_frame(&f, i & 1, &cv);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            bad |= run_frame(&f, 1, &t, 0);
+            frame_free(&f);
+        }
+        /* over the 3D (engine A): a direct image in a layer in front of it mixes with the 3D's alpha, which the raster does not read */
+        g_fold_mode = 1;
+        for (int i = 0; i < 60 && !bad; ++i) {
+            Frame f;
+            make_element_frame(&f, 0, &cv);
+            set_3d(&f, 1u + rn(3));
+            f.l3d = malloc(256u * 192u * 4u);
+            for (uint32_t j = 0; j < 256u * 192u; ++j) {
+                const uint32_t a = rn(4) == 0u ? 0u : rn(3) == 0u ? 31u : rn(32);
+                f.l3d[j] = (rnd() & 0xffffffu) | (a << 24);
+            }
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            bad |= run_frame(&f, 1, &t, 0);
+            frame_free(&f);
+        }
+        g_fold_mode = 0;
+        if (!bad && (fold_drawn < 40u || cv.layer_direct < 100u || g_partial_px < 1000u)) {
+            printf("raster2d_test: too few folds: %u frames with a layer's direct image drawn, %u such elements, %u see-through pixels\n",
+                   fold_drawn, cv.layer_direct, g_partial_px);
+            bad = 1;
+        }
+    }
+    /* 1c: a layer's direct image blends by its alpha: the gate must fall back, whatever a sabotaged one draws wrong */
+    for (int i = 0; i < 12 && !bad; ++i) {
+        Frame f;
+        ElCover cv;
+        memset(&cv, 0, sizeof(cv));
+        make_element_frame(&f, i & 1, &cv);
+        free(f.hd); /* the decoded images: this case writes texels by their plain index */
+        f.hd = f.hd_oracle;
+        f.hd_oracle = NULL;
+        f.desc[KD_FLAGS] |= 0xfu << KDF_BG_ON_SHIFT;
+        f.desc[KD_ELEMENTS] = 1u;
+        f.desc[KD_LEFT_OUT] = 0u;
+        f.desc[KHDAYS_DESC_WORDS + 256u + KE_SLOT] = KES_DIRECT | rn(4);
+        {
+            const uint32_t iw = f.desc[KHDAYS_DESC_WORDS + 256u + KE_IW], ih = f.desc[KHDAYS_DESC_WORDS + 256u + KE_IH];
+            const uint32_t first = f.hd[f.desc[KHDAYS_DESC_WORDS + 256u + KE_IMAGE] * 4u];
+            for (uint32_t j = 0; j < iw * ih; ++j) {
+                f.hd[first + j] = 0x00ff00ffu | ((uint32_t)(j & 3u) * 60u << 24); /* partial alphas */
+            }
+        }
+        bad |= run_frame(&f, 1, &t, 0); /* the gate falls back; a drawn one must match */
+        frame_free(&f);
+    }
+    /* 1d: the bins' walk on frames padded with overlapping records anywhere the screen is touched: partly off the left and top
+     * (origin -7..-1), the right and bottom (to 255 / 191), straddling cells, many on one cell -- same picture as back to front */
+    for (int i = 0; i < 40 && !bad; ++i) {
+        Frame f;
+        static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+        uint32_t params[KHR2D_PARAM_WORDS];
+        int n = 0;
+        make_frame(&f, i & 1);
+        f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
+        n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES, params);
+        if (n >= 0) {
+            const int extra = 200 + (int)rn(400);
+            for (int e = 0; e < extra; ++e, ++n) {
+                KhR2dInstance *in = &inst[n];
+                in->sx = KHR2D_BIAS - 7u + rn(256u + 7u); /* origin -7 .. 255 */
+                in->sy = KHR2D_BIAS - 7u + rn(192u + 7u);
+                if (e % 3 == 0) { /* a cluster on one cell, overlapping */
+                    in->sx = KHR2D_BIAS + 64u + rn(5u) - 2u;
+                    in->sy = KHR2D_BIAS + 40u + rn(5u) - 2u;
+                }
+                in->at = rn(0x4000u) & ~0x1fu;
+                in->flags = (rn(2) ? KHR2D_F_256 : 0u) | (rn(2) ? KHR2D_F_HFLIP : 0u) | (rn(2) ? KHR2D_F_VFLIP : 0u) |
+                            (rn(2) ? KHR2D_F_OBJ : 0u) | (rn(5) << KHR2D_LAYER_SHIFT) | (rn(512u) << KHR2D_PARAM_SHIFT);
+            }
+            bad |= same_pictures(&f, inst, n, params, 1u + (uint32_t)(i % 3), "padded");
+        } else {
+            printf("raster2d_test: a padded scene's frame fell back\n");
+            bad = 1;
+        }
+        frame_free(&f);
+    }
+    /* 1e: STEP 5, a 3D engine (BG0 = the 3D, a random alpha / colour per dot): the 2D in front of it drawn, the dots of the 3D
+     * alone 0 whatever its alpha, byte for byte against kd_split; a frame with the effect off or brighter / darker */
+    {
+        uint32_t d3 = 0u, over = 0u, bare = 0u;
+        for (int i = 0; i < 90 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_3d_frame(&f);
+            if (i % 3 == 1) {
+                f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu & ~(1u << 13)) | ((2u + (uint32_t)(i & 1)) << 16);
+                f.desc[KD_COEF] = rn(17) << 16;
+            }
+            if (i % 5 == 2) {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 1);
+            d3 += t.drawn != before;
+            {
+                static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+                uint32_t params[KHR2D_PARAM_WORDS];
+                const int n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst,
+                                               KHR2D_MAX_INSTANCES, params);
+                over += n > 0;
+                bare += n == 0;
+            }
+            frame_free(&f);
+        }
+        /* BG0 flagged 3D but off: a plain engine, taken */
+        for (int i = 0; i < 6 && !bad; ++i) {
+            Frame f;
+            make_frame(&f, 0);
+            m_3d_off(&f);
+            bad |= run_frame(&f, 1, &t, 1);
+            frame_free(&f);
+        }
+        if (!bad && (d3 < 80u || over < 60u)) {
+            printf("raster2d_test: too few 3D frames drew (%u of 90, with quads %u, empty %u)\n", d3, over, bare);
+            bad = 1;
+        }
+    }
+    /* 1h: STEP 6, a 3D engine with 2D BEHIND its 3D (layers, sprites, elements) and the backdrop a second target, from the 3D's own
+     * words (alpha, the moved bit, the scroll): byte for byte against kd_split -- the 3D's alpha blended with the thing behind it,
+     * brighter / darker on the 3D, windows -- a frame without KDF_FINE falls back */
+    {
+        uint32_t b_drawn = 0u, b_only = 0u, b_nofine = 0u, b_backdrop = 0u, b_translucent = 0u, mixed0 = g_partial_px;
+        ElCover cv;
+        memset(&cv, 0, sizeof(cv));
+        for (int i = 0; i < 260 && !bad; ++i) {
+            Frame f;
+            const uint32_t before = t.drawn;
+            make_3d_behind_frame(&f, i % 4 == 3, &cv);
+            if (i % 7 == 5) {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            if (t.drawn != before) {
+                ++b_drawn;
+                b_only += khdays_r2d_engine_causes(f.desc) != 0u; /* the gate without the 3D's words would refuse it */
+                b_backdrop += ((f.desc[KD_BLEND] >> 8) & (1u << 5)) != 0u;
+            }
+            b_nofine += (f.desc[KD_FLAGS] & KDF_FINE) == 0u && t.drawn == before;
+            b_translucent += g_partial_px > 0u;
+            frame_free(&f);
+        }
+        for (int i = 0; i < 12 && !bad; ++i) { /* behind the 3D, without the 3D's words: refused, "engine" */
+            Frame f;
+            static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+            uint32_t params[KHR2D_PARAM_WORDS];
+            make_3d_behind_frame(&f, 0, &cv);
+            f.desc[KD_LAYERS + KDL_KIND] = KDK_3D; /* priority 0 */
+            f.desc[KD_FLAGS] |= 0xfu << KDF_BG_ON_SHIFT;
+            if (khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES,
+                                 params) != -(int)KHR2D_FB_ENGINE - 1) {
+                printf("raster2d_test: a 3D engine with 2D behind it drew without the 3D's words\n");
+                bad = 1;
+            }
+            frame_free(&f);
+        }
+        if (!bad && (b_drawn < 100u || b_only < 60u || b_backdrop < 15u || b_nofine < 5u || g_partial_px - mixed0 < 1000u)) {
+            printf("raster2d_test: too few 3D-behind frames drew: %u of 260, with 2D behind %u, backdrop second %u, refused without "
+                   "KDF_FINE %u, mixed pixels %u\n", b_drawn, b_only, b_backdrop, b_nofine, g_partial_px - mixed0);
+            bad = 1;
+        }
+        (void)b_translucent;
+    }
     /* 2: backdrop shows through: an empty frame is all zero, alpha 0 (the 3D shows through) */
     {
         Frame f;
@@ -379,39 +1030,234 @@ int main(void)
         frame_free(&f);
     }
     /* 3: the gate's refusals, each under its own reason */
-    bad |= refusal("blend", m_effect, KHR2D_FB_EFFECT);
-    bad |= refusal("brighten", m_effect_bright, KHR2D_FB_EFFECT);
     bad |= refusal("affine", m_affine, KHR2D_FB_LAYER);
     bad |= refusal("bitmap", m_bitmap, KHR2D_FB_LAYER);
     bad |= refusal("mosaic", m_mosaic, KHR2D_FB_LAYER);
     bad |= refusal("odd size", m_odd_size, KHR2D_FB_LAYER);
-    bad |= refusal("elements", m_elements, KHR2D_FB_ELEMENTS);
-    bad |= refusal("left out", m_leftout, KHR2D_FB_ELEMENTS);
+    bad |= refusal("fractional element", m_el_fraction, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element in a layer without KDF_FINE", m_el_direct_layer, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element in a sprites' slot without KDF_FINE", m_el_direct_sprite_nofine, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct elements in two layers", m_el_direct_two, KHR2D_FB_ELEMENTS);
+    bad |= refusal("direct element over the 3D", m_el_direct_3d, KHR2D_FB_ELEMENTS);
+    bad |= refusal("sprite elements out of priority order", m_el_order, KHR2D_FB_ELEMENTS);
+    bad |= refusal("too many elements", m_el_many, KHR2D_FB_BOUNDS);
+    bad |= refusal("BC element image", m_el_packed, KHR2D_FB_HD);
+    bad |= refusal("element image past the HD buffer", m_el_past_end, KHR2D_FB_HD);
+    bad |= refusal("hd_rgb16 element image past the HD buffer", m_el_rgb16_past_end, KHR2D_FB_HD);
+    for (int i = 0; i < 2; ++i) { /* plain and hd_rgb16 images ending exactly at the buffer's end still draw (no off by one) */
+        Frame f;
+        static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+        uint32_t params[KHR2D_PARAM_WORDS];
+        int n;
+        make_frame(&f, 1);
+        f.desc[KD_FLAGS] |= KDF_OBJ_ON | (0xfu << KDF_BG_ON_SHIFT);
+        hd_one(&f, i == 0 ? 64u : (1u << 28) | (2u * 80u - 16u));
+        memset(f.hd + 64, 0xff, 16u * 4u); /* opaque texels, no windows: the element shows */
+        f.desc[KD_FLAGS] &= ~(7u << KDF_WIN_ON_SHIFT);
+        n = khdays_r2d_build(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, inst, KHR2D_MAX_INSTANCES,
+                             params);
+        if (n >= 0) { /* the fragment's bounds (params 21 / 22): past them a read is 0, never the memory (a GPU fault) */
+            uint32_t shown = 0u, leaked = 0u;
+            for (int q = 0; q < n; ++q) {
+                const int ox = (int)inst[q].sx - (int)KHR2D_BIAS, oy = (int)inst[q].sy - (int)KHR2D_BIAS;
+                for (int ty = 0; ty < 8; ++ty) {
+                    for (int tx = 0; tx < 8; ++tx) {
+                        uint32_t cut[KHR2D_PARAM_WORDS];
+                        if (ox + tx < 0 || ox + tx >= 256 || oy + ty < 0 || oy + ty >= 192 ||
+                            ((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) != KHR2D_PM_ELEMENT) {
+                            continue;
+                        }
+                        shown += khdays_r2d_shade(&inst[q], tx, ty, ox + tx, oy + ty, params, f.desc, f.bg, f.obj, f.bgext,
+                                                  f.objext, f.hd) != 0u;
+                        for (int b = 21; b <= 22; ++b) {
+                            memcpy(cut, params, sizeof(cut));
+                            cut[b] = 0u;
+                            leaked += khdays_r2d_shade(&inst[q], tx, ty, ox + tx, oy + ty, cut, f.desc, f.bg, f.obj,
+                                                       f.bgext, f.objext, f.hd) != 0u;
+                        }
+                    }
+                }
+            }
+            if (shown == 0u || leaked != 0u || params[21] != KHDAYS_DESC_WORDS + KHR2D_EL_AT + f.desc[KD_ELEMENTS] * KE_WORDS ||
+                params[22] != f.hd_words) {
+                printf("raster2d_test: the fragment's read bounds: %u texels shown, %u read past a bound, bounds %u / %u\n",
+                       shown, leaked, params[21], params[22]);
+                n = -1000;
+            }
+        }
+        frame_free(&f);
+        if (n == -1000) {
+            bad = 1;
+        } else if (n < 0) {
+            printf("raster2d_test: a %s element image inside the HD buffer fell back (%d)\n", i == 0 ? "plain" : "rgb16", n);
+            bad = 1;
+        }
+    }
+    bad |= refusal("left-out cell past the bits", m_leftout_range, KHR2D_FB_BOUNDS);
     bad |= refusal("3D engine", m_3d, KHR2D_FB_ENGINE);
     bad |= refusal("not split", m_nosplit, KHR2D_FB_ENGINE);
     bad |= refusal("forced blank", m_blank, KHR2D_FB_ENGINE);
     bad |= refusal("vram display", m_vram, KHR2D_FB_ENGINE);
     bad |= refusal("wide", m_wide, KHR2D_FB_ENGINE);
+    bad |= engine_cause("3D engine", m_3d, KHR2D_EC_3D);
+    bad |= engine_cause("3D with a layer behind it", m_3d_behind_layer, KHR2D_EC_3D);
+    bad |= engine_cause("3D with a sprite behind it", m_3d_behind_sprite, KHR2D_EC_3D);
+    bad |= engine_cause("3D, the backdrop a second target", m_3d_backdrop, KHR2D_EC_3D);
+    bad |= engine_cause("3D with an element in its slot", m_3d_el_slot0, KHR2D_EC_3D);
+    bad |= engine_cause("3D with an element behind it", m_3d_el_behind, KHR2D_EC_3D);
+    bad |= engine_cause3d("3D with a layer behind it, the 3D's words given", m_3d_behind_layer, 1, KHR2D_EC_3D, 0);
+    bad |= engine_cause3d("3D with a sprite behind it, the 3D's words given", m_3d_behind_sprite, 1, KHR2D_EC_3D, 0);
+    bad |= engine_cause3d("3D, the backdrop a second target, the 3D's words given", m_3d_backdrop, 1, KHR2D_EC_3D, 0);
+    bad |= engine_cause3d("3D with an element in its slot, the 3D's words given", m_3d_el_slot0, 1, KHR2D_EC_3D, 1);
+    bad |= engine_cause3d("3D with an element behind it, the 3D's words given", m_3d_el_behind, 1, KHR2D_EC_3D, 0);
+    bad |= engine_cause3d("3D behind without KDF_FINE, the 3D's words given", m_3d_behind_nofine, 1, KHR2D_EC_3D, 1);
+    bad |= engine_cause("not split", m_nosplit, KHR2D_EC_NOSPLIT);
+    bad |= engine_cause("forced blank", m_blank, KHR2D_EC_BLANK);
+    bad |= engine_cause("vram display", m_vram, KHR2D_EC_DISPLAY);
+    bad |= engine_cause("wide", m_wide, KHR2D_EC_WIDE);
     bad |= refusal("mode-1 sprite", m_semi, KHR2D_FB_SPRITE);
     bad |= refusal("sprite window", m_objwin, KHR2D_FB_SPRITE);
     bad |= refusal("rotscale sprite", m_rotscale, KHR2D_FB_SPRITE);
     bad |= refusal("box != size", m_bigbox, KHR2D_FB_SPRITE);
     bad |= refusal("HD layer tile", m_hd_bg, KHR2D_FB_HD);
     bad |= refusal("HD sprite tile", m_hd_obj, KHR2D_FB_HD);
-    /* 4: frames with an effect that the plain gate would draw wrong: the sabotaged gate accepts them, the oracle blends */
-    for (int i = 0; i < 12 && !bad; ++i) {
-        Frame f;
-        make_frame(&f, i & 1);
-        f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((1u + (uint32_t)(i % 3)) << 16) | 0x3f3fu;
-        f.desc[KD_COEF] = 8u | (8u << 8) | (6u << 16);
-        bad |= run_frame(&f, 1, &t, 0); /* may fall back (EFFECT); if it draws it must match */
-        frame_free(&f);
+    /* 4 (STEP 7B): blend frames (effect 1) and semi-transparent sprites' elements, drawn: random first / second targets (the
+     * backdrop included), EVA / EVB 0..16 and now and then up to 31 (the compose does not cut them), windows' effect bit, 5-bit
+     * (saturating at 31) and KDF_FINE arithmetic, elements in the layers' and the sprites' slots, 1x..3x; refused (reason "effect")
+     * on a 3D engine and with a direct image in a layer's slot */
+    {
+        uint32_t b_drawn = 0u, b_semi = 0u, b_fine5 = 0u, b_back = 0u, b_semi_frames = 0u, b_big = 0u;
+        for (int i = 0; i < 300 && !bad; ++i) {
+            Frame f;
+            ElCover cv;
+            const uint32_t before = t.drawn;
+            memset(&cv, 0, sizeof(cv));
+            g_semi_mode = i % 3 != 1;
+            if (i % 2 == 0) {
+                make_element_frame(&f, (i >> 1) & 1, &cv);
+            } else {
+                make_frame(&f, (i >> 1) & 1);
+            }
+            g_semi_mode = 0;
+            /* the effect: a blend, mostly; none or brighter now and then, where the semi elements alone blend (the DS's mode-1 sprite) */
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((i % 7 == 2 ? 0u : i % 7 == 5 ? 2u : 1u) << 16);
+            if (i % 4 != 3) { /* mostly with targets that meet: layers first, the others (and the backdrop) second */
+                f.desc[KD_BLEND] |= (rnd() & 0x3fu) | (rnd() & 0x3f00u) | (rn(2) != 0u ? 1u << 13 : 0u);
+            }
+            f.desc[KD_COEF] = rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
+            if (i % 5 == 0) {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            } else {
+                f.desc[KD_FLAGS] |= KDF_FINE;
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            b_drawn += t.drawn - before;
+            b_semi += cv.semi != 0u && t.drawn != before;
+            b_fine5 += (f.desc[KD_FLAGS] & KDF_FINE) == 0u && t.drawn != before;
+            b_back += ((f.desc[KD_BLEND] >> 8) & (1u << 5)) != 0u && t.drawn != before;
+            b_big += ((f.desc[KD_COEF] & 31u) > 16u || ((f.desc[KD_COEF] >> 8) & 31u) > 16u) && t.drawn != before;
+            b_semi_frames += cv.semi != 0u;
+            frame_free(&f);
+        }
+        if (!bad && (b_drawn < 120u || b_semi < 20u || b_fine5 < 15u || b_back < 30u || b_big < 8u)) {
+            printf("raster2d_test: too few blend frames drew: %u of 300, with semi elements %u, 5-bit %u, backdrop second %u, EVA/EVB past 16 %u\n",
+                   b_drawn, b_semi, b_fine5, b_back, b_big);
+            bad = 1;
+        }
+        (void)b_semi_frames;
+        bad |= refusal("blend with a direct image in a layer's slot", m_blend_direct, KHR2D_FB_EFFECT);
+        for (int i = 0; i < 12 && !bad; ++i) { /* a blend, or a semi element, on a 3D engine (its alpha mixes with the blend): "effect" */
+            Frame f;
+            static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+            uint32_t params[KHR2D_PARAM_WORDS];
+            make_3d_frame(&f);
+            f.desc[KD_FLAGS] |= KDF_FINE;
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu & ~(1u << 13)) | (1u << 16);
+            if (khdays_r2d_build3d(f.desc, f.bg, f.bg_bytes, f.obj, f.obj_bytes, f.hd, f.hd_words, 1, inst, KHR2D_MAX_INSTANCES,
+                                   params) != -(int)KHR2D_FB_EFFECT - 1) {
+                printf("raster2d_test: a blend on a 3D engine was not refused as 'effect'\n");
+                bad = 1;
+            }
+            frame_free(&f);
+        }
+    }
+    /* 5: brighter / darker, drawn: random first targets and windows, both arithmetics, EVY 0..16 (and past it, which
+     * the gate refuses; the sabotage draws it), a KD_MASTER that must not show in the picture, elements too */
+    {
+        uint32_t fx_drawn = 0u, fx_master = 0u, fx_fine5 = 0u, fx_el = 0u;
+        for (int i = 0; i < 150 && !bad; ++i) {
+            Frame f;
+            ElCover cv;
+            const uint32_t before = t.drawn, effect = 2u + (uint32_t)(i & 1);
+            memset(&cv, 0, sizeof(cv));
+            if (i % 3 == 2) {
+                make_element_frame(&f, (i >> 1) & 1, &cv);
+            } else {
+                make_frame(&f, (i >> 1) & 1);
+            }
+            f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (effect << 16);
+            f.desc[KD_COEF] = rn(5) == 0u ? rn(32) << 16 : rn(17) << 16;
+            if (i % 4 != 0) {
+                f.desc[KD_FLAGS] |= KDF_FINE;
+            } else {
+                f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+            }
+            if (i % 5 == 0) {
+                f.desc[KD_MASTER] = ((1u + (uint32_t)(i / 5 & 1)) << 14) | (1u + rn(16));
+            }
+            bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+            fx_drawn += t.drawn - before;
+            fx_master += i % 5 == 0 && t.drawn != before;
+            fx_fine5 += (f.desc[KD_FLAGS] & KDF_FINE) == 0u && t.drawn != before;
+            fx_el += i % 3 == 2 && t.drawn != before;
+            frame_free(&f);
+        }
+        if (!bad && (fx_drawn < 90u || fx_master < 10u || fx_fine5 < 15u || fx_el < 10u)) {
+            printf("raster2d_test: too few effect frames drew: %u of 150, master %u, 5-bit %u, elements %u\n", fx_drawn,
+                   fx_master, fx_fine5, fx_el);
+            bad = 1;
+        }
+    }
+    /* 6: the areas' words the CPU writes into the page are the areas' word offsets and sizes (the shader reads
+     * fixed[off + min(i, size - 1)] with them; a wrong one is a read outside its area, a GPU fault) */
+    for (int i = 0; i < 400 && !bad; ++i) {
+        KhR2dAreas ar;
+        uint32_t page[KHR2D_PAGE_WORDS], block = 0x100000u + (rn(1000u) << 12);
+        memset(page, 0xa5, sizeof(page));
+        for (uint32_t k = 0; k < KHR2D_AREAS; ++k) {
+            ar.at[k] = (rn(block / 8u)) * 4u;
+            ar.bytes[k] = rn((block - ar.at[k]) / 4u / 2u + 1u) * 4u;
+        }
+        if (!khdays_r2d_areas(&ar, block, page)) {
+            printf("raster2d_test: areas inside the block were refused\n");
+            bad = 1;
+            break;
+        }
+        for (uint32_t k = 0; k < KHR2D_AREAS && !bad; ++k) {
+            if (page[KHR2D_AREA_AT + k] != ar.at[k] / 4u || page[KHR2D_AREA_AT + KHR2D_AREAS + k] != ar.bytes[k] / 4u ||
+                (page[KHR2D_AREA_AT + k] + page[KHR2D_AREA_AT + KHR2D_AREAS + k]) * 4u > block) {
+                printf("raster2d_test: area %u: page offset %u size %u, wanted %u / %u words\n", k, page[KHR2D_AREA_AT + k],
+                       page[KHR2D_AREA_AT + KHR2D_AREAS + k], ar.at[k] / 4u, ar.bytes[k] / 4u);
+                bad = 1;
+            }
+        }
+        /* an area past the block, or not word aligned, is refused */
+        if (!bad) {
+            KhR2dAreas bd = ar;
+            bd.bytes[i % KHR2D_AREAS] = block - bd.at[i % KHR2D_AREAS] + 4u;
+            if (khdays_r2d_areas(&bd, block, page)) {
+                printf("raster2d_test: an area past the block was accepted\n");
+                bad = 1;
+            }
+            bd = ar;
+            bd.at[i % KHR2D_AREAS] |= 2u;
+            if (khdays_r2d_areas(&bd, block, page)) {
+                printf("raster2d_test: an unaligned area was accepted\n");
+                bad = 1;
+            }
+        }
     }
     bad |= fuzz(150);
-    if (!bad && t.fell[KHR2D_FB_EFFECT] == 0u) {
-        printf("raster2d_test: no blend frame fell back\n");
-        bad = 1;
-    }
     printf("raster2d_test: %u frames (%u drawn, %u compared pixels, empty-frame draws %u), fell back: effect %u\n", t.frames,
            t.drawn, t.compared_px, alpha_zero, t.fell[KHR2D_FB_EFFECT]);
     printf(bad ? "raster2d_test: FAIL\n" : "raster2d_test: PASS\n");

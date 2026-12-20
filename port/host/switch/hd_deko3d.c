@@ -26,6 +26,7 @@
 
 DkDevice khdays_present_device(void);                                            /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
+void khdays_nx_free_block(DkMemBlock block);
 void log_present(const char *format, ...);
 
 #define TABLE 32768u            /* the table's entries: the replacements a run may have */
@@ -591,7 +592,7 @@ static int make_block(uint32_t words)
     }
     if (hd.block != NULL) {
         khdays_overlap_guard_all(); /* gpu_overlap: the picture still drawing reads the old block */
-        dkMemBlockDestroy(hd.block);
+        khdays_nx_free_block(hd.block);
     }
     hd.block = block;
     hd.words = words;

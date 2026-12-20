@@ -1,17 +1,20 @@
-/* RASTER2D's GPU side (raster2d_deko3d.h, raster2d_draw.h): the draw state is STUDY-2D-RASTER section 5's checklist,
- * all of it explicit and read by scripts/check-draw-state.py and check-gl2d-bindings.py: cull DkFace_None, the
- * depth/stencil state zeroed (no depth target: every test off, not the defaults' LESS), blend explicitly off (a plain
- * overwrite: the colour and the alpha mark are the fragment's), the six corners from a vertex buffer and the
- * quads from a divisor-1 buffer (never gl_VertexID / gl_InstanceID: the CB1 miscompile), viewport and scissor set on
- * every draw (they persist across command lists), the uniform page 0x100-aligned. Memory safety: the instance room is
- * KHR2D_MAX_INSTANCES quads an engine (a static assert below ties the block to it), khdays_r2d_build writes no more
- * than the cap it is given and reads nothing past the memories' sizes it is given. */
+/* RASTER2D's GPU side (raster2d_deko3d.h, raster2d_draw.h): a COMPUTE pass, no graphics pipeline. khdays_r2d_build makes
+ * the instances (one per 8x8 tile of a layer or a sprite, back to front), khdays_r2d_bin the per-cell lists of them in
+ * draw order, and raster2d.comp.glsl runs a thread a DS dot that walks its cell's list front to back and writes its
+ * scale x scale pixels of the engine's picture (every pixel, 0 where nothing shows: no clear). The first version drew
+ * the quads through a fragment shader and every draw with quads faulted the GPU on hardware (the fragment's reads of the
+ * compose's own areas); the compose's compute shaders read the same buffers without trouble. Memory safety: the instance
+ * room is KHR2D_MAX_INSTANCES an engine and the lists' room is KHR2D_BIN_WORDS (static asserts below tie the block to
+ * both), khdays_r2d_build writes no more than the cap it is given and reads nothing past the memories' sizes it is given,
+ * the shader's reads of the description and the HD buffer stay under the bounds in its page, and the uniform page is
+ * 0x100-aligned. Both are built in CPU-cached staging first: the heap is uncached for the CPU, which reads it slowly. */
 #include <string.h>
 
 #include <deko3d.h>
 #include <switch.h>
 
 #include "raster2d_deko3d.h"
+#include "../../gfx/frame.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
 DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
@@ -22,73 +25,66 @@ int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned s
                           uint32_t *code_at);
 void log_present(const char *format, ...);
 
-#include "raster2d_vert_dksh.h"
-#include "raster2d_frag_dksh.h"
+#include "raster2d_comp_dksh.h"
 
 #define CODE_BYTES 0x20000u
-#define UNIFORMS 0x100u /* the fragment's page (KHR2D_PARAM_WORDS words) */
-#define CORNERS 6u
-#define CORNER_BYTES (CORNERS * 2u * 4u)
+#define UNIFORMS 0x100u /* the shader's page (KHR2D_PAGE_WORDS words) */
 #define INST_BYTES (KHR2D_MAX_INSTANCES * (uint32_t)sizeof(KhR2dInstance))
 #define ALIGN256(v) (((v) + 255u) & ~255u)
-/* one engine's slice of the heap: its uniform page, then its quads (the corners are shared, at the front) */
-#define OFF_CORNERS 0u
-#define SLICE_AT(e) (ALIGN256(CORNER_BYTES) + (uint32_t)(e) * (UNIFORMS + ALIGN256(INST_BYTES)))
+#define BIN_AT ALIGN256(INST_BYTES) /* the cell lists' byte offset in the records' buffer (the page's word d.y is BIN_AT / 4) */
+#define BIN_BYTES (KHR2D_BIN_WORDS * 4u)
+/* one engine's slice of the heap: its uniform page, then its records, then their cell lists (one storage buffer) */
+#define SLICE_BYTES (UNIFORMS + BIN_AT + ALIGN256(BIN_BYTES))
+#define SLICE_AT(e) ((uint32_t)(e) * SLICE_BYTES)
 #define HEAP_BYTES SLICE_AT(2)
-_Static_assert(KHR2D_PARAM_WORDS * 4u <= UNIFORMS, "the params fit their page");
-_Static_assert(sizeof(KhR2dInstance) == 16u, "one uvec4 an instance (the vertex buffer's stride)");
-_Static_assert(SLICE_AT(0) % 256u == 0u && SLICE_AT(1) % 256u == 0u, "the uniform pages are 0x100-aligned");
-_Static_assert(SLICE_AT(1) + UNIFORMS + INST_BYTES <= SLICE_AT(2), "an engine's quads stay inside its slice");
+_Static_assert(KHR2D_AREA_AT + 2u * KHR2D_AREAS <= KHR2D_PAGE_WORDS && KHR2D_PAGE_WORDS % 4u == 0u, "the areas' words fit the page (whole uvec4s)");
+_Static_assert(KHR2D_PAGE_WORDS * 4u <= UNIFORMS, "the page fits its room");
+_Static_assert(sizeof(KhR2dInstance) == 16u, "one uvec4 a record (the shader reads four words each)");
+_Static_assert(SLICE_BYTES % 256u == 0u, "the uniform pages are 0x100-aligned");
+_Static_assert(INST_BYTES <= BIN_AT, "an engine's records stay inside their room");
+_Static_assert(SLICE_AT(1) + UNIFORMS + BIN_AT + BIN_BYTES <= SLICE_AT(2), "an engine's cell lists stay inside its slice");
 
 static struct {
     int state; /* <0 failed, 0 not made, 1 ready */
+    int first_logged;
     DkMemBlock code, heap;
-    DkShader vert, frag;
-    uint32_t drawn, fell[KHR2D_FB_KINDS];
+    DkShader comp;
+    uint32_t drawn, fell[KHR2D_FB_KINDS], causes[KHR2D_EC_KINDS], el_causes[KHR2D_XC_KINDS];
 } r2d;
 
-static const float R2_CORNERS[CORNERS * 2] = {
-    0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f,
-};
+/* CPU-cached staging, the engines one after the other */
+static KhR2dInstance stage_inst[KHR2D_MAX_INSTANCES];
+static uint32_t stage_bins[KHR2D_BIN_WORDS];
 
 static int make(DkDevice device)
 {
     uint32_t code_at = 0;
-    r2d.code = khdays_nx_make_code_block(device, CODE_BYTES, 2,
+    /* 20 Dec, hardware: step 7's shader is 146 KB and the fixed 128 KB block refused it -- the raster never ran.
+     * The block is sized from the shader itself now (plus the load's alignment room). */
+    const uint32_t code_bytes = ((uint32_t)raster2d_comp_dksh_size + 0x1000u + 0xffffu) & ~0xffffu;
+    if (code_bytes > CODE_BYTES) {
+        log_present("raster2d: shader is %u KB, code block %u KB", (unsigned)(raster2d_comp_dksh_size / 1024u),
+                    (unsigned)(code_bytes / 1024u));
+    }
+    r2d.code = khdays_nx_make_code_block(device, code_bytes > CODE_BYTES ? code_bytes : CODE_BYTES, 1,
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     r2d.heap = khdays_nx_make_block(device, HEAP_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (r2d.code == NULL || r2d.heap == NULL) {
         return 0;
     }
-    if (!khdays_nx_load_shader_stage(r2d.code, raster2d_vert_dksh, raster2d_vert_dksh_size, &r2d.vert, &code_at,
-                                   DkStage_Vertex) ||
-        !khdays_nx_load_shader_stage(r2d.code, raster2d_frag_dksh, raster2d_frag_dksh_size, &r2d.frag, &code_at,
-                                   DkStage_Fragment)) {
-        return 0;
-    }
-    memcpy((uint8_t *)dkMemBlockGetCpuAddr(r2d.heap) + OFF_CORNERS, R2_CORNERS, sizeof(R2_CORNERS));
-    return 1;
+    return khdays_nx_load_shader_stage(r2d.code, raster2d_comp_dksh, raster2d_comp_dksh_size, &r2d.comp, &code_at,
+                                       DkStage_Compute);
 }
 
-int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, const DkBufExtents inputs[5],
-                                const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                                const DkImage *image, uint32_t scale)
+int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
+                                const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
+                                const uint32_t *hd, const DkImage *image, uint32_t scale)
 {
-    DkRasterizerState raster;
-    DkDepthStencilState depth;
-    DkColorState color;
-    DkBlendState blend;
-    DkColorWriteState write;
-    DkViewport viewport;
-    DkScissor scissor;
-    DkVtxAttribState attrs[2];
-    DkVtxBufferState vbufs[2];
-    DkImageView view;
-    DkImageView const *targets[1];
-    uint32_t params[KHR2D_PARAM_WORDS];
+    uint32_t page[KHR2D_PAGE_WORDS];
     uint8_t *base;
     DkGpuAddr gpu;
-    int n;
+    uint32_t bin_words;
+    int n, l3d_ok;
 
     if (r2d.state < 0 || (engine != 0 && engine != 1) || scale < 1u || scale > 4u) {
         return 0;
@@ -96,77 +92,86 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     if (r2d.state == 0) {
         if (!make(device)) {
             r2d.state = -1;
-            log_present("raster2d: FAILED to make the raster's shaders or blocks (the compose keeps every frame)");
+            log_present("raster2d: FAILED to make the raster's shader or blocks (the compose keeps every frame)");
             return 0;
         }
         r2d.state = 1;
-        log_present("raster2d: the single-target 2D raster is ready (%u KB of quads' room)", HEAP_BYTES / 1024u);
+        log_present("raster2d: the single-target 2D raster is ready (%u KB of records' and lists' room)", HEAP_BYTES / 1024u);
     }
     base = (uint8_t *)dkMemBlockGetCpuAddr(r2d.heap);
     gpu = dkMemBlockGetGpuAddr(r2d.heap);
-    /* the quads straight into the engine's slice of the GPU's block: at most KHR2D_MAX_INSTANCES (the cap) */
-    n = khdays_r2d_build(desc, bg, bg_bytes, obj, obj_bytes,
-                         (KhR2dInstance *)(base + SLICE_AT(engine) + UNIFORMS), KHR2D_MAX_INSTANCES, params);
+    memset(page, 0, sizeof(page));
+    /* the 3D layer's words in the block (engine A's layer3d, the compose's source3d 1): then 2D behind the 3D is drawn too */
+    l3d_ok = areas->bytes[KHR2D_AREA_L3D] == KHR2D_L3D_WORDS * 4u;
+    n = khdays_r2d_build3d(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, l3d_ok, stage_inst,
+                           KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
         ++r2d.fell[-n - 1];
+        if (-n - 1 == KHR2D_FB_ENGINE) {
+            const uint32_t c = khdays_r2d_engine_causes3d(desc, l3d_ok);
+            for (int k = 0; k < KHR2D_EC_KINDS; ++k) {
+                r2d.causes[k] += (c >> k) & 1u;
+            }
+        }
+        if (-n - 1 == KHR2D_FB_ELEMENTS || -n - 1 == KHR2D_FB_EFFECT || -n - 1 == KHR2D_FB_HD) {
+            const uint32_t c = khdays_r2d_element_causes(desc, hd, hd != NULL ? hd_ext.size / 4u : 0u);
+            for (int k = 0; k < KHR2D_XC_KINDS; ++k) {
+                r2d.el_causes[k] += (c >> k) & 1u;
+            }
+        }
         return 0;
     }
-    memcpy(base + SLICE_AT(engine), params, sizeof(params));
-    ++r2d.drawn;
-
-    khdays_nx_shader_publish(cmdbuf, r2d.code); /* shader_harden: the cache invalidated before the first dispatch */
-    dkImageViewDefaults(&view, image);
-    targets[0] = &view;
-    dkCmdBufBindRenderTargets(cmdbuf, targets, 1, NULL); /* no depth target */
-    viewport.x = 0.0f;
-    viewport.y = 0.0f;
-    viewport.width = (float)(256u * scale);
-    viewport.height = (float)(192u * scale);
-    viewport.near = 0.0f;
-    viewport.far = 1.0f;
-    dkCmdBufSetViewports(cmdbuf, 0, &viewport, 1);
-    scissor.x = 0;
-    scissor.y = 0;
-    scissor.width = 256u * scale;
-    scissor.height = 192u * scale;
-    dkCmdBufSetScissors(cmdbuf, 0, &scissor, 1);
-    /* the picture starts as "nothing of the 2D here": 0 in every channel, the alpha mark included (the 3D shows) */
-    dkColorWriteStateDefaults(&write);
-    dkColorWriteStateSetMask(&write, 0, DkColorMask_RGBA);
-    dkCmdBufBindColorWriteState(cmdbuf, &write);
-    dkCmdBufClearColorFloat(cmdbuf, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);
-    if (n > 0) {
-        const DkBufExtents page = {gpu + SLICE_AT(engine), UNIFORMS};
-        /* draw-state: the section-5 checklist, all explicit (check-draw-state.py reads this block) */
-        dkRasterizerStateDefaults(&raster);
-        raster.cullMode = DkFace_None; /* the quads wound either way: cull nothing */
-        dkCmdBufBindRasterizerState(cmdbuf, &raster);
-        memset(&depth, 0, sizeof(depth)); /* no depth target: every test off, not the defaults' on */
-        dkCmdBufBindDepthStencilState(cmdbuf, &depth);
-        dkColorStateDefaults(&color);
-        dkColorStateSetBlendEnable(&color, 0, false); /* straight overwrite: the fragment's colour and mark are final */
-        dkCmdBufBindColorState(cmdbuf, &color);
-        dkBlendStateDefaults(&blend);
-        dkCmdBufBindBlendStates(cmdbuf, 0, &blend, 1);
-        dkCmdBufBindColorWriteState(cmdbuf, &write);
-        {
-            const DkShader *sh[2] = {&r2d.vert, &r2d.frag};
-            dkCmdBufBindShaders(cmdbuf, DkStageFlag_GraphicsMask, sh, 2);
-        }
-        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Fragment, 0, inputs, 5);
-        dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Fragment, 0, &page, 1);
-        dkCmdBufBindVtxBuffer(cmdbuf, 0, gpu + OFF_CORNERS, CORNER_BYTES);
-        dkCmdBufBindVtxBuffer(cmdbuf, 1, gpu + SLICE_AT(engine) + UNIFORMS, (uint32_t)n * (uint32_t)sizeof(KhR2dInstance));
-        attrs[0] = (DkVtxAttribState){0, 0, 0, DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0};
-        attrs[1] = (DkVtxAttribState){1, 0, 0, DkVtxAttribSize_4x32, DkVtxAttribType_Uint, 0};
-        vbufs[0] = (DkVtxBufferState){CORNER_BYTES / CORNERS, 0};
-        vbufs[1] = (DkVtxBufferState){sizeof(KhR2dInstance), 1}; /* divisor 1: one record an instance */
-        dkCmdBufBindVtxAttribState(cmdbuf, attrs, 2);
-        dkCmdBufBindVtxBufferState(cmdbuf, vbufs, 2);
-        dkCmdBufDraw(cmdbuf, DkPrimitive_Triangles, CORNERS, (uint32_t)n, 0u, 0u);
+    if (!khdays_r2d_areas(areas, block.size, page)) { /* an area outside the block: never let the shader read it */
+        ++r2d.fell[KHR2D_FB_BOUNDS];
+        return 0;
     }
-    /* the picture's texels out of the render target's tile buffers and the target released, before what reads it */
-    dkCmdBufBindRenderTargets(cmdbuf, NULL, 0, NULL);
+    if (page[21] > areas->bytes[KHR2D_AREA_DESC] / 4u) { /* the description bound shorter than the records the gate read */
+        ++r2d.fell[KHR2D_FB_BOUNDS];
+        return 0;
+    }
+    bin_words = khdays_r2d_bin(stage_inst, n, stage_bins);
+    page[24] = scale;
+    page[25] = BIN_AT / 4u;
+    memcpy(base + SLICE_AT(engine), page, sizeof(page));
+    memcpy(base + SLICE_AT(engine) + UNIFORMS, stage_inst, (size_t)n * sizeof(KhR2dInstance));
+    memcpy(base + SLICE_AT(engine) + UNIFORMS + BIN_AT, stage_bins, (size_t)bin_words * 4u);
+    ++r2d.drawn;
+    {
+        /* the fault map: whether the raster drew quads or only cleared, when that changes for an engine */
+        static int had_quads[2] = {-1, -1};
+        static unsigned quad_lines;
+        if ((n > 0) != had_quads[engine] && quad_lines < 200u) {
+            ++quad_lines;
+            log_present("raster2d: engine %d now draws %d quads (scale %u, target 0x%010llx)", engine, n, scale,
+                        (unsigned long long)dkImageGetGpuAddr(image));
+        }
+        had_quads[engine] = n > 0;
+    }
+    if (!r2d.first_logged) { /* the hardware's first raster2d frame: what it drew, if the GPU faults right after */
+        r2d.first_logged = 1;
+        log_present("raster2d: first frame drawn: engine %d, %d quads, %u elements, hd %u words", engine, n,
+                    desc[KD_ELEMENTS], (unsigned)(hd_ext.size / 4u));
+    }
+
+    {
+        /* the compose's own image descriptors (its set is bound at this point of the list): engine e's picture is handle 1 + e,
+         * rgba8, the image compose2d.comp writes at its binding 2 */
+        const DkResHandle target = dkMakeImageHandle(1u + (uint32_t)engine);
+        const DkBufExtents page_ext = {gpu + SLICE_AT(engine), UNIFORMS};
+        DkBufExtents bufs[3];
+        const DkShader *sh[1] = {&r2d.comp};
+        bufs[0] = block; /* the whole `fixed' block: ONE base address, the areas are word offsets in the page */
+        bufs[1] = hd_ext;
+        bufs[2].addr = gpu + SLICE_AT(engine) + UNIFORMS;
+        bufs[2].size = BIN_AT + (uint32_t)bin_words * 4u;
+        khdays_nx_shader_publish(cmdbuf, r2d.code); /* shader_harden: the shader cache invalidated before first use */
+        dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, sh, 1);
+        dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Compute, 0, bufs, 3);
+        dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Compute, 0, &page_ext, 1);
+        dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, &target, 1);
+        dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1);
+    }
+    /* the picture's texels written and visible to what reads the image next (the quads' fix, the one-screen pass) */
     dkCmdBufBarrier(cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
     return 1;
 }
@@ -177,4 +182,16 @@ void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS])
     memcpy(fell, r2d.fell, sizeof(r2d.fell));
     r2d.drawn = 0u;
     memset(r2d.fell, 0, sizeof(r2d.fell));
+}
+
+void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS])
+{
+    memcpy(causes, r2d.causes, sizeof(r2d.causes));
+    memset(r2d.causes, 0, sizeof(r2d.causes));
+}
+
+void khdays_raster2d_element_causes(uint32_t causes[KHR2D_XC_KINDS])
+{
+    memcpy(causes, r2d.el_causes, sizeof(r2d.el_causes));
+    memset(r2d.el_causes, 0, sizeof(r2d.el_causes));
 }

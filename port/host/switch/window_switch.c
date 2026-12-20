@@ -20,6 +20,7 @@
 #include "../../runtime/movies/movie_hd.h"
 #include "../../runtime/movies/scene_trace.h"
 #include "../../runtime/menus/savelist.h"
+#include "../../runtime/mods/textures.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -693,6 +694,7 @@ void khdays_host_tell_no_data(const char *where, const char *broken)
 
 void khdays_host_close(void)
 {
+    khdays_textures_reload_stop(); /* hd_tex_ram_mb: the reload worker joined */
     atomic_store(&closing, 1);
     atomic_store(&host_started, 0); /* accept no more frames */
     khdays_switch_sys_event_set(frame_ready);

@@ -58,7 +58,7 @@ constexpr unsigned ScreenBytes = ScreenW * ScreenH * 4;
  * luma rows `pitch` bytes apart (up to a little past the width) and chroma half height, so 2 bytes
  * a pixel leaves room for any pitch the decoder keeps */
 constexpr unsigned StagingBytes = MovieMaxW * MovieMaxH * 2;
-constexpr unsigned PerFrameCmdSize = 0x20000; /* a frame's own list: the picture's draws and the overlay screens' too */
+constexpr unsigned PerFrameCmdSize = 0x80000; /* a frame's own list: the picture's draws and the overlay screens' too. 20 Dec, hardware: 128 KB ran out in Mission Mode's character select (its rounded panels are many scissored draws) and deko3d aborted (2359-0003, requestCmdMem); 512 KB */
 
 struct Vertex {
     float x, y;

@@ -2618,7 +2618,7 @@ Model *placed(const char *path)
 // Growth proof (20 Dec: free memory fell 1085 -> 641 MB in 26 min): at each model load (a scene or room change)
 // the entries in `models` and `placed_models` and malloc's bytes in use. At most one line a 5 s, so a room's
 // burst of loads says it once.
-void khdays_models_log_maps(const char *why)
+void khdays::model_parts::khdays_models_log_maps(const char *why)
 {
     static std::chrono::steady_clock::time_point last;
     static bool said = false;

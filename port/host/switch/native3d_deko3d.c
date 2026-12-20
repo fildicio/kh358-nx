@@ -73,6 +73,10 @@
 #include "gpu3d_probe.h"
 
 /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags);
@@ -240,7 +244,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     n3.device = device;
     n3.max_width = max_width;
     n3.max_height = max_height;
-    n3.code = khdays_nx_make_block(device, code_bytes,
+    n3.code = khdays_nx_make_code_block(device, code_bytes, 44,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (n3.code == NULL || n3.params == NULL || !corners_room(1u << 16) ||

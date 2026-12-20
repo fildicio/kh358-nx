@@ -14,6 +14,10 @@
 #include "raster2d_deko3d.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
+DkMemBlock khdays_nx_make_code_block(DkDevice device, uint32_t bytes, uint32_t shaders, uint32_t flags);
+void khdays_nx_shader_publish(DkCmdBuf cmd, DkMemBlock code);
+int khdays_nx_load_shader_stage(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
+                                uint32_t *code_at, int stage);
 int khdays_nx_load_shader(DkMemBlock code, const unsigned char *dksh, unsigned size, DkShader *shader,
                           uint32_t *code_at);
 void log_present(const char *format, ...);
@@ -50,14 +54,16 @@ static const float R2_CORNERS[CORNERS * 2] = {
 static int make(DkDevice device)
 {
     uint32_t code_at = 0;
-    r2d.code = khdays_nx_make_block(device, CODE_BYTES,
+    r2d.code = khdays_nx_make_code_block(device, CODE_BYTES, 2,
                                     DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     r2d.heap = khdays_nx_make_block(device, HEAP_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     if (r2d.code == NULL || r2d.heap == NULL) {
         return 0;
     }
-    if (!khdays_nx_load_shader(r2d.code, raster2d_vert_dksh, raster2d_vert_dksh_size, &r2d.vert, &code_at) ||
-        !khdays_nx_load_shader(r2d.code, raster2d_frag_dksh, raster2d_frag_dksh_size, &r2d.frag, &code_at)) {
+    if (!khdays_nx_load_shader_stage(r2d.code, raster2d_vert_dksh, raster2d_vert_dksh_size, &r2d.vert, &code_at,
+                                   DkStage_Vertex) ||
+        !khdays_nx_load_shader_stage(r2d.code, raster2d_frag_dksh, raster2d_frag_dksh_size, &r2d.frag, &code_at,
+                                   DkStage_Fragment)) {
         return 0;
     }
     memcpy((uint8_t *)dkMemBlockGetCpuAddr(r2d.heap) + OFF_CORNERS, R2_CORNERS, sizeof(R2_CORNERS));
@@ -108,6 +114,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     memcpy(base + SLICE_AT(engine), params, sizeof(params));
     ++r2d.drawn;
 
+    khdays_nx_shader_publish(cmdbuf, r2d.code); /* shader_harden: the cache invalidated before the first dispatch */
     dkImageViewDefaults(&view, image);
     targets[0] = &view;
     dkCmdBufBindRenderTargets(cmdbuf, targets, 1, NULL); /* no depth target */

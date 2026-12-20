@@ -585,6 +585,7 @@ typedef struct {
     int hd_tex_ram_mb;    /* hd_tex_ram_mb (textures.c): the CPU bytes the HD replacement textures read from a file
                              (mod PNG / .kbc) may keep once the GPU has them; the least recently used are freed
                              and read again from their file when wanted. 96 (default); 0 = no cap */
+    int shader_harden; /* [graphics] shader_harden: 1 every .dksh is checked (sizes inside the module, a valid shader of the stage), each shader of a code block made with room for it starts on DK_SHADER_CODE_ALIGNMENT with DK_SHADER_CODE_UNUSABLE_SIZE reserved after it, and the shader cache is invalidated once before a block's first use; 0: as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

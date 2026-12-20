@@ -700,6 +700,7 @@ int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws th
 static int opaque_replacement(int32_t id)
 {
     const KhdaysTextureReplacement *r;
+    int held = 0;
     if (id < 0) {
         return 0;
     }
@@ -732,6 +733,10 @@ static int opaque_replacement(int32_t id)
     opaque_known[id] = 2;
     opaque_version[id] = khdays_textures_version(id);
     r = khdays_textures_replacement(id);
+    held = khdays_textures_version(id) == 0; /* a changing one stays as it was: unlocked (its writer would wait the scan) */
+    if (held) {
+        khdays_textures_read_begin(id); /* hd_tex_ram_mb: freed texels read again, and kept while scanned */
+    }
     if (r == NULL || r->rgba == NULL || r->width < 1 || r->height < 1 ||
         (r->info & (KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0u) {
         if (said_not < 8) {
@@ -739,6 +744,9 @@ static int opaque_replacement(int32_t id)
             log_present("native3d: hd_3d_once: replacement %d not looked at: %s, %dx%d, info 0x%x, version %u", (int)id,
                         r == NULL ? "none" : r->rgba == NULL ? "no texels in memory" : "its kind or size", r ? r->width : 0,
                         r ? r->height : 0, r ? (unsigned)r->info : 0u, (unsigned)khdays_textures_version(id));
+        }
+        if (held) {
+            khdays_textures_read_end(id);
         }
         return 0;
     }
@@ -787,6 +795,9 @@ static int opaque_replacement(int32_t id)
                         (int)id, r->width, r->height, (unsigned)r->info, (unsigned)opaque_version[id], clear, n,
                         between, lowest);
         }
+    }
+    if (held) {
+        khdays_textures_read_end(id);
     }
     return opaque_known[id] == 1 || (opaque_known[id] == 3 && cutout_now);
 }

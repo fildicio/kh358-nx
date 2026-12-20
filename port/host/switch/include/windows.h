@@ -106,6 +106,7 @@ typedef LONG64 *PLONG64;
 /* --- Atomics (MSVC's Interlocked* are full barriers; match with seq_cst) --- */
 typedef LONG volatile *PLONG;
 #define InterlockedExchange(target, value) __atomic_exchange_n((target), (value), __ATOMIC_SEQ_CST)
+#define InterlockedExchangePointer(target, value) __atomic_exchange_n((target), (value), __ATOMIC_SEQ_CST)
 #define InterlockedCompareExchange(target, exchange, compared)                                                              \
     __sync_val_compare_and_swap((target), (compared), (exchange))
 #define InterlockedIncrement(target) __atomic_add_fetch((target), 1, __ATOMIC_SEQ_CST)

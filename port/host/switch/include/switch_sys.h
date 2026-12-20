@@ -582,6 +582,9 @@ typedef struct {
                              compute load/stores or the 2D engine copies stay plain. Same picture, less memory
                              traffic. Flags are fixed at creation, so ab (2) cannot flip: it means on.
                              0 off (default), 1 on, 2 ab (= on) */
+    int hd_tex_ram_mb;    /* hd_tex_ram_mb (textures.c): the CPU bytes the HD replacement textures read from a file
+                             (mod PNG / .kbc) may keep once the GPU has them; the least recently used are freed
+                             and read again from their file when wanted. 96 (default); 0 = no cap */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

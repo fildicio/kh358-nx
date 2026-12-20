@@ -30,6 +30,7 @@
 #undef uint
 #include "native3d_sort.h"
 #include "blackdiag.h"
+#include "../../gfx/g3d_ledger.h"
 #include "native3d_once.h" /* hd_3d_once_skin's gate (host-tested: tools/tests/native3d_once_test.c) */
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
@@ -1144,6 +1145,25 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         ++pictures;
         khdays_blackdiag_summarise(list, &bs);
         say = khdays_blackdiag_step(&bd, &bs);
+        {
+            /* LEDGERDIAG (20 Dec, g3d_ledger.h): the flashing frames (an empty list, or a list a third SwapBuffers
+             * dropped since the picture before) say the last swaps: game/mod polygons recorded, flushes, shape lists
+             * the mod path ate or left, draws claimed, nesting, dropped/shown. Read racily on purpose (a diagnostic) */
+            static G3dLedgerSay ledger_say;
+            static uint32_t drops_seen;
+            const uint32_t drops = khdays_g3d_third_drops();
+            const unsigned new_drops = (unsigned)(drops - drops_seen);
+            drops_seen = drops;
+            if (g3d_ledger_due(&ledger_say, list->npolys == 0, new_drops)) {
+                char text[900];
+                uint32_t empty_vblanks = 0;
+                khdays_g3d_ledger_text(text, sizeof(text), 8, &empty_vblanks);
+                log_present("flashdiag: picture %u: %s; %u third-list drops since the last picture (%u in all), %u VBlanks "
+                            "found no list | last swaps: %s",
+                            pictures, list->npolys == 0 ? "the list is EMPTY" : "a list was dropped", new_drops,
+                            (unsigned)drops, (unsigned)empty_vblanks, text);
+            }
+        }
         if (say != BLACKDIAG_SAY_NO) {
             const KhdaysBlackSummary *g = &bd.last_good;
             char clock[16] = "";
@@ -1168,6 +1188,12 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                 int story, cd[16];
                 char notes[400];
                 khdays_g3d_model_notes(notes, sizeof(notes));
+                {
+                    char text[900];
+                    khdays_g3d_ledger_text(text, sizeof(text), 8, NULL);
+                    log_present("blackdiag: last swaps (g game polygons recorded, m mods', f flushes, eat/pass the game's "
+                                "shape lists the mod path ate / left, d/c model draws begun / claimed, dep nesting): %s", text);
+                }
                 log_present("blackdiag: mod models drawn (the latest draws, biggest first): %s | the shot's textures: %d of %d "
                             "mod polygons have no picture; before clipping %d, now %d (clipped %d)",
                             notes[0] ? notes : "none noted", bs.mods_nohd, bs.mods, bs.npre, bs.polys, bs.npre - bs.polys);

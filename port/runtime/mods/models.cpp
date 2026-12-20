@@ -2458,7 +2458,7 @@ int matrices_only(const void *list, unsigned int size)
 }
 } // namespace
 
-extern "C" int khdays_models_shape(const void *list, unsigned int size)
+static int shape_impl(const void *list, unsigned int size)
 {
     if (active == nullptr) {
         if ((kh2_enemy_drawn || room_hidden) && depth == 1)
@@ -2486,6 +2486,14 @@ extern "C" int khdays_models_shape(const void *list, unsigned int size)
     return matrices_only(list, size);
 }
 
+// g3d_ledger.h: whether the shape list was swallowed (1: matrices only) or left to the game, and the draw nesting
+extern "C" int khdays_models_shape(const void *list, unsigned int size)
+{
+    const int eaten = shape_impl(list, size);
+    khdays_g3d_ledger_shape(eaten, depth);
+    return eaten;
+}
+
 extern "C" void khdays_models_dialogue_speaker(int portrait)
 {
     dialogue_speaker = portrait;
@@ -2507,6 +2515,7 @@ extern "C" void khdays_models_draw_end(void)
         active = outer[static_cast<std::size_t>(depth)];
         return;
     }
+    khdays_g3d_ledger_draw(active != nullptr || kh2_enemy_drawn || corridor_drawn); // g3d_ledger.h
     khdays_walk_model_draw_end();
     weapon_model_nodes.clear();
     // its polygons inside the game model's draw: keyed by the draw for the

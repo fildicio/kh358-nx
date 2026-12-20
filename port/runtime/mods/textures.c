@@ -9,6 +9,7 @@
 #include "kbc_adapt.h"
 #include "kept_bytes.h"
 #include "texlru.h"
+#include "reloadq.h"
 #include "replacement_vet.h"
 #include "names.h"
 #include "../core/origin.h"
@@ -351,6 +352,7 @@ typedef struct Replacement {
     int src_kind, src_alpha, src_least;
     volatile LONG lockable;
     volatile LONG state;
+    volatile LONG waiting; /* asked of the reload worker, not yet seen ready by the caller (reloadq's `since`) */
 } Replacement;
 #define SRC_PNG 1
 #define SRC_KBC 2       /* a .kbc as it is */
@@ -645,7 +647,8 @@ static int reload_locked(int id, Replacement *e)
 
 static void trim(void);
 /* Entry `id`'s texels in memory if they can be: read again when freed. Not called with `id`'s lock held. */
-static int make_resident(int id)
+static unsigned long long reloads_worker, reloads_sync; /* whole run: reads again on core 3 / on the asking thread */
+static int make_resident(int id, int on_worker)
 {
     Replacement *e = entry(id);
     int ok;
@@ -657,6 +660,7 @@ static int make_resident(int id)
         ok = reload_locked(id, e);
         ReleaseSRWLockExclusive(&e->lock);
         if (ok) {
+            InterlockedAdd64((volatile LONG64 *)(on_worker ? &reloads_worker : &reloads_sync), 1);
             trim(); /* the reload may have passed the cap: another one goes */
         }
         return ok;
@@ -739,7 +743,152 @@ int khdays_textures_evicted(int id)
 
 int khdays_textures_reload(int id)
 {
-    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && make_resident(id);
+    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && make_resident(id, 0);
+}
+
+/* --- the reload worker (core 3): freed texels read again off the render thread ---------------------------------------
+ * Lock order (outermost first): entry lock -> lru_lock (reload_locked, blocking); lru_lock -> entry lock only by
+ * TryAcquire (evict_locked, so it never waits); rq_lock is a leaf: nothing else is taken while it is held, and the
+ * worker takes it only with no entry or lru lock held (pop, then reload, then done). No cycle. */
+#ifdef KHDAYS_SWITCH
+int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
+static SRWLOCK rq_lock = SRWLOCK_INIT;
+static pthread_cond_t rq_cond = PTHREAD_COND_INITIALIZER;
+static KhdaysReloadQ rq;
+static pthread_t rq_thread;
+static int rq_state; /* rq_lock: 0 not started, 1 running, -1 stopped or never made (read on the asking thread) */
+static volatile uint64_t rq_frame; /* the render thread's frame number (khdays_textures_set_frame) */
+
+static void *reload_main(void *arg)
+{
+    (void)arg;
+    khdays_switch_sys_pin_spare(2, "the textures' reload"); /* core 3 when the process has it */
+    AcquireSRWLockExclusive(&rq_lock);
+    for (;;) {
+        int64_t id;
+        while (rq_state == 1 && rq.count == 0u) {
+            pthread_cond_wait(&rq_cond, &rq_lock);
+        }
+        if (rq_state != 1) {
+            break;
+        }
+        id = khdays_reloadq_pop(&rq);
+        ReleaseSRWLockExclusive(&rq_lock);
+        make_resident((int)id, 1); /* the entry's lock exclusive, exactly as a read_begin's reload */
+        AcquireSRWLockExclusive(&rq_lock);
+        khdays_reloadq_done(&rq, (uint32_t)id);
+    }
+    ReleaseSRWLockExclusive(&rq_lock);
+    return NULL;
+}
+
+/* 1 when the worker runs (started on first need). */
+static int reload_worker(void)
+{
+    int on;
+    AcquireSRWLockExclusive(&rq_lock);
+    if (rq_state == 0) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 512 * 1024); /* stb's decode is iterative */
+        rq_state = pthread_create(&rq_thread, &attr, reload_main, NULL) == 0 ? 1 : -1;
+        pthread_attr_destroy(&attr);
+    }
+    on = rq_state == 1;
+    ReleaseSRWLockExclusive(&rq_lock);
+    return on;
+}
+
+void khdays_textures_set_frame(uint64_t frame)
+{
+    rq_frame = frame;
+}
+
+void khdays_textures_reload_stop(void)
+{
+    int joined;
+    AcquireSRWLockExclusive(&rq_lock);
+    joined = rq_state == 1;
+    rq_state = -1;
+    pthread_cond_broadcast(&rq_cond);
+    ReleaseSRWLockExclusive(&rq_lock);
+    if (joined) {
+        pthread_join(rq_thread, NULL);
+    }
+}
+
+/* The caller found `id` ready (or lost): the frames it waited are counted once. */
+static void reload_seen(int id)
+{
+    AcquireSRWLockExclusive(&rq_lock);
+    khdays_reloadq_seen(&rq, (uint32_t)id, rq_frame);
+    ReleaseSRWLockExclusive(&rq_lock);
+}
+
+static int reload_ask(int id)
+{
+    int r;
+    AcquireSRWLockExclusive(&rq_lock);
+    r = khdays_reloadq_push(&rq, (uint32_t)id, rq_frame);
+    ReleaseSRWLockExclusive(&rq_lock);
+    if (r == 1) {
+        pthread_cond_signal(&rq_cond);
+    }
+    return r;
+}
+
+void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long *sync, unsigned long long *waits,
+                                  unsigned long long *wait_sum, unsigned long long *wait_max)
+{
+    *worker = reloads_worker;
+    *sync = reloads_sync;
+    AcquireSRWLockExclusive(&rq_lock);
+    *waits = rq.waits_n;
+    *wait_sum = rq.waits_sum;
+    *wait_max = rq.waits_max;
+    ReleaseSRWLockExclusive(&rq_lock);
+}
+#else
+void khdays_textures_set_frame(uint64_t frame) { (void)frame; }
+void khdays_textures_reload_stop(void) {}
+static int reload_worker(void) { return 0; }
+static void reload_seen(int id) { (void)id; }
+static int reload_ask(int id) { (void)id; return -1; }
+void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long *sync, unsigned long long *waits,
+                                  unsigned long long *wait_sum, unsigned long long *wait_max)
+{
+    *worker = reloads_worker;
+    *sync = reloads_sync;
+    *waits = *wait_sum = *wait_max = 0u;
+}
+#endif
+
+int khdays_textures_try_resident(int id)
+{
+    Replacement *e;
+    if (id < 0 || id >= (int)InterlockedCompareExchange(&nreplacements, 0, 0)) {
+        return -1;
+    }
+    e = entry(id);
+    if (e->lockable && e->state == 1) {
+        if (!reload_worker()) {
+            return make_resident(id, 0) ? 1 : -1; /* no worker (the PC, or it did not start): as before */
+        }
+        if (reload_ask(id) >= 0) {
+            InterlockedExchange(&e->waiting, 1);
+        }
+        if (e->state == 0) { /* the worker was quick */
+            InterlockedExchange(&e->waiting, 0);
+            reload_seen(id);
+            return 1;
+        }
+        return 0;
+    }
+    if (e->waiting) {
+        InterlockedExchange(&e->waiting, 0);
+        reload_seen(id);
+    }
+    return e->state == 0 && e->texture.rgba != NULL ? 1 : -1;
 }
 
 void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,
@@ -1138,7 +1287,7 @@ void khdays_textures_read_begin(int id)
         /* freed texels are read again first; the shared lock then keeps them (a free needs it exclusive), and
          * one freed between the reload and the lock is read again */
         for (;;) {
-            make_resident(id);
+            make_resident(id, 0); /* the caller cannot wait here (see textures.h): read on this thread */
             AcquireSRWLockExclusive(&lru_lock);
             khdays_texlru_touch(&lru, (uint32_t)id);
             ReleaseSRWLockExclusive(&lru_lock);

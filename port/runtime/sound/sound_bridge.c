@@ -215,6 +215,27 @@ static u32 read_archive(void *context, u32 offset, void *destination, u32 size)
     return size;
 }
 
+/* How long the bridge's lock was held by a thread that is not the sound thread: the sound thread's advance waits
+ * for it, and what it then makes at once is more than the device's queue holds. A hold over 5 ms is logged once
+ * with where it was (the start-up crackle: a scan of the mods' files held it for hundreds). */
+static LARGE_INTEGER lock_taken_at;
+static void lock_held_begin(void)
+{
+    QueryPerformanceCounter(&lock_taken_at);
+}
+static void lock_held_end(const char *where)
+{
+    LARGE_INTEGER now, frequency;
+    double ms;
+    static LONG told;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    ms = (double)(now.QuadPart - lock_taken_at.QuadPart) * 1000.0 / (double)frequency.QuadPart;
+    if (ms > 5.0 && InterlockedIncrement(&told) <= 20) {
+        khdays_log("sound: the bridge's lock was held %.1f ms in %s", ms, where);
+    }
+}
+
 /* Called on the game's thread (by the hooks) before taking the lock, or by
  * the dump. */
 const KhdaysSoundArchive *khdays_sound_bridge_archive(void)
@@ -438,8 +459,11 @@ void khdays_sound_sequence_started(int arm7_player, int kind, int number, int en
     if (!khdays_sound_mods_present()) {
         return;
     }
+    khdays_sound_mods_prepare(a); /* the slow first scan, outside the lock */
     AcquireSRWLockExclusive(&lock);
+    lock_held_begin();
     khdays_sound_mods_sequence(a, arm7_player, kind, number, entry, command_tag);
+    lock_held_end("khdays_sound_mods_sequence");
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -832,12 +856,16 @@ void khdays_sound_wave_archive_loaded(int wave_archive, const void *address)
         return;
     }
     a = khdays_sound_bridge_archive();
+    khdays_sound_mods_prepare(a); /* the slow scans, outside the lock */
+    khdays_sound_mods_wave_archive_scan(a, wave_archive, (u32)((const unsigned char *)address - khdays_window));
     AcquireSRWLockExclusive(&lock);
+    lock_held_begin();
     if (hw.source == NULL) {
         hw.source = &heard_source; /* before any stream is prepared: only the replaced waves */
     }
     khdays_sound_mods_wave_archive(a, wave_archive,
                                    (u32)((const unsigned char *)address - khdays_window)); /* its DS address */
+    lock_held_end("khdays_sound_mods_wave_archive");
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -1116,7 +1144,9 @@ int khdays_sound_bridge_word(u32 data, u32 err)
             }
         }
     }
+    khdays_sound_mods_prepare(khdays_sound_bridge_archive()); /* once, outside the lock */
     AcquireSRWLockExclusive(&lock);
+    lock_held_begin();
     advance_locked(khdays_clock_cycles());
     note_shared_work(data);
     {
@@ -1127,6 +1157,7 @@ int khdays_sound_bridge_word(u32 data, u32 err)
         }
     }
     flush_output();
+    lock_held_end("khdays_sound_bridge_word");
     ReleaseSRWLockExclusive(&lock);
     take_replies();
     return 1;

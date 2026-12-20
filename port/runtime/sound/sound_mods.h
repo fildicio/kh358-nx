@@ -17,6 +17,9 @@
  * nothing here does anything. */
 int khdays_sound_mods_present(void);
 
+/* The game's thread, outside the bridge's lock: the slow first scan of the mods' sound files (once). */
+void khdays_sound_mods_prepare(const KhdaysSoundArchive *archive);
+
 /* The decoded files kept now (bytes, how many) and the entries known: the 5-minute memory line's. */
 void khdays_sound_mods_kept(unsigned long long *bytes, unsigned *ready, unsigned *total);
 
@@ -62,6 +65,8 @@ void khdays_sound_mods_stream(const KhdaysSoundArchive *archive, int stream_play
 /* The game's thread: wave archive `number` of the archive is at `address`
  * (NNSi_SndArcLoadWaveArc): the channels that start on its waves may play
  * a mod's files for them. */
+/* The game's thread, outside the bridge's lock, before khdays_sound_mods_wave_archive: the slow file lookups. */
+void khdays_sound_mods_wave_archive_scan(const KhdaysSoundArchive *archive, int number, u32 address);
 void khdays_sound_mods_wave_archive(const KhdaysSoundArchive *archive, int number, u32 address);
 
 /* The channels' side (KhdaysSoundSource): a channel starting on a replaced

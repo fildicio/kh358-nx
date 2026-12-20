@@ -45,7 +45,19 @@ typedef struct Entry {
     u32 place_generation;
 } Entry;
 
+/* The entries: a list that only grows (a new one is put at the head, fully made, with a barrier) and whose
+ * entries are never freed, so any thread may walk it without a lock. Adding one (entry_find, entry_of_file) takes
+ * entries_lock -- the mods' own lock, not the bridge's: the scan for the mods' files (decode_entries_ahead) runs on
+ * the game's thread outside the bridge's lock, and the sound thread (which takes the bridge's lock each ms) must
+ * never wait behind it. The lock is held for a search and a link, never for a file's lookup. */
 static Entry *entries;
+static SRWLOCK entries_lock = SRWLOCK_INIT;
+
+static void entry_publish(Entry *e)
+{
+    e->next = entries;
+    InterlockedExchangePointer((PVOID volatile *)&entries, e); /* a barrier: e is whole before it is seen */
+}
 static u64 uses;
 static SRWLOCK queue_lock = SRWLOCK_INIT;
 static CONDITION_VARIABLE queue_filled = CONDITION_VARIABLE_INIT;
@@ -368,33 +380,48 @@ static int switch_of(const char *path, const char *relative, const char *identif
 static Entry *entry_find(const char *identifier)
 {
     static const char *const extensions[] = {".wav", ".flac", ".ogg"};
-    Entry *e;
+    Entry *e, *made;
+    AcquireSRWLockExclusive(&entries_lock);
     for (e = entries; e != NULL; e = e->next) {
         if (strcmp(e->identifier, identifier) == 0) {
             break;
         }
     }
-    if (e == NULL) {
-        e = calloc(1, sizeof(*e));
-        if (e == NULL) {
-            return NULL;
-        }
-        snprintf(e->identifier, sizeof(e->identifier), "%s", identifier);
-        e->state = NO_FILE;
-        e->setting = -1;
-        for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
-            char relative[200];
-            snprintf(relative, sizeof(relative), "sounds/%s%s", identifier, extensions[i]);
-            if (khdays_mods_find(relative, e->path, sizeof(e->path))) {
-                e->state = LET_GO; /* to decode */
-                e->setting = switch_of(e->path, relative, identifier);
-                khdays_log("sound: %s replaced by %s", identifier, e->path);
-                break;
-            }
-        }
-        e->next = entries;
-        entries = e;
+    ReleaseSRWLockExclusive(&entries_lock);
+    if (e != NULL) {
+        return e;
     }
+    /* the mods' files looked for outside the lock (the SD's directory reads are slow) */
+    made = calloc(1, sizeof(*made));
+    if (made == NULL) {
+        return NULL;
+    }
+    snprintf(made->identifier, sizeof(made->identifier), "%s", identifier);
+    made->state = NO_FILE;
+    made->setting = -1;
+    for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
+        char relative[200];
+        snprintf(relative, sizeof(relative), "sounds/%s%s", identifier, extensions[i]);
+        if (khdays_mods_find(relative, made->path, sizeof(made->path))) {
+            made->state = LET_GO; /* to decode */
+            made->setting = switch_of(made->path, relative, identifier);
+            khdays_log("sound: %s replaced by %s", identifier, made->path);
+            break;
+        }
+    }
+    AcquireSRWLockExclusive(&entries_lock);
+    for (e = entries; e != NULL; e = e->next) { /* another thread made it meanwhile: its entry stands */
+        if (strcmp(e->identifier, identifier) == 0) {
+            break;
+        }
+    }
+    if (e == NULL) {
+        entry_publish(made);
+        e = made;
+        made = NULL;
+    }
+    ReleaseSRWLockExclusive(&entries_lock);
+    free(made);
     return e;
 }
 
@@ -427,21 +454,22 @@ static Entry *entry_for(const char *identifier, const KhdaysOriginalLoop *loop)
 static Entry *entry_of_file(const char *path, const char *name)
 {
     Entry *e;
+    AcquireSRWLockExclusive(&entries_lock);
     for (e = entries; e != NULL; e = e->next) {
         if (e->state != NO_FILE && strcmp(e->path, path) == 0) {
+            ReleaseSRWLockExclusive(&entries_lock);
             return e;
         }
     }
     e = calloc(1, sizeof(*e));
-    if (e == NULL) {
-        return NULL;
+    if (e != NULL) {
+        snprintf(e->identifier, sizeof(e->identifier), "%s", name);
+        snprintf(e->path, sizeof(e->path), "%s", path);
+        e->state = LET_GO; /* to decode */
+        e->setting = -1;
+        entry_publish(e);
     }
-    snprintf(e->identifier, sizeof(e->identifier), "%s", name);
-    snprintf(e->path, sizeof(e->path), "%s", path);
-    e->state = LET_GO; /* to decode */
-    e->setting = -1;
-    e->next = entries;
-    entries = e;
+    ReleaseSRWLockExclusive(&entries_lock);
     return e;
 }
 
@@ -512,11 +540,10 @@ static void decode_voice_streams_ahead(const KhdaysSoundArchive *archive)
  * loop of the original's); and the voices' streams. Once, under the bridge's lock. */
 static void decode_entries_ahead(const KhdaysSoundArchive *sdat)
 {
-    static int done;
-    if (done || sdat == NULL) {
+    static volatile LONG done;
+    if (sdat == NULL || InterlockedExchange(&done, 1) != 0) {
         return;
     }
-    done = 1;
     decode_voice_streams_ahead(sdat);
     for (int i = 0;; ++i) {
         char path[520], name[160];
@@ -548,6 +575,17 @@ static void decode_entries_ahead(const KhdaysSoundArchive *sdat)
             }
         } while (FindNextFileA(archives, &archive));
         FindClose(archives);
+    }
+}
+
+/* The first sound's scan of the mods' files and the sound archive's streams: hundreds of ms on the SD (a directory
+ * read and three file lookups per stream), so the game's thread does it here, once, before it takes the bridge's
+ * lock (sound_bridge.c) -- inside it, the sound thread's advance waited the scan out and then made the whole
+ * wait's sound at once (the start-up crackle). */
+void khdays_sound_mods_prepare(const KhdaysSoundArchive *archive)
+{
+    if (khdays_sound_mods_present()) {
+        decode_entries_ahead(archive);
     }
 }
 
@@ -679,6 +717,28 @@ static void wave_loop(u32 wave, KhdaysOriginalLoop *loop)
     loop->end = words * per_word - header;
 }
 
+/* The file lookups of khdays_sound_mods_wave_archive's waves (three on the SD each), made first on the game's thread
+ * outside the bridge's lock: the entries are kept (NO_FILE too), so the locked call finds them made. */
+void khdays_sound_mods_wave_archive_scan(const KhdaysSoundArchive *archive, int number, u32 address)
+{
+    const u8 *swar = (const u8 *)KHDAYS_W(address);
+    char name[160];
+    int waves;
+    if (!khdays_sound_mods_present() || !wave_folders() || archive == NULL || !khdays_game_ram(address) ||
+        memcmp(swar, "SWAR", 4) != 0) {
+        return;
+    }
+    waves = (int)rd32(address + 0x38);
+    if (waves <= 0 || waves > 4096 || !has_folder(archive, number)) {
+        return;
+    }
+    for (int w = 0; w < waves; ++w) {
+        if (khdays_sound_archive_identifier(archive, KHDAYS_SOUND_WAVE, number, w, name, sizeof(name))) {
+            (void)entry_find(name);
+        }
+    }
+}
+
 void khdays_sound_mods_wave_archive(const KhdaysSoundArchive *archive, int number, u32 address)
 {
     int slot = 0, waves;
@@ -733,7 +793,7 @@ void khdays_sound_mods_wave_archive(const KhdaysSoundArchive *archive, int numbe
     wave_archive[slot].used = ++uses;
     /* its replaced waves decoded ahead (the voices of a character loaded with it), so that even
      * their first play is the mod's: those already in memory, with their loop */
-    decode_entries_ahead(archive);
+    /* (the decode-ahead scan ran before, outside the bridge lock: khdays_sound_mods_prepare) */
     for (int w = 0; w < waves; ++w) {
         const u32 wave = entry[w] != NULL && entry[w]->state == LET_GO ? wave_of(address, w) : 0;
         if (wave != 0) {
@@ -1039,7 +1099,6 @@ void khdays_sound_mods_sequence(const KhdaysSoundArchive *archive, int arm7_play
         !khdays_sound_archive_identifier(archive, kind, number, entry, identifier, sizeof(identifier))) {
         return;
     }
-    decode_entries_ahead(archive);
     /* a field track's file this start takes the player from before its end was seen: kept with its place */
     if (sequence[arm7_player].state != IDLE) {
         keep_field(arm7_player);

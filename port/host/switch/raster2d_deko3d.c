@@ -33,7 +33,7 @@ void log_present(const char *format, ...);
 #define SLICE_BYTES (UNIFORMS + BIN_AT + ALIGN256(BIN_BYTES))
 #define SLICE_AT(e) ((uint32_t)(e) * SLICE_BYTES)
 #define HEAP_BYTES SLICE_AT(2)
-_Static_assert(KHR2D_AREA_AT + 2u * KHR2D_AREAS == KHR2D_PAGE_WORDS, "the page ends with the areas' words");
+_Static_assert(KHR2D_AREA_AT + 2u * KHR2D_AREAS <= KHR2D_PAGE_WORDS && KHR2D_PAGE_WORDS % 4u == 0u, "the areas' words fit the page (whole uvec4s)");
 _Static_assert(KHR2D_PAGE_WORDS * 4u <= UNIFORMS, "the page fits its room");
 _Static_assert(sizeof(KhR2dInstance) == 16u, "one uvec4 a record (the shader reads four words each)");
 _Static_assert(SLICE_BYTES % 256u == 0u, "the uniform pages are 0x100-aligned");

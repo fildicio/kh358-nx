@@ -569,6 +569,7 @@ static void give_vfs_the_mods()
 
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
 
 namespace {
 

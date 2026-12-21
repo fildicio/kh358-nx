@@ -35,6 +35,15 @@
  * implements is exactly theirs (no 3D shape, no image, no unnamed bit) */
 #define KHDAYS_OV_FLAGS KHDAYS_PIC_LI_FLAGS
 
+/* pic_overlay_images: an image shape (KOF_IMAGE, its group's fade with it) is colour over what is under it, so the
+ * record pass folds it into the overlay. A shape's flags as khdays_ov_tile_class is to see them: the image's own two
+ * taken off when `images`; KOF_NATIVE_FADE without KOF_IMAGE is no shape known, and stays (the tile is walked). */
+#define KHDAYS_OV_KOF_IMAGE 0x10000u
+static inline uint32_t khdays_ov_class_flags(uint32_t flags, int images)
+{
+    return images && (flags & KHDAYS_OV_KOF_IMAGE) != 0u ? flags & ~(uint32_t)KHDAYS_OV_KOF_IMAGES : flags;
+}
+
 /* why a tile can never be an overlay tile (it is walked as before), the first that applies */
 enum {
     KHDAYS_OVF_OK = 0,
@@ -129,6 +138,19 @@ static inline uint64_t khdays_ov_shape_sig(const uint32_t *shape, const uint32_t
         }
     }
     return h != 0u ? h : 1u;
+}
+
+/* An image shape's signature with its picture's place in the buffer and how often it was filled (hd_deko3d.c): new
+ * pixels under the same id are another signature. */
+static inline uint64_t khdays_ov_image_sig(uint64_t sig, uint32_t first, uint32_t fills)
+{
+#ifndef PIC_OVERLAY_SABOTAGE_FILLS
+    sig = khdays_ov_fnv(khdays_ov_fnv(sig, first), fills);
+#else
+    (void)first;
+    (void)fills;
+#endif
+    return sig != 0u ? sig : 1u;
 }
 
 /* A tile's signature from its shapes' (khdays_ov_shape_sig's, by shape index) in the tile's list order: 0 when
@@ -334,6 +356,9 @@ static inline void khdays_ov_tile_box(const uint32_t *shapes, const uint32_t *li
         int *b = box[(flags & KHDAYS_OV_KOF_LOWER) != 0u ? 1 : 0];
         float ax, bx, ay, by;
         int x0, x1i, y0, y1i;
+        if ((flags & KHDAYS_OV_KOF_IMAGE) != 0u) {
+            continue; /* it reads its own picture, never the 2D */
+        }
         if (!(sx > 0.0f && sx < 1e6f && sy > 0.0f && sy < 1e6f && fabsf(srcx) < 1e6f && fabsf(srcy) < 1e6f &&
               fabsf(w) < 1e6f && fabsf(h) < 1e6f && fabsf(x1) < 1e6f && fabsf(y1) < 1e6f && fabsf(x2) < 1e6f &&
               fabsf(y2) < 1e6f)) { /* a NaN fails every comparison: the whole screen */

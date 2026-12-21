@@ -32,6 +32,10 @@ done
 if grep -E 'upper2d|lower2d|upper_text|keys_1|hd_1|source_at' "$sh/onescreen_ovrep.comp.glsl" >/dev/null; then
     echo "pic_overlay_test.sh: the replay shader reads a 2D, key or HD input"; exit 1
 fi
+# the record pass reads an image as the rest shader's format rule does
+a=$(awk 'index($0,"uint nx_texel(")==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_rest.comp.glsl")
+b=$(awk 'index($0,"uint nx_texel(")==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_ovrec.comp.glsl")
+[ -n "$a" ] && [ "$a" = "$b" ] || { echo "pic_overlay_test.sh: nx_texel differs from onescreen_rest.comp's"; exit 1; }
 # the top (3D finish, backdrop) is the rest shader's: same text up to the walk
 for shader in onescreen_ovrec onescreen_ovrep; do
     for fn in 'uint finished3d(' 'uint x3d_at(' 'uint backdrop_at(' 'uint finish3d_texel('; do
@@ -57,7 +61,7 @@ build test
 if ! "$out/test"; then
     echo "pic_overlay_test.sh: the overlay test FAILED (it must PASS)"; exit 1
 fi
-for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL PIC_OVERLAY_SABOTAGE_RECT PIC_OVERLAY_SABOTAGE_IMAGE; do
+for sab in PIC_OVERLAY_SABOTAGE PIC_OVERLAY_SABOTAGE_SHAPES PIC_OVERLAY_SABOTAGE_GLOBAL PIC_OVERLAY_SABOTAGE_RECT PIC_OVERLAY_SABOTAGE_IMAGE PIC_OVERLAY_SABOTAGE_FILLS; do
     build "sab_$sab" "-D$sab"
     if "$out/sab_$sab" >/dev/null 2>&1; then
         echo "pic_overlay_test.sh: the -D$sab build PASSED (the test must catch it)"; exit 1

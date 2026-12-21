@@ -3,7 +3,8 @@
 // ground left symbolic (ko_sym_rest), stores the texel's overlay (top, kx, ku, from) for the replay pass, and draws
 // the texel from that very overlay -- so the recording frame and every replay of it show the same texel. Its top
 // (bindings, Params, the 3D's finish, the backdrop, source_at) is onescreen_rest.comp's, with its `hd` buffer
-// (no image shape reaches this pass) replaced by the overlay buffer.
+// beside the overlay buffer (pic_overlay_images: an image shape
+// is premultiplied colour over what is under it, so it folds into top, kx and ku).
 // uam divides integers inexactly: every integer division here is a shift (powers of two only).
 #version 460
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -18,6 +19,12 @@ layout(binding = 1, std430) readonly buffer keys
 {
     uint _m0[];
 } keys_1;
+
+// the HD replacement images (hd_deko3d.c), as onescreen_rest.comp's `hd`
+layout(binding = 3, std430) readonly buffer hd
+{
+    uint _m0[];
+} hd_1;
 
 // the overlay (pic_overlay): a texel's premultiplied top and the weights of the 3D and the ground under it
 // (ov_pack_lo / ov_pack_hi below), one uvec2 a picture texel, at y * Params.width + x
@@ -137,7 +144,8 @@ uint attr_at(uint hud, ivec2 at)
 uint finish3d_texel(uint hud, int w, int h, int x, int y)
 {
     uint c = hud != 0u ? imageLoad(hud_color3d, ivec2(x, y)).x : imageLoad(color3d, ivec2(x, y)).x;
-    uint att = attr_at(hud, ivec2(x, y));
+    // only the edge marking (bit 5) and the fog (bit 7) below use it: not read without either
+    uint att = (Params.disp3dcnt & 0xa0u) != 0u ? attr_at(hud, ivec2(x, y)) : 0u;
     uint cmask = Params.fine != 0u ? 255u : 63u;
     int r = int(c & cmask), g = int((c >> 8u) & cmask), b = int((c >> 16u) & cmask), a = int((c >> 24u) & 31u);
     uint translucent = c >> 31u;
@@ -486,6 +494,30 @@ uint ov_eval(uint x3d, uint under, float px, float half_x)
 }
 // END pic_ov_common
 
+uint nx_texel(uint slot)
+{
+    uint fmt = slot >> 28;
+    if (fmt == 0u)
+    {
+        return hd_1._m0[slot];
+    }
+    uint h = (hd_1._m0[(slot & 268435455u) >> 1] >> ((slot & 1u) << 4)) & 65535u;
+    uint r = (h >> 11u) & 31u;
+    uint g = (h >> 5u) & 63u;
+    uint b = h & 31u;
+    return ((r << 3) | (r >> 2)) | (((g << 2) | (g >> 4)) << 8) | (((b << 3) | (b >> 2)) << 16) | 4278190080u;
+}
+
+uint image_at(uint image, float x, float y)
+{
+    uint first = nx_texel(image * 4u), w = nx_texel(image * 4u + 1u), h = nx_texel(image * 4u + 2u);
+    if (x < 0.0f || y < 0.0f || x >= float(w) || y >= float(h))
+    {
+        return 0u;
+    }
+    return nx_texel(first + uint(y) * w + uint(x));
+}
+
 // BEGIN pic_ov_walk: tools/tests/pic_overlay_test.cpp compiles this part as C++ against onescreen.h's ko_pixel.
 float ov_clamp01(float v)
 {
@@ -528,7 +560,7 @@ float ov_round(float v)
 
 // The tile's `count` shapes from `first` in its list, as onescreen_rest.comp's ko_pixel_rest walks them but with
 // the ground (the 3D, the backdrop) left symbolic: no read of it, the texel's overlay in ov_*. Only the shapes
-// of the slim and li classes (no 3D shape, no image: the host never sends a tile with one) and over2d 0 (the
+// of the slim and li classes and images (no 3D shape: the host never sends a tile with one) and over2d 0 (the
 // host never sends a frame with a 3D over the 2D: its blend is not linear in the 3D). Where the shape's colour
 // takes no ground (an opaque texel, a key-transparent-free tap set) its integers are exactly the walk's.
 void ko_sym_rest(float px, float py, float texel, uint first, uint count)
@@ -539,6 +571,11 @@ void ko_sym_rest(float px, float py, float texel, uint first, uint count)
     ov_kx = 0.0f;
     ov_ku = 1.0f; // no shape gives the texel: the ground
     ov_from = -1;
+    // the images met before the shape that gives the texel (onescreen.h's stack, its groups' fades)
+    float image0 = 0.0f, image1 = 0.0f, image2 = 0.0f, through = 1.0f;
+    float group0 = 0.0f, group1 = 0.0f, group2 = 0.0f, group_through = 1.0f, group_alpha = 1.0f;
+    uint group = 0xffffffffu;
+    int image_from = -1;
     for (uint n = 0u; n < count; ++n)
     {
         uint i = ko_list(first + n);
@@ -554,6 +591,42 @@ void ko_sym_rest(float px, float py, float texel, uint first, uint count)
         }
         fx = (px - x1) / sx;
         fy = (py - y1) / sy;
+        if ((flags & 0x10000u) != 0u)
+        {
+            uint next_group = (flags & 0x20000u) != 0u ? shape_word(i, 15u) : 0u;
+            if (next_group != group)
+            {
+                image0 += through * group_alpha * group0;
+                image1 += through * group_alpha * group1;
+                image2 += through * group_alpha * group2;
+                through *= 1.0f - (1.0f - group_through) * group_alpha;
+                group0 = 0.0f;
+                group1 = 0.0f;
+                group2 = 0.0f;
+                group_through = 1.0f;
+                group = next_group;
+                group_alpha = (flags & 0x20000u) != 0u ? shape_float(i, 19u) : 1.0f;
+            }
+            uint t = image_at(shape_word(i, 14u), fx + shape_float(i, 1u), fy + shape_float(i, 2u));
+            float i0 = float(ko_channel(t, 0u)), i1 = float(ko_channel(t, 1u)), i2 = float(ko_channel(t, 2u));
+            if ((flags & 0x4000u) != 0u)
+            {
+                float op = shape_float(i, 13u);
+                i0 = ov_round(i0 * op);
+                i1 = ov_round(i1 * op);
+                i2 = ov_round(i2 * op);
+            }
+            float a = float(t >> 24u) / 255.0f * ((flags & 0x800u) != 0u ? ov_weight(i, px, py) : 1.0f);
+            group0 += group_through * a * i0;
+            group1 += group_through * a * i1;
+            group2 += group_through * a * i2;
+            group_through *= 1.0f - a;
+            if (a > 0.0f && group_alpha > 0.0f && image_from < 0)
+            {
+                image_from = (flags & 1u) != 0u ? 1 : 0;
+            }
+            continue;
+        }
         float ax = texel / sx, ay = 0.0f, bx = 0.0f, by = texel / sy;
         if ((flags & 0x400u) != 0u)
         {
@@ -692,6 +765,28 @@ void ko_sym_rest(float px, float py, float texel, uint first, uint count)
             ov_from = (flags & 1u) != 0u ? 1 : 0;
         }
         break;
+    }
+    image0 += through * group_alpha * group0;
+    image1 += through * group_alpha * group1;
+    image2 += through * group_alpha * group2;
+    through *= 1.0f - (1.0f - group_through) * group_alpha;
+    if (through < 1.0f)
+    {
+        ov_t0 = image0 + through * ov_t0;
+        ov_t1 = image1 + through * ov_t1;
+        ov_t2 = image2 + through * ov_t2;
+        ov_kx *= through;
+        ov_ku *= through;
+        if (ov_kx * 8191.0f + 0.5f < 1.0f && ov_ku * 8191.0f + 0.5f < 1.0f)
+        {
+            ov_t0 = ov_round(ov_t0); // stored as taking no ground: the walk's own 8-bit colour
+            ov_t1 = ov_round(ov_t1);
+            ov_t2 = ov_round(ov_t2);
+        }
+        if (ov_from < 0)
+        {
+            ov_from = image_from;
+        }
     }
 }
 // END pic_ov_walk

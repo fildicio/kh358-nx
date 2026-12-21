@@ -130,7 +130,8 @@ uint attr_at(uint hud, ivec2 at)
 uint finish3d_texel(uint hud, int w, int h, int x, int y)
 {
     uint c = hud != 0u ? imageLoad(hud_color3d, ivec2(x, y)).x : imageLoad(color3d, ivec2(x, y)).x;
-    uint att = attr_at(hud, ivec2(x, y));
+    // only the edge marking (bit 5) and the fog (bit 7) below use it: not read without either
+    uint att = (Params.disp3dcnt & 0xa0u) != 0u ? attr_at(hud, ivec2(x, y)) : 0u;
     uint cmask = Params.fine != 0u ? 255u : 63u;
     int r = int(c & cmask), g = int((c >> 8u) & cmask), b = int((c >> 16u) & cmask), a = int((c >> 24u) & 31u);
     uint translucent = c >> 31u;

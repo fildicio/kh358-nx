@@ -614,6 +614,7 @@ typedef struct {
     int hd_3d_whole; /* hd_3d_whole: 1 (default) an HD polygon whose every pixel is solid is depth tested before it is shaded; 0 after */
     int kh2_camera; /* kh2_camera (runtime/camera/kh2_camera.c, docs/KH2_CAMERA.md): 1 the field camera moves as KH2's; 0 (default) Days' own */
     int auto_lock;  /* auto_lock (runtime/input/input.c): 1 a lock lost but by letting it go locks on again; 0 (default) as the game */
+    int pic_overlay_images; /* pic_overlay_images: 1 (default) pic_overlay records the tiles with HD images too; 0 walks them */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

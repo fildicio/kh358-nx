@@ -83,6 +83,25 @@ static uint host_source(uint lower, float x, float y)
     return lower != 0u ? lower_src[ty][tx] : upper_src[ty][tx];
 }
 
+/* the HD images (KOF_IMAGE): a few pictures, their pixels changed under the same id with a fill counted */
+enum { IMAGES = 3, IMAGE_W = 120, IMAGE_H = 90 };
+static uint image_texels[IMAGES][IMAGE_H][IMAGE_W], image_fills[IMAGES];
+static uint host_image(uint id, float x, float y)
+{
+    if (x < 0.0f || y < 0.0f || x >= (float)IMAGE_W || y >= (float)IMAGE_H)
+        return 0u;
+    return image_texels[id][(uint)y][(uint)x];
+}
+static void fill_image(uint id)
+{
+    for (uint y = 0; y < IMAGE_H; ++y)
+        for (uint x = 0; x < IMAGE_W; ++x) {
+            const uint kind = fuzz_word() % 4u, a = kind == 0u ? 0u : kind == 1u ? fuzz_word() % 256u : 255u;
+            image_texels[id][y][x] = (fuzz_word() & 0xffffffu) | a << 24;
+        }
+    ++image_fills[id];
+}
+
 /* the tile being walked: its list of shape indices (the shader's `ko_list(first + n)`) */
 static const uint32_t *cur_list;
 
@@ -102,6 +121,10 @@ static float shape_float(uint i, uint w)
 static uint source_at(uint lower, float x, float y)
 {
     return host_source(lower, x, y);
+}
+static uint image_at(uint image, float x, float y)
+{
+    return host_image(image, x, y);
 }
 static uint ko_key(uint at)
 {
@@ -125,7 +148,7 @@ namespace ref {
 #define KO_FLOOR(f) floorf(f)
 #define KO_ABS(i) abs(i)
 #define KO_SOURCE(lower, x, y) host_source((lower), (x), (y))
-#define KO_IMAGE(image, x, y) 0u
+#define KO_IMAGE(image, x, y) host_image((image), (x), (y))
 #define KO_X3D(at_x, at_y) 0u
 #define KO_BACKDROP(at_x, at_y) 0u
 #include "gfx/onescreen.h"
@@ -205,6 +228,14 @@ static void make_shape(uint i)
     shape_words[i * 20u + 14] = fuzz_word() % 4u;
     shape_words[i * 20u + 15] = fuzz_word() % 3u;
     put_float(i, 19, fuzz_float(0, 40));
+    if (fuzz_word() % 3u == 0u) { /* an image, its fade group now and then */
+        shape_words[i * 20u] = (flags & ~0x20000u) | 0x10000u | (fuzz_word() % 2u ? 0x20000u : 0u);
+        shape_words[i * 20u + 14] = fuzz_word() % (uint)IMAGES;
+        shape_words[i * 20u + 15] = fuzz_word() % 3u;
+        put_float(i, 1, fuzz_float(-4, 30));
+        put_float(i, 2, fuzz_float(-4, 30));
+        put_float(i, 19, fuzz_word() % 3u == 0u ? 1.0f : fuzz_float(0, 1));
+    }
     shape_words[i * 20u + 18] =
         ref::ko_bgr555(upper_src[fuzz_word() % 192u][fuzz_word() % 256u]) | (fuzz_word() % 256u) << 16;
 }
@@ -268,6 +299,7 @@ int main(void)
     int failures = 0;
     long cmp = 0, exact_free = 0, ground_texels = 0, off_by_one = 0, off_more = 0, free_off = 0;
     long tiles_replayed = 0, tiles_recorded = 0, why[KHDAYS_OVD_COUNT] = {0};
+    long image_shapes = 0;
     long tiles_fallback = 0, kept_by_rect = 0;
     uint rule = 0, masters = 0, a_upper = 0;
     KhdaysOv ovs;
@@ -278,6 +310,8 @@ int main(void)
         upper_src[i / 256][i % 256] = fuzz_colour();
         lower_src[i / 256][i % 256] = fuzz_colour();
     }
+    for (uint k = 0; k < IMAGES; ++k)
+        fill_image(k);
     for (int k = 0; k < KEYS; ++k)
         key_words[k] = ref::ko_bgr555(upper_src[fuzz_word() % 192u][fuzz_word() % 256u]);
     shape_count = SHAPES;
@@ -324,6 +358,8 @@ int main(void)
             masters = fuzz_word(); /* a picture-wide input */
             if (fuzz_word() % 2u)
                 rule = fuzz_word() % 5u;
+        } else if (what == 9u) {
+            fill_image(fuzz_word() % (uint)IMAGES); /* new pixels under the same id */
         } else if (what == 8u) {
             ground_seed += 1u;
             compose_of(0, 0, 0, -1, 0); /* the 3D and a 2D together: a whole compose, the pixels the same */
@@ -342,8 +378,13 @@ int main(void)
             fprintf(stderr, "FAIL: no memory\n");
             return 1;
         }
-        for (uint i = 0; i < SHAPES; ++i)
+        for (uint i = 0; i < SHAPES; ++i) {
             shape_sig[i] = khdays_ov_shape_sig(shape_words + i * 20u, key_words, KEYS);
+            if ((shape_words[i * 20u] & KHDAYS_OV_KOF_IMAGE) != 0u) {
+                const uint id = shape_words[i * 20u + 14];
+                shape_sig[i] = khdays_ov_image_sig(shape_sig[i], id * 4096u, image_fills[id]);
+            }
+        }
         f.split = 1;
         f.animated = 0;
         f.over2d = 0;
@@ -353,8 +394,11 @@ int main(void)
             int x0, y0, n, verdict, klass;
             for (uint k = 0; k < tile_count[t]; ++k) {
                 const uint flags = shape_words[tile_list[t][k] * 20u];
-                tile_flags |= flags;
-                reads |= (flags & 1u) != 0u ? 2u : 1u;
+                tile_flags |= khdays_ov_class_flags(flags, 1);
+                if ((flags & KHDAYS_OV_KOF_IMAGE) != 0u)
+                    ++image_shapes;
+                else
+                    reads |= (flags & 1u) != 0u ? 2u : 1u;
             }
             sig = tile_count[t] != 0u ? khdays_ov_tile_sig(shape_sig, tile_list[t], tile_count[t]) : 0u;
             klass = khdays_ov_tile_class(&f, tile_count[t], 0u, tile_flags, sig != 0u);
@@ -440,7 +484,7 @@ int main(void)
     printf("pic_overlay: ground-free texels %ld (off from the reference: %ld), ground-reading texels %ld, one level off "
            "%ld, more %ld (max %d)\n",
            exact_free, free_off, ground_texels, off_by_one, off_more, max_diff);
-    if (tiles_replayed < 500 || tiles_recorded < 500 || why[KHDAYS_OVD_GLOBAL] == 0 || why[KHDAYS_OVD_SHAPES] == 0 ||
+    if (image_shapes < 1000 || tiles_replayed < 500 || tiles_recorded < 500 || why[KHDAYS_OVD_GLOBAL] == 0 || why[KHDAYS_OVD_SHAPES] == 0 ||
         why[KHDAYS_OVD_2D_RECT] == 0 || why[KHDAYS_OVD_2D_WHOLE] == 0 || kept_by_rect < 200 || exact_free < 100000 || ground_texels < 100000) {
         fprintf(stderr, "FAIL: the fuzz did not cover every case\n");
         ++failures;

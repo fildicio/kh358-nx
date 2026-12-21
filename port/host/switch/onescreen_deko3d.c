@@ -1353,6 +1353,7 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     const int active = khdays_ov_active(khdays_switch_settings()->pic_overlay, khdays_switch_pic_overlay_on());
     const uint32_t shapes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0);
     const uint32_t key_total = (uint32_t)(one->keys != NULL ? one->key_count : 0);
+    const int images = khdays_switch_settings()->pic_overlay_images;
     KhdaysOvFrame frame;
     int frame_why = KHDAYS_OVF_OK;
     uint32_t sizes[4] = {*walk, *slim, *li, *full}, kept[4] = {0, 0, 0, 0};
@@ -1445,7 +1446,12 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     frame.animated = animated;
     frame.over2d = params->over2d != 0u;
     for (uint32_t i = 0; i < shapes; ++i) {
-        ov_shape_sig[i] = khdays_ov_shape_sig(one->shapes + (size_t)i * KO_WORDS, one->keys, key_total);
+        const uint32_t *words = one->shapes + (size_t)i * KO_WORDS;
+        ov_shape_sig[i] = khdays_ov_shape_sig(words, one->keys, key_total);
+        if (images && (words[KO_FLAGS] & KHDAYS_OV_KOF_IMAGE) != 0u) {
+            const uint32_t id = words[KHDAYS_OV_KO_KEYS]; /* its picture's: new pixels record its tiles again */
+            ov_shape_sig[i] = khdays_ov_image_sig(ov_shape_sig[i], khdays_hd_nx_first(id), khdays_hd_nx_fills(id));
+        }
     }
     ov_rec_count = 0u;
     for (int b = 0; b < 4; ++b) {
@@ -1463,8 +1469,11 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
                     readable = 0;
                     break;
                 }
-                tile_flags |= one->shapes[(size_t)shape * KO_WORDS + KO_FLAGS];
-                reads |= (one->shapes[(size_t)shape * KO_WORDS + KO_FLAGS] & KHDAYS_OV_KOF_LOWER) != 0u ? 2u : 1u;
+                const uint32_t flags = one->shapes[(size_t)shape * KO_WORDS + KO_FLAGS];
+                tile_flags |= khdays_ov_class_flags(flags, images);
+                if ((flags & KHDAYS_OV_KOF_IMAGE) == 0u) {
+                    reads |= (flags & KHDAYS_OV_KOF_LOWER) != 0u ? 2u : 1u;
+                }
             }
             sig = readable ? khdays_ov_tile_sig(ov_shape_sig, bins + first, end - first) : 0u;
             readable = sig != 0u;

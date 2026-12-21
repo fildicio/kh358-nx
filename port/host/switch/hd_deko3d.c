@@ -1020,6 +1020,7 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
  * pictures without an image read it. An image is kept while its picture's entry and fills are unchanged;
  * when the block or the set is full the pictures left over draw by the software shader, and the next frame
  * starts both again empty. Window thread only, with the 3D's GPU idle (raster3d_deko3d.c's submit). */
+#include "hd_image_heat.h"
 #include "hd_image_plan.h"
 
 #define HW_FIRST_SLOT 16u
@@ -1028,9 +1029,6 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
 #define HW_HANDLES_AT (HW_SAMPLERS_AT + 0x100u)
 #define HW_SET_BYTES (HW_HANDLES_AT + TABLE * 4u)
 #define HW_RESET_FRAMES 60u /* a full block starts again empty at most this often */
-#define HW_RECOPY_LIMIT 3u  /* a picture the game keeps changing (an animated texture): after this many copies
-                               again it stays on the software shader, which reads the store itself (no copy,
-                               no full GPU wait) */
 
 typedef struct HwImage {
     DkImage image;
@@ -1038,7 +1036,6 @@ typedef struct HwImage {
     uint32_t entry[4], fills; /* what it was copied from: changed, copied again */
     uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
     uint8_t pending;
-    uint8_t recopies;         /* copied again in place (its picture changed) */
 } HwImage;
 
 static struct {
@@ -1051,11 +1048,12 @@ static struct {
     uint32_t *image_of;  /* per replacement: its image + 1, 0 none */
     uint32_t *seen;      /* per replacement: the frame it was last asked for */
     uint8_t *answer;     /* and the answer then */
-    uint8_t *soft;       /* per replacement: 1 = changes too often, left to the software shader */
+    HdImageHeat *heat;   /* per replacement: how often it changes (hd_image_heat.h) */
+    uint32_t *fills_seen; /* per replacement: its fills when last asked for */
     uint32_t pending[HW_IMAGES], npending;
     uint64_t copied_bytes, copies;
-    uint32_t drawn_hw, drawn_soft, resets, softs;
-    uint32_t why_none, why_white, why_soft, why_full, why_recopy; /* cutblack2: the pictures asked for and refused, a frame each */
+    uint32_t drawn_hw, drawn_soft, resets;
+    uint32_t why_none, why_white, why_soft, why_full, why_recopy, why_back; /* cutblack2: the pictures asked for and refused, a frame each */
 } hw;
 
 static int hw_open(void)
@@ -1073,9 +1071,11 @@ static int hw_open(void)
     hw.image_of = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
     hw.seen = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
     hw.answer = (uint8_t *)calloc(TABLE, 1);
-    hw.soft = (uint8_t *)calloc(TABLE, 1);
+    hw.heat = (HdImageHeat *)calloc(TABLE, sizeof(HdImageHeat));
+    hw.fills_seen = (uint32_t *)calloc(TABLE, sizeof(uint32_t));
     hw.set = khdays_nx_make_block(device, HW_SET_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
-    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.soft == NULL || hw.set == NULL) {
+    if (hw.images == NULL || hw.image_of == NULL || hw.seen == NULL || hw.answer == NULL || hw.heat == NULL ||
+        hw.fills_seen == NULL || hw.set == NULL) {
         log_present("hd_hw_tex: no memory for the image table: off");
         return 0;
     }
@@ -1169,6 +1169,11 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
         *handle = handles[id];
         return hw.answer[id];
     }
+    const int was_soft = hw.heat[id].soft;
+    const int by_image = hd_image_heat(&hw.heat[id], hw.frame - hw.seen[id], hw.fills_seen[id] != 0u && hw.fills_seen[id] != fills[id]);
+    hw.fills_seen[id] = fills[id];
+    hw.why_recopy += !by_image && !was_soft;
+    hw.why_back += by_image && was_soft;
     hw.seen[id] = hw.frame;
     hw.answer[id] = 0;
     entry = table() + id * 4u;
@@ -1187,7 +1192,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             ++hw.why_white;
             return 1;
         }
-        if (hw.soft[id]) {
+        if (!by_image) {
             ++hw.why_soft;
             return 0;
         }
@@ -1200,11 +1205,6 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
                 was[2] != copy[2] || (was[3] & HD_IMAGE_SMALLER) != (copy[3] & HD_IMAGE_SMALLER)) {
                 hw.image_of[id] = 0u;
                 im = NULL;
-            } else if (++im->recopies >= HW_RECOPY_LIMIT) {
-                hw.soft[id] = 1;
-                ++hw.softs;
-                ++hw.why_recopy;
-                return 0;
             } else if (!im->pending) {
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
@@ -1317,13 +1317,12 @@ void khdays_hd_nx_images_log(void)
         return;
     }
     log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB) in 300 frames; HD polys %u by the "
-                "texture unit, %u by the software shader (no image); %u restarts so far; %u changing pictures left to "
-                "the software shader",
+                "texture unit, %u by the software shader (no image); %u restarts so far",
                 hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
-                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets, hw.softs);
+                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets);
     log_present("hd_hw_tex: pictures a frame asked for and not given an image (cutblack2), in 300 frames: no plan %u, not on the card (white) %u, "
-                "left to the software shader %u (of them newly after %u copies %u), no room %u",
-                hw.why_none, hw.why_white, hw.why_soft, (unsigned)HW_RECOPY_LIMIT, hw.why_recopy, hw.why_full);
+                "left to the software shader %u (pictures newly sent there for changing too often %u, given an image again %u), no room %u",
+                hw.why_none, hw.why_white, hw.why_soft, hw.why_recopy, hw.why_back, hw.why_full);
     {
         unsigned long long ev_n, ev_bytes, re_n, resident, on3, sync, wn, wsum, wmax;
         khdays_textures_lru_stats(&ev_n, &ev_bytes, &re_n, &resident);
@@ -1333,7 +1332,7 @@ void khdays_hd_nx_images_log(void)
                     khdays_switch_settings()->hd_tex_ram_mb, (double)resident / 1048576.0, ev_n,
                     (double)ev_bytes / 1048576.0, re_n, on3, sync, wmax, wn ? (double)wsum / (double)wn : 0.0, wn);
     }
-    hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_full = 0u;
+    hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_back = hw.why_full = 0u;
     hw.copies = 0u;
     hw.copied_bytes = 0u;
     hw.drawn_hw = 0u;

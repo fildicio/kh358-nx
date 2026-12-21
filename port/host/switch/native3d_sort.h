@@ -37,6 +37,7 @@ enum { EFFECT_NONE, EFFECT_ALPHA, EFFECT_ADD, EFFECT_SUBTRACT, EFFECT_DARKEN, EF
 #define KEY_BLENDS (1 << 22) /* a mod polygon whose alpha blends over what lies under it: never sorted */
 #define KEY_HW (1 << 23)     /* hd_hw_tex: a KEY_HD polygon whose picture has an image (native3d_hd_hw.frag) */
 #define KEY_SOLID (1 << 24)  /* native3d_lean: a two-pass polygon's opaque draw (its shader keeps alpha 31 alone): solid_targets */
+#define KEY_WHOLE (1 << 25)  /* hd_3d_whole: an opaque draw with no clear or translucent pixel: tested before shading */
 #define CLEAR_MASKS (-1)
 #define CLEAR_TRANSLUCENT (-2)
 #define REAR (-3) /* the rear plane's triangle (the clear image), this port's own key for it */

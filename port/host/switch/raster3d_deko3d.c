@@ -704,7 +704,7 @@ static void give_up(const char *why)
 /* Where a draw's time goes, said every 300 draws: the CPU's tile binning, the rest of the upload, the
  * CPU's other work between the submit and the collect, the fence wait left after it, and the read back. */
 static struct {
-    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys;
+    uint64_t tiles, upload, overlap, gpu, back, entries, native_polys, native_draws, late_polys, once_polys, run_polys, whole_polys;
     uint64_t skin_once, skin_runs; /* hd_3d_once_skin: this window's skinned two-pass polygons drawn once, and all */
     uint64_t sorted_draws; /* gpu_front_to_back: the draws the sort moved to a nearer place */
     uint64_t native_ticks, draw_ticks, raster_ticks, finish_ticks, decode_ticks;
@@ -1261,6 +1261,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     timing.native_draws += native ? (uint64_t)khdays_native3d_nx_draws() : 0u;
     timing.sorted_draws += native ? (uint64_t)khdays_native3d_nx_sorted : 0u;
     timing.once_polys += native ? (uint64_t)khdays_native3d_nx_once : 0u;
+    timing.whole_polys += native ? (uint64_t)khdays_native3d_nx_whole : 0u;
     timing.run_polys += native ? (uint64_t)khdays_native3d_nx_runs : 0u;
     timing.skin_once += native ? (uint64_t)khdays_native3d_nx_skin_once : 0u;
     timing.skin_runs += native ? (uint64_t)khdays_native3d_nx_skin_runs : 0u;
@@ -1854,6 +1855,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                         khdays_switch_settings()->hd_3d_once_skin == 2 ? (on ? "ab on" : "ab off") : "on",
                         (unsigned long long)(timing.skin_once / 300u), (unsigned long long)(timing.skin_runs / 300u),
                         native_ms, side_ms[1], side_ms[0]);
+        }
+        if (timing.whole_polys != 0u) {
+            log_present("gpu3d: hd_3d_whole: %llu solid HD polygons a frame tested before shading",
+                        (unsigned long long)(timing.whole_polys / 300u));
         }
         if (timing.run_polys > timing.once_polys) {
             const unsigned *w = khdays_native3d_nx_why;

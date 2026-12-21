@@ -59,6 +59,7 @@
 #include "native3d_hd_hw_vert_dksh.h"
 #include "native3d_hd_hw_frag_dksh.h"
 #include "native3d_hd_hw_early_frag_dksh.h"
+#include "native3d_hd_hw_whole_early_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
 #include "native3d_ds_slim_frag_dksh.h"
@@ -128,6 +129,7 @@ static const int target_output[TARGETS] = {0, OUT_FIRST, OUT_FOG, OUT_IDS, 0, OU
 
 enum { SHADERS_POLYGON, SHADERS_POLYGON_Z, SHADERS_REAR, SHADERS_EARLY, SHADERS_HD, SHADERS_HD_EARLY, SHADERS_DS, SHADERS_DS_EARLY,
        SHADERS_DS_RR, SHADERS_DS_RR_EARLY, SHADERS_DS_CC, SHADERS_DS_CC_EARLY, SHADERS_HD_HW, SHADERS_HD_HW_EARLY,
+       SHADERS_HD_HW_WHOLE,
        SHADERS_COUNT };
 
 /* What a draw's key binds: gpu_native3d.c's pipeline, as deko3d's states. */
@@ -148,6 +150,8 @@ static struct {
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
     DkShader hd_hw_vs, hd_hw_ps, hd_hw_early_ps; /* hd_hw_tex: native3d_hd_hw(_early), after every other */
+    DkShader hd_hw_whole_ps; /* hd_3d_whole: native3d_hd_hw_whole_early; hw_whole_ok 0: hd_hw_early_ps in its place */
+    int hw_whole_ok;
     int hd_hw_ok;
     DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
     int pack_dyn_ok;      /* all three loaded */
@@ -261,7 +265,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
                                 native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
-                                37u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_hd_hw_whole_early_frag_dksh_size +
+                                38u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -354,6 +359,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                         &code_at) &&
                   khdays_nx_load_shader(n3.code, native3d_hd_hw_early_frag_dksh, native3d_hd_hw_early_frag_dksh_size,
                                         &n3.hd_hw_early_ps, &code_at);
+    n3.hw_whole_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_whole_early_frag_dksh,
+                                           native3d_hd_hw_whole_early_frag_dksh_size, &n3.hd_hw_whole_ps, &code_at);
     n3.pack_lean_ok = khdays_nx_load_shader(n3.code, native3d_pack_lean_comp_dksh, native3d_pack_lean_comp_dksh_size,
                                             &n3.pack_lean, &code_at);
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
@@ -578,7 +585,11 @@ static void state_for(int key, int out, State *s)
         /* hd_3d_early: no depth written, so the early tests' writes are the stencil's alone; a pixel discarded
          * there (a clear texel) still takes this polygon's ID, which only a same-ID translucent pixel would see */
         const int early = z && (rules == STENCIL_SECOND || (key & KEY_SECOND) != 0) && !write && effect == EFFECT_NONE && n3.early;
-        s->shaders = hd && (key & KEY_HW) ? (early ? SHADERS_HD_HW_EARLY : SHADERS_HD_HW)
+        /* hd_3d_whole: a solid polygon's opaque draw (no pixel of it is ever discarded, so testing before shading
+         * writes the same depth and stencil): what lies behind a nearer one is not shaded */
+        const int whole = hd && (key & KEY_WHOLE) != 0 && rules == STENCIL_OPAQUE && write && effect == EFFECT_NONE && n3.early;
+        s->shaders = whole ? ((key & KEY_HW) ? SHADERS_HD_HW_WHOLE : SHADERS_HD_EARLY)
+                     : hd && (key & KEY_HW) ? (early ? SHADERS_HD_HW_EARLY : SHADERS_HD_HW)
                      : hd ? (early ? SHADERS_HD_EARLY : SHADERS_HD)
                      : ds && (key & KEY_WRAP_REPEAT) ? (early ? SHADERS_DS_RR_EARLY : SHADERS_DS_RR)
                      : ds && (key & KEY_WRAP_CLAMP)  ? (early ? SHADERS_DS_CC_EARLY : SHADERS_DS_CC)
@@ -749,6 +760,7 @@ static int said_not; /* the not-opaque replacements logged */
 static int rescans;  /* changed replacements looked at again */
 int khdays_native3d_nx_skin_once;
 int khdays_native3d_nx_skin_runs;
+int khdays_native3d_nx_whole; /* hd_3d_whole: the last picture's solid polygons tested before shading */
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
 int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
 
@@ -861,6 +873,13 @@ static int opaque_replacement(int32_t id)
     return opaque_known[id] == 1 || (opaque_known[id] == 3 && cutout_now);
 }
 
+/* hd_3d_whole: whether every texel of replacement `id` is solid, a cut-out's clear ones not among them (only after
+ * opaque_replacement looked at it as it is now) */
+static int whole_replacement(int32_t id)
+{
+    return id >= 0 && id < opaque_room && opaque_known[id] == 1 && opaque_version[id] == khdays_textures_version(id);
+}
+
 /* hd_3d_once with the DS's own textures: a texture of format 1 (A3I5) or 6 (A5I3) whose texels are each
  * clear or whole (alpha 0 or 31: a clear one is not drawn either way, smoothing keeps the nearest texel's alpha),
  * looked at once a picture (the texture slots change between pictures) */
@@ -965,6 +984,10 @@ static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uin
 
 /* a run's polygon (its index) whose texture is all opaque (hd_3d_once): no translucent draw */
 #define RUN_ONCE 0x40000000
+/* and one with no clear pixel either (hd_3d_whole): its opaque draw is KEY_WHOLE's */
+#define RUN_WHOLE 0x20000000
+#define RUN_FLAGS (RUN_ONCE | RUN_WHOLE)
+static int whole_now;       /* hd_3d_whole this picture */
 static int hw_now;          /* hd_hw_tex this picture: KEY_HD polygons with an image keyed KEY_HW (frame->hw_tex) */
 extern void khdays_onescreen_switch_diag(int out[16]); /* onescreen_switch.c: the last composition's choices */
 static uint32_t hw_polys_last[2]; /* blackdiag: the picture before's */
@@ -976,13 +999,13 @@ static int flush_run(const KhdaysG3dList *list)
 {
     khdays_native3d_nx_runs += run_count;
     for (int k = 0; k < run_count; ++k) {
-        const int index = run[k] & ~RUN_ONCE;
+        const int index = run[k] & ~RUN_FLAGS;
         if (list->polys[index].flags & KHDAYS_G3D_SKINNED) {
             ++khdays_native3d_nx_skin_runs;
             khdays_native3d_nx_skin_once += (run[k] & RUN_ONCE) != 0;
         }
-        if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE, run_opaque_key, run_opaque_reference,
-                         0)) {
+        if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE,
+                         run_opaque_key | ((run[k] & RUN_WHOLE) ? KEY_WHOLE : 0), run_opaque_reference, 0)) {
             return fail_here(__LINE__);
         }
     }
@@ -1306,6 +1329,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     corner_count = 0;
     run_count = 0;
     khdays_native3d_nx_once = 0;
+    khdays_native3d_nx_whole = 0;
     khdays_native3d_nx_runs = 0;
     khdays_native3d_nx_skin_once = 0;
     khdays_native3d_nx_skin_runs = 0;
@@ -1446,7 +1470,10 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | lean;
-            if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key | (n3.lean ? KEY_SOLID : 0), opaque_reference, second_key,
+            /* solid at every pixel: drawn once, its picture without a clear texel (not a cut-out) */
+            const int whole = once && whole_now && lean == KEY_HD && !blends && whole_replacement(p->replacement);
+            khdays_native3d_nx_whole += whole;
+            if (!add_to_run(list, once ? i | RUN_ONCE | (whole ? RUN_WHOLE : 0) : i, opaque_key | (n3.lean ? KEY_SOLID : 0), opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {
                 return fail_here(__LINE__);
             }
@@ -1546,6 +1573,8 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     frame_tex = frame->tex;
     cutout_now = frame->cutout != 0u;
     once_skin_now = frame->once_skin != 0u;
+    /* never where the alpha test drops even a solid pixel (its reference 31) */
+    whole_now = khdays_switch_settings()->hd_3d_whole && ((frame->disp3dcnt & 4u) == 0u || (frame->alpha_ref & 31u) != 31u);
     no_second_draws = frame->split == 4u;
     wrap_now = frame->ds_wrap != 0u;
     hw_now = frame->hw_tex != 0u && n3.hd_hw_ok && khdays_hd_nx_images_frame();
@@ -1680,6 +1709,8 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD_HW][1] = hd_plain ? &n3.hd_plain_ps[0] : &n3.hd_hw_ps;
     shaders[SHADERS_HD_HW_EARLY][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
     shaders[SHADERS_HD_HW_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_hw_early_ps;
+    shaders[SHADERS_HD_HW_WHOLE][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
+    shaders[SHADERS_HD_HW_WHOLE][1] = hd_plain ? &n3.hd_plain_ps[1] : n3.hw_whole_ok ? &n3.hd_hw_whole_ps : &n3.hd_hw_early_ps;
     shaders[SHADERS_DS][0] = &n3.hd_vs;
     shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : ds_lean ? &n3.ds_lean_ps : &n3.ds_ps;
     shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;

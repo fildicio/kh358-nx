@@ -27,6 +27,10 @@ while IFS= read -r file; do
     if [[ "${file}" =~ ^port/runtime/mods/.*\.(c|cc|cpp|h|hpp)$ ]] && (( size <= 5 * 1024 * 1024 )); then
         continue
     fi
+    # the runtime's own source folder is called mods too: its C/C++ files are code, not a mod
+    if [[ "${file}" =~ ^port/runtime/mods/[^/]+\.(c|cpp|h)$ ]] && (( size <= 200 * 1024 )); then
+        continue
+    fi
     if [[ "${file}" =~ ${risky} ]] || (( size > 5 * 1024 * 1024 )); then
         echo "blocked: ${file} (${size} bytes) looks like game data, media or a build" >&2
         bad=1

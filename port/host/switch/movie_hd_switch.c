@@ -62,6 +62,7 @@ typedef struct Track {
     atomic_int on; /* its sound is mixed into the device's buffers */
     atomic_uint flush_to; /* a new video: the ring is read from here (what the last left is not played) */
     atomic_int flush_set;
+    atomic_llong skipped; /* frames a flush passed over: in `put', never pushed (a voice's counts; a video's start at its opening) */
 } Track;
 
 typedef struct Picture {
@@ -204,9 +205,18 @@ static long long track_played(const Track *t)
     return atomic_load(&t->pushed) - atomic_load(&t->inflight);
 }
 
+/* A voice's place in the track: the frames played and those a flush passed over, against `put' and `began'. Counted without the second, a
+ * voice stopped early (a thought skipped) left its 0.3 s "still queued" for good: the next one was decoded that much too late, its ring
+ * ran dry all through (the crackle in Roxas's thoughts), and it never counted as finished. */
+static long long voice_place(const Track *t)
+{
+    return track_played(t) + atomic_load(&t->skipped);
+}
+
 /* The sound thread (sound_output_switch.c): `count` frames of the track's sound, times `g`, added to
  * `out` (PCM16, interleaved). How many frames of it the buffer holds -- the rest is silence: the track
  * is off, or its ring ran dry. */
+static atomic_uint voice_dry; /* the device's buffers a voice under way did not fill: heard as a crackle */
 static int track_mix(Track *t, int16_t *out, int count, float g)
 {
     const unsigned write = (unsigned)atomic_load_explicit(&t->write, memory_order_acquire);
@@ -214,7 +224,9 @@ static int track_mix(Track *t, int16_t *out, int count, float g)
     int n = 0;
     if (atomic_exchange_explicit(&t->flush_set, 0, memory_order_acq_rel)) {
         /* a new video: what the last left in the ring is not played */
-        read = (unsigned)atomic_load(&t->flush_to) & t->mask;
+        const unsigned to = (unsigned)atomic_load(&t->flush_to) & t->mask;
+        atomic_fetch_add_explicit(&t->skipped, (long long)((to - read) & t->mask), memory_order_acq_rel);
+        read = to;
     }
     for (; n < count && read != write; ++n) {
         const float *f = &t->ring[(size_t)read * 2u];
@@ -1406,6 +1418,9 @@ int khdays_hd_sound_mix(int16_t *out, int count, unsigned *movie, unsigned *voic
     }
     if (voice_track.ring != NULL && atomic_load_explicit(&voice_track.on, memory_order_acquire)) {
         v = (unsigned)track_mix(&voice_track, out, count, atomic_load_explicit(&voice_gain, memory_order_relaxed));
+        if (v < (unsigned)count) {
+            atomic_fetch_add_explicit(&voice_dry, 1u, memory_order_relaxed);
+        }
     }
     *movie = m;
     *voice = v;
@@ -1461,6 +1476,7 @@ static void voice_file(const char *file, int nth)
 {
     Reader r;
     double put = 0.0; /* seconds of sound put into the track */
+    int primed = 0;   /* the first of it is in: a buffer not filled from here on is a gap */
     if (!open_reader(&r, file, AVMEDIA_TYPE_AUDIO, 0, 0, NULL)) {
         log_present("voice: no voice in %s (%s)", file, r.why);
         return;
@@ -1474,7 +1490,7 @@ static void voice_file(const char *file, int nth)
     atomic_store(&voice_track.on, 1);
     while (!atomic_load_explicit(&voice.stop, memory_order_acquire)) {
         const double queued =
-            (double)(atomic_load(&voice_track.put) - track_played(&voice_track)) / (double)OUT_RATE;
+            (double)(atomic_load(&voice_track.put) - voice_place(&voice_track)) / (double)OUT_RATE;
         int got, made, room;
         if (atomic_load_explicit(&voice.paused, memory_order_acquire) || queued >= SOUND_AHEAD ||
             track_room(&voice_track) < 4096) {
@@ -1508,11 +1524,16 @@ static void voice_file(const char *file, int nth)
         if (made > 0) {
             track_put(&voice_track, r.pcm, made);
             put += (double)made / (double)OUT_RATE;
+            if (!primed && put > 0.1) {
+                primed = 1;
+                atomic_store(&voice_dry, 0u);
+            }
         }
     }
     close_reader(&r);
-    log_present("voice: %s: %.1f s of its sound %s", file, put,
-                atomic_load_explicit(&voice.stop, memory_order_acquire) ? "before it was stopped" : "to its end");
+    log_present("voice: %s: %.1f s of its sound %s, ran dry %u times", file, put,
+                atomic_load_explicit(&voice.stop, memory_order_acquire) ? "before it was stopped" : "to its end",
+                atomic_load(&voice_dry));
 }
 
 /* The voice's thread: the files' sound one after another; the track plays on what it holds. */
@@ -1622,7 +1643,7 @@ int khdays_hd_voice_clock(char *name, size_t size, double *seconds)
     int found = 0;
     pthread_mutex_lock(&voice_lock);
     if (voice.thread_up && voice.begun > 0) {
-        const double heard = (double)track_played(&voice_track) / (double)OUT_RATE;
+        const double heard = (double)voice_place(&voice_track) / (double)OUT_RATE;
         int file = 0;
         for (int i = 0; i < voice.begun; ++i) {
             if ((double)voice.began[i] / (double)OUT_RATE <= heard) {
@@ -1646,7 +1667,7 @@ int khdays_hd_voice_speaking(void)
     pthread_mutex_lock(&voice_lock);
     if (voice.thread_up) {
         const double unheard =
-            (double)(atomic_load(&voice_track.put) - track_played(&voice_track)) / (double)OUT_RATE;
+            (double)(atomic_load(&voice_track.put) - voice_place(&voice_track)) / (double)OUT_RATE;
         if (!atomic_load(&voice.done) || atomic_load(&voice.paused) || unheard > 0.0) {
             voice.quiet_since = 0;
             speaking = 1;

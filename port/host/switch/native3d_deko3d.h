@@ -54,7 +54,13 @@ typedef struct KhdaysNative3dNxFrame {
      * set before prepare; the caller records khdays_hd_nx_images_record before the draws and binds its own
      * descriptor sets again after them */
     uint32_t hw_tex;
+    /* native3d_lean, set before prepare: solid draws without blending, the stencil wipes as clears, and (`marks_only`:
+     * what raster3d.comp draws after is HUD sequences alone, which read the depth and no ID) no ID or depth target */
+    uint32_t lean, marks_only;
 } KhdaysNative3dNxFrame;
+
+/* native3d_lean: the depth buffer's own descriptor, this many after the six targets' first */
+#define KHDAYS_NATIVE3D_NX_DEPTH_AT 10
 
 /* Loads the shaders and makes the targets (`max_width` x `max_height` pixels) on `device`, and writes the six
  * targets' image descriptors at `descriptors`, one after another. 0: it cannot (raster3d.comp draws everything). */

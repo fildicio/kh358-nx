@@ -603,6 +603,8 @@ typedef struct {
                           * over the 3D / in two layers' slots / under a blend, with its second shader; 0 the compose draws those */
     int raster2d_cells; /* raster2d_cells (raster2d_draw.h PICDIRTY): 1 (default) a frame raster2d drew tells the picture which 8x8 cells it
                          * changed, so pic_overlay replays the others; 0 the whole screen, as before; 2 ab */
+    int native3d_lean; /* native3d_lean: 1 (default) the native 3D's solid draws do not blend, its stencil wipes are the GPU's clears, and
+                        * a frame whose only 3D left to raster3d.comp is HUD marks writes no ID or depth target; 0 as before; 2 ab */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

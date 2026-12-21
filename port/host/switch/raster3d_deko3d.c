@@ -146,8 +146,8 @@ enum {
     AT_RASTER_PARAMS = 0,
     AT_FINISH_PARAMS = AT_RASTER_PARAMS + 0x100,
     AT_DESCRIPTORS = AT_FINISH_PARAMS + 0x100, /* colour, attributes, the native 3D's six targets, HD_TEXELS,
-                                                  VRAM_TEXELS, DS_TEXELS, DS_RGBA (all 12) */
-    AT_SAMPLERS = AT_DESCRIPTORS + 0x180,      /* one, for HD_TEXELS's handle */
+                                                  VRAM_TEXELS, DS_TEXELS, DS_RGBA, the native 3D's depth (all 13) */
+    AT_SAMPLERS = AT_DESCRIPTORS + 0x1c0,      /* one, for HD_TEXELS's handle */
     AT_DUMMY = AT_DESCRIPTORS + 0x200,
     AT_CMD = 0x1000,
     AT_VRAM = AT_CMD + CMD_BYTES,
@@ -172,7 +172,7 @@ static struct {
     int native; /* native3d_deko3d.c is open: the GPU's own triangles draw what they can */
 } nx;
 
-#define DESCRIPTORS 12
+#define DESCRIPTORS 13 /* the last: NATIVE_TARGETS + KHDAYS_NATIVE3D_NX_DEPTH_AT */
 #define HD_TEXELS 8   /* hd_texcache: the replacements' block as a buffer texture, a word a texel */
 #define VRAM_TEXELS 9 /* hd_3d_cache: the texture and palette slots (AT_VRAM) as a buffer texture */
 #define DS_TEXELS 10  /* hd_3d_ds_decode: the picture's DS textures decoded (native3d_ds_decode.hlsl), a word a texel */
@@ -883,6 +883,30 @@ static int once_skin_on(void)
     return setting == 2 ? khdays_switch_ab_turn() != 0 : setting != 0;
 }
 
+/* native3d_lean this frame (ab: lever_turn's bit 0, the shared flip); never with a lever that grows the draws in the pack */
+static int native3d_lean_on(void)
+{
+    const KhdaysSwitchSettings *s = khdays_switch_settings();
+    if (small_list || s->dyn_res != 0 || s->fsr3d != 0) {
+        return 0;
+    }
+    return s->native3d_lean == 2 ? khdays_switch_ab_turn() != 0 : s->native3d_lean != 0;
+}
+
+/* Whether what is left to raster3d.comp after the native 3D's polygons is HUD sequences alone (plot_sequence reads the
+ * depth and no ID): the polygons from `first` on, but those the native 3D draws wherever they are or nothing draws. */
+static int marks_only(const KhdaysG3dList *list, int first, int32_t hidden)
+{
+    for (int i = first; i < list->npolys; ++i) {
+        const int32_t flags = list->polys[i].flags;
+        if ((flags & (hidden | KHDAYS_G3D_SKINNED)) == 0 &&
+            (flags & (KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_EFFECT)) != KHDAYS_G3D_SEQUENCE) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* hd_3d_slim this frame (ab: odd turns, cache_turn's) */
 static int slim_on(void)
 {
@@ -1164,6 +1188,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             late_polys += (list->polys[i].flags & late) != 0;
         }
         frame.hw_tex = hw_tex_on() ? 1u : 0u;
+        /* the late polygons (`late`: sequences by their flag) are drawn after too, and always marks */
+        frame.lean = native3d_lean_on() ? 1u : 0u;
+        frame.marks_only = !clipped && marks_only(list, drawn_natively, hidden) ? 1u : 0u;
         native = khdays_native3d_nx_prepare(list, drawn_natively,
                                             hidden | (late_polys ? late : 0) | (clipped || skipped ? KHDAYS_G3D_CLIP : 0),
                                             drawn_natively < list->npolys || late_polys > 0 || clipped, &frame);
@@ -1763,6 +1790,7 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         log_present("gpu3d: the GPU's own time%s: native %.2f (draws %.2f, pack %.2f) compute %.2f finish %.2f ms each",
                     khdays_switch_settings()->hd_hw_tex == 2 && !khdays_switch_settings()->gpu3d_probe
                         ? (hw_tex_on() ? " (hd_hw_tex ab: on)" : " (hd_hw_tex ab: off)")
+                    : khdays_switch_settings()->native3d_lean == 2 ? (native3d_lean_on() ? " (native3d_lean ab: on)" : " (native3d_lean ab: off)")
                     : khdays_switch_settings()->hd_serial == 2 ? (serial_on() ? " (hd_serial ab: the 3D after the 2D)"
                                                                             : " (hd_serial ab: the 3D beside the 2D)")
                     : khdays_switch_settings()->hd_3d_split == 2 ? (split_kind() == 1u   ? " (hd_3d_split ab: HD plain)"

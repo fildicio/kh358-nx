@@ -5405,6 +5405,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
+                khdays_switch_settings()->native3d_lean == 2 || /* and for native3d_lean's (the ab-lever lesson) */
                 khdays_switch_settings()->raster2d_cells == 2 || /* and for PICDIRTY's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr_mask == 2 ||    /* and for FSRMASK's (the ab-lever lesson) */

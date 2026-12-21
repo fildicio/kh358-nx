@@ -35,6 +35,7 @@
 #include "native3d_once.h" /* hd_3d_once_skin's gate (host-tested: tools/tests/native3d_once_test.c) */
 #include "native3d_frag_dksh.h"
 #include "native3d_pack_comp_dksh.h"
+#include "native3d_pack_lean_comp_dksh.h"
 #include "native3d_pack_dyn_comp_dksh.h"
 #include "native3d_pack_dyn_easu_comp_dksh.h"
 #include "native3d_pack_dyn_sharp_comp_dksh.h"
@@ -150,6 +151,10 @@ static struct {
     int hd_hw_ok;
     DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
     int pack_dyn_ok;      /* all three loaded */
+    DkShader pack_lean;   /* native3d_lean: native3d_pack_lean.comp.glsl, after every other */
+    int pack_lean_ok;
+    int lean;             /* the prepared picture's: solid draws unblended, the stencil wipes cleared */
+    int depth_read;       /* its pack reads the depth buffer: raster3d.comp's marks need the depth, no target holds it */
     int full_only;        /* the prepared picture's draws need the whole target (dyn_res: edges, a wireframe, the clear image) */
     int dyn_drawn;        /* the recorded picture's draws shrunk (dyn_res) */
     DkImage target[TARGETS], depth;
@@ -240,7 +245,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
 {
     const unsigned code_bytes = native3d_vert_dksh_size + native3d_frag_dksh_size + native3d_z_frag_dksh_size +
                                 native3d_rear_vert_dksh_size + native3d_rear_frag_dksh_size +
-                                native3d_pack_comp_dksh_size + native3d_tex_frag_dksh_size +
+                                native3d_pack_comp_dksh_size + native3d_pack_lean_comp_dksh_size + native3d_tex_frag_dksh_size +
                                 native3d_tex_z_frag_dksh_size + native3d_fast_frag_dksh_size +
                                 native3d_fast_z_frag_dksh_size + native3d_floor_frag_dksh_size +
                                 native3d_floor_z_frag_dksh_size + native3d_notex_frag_dksh_size +
@@ -256,7 +261,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
                                 native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
-                                36u * DK_SHADER_CODE_ALIGNMENT;
+                                37u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -264,7 +269,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     kh_cs_reset(&n3.clear_skip); /* new targets: nothing is cleared yet */
     n3.max_width = max_width;
     n3.max_height = max_height;
-    n3.code = khdays_nx_make_code_block(device, code_bytes, 44,
+    n3.code = khdays_nx_make_code_block(device, code_bytes, 45,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     n3.params = khdays_nx_make_block(device, PARAMS_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     /* the per-frame lists at a DS frame's worst (2048 polygons) so the render thread never reallocs mid-play
@@ -349,6 +354,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                         &code_at) &&
                   khdays_nx_load_shader(n3.code, native3d_hd_hw_early_frag_dksh, native3d_hd_hw_early_frag_dksh_size,
                                         &n3.hd_hw_early_ps, &code_at);
+    n3.pack_lean_ok = khdays_nx_load_shader(n3.code, native3d_pack_lean_comp_dksh, native3d_pack_lean_comp_dksh_size,
+                                            &n3.pack_lean, &code_at);
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
     for (int i = 0; i <= TARGETS; ++i) {
         dkImageLayoutMakerDefaults(&maker, device);
@@ -384,6 +391,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
     }
     dkImageInitialize(&n3.depth, &layout[TARGETS], n3.images, offset[TARGETS]);
     dkImageViewDefaults(&n3.depth_view, &n3.depth);
+    dkImageDescriptorInitialize(&descriptors[KHDAYS_NATIVE3D_NX_DEPTH_AT], &n3.depth_view, false, false);
     /* hd_3d_ds_decode's; without it the pixels decode their texels as before */
     n3.ds = khdays_nx_make_block(device, DS_TEXELS_AT + DS_TEXEL_WORDS * 4u,
                                  DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -457,6 +465,19 @@ static void polygon_targets(State *s, int colours, int depth_written, int blendi
         dkColorStateSetBlendEnable(&s->color, (uint32_t)i, true);
     }
     dkColorWriteStateSetMask(&s->write, 5, colours && depth_written && (out & OUT_DEPTH) ? DkColorMask_R : 0);
+}
+
+/* native3d_lean (KEY_SOLID): polygon_targets's results for a pixel whose alpha is 31, without reading what lies there. The
+ * colour's blend adds nothing of it (its factor is 1 - 1) and leaves alpha 0, which only the first translucent colour is
+ * multiplied by: without that target the alpha is not read, so no blend at all; with it the factors say the 0, and the
+ * first colour itself is then multiplied by 0 for good, so it is not written. The rest are plain writes. */
+static void solid_targets(State *s, int out)
+{
+    for (int i = 0; i <= 4; ++i) {
+        dkColorStateSetBlendEnable(&s->color, (uint32_t)i, i == 0 && (out & OUT_FIRST));
+    }
+    blend(&s->blend[0], DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_Zero, DkBlendFactor_Zero, DkBlendOp_Add);
+    dkColorWriteStateSetMask(&s->write, 1, 0);
 }
 
 static void effect_targets(State *s, int effect, int depth_written, int out)
@@ -599,6 +620,9 @@ static void state_for(int key, int out, State *s)
             effect_targets(s, effect, write, key_out);
         } else {
             polygon_targets(s, rules != STENCIL_MASK && rules != STENCIL_SHADOW_PRE, write, blending, key_out);
+            if (key & KEY_SOLID) {
+                solid_targets(s, key_out);
+            }
         }
     }
 }
@@ -1422,7 +1446,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             const int second_key = (p->flags & KHDAYS_G3D_MOD)
                                        ? translucent_key | KEY_SECOND
                                        : KEY(depth_test, write_translucent, STENCIL_SECOND, blending, out, z) | lean;
-            if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key, opaque_reference, second_key,
+            if (!add_to_run(list, once ? i | RUN_ONCE : i, opaque_key | (n3.lean ? KEY_SOLID : 0), opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {
                 return fail_here(__LINE__);
             }
@@ -1492,6 +1516,12 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     n3.outputs |= (frame->disp3dcnt & 0x80u) ? OUT_FOG : 0;
     n3.outputs |= (frame->disp3dcnt & 0x20u) || rest ? OUT_IDS : 0;
     n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || rest ? OUT_DEPTH : 0;
+    n3.lean = frame->lean != 0u;
+    n3.depth_read = 0;
+    if (n3.lean && n3.pack_lean_ok && rest && frame->marks_only != 0u && (frame->disp3dcnt & 0x40a0u) == 0u) {
+        n3.outputs &= ~(OUT_IDS | OUT_DEPTH); /* no edges, no fog: only the marks' depth test, from the depth buffer */
+        n3.depth_read = 1;
+    }
     if (khdays_native3d_nx_zcull() && (frame->swap_params & 2u) != 0u) {
         return 0; /* a W-buffer picture: its shaders write the depth, which Z-cull does not see (raster3d.comp) */
     }
@@ -1715,7 +1745,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     pr.smooth = frame->smooth | (ds_decoding ? (frame->ds_probe & 3u) << 8 : 0u); /* native3d_hd.hlsl's probe */
     pr.origin_x = frame->origin_x;
     pr.fine = frame->fine;
-    pr.outputs = (uint32_t)n3.outputs;
+    pr.outputs = (uint32_t)n3.outputs | (n3.depth_read ? 16u : 0u); /* 16: native3d_pack_lean's */
     /* a DS pixel's column and row to the clip space's -1..1, row 0 at -1 (deko3d's upper-left origin);
      * gpu_native3d.c's, N target pixels a DS pixel */
     pr.to_clip[0] = 2.0f * (float)frame->scale / (float)frame->width;
@@ -1910,6 +1940,12 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         if (probe.on && khdays_probe3d_segment_draw(&probe.segments, group)) {
             probe_stamp(cmd, PROBE3D_AT_SEGMENT(probe.segments.count - 2)); /* the last segment's end */
         }
+        if (n3.lean && (d->key == CLEAR_MASKS || d->key == CLEAR_TRANSLUCENT)) {
+            /* a stencil bit wiped over the picture: the GPU's own clear, not a triangle's pixels (deko3d puts the
+             * bound stencil mask back after it; no other state changes) */
+            dkCmdBufClearDepthStencil(cmd, false, 0.0f, d->key == CLEAR_MASKS ? 0x80 : 0x40, 0);
+            continue;
+        }
         if (d->key != bound_key) {
             State *s = &states[was == &states[0] ? 1 : 0];
             state_for(d->key, n3.outputs, s);
@@ -1987,7 +2023,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
                               dkMemBlockGetGpuAddr(probe.block) + 16u * PROBE3D_AT_DRAWS(probe.segments.count));
     }
     {
-        const DkShader *pack[] = {!dyn ? &n3.pack
+        const int lean = n3.lean && n3.pack_lean_ok && !dyn && (n3.outputs & ~OUT_FIRST) == 0 && !(frame->disp3dcnt & 0x4000u);
+        const DkShader *pack[] = {lean   ? &n3.pack_lean
+                                  : !dyn ? &n3.pack
                                        : &n3.pack_dyn[frame->dyn_fsr == 2u ? 2 : frame->dyn_fsr != 0u ? 1 : 0]};
         DkResHandle images[TARGETS + 2];
         for (int i = 0; i < TARGETS; ++i) {
@@ -1999,6 +2037,10 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, &buffers[2], 1);
         dkCmdBufBindUniformBuffers(cmd, DkStage_Compute, 0, &params, 1);
         dkCmdBufBindImages(cmd, DkStage_Compute, 0, images, TARGETS + 2);
+        if (lean) {
+            dkCmdBufBindTexture(cmd, DkStage_Compute, 0,
+                                dkMakeTextureHandle(targets + KHDAYS_NATIVE3D_NX_DEPTH_AT, 0));
+        }
         dkCmdBufDispatchCompute(cmd, ((uint32_t)frame->width + 7u) / 8u, ((uint32_t)frame->height + 7u) / 8u, 1);
     }
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);

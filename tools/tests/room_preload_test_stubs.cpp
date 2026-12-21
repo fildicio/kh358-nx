@@ -99,4 +99,11 @@ int khdays_switch_create_directory(void) { return 0; }
 int khdays_walk_model_draw(void) { return 0; }
 int khdays_walk_model_draw_end(void) { return 0; }
 void *khdays_window = nullptr;
+unsigned long long khdays_events_memory_free(void) { return 1ull << 32; }
+void khdays_g3d_ledger_draw(int) {}
+void khdays_g3d_ledger_shape(int, int) {}
+void khdays_g3d_model_note(const char *, int, int, int) {}
+int khdays_g3d_pre_count(void) { return 0; }
+void khdays_stall_part_add(int, unsigned long long) {}
+unsigned long long khdays_stall_part_now(void) { return 0; }
 }

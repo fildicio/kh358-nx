@@ -873,16 +873,6 @@ static int cutout_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
-/* hd_3d_once_skin this frame (ab: lever_turn's bit 0, the shared flip): skinned polygons' second draws skipped too */
-static int once_skin_on(void)
-{
-    if (small_list) {
-        return 0;
-    }
-    const int setting = khdays_switch_settings()->hd_3d_once_skin;
-    return setting == 2 ? khdays_switch_ab_turn() != 0 : setting != 0;
-}
-
 /* native3d_lean this frame (ab: lever_turn's bit 0, the shared flip); never with a lever that grows the draws in the pack */
 static int native3d_lean_on(void)
 {
@@ -905,6 +895,16 @@ static int marks_only(const KhdaysG3dList *list, int first, int32_t hidden)
         }
     }
     return 1;
+}
+
+/* hd_3d_once_skin this frame (ab: lever_turn's bit 0, the shared flip): skinned polygons' second draws skipped too */
+static int once_skin_on(void)
+{
+    if (small_list) {
+        return 0;
+    }
+    const int setting = khdays_switch_settings()->hd_3d_once_skin;
+    return setting == 2 ? khdays_switch_ab_turn() != 0 : setting != 0;
 }
 
 /* hd_3d_slim this frame (ab: odd turns, cache_turn's) */

@@ -1377,6 +1377,24 @@ extern "C" void khdays_ui_reaction_command_emit(void)
         name = label(days.kind + 5);
         what = 0x20000 | days.kind;
     }
+#ifdef KHDAYS_SWITCH
+    {
+        // EXAMDIAG 2 (no line from the bar's own in two runs): every command the game offers, whichever path draws
+        // it, with what drew it. Log only.
+        static int last_what, last_kind, lines;
+        static unsigned since;
+        const unsigned vblank = khdays_link_frame();
+        if ((what != last_what || days.kind != last_kind) && lines < 300) {
+            ++lines;
+            log_present("examdiag: command %#x -> %#x at vblank %u after %u (hud %s, kind %d usable %d, bar %d own %d)",
+                        unsigned(last_what), unsigned(what), vblank, vblank - since, on ? "on" : "off", days.kind,
+                        int(days.usable), int(bar.available()), int(own_bar.available()));
+            since = vblank;
+        }
+        last_what = what;
+        last_kind = days.kind;
+    }
+#endif
     // in an enemy's own command menu's pictures while they draw the menu (Zexion's book), else KH2's general menu's
     Bar &shown = book.live() && own_bar.available() ? own_bar : bar;
     Bar &other = &shown == &bar ? own_bar : bar;

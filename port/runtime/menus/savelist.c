@@ -210,6 +210,7 @@ static int repeat_dir; /* the direction held: -1 up, 1 down, 0 none */
 static u32 repeat_from, repeat_count;
 static KhdaysSaveRow rows[KHDAYS_SLOT_COUNT];
 static u32 rows_changed, rows_generation;
+static volatile int rows_ready; /* make_rows finished: its loads can let a VBlank in half way */
 static ULONGLONG load_chosen_at; /* the title's menu's A (GetTickCount64): the clock the flash's
                                   * lines carry (title-load-flash2); 0 never */
 static int logged_state;        /* the title's list's state its lines last named (title-load-flash2) */
@@ -359,6 +360,7 @@ static void make_rows(const Counting *c)
     int loaded[5] = {0};
     int saved = 0;
     KhdaysRef work = 0;
+    rows_ready = 0;
     rows_generation = khdays_slots_generation();
     for (int f = 0; f < KHDAYS_SLOT_COUNT; ++f) {
         const u8 *state;
@@ -396,6 +398,7 @@ static void make_rows(const Counting *c)
         }
     }
     ++rows_changed;
+    rows_ready = 1;
     /* why one second (title-load-flash2): the rows' own cost at each making, and where it lands on
      * the Load's clock (docs/ai-tasks/title-load-flash2.md) */
     khdays_log("save list: the rows made in %llu ms (t+%llu ms, %d files of %d)",
@@ -480,9 +483,10 @@ static void move_cursor(u16 buttons, u32 repeat, int rows_in)
 /* ---- The title's list ------------------------------------------------------------------------ */
 
 /* The list's own state when its context is first seen (its cursor's start, its rows made), and the
- * rows again after a file changes. The frame's publish (khdays_savelist_frame_done) runs this too:
- * the picture of the step the list is created in already shows the game's own list, so the page
- * drawn over that picture must have its rows (title-load-flash). */
+ * rows again after a file changes. Only from the pad sample (the game's main loop): make_rows loads
+ * the game's files, and the frame's publish runs in the VBlank interrupt, on whichever thread it
+ * cut into. On the file loader's thread, mid-read, that load waited for the loader itself: the list
+ * stayed in state 0 for good (Load opened while the files still came off the SD). */
 static void title_start(u32 ctx)
 {
     const int state = (int)rd32(ctx + STATE);
@@ -1234,7 +1238,12 @@ void khdays_savelist_frame_done(void)
         }
         return;
     }
-    title_start(title);
+#ifdef VBLANK_SABOTAGE
+    title_start(title); /* the rows' loads back in the interrupt (tools/tests) */
+#endif
+    if (active != KHDAYS_SAVELIST_LOAD || !rows_ready) {
+        return; /* the next pad sample makes the rows; the black cover holds until then */
+    }
     publish(title, 0);
 #endif
 }

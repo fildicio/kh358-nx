@@ -380,8 +380,11 @@ int NNSi_FndFreeFromDefaultHeap(KhdaysRef block)
     return 0;
 }
 
+static int in_vblank, vblank_loads; /* the frame's publish runs in the VBlank interrupt: no game load there */
+
 int MsgDb_IsLoaded(int id)
 {
+    vblank_loads += in_vblank;
     (void)id;
     return 1;
 }
@@ -704,7 +707,9 @@ static void frame(u16 buttons)
         ev("hand:%s", held);
     }
     fake_game(out);
+    in_vblank = 1;
     khdays_savelist_frame_done(); /* the game's step is done: the view as the picture just drawn */
+    in_vblank = 0;
     {
         /* this frame's picture / who draws over it: draw:page (the port's load page whole over the
          * present), draw:cover (black over the game's own list while the page cannot draw: its
@@ -906,8 +911,8 @@ static void test_flip(void)
 }
 
 /* The flash (docs/ai-tasks/title-load-flash.md): the game opens its list in the middle of a frame
- * (its update, after the pad sample) and draws its DS list that very frame -- the page must already
- * draw over that picture. A draw:game on a frame whose picture holds the game's list is the flash;
+ * (its update, after the pad sample) and draws its DS list that very frame -- the black cover must
+ * already hide that picture, and the page follows at the next pad sample. A draw:game on a frame whose picture holds the game's list is the flash;
  * the sabotage build (khdays_savelist_frame_done a no-op) is exactly that and must be caught. */
 static void test_title_flash(void)
 {
@@ -921,8 +926,8 @@ static void test_title_flash(void)
     frame(0);            /* its fade in */
     frame(0);            /* the files */
     draw_each = 0;
-    same("played:-1 view:1 draw:game hand:a draw:page cur:0 draw:page draw:page draw:page",
-         "the list's first frame is the page's, never the DS list");
+    same("played:-1 view:1 draw:game hand:a draw:cover cur:0 draw:page draw:page draw:page",
+         "the list's first frame is covered (its rows wait for the pad sample), never the DS list");
 }
 
 /* Its mirror: the page holds while the game's own list still draws (its leaving states 7 and 8) and
@@ -1029,6 +1034,7 @@ int main(void)
     test_title_cover();
     test_title_cannot();
     test_available_once();
+    CHECK(vblank_loads == 0); /* a load there waits on the thread it cut into: Load stuck for good */
     if (failures != 0) {
         fprintf(stderr, "savelist_test: %d FAILURES\n", failures);
         return 1;

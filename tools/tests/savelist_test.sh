@@ -37,6 +37,8 @@ cc $cflags -DFLASH2_SABOTAGE -o "$out/sab-flash2" "$root/tools/tests/savelist_te
     "$root/port/runtime/menus/savelist.c" || exit 1
 cc $cflags -DONCE_SABOTAGE -o "$out/sab-once" "$root/tools/tests/savelist_test.c" \
     "$root/port/runtime/menus/savelist.c" || exit 1
+cc $cflags -DVBLANK_SABOTAGE -o "$out/sab-vblank" "$root/tools/tests/savelist_test.c" \
+    "$root/port/runtime/menus/savelist.c" || exit 1
 if ! "$out/test"; then
     echo "savelist_test.sh: the plain build FAILED (it must PASS)"
     exit 1
@@ -61,4 +63,8 @@ if "$out/sab-once"; then
     echo "savelist_test.sh: the ONCE_SABOTAGE build PASSED (the test must catch it)"
     exit 1
 fi
-echo "savelist_test.sh: PASS (plain passes, all five sabotages caught)"
+if "$out/sab-vblank"; then
+    echo "savelist_test.sh: the VBLANK_SABOTAGE build PASSED (the test must catch it)"
+    exit 1
+fi
+echo "savelist_test.sh: PASS (plain passes, all six sabotages caught)"

@@ -49,8 +49,11 @@ PYEOF
 fi
 
 if [[ -f "${GEN_DIR}/sources.cmake" ]]; then
-  echo "[switch] KHDAYS_GEN is already generated: ${GEN_DIR}"
-  exit 0
+  # build-switch.sh asks only when prepare.py's inputs are newer. This used to say "already generated" and go on:
+  # the build passed with the old game code in it (21 Dec: 1221q's room_line hooks were not in the ELF).
+  echo "error: ${GEN_DIR} is older than port/hal, port/tools, port/abi or port/compat: the build would hold the OLD game code." >&2
+  echo "  Generate beside it (GEN_DIR=<another folder>), compare, copy the changed files over, touch its sources.cmake." >&2
+  exit 1
 fi
 
 echo "[switch] generating KHDAYS_GEN with port/tools/prepare.py (one pass, several minutes)"

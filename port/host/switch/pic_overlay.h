@@ -507,4 +507,65 @@ static inline const char *khdays_ov_ab_says(int turn_on)
     return turn_on ? "off" : "on";
 }
 
+/* --- pic_overlay_images' own check on the console ---------------------------------------------------------------
+ * Twice (11 and 15 Dec) a small shader with the generated one's own image code drew the HD images as nothing on the
+ * hardware, and no cause was found. So before any image tile is drawn from an overlay, a few are recorded UNDER the
+ * proven drawing (which then writes the same texels) and what the GPU stored is held against the pictures' texels. */
+enum { KHDAYS_OV_TRY_UNTESTED = 0, KHDAYS_OV_TRY_GOOD = 1, KHDAYS_OV_TRY_BAD = -1 };
+#define KHDAYS_OV_TRY_MASK 0x07ffffffu
+#define KHDAYS_OV_TRY_TILES 16u
+#define KHDAYS_OV_TRY_TEXELS 256u
+#define KHDAYS_OV_TRY_ENOUGH 512u
+
+typedef int (*KhdaysOvImageRead)(uint32_t id, uint32_t x, uint32_t y, uint32_t *rgba);
+
+/* The overlay the texel centred on (px, py) must have when an opaque image texel is the first thing at it: its two
+ * words in out, the second under KHDAYS_OV_TRY_MASK (whose brightness it takes may be a shape's under it). 0: not such a texel (another shape first, a half-clear one, an effect, too near two texels' edge for
+ * the GPU's inexact division). */
+static inline int khdays_ov_expect(const uint32_t *shapes, const uint32_t *list, uint32_t n, float px, float py,
+                                   KhdaysOvImageRead read, uint32_t out[2])
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t *s = shapes + (size_t)list[k] * KHDAYS_OV_KO_WORDS;
+        const uint32_t flags = s[0];
+        const int in_x = px >= khdays_ov_f(s, 5) && px <= khdays_ov_f(s, 7);
+        const int in_y = py >= khdays_ov_f(s, 6) && py <= khdays_ov_f(s, 8);
+        float fx, fy;
+        uint32_t t;
+        if (!((in_x || (flags & 0x40u) != 0u) && (in_y || (flags & 0x80u) != 0u))) {
+            continue;
+        }
+        if ((flags & KHDAYS_OV_KOF_IMAGE) == 0u || (flags & (0x4000u | 0x800u | 0x8000u)) != 0u ||
+            ((flags & 0x20000u) != 0u && khdays_ov_f(s, 19) != 1.0f)) {
+            return 0; /* not an image, or one dimmed, weighed or fading */
+        }
+        fx = (px - khdays_ov_f(s, 5)) / khdays_ov_f(s, 16) + khdays_ov_f(s, 1);
+        fy = (py - khdays_ov_f(s, 6)) / khdays_ov_f(s, 17) + khdays_ov_f(s, 2);
+        if (!(fx >= 0.0f && fy >= 0.0f && fx < 16384.0f && fy < 16384.0f) || fx - floorf(fx) < 0.03f ||
+            fx - floorf(fx) > 0.97f || fy - floorf(fy) < 0.03f || fy - floorf(fy) > 0.97f ||
+            !read(s[KHDAYS_OV_KO_KEYS], (uint32_t)fx, (uint32_t)fy, &t)) {
+            return 0;
+        }
+        if (t >> 24 == 0u) {
+            continue; /* clear: what is under it */
+        }
+        if (t >> 24 != 255u) {
+            return 0;
+        }
+        out[0] = (t & 255u) << 3 | (t >> 8 & 255u) << 14 | ((t >> 16 & 255u) << 3 & 1023u) << 22;
+        out[1] = (t >> 16 & 255u) << 3 >> 10;
+        return 1;
+    }
+    return 0;
+}
+
+/* The verdict from the texels checked so far and those that were not as expected */
+static inline int khdays_ov_try_verdict(uint32_t checked, uint32_t wrong)
+{
+    if (checked < KHDAYS_OV_TRY_ENOUGH) {
+        return KHDAYS_OV_TRY_UNTESTED;
+    }
+    return wrong * 100u <= checked ? KHDAYS_OV_TRY_GOOD : KHDAYS_OV_TRY_BAD;
+}
+
 #endif /* KHDAYS_PIC_OVERLAY_H */

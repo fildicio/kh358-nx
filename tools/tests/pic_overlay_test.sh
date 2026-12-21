@@ -39,7 +39,7 @@ b=$(awk 'index($0,"uint nx_texel(")==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescre
 # the top (3D finish, backdrop) is the rest shader's: same text up to the walk
 for shader in onescreen_ovrec onescreen_ovrep; do
     for fn in 'uint finished3d(' 'uint x3d_at(' 'uint backdrop_at(' 'uint finish3d_texel('; do
-        a=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_rest.comp.glsl")
+        a=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_rest_na.comp.glsl")
         b=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/$shader.comp.glsl")
         [ -n "$a" ] && [ "$a" = "$b" ] || { echo "pic_overlay_test.sh: '$fn' differs between onescreen_rest and $shader"; exit 1; }
     done

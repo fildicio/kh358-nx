@@ -123,6 +123,7 @@ enum {
     AT_PARAMS_OVREC = 0x900,        /* pic_overlay: the record dispatch's copy of AT_PARAMS (split_full: its list) */
     AT_PARAMS_OVREP = 0xa00,        /* ... and the replay dispatch's */
     AT_PARAMS_PIECE = 0xb00,        /* pic_piece_lean: the piece dispatch's copy of AT_PARAMS (split_lean: its list) */
+    AT_PARAMS_OVTRY = 0xc00,        /* pic_overlay_images: the trial dispatch's (split_full: its run of the rest list) */
     AT_QUAD_BASE = 0x700,           /* pic_raster: the quad draw's Base uniform -- the records' first word
                                      * in the lists buffer (picquad.vert.glsl) */
     AT_CMD = 0x1000,
@@ -236,6 +237,15 @@ static struct {
         double last_ms[2]; /* the latest window's mean animated picture ms, off [0] and on [1] */
     } pp;
     uint32_t ov_bytes, ov_want; /* the buffer's size, and the size the last plan asked for */
+    /* pic_overlay_images' own check (pic_overlay.h): image tiles recorded under the proven drawing, then compared */
+    int ov_try;                         /* KHDAYS_OV_TRY_* */
+    int ov_try_pending;                 /* a picture with a trial is on the GPU: `ov_try_want` is its */
+    uint32_t ov_try_at, ov_try_tiles;   /* this picture's trial: its first entry in the split's words, its tiles */
+    uint32_t ov_try_n;                  /* the texels to compare, of ov_try_want */
+    uint32_t ov_try_skip, ov_try_checked, ov_try_wrong, ov_try_pics;
+    struct {
+        uint32_t at, want[2];
+    } ov_try_want[KHDAYS_OV_TRY_TEXELS];
     KhdaysOv ov;
     uint32_t ov_scale; /* the picture's N the overlay was recorded at (a change forgets it: FSR3D, docking) */
     int f3_on; /* fsr3d: the picture about to be drawn is in an fsr3d-on window */
@@ -555,6 +565,40 @@ void khdays_onescreen_nx_fsr3d_take(double *ms_on, double *ms_off)
     memset(&nx.f3, 0, sizeof(nx.f3));
 }
 
+/* pic_overlay_images: the picture is made; what the record shader stored for its trial texels, against the images' own */
+static void ov_try_read(void)
+{
+    const uint32_t *got = nx.ov_block != NULL ? (const uint32_t *)dkMemBlockGetCpuAddr(nx.ov_block) : NULL;
+    nx.ov_try_pending = 0;
+    if (got == NULL || nx.ov_try != KHDAYS_OV_TRY_UNTESTED) {
+        return;
+    }
+    for (uint32_t k = 0; k < nx.ov_try_n; ++k) {
+        const uint32_t at = nx.ov_try_want[k].at;
+        if ((at + 1u) * 8u > nx.ov_bytes) {
+            continue;
+        }
+        ++nx.ov_try_checked;
+        if (got[at * 2u] != nx.ov_try_want[k].want[0] || (got[at * 2u + 1u] & KHDAYS_OV_TRY_MASK) != nx.ov_try_want[k].want[1]) {
+            if (nx.ov_try_wrong++ < 6u) {
+                log_present("pic_overlay_images: texel %u: the GPU stored %08x %08x, its image says %08x %08x", at,
+                            got[at * 2u], got[at * 2u + 1u], nx.ov_try_want[k].want[0], nx.ov_try_want[k].want[1]);
+            }
+        }
+    }
+    ++nx.ov_try_pics;
+    nx.ov_try = khdays_ov_try_verdict(nx.ov_try_checked, nx.ov_try_wrong);
+    if (nx.ov_try != KHDAYS_OV_TRY_UNTESTED) {
+        log_present("pic_overlay_images: checked on this console: %u of %u texels right (%u pictures): %s",
+                    nx.ov_try_checked - nx.ov_try_wrong, nx.ov_try_checked, nx.ov_try_pics,
+                    nx.ov_try == KHDAYS_OV_TRY_GOOD ? "image tiles are recorded and replayed"
+                                                    : "NOT used, image tiles drawn as before");
+    } else if (nx.ov_try_pics == 3000u) {
+        log_present("pic_overlay_images: still unchecked after 3000 pictures (%u texels): image tiles drawn as before",
+                    nx.ov_try_checked);
+    }
+}
+
 int khdays_onescreen_nx_idle(void)
 {
     const int slot = nx.slot;
@@ -572,6 +616,9 @@ int khdays_onescreen_nx_idle(void)
             return 0;
         }
         log_present("hd: the picture took over 100 ms (the GPU slow, not hung)");
+    }
+    if (nx.ov_try_pending) {
+        ov_try_read();
     }
     {
         /* the GPU's own time ({value, timestamp} reports, 614.4 MHz ticks) */
@@ -1345,6 +1392,25 @@ static uint32_t f2u(float f)
     return u;
 }
 
+/* pic_overlay_images' check: what this tile's texels must be stored as, a quarter of them, where the images say it */
+static void ov_try_tile(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, uint32_t entry,
+                        const uint32_t *list, uint32_t count)
+{
+    const uint32_t side = 8u * params->scale, x0 = (entry & 0xffffu) * side, y0 = (entry >> 16) * side;
+    for (uint32_t y = y0 + 1u; y < y0 + side && y < params->height; y += 2u) {
+        for (uint32_t x = x0 + 1u; x < x0 + side && x < params->width; x += 2u) {
+            if (nx.ov_try_n >= KHDAYS_OV_TRY_TEXELS) {
+                return;
+            }
+            if (khdays_ov_expect(one->shapes, list, count, ((float)x + 0.5f) / (float)params->scale,
+                                 ((float)y + 0.5f) / (float)params->scale, khdays_hd_nx_texel,
+                                 nx.ov_try_want[nx.ov_try_n].want)) {
+                nx.ov_try_want[nx.ov_try_n++].at = y * params->width + x;
+            }
+        }
+    }
+}
+
 static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreenDraw *one, int tiles_x, int animated,
                     uint32_t text_bits, const DkImage *upper2d, const DkImage *lower2d, uint32_t lean, uint32_t *walk,
                     uint32_t *slim, uint32_t *li, uint32_t *full, uint32_t *rec_n, uint32_t *rep_n)
@@ -1353,7 +1419,11 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     const int active = khdays_ov_active(khdays_switch_settings()->pic_overlay, khdays_switch_pic_overlay_on());
     const uint32_t shapes = (uint32_t)(one->shapes != NULL ? one->shape_count : 0);
     const uint32_t key_total = (uint32_t)(one->keys != NULL ? one->key_count : 0);
-    const int images = khdays_switch_settings()->pic_overlay_images;
+    /* image tiles only once this console was seen to record them right (ov_try_read) */
+    const int images = khdays_switch_settings()->pic_overlay_images && nx.ov_try == KHDAYS_OV_TRY_GOOD;
+    const int trying = khdays_switch_settings()->pic_overlay_images && nx.ov_try == KHDAYS_OV_TRY_UNTESTED &&
+                       !nx.ov_try_pending;
+    uint32_t try_skipped = 0u;
     KhdaysOvFrame frame;
     int frame_why = KHDAYS_OVF_OK;
     uint32_t sizes[4] = {*walk, *slim, *li, *full}, kept[4] = {0, 0, 0, 0};
@@ -1361,6 +1431,10 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
     uint32_t global_words[24];
     const uint32_t need = params->width * params->height * 8u;
     *rec_n = *rep_n = 0u;
+    nx.ov_try_tiles = 0u;
+    if (trying) {
+        nx.ov_try_n = 0u;
+    }
     nx.ov_last_on = active;
     if (nx.ov_scale != params->scale) {
         khdays_ov_forget(&nx.ov); /* a picture of another size: no tile recorded at the old one stays to replay */
@@ -1460,7 +1534,7 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
             const uint32_t t = (entry & 0xffffu) + (entry >> 16) * (uint32_t)tiles_x;
             const uint32_t first = bins[t], end = bins[t + 1u];
             const uint32_t placed = khdays_pic_placed(bins, tiles, t);
-            uint32_t tile_flags = 0u, reads = 0u;
+            uint32_t tile_flags = 0u, reads = 0u, try_flags = 0u;
             uint64_t sig;
             int readable = one->shapes != NULL, why;
             for (uint32_t k = first; k < end && readable; ++k) {
@@ -1471,6 +1545,7 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
                 }
                 const uint32_t flags = one->shapes[(size_t)shape * KO_WORDS + KO_FLAGS];
                 tile_flags |= khdays_ov_class_flags(flags, images);
+                try_flags |= khdays_ov_class_flags(flags, 1);
                 if ((flags & KHDAYS_OV_KOF_IMAGE) == 0u) {
                     reads |= (flags & KHDAYS_OV_KOF_LOWER) != 0u ? 2u : 1u;
                 }
@@ -1480,6 +1555,17 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
             why = khdays_ov_tile_class(&frame, end - first, placed, tile_flags, readable);
             if (why != KHDAYS_OVF_OK) {
                 ++nx.po.fb[why];
+                if (trying && why == KHDAYS_OVF_FLAGS && b == 3 && nx.ov_try_tiles < KHDAYS_OV_TRY_TILES &&
+                    (nx.ov_try_tiles == 0u || nx.ov_try_at + nx.ov_try_tiles == wr) &&
+                    khdays_ov_tile_class(&frame, end - first, placed, try_flags, readable) == KHDAYS_OVF_OK) {
+                    /* a run of the generated shader's own list: recorded before it draws them, only to be read */
+                    if (nx.ov_try_tiles != 0u || try_skipped++ >= nx.ov_try_skip) {
+                        if (nx.ov_try_tiles++ == 0u) {
+                            nx.ov_try_at = wr;
+                        }
+                        ov_try_tile(params, one, entry, bins + first, end - first);
+                    }
+                }
                 split_words[wr++] = entry;
                 ++kept[b];
                 continue;
@@ -1500,6 +1586,10 @@ static void ov_plan(const KhdaysOneScreenNxParams *params, const KhdaysOneScreen
                 ov_rec_list[rec++] = entry;
             }
         }
+    }
+    if (trying) {
+        /* another run next time; past the last of them, the first again */
+        nx.ov_try_skip = nx.ov_try_tiles != 0u ? nx.ov_try_skip + 5u : 0u;
     }
     *walk = kept[0];
     *slim = kept[1];
@@ -2124,6 +2214,22 @@ int khdays_onescreen_nx_draw(const KhdaysOneScreenNxParams *params, const Khdays
             /* each tile 8N x 8N texels, (N, N) groups of 8 x 8; both write their own tiles, so no barrier between */
             const DkShader *lean_shaders[] = {pf_na ? &nx.lean_na : &nx.lean};
             const int flat = split_animated != 0; /* pic_fold's folded picture: see AT_PARAMS_FLAT */
+            if (nx.ov_try_tiles != 0u) {
+                /* pic_overlay_images' check: these tiles are the generated shader's below, which writes every texel
+                 * of them again after the barrier; only the overlay buffer keeps what this pass did */
+                const DkBufExtents try_u = {fixed_gpu + AT_PARAMS_OVTRY, 0x100};
+                const DkShader *try_shaders[] = {&nx.ovrec};
+                KhdaysOneScreenNxParams *try_p =
+                    (KhdaysOneScreenNxParams *)((uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS_OVTRY);
+                memcpy(try_p, (uint8_t *)dkMemBlockGetCpuAddr(nx.fixed) + AT_PARAMS, sizeof(*try_p));
+                try_p->split_full = only_shape_bytes / 4u + bin_words + nx.ov_try_at;
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &try_u, 1);
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, try_shaders, 1);
+                dkCmdBufDispatchCompute(nx.cmdbuf, params->scale, params->scale, nx.ov_try_tiles);
+                dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+                dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &uniforms, 1);
+                nx.ov_try_pending = 1;
+            }
             if (flat) {
                 const DkBufExtents flat_u = {fixed_gpu + AT_PARAMS_FLAT, 0x100};
                 dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, &flat_u, 1);

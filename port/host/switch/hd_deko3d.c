@@ -955,6 +955,30 @@ uint32_t khdays_hd_nx_first(uint32_t id)
     return table()[id * 4u];
 }
 
+int khdays_hd_nx_texel(uint32_t id, uint32_t x, uint32_t y, uint32_t *rgba)
+{
+    const uint32_t *words, *entry;
+    uint32_t slot, half;
+    if (hd.state <= 0 || id >= hd.known || places[id] == NOWHERE || fmts[id] >= 8) {
+        return 0;
+    }
+    words = table();
+    entry = words + id * 4u;
+    if (x >= entry[1] || y >= entry[2]) {
+        return 0;
+    }
+    slot = entry[0] + y * entry[1] + x;
+    if (slot >> 28 == 0u) {
+        *rgba = words[slot];
+        return 1;
+    }
+    half = words[(slot & 0xfffffffu) >> 1] >> ((slot & 1u) << 4) & 0xffffu;
+    *rgba = ((half >> 11 & 31u) << 3 | (half >> 11 & 31u) >> 2) |
+            ((half >> 5 & 63u) << 2 | (half >> 5 & 63u) >> 4) << 8 |
+            ((half & 31u) << 3 | (half & 31u) >> 2) << 16 | 0xff000000u;
+    return 1;
+}
+
 int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32_t *height)
 {
     const KhdaysTextureReplacement *r;

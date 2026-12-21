@@ -84,4 +84,8 @@ void khdays_hd_nx_images_log(void); /* once every 300 frames */
 }
 #endif
 
+/* Replacement `id`'s texel (x, y) as the 2D's shaders read it (nx_texel), from the buffer itself; 0: not on the GPU,
+ * outside it, or a kind they do not read (BC blocks) */
+int khdays_hd_nx_texel(uint32_t id, uint32_t x, uint32_t y, uint32_t *rgba);
+
 #endif

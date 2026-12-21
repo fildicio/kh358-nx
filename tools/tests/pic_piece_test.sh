@@ -25,7 +25,7 @@ sed -n '/BEGIN pic_piece_walk/,/END pic_piece_walk/p' "$sh/onescreen_piece.comp.
 # (2) every function but backdrop_at / main is the lean pass's text
 for fn in 'uint finished3d(' 'uint x3d_at(' 'uint finish3d_texel(' 'uint ko_ground(' 'uint ko_pixel_lean(' 'uint ko_rule(' \
           'uint ko_bright(' 'uint ko_over3d(' 'uint source_at(' 'vec4 text_over(' 'vec4 backdrop_texel('; do
-    a=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_lean.comp.glsl")
+    a=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_lean_na.comp.glsl")
     b=$(awk -v s="$fn" 'index($0,s)==1{f=1} f{print} f&&/^}/{exit}' "$sh/onescreen_piece.comp.glsl")
     [ -n "$a" ] && [ "$a" = "$b" ] || { echo "pic_piece_test.sh: '$fn' differs between onescreen_lean and onescreen_piece"; exit 1; }
 done

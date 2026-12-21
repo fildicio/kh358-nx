@@ -294,8 +294,17 @@ static int all_texels_of(uint t, int *x0, int *y0)
     return TILE_DOTS * SCALE;
 }
 
+static int read_image(uint32_t id, uint32_t x, uint32_t y, uint32_t *rgba)
+{
+    if (x >= IMAGE_W || y >= IMAGE_H)
+        return 0;
+    *rgba = image_texels[id][y][x];
+    return 1;
+}
+
 int main(void)
 {
+    long try_checked = 0, try_wrong = 0;
     int failures = 0;
     long cmp = 0, exact_free = 0, ground_texels = 0, off_by_one = 0, off_more = 0, free_off = 0;
     long tiles_replayed = 0, tiles_recorded = 0, why[KHDAYS_OVD_COUNT] = {0};
@@ -426,6 +435,14 @@ int main(void)
                         ov::ko_sym_rest(px, py, texel, 0u, tile_count[t]);
                         ov_lo[(size_t)y * TEXELS_W + x] = ov::ov_pack_lo();
                         ov_hi[(size_t)y * TEXELS_W + x] = ov::ov_pack_hi();
+                        {
+                            uint32_t e[2]; /* the console's own check of the image tiles */
+                            if (khdays_ov_expect(shape_words, tile_list[t], tile_count[t], px, py, read_image, e)) {
+                                ++try_checked;
+                                try_wrong += e[0] != ov_lo[(size_t)y * TEXELS_W + x] ||
+                                             e[1] != (ov_hi[(size_t)y * TEXELS_W + x] & KHDAYS_OV_TRY_MASK);
+                            }
+                        }
                     }
                 }
                 {
@@ -487,6 +504,16 @@ int main(void)
     if (image_shapes < 1000 || tiles_replayed < 500 || tiles_recorded < 500 || why[KHDAYS_OVD_GLOBAL] == 0 || why[KHDAYS_OVD_SHAPES] == 0 ||
         why[KHDAYS_OVD_2D_RECT] == 0 || why[KHDAYS_OVD_2D_WHOLE] == 0 || kept_by_rect < 200 || exact_free < 100000 || ground_texels < 100000) {
         fprintf(stderr, "FAIL: the fuzz did not cover every case\n");
+        ++failures;
+    }
+    printf("pic_overlay: the console's check: %ld texels, %ld not as expected\n", try_checked, try_wrong);
+    if (try_checked < 5000 || try_wrong != 0) {
+        fprintf(stderr, "FAIL: the console's check of the image tiles\n");
+        ++failures;
+    }
+    if (khdays_ov_try_verdict(511u, 0u) != KHDAYS_OV_TRY_UNTESTED || khdays_ov_try_verdict(600u, 0u) != KHDAYS_OV_TRY_GOOD ||
+        khdays_ov_try_verdict(600u, 6u) != KHDAYS_OV_TRY_GOOD || khdays_ov_try_verdict(600u, 7u) != KHDAYS_OV_TRY_BAD) {
+        fprintf(stderr, "FAIL: the check's verdict\n");
         ++failures;
     }
     if (free_off != 0) {

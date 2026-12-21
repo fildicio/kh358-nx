@@ -2916,6 +2916,8 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
             c->dirty[tile] &= 0xfeu;
         return;
     }
+    KhdaysSlowLetters slow = {0};
+    const uint64_t slow_from = khdays_hitch_now_us();
     const int width = c->area_w * 8 * scale, height = c->area_h * 8 * scale;
     if (c->hd_image < 0 || c->hd_scale != scale) {
         khdays_ui_image_put(c->hd_image);
@@ -2927,6 +2929,8 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
     if (!c->hd_ready)
         return;
     uint32_t *out = NULL;
+    uint64_t mark = khdays_hitch_now_us();
+    slow.image_us = mark - slow_from;
     for (int row = 0; row < c->area_h; ++row) {
         for (int col = 0; col < c->area_w; ++col) {
             const int tile = row * c->area_w + col;
@@ -2948,8 +2952,15 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
             if (!(c->dirty[tile] & 1) && c->tile_hash[tile] == hash)
                 continue;
             ++tiles;
-            if (!out)
+            uint64_t now = khdays_hitch_now_us();
+            slow.check_us += now - mark; /* this tile's look and those before it that had not changed */
+            mark = now;
+            if (!out) {
                 out = khdays_ui_image_begin(c->hd_image);
+                now = khdays_hitch_now_us();
+                slow.image_us += now - mark;
+                mark = now;
+            }
             if (!out)
                 return;
             for (int y = t * scale; y < b * scale; ++y)
@@ -3008,14 +3019,35 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                         }
                     }
             }
+            now = khdays_hitch_now_us();
+            slow.paint_us += now - mark;
+            mark = now;
+            slow.art += c->graphics[tile] != 0;
             mask_tile(out + (size_t)t * scale * width + l * scale, width, scale, cell, c->owned[tile]);
             underlay_graphics(c, tile, cell, scale, out + (size_t)t * scale * width + l * scale, width);
+            now = khdays_hitch_now_us();
+            slow.art_us += now - mark;
+            mark = now;
             c->dirty[tile] &= 0xfeu;
             c->tile_hash[tile] = hash;
         }
     }
+    {
+        const uint64_t now = khdays_hitch_now_us();
+        slow.check_us += now - mark;
+        mark = now;
+    }
     if (out)
         khdays_ui_image_end(c->hd_image);
+    {
+        const uint64_t now = khdays_hitch_now_us();
+        slow.end_us = now - mark;
+        slow.width = width;
+        slow.height = height;
+        slow.tiles = tiles;
+        slow.letters = c->display_count;
+        khdays_hitch_slow_letters(&slow, now - slow_from);
+    }
     c->hd_palette = palette;
     if (profile && clock() - started >= CLOCKS_PER_SEC / 500)
         khdays_log("text raster timing: canvas %08x, %.1f ms, image %dx%d, %d dirty tiles, %d paints, %d glyphs", c->cc,

@@ -14,6 +14,12 @@ enum { KHT_TILE_HIT, KHT_TILE_MISS, KHT_FONT_HIT, KHT_FONT_MISS, KHT_ART_PRELOAD
 enum { KHT_MS_GLYPH, KHT_MS_FONT, KHT_MS_ART, KHT_TIMERS };
 
 uint64_t khdays_hitch_now_us(void);
+/* A canvas's HD image that took 8 ms or more to bring up to date: what of (the first 200 are logged). */
+typedef struct KhdaysSlowLetters {
+    int width, height, tiles, letters, art; /* the image, the tiles drawn again, the canvas's letters, tiles with art under */
+    uint64_t image_us, check_us, paint_us, art_us, end_us; /* got; the tiles looked at; painted; masked and art; handed over */
+} KhdaysSlowLetters;
+void khdays_hitch_slow_letters(const KhdaysSlowLetters *s, uint64_t total_us);
 void khdays_hitch_count(int which);
 void khdays_hitch_add_us(int which, uint64_t us);
 /* Once a frame (game thread): every 300 frames one log line, then the counts restart. */

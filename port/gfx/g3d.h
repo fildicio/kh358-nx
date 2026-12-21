@@ -408,6 +408,10 @@ void khdays_g3d_mod_skip(uint32_t attr, uint32_t polygons);
 int khdays_g3d_mod_skinned_ok(uint32_t attr, int translucent, int sky, int translucent_ok);
 int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
                            float ymin, float ymax);
+/* gpu_skin_runs: `triangles` opaque triangles of one attr whose rows lie one after another from `row` (3 a
+ * triangle), one record (count 3 x triangles) taking all their ordinal places; 1 made, 0 none (a fade left
+ * nothing, or the attr is translucent), -1 no room */
+int khdays_g3d_mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32_t tex, int32_t replacement);
 
 /* Whether a polygon of attributes `attr` drawn with the caller's `translucent` flag is translucent
  * (what khdays_g3d_mod_polygon sets for its record): Y-sorted, so a GPU-skinned one's keys are needed.

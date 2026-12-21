@@ -1430,8 +1430,25 @@ int khdays_g3d_mod_translucent(uint32_t attr, int translucent_)
     return translucent_ || translucent(attr, 0);
 }
 
+static int mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32_t tex, int32_t replacement,
+                           int translucent_, float ymin, float ymax);
+
 int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
                            float ymin, float ymax)
+{
+    return mod_skinned_run(row, 1, attr, tex, replacement, translucent_, ymin, ymax);
+}
+
+int khdays_g3d_mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32_t tex, int32_t replacement)
+{
+    if (triangles < 1 || khdays_g3d_mod_translucent(attr, 0)) {
+        return 0; /* the caller's runs are opaque ones: a translucent one is sorted triangle by triangle */
+    }
+    return mod_skinned_run(row, triangles, attr, tex, replacement, 0, 0.0f, 192.0f);
+}
+
+static int mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32_t tex, int32_t replacement,
+                           int translucent_, float ymin, float ymax)
 {
     Polygon what;
     KhdaysG3dPreInfo *info;
@@ -1450,7 +1467,7 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     what.replacement = replacement;
     what.translucent = khdays_g3d_mod_translucent(attr, translucent_);
     what.first = row; /* the skin output's rows, not the list's verts */
-    what.count = 3;
+    what.count = 3 * triangles; /* a run: its triangles' rows lie one after another (3 a triangle) */
     /* the Y sort keys travel with the record: khdays_g3d_mod_skinned_keys' for a translucent one (its
      * sort needs them before the kernel has run), the screen's span for an opaque one (never sorted) */
     what.ymin = what.translucent ? ymin : 0.0f;
@@ -1460,7 +1477,8 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
     ++building->npre;
     info->draw = g.draw;
     info->occurrence = g.occurrence;
-    info->ordinal = g.draw_ordinal++;
+    info->ordinal = g.draw_ordinal;
+    g.draw_ordinal += (uint32_t)triangles; /* a run takes each of its triangles' places in the ordinal stream */
     memcpy(info->viewport, g.viewport, 4);
     info->widen = g.widen;
     /* the drawn list's record too, as finish_body makes it from the pre record (mod_polygon's

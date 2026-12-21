@@ -622,6 +622,7 @@ typedef struct {
     int cloth_core; /* cloth_core (runtime/core/split.c): 3 (default) the game's tasks (Roxas's cloth and hair ticks) on core 3; 2 on core 2 as before */
     int dual_capture_every; /* dual_capture_every (runtime/display/display.c): while engine A swaps screens every VBlank (the memories' 3D on both screens), the capture for the other screen written at most once every N VBlanks (default 6: 10 per second), the main screen keeping the time; 0 every capture */
     int dual_ds_models; /* dual_ds_models (runtime/mods/models.cpp, display.c): 1 (default) in the memories the lower screen's capture shows the game's own models where a mod replaces them (the software 3D cannot draw the mods'); 0 left out */
+    int gpu_skin_runs; /* [graphics] gpu_skin_runs (runtime/mods/models.cpp): 1 (default) a GPU-skinned opaque mesh's triangles sent as runs, one record a run of one attr (a KH2 room's pieces: thousands of records fewer each frame); 0 one record a triangle as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

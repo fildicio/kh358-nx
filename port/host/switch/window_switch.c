@@ -825,6 +825,11 @@ int khdays_host_gpu_skin_chunks(void)
     return khdays_switch_settings()->gpu_skin_chunks;
 }
 
+int khdays_host_gpu_skin_runs(void)
+{
+    return khdays_switch_settings()->gpu_skin_runs;
+}
+
 int khdays_host_cull_frustum(void)
 {
     return khdays_switch_settings()->cull_frustum;

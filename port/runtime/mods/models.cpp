@@ -1824,12 +1824,45 @@ void draw(Model &m)
                         cell_out[tri[i]] = 1;
                 }
             }
+            // gpu_skin_runs: an opaque mesh's triangles (never sorted, their keys the screen's span) one record a
+            // run of one attr whose rows follow one another -- the same triangles, rows, order and ordinal places
+            const bool runs = !keys_needed && khdays_host_gpu_skin_runs() != 0;
+            std::int32_t run_from = -1, run_tris = 0;
+            uint32_t run_attr = 0;
+            bool run_full = false;
+            const auto run_flush = [&]() {
+                if (run_tris > 0 && !run_full) {
+                    const int rec = khdays_g3d_mod_skinned_run(gpu_rows + run_from, run_tris, run_attr, tex,
+                                                               picture.replacement);
+                    if (rec < 0)
+                        run_full = true; // no room for a record: the mesh's rest left out, as below
+                    drawn += rec > 0 ? static_cast<unsigned>(run_tris) : 0u;
+                }
+                run_tris = 0;
+            };
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
-                if (!triangle_attr(mesh, t, attr, tri_attr))
+                if (!triangle_attr(mesh, t, attr, tri_attr)) {
+                    if (runs)
+                        run_flush(); // no record and no ordinal place: the run's rows stop following here
                     continue;
+                }
                 if (celled && cell_out[t / 3] != 0) {
+                    if (runs)
+                        run_flush();
                     khdays_g3d_mod_skip(tri_attr, 1);
+                    continue;
+                }
+                if (runs) {
+                    if (run_full)
+                        break;
+                    if (run_tris > 0 && tri_attr != run_attr)
+                        run_flush();
+                    if (run_tris == 0) {
+                        run_from = static_cast<std::int32_t>(t);
+                        run_attr = tri_attr;
+                    }
+                    ++run_tris;
                     continue;
                 }
                 float ymin = 0.0f, ymax = 192.0f;
@@ -1849,6 +1882,8 @@ void draw(Model &m)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
                 drawn += rec > 0 ? 1u : 0u;
             }
+            if (runs)
+                run_flush();
             khdays_phase_end(KHDAYS_PHASE_SK_RECORDS, sk_at);
             gpu_gate_tally(held_draw != nullptr, has_box, mesh.weights_ok, sides == 0, picture.translucent,
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, gpu_wants,

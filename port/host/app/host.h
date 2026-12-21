@@ -102,6 +102,9 @@ int khdays_host_gpu_skin_guard(void);
  * leaves out its runs of triangles whose box lies wholly past a view side before placing their vertices on the
  * CPU (model_parts.h Mesh::chunks). 0 everywhere but the Switch's settings. */
 int khdays_host_gpu_skin_chunks(void);
+/* [graphics] gpu_skin_runs (the Switch's): 1 when a GPU-skinned opaque mesh's triangles are recorded as runs of
+ * one attr (khdays_g3d_mod_skinned_run), one record a run. 0 everywhere but the Switch's settings. */
+int khdays_host_gpu_skin_runs(void);
 /* [graphics] cull_frustum (the Switch's): 1 when a mod's meshes, their place-grouped cells (model_parts.h
  * Mesh::cells) and triangles are left out past the view's true planes plus a small margin (model_parts.h
  * kFrustumMargin) and its near plane, instead of past twice the view's sides alone. 0 everywhere but the

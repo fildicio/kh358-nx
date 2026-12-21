@@ -691,8 +691,10 @@ enum { PIXELS_ALL, PIXELS_OPAQUE, PIXELS_TRANSLUCENT };
 static int add_polygon(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int index, int pixels, int key,
                        uint8_t reference, int alone)
 {
-    const uint32_t n = 3u * (uint32_t)(p->count - 2), word = (uint32_t)index | (uint32_t)pixels << 30;
     const int skinned = (p->flags & KHDAYS_G3D_SKINNED) != 0;
+    /* a skinned record is a run of whole triangles (gpu_skin_runs: count 3 x its triangles), the others a fan */
+    const uint32_t n = skinned ? (uint32_t)p->count : 3u * (uint32_t)(p->count - 2),
+                   word = (uint32_t)index | (uint32_t)pixels << 30;
     const int mod = (probe.on || occl.on) && (p->flags & KHDAYS_G3D_MOD) != 0;
     Draw *d = draw_count > 0 ? &draws[draw_count - 1] : NULL;
     if (!corners_for(n)) {
@@ -728,6 +730,16 @@ static int add_polygon(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, int
                 d->zmin = z;
             }
         }
+    }
+    if (skinned) {
+        uint32_t *c = corners + 2u * corner_count;
+        for (uint32_t k = 0; k < n; ++k) {
+            c[2u * k] = (uint32_t)p->first + k;
+            c[2u * k + 1u] = word;
+        }
+        corner_count += n;
+        d->count += n;
+        return 1;
     }
     for (int k = 1; k + 1 < p->count; ++k) {
         uint32_t *c = corners + 2u * corner_count;
@@ -1445,7 +1457,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             continue;
         }
         if (p->count < 1 || p->first < 0 || (!skinned && p->first > list->nverts - p->count) ||
-            (skinned && p->count != 3) || p->ymax < 0.0f || p->ymin >= (float)KHDAYS_FRAME_H) {
+            (skinned && (p->count < 3 || p->count % 3 != 0)) || p->ymax < 0.0f || p->ymin >= (float)KHDAYS_FRAME_H) {
             continue;
         }
         if (p->count < 3) {

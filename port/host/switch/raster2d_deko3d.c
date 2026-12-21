@@ -17,6 +17,7 @@
 #include "include/switch_sys.h"
 
 int khdays_overlay_loaded(int id);
+unsigned khdays_link_scene(unsigned *argument); /* runtime/scripts/game_link.c */
 #include "../../gfx/frame.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
@@ -90,6 +91,12 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     int n, l3d_ok;
 
     if (r2d.state < 0 || (engine != 0 && engine != 1) || scale < 1u || scale > 4u) {
+        return 0;
+    }
+    /* 21 Dec (hardware: the title's save-file list took no input with the raster on): the raster draws only the
+     * field (scene 2: story and missions, where the frame time is), every other scene is the compose's */
+    if (khdays_switch_settings()->raster2d_skip_screens && khdays_link_scene(NULL) != 2u) {
+        ++r2d.fell[KHR2D_FB_SCREEN];
         return 0;
     }
     if (khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens, khdays_overlay_loaded)) {

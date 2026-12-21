@@ -550,6 +550,7 @@ add_executable(khdays_nro
     ../runtime/core/files.c
     ../runtime/core/session_log.c
     ../runtime/core/vram.c
+    ../runtime/core/tex_upload.c
     ../runtime/core/start.c
     ../runtime/sound/sound.c
     ../runtime/sound/sound_bridge.c

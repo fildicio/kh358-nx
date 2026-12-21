@@ -231,6 +231,7 @@ void khdays_hitch_slow_letters(const KhdaysSlowLetters *s, uint64_t total_us)
     }
     ++said;
 #ifdef KHDAYS_SWITCH
+    extern void log_present(const char *format, ...);
     log_present("slow letters: %.1f ms: image %.1f, tiles looked at %.1f, painted %.1f, mask and art %.1f, handed over "
                 "%.1f; %dx%d, %d tiles drawn again (%d with art), %d letters",
                 total_us / 1000.0, s->image_us / 1000.0, s->check_us / 1000.0, s->paint_us / 1000.0, s->art_us / 1000.0,

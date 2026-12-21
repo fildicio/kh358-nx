@@ -211,7 +211,7 @@ option is "the picture quads re-evaluate the pack from the 6 targets AND finish3
 ms, the sum still meets the budget and the pack removal is a separate ~6 ms prize with a
 shader-family-sized blast radius. Step 1 keeps the packed words exactly as they are.
 
-## 8. Reuse (the parallel lever-quads agent, ~/Desktop/khdays-port-quads/docs/ai-tasks/2d-raster-design.md)
+## 8. Reuse
 
 Read for ideas only (do not edit its files): vertex-buffer quad lists (this repo's own QUAD_AT
 pattern, compose2d_deko3d.c:606-612 + quads2d.vert.glsl/frag.glsl), draw ordering discipline, and

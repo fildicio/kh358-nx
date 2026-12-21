@@ -354,13 +354,6 @@ typedef struct {
                              bounded partial at a pictures' change); ab: in turn; 0: as before */
     int gpu2d_partial_b;   /* PARTIALFIX's bisect: 1 holds engine B's one-screen pieces window back (the whole
                              screen composes as before the lever); ab: in turn; 0: as before */
-    int gpu2d_raster;    /* RASTER2D (docs/ai-tasks/2d-raster-design.md): engine B's text BG layers drawn as
-                             full-screen textured quads (the map/chars tile lookup in the fragment, the HD
-                             replacements sampled as compose.h's kd_hd) instead of the compute compose's
-                             per-dot walk of them -- a full 2D redraw every frame, no skip logic; only the
-                             frames khdays_raster2d_layers takes (its gpu2d_raster gate line counts what it
-                             takes and what refuses every 300 composes, evaluated even with this off);
-                             ab: the quads on and off in turn (lever_turn's bit 0); 1: on; 0: as before */
     int gpu2d_full_every; /* FULL_EVERY: the kept pixels' owed true whole compose's interval (dirty2d.h's
                              khdays_dirty2d_full_every): one each N composes (8: as today); larger N spikes
                              less often but a wrongly kept pixel may stand that much longer (1..256) */

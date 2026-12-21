@@ -289,15 +289,16 @@ static void say_upload(u32 destination, u32 dkey, u32 n, u32 source)
     }
 }
 
-void khdays_origin_copy(u32 source, u32 destination, u32 size)
+/* `known': the destination's key where the caller has it (a bank's), 0 to ask it of the address. */
+static void copied(u32 source, u32 destination, u32 known, u32 size)
 {
     if (!khdays_origin_on()) {
         return;
     }
     while (size != 0) {
-        u32 sroom = 0, droom = 0, n;
+        u32 sroom = 0, droom = size, n;
         const u32 skey = key_of(source, &sroom);
-        const u32 dkey = key_of(destination, &droom);
+        const u32 dkey = known != 0 ? known : key_of(destination, &droom);
         if (dkey == 0) {
             return; /* to nothing the map keeps */
         }
@@ -326,8 +327,19 @@ void khdays_origin_copy(u32 source, u32 destination, u32 size)
         }
         source += n;
         destination += n;
+        known += known != 0 ? n : 0u;
         size -= n;
     }
+}
+
+void khdays_origin_copy(u32 source, u32 destination, u32 size)
+{
+    copied(source, destination, 0u, size);
+}
+
+void khdays_origin_copy_bank(u32 source, int bank, u32 offset, u32 size)
+{
+    copied(source, 0x06800000u + khdays_vram_bank_offset[bank] + offset, VRAM_KEY + (u32)bank * BANK_STRIDE + offset, size);
 }
 
 void khdays_origin_clear(u32 destination, u32 size)

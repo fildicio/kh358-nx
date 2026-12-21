@@ -32,6 +32,7 @@ typedef uint32_t u32;
     int p##remaps(void); \
     const u8 *p##store_bytes(void); \
     void p##clear_store(void);
+int new_khdays_vram_upload(int, u32, u32, u32, void (*)(u32, int, u32, u32));
 DECL(ref_)
 DECL(new_)
 DECL(eag_)
@@ -61,7 +62,7 @@ static unsigned long long loc(const u8 *p, const u8 *win, const u8 *store)
     return (2ull << 60) | (unsigned long long)(p - store);
 }
 
-static int fails;
+static int fails, fewer_remaps, direct, by_hand, told_bytes;
 static void expect(int step, const char *what, const void *got, const void *want, u32 len)
 {
     if (memcmp(got, want, len) != 0) {
@@ -116,7 +117,7 @@ static void check(int step, int full)
             }
         }
     }
-    if (ref_remaps() != new_remaps()) {
+    if (ref_remaps() != new_remaps() + fewer_remaps) {
         printf("FAIL step %d: display_vram_remapped calls differ\n", step);
         ++fails;
     }
@@ -157,8 +158,105 @@ static void game_write(int bank, u32 off, u32 len)
     new_khdays_vram_mark_range_dirty(at + off, len);
 }
 
+/* vram_direct: a texture upload the game's way (each bank under it to the LCDC, written there, and back) on the reference, and
+ * khdays_vram_upload on the new instance -- which does the same by hand where it says no. */
+static void told(u32 source, int bank, u32 at, u32 n)
+{
+    (void)source;
+    if (bank < 0 || at + n > khdays_vram_bank_size[bank]) {
+        printf("FAIL: an upload told of bytes outside bank %d\n", bank);
+        ++fails;
+    }
+    told_bytes += (int)n;
+}
+static void upload(void)
+{
+    const int area = rnd() % 3 ? KHDAYS_AREA_TEX : KHDAYS_AREA_TEXPAL;
+    const u32 room = khdays_vram_area_size[area];
+    const u32 offset = (rnd() % room) & ~3u, most = room - offset < 0x9000 ? room - offset : 0x9000;
+    const u32 size = (4 + rnd() % most) & ~3u, from = 0x02000000u + (rnd() % 0x1000 & ~3u);
+    u8 old[KHDAYS_VRAM_BANKS], banks[KHDAYS_VRAM_BANKS] = {0};
+    const u8 *base[KHDAYS_VRAM_BANKS];
+    int whole = 1;
+    if (size > room - offset) {
+        return;
+    }
+    for (int b = 0; b < KHDAYS_VRAM_BANKS; ++b) {
+        base[b] = ref_khdays_vram_bank(b);
+        old[b] = ref_khdays_io_host[khdays_vram_cnt_reg[b]];
+    }
+    for (u32 p = offset / KHDAYS_VRAM_PAGE; p <= (offset + size - 1) / KHDAYS_VRAM_PAGE; ++p) {
+        const u8 *at = ref_khdays_vram_pages()->page[area][p];
+        int found = 0;
+        for (int b = 0; b < KHDAYS_VRAM_BANKS && at != NULL; ++b) {
+            if (at >= base[b] && at < base[b] + khdays_vram_bank_size[b]) {
+                banks[b] = 1;
+                found = 1;
+            }
+        }
+        whole &= found;
+    }
+    if (!whole) {
+        if (new_khdays_vram_upload(area, offset, from, size, told)) {
+            printf("FAIL: an upload over a page with no bank was taken\n");
+            ++fails;
+        }
+        return;
+    }
+    for (u32 i = 0; i < size; ++i) {
+        new_khdays_window[from + i] = (u8)rnd();
+    }
+    /* where each run goes, before the banks move */
+    u32 bank_of[16], at_of[16], n_of[16], runs = 0;
+    for (u32 done = 0; done < size; ++runs) {
+        const u32 in = (offset + done) % KHDAYS_VRAM_PAGE, left = KHDAYS_VRAM_PAGE - in;
+        const u8 *at = ref_khdays_vram_pages()->page[area][(offset + done) / KHDAYS_VRAM_PAGE] + in;
+        n_of[runs] = size - done < left ? size - done : left;
+        for (int b = 0; b < KHDAYS_VRAM_BANKS; ++b) {
+            if (at >= base[b] && at < base[b] + khdays_vram_bank_size[b]) {
+                bank_of[runs] = (u32)b;
+                at_of[runs] = (u32)(at - base[b]);
+            }
+        }
+        done += n_of[runs];
+    }
+    for (int pass = 0; pass < 2; ++pass) { /* 0 the reference, 1 the new one: directly, or by hand */
+        u8 *io = pass ? new_khdays_io_host : ref_khdays_io_host, *win = pass ? new_khdays_window : ref_khdays_window;
+        void (*control_)(void) = pass ? new_khdays_vram_control_written : ref_khdays_vram_control_written;
+        if (pass) {
+            told_bytes = 0;
+            if (new_khdays_vram_upload(area, offset, from, size, told)) {
+                ++direct;
+                fewer_remaps += 1;
+                if (told_bytes != (int)size) {
+                    printf("FAIL: %d bytes told of %u\n", told_bytes, size);
+                    ++fails;
+                }
+                return;
+            }
+            ++by_hand;
+        }
+        for (int b = 0; b < KHDAYS_VRAM_BANKS; ++b) {
+            if (banks[b]) {
+                io[khdays_vram_cnt_reg[b]] = 0x80;
+            }
+        }
+        control_();
+        for (u32 r = 0, done = 0; r < runs; done += n_of[r++]) {
+            memcpy(win + 0x06800000u + khdays_vram_bank_offset[bank_of[r]] + at_of[r], new_khdays_window + from + done, n_of[r]);
+        }
+        for (int b = 0; b < KHDAYS_VRAM_BANKS; ++b) {
+            if (banks[b]) {
+                io[khdays_vram_cnt_reg[b]] = old[b];
+            }
+        }
+        control_();
+    }
+}
+
 static void setup(u32 seed)
 {
+    fewer_remaps = ref_remaps() - new_remaps(); /* the counts run on over the seeds */
     rng_state = 12345u * seed;
     ref_khdays_window = calloc(WINSIZE, 1);
     new_khdays_window = calloc(WINSIZE, 1);
@@ -220,6 +318,10 @@ int main(int argc, char **argv)
             } else if (what == 10) {
                 new_khdays_vram_materialise_all();
                 full = 1;
+            } else {
+                for (int k = 0; k < 4 && fails == 0; ++k) {
+                    upload();
+                }
             }
             check(step, full);
         }
@@ -324,6 +426,11 @@ int main(int argc, char **argv)
     }
     if (fails != 0) {
         printf("hitch_vram_test: FAIL (%d differences)\n", fails);
+        return 1;
+    }
+    printf("hitch_vram_test: vram_direct: %d uploads made directly, %d by hand, the same memory as the game's way\n", direct, by_hand);
+    if (direct < 100) {
+        printf("hitch_vram_test: FAIL (too few direct uploads)\n");
         return 1;
     }
     printf("hitch_vram_test: random: %d seeds x %d steps; remaps %llu, parked round trips %llu, materialised "

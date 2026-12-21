@@ -21,6 +21,8 @@
 #define khdays_vram_mark_range_dirty R(khdays_vram_mark_range_dirty)
 #define khdays_vram_remap_stats R(khdays_vram_remap_stats)
 #define khdays_vram_materialise_all R(khdays_vram_materialise_all)
+#define khdays_vram_upload R(khdays_vram_upload)
+#define khdays_vram_upload_stats R(khdays_vram_upload_stats)
 #define khdays_hitch_vram_on R(khdays_hitch_vram_on)
 #define khdays_window R(khdays_window)
 #define khdays_io_host R(khdays_io_host)

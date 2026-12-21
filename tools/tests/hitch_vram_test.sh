@@ -20,7 +20,12 @@ perl -0pe 's/windows_overlap\(bank, home_cpu\(bank\), m, to\[m\]\.cpu\)\)\) \{/w
     "$out/vram_new.c" >"$out/vram_sab1.c"
 perl -0pe 's/memset\(\(void \*\)KHDAYS_W\(parked\[bank\]\), 0, khdays_vram_bank_size\[bank\]\);//' \
     "$out/vram_new.c" >"$out/vram_sab2.c"
-for n in 1 2; do
+# sabotage 3: a direct upload misses a bank's later pages; sabotage 4: it leaves the display's kept state alone
+perl -0pe 's/pages\.page\[area\]\[\(offset \+ done\) \/ KHDAYS_VRAM_PAGE\] \+ in/pages.page[area][offset \/ KHDAYS_VRAM_PAGE] + in/' \
+    "$out/vram_new.c" >"$out/vram_sab3.c"
+perl -0pe 's/(two the game.s way makes \*\/\n    khdays_vram_clear_all_dirty\(\);\n)    khdays_display_vram_remapped\(\);/$1/' \
+    "$out/vram_new.c" >"$out/vram_sab4.c"
+for n in 1 2 3 4; do
     if cmp -s "$out/vram_new.c" "$out/vram_sab$n.c"; then
         echo "hitch_vram_test.sh: the sabotage $n edit did not apply"
         exit 1
@@ -32,7 +37,7 @@ cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -DPFX=ref_ -DBASE_FILE -DVRAM_SRC="\"$
 cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -DPFX=eag_ -DVRAM_SRC="\"$out/vram_new.c\"" $incs -c \
     "$root/tools/tests/hitch_vram_inst.c" -o "$out/eag.o" || exit 1
 cc -O2 -std=c11 -c "$root/tools/tests/hitch_vram_test.c" -o "$out/test.o" || exit 1
-for v in new sab1 sab2; do
+for v in new sab1 sab2 sab3 sab4; do
     cc -O2 -std=c11 -D_POSIX_C_SOURCE=200809L -DPFX=new_ -DVRAM_SRC="\"$out/vram_$v.c\"" $incs -c \
         "$root/tools/tests/hitch_vram_inst.c" -o "$out/$v.o" || exit 1
     cc -O2 -o "$out/run_$v" "$out/test.o" "$out/ref.o" "$out/eag.o" "$out/$v.o" "$root/port/gpu/vram_map.c" || exit 1
@@ -43,7 +48,7 @@ if ! "$out/run_new" 2>/dev/null; then
     exit 1
 fi
 "$out/run_new" 2>/dev/null | grep -v '^$'
-for v in sab1 sab2; do
+for v in sab1 sab2 sab3 sab4; do
     if "$out/run_$v" >/dev/null 2>&1; then
         echo "hitch_vram_test.sh: sabotage $v PASSED (the test must catch it)"
         exit 1
@@ -59,4 +64,4 @@ if ! grep -q 'hitch_vram ab: %s' "$cf"; then
     echo "hitch_vram_test.sh: no hitch_vram ab: line"
     exit 1
 fi
-echo "hitch_vram_test.sh: PASS (plain passes, both sabotages caught, the ab gate and line wired)"
+echo "hitch_vram_test.sh: PASS (plain passes, the sabotages caught, the ab gate and line wired)"

@@ -609,6 +609,8 @@ typedef struct {
                     * message (runtime/rooms/room_line.h); 0 the game's own wait, black until the message ends */
     int raster2d_keep; /* raster2d_keep (raster2d_draw.h khdays_r2d_keep_cells): 1 (default) raster2d draws only the 8x8 cells that changed since
                         * the engine's image was last drawn, and a row in turn; 0 every cell; 2 (ab) in turn */
+    int vram_direct; /* vram_direct (runtime/core/tex_upload.c): 1 (default) the game's texture uploads go straight to where the bank lives;
+                      * 0 the bank mapped to the LCDC and back around each */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

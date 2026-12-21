@@ -22,6 +22,9 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
 /* `size` bytes copied from `source` to `destination`. */
 void khdays_origin_copy(u32 source, u32 destination, u32 size);
 
+/* The same into bank `bank` (0 = A) at `offset`, wherever its bytes live: all of it inside the bank. */
+void khdays_origin_copy_bank(u32 source, int bank, u32 offset, u32 size);
+
 /* `size` bytes at `destination` overwritten with nothing from a file (a fill). */
 void khdays_origin_clear(u32 destination, u32 size);
 

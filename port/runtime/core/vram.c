@@ -46,6 +46,8 @@ static unsigned long long stat_remaps, stat_banks, stat_saved, stat_cleared, sta
  * dropped (the window restored from store on the way home) */
 static unsigned long long stat_trips, stat_mat_overlap, stat_mat_move, stat_mat_flip, stat_parked_writes_dropped;
 
+static unsigned long long stat_uploads, stat_upload_bytes; /* khdays_vram_upload */
+
 static unsigned long long now_ns(void)
 {
     struct timespec ts;
@@ -407,6 +409,64 @@ void khdays_vram_control_written(void)
     rebuild_pages();
     ++stat_remaps;
     stat_ns += now_ns() - t0;
+}
+
+/* The bank whose `store` bytes `at` is in, and where in it; -1: not store's (a mapped window's, or no bank). */
+static int stored_bank(const u8 *at, u32 *offset)
+{
+    if (at == NULL || (uintptr_t)at < (uintptr_t)store || (uintptr_t)at >= (uintptr_t)store + sizeof(store)) {
+        return -1;
+    }
+    const u32 from = (u32)(at - store);
+    for (int bank = 0; bank < KHDAYS_VRAM_BANKS; ++bank) {
+        if (from - khdays_vram_bank_offset[bank] < khdays_vram_bank_size[bank]) {
+            *offset = from - khdays_vram_bank_offset[bank];
+            return bank;
+        }
+    }
+    return -1;
+}
+
+int khdays_vram_upload(int area, u32 offset, u32 source, u32 size, void (*moved)(u32 source, int bank, u32 at, u32 n))
+{
+    const u32 room = khdays_vram_area_size[area];
+    if (size == 0 || ((offset | size | source) & 3u) != 0 || offset >= room || size > room - offset) {
+        return 0;
+    }
+    for (u32 page = offset / KHDAYS_VRAM_PAGE; page <= (offset + size - 1) / KHDAYS_VRAM_PAGE; ++page) {
+        u32 at;
+        if (stored_bank(pages.page[area][page], &at) < 0) {
+            return 0; /* nothing written yet: the game's own way does it all */
+        }
+    }
+    /* what a remap says of the display's kept state, as the two the game's way makes */
+    khdays_vram_clear_all_dirty();
+    khdays_display_vram_remapped();
+    for (u32 done = 0; done < size;) {
+        const u32 in = (offset + done) % KHDAYS_VRAM_PAGE;
+        const u32 n = size - done < KHDAYS_VRAM_PAGE - in ? size - done : KHDAYS_VRAM_PAGE - in;
+        u8 *to = pages.page[area][(offset + done) / KHDAYS_VRAM_PAGE] + in;
+        u32 at = 0;
+        const int bank = stored_bank(to, &at);
+        moved(source + done, bank, at, n);
+        memcpy(to, KHDAYS_W(source + done), n);
+        if (parked[bank] != 0) { /* its kept window too: what the bank's trip there would have left */
+            memcpy((void *)KHDAYS_W(parked[bank] + at), KHDAYS_W(source + done), n);
+        }
+        done += n;
+    }
+    ++stat_uploads;
+    stat_upload_bytes += size;
+    return 1;
+}
+
+void khdays_vram_upload_stats(unsigned long long out[2], int reset)
+{
+    out[0] = stat_uploads;
+    out[1] = stat_upload_bytes;
+    if (reset) {
+        stat_uploads = stat_upload_bytes = 0;
+    }
 }
 
 const KhdaysVramPages *khdays_vram_pages(void)

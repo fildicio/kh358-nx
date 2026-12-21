@@ -5382,6 +5382,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                             "dropped",
                             vs[0], vs[1], vs[2] / 1024, vs[3] / 1024, vs[4] / 1024, vs[5] / 1024,
                             (double)vs[6] / 1e6, vs[7], vs[8], vs[9], vs[10], vs[11] / 1024, vs[12] / 1024);
+                unsigned long long us[2];
+                khdays_vram_upload_stats(us, 1);
+                if (us[0] != 0) {
+                    log_present("vram direct: %llu texture uploads, %llu KB, no bank moved", us[0], us[1] / 1024);
+                }
             }
             for (int e = 0; e < 2; ++e) {
                 /* gpu2d_scroll: what this window's composes changed (the finer census, always counted),

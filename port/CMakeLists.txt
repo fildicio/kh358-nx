@@ -691,6 +691,7 @@ add_executable(khdays-native
     runtime/sound/room_place.c        # where the player is, for a room's music
     runtime/core/start.c
     runtime/core/vram.c
+    runtime/core/tex_upload.c
     host/app/window.c
     host/app/updates.c                 # a newer release, told of on the title,
     host/app/release_version.c

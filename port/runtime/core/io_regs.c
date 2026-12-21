@@ -462,6 +462,7 @@ void khdays_io_reset(void)
     IO16(0x130) = 0x03ff; /* KEYINPUT: active low, nothing held */
     IO8(0x300) = 0x01;    /* POSTFLG: the firmware finished booting */
     khdays_vram_reset();
+    khdays_tex_upload_install(); /* tex_upload.c */
     khdays_g3d_reset();
     khdays_arm7_reset();
 }

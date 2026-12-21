@@ -30,7 +30,8 @@
  *    MASTER brightness is not either: the one-screen pass applies it (kd_split: "no master brightness"). A BLEND (effect 1) and a semi-transparent sprites' element need
  *    the thing under them, which the walk has: blend_tail takes the next record of another layer that shows (else the backdrop) and
  *    mixes as kd_compose does (kd_blend's 5-bit saturating arithmetic, kd_blend8 with KDF_FINE; EVA / EVB as the compose has them),
- *    on a plain engine without direct images in a layer's slot (else refused, "effect"). An EVY past 16 is drawn too (the compose's
+ *    without direct images in a layer's slot (else refused, "effect"). On a 3D engine (STEP 8, KHR2D_3D_BLEND) the thing under it can be
+ *    the 3D: the 3D's marker is in the walk and the word is kd_split's K + F x X (else refused, "effect"). An EVY past 16 is drawn too (the compose's
  *    carry between channels, lift_acc). A mode-1 sprite (the OAM's own) still refuses (reason "sprite");
  *  - only KDK_TEXT layers of a power-of-two size, no mosaic;
  *  - only mode-0 (normal) sprites, not rotated/scaled, whose box is their size, in 8..64 multiples of 8;
@@ -134,13 +135,18 @@ typedef struct KhR2dAreas {
 #define KHR2D_AREA_AT 28u
 #define KHR2D_PAGE_WORDS 40u
 /* Writes the page's area words; returns 0 (nothing written) when an area is not 4-aligned or lies past `block_bytes'. */
+/* v / 255 for v < 65535 without a division (uam's integer division is an estimate): the shader's div255, the same words */
+static inline uint32_t khdays_r2d_div255(uint32_t v)
+{
+    return (v + 1u + (v >> 8)) >> 8;
+}
 int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t page[KHR2D_PAGE_WORDS]);
 
 /* Why a frame falls back (the log's reasons, in this order). */
 enum KhR2dReason {
     KHR2D_FB_ENGINE = 0, /* not the split form / not layers shown / a 3D engine / widescreen */
     KHR2D_FB_ELEMENTS,
-    KHR2D_FB_EFFECT,   /* a blend or a semi-transparent element on a 3D engine or with a direct image in a layer's slot */
+    KHR2D_FB_EFFECT,   /* a blend or a semi-transparent element with a direct image in a layer's slot, or (without KHR2D_3D_BLEND) on a 3D engine */
     KHR2D_FB_LAYER,    /* a layer that is not a plain text layer (affine, bitmap, 3D), a mosaic, an odd size */
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image BC-packed or past the HD buffer */
@@ -222,7 +228,10 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
 /* The same with the 3D layer's words available (`l3d_ok'): a 3D engine whose 3D has 2D behind it or the backdrop as a second target
  * is drawn too -- the 3D's place in the draw order is a MARKER (768 quads, one a cell, element index KHR2D_EL_MARKER, layer 0) the
  * dot's walk meets where the 3D layer would be: there the picture is what kd_split makes of the 3D's alpha and the next thing
- * behind (khdays_r2d_dot's `l3d'). */
+ * behind (khdays_r2d_dot's `l3d'). `l3d_ok' is KHR2D_3D_* bits: BLEND (with WORDS) also takes a BLEND or a semi-transparent sprites'
+ * element on a 3D engine (STEP 8), where the marker is always drawn: the 3D can be the second thing of any blend. */
+#define KHR2D_3D_WORDS 1
+#define KHR2D_3D_BLEND 2
 int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                        const uint32_t *hd, size_t hd_words, int l3d_ok, KhR2dInstance *out, uint32_t cap,
                        uint32_t params[KHR2D_PARAM_WORDS]);

@@ -410,6 +410,7 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     return bad;
 }
 
+static int g_l3d_flags = KHR2D_3D_WORDS | KHR2D_3D_BLEND; /* what the gate is told of a frame that has the 3D's words */
 static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
 {
     static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
@@ -424,7 +425,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     cparams[1] = W;
     cparams[2] = H;
     cparams[3] = f->l3d != NULL ? 1u : 0u;
-    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, f->l3d != NULL, inst,
+    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, f->l3d != NULL ? g_l3d_flags : 0, inst,
                            KHR2D_MAX_INSTANCES, params);
     ++t->frames;
     if (n < 0) {
@@ -1260,7 +1261,66 @@ int main(void)
         }
         (void)b_semi_frames;
         bad |= refusal("blend with a direct image in a layer's slot", m_blend_direct, KHR2D_FB_EFFECT);
-        for (int i = 0; i < 12 && !bad; ++i) { /* a blend, or a semi element, on a 3D engine (its alpha mixes with the blend): "effect" */
+        /* STEP 8: the same blends on a 3D engine, the 3D under them or over them: random priorities, targets (the 3D a second target
+         * mostly), windows, clear / moved / opaque / translucent 3D dots, EVA 0 with EVB 16 and more (the 3D alone), both arithmetics,
+         * elements (semi-transparent ones too), byte for byte against kd_split */
+        {
+            uint32_t d3 = 0u, d3_semi = 0u, d3_5bit = 0u, d3_clear = 0u, d3_front = 0u, d3_none = 0u, d3_win = 0u;
+            for (int i = 0; i < 420 && !bad; ++i) {
+                Frame f;
+                ElCover cv;
+                const uint32_t before = t.drawn;
+                memset(&cv, 0, sizeof(cv));
+                g_semi_mode = i % 3 != 1;
+                if (i % 4 == 0) { /* everything in front of the 3D: no marker but for the blend, and the 5-bit arithmetic is taken */
+                    make_3d_frame(&f);
+                } else {
+                    make_3d_behind_frame(&f, i % 2 == 1, &cv);
+                }
+                g_semi_mode = 0;
+                f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((i % 7 == 2 ? 0u : i % 7 == 5 ? 2u + rn(2) : 1u) << 16);
+                f.desc[KD_BLEND] |= (rnd() & 0x3eu) | (rnd() & 0x1e00u) | 1u << 8;
+                if (i % 6 == 5) {
+                    f.desc[KD_BLEND] &= ~(1u << 8); /* the 3D no second target */
+                }
+                if (i % 4 == 0 && i % 8 != 0) {
+                    f.desc[KD_BLEND] &= ~(1u << 13); /* the backdrop no second target: nothing "behind" */
+                }
+                f.desc[KD_COEF] = i % 9 == 4 ? (16u + rn(16)) << 8 : rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
+                if (i % 8 == 4) {
+                    f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+                } else {
+                    f.desc[KD_FLAGS] |= KDF_FINE;
+                }
+                bad |= run_frame(&f, 1u + (uint32_t)(i % 3), &t, 0);
+                if (t.drawn != before) {
+                    ++d3;
+                    d3_semi += cv.semi != 0u;
+                    d3_5bit += (f.desc[KD_FLAGS] & KDF_FINE) == 0u;
+                    d3_clear += (f.desc[KD_COEF] & 31u) == 0u && ((f.desc[KD_COEF] >> 8) & 31u) >= 16u;
+                    d3_front += khdays_r2d_engine_causes(f.desc) == 0u;
+                    d3_none += (f.desc[KD_BLEND] & 0x100u) == 0u;
+                    d3_win += ((f.desc[KD_FLAGS] >> KDF_WIN_ON_SHIFT) & 3u) != 0u;
+                }
+                frame_free(&f);
+            }
+            printf("raster2d_test: blends on a 3D engine drawn %u of 420 (semi %u, 5-bit %u, the 3D alone %u, nothing behind %u, "
+                   "3D no target %u, windows %u)\n", d3, d3_semi, d3_5bit, d3_clear, d3_front, d3_none, d3_win);
+            if (!bad && (d3 < 200u || d3_semi < 30u || d3_5bit < 15u || d3_clear < 15u || d3_front < 40u || d3_none < 15u ||
+                         d3_win < 50u)) {
+                printf("raster2d_test: too few of them\n");
+                bad = 1;
+            }
+            /* div255 is the division for every value the share can take */
+            for (uint32_t v = 0u; v <= 255u * 254u + 127u; ++v) {
+                if (khdays_r2d_div255(v) != v / 255u) {
+                    printf("raster2d_test: div255(%u) is wrong\n", v);
+                    bad = 1;
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i < 12 && !bad; ++i) { /* without KHR2D_3D_BLEND (the setting off) a blend on a 3D engine falls back: "effect" */
             Frame f;
             static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
             uint32_t params[KHR2D_PARAM_WORDS];

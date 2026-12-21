@@ -30,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN; do
+for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -49,6 +49,12 @@ awk '/"hd_3d_once_skin = off/{h=1;next} h&&/"raster2d = off/{ok=1} END{exit !ok}
     || fail "the ini template's raster2d line does not follow hd_3d_once_skin's"
 awk '/settings: hd_3d_once_skin=/{h=1;next} h&&/settings: raster2d=/{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
     || fail "the settings log line does not follow hd_3d_once_skin's"
+
+# raster2d_blend3d (STEP 8): appended last, off by default, handed to the gate only with the 3D's words
+awk '/int raster2d_skip_screens;/{h=1} h&&/^    int raster2d_blend3d;/{ok=1} /^} KhdaysSwitchSettings;/{exit} END{exit !ok}' \
+    "$sw/include/switch_sys.h" || fail "raster2d_blend3d is not appended after raster2d_skip_screens"
+[ "$(grep -c 'raster2d_blend3d' "$sw/profile_switch.c")" = 5 ] || fail "raster2d_blend3d is not wired in the settings' four places"
+grep -q 'l3d_flags = l3d_ok ? KHR2D_3D_WORDS' "$sw/raster2d_deko3d.c" || fail "the blend over the 3D is not tied to the 3D's words"
 
 # (4) the GPU wiring
 c="$sw/compose2d_deko3d.c"

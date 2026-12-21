@@ -538,10 +538,28 @@ bool record_is_semi(uint flags)
     return ((desc_word(R.a.z + 256u + e * 8u) >> 4u) & 1u) != 0u;
 }
 
+/* kd_compose's arithmetic: kd_blend8 with KDF_FINE (R.c.x bit 24), else kd_blend on 5 bits then kd_fine (raster2d_draw.c's blend_mix) */
+uvec3 blend_mix(uvec3 a, uvec3 b, uint eva, uint evb)
+{
+    if (((R.c.x >> 24u) & 1u) != 0u) {
+        return blend8(a, b, eva, evb);
+    }
+    const uvec3 v = min(((a >> 3u) * eva + (b >> 3u) * evb) >> 4u, uvec3(31u));
+    return (v << 3u) | (v >> 2u);
+}
+
+/* v / 255 for v < 65535 without a division (uam's integer division is an estimate): khdays_r2d_div255 */
+uint div255(uint v)
+{
+    return (v + 1u + (v >> 8u)) >> 8u;
+}
+
 /* kd_compose's blend (kd_blend on 5 bits, kd_blend8 with KDF_FINE) of the first thing that shows (the record at list position `kk', the
- * colour `plain' as it was shaded) with the second, on a plain engine: taken when the window lets the effects show (mask bit 5) and the
+ * colour `plain' as it was shaded) with the second: taken when the window lets the effects show (mask bit 5) and the
  * first is a semi-transparent sprites' element, or BLDCNT's effect is 1 and its layer a first target -- and the next record of another
- * layer (the sprites are one) that shows, else the backdrop (layer 5), is a second target. raster2d_draw.c's blend_tail line for line. */
+ * layer (the sprites are one) that shows, else the backdrop (layer 5), is a second target. STEP 8: that second thing can be the 3D (its
+ * marker): the word is then kd_split's K + F x X, from the blend with the 3D black and with it white, and 0 (the 3D alone) for a
+ * blend that leaves the 3D whole. raster2d_draw.c's blend_tail line for line. */
 vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
 {
     const uint first_idx = lists._m0[lbase + kk];
@@ -553,7 +571,7 @@ vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
     if (!record_is_semi(lists._m0[first_idx * 4u + 3u]) && !(effect == 1u && ((blendw >> layer0) & 1u) != 0u)) {
         return plain;
     }
-    bool found = false;
+    bool found = false, under3d = false;
     uint l1 = 5u, k = kk;
     uvec3 c1 = uvec3(0u);
     while (k > 0u) {
@@ -564,6 +582,7 @@ vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
         }
         if (eval_record(idx, dot, true)) {
             found = true;
+            under3d = marker_hit; /* the 3D's marker, layer 0: out_rgb is not its colour */
             l1 = layer_of(idx);
             c1 = out_rgb;
             break;
@@ -579,19 +598,25 @@ vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
     if (((blendw >> 8u) & (1u << l1)) == 0u) {
         return plain;
     }
+    const uint coef = desc_word(5u), eva = coef & 31u, evb = (coef >> 8u) & 31u;
+    if (under3d && eva == 0u && evb >= 16u) {
+        return vec4(0.0);
+    }
     if (!eval_record(first_idx, dot, true)) {
         return plain;
     }
     const uvec3 c0 = out_rgb;
-    const uint coef = desc_word(5u), eva = coef & 31u, evb = (coef >> 8u) & 31u;
-    uvec3 rgb;
-    if (((R.c.x >> 24u) & 1u) != 0u) {
-        rgb = blend8(c0, c1, eva, evb);
-    } else {
-        const uvec3 v = min(((c0 >> 3u) * eva + (c1 >> 3u) * evb) >> 4u, uvec3(31u));
-        rgb = (v << 3u) | (v >> 2u);
+    if (under3d) {
+        c1 = uvec3(0u);
     }
-    return vec4(vec3(rgb) / 255.0, 1.0 / 255.0);
+    const uvec3 rgb = blend_mix(c0, c1, eva, evb);
+    uint a8 = 1u;
+    if (under3d) {
+        const uint wg = blend_mix(c0, uvec3(255u), eva, evb).y;
+        const uint f = wg > rgb.y ? wg - rgb.y : 0u;
+        a8 = 1u + div255(f * 254u + 127u);
+    }
+    return vec4(vec3(rgb) / 255.0, float(a8) / 255.0);
 }
 
 /* the colour of the DS dot `dot' at the place (place_x, place_y): the walk of its cell's list */

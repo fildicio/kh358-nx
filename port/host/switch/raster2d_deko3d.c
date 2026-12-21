@@ -88,7 +88,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     uint8_t *base;
     DkGpuAddr gpu;
     uint32_t bin_words;
-    int n, l3d_ok;
+    int n, l3d_ok, l3d_flags;
 
     if (r2d.state < 0 || (engine != 0 && engine != 1) || scale < 1u || scale > 4u) {
         return 0;
@@ -118,7 +118,9 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     memset(page, 0, sizeof(page));
     /* the 3D layer's words in the block (engine A's layer3d, the compose's source3d 1): then 2D behind the 3D is drawn too */
     l3d_ok = areas->bytes[KHR2D_AREA_L3D] == KHR2D_L3D_WORDS * 4u;
-    n = khdays_r2d_build3d(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, l3d_ok, stage_inst,
+    /* STEP 8 (raster2d_blend3d): and a blend on that engine, the 3D under it or over it */
+    l3d_flags = l3d_ok ? KHR2D_3D_WORDS | (khdays_switch_settings()->raster2d_blend3d ? KHR2D_3D_BLEND : 0) : 0;
+    n = khdays_r2d_build3d(desc, bg, bg_bytes, obj, obj_bytes, hd, hd != NULL ? hd_ext.size / 4u : 0u, l3d_flags, stage_inst,
                            KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
         ++r2d.fell[-n - 1];
@@ -158,6 +160,13 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     memcpy(base + SLICE_AT(engine) + UNIFORMS, stage_inst, (size_t)n * sizeof(KhR2dInstance));
     memcpy(base + SLICE_AT(engine) + UNIFORMS + BIN_AT, stage_bins, (size_t)bin_words * 4u);
     ++r2d.drawn;
+    if (((page[20] >> 25) & 1u) != 0u && (desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u) { /* bit 25: a blend frame (khdays_r2d_build) */
+        static unsigned blends;
+        if (blends++ % 300u == 0u) {
+            log_present("raster2d: blend over the 3D: %u engine frames drawn so far (this one %d quads, BLDCNT 0x%x)", blends, n,
+                        desc[KD_BLEND]);
+        }
+    }
     {
         /* the fault map: whether the raster drew quads or only cleared, when that changes for an engine */
         static int had_quads[2] = {-1, -1};

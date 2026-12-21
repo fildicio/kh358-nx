@@ -94,8 +94,9 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         return 0;
     }
     /* 21 Dec (hardware: the title's save-file list took no input with the raster on): the raster draws only the
-     * field (scene 2: story and missions, where the frame time is), every other scene is the compose's */
-    if (khdays_switch_settings()->raster2d_skip_screens && khdays_link_scene(NULL) != 2u) {
+     * field (scene 2) and the title with its save list (scene 1: the raster fixes an artifact there; the stuck list was the
+     * mods lookup, not the raster); every other scene is the compose's */
+    if (khdays_switch_settings()->raster2d_skip_screens && khdays_link_scene(NULL) != 2u && khdays_link_scene(NULL) != 1u) {
         ++r2d.fell[KHR2D_FB_SCREEN];
         return 0;
     }

@@ -675,7 +675,7 @@ static double stall_part_ms(int part)
 #ifdef KHDAYS_SWITCH
 static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
 
-/* The late frames of play, one `late:' line each (400 a run): a frame of the game's (a pad sample to the next) that took 45 to 400 ms where
+/* The late frames of play, one `late:' line each (1500 a run): a frame of the game's (a pad sample to the next) that took 45 to 400 ms where
  * two VBlanks are its pace -- what its thread ran (its longest run without a wait), what it waited for, and the phases in it. Longer ones are
  * loads, the `stall:' lines'. Called as a wait begins, `ran' the cycles since the last one. */
 static void late_frame(u64 now, u64 ran)
@@ -694,7 +694,7 @@ static void late_frame(u64 now, u64 ran)
         return;
     }
     const double ms = (double)(now - began) * 1000.0 / KHDAYS_CLOCK_HZ;
-    const int late = began != 0 && ms > 45.0 && ms < 400.0 && said < 400u;
+    const int late = began != 0 && ms > 45.0 && ms < 400.0 && said < 1500u;
     char phases[200], waits_line[200];
     int at = 0;
     khdays_phases_since(late ? phases : NULL, (int)sizeof(phases));

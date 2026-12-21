@@ -137,6 +137,92 @@ static void use(const uint32_t *desc, const KhdaysGfxMemory *memory)
     kd_desc = desc;
 }
 
+/* The opaque pixels of the tile map entry `entry` shows, bit py * 8 + px as it stands on the map (its flips done): the ones kd_text gives a
+ * colour, index 0 being clear. */
+static uint64_t tile_opaque(uint entry, uint chars, uint colours256)
+{
+    const uint tile = entry & 0x3ffu, bytes = colours256 != 0u ? 64u : 32u;
+    const uint at = (chars + tile * bytes) & kd_bg_mask();
+    const uint8_t *page = kd_memory->vram->page[kd_bg_area][at / KHDAYS_VRAM_PAGE];
+    uint64_t words[8], any = 0, bits = 0;
+    if (page == NULL) {
+        return 0;
+    }
+    memcpy(words, page + at % KHDAYS_VRAM_PAGE, bytes); /* a tile lies whole in a page */
+    for (uint i = 0; i < bytes / 8u; ++i) {
+        any |= words[i];
+    }
+    if (any == 0) {
+        return 0;
+    }
+    for (uint i = 0; i < bytes / 8u; ++i) {
+        uint64_t v = words[i];
+        if (colours256 != 0u) { /* eight pixels a word: each byte's any bit to its lowest, the eight gathered */
+            v |= v >> 4;
+            v |= v >> 2;
+            v |= v >> 1;
+            v &= 0x0101010101010101ull;
+            bits |= ((v * 0x0102040810204080ull) >> 56) << (8u * i);
+        } else { /* sixteen: each nibble's */
+            v |= v >> 2;
+            v |= v >> 1;
+            v &= 0x1111111111111111ull;
+            v = (v | v >> 3) & 0x0303030303030303ull;
+            v = (v | v >> 6) & 0x000f000f000f000full;
+            v = (v | v >> 12) & 0x000000ff000000ffull;
+            bits |= ((v | v >> 24) & 0xffffull) << (16u * i);
+        }
+    }
+    if (entry & 0x400u) {
+        bits = (bits >> 1 & 0x5555555555555555ull) | (bits & 0x5555555555555555ull) << 1;
+        bits = (bits >> 2 & 0x3333333333333333ull) | (bits & 0x3333333333333333ull) << 2;
+        bits = (bits >> 4 & 0x0f0f0f0f0f0f0f0full) | (bits & 0x0f0f0f0f0f0f0f0full) << 4;
+    }
+    if (entry & 0x800u) {
+        bits = (bits >> 8 & 0x00ff00ff00ff00ffull) | (bits & 0x00ff00ff00ff00ffull) << 8;
+        bits = (bits >> 16 & 0x0000ffff0000ffffull) | (bits & 0x0000ffff0000ffffull) << 16;
+        bits = bits >> 32 | bits << 32;
+    }
+    return bits;
+}
+
+/* The cells a text layer without mosaic covers, tile by tile: what kd_layer over each cell's 64 pixels says, at
+ * most four tiles a cell instead. 0: not such a layer (nothing written). */
+static int text_covers(int b, uint8_t cells[24][32])
+{
+    const uint base = KD_LAYERS + (uint)b * KD_LAYER_WORDS, kind = KD_DESC(base + KDL_KIND);
+    const uint w = KD_DESC(base + KDL_WIDTH), h = KD_DESC(base + KDL_HEIGHT);
+    const uint hofs = KD_DESC(base + KDL_HOFS), vofs = KD_DESC(base + KDL_VOFS);
+    const uint map = KD_DESC(base + KDL_MAP), chars = KD_DESC(base + KDL_CHARS), colours256 = kind & KDL_256COLOURS;
+    const uint fx = hofs & 7u, fy = vofs & 7u;
+    /* the pixels of a tile from column fx on and from row fy on: the screen cell's own tile's share */
+    const uint64_t right = (0xffull << fx & 0xffull) * 0x0101010101010101ull, down = ~0ull << (8u * fy);
+    uint64_t tiles[2][33];
+    if ((kind & 0xffu) != KDK_TEXT || (kind & KDL_MOSAIC) || kd_memory->left_out_cells != NULL || (chars & 63u) != 0u ||
+        (map & 1u) != 0u) {
+        return 0;
+    }
+    for (uint cy = 0; cy < 25u; ++cy) {
+        const uint y = (cy * 8u + vofs) & (h - 1u);
+        const uint screen = map + (y >> 8) * (w > 256u ? 2u : 1u) * 0x800u + ((y >> 3) & 31u) * 64u;
+        uint64_t *row = tiles[cy & 1u];
+        for (uint cx = 0; cx < 33u; ++cx) {
+            const uint sx = (cx * 8u + hofs) & (w - 1u);
+            row[cx] = tile_opaque(kd_bg16(screen + (sx >> 8) * 0x800u + ((sx >> 3) & 31u) * 2u), chars, colours256);
+        }
+        if (cy == 0u) {
+            continue;
+        }
+        for (uint cx = 0; cx < 32u; ++cx) {
+            const uint64_t *above = tiles[(cy - 1u) & 1u];
+            const uint64_t shown = (((above[cx] & right) | (above[cx + 1u] & ~right)) & down) |
+                                   (((row[cx] & right) | (row[cx + 1u] & ~right)) & ~down);
+            cells[cy - 1u][cx] = shown != 0;
+        }
+    }
+    return 1;
+}
+
 /* How many descriptions a cell is remembered as part of a piece across the middle after it last was: a
  * piece that blinks part of itself keeps its place while it does. LOCKED ON!'s words are off 20 to 24
  * descriptions at a time, its icon staying left of the middle; without this the icon went to the left
@@ -211,7 +297,8 @@ void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxM
             }
             if (!cacheable || !key_valid[b - 1] || memcmp(now, key[b - 1], sizeof(now)) != 0) {
                 memset(covered_l[b - 1], 0, sizeof(covered_l[b - 1]));
-                for (int cy = 0; cy < 24; ++cy) {
+                const int by_tiles = (flags & (1u << (KDF_BG_ON_SHIFT + (uint)b))) && text_covers(b, covered_l[b - 1]);
+                for (int cy = 0; cy < 24 && !by_tiles; ++cy) {
                     for (int cx = 0; cx < 32; ++cx) {
                         for (int i = 0; i < 64 && !covered_l[b - 1][cy][cx]; ++i) {
                             const int x = cx * 8 + (i & 7), y = cy * 8 + (i >> 3);

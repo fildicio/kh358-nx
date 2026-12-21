@@ -1507,6 +1507,37 @@ static int vet(int id, const char *name, u32 param, u32 pltt)
     if (r == NULL || r->texture.rgba == NULL || (r->texture.info & KHDAYS_REPLACEMENT_ON_DEMAND) == 0u || pages == NULL) {
         return id;
     }
+    /* a replacement that is not blank is never refused, and an on-demand one's texels stay its file's: found once, then
+     * neither read again (hd_tex_ram_mb: from the card), scanned nor the game's texture decoded */
+    static u8 *looked; /* per replacement: 0 not looked at, 1 not blank, 2 + khdays_vet_blank's answer */
+    static int looked_room;
+    if (id >= looked_room) {
+        const int room = id + 256;
+        u8 *grown = (u8 *)realloc(looked, (size_t)room);
+        if (grown == NULL) {
+            return id;
+        }
+        memset(grown + looked_room, 0, (size_t)(room - looked_room));
+        looked = grown;
+        looked_room = room;
+    }
+    if (looked[id] == 0) {
+        if (!try_read(id)) { /* hd_tex_ram_mb: its texels are freed (the GPU has them): looked at when they are back */
+            return id;
+        }
+        const int blank = khdays_vet_blank((r->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? 1
+                                           : (r->texture.info & KHDAYS_REPLACEMENT_BC3) != 0 ? 3 : 0,
+                                           r->texture.rgba, (u32)r->texture.width, (u32)r->texture.height);
+        const int there = r->texture.rgba != NULL;
+        khdays_textures_read_end(id);
+        if (!there) {
+            return id;
+        }
+        looked[id] = blank == KHDAYS_VET_OK ? 1u : (u8)(2 + blank);
+    }
+    if (looked[id] == 1u) {
+        return id;
+    }
     khdays_tex_size(param, &width, &height);
     if (width <= 0 || height <= 0 || (size_t)width * (size_t)height > 1024u * 1024u) {
         return id;
@@ -1515,16 +1546,8 @@ static int vet(int id, const char *name, u32 param, u32 pltt)
     if (ds == NULL) {
         return id;
     }
-    if (!try_read(id)) { /* hd_tex_ram_mb: its texels are freed (the GPU has them): it was vetted when first drawn */
-        free(ds);
-        return id;
-    }
     khdays_tex_decode(pages, param, pltt, ds);
-    verdict = khdays_vet_replacement((r->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? 1
-                                     : (r->texture.info & KHDAYS_REPLACEMENT_BC3) != 0 ? 3 : 0,
-                                     r->texture.rgba, (u32)r->texture.width, (u32)r->texture.height, ds,
-                                     (u32)(width * height));
-    khdays_textures_read_end(id);
+    verdict = khdays_vet_replacement(looked[id] - 2, ds, (u32)(width * height));
     free(ds);
     ++vet_checked;
 #ifdef TEXTURES_CUTBLACK2_SABOTAGE

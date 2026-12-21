@@ -245,9 +245,9 @@ int main(void)
             bc1_lit[b * 2] = 0xffffu; /* c0 = c1 = white */
             bc1_lit[b * 2 + 1] = 0;
         }
-        CHECK(khdays_vet_replacement(1, bc1_black, 8, 8, lit, 16) == KHDAYS_VET_DARK);
-        CHECK(khdays_vet_replacement(1, bc1_lit, 8, 8, lit, 16) == KHDAYS_VET_OK);
-        CHECK(khdays_vet_replacement(3, bc3_clear, 8, 8, lit, 16) == KHDAYS_VET_CLEAR);
+        CHECK(khdays_vet_replacement(khdays_vet_blank(1, bc1_black, 8, 8), lit, 16) == KHDAYS_VET_DARK);
+        CHECK(khdays_vet_replacement(khdays_vet_blank(1, bc1_lit, 8, 8), lit, 16) == KHDAYS_VET_OK);
+        CHECK(khdays_vet_replacement(khdays_vet_blank(3, bc3_clear, 8, 8), lit, 16) == KHDAYS_VET_CLEAR);
     }
 
     if (failures) {

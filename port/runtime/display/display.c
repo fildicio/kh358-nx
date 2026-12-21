@@ -620,19 +620,25 @@ void khdays_display_vram_remapped(void)
  * its textures are named (textures.h). Returns whether there was one. */
 static int show_list(void)
 {
+    static KhdaysSteps steps;
+    khdays_steps_begin(&steps);
     const int swapped = khdays_g3d_vblank();
+    khdays_steps_step(&steps, "list closed");
     if (swapped) {
         /* the scene controller's current id (runtime.c): a new scene is a cut */
         const u32 scene = *(const volatile u32 *)KHDAYS_W(0x0204bdb0);
         khdays_textures_shown(khdays_g3d_shown());
+        khdays_steps_step(&steps, "textures named");
         ++list3d_serial;
         /* the GPU skinning's requests sent while the list was built belong to this serial now
          * (host.h khdays_host_models_shown) */
         khdays_host_models_shown();
+        khdays_steps_step(&steps, "models");
         list3d_time = khdays_events_vblank_time();
         list3d_cut = scene != list3d_scene;
         list3d_scene = scene;
     }
+    khdays_steps_end(&steps, "3D list", 5.0);
     return swapped;
 }
 

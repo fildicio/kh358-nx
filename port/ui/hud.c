@@ -22,6 +22,7 @@
 #include "reaction_command.h"
 #include "bg.h"
 #include "elements.h"
+#include "../runtime/core/phases.h"
 #include "parts.h"
 #include "kh2_information.h"
 #include "../gpu/gpu2d.h"
@@ -939,13 +940,17 @@ static void hud_probe_take(void)
 
 static void emit(void)
 {
+    static KhdaysSteps steps;
+    khdays_steps_begin(&steps);
     affine_census();
     if (++hw_frames >= 300u) { /* HUDWHY: the lines each 300 frames */
         hw_frames = 0u;
         hud_why_log();
     }
     memset(hud_used_obj, 0, sizeof(hud_used_obj)); /* rebuilt below; the probe reads it */
+    khdays_steps_step(&steps, "start");
     khdays_minimap_emit();
+    khdays_steps_step(&steps, "minimap");
     khdays_ui_kh2_enemy_emit();
     khdays_ui_kh2_mission_2d_emit(); /* the port's: a KH2 boss's mission's timer and counters */
     khdays_ui_kh2_hp_prepare();
@@ -953,6 +958,7 @@ static void emit(void)
     khdays_ui_kh2_labels_prepare();
     khdays_ui_character_portraits_prepare(); /* a mod's character's own, before the KH2 one takes the cells */
     khdays_ui_kh2_portrait_prepare();
+    khdays_steps_step(&steps, "kh2 parts");
     int party_there = 0;
     for (int n = 0; n < PIECE_COUNT; ++n) {
         int there = 0;
@@ -965,12 +971,15 @@ static void emit(void)
         if (there || strcmp(pieces_table[n].id, "hud.portrait") == 0) {
             emit_sprites(n, there);
         }
+        khdays_steps_step(&steps, pieces_table[n].id);
         if (there && strcmp(pieces_table[n].id, "hud.mission") == 0 && !khdays_ui_mission_panel_owns()) {
             khdays_ui_badges_emit(); /* the port's own addition to the panel, above it */
+            khdays_steps_step(&steps, "badges");
         }
         party_there |= there && strcmp(pieces_table[n].id, "hud.portrait") == 0;
     }
     khdays_ui_character_portraits_emit();
+    khdays_steps_step(&steps, "portraits");
     khdays_ui_kh2_portrait_emit();
     khdays_ui_kh2_labels_emit();
     khdays_ui_player_names_emit(party_there); /* the port's: the players' names in multiplayer */
@@ -979,7 +988,10 @@ static void emit(void)
     khdays_ui_save_numbers_emit();            /* the port's: the files' numbers on the game's save lists */
     khdays_ui_autosave_notice_emit();         /* the port's: an autosave written or failed */
     khdays_ui_room_icons_emit();              /* the port's: the rooms' signal and lock on the game's list */
+    khdays_steps_step(&steps, "the port's own");
     hud_probe_take(); /* what its inputs are now, for the frames that hold */
+    khdays_steps_step(&steps, "probe");
+    khdays_steps_end(&steps, "HUD", 8.0);
 }
 
 void khdays_ui_hud_init(void)

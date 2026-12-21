@@ -6,6 +6,7 @@
 #include "bg.h"
 #include "button_icons.h"
 #include "elements.h"
+#include "../runtime/core/phases.h"
 #include "parts.h"
 #include "kh2_information.h"
 #include "hud_options.h"
@@ -4124,6 +4125,8 @@ static void text_diag(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int x, 
 
 static void emit(void)
 {
+    static KhdaysSteps steps;
+    khdays_steps_begin(&steps);
     const int profile = profiling();
     clock_t started = profile ? clock() : 0, stamp = started;
     clock_t elapsed[5] = {0};
@@ -4134,10 +4137,12 @@ static void emit(void)
     ++text_diag_tick;
     khdays_ui_information_begin();
     khdays_ui_mission_panel_emit();
+    khdays_steps_step(&steps, "mission panel");
     khdays_ui_obtained_begin();
     prepare_obtained(scale);
     prepare_obtained_sequence(scale);
     prepare_breakthrough(scale);
+    khdays_steps_step(&steps, "obtained");
     for (int i = 0; i < canvas_count; ++i) {
         Canvas *c = &canvases[i];
         KhdaysUiElement e;
@@ -4170,7 +4175,9 @@ static void emit(void)
         }
         if (profile)
             stamp = clock();
+        khdays_steps_step(&steps, "other");
         observe_vram(c);
+        khdays_steps_step(&steps, "watch");
         if (profile) {
             elapsed[0] += clock() - stamp;
             stamp = clock();
@@ -4191,7 +4198,9 @@ static void emit(void)
             }
             continue;
         }
+        khdays_steps_step(&steps, "place");
         observe_graphics(c);
+        khdays_steps_step(&steps, "graphics");
         if (strcmp(c->id, "text.canvas") == 0)
             snprintf(c->id, sizeof(c->id), "text.%c%d.%d.%d", c->engine ? 'b' : 'a', c->bg, ox, oy);
         if (profile)
@@ -4200,7 +4209,9 @@ static void emit(void)
             palettes[c->engine] = khdays_ui_palette_hash(c->engine);
             palettes_valid |= 1u << c->engine;
         }
+        khdays_steps_step(&steps, "other");
         build_extra(c, &l, ox, oy, scale, palettes[c->engine]);
+        khdays_steps_step(&steps, "second places");
         if (profile)
             elapsed[2] += clock() - stamp;
         if (tracing() && c->said_shown != 1) {
@@ -4211,17 +4222,20 @@ static void emit(void)
         if (profile)
             stamp = clock();
         make_image(c, &l, ox, oy);
+        khdays_steps_step(&steps, "DS image");
         if (profile) {
             elapsed[3] += clock() - stamp;
             stamp = clock();
         }
         if (c->cells)
             build_hd(c, scale, palettes[c->engine]);
+        khdays_steps_step(&steps, "HD letters");
         if (profile) {
             elapsed[4] += clock() - stamp;
             stamp = clock();
         }
         make_image(c, &l, ox, oy);
+        khdays_steps_step(&steps, "DS image");
         if (profile)
             elapsed[3] += clock() - stamp;
         if (tracing() && c->hd_image >= 0 && !c->hd_reported) {
@@ -4254,7 +4268,9 @@ static void emit(void)
         lh = l.ht * 8;
         x = ((ox * 8 - l.hofs) % lw + lw) % lw;
         y = ((oy * 8 - l.vofs) % lh + lh) % lh;
+        khdays_steps_step(&steps, "information");
         text_diag(c, &l, ox, oy, x, y);
+        khdays_steps_step(&steps, "diagnostic");
         e.id = c->id;
         e.screen = c->engine;
         e.slot = (uint32_t)c->bg;
@@ -4330,8 +4346,10 @@ static void emit(void)
             for (int k = 0; k < c->area_w * c->area_h; ++k)
                 c->dirty[k] &= 0xfeu;
     }
+    khdays_steps_step(&steps, "other");
     khdays_ui_information_end();
     emit_obtained();
+    khdays_steps_step(&steps, "obtained");
     for (int bg = 1; bg <= 3; bg += 2)
         for (int row = 0; row < 24; ++row)
             for (int col = 0; col < 32; ++col)
@@ -4339,6 +4357,8 @@ static void emit(void)
                     khdays_ui_left_out_cell(KHDAYS_UI_TEXT, 0, bg, col, row);
     khdays_ui_obtained_end();
     text_probe_take(); /* what its inputs are now, for the frames that hold */
+    khdays_steps_step(&steps, "probe");
+    khdays_steps_end(&steps, "text", 8.0);
     if (profile) {
         const double ms = 1000.0 / CLOCKS_PER_SEC;
         const double total = (clock() - started) * ms;

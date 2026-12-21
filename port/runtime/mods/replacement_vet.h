@@ -12,25 +12,16 @@
 #define KHDAYS_VET_DARK 1  /* every solid texel black, the game's has light ones */
 #define KHDAYS_VET_CLEAR 2 /* (nearly) no solid texel, the game's has them */
 
-/* `ds`: the game's texture decoded (texdecode.h: 5-bit r,g,b in bits 0-14, alpha 0-31 in bits 16-20), `n` texels.
- * `info_bc`: 0 RGBA8 words (R in the low byte), 1 BC1, 3 BC3 (the base level's blocks first, w x h). */
-static inline int khdays_vet_replacement(int info_bc, const uint32_t *words, uint32_t w, uint32_t h,
-                                         const uint32_t *ds, uint32_t n)
+/* Whether the replacement alone is blank: OK (not blank: it is never refused, whatever the game's texture), CLEAR or
+ * DARK (refused where the game's is lit: khdays_vet_replacement). `info_bc`: 0 RGBA8 words (R in the low byte), 1 BC1,
+ * 3 BC3 (the base level's blocks first, w x h). It stops as soon as 2% of all the texels are seen solid and lit. */
+static inline int khdays_vet_blank(int info_bc, const uint32_t *words, uint32_t w, uint32_t h)
 {
-    uint32_t ds_solid = 0, ds_lit = 0, solid = 0, lit = 0, total = 0;
-    if (ds == NULL || words == NULL || n == 0u || w == 0u || h == 0u) {
+    uint32_t solid = 0, lit = 0, total = 0;
+    if (words == NULL || w == 0u || h == 0u) {
         return KHDAYS_VET_OK;
     }
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint32_t v = ds[i], r = v & 31u, g = (v >> 5) & 31u, b = (v >> 10) & 31u;
-        if (((v >> 16) & 31u) >= 16u) {
-            ++ds_solid;
-            ds_lit += (r > g ? (r > b ? r : b) : (g > b ? g : b)) >= 6u;
-        }
-    }
-    if (ds_solid * 4u < n || ds_lit * 4u < ds_solid) {
-        return KHDAYS_VET_OK; /* the game's own is mostly clear or dark: nothing to compare against */
-    }
+    const uint32_t all = info_bc == 0 ? w * h : ((w + 3u) / 4u) * ((h + 3u) / 4u) * 16u;
     if (info_bc == 0) {
         for (uint32_t i = 0; i < w * h; ++i) {
             const uint32_t v = words[i];
@@ -40,6 +31,9 @@ static inline int khdays_vet_replacement(int info_bc, const uint32_t *words, uin
             if ((v >> 24) >= 128u) {
                 ++solid;
                 lit += mx >= 24u;
+            }
+            if (lit * 50u >= all) {
+                return KHDAYS_VET_OK;
             }
         }
     } else {
@@ -63,6 +57,9 @@ static inline int khdays_vet_replacement(int info_bc, const uint32_t *words, uin
             total += 16u;
             solid += solid_texels;
             lit += mx >= 24u ? solid_texels : 0u;
+            if (lit * 50u >= all) {
+                return KHDAYS_VET_OK;
+            }
         }
     }
     if (solid * 50u < total) {
@@ -72,6 +69,27 @@ static inline int khdays_vet_replacement(int info_bc, const uint32_t *words, uin
         return KHDAYS_VET_DARK; /* under 2% of the solid texels lit */
     }
     return KHDAYS_VET_OK;
+}
+
+/* `ds`: the game's texture decoded (texdecode.h: 5-bit r,g,b in bits 0-14, alpha 0-31 in bits 16-20), `n` texels;
+ * `blank`: khdays_vet_blank's answer for the replacement. */
+static inline int khdays_vet_replacement(int blank, const uint32_t *ds, uint32_t n)
+{
+    uint32_t ds_solid = 0, ds_lit = 0;
+    if (blank == KHDAYS_VET_OK || ds == NULL || n == 0u) {
+        return KHDAYS_VET_OK;
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t v = ds[i], r = v & 31u, g = (v >> 5) & 31u, b = (v >> 10) & 31u;
+        if (((v >> 16) & 31u) >= 16u) {
+            ++ds_solid;
+            ds_lit += (r > g ? (r > b ? r : b) : (g > b ? g : b)) >= 6u;
+        }
+    }
+    if (ds_solid * 4u < n || ds_lit * 4u < ds_solid) {
+        return KHDAYS_VET_OK; /* the game's own is mostly clear or dark: nothing to compare against */
+    }
+    return blank;
 }
 
 #endif

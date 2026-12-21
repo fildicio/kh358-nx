@@ -59,6 +59,19 @@ void khdays_phases_second(void);
 /* The phases over 1 ms since the last call, longest first (at most six): "skin 3.1, capture 5.0" (events.c's `late:' line, the game's thread's
  * alone; the once a second report is apart). Whether or not they are wanted, the count starts again. */
 void khdays_phases_since(char *line, int size);
+/* Where one slow run of something went: _begin, a _step after each part of it (its name's time added up), and _end logs
+ * the parts, longest first, when the whole took `ms` or more (300 lines a run of the game). One thread, a static. */
+typedef struct KhdaysSteps {
+    unsigned long long began, at;
+    int count;
+    struct {
+        const char *name;
+        unsigned long long ticks;
+    } part[16];
+} KhdaysSteps;
+void khdays_steps_begin(KhdaysSteps *s);
+void khdays_steps_step(KhdaysSteps *s, const char *name);
+void khdays_steps_end(KhdaysSteps *s, const char *what, double ms);
 /* Milliseconds in a span of the counter khdays_phase_start reads. */
 double khdays_phase_ms(unsigned long long ticks);
 

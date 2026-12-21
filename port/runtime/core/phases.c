@@ -133,3 +133,68 @@ void khdays_phases_second(void)
     fprintf(stderr, "%s\n", line);
 #endif
 }
+
+void khdays_steps_begin(KhdaysSteps *s)
+{
+    s->count = 0;
+    s->began = s->at = khdays_phase_start();
+}
+
+void khdays_steps_step(KhdaysSteps *s, const char *name)
+{
+    int k = 0;
+    if (s->began == 0) {
+        return;
+    }
+    const unsigned long long now = khdays_phase_start();
+    while (k < s->count && s->part[k].name != name) {
+        ++k;
+    }
+    if (k == s->count) {
+        if (k == (int)(sizeof(s->part) / sizeof(s->part[0]))) {
+            return; /* no room: the time goes to the next part named before */
+        }
+        s->part[k].name = name;
+        s->part[k].ticks = 0;
+        ++s->count;
+    }
+    s->part[k].ticks += now - s->at;
+    s->at = now;
+}
+
+void khdays_steps_end(KhdaysSteps *s, const char *what, double ms)
+{
+#ifdef KHDAYS_SWITCH
+    static int said;
+    char line[200];
+    int n = 0;
+    if (s->began == 0) {
+        return;
+    }
+    const double whole = khdays_phase_ms(khdays_phase_start() - s->began);
+    if (whole < ms || said >= 300) {
+        return;
+    }
+    ++said;
+    line[0] = '\0';
+    for (int k = 0; k < 6; ++k) {
+        int top = -1;
+        for (int p = 0; p < s->count; ++p) {
+            if (s->part[p].ticks != 0 && (top < 0 || s->part[p].ticks > s->part[top].ticks)) {
+                top = p;
+            }
+        }
+        if (top < 0 || khdays_phase_ms(s->part[top].ticks) < 0.3 || n >= (int)sizeof(line) - 1) {
+            break;
+        }
+        n += snprintf(line + n, sizeof(line) - (size_t)n, "%s%s %.1f", k ? ", " : "", s->part[top].name,
+                      khdays_phase_ms(s->part[top].ticks));
+        s->part[top].ticks = 0;
+    }
+    log_present("slow %s: %.1f ms: %s", what, whole, line);
+#else
+    (void)s;
+    (void)what;
+    (void)ms;
+#endif
+}

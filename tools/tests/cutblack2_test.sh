@@ -6,7 +6,7 @@ set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/build/tests/cutblack2"
 mkdir -p "$out"
-src="$root/tools/tests/cutblack2_test.c $root/port/runtime/mods/textures.c"
+src="$root/tools/tests/cutblack2_test.c $root/port/runtime/mods/textures.c $root/port/gfx/mips.c"
 incs="-I$root/port/host/switch/include -I$root/port/host/switch -I$root/port"
 defs="-D_strdup=strdup"
 libs="-lpthread -lm"

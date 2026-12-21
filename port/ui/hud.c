@@ -354,10 +354,52 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
         const int tw = w * 8 * scale, th = h * 8 * scale;
         uint32_t *texels, *colours = NULL;
         int coloured = 0;
+        /* grey_index: a mod's tile in colour whose every shown texel is a grey in steps of 17 (0x11, 0x22 ... 0xff)
+         * holds the game's 4-bit palette numbers drawn as greys (the HUD mod's partner faces; only a partner's piece): read as numbers,
+         * the game's palette of the cell colours them, as an indexed sheet's */
+        static uint8_t *grey_index;
+        static int grey_room;
+        if (grey_room < w * h) {
+            uint8_t *grown = (uint8_t *)realloc(grey_index, (size_t)(w * h));
+            if (grown != NULL) {
+                grey_index = grown;
+                grey_room = w * h;
+            }
+        }
         sh->blocky = 1;
         for (int c = 0; c < w * h; ++c) {
             const KhdaysTextureReplacement *r = sh->entries[c] != 0xffffffffu ? hd_sheet(sh->hd[c]) : NULL;
-            coloured |= r != NULL && !(r->info & KHDAYS_REPLACEMENT_INDEXED);
+            int grey = 0;
+            if (piece->party_slot && r != NULL && !(r->info & KHDAYS_REPLACEMENT_INDEXED) && !l->colors256 &&
+                grey_room >= w * h) {
+                const int rs = (int)((r->info >> 8) & 255u), cols = (int)(r->info >> 16);
+                const uint32_t tile = sh->hd[c] & 0xfffffu;
+                const int x0 = (int)(tile % (uint32_t)cols) * 8 * rs, y0 = (int)(tile / (uint32_t)cols) * 8 * rs;
+                int shown = 0;
+                uint32_t low = 255u, high = 0u;
+                grey = 1;
+                for (int y = 0; y < 8 * rs && grey; ++y) {
+                    for (int x = 0; x < 8 * rs; ++x) {
+                        const uint32_t t = r->rgba[(size_t)(y0 + y) * (size_t)r->width + (size_t)(x0 + x)];
+                        const uint32_t a = t >> 24, red = t & 0xffu;
+                        if (a == 0u) {
+                            continue;
+                        }
+                        if (a != 0xffu || red != ((t >> 8) & 0xffu) || red != ((t >> 16) & 0xffu) || red % 17u != 0u) {
+                            grey = 0;
+                            break;
+                        }
+                        ++shown;
+                        low = red < low ? red : low;
+                        high = red > high ? red : high;
+                    }
+                }
+                grey = grey && shown > 0 && low != high; /* two levels at least: a plain white tile is a colour's */
+            }
+            if (grey_room >= w * h) {
+                grey_index[c] = (uint8_t)grey;
+            }
+            coloured |= r != NULL && !(r->info & KHDAYS_REPLACEMENT_INDEXED) && !grey;
             sh->blocky &= r == NULL; /* BLOCKY: a mod's tile at its own resolution is finer than the DS's pixels */
         }
         /* the mods' tiles in colour go in an image of their own, drawn over the piece's */
@@ -400,6 +442,8 @@ static int emit_piece(int index, int bg, const KhdaysBgLayer *l)
                                     (size_t)((int)(tile % (uint32_t)cols) * 8 * rs + ux)];
                         if (r->info & KHDAYS_REPLACEMENT_INDEXED) {
                             v = s & 0xffu;
+                        } else if (grey_room >= w * h && grey_index[c]) {
+                            v = (s >> 24) != 0u ? (s & 0xffu) / 17u : 0u; /* grey_index: the palette number */
                         } else {
                             colour = s; /* its own colour and alpha; nothing of the game's tile under it */
                         }

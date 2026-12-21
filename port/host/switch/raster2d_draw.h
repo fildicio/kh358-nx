@@ -287,4 +287,27 @@ uint32_t khdays_r2d_mark_cells(const KhR2dInstance *inst, int n, const uint32_t 
  * default): an element's piece whose texels are all clear makes no quad then. */
 void khdays_r2d_set_empty(uint32_t sums_at);
 
+/* PICDIRTY: what each 8x8 cell of an engine's picture is made from, as one 64-bit signature a cell: two frames drawn by the raster whose
+ * cell has the same signature have the same pixels there. So the one-screen picture (pic_overlay.h's ring) is told which cells a frame
+ * changed instead of "the whole screen". Every input the two shaders read is in it; what is not placed is in every cell's (too much
+ * drawn again, never too little). The memories may be the package's own copies (cached), not the GPU's block. */
+typedef struct KhR2dCellInput {
+    const KhR2dInstance *inst;
+    int n;
+    const uint32_t *bins; /* khdays_r2d_bin's, after khdays_r2d_mark_cells */
+    const uint32_t *desc, *params;
+    uint32_t scale;
+    const uint8_t *bg, *obj;           /* the pages: the masks' + 1 bytes */
+    const uint32_t *bg_map, *obj_map;  /* the HD tiles' maps, a word per 32 bytes of the pages */
+    const uint8_t *bgext, *objext;     /* 32 KB, 8 KB */
+    const uint32_t *hd;                /* the HD buffer, hd_words long (NULL: none) */
+    size_t hd_words;
+    const uint32_t *l3d;               /* the 3D layer's 256 x 192 words (NULL: none) */
+    uint32_t (*fills)(uint32_t id);    /* a picture's fills: moves whenever its texels do */
+} KhR2dCellInput;
+void khdays_r2d_cell_sigs(const KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS]);
+/* The quads drawn over the picture afterwards (records of `words' words, the first four their box as floats): each goes into the cells it
+ * can touch, with keys[k] (its picture's identity and fills) and `common' (the palettes). A box that is not finite: every cell. */
+void khdays_r2d_quad_sigs(const uint32_t *quads, uint32_t n, uint32_t words, const uint64_t *keys, uint64_t common, uint64_t sig[KHR2D_CELLS]);
+
 #endif /* KHDAYS_RASTER2D_DRAW_H */

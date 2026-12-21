@@ -601,6 +601,8 @@ typedef struct {
                              with the 3D (the field's HUD); 0 (default, until the hardware shows it right): the compose draws those */
     int raster2d_gather; /* raster2d_gather (raster2d_draw.h STEP 9): 1 raster2d also draws a frame with replaced (HD) tiles, or direct images
                           * over the 3D / in two layers' slots / under a blend, with its second shader; 0 the compose draws those */
+    int raster2d_cells; /* raster2d_cells (raster2d_draw.h PICDIRTY): 1 (default) a frame raster2d drew tells the picture which 8x8 cells it
+                         * changed, so pic_overlay replays the others; 0 the whole screen, as before; 2 ab */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

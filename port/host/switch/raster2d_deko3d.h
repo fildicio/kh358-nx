@@ -17,6 +17,9 @@
  * `hd_ext' the HD buffer the elements' images sit in (khdays_hd_nx_buffer, slot 1; 2 is the records and their cell lists).
  * `bg' / `obj' are the CPU mirrors of the layers' / sprites' memory (bg_bytes / obj_bytes long, HD maps included); `hd' the CPU
  * view of hd_ext (hd_ext.size bytes, NULL when none): the gate refuses an element whose image is packed or outside it. */
+/* PICDIRTY: the signatures of the cells of `engine''s frame just drawn (right after khdays_raster2d_draw_engine took it, before the other
+ * engine's): fills in the records, the lists, the page and the scale; the caller the memories. 0: that frame was not the last one. */
+int khdays_raster2d_cells(int engine, KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS]);
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
                                 const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes,
                                 const uint8_t *obj, size_t obj_bytes, const uint32_t *hd, const DkImage *image, uint32_t scale);

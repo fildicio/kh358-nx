@@ -3,6 +3,7 @@
  * the CPU (khdays_r2d_shade, the fragment's twin) against compose_host.c's kd_pixel to prove the picture. */
 #include "raster2d_draw.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "../../gfx/frame.h"
@@ -2145,4 +2146,245 @@ int khdays_r2d_areas(const KhR2dAreas *areas, uint32_t block_bytes, uint32_t pag
 #endif
     }
     return 1;
+}
+
+/* ---- PICDIRTY: the cells' signatures (raster2d_draw.h) ---- */
+static uint64_t sig_mix(uint64_t h, uint64_t w)
+{
+    h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+    return h ^ (h >> 32);
+}
+
+static uint64_t sig_bytes(uint64_t h, const uint8_t *from, uint32_t bytes) /* a multiple of 8 */
+{
+    for (uint32_t k = 0; k < bytes; k += 8u) {
+        uint64_t w;
+        memcpy(&w, from + k, 8);
+        h = sig_mix(h, w);
+    }
+    return h;
+}
+
+/* the palettes in blocks, hashed when first asked for: 32 rows of 16 colours, 64 and 16 banks of 256 */
+typedef struct {
+    const KhR2dCellInput *in;
+    uint64_t row[32], bgext[64], objext[16];
+    uint8_t row_ok[32], bgext_ok[64], objext_ok[16];
+    uint32_t el_key; /* the element whose pieces are being made (its index, slot kind and palette slot), + 1 */
+    uint64_t el;
+} SigPalettes;
+
+static uint64_t sig_row(SigPalettes *p, uint32_t r)
+{
+    r &= 31u;
+    if (!p->row_ok[r]) {
+        p->row_ok[r] = 1;
+        p->row[r] = sig_bytes(1u, (const uint8_t *)(p->in->desc + KHDAYS_DESC_WORDS + r * 8u), 32u);
+    }
+    return p->row[r];
+}
+
+static uint64_t sig_ext(SigPalettes *p, int obj, uint32_t bank)
+{
+    uint64_t *at = obj ? &p->objext[bank & 15u] : &p->bgext[bank & 63u];
+    uint8_t *ok = obj ? &p->objext_ok[bank & 15u] : &p->bgext_ok[bank & 63u];
+    if (!*ok) {
+        *ok = 1;
+        *at = sig_bytes(2u, (obj ? p->in->objext + (bank & 15u) * 512u : p->in->bgext + (bank & 63u) * 512u), 512u);
+    }
+    return *at;
+}
+
+/* the colours a tile's record can name: `count' from its parameter on */
+static uint64_t sig_colours(SigPalettes *p, uint64_t h, uint32_t flags, uint32_t count)
+{
+    const uint32_t mode = (flags >> KHR2D_PM_SHIFT) & 3u, param = flags >> KHR2D_PARAM_SHIFT;
+    if (mode == KHR2D_PM_DIRECT) {
+        for (uint32_t r = param >> 4; r <= (param + count - 1u) >> 4; ++r) {
+            h = sig_mix(h, sig_row(p, r));
+        }
+    } else {
+        for (uint32_t b = param >> 9; b <= (param + 2u * count - 1u) >> 9; ++b) {
+            h = sig_mix(h, sig_ext(p, mode == KHR2D_PM_OBJEXT, b));
+        }
+    }
+    return h;
+}
+
+/* a picture: which one, its header in the HD buffer (where, how large, what kind) and how often it was filled */
+static uint64_t sig_picture(const KhR2dCellInput *in, uint64_t h, uint32_t id)
+{
+    h = sig_mix(h, id);
+#ifndef R2D_SABOTAGE_SIGFILL /* the sabotage: a refilled picture not seen */
+    h = sig_mix(h, in->fills != NULL ? in->fills(id) : 0u);
+#endif
+    if (in->hd != NULL && (size_t)id * 4u + 4u <= in->hd_words) {
+        h = sig_bytes(h, (const uint8_t *)(in->hd + (size_t)id * 4u), 16u);
+    }
+    return h;
+}
+
+static uint64_t sig_record(const KhR2dCellInput *in, SigPalettes *pal, const KhR2dInstance *i)
+{
+    const uint32_t flags = i->flags;
+    uint64_t h = sig_mix(sig_mix(3u, i->sx | (uint64_t)i->sy << 32), i->at);
+    if (((flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT) {
+        const uint32_t index = (flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu;
+        const uint32_t ext = (flags >> KHR2D_EL_EXT_SHIFT) & 7u;
+        const uint32_t *r;
+        if (index == KHR2D_EL_MARKER) {
+            return sig_mix(h, flags);
+        }
+        h = sig_mix(h, flags & ~(0xfffu << KHR2D_EL_INDEX_SHIFT)); /* the record itself, not its place in the list */
+        if (pal->el_key == (index << 4 | ext << 1 | (flags & KHR2D_F_OBJ) >> 3) + 1u) {
+            return sig_mix(h, pal->el); /* the same element's next piece */
+        }
+        pal->el_key = (index << 4 | ext << 1 | (flags & KHR2D_F_OBJ) >> 3) + 1u;
+        r = in->desc + KHDAYS_DESC_WORDS + KHR2D_EL_AT + index * KE_WORDS;
+        pal->el = sig_bytes(11u, (const uint8_t *)r, KE_WORDS * 4u);
+        pal->el = sig_picture(in, pal->el, r[KE_IMAGE]);
+        if ((r[KE_SLOT] & KES_DIRECT) == 0u) {
+#ifndef R2D_SABOTAGE_SIGELPAL /* the sabotage: an element's palette not seen */
+            const uint32_t half = (flags & KHR2D_F_OBJ) != 0u ? 16u : 0u;
+            for (uint32_t k = 0; k < 16u; ++k) {
+                pal->el = sig_mix(pal->el, sig_row(pal, half + k));
+            }
+            for (uint32_t k = 0; k < 16u && ext != 0u && half == 0u; ++k) {
+                pal->el = sig_mix(pal->el, sig_ext(pal, 0, (ext - 1u) * 16u + k));
+            }
+#endif
+        }
+        return sig_mix(h, pal->el);
+    }
+    {
+        const int obj = (flags & KHR2D_F_OBJ) != 0u, wide = (flags & KHR2D_F_256) != 0u;
+        const uint32_t mask = in->params[obj ? 1 : 0], from = i->at & mask;
+        const uint8_t *mem = obj ? in->obj : in->bg;
+        const uint32_t bytes = wide ? 64u : 32u;
+        h = sig_mix(h, flags);
+#ifndef R2D_SABOTAGE_SIGTILE /* the sabotage: a tile's own texels not seen */
+        for (uint32_t k = 0; k < bytes; k += 4u) {
+            uint32_t w;
+            memcpy(&w, mem + ((from + k) & mask & ~3u), 4);
+            h = sig_mix(h, w);
+        }
+#endif
+        if ((i->at & KHR2D_AT_HD) != 0u) {
+            const uint32_t *map = obj ? in->obj_map : in->bg_map;
+            const uint32_t entry = map != NULL ? map[from >> 5] : 0u;
+            h = sig_mix(h, entry);
+            h = sig_picture(in, h, (entry >> 20) - 1u);
+            h = sig_colours(pal, h, flags, 256u);
+        } else {
+#ifndef R2D_SABOTAGE_SIGPAL /* the sabotage: a tile's palette not seen */
+            h = sig_colours(pal, h, flags, wide ? 256u : 16u);
+#endif
+        }
+    }
+    return h;
+}
+
+/* the dots of 8 from `x' a window's columns take (win_x), a bit each */
+static uint32_t sig_win_x(uint32_t win, uint32_t x)
+{
+    const uint32_t x1 = win & 0x1ffu, x2 = (win >> 16) & 0x1ffu;
+    uint32_t bits = 0u;
+    if ((win & 0x80000000u) != 0u) {
+        return 0u;
+    }
+    for (uint32_t k = 0; k < 8u; ++k) {
+        const uint32_t at = x + k;
+        bits |= (uint32_t)((win & 0x40000000u) != 0u ? at >= x1 || at < x2 : at >= x1 && at < x2) << k;
+    }
+    return bits;
+}
+
+void khdays_r2d_cell_sigs(const KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS])
+{
+    static uint64_t rec[KHR2D_MAX_INSTANCES];
+    static SigPalettes pal;
+    const uint32_t *desc = in->desc, *params = in->params;
+    const int is3d = in->l3d != NULL && (desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u;
+    const int gather = (params[20] & KHR2D_PARAM_GATHER) != 0u;
+    uint64_t all = 5u;
+    memset(&pal, 0, sizeof(pal));
+    pal.in = in;
+    /* what every cell reads: the masks, the windows' switches and masks, the effect, the blend and its coefficients, the backdrop, the
+     * 3D's scroll, the layers' priorities, the scale. Not params[21] and [22] (the reads' bounds) nor the windows' places (below) */
+    for (uint32_t k = 0; k < 6u; ++k) {
+        all = sig_mix(all, params[k]);
+    }
+    all = sig_mix(sig_mix(all, params[20]), params[23]);
+#ifndef R2D_SABOTAGE_SIGGLOBAL /* the sabotage: the blend's coefficients not seen */
+    all = sig_mix(sig_mix(sig_mix(all, desc[KD_FLAGS]), desc[KD_BACKDROP]), desc[KD_COEF]);
+#endif
+    all = sig_mix(sig_mix(all, desc[KD_HOFS3D]), in->scale);
+    for (uint32_t b = 0; b < 4u; ++b) {
+        all = sig_mix(all, desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND]);
+    }
+    for (int k = 0; k < in->n; ++k) {
+        rec[k] = sig_record(in, &pal, &in->inst[k]);
+    }
+    for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+        const uint32_t cx = c % KHR2D_CELLS_X * 8u, cy = c / KHR2D_CELLS_X * 8u;
+        const uint32_t first = in->bins[2u * c], word = in->bins[2u * c + 1u], count = word & KHR2D_CELL_COUNT;
+        uint64_t h = sig_mix(all, word); /* the count, and which shader */
+        int alpha = is3d && gather && (count != 0u || (word & KHR2D_CELL_GATHER) != 0u);
+        for (uint32_t k = 0; k < count; ++k) {
+            const uint32_t i = in->bins[first + k];
+            const uint32_t flags = in->inst[i].flags;
+            h = sig_mix(h, rec[i]);
+            alpha |= is3d && ((flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
+                     ((flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER;
+        }
+#ifndef R2D_SABOTAGE_SIGWIN /* the sabotage: a window that moved not seen */
+        for (uint32_t w = 0; w < 2u; ++w) { /* the windows where this cell is */
+            const uint32_t rows = params[3] >> w & 1u ? params[8u + w * 6u + (cy >> 5)] >> (cy & 31u) & 255u : 0u;
+            h = sig_mix(h, rows != 0u ? rows << 8 | sig_win_x(params[6u + w], cx) : 0u);
+        }
+#endif
+        if (alpha) { /* the 3D as the shaders read it: how much of it shows, never its colour */
+#ifndef R2D_SABOTAGE_SIG3D /* the sabotage: the 3D's alpha not seen */
+            for (uint32_t y = 0; y < 8u; ++y) {
+                uint64_t row = 0u;
+                for (uint32_t x = 0; x < 8u; ++x) {
+                    const uint32_t sx = (cx + x + desc[KD_HOFS3D]) & 511u;
+                    row = row << 8 | (sx < 256u ? in->l3d[(cy + y) * 256u + sx] >> 24 & 0x3fu : 0x80u);
+                }
+                h = sig_mix(h, row);
+            }
+#endif
+        }
+        sig[c] = h;
+    }
+}
+
+void khdays_r2d_quad_sigs(const uint32_t *quads, uint32_t n, uint32_t words, const uint64_t *keys, uint64_t common, uint64_t sig[KHR2D_CELLS])
+{
+    for (uint32_t k = 0; k < n; ++k) {
+        const uint32_t *q = quads + (size_t)k * words;
+        float b[4];
+        int x0 = 0, y0 = 0, x1 = (int)KHR2D_CELLS_X - 1, y1 = (int)KHR2D_CELLS_Y - 1;
+        uint64_t h = sig_mix(sig_mix(7u, keys[k]), common);
+        memcpy(b, q, sizeof(b));
+        for (uint32_t w = 0; w < words; ++w) {
+            h = sig_mix(h, q[w]);
+        }
+        if (b[0] > -4096.0f && b[1] > -4096.0f && b[2] < 4096.0f && b[3] < 4096.0f && b[0] <= b[2] && b[1] <= b[3]) {
+            const int l = (int)floorf(b[0]) - 1, t = (int)floorf(b[1]) - 1, r = (int)ceilf(b[2]) + 1, d = (int)ceilf(b[3]) + 1;
+            if (r <= 0 || d <= 0 || l >= 256 || t >= 192) {
+                continue;
+            }
+            x0 = l < 0 ? 0 : l / 8;
+            y0 = t < 0 ? 0 : t / 8;
+            x1 = (r - 1) / 8 < x1 ? (r - 1) / 8 : x1;
+            y1 = (d - 1) / 8 < y1 ? (d - 1) / 8 : y1;
+        }
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                uint64_t *s = &sig[(uint32_t)y * KHR2D_CELLS_X + (uint32_t)x];
+                *s = sig_mix(*s, h);
+            }
+        }
+    }
 }

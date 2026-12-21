@@ -163,13 +163,15 @@ static inline uint64_t khdays_ov_global_sig(const uint32_t *words, uint32_t n)
  * has a rectangle meeting the tile's source box; older than the ring: dirty. */
 #define KHDAYS_OV_RING 16
 #define KHDAYS_OV_RING_RECTS 8
+#define KHDAYS_OV_RING_CELLS (-2)
 typedef struct KhdaysOvRect {
     int x0, y0, x1, y1; /* x1/y1 one past */
 } KhdaysOvRect;
 typedef struct KhdaysOvRingEntry {
     uint32_t serial;
-    int n; /* rectangles; -1: the whole screen */
+    int n; /* rectangles; -1: the whole screen; KHDAYS_OV_RING_CELLS: the 8 x 8 cells of `cells' */
     KhdaysOvRect r[KHDAYS_OV_RING_RECTS];
+    uint32_t cells[24]; /* a word a row of 8 lines, bit x the 8 dots from 8x: written by that compose */
 } KhdaysOvRingEntry;
 typedef struct KhdaysOvRing {
     uint32_t serial; /* the latest compose's */
@@ -199,6 +201,35 @@ static inline void khdays_ov_ring_refine(KhdaysOvRing *ring, const KhdaysOvRect 
     e->n = n;
 }
 
+/* PICDIRTY: the latest compose changed exactly these 8 x 8 cells (raster2d_draw.h's signatures) */
+static inline void khdays_ov_ring_cells(KhdaysOvRing *ring, const uint32_t cells[24])
+{
+    KhdaysOvRingEntry *e = &ring->e[ring->serial % KHDAYS_OV_RING];
+    if (ring->serial == 0u || e->serial != ring->serial) {
+        return;
+    }
+    memcpy(e->cells, cells, sizeof(e->cells));
+    e->n = KHDAYS_OV_RING_CELLS;
+}
+
+/* whether the box {x0, y0, x1, y1} (dots, x1/y1 one past) meets one of the cells */
+static inline int khdays_ov_cells_meet(const uint32_t cells[24], const int box[4])
+{
+    const int x0 = box[0] < 0 ? 0 : box[0] >> 3, x1 = box[2] > 256 ? 31 : (box[2] - 1) >> 3;
+    const int y0 = box[1] < 0 ? 0 : box[1] >> 3, y1 = box[3] > 192 ? 23 : (box[3] - 1) >> 3;
+    uint32_t row;
+    if (box[2] <= box[0] || box[3] <= box[1] || box[2] <= 0 || box[3] <= 0 || x0 > 31 || y0 > 23) {
+        return 0;
+    }
+    row = (0xffffffffu >> (31 - (x1 - x0))) << x0;
+    for (int y = y0; y <= y1; ++y) {
+        if ((cells[y] & row) != 0u) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* 0: nothing written since `since` meets box {x0, y0, x1, y1}; 1: a rectangle does; 2: unknown (whole / ring) */
 static inline int khdays_ov_ring_dirty(const KhdaysOvRing *ring, uint32_t since, const int box[4])
 {
@@ -211,8 +242,14 @@ static inline int khdays_ov_ring_dirty(const KhdaysOvRing *ring, uint32_t since,
     }
     for (uint32_t s = since + 1u; s != ring->serial + 1u; ++s) {
         const KhdaysOvRingEntry *e = &ring->e[s % KHDAYS_OV_RING];
-        if (e->serial != s || e->n < 0) {
+        if (e->serial != s || e->n == -1) {
             return 2;
+        }
+        if (e->n == KHDAYS_OV_RING_CELLS) {
+#ifndef PIC_OVERLAY_SABOTAGE_RECT
+            hit |= khdays_ov_cells_meet(e->cells, box);
+#endif
+            continue;
         }
         for (int k = 0; k < e->n; ++k) {
 #ifndef PIC_OVERLAY_SABOTAGE_RECT

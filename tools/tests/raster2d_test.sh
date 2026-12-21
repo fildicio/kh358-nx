@@ -30,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE; do
+for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE SIGFILL SIGELPAL SIGTILE SIGPAL SIGGLOBAL SIGWIN SIG3D; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -61,6 +61,12 @@ awk '/int raster2d_blend3d;/{h=1} h&&/^    int raster2d_gather;/{ok=1} /^} Khday
     "$sw/include/switch_sys.h" || fail "raster2d_gather is not appended after raster2d_blend3d"
 [ "$(grep -c 'raster2d_gather' "$sw/profile_switch.c")" = 5 ] || fail "raster2d_gather is not wired in the settings' four places"
 grep -q 'raster2d_gather && !khdays_switch_settings()->hd_2d_bilinear' "$sw/raster2d_deko3d.c" || fail "the gather is not kept off hd_2d_bilinear"
+# raster2d_cells (PICDIRTY): appended after raster2d_gather, told only by a frame the raster drew, forgotten when another path draws
+awk '/int raster2d_gather;/{h=1} h&&/^    int raster2d_cells;/{ok=1} /^} KhdaysSwitchSettings;/{exit} END{exit !ok}' \
+    "$sw/include/switch_sys.h" || fail "raster2d_cells is not appended after raster2d_gather"
+grep -q 'khdays_switch_settings()->raster2d_cells == 2' "$sw/compose2d_deko3d.c" || fail "raster2d_cells = ab never turns"
+[ "$(grep -c 'cells_tell(' "$sw/compose2d_deko3d.c")" = 2 ] || fail "cells_tell has more than one call site"
+grep -q '!told_cells\[e\]' "$sw/compose2d_deko3d.c" || fail "another path's frame leaves the cells' signatures"
 g="$sh/raster2d_gather.comp.glsl"
 grep -q 'raster2d.comp raster2d_gather.comp' "$root/port/switch/CMakeLists.txt" || fail "the gather's shader is not built"
 [ "$(grep -c 'fixed_words\._m0\[' "$g")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$g")" = 1 ] ||

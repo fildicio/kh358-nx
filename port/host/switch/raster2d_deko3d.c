@@ -66,6 +66,26 @@ static struct {
 static KhR2dInstance stage_inst[KHR2D_MAX_INSTANCES];
 static uint32_t stage_bins[KHR2D_BIN_WORDS];
 
+/* PICDIRTY: the engine frame drawn last, for khdays_raster2d_cells (the stage arrays are the next engine's after it) */
+static struct {
+    int n, engine;
+    uint32_t params[KHR2D_PARAM_WORDS], scale;
+} last_drawn = {0, -1, {0}, 0};
+
+int khdays_raster2d_cells(int engine, KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS])
+{
+    if (last_drawn.engine != engine) {
+        return 0;
+    }
+    in->inst = stage_inst;
+    in->n = last_drawn.n;
+    in->bins = stage_bins;
+    in->params = last_drawn.params;
+    in->scale = last_drawn.scale;
+    khdays_r2d_cell_sigs(in, sig);
+    return 1;
+}
+
 static int make(DkDevice device)
 {
     uint32_t code_at = 0;
@@ -184,6 +204,10 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     memcpy(base + SLICE_AT(engine) + UNIFORMS + BIN_AT, stage_bins, (size_t)bin_words * 4u);
     ++r2d.drawn;
     ++r2d.drawn_all;
+    last_drawn.engine = engine;
+    last_drawn.n = n;
+    last_drawn.scale = scale;
+    memcpy(last_drawn.params, page, sizeof(last_drawn.params));
     if (((page[20] >> 25) & 1u) != 0u && (desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u) { /* bit 25: a blend frame (khdays_r2d_build) */
         static unsigned blends;
         if (blends++ % 300u == 0u) {

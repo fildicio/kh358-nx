@@ -881,6 +881,261 @@ static void m_hd_obj(Frame *f)
 }
 
 /* hostile descriptions against exact-size memories: nothing may read or write outside them (ASAN/UBSAN) */
+/* PICDIRTY: one input of a frame changed at a time: a cell whose picture (the compose's own) then differs must have another signature
+ * (khdays_r2d_cell_sigs); and a frame made twice from the same inputs has the same signatures. */
+static uint32_t g_fill_of[8192];
+static uint32_t test_fills(uint32_t id) { return g_fill_of[id & 8191u]; }
+
+static int sig_frame(const Frame *f, uint32_t scale, uint64_t sig[KHR2D_CELLS], uint8_t *picture, const KhR2dInstance **inst_out, int *n_out)
+{
+    static KhR2dInstance inst[KHR2D_MAX_INSTANCES];
+    static uint32_t bins[KHR2D_BIN_WORDS];
+    uint32_t params[KHR2D_PARAM_WORDS], cparams[32] = {scale, 256u * scale, 192u * scale, f->l3d != NULL ? 1u : 0u};
+    khdays_compose_host_memory mem = {f->bg, f->obj, f->bgext, f->objext, NULL, f->hd_oracle != NULL ? f->hd_oracle : f->hd, f->l3d};
+    KhR2dCellInput in;
+    int n;
+    khdays_r2d_set_empty(0u);
+    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words,
+                           (f->l3d != NULL ? g_l3d_flags : 0) | KHR2D_GATHER, inst, KHR2D_MAX_INSTANCES, params);
+    if (n < 0) {
+        return 0;
+    }
+    khdays_r2d_bin(inst, n, bins);
+    khdays_r2d_mark_cells(inst, n, f->desc, params, bins);
+    memset(&in, 0, sizeof(in));
+    in.inst = inst;
+    in.n = n;
+    in.bins = bins;
+    in.desc = f->desc;
+    in.params = params;
+    in.scale = scale;
+    in.bg = f->bg;
+    in.obj = f->obj;
+    in.bg_map = (const uint32_t *)(const void *)(f->bg + params[0] + 1u);
+    in.obj_map = (const uint32_t *)(const void *)(f->obj + params[1] + 1u);
+    in.bgext = f->bgext;
+    in.objext = f->objext;
+    in.hd = f->hd;
+    in.hd_words = f->hd_words;
+    in.l3d = f->l3d;
+    in.fills = test_fills;
+    khdays_r2d_cell_sigs(&in, sig);
+    *inst_out = inst;
+    *n_out = n;
+    return khdays_gfx_compose_host(f->desc, &mem, picture, cparams) == 0;
+}
+
+enum { CH_NOTHING, CH_TEXEL, CH_COLOUR, CH_EXT, CH_ELEMENT, CH_FILL, CH_WINDOW, CH_COEF, CH_ALPHA, CH_COUNT, CH_SCROLL, CH_BACKDROP,
+       CH_SPRITE, CH_MAP, CH_BLEND, CH_KINDS };
+static const char *const ch_name[CH_KINDS] = {"nothing", "a tile's texel", "a palette colour", "an extended palette's", "an element's record",
+                                              "a picture refilled", "a window", "the coefficients", "the 3D's alpha", "elements gone",
+                                              "a layer's scroll", "the backdrop", "a sprite's place", "a tile's sheet", "the blend"};
+
+static void change_one(Frame *f, int kind, const KhR2dInstance *inst, int n)
+{
+    uint32_t *d = f->desc;
+    const KhR2dInstance *i = n > 0 ? &inst[rn((uint32_t)n)] : NULL;
+    const uint32_t els = d[KD_ELEMENTS];
+    uint32_t *rec = els != 0u ? d + KHDAYS_DESC_WORDS + 256u + rn(els) * KE_WORDS : NULL;
+    const int obj = i != NULL && (i->flags & KHR2D_F_OBJ) != 0u;
+    const uint32_t mask = obj ? (f->engine_b ? 0x1ffffu : 0x3ffffu) : (f->engine_b ? 0x1ffffu : 0x7ffffu);
+    uint8_t *mem = obj ? f->obj : f->bg;
+    const int element = i != NULL && ((i->flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT;
+    uint32_t id = 0u;
+    switch (kind) {
+    case CH_TEXEL:
+        if (i != NULL && !element) {
+            mem[((i->at & mask) + rn((i->flags & 1u) != 0u ? 64u : 32u)) & mask] ^= (uint8_t)(1u + rn(255));
+        }
+        break;
+    case CH_COLOUR:
+        d[KHDAYS_DESC_WORDS + rn(256)] ^= 0x04210421u << rn(4);
+        break;
+    case CH_EXT:
+        for (int k = 0; k < 16; ++k) {
+            f->bgext[rn(0x8000)] ^= 0x15u;
+            f->objext[rn(0x2000)] ^= 0x15u;
+        }
+        break;
+    case CH_ELEMENT:
+        if (rec != NULL) {
+            float x;
+            memcpy(&x, &rec[KE_X], 4);
+            x += 1.0f;
+            memcpy(&rec[KE_X], &x, 4);
+        }
+        break;
+    case CH_FILL: /* texels rewritten in place: the fills say so */
+        if (f->hd == NULL || i == NULL) {
+            break;
+        }
+        if (!element && (i->at & KHR2D_AT_HD) != 0u) {
+            uint32_t entry;
+            memcpy(&entry, mem + mask + 1u + ((i->at & mask) >> 5) * 4u, 4);
+            id = (entry >> 20) - 1u;
+        } else if (rec != NULL) {
+            id = rec[KE_IMAGE];
+        } else {
+            break;
+        }
+        {
+            const uint32_t *h = f->hd + (size_t)id * 4u;
+            const size_t first = h[0] & 0xfffffffu, many = (size_t)h[1] * h[2];
+            if ((h[0] >> 28) == 0u && many != 0u && first + many <= f->hd_words) {
+                for (size_t k = 0; k < many; ++k) {
+                    f->hd[first + k] ^= 0x00000101u;
+                    if (f->hd_oracle != NULL) {
+                        f->hd_oracle[(f->hd_oracle[(size_t)id * 4u] & 0xfffffffu) + k] ^= 0x00000101u;
+                    }
+                }
+                ++g_fill_of[id & 8191u];
+            }
+        }
+        break;
+    case CH_WINDOW:
+        d[KD_FLAGS] |= rn(2) != 0u ? 0u : 1u << KDF_WIN_ON_SHIFT;
+        d[KD_WIN0X + rn(2)] = rn(256) | rn(256) << 16;
+        d[KD_WINY + rn(12)] ^= rnd();
+        break;
+    case CH_COEF:
+        d[KD_COEF] = rn(17) | rn(17) << 8 | rn(17) << 16;
+        break;
+    case CH_ALPHA:
+        if (f->l3d != NULL) {
+            const uint32_t x = rn(240), y = rn(176);
+            for (uint32_t k = 0; k < 256u; ++k) {
+                f->l3d[(y + k / 16u) * 256u + x + k % 16u] ^= (1u + rn(31)) << 24;
+            }
+        }
+        break;
+    case CH_COUNT:
+        if (d[KD_LEFT_OUT] != 0u) {
+            d[KD_LEFT_OUT] = 0u; /* the cells the elements stood for are drawn again */
+        } else {
+            d[KD_ELEMENTS] = els / 2u; /* the front ones stay */
+        }
+        break;
+    case CH_SCROLL:
+        d[KD_LAYERS + rn(4) * KD_LAYER_WORDS + KDL_HOFS] += 1u + rn(8);
+        break;
+    case CH_BACKDROP:
+        d[KD_BACKDROP] ^= 0x1ceu;
+        break;
+    case CH_SPRITE:
+        d[KD_SPRITES + rn(128) * KD_SPRITE_WORDS + KDS_X] ^= 1u + rn(16);
+        break;
+    case CH_MAP:
+        if (i != NULL && !element && (i->at & KHR2D_AT_HD) != 0u) {
+            uint32_t entry;
+            memcpy(&entry, mem + mask + 1u + ((i->at & mask) >> 5) * 4u, 4);
+            entry ^= (entry & 0xfffffu) != 0u ? 1u : 0u;
+            memcpy(mem + mask + 1u + ((i->at & mask) >> 5) * 4u, &entry, 4);
+        }
+        break;
+    case CH_BLEND:
+        d[KD_BLEND] ^= 1u << rn(6) | 1u << (8u + rn(6));
+        break;
+    default:
+        break;
+    }
+}
+
+static int cells_changed(void)
+{
+    static uint64_t was[KHR2D_CELLS], now[KHR2D_CELLS];
+    uint32_t frames[CH_KINDS] = {0}, moved[CH_KINDS] = {0}, told[CH_KINDS] = {0}, l3d = 0u, hd = 0u;
+    HdCover hc;
+    ElCover cv;
+    int bad = 0;
+    memset(&hc, 0, sizeof(hc));
+    memset(&cv, 0, sizeof(cv));
+    for (int i = 0; i < 80 * CH_KINDS && !bad; ++i) {
+        const int kind = i % CH_KINDS, j = i / CH_KINDS;
+        const uint32_t scale = 1u + (uint32_t)(j % 2), W = 256u * scale;
+        const KhR2dInstance *inst;
+        uint8_t *a = malloc((size_t)W * 192u * scale * 4u), *b = malloc((size_t)W * 192u * scale * 4u);
+        Frame f;
+        int n = 0;
+        g_semi_mode = j % 5 == 1;
+        g_fold_mode = j % 5 == 2;
+        if (j % 4 == 0) {
+            make_frame(&f, j / 4 & 1);
+        } else if (j % 4 == 1) {
+            make_element_frame(&f, j / 4 & 1, &cv);
+        } else {
+            make_3d_behind_frame(&f, j % 4 == 3, &cv);
+        }
+        f.desc[KD_FLAGS] |= KDF_FINE;
+        if (j % 3 != 0) {
+            add_hd_tiles(&f, &hc);
+        }
+        g_semi_mode = g_fold_mode = 0;
+        if (j % 3 != 1) {
+            f.desc[KD_BLEND] = (rnd() & 0x3f3fu) | (1u + rn(3)) << 16;
+            f.desc[KD_COEF] = rn(17) | rn(17) << 8 | rn(17) << 16;
+        }
+        if (sig_frame(&f, scale, was, a, &inst, &n)) {
+            change_one(&f, kind, inst, n);
+            if (sig_frame(&f, scale, now, b, &inst, &n)) {
+                ++frames[kind];
+                l3d += f.l3d != NULL;
+                hd += f.hd != NULL;
+                for (uint32_t c = 0; c < KHR2D_CELLS && !bad; ++c) {
+                    const size_t x = (size_t)(c % KHR2D_CELLS_X) * 8u * scale, y = (size_t)(c / KHR2D_CELLS_X) * 8u * scale;
+                    int differs = 0;
+                    for (size_t row = 0; row < 8u * scale; ++row) {
+                        differs |= memcmp(a + ((y + row) * W + x) * 4u, b + ((y + row) * W + x) * 4u, 8u * scale * 4u) != 0;
+                    }
+                    moved[kind] += (uint32_t)differs;
+                    told[kind] += was[c] != now[c];
+                    if (differs && was[c] == now[c]) {
+                        printf("raster2d_test: PICDIRTY: %s changed cell %u's picture, its signature did not (frame %d, blend %x)\n",
+                               ch_name[kind], c, j, f.desc[KD_BLEND]);
+                        bad = 1;
+                    }
+                }
+            }
+        }
+        frame_free(&f);
+        free(a);
+        free(b);
+    }
+    for (int k = 0; k < CH_KINDS && !bad; ++k) {
+        printf("raster2d_test: PICDIRTY: %-22s %3u frames, %6u cells differ, %6u told\n", ch_name[k], frames[k], moved[k], told[k]);
+        if (frames[k] < 40u || (k != CH_NOTHING && moved[k] < 20u) || (k == CH_NOTHING && told[k] != 0u)) {
+            printf("raster2d_test: PICDIRTY: too little covered, or nothing changed and cells were told\n");
+            bad = 1;
+        }
+    }
+    if (!bad && (l3d < 200u || hd < 200u)) {
+        printf("raster2d_test: PICDIRTY: too few frames with a 3D (%u) or replaced tiles (%u)\n", l3d, hd);
+        bad = 1;
+    }
+    /* the quads over it: every cell a box touches, and none two cells away */
+    for (int i = 0; i < 20000 && !bad; ++i) {
+        const uint64_t key = 9u;
+        uint32_t q[9] = {0};
+        float v[4];
+        v[0] = (float)rn(3200) / 8.0f - 60.0f;
+        v[1] = (float)rn(2400) / 8.0f - 50.0f;
+        v[2] = v[0] + (float)rn(800) / 8.0f;
+        v[3] = v[1] + (float)rn(800) / 8.0f;
+        memcpy(q, v, sizeof(v));
+        memset(now, 0, sizeof(now));
+        khdays_r2d_quad_sigs(q, 1u, 9u, &key, 1u, now);
+        for (uint32_t c = 0; c < KHR2D_CELLS && !bad; ++c) {
+            const float x = (float)(c % KHR2D_CELLS_X * 8u), y = (float)(c / KHR2D_CELLS_X * 8u);
+            const int in = v[2] > x && v[0] < x + 8.0f && v[3] > y && v[1] < y + 8.0f;
+            const int near = v[2] > x - 9.0f && v[0] < x + 17.0f && v[3] > y - 9.0f && v[1] < y + 17.0f;
+            if ((in && now[c] == 0u) || (!near && now[c] != 0u)) {
+                printf("raster2d_test: PICDIRTY: a quad at %g,%g-%g,%g: cell %u wrong\n", v[0], v[1], v[2], v[3], c);
+                bad = 1;
+            }
+        }
+    }
+    return bad;
+}
+
 static int fuzz(uint32_t rounds)
 {
     static KhR2dInstance room[KHR2D_MAX_INSTANCES + 16u];
@@ -1656,6 +1911,7 @@ int main(void)
             bad = 1;
         }
     }
+    bad |= !bad && cells_changed();
     bad |= fuzz(150);
     printf("raster2d_test: %u frames (%u drawn, %u compared pixels, empty-frame draws %u), fell back: effect %u\n", t.frames,
            t.drawn, t.compared_px, alpha_zero, t.fell[KHR2D_FB_EFFECT]);

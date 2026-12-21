@@ -345,10 +345,24 @@ int khdays_switch_pic_quads_on(void)
     return setting == 2 ? (int)(lever_turn & 1u) : setting;
 }
 
+/* PICDIRTY: raster2d_cells = ab turns with lever_turn's bit 0 like pic_overlay above */
+static int khdays_switch_raster2d_cells_on(void)
+{
+    const int setting = khdays_switch_settings()->raster2d_cells;
+    return setting == 2 ? (int)(lever_turn & 1u) : setting;
+}
+
 /* PICOVERLAY: engine `e`'s ring of what each dispatched compose wrote (pic_overlay.h): the serial moves at every
  * compose and its entry names the DS rectangles written -- the whole screen unless the plan below knows better. A
  * reuse2d skip dispatches nothing and leaves the ring. */
 static KhdaysOvRing ring2d[2];
+/* PICDIRTY (raster2d_cells): the signatures of the cells each engine's image was last drawn from; ok 0: another path drew it last */
+static struct {
+    int ok;
+    uint64_t sig[KHR2D_CELLS];
+} cells_was[2];
+static uint32_t cells_told, cells_frames, cells_whole;
+static double cells_ms;
 const KhdaysOvRing *khdays_compose2d_nx_ring(int e)
 {
     return &ring2d[e & 1];
@@ -427,6 +441,7 @@ static uint64_t quad_sum[QUAD_KINDS];
 static double quads_drawn_sum, quads_kept_sum; /* hd_2d_quads: the quads drawn and elements kept a frame */
 static uint32_t quads_frames;
 static uint32_t quads_made[2], quads_kept[2]; /* this frame's, per engine (write_desc's) */
+static uint64_t quad_keys[2][4096]; /* PICDIRTY: each quad's picture and its fills, in the list's order (QUADS_MAX of them fit) */
 
 /* B2: the elements drawn into band images a frame, and each slot's range in the quads' list. The
  * rectangles are kept between the frames an engine actually composes (the draws run only then, the
@@ -903,6 +918,64 @@ static struct {
     uint32_t band_head[BAND_HEAD];
 } made[2];
 static uint8_t built[DESC_ROOM];
+_Static_assert(QUADS_MAX <= 4096u, "quad_keys holds every quad");
+static uint32_t quad_copy[2][QUADS_MAX * QUAD_WORDS], quad_copy_n[2]; /* PICDIRTY: the quads each engine's image is drawn with (`built' is the next engine's) */
+
+/* PICDIRTY: engine e's frame was just drawn by raster2d: which 8x8 cells differ from the image before, told to the picture's ring. Every
+ * input is the package's (the pages, the maps, the 3D's layer) or the description kept in made[e]: the same bytes the GPU was given. */
+static void cells_tell(const KhdaysFramePackage *p, int e, int text_n)
+{
+    static uint64_t sig[KHR2D_CELLS];
+    const int b = e != 0;
+    const uint64_t from = armGetSystemTick();
+    const uint32_t *desc = (const uint32_t *)(const void *)made[e].desc;
+    KhR2dCellInput in;
+    uint32_t cells[24] = {0}, told = 0u;
+    uint64_t common = (uint64_t)(uint32_t)text_n;
+    memset(&in, 0, sizeof(in));
+    in.desc = desc;
+    in.bg = p->mem2d + (size_t)area[b ? BBG : ABG].first * PAGE;
+    in.obj = p->mem2d + (size_t)area[b ? BOBJ : AOBJ].first * PAGE;
+    in.bgext = p->mem2d + (size_t)area[b ? BBGEXT : ABGEXT].first * PAGE;
+    in.objext = p->mem2d + (size_t)area[b ? BOBJEXT : AOBJEXT].first * PAGE;
+    in.bg_map = p->hd2d + (size_t)area[b ? BBG : ABG].first * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    in.obj_map = p->hd2d + (size_t)area[b ? BOBJ : AOBJ].first * KHDAYS_FRAME_HD2D_PAGE_WORDS;
+    if (khdays_hd_nx_block() != NULL) {
+        in.hd = (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block());
+        in.hd_words = dkMemBlockGetSize(khdays_hd_nx_block()) / 4u;
+    }
+    in.l3d = e == 0 ? (const uint32_t *)(const void *)p->layer3d : NULL;
+    in.fills = khdays_hd_nx_fills;
+    if (!khdays_raster2d_cells(e, &in, sig)) {
+        cells_was[e].ok = 0;
+        return;
+    }
+    if (quad_copy_n[e] != 0u) { /* the quads drawn over it read the layers' palette and its extended ones */
+        for (uint32_t k = 0; k < 128u; ++k) {
+            common = (common ^ desc[KHDAYS_DESC_WORDS + k]) * 1099511628211ull;
+        }
+        for (int k = 0; k < area[b ? BBGEXT : ABGEXT].pages; ++k) {
+            common = (common ^ p->mem2d_version[area[b ? BBGEXT : ABGEXT].first + k]) * 1099511628211ull;
+        }
+        khdays_r2d_quad_sigs(quad_copy[e], quad_copy_n[e], QUAD_WORDS, quad_keys[e], common, sig);
+    }
+    if (cells_was[e].ok) {
+        for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+            if (sig[c] != cells_was[e].sig[c]) {
+                cells[c / 32u] |= 1u << (c % 32u);
+                ++told;
+            }
+        }
+        khdays_ov_ring_cells(&ring2d[e], cells);
+        cells_told += told;
+        ++cells_frames;
+    } else {
+        ++cells_whole;
+    }
+    memcpy(cells_was[e].sig, sig, sizeof(sig));
+    cells_was[e].ok = 1;
+    cells_ms += (double)armTicksToNs(armGetSystemTick() - from) / 1e6;
+}
 static uint8_t layer3d_made[SCREEN_BYTES];
 static int layer3d_valid;
 static int whole_wanted; /* khdays_compose2d_nx_whole_a: the composition shows the lower screen whole (lower_whole) */
@@ -1401,7 +1474,7 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
         }
     }
     if (count != 0) {
-        static uint32_t order[1024], quad_rec[QUADS_MAX][QUAD_WORDS];
+        static uint32_t order[1024], quad_rec[QUADS_MAX][QUAD_WORDS], quad_id[QUADS_MAX];
         static uint64_t order_key[1024];
         uint32_t *records = (uint32_t *)(out + n);
         uint32_t left_words[KE_LEFT_CELL_WORDS];
@@ -1517,6 +1590,7 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
                     const float right = ex + ew, bottom = ey + eh;
                     const float fw = (float)r[KE_IW] / ew, fh = (float)r[KE_IH] / eh;
                     uint32_t *const qw = quad_rec[quad_n];
+                    quad_id[quad_n] = r[KE_IMAGE];
                     memcpy(qw + 0, &ex, 4);
                     memcpy(qw + 1, &ey, 4);
                     memcpy(qw + 2, &right, 4);
@@ -1583,6 +1657,7 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
                 /* the lowest first: the draws are plain src-over, so the later records and the lower
                  * slots must blend under the earlier ones, as kd_element_layer stacks them */
                 memcpy(q + QUAD_HEAD + k * QUAD_WORDS, quad_rec[quad_n - 1u - k], QUAD_WORDS * 4u);
+                quad_keys[e][k] = (uint64_t)quad_id[quad_n - 1u - k] << 32 | khdays_hd_nx_fills(quad_id[quad_n - 1u - k]);
                 ++at;
             }
             quads_made[e] = quad_n;
@@ -3148,6 +3223,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                 b_win_prev_n = b_win_n;
                 memcpy(b_win_prev, b_win, b_win_n * sizeof(b_win[0]));
             }
+            quad_copy_n[e] = quads_made[e];
+            memcpy(quad_copy[e], (const uint32_t *)built + QUAD_AT + QUAD_HEAD, (size_t)quads_made[e] * QUAD_WORDS * 4u);
             memcpy(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u);
             memcpy(fixed + AT_DESC + (size_t)e * DESC_ROOM, built, desc_bytes[e]);
             if (quads_any) {
@@ -3572,6 +3649,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
          * The engine is then marked as another path's (gl_done: no compose, no dirty-rectangle or slice bookkeeping for
          * it) and its pre image stale (a later whole compose's verdicts must not keep dots of an image that moved). An
          * engine with bands, the probe and the dump keep the compose; the quads, hd_2d_text and the slices coexist. */
+        int told_cells[2] = {0, 0};
         r2d_drawn_submit = 0u;
         r2d_label = raster2d_on();
         if (r2d_label && probe_kind() == 0u && nx.dump == NULL) {
@@ -3618,11 +3696,26 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                         gl_done[e] = 1;
                         pre_stale[e] = 1;
                         ++r2d_drawn_submit;
+                        if (khdays_switch_raster2d_cells_on() && !(e == 1 && b_win_ok)) {
+                            cells_tell(p, e, text ? text_n : 0);
+                            told_cells[e] = 1;
+                        }
                     }
                 }
             }
         }
         {
+            for (int e = 0; e < 2; ++e) { /* PICDIRTY: drawn another way: what its cells were made from is not kept */
+                if ((dispatch & (1u << e)) != 0u && !told_cells[e]) {
+                    cells_was[e].ok = 0;
+                }
+            }
+            if (cells_frames + cells_whole >= 300u) {
+                log_present("raster2d_cells: %u engine frames, %.0f of 768 cells changed each, %u more whole; %.2f ms of CPU each", cells_frames,
+                            cells_frames != 0u ? (double)cells_told / cells_frames : 0.0, cells_whole, cells_ms / (cells_frames + cells_whole));
+                cells_told = cells_frames = cells_whole = 0u;
+                cells_ms = 0.0;
+            }
             /* the fault map's other half (17 Dec, the shop's page fault): when the raster's engines change */
             static unsigned last_mask, lines, composes;
             const unsigned mask = (unsigned)r2_done[0] | (unsigned)r2_done[1] << 1;
@@ -5312,6 +5405,7 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                 khdays_switch_settings()->pic_full_fast == 2 || /* and for PICFULL's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_full_fast == 3 || /* and for its probe's (PICPROBE) */
                 khdays_switch_settings()->pic_overlay == 2 || /* and for PICOVERLAY's (the ab-lever lesson) */
+                khdays_switch_settings()->raster2d_cells == 2 || /* and for PICDIRTY's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr3d == 2 ||       /* and for FSR3D's (the ab-lever lesson) */
                 khdays_switch_settings()->fsr_mask == 2 ||    /* and for FSRMASK's (the ab-lever lesson) */
                 khdays_switch_settings()->pic_piece_lean == 2 || /* and for PICPIECE's (the ab-lever lesson) */

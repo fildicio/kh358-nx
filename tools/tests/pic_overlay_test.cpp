@@ -241,7 +241,18 @@ static void compose_of(uint e, int x0, int y0, int w, int h)
         r.y0 = y0 & ~7;
         r.x1 = (x0 + w + 7) & ~7;
         r.y1 = (y0 + h + 7) & ~7;
-        khdays_ov_ring_refine(&ring_now[e], &r, 1);
+        static unsigned turn;
+        if (++turn % 2u != 0u) {
+            khdays_ov_ring_refine(&ring_now[e], &r, 1);
+        } else { /* PICDIRTY: the same place as cells */
+            uint32_t cells[24] = {0};
+            for (int y = r.y0 < 0 ? 0 : r.y0; y < r.y1 && y < 192; ++y) {
+                for (int x = r.x0 < 0 ? 0 : r.x0; x < r.x1 && x < 256; ++x) {
+                    cells[y / 8] |= 1u << (x / 8);
+                }
+            }
+            khdays_ov_ring_cells(&ring_now[e], cells);
+        }
     }
 }
 

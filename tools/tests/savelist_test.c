@@ -313,8 +313,16 @@ int khdays_mod_installed(int mod)
     return mod == KHDAYS_MOD_MENU_OVERHAUL ? overhaul : 0;
 }
 
+int khdays_mods_started_count(void)
+{
+    return 1;
+}
+
+static int find_calls; /* khdays_mods_find asks, all paths */
+
 int khdays_mods_find(const char *relative, char *path, int size)
 {
+    ++find_calls;
     if (!mod_file || strncmp(relative, "layouts/save/", 13) != 0) {
         return 0;
     }
@@ -870,12 +878,15 @@ static void test_guard(void)
     scenario("guard");
     setting_on = 0;
     mod_file = 1;
+    khdays_savelist_available_forget();
     CHECK(khdays_savelist_available(1) == 0); /* off: the guard stays, byte-identical today */
     setting_on = 1;
     CHECK(khdays_savelist_available(1) == 1); /* on: the port's list is available */
     mod_file = 0;
+    khdays_savelist_available_forget(); /* the mods attached again */
     CHECK(khdays_savelist_available(1) == 0); /* no pieces: never the invisible cursor again */
     mod_file = 1;
+    khdays_savelist_available_forget();
     CHECK(khdays_savelist_available(0) == 0); /* no language: no list */
     CHECK(khdays_savelist_available(6) == 0);
     CHECK(khdays_savelist_available(2) == 1); /* fr's own pieces */
@@ -966,15 +977,33 @@ static void test_title_cannot(void)
     title_menu();
     frame(0);              /* the title's own menu */
     mod_file = 0;          /* layouts/save/en/save.txt not found: the port's list cannot take it */
+    khdays_savelist_available_forget();
     draw_each = 1;
     press(KHDAYS_KEY_A);   /* the game opens its list */
     frame(0);
     mod_file = 1;          /* the pieces found */
+    khdays_savelist_available_forget();
     frame(0);              /* the page draws */
     frame(0);
     draw_each = 0;
     same("played:-1 view:1 draw:game page:0 hand:a draw:cover draw:cover draw:cover cur:0 draw:page draw:page",
          "the cover holds while the port's list cannot take the picture, never the game's list");
+}
+
+/* the mods lookup is asked once per language, never per frame (it may list the SD folder) */
+static void test_available_once(void)
+{
+    scenario("available once");
+    setting_on = 1;
+    mod_file = 1;
+    khdays_savelist_available_forget();
+    find_calls = 0;
+    for (int i = 0; i < 500; ++i) {
+        (void)khdays_savelist_available(1);
+        (void)khdays_savelist_buttons(0);
+        khdays_savelist_frame_done();
+    }
+    CHECK(find_calls <= 1);
 }
 
 int main(void)
@@ -999,6 +1028,7 @@ int main(void)
     test_title_close();
     test_title_cover();
     test_title_cannot();
+    test_available_once();
     if (failures != 0) {
         fprintf(stderr, "savelist_test: %d FAILURES\n", failures);
         return 1;

@@ -12,6 +12,7 @@
 #include "../core/session_log.h"
 #include "../core/game_memory.h"
 #include "../mods/installed.h"
+#include "../mods/list.h"
 #include "../missions/missions.h"
 
 #include "khdays_ds_symbols.h"
@@ -226,6 +227,8 @@ static int language(void)
     return khdays_language_wanted() != 0 ? khdays_language_wanted() : GetLanguage();
 }
 
+static int answered[6], answer[6]; /* khdays_savelist_available's kept answers, by language */
+
 int khdays_savelist_available(int lang)
 {
     static const char *const codes[] = {"", "en", "fr", "de", "it", "es"};
@@ -243,8 +246,28 @@ int khdays_savelist_available(int lang)
         return 0;
     }
 #endif
+    /* Asked once per language, then remembered: the pad sample and the frame edge ask every frame, and
+     * a mods lookup can be an SD folder listing (an IPC call) -- on the game's thread that stalled the
+     * input while the mods' index walked the card. A "no" is kept only once the mods are set (their
+     * list is fixed at the start); khdays_savelist_available_forget drops the answers. */
+#ifdef ONCE_SABOTAGE
+    answered[lang] = 0; /* the lookup every frame back (tools/tests) */
+#endif
+    if (answered[lang]) {
+        return answer[lang];
+    }
     snprintf(relative, sizeof(relative), "layouts/save/%s/save.txt", codes[lang]);
-    return khdays_mods_find(relative, path, (int)sizeof(path));
+    const int found = khdays_mods_find(relative, path, (int)sizeof(path));
+    if (found || khdays_mods_started_count() > 0) {
+        answer[lang] = found;
+        answered[lang] = 1;
+    }
+    return found;
+}
+
+void khdays_savelist_available_forget(void)
+{
+    memset(answered, 0, sizeof(answered));
 }
 
 /* Milliseconds since the title's Load was chosen (its menu's A; 0 when not seen): the clock the

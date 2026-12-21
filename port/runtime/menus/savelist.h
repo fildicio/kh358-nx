@@ -63,6 +63,8 @@ void khdays_savelist_frame_done(void);
 /* Whether the list's pieces are there for `language` (1-5): a mod's
  * layouts/save/<lang>/save.txt. */
 int khdays_savelist_available(int language);
+/* drops the kept answers (the mods were attached again; the host test flips its files) */
+void khdays_savelist_available_forget(void);
 
 /* Whether the title's load list is the port's page to draw whole (the save page's load look,
  * overhaul_camp_screen.c's load_page_draw): 1 only while the state machine holds that list and

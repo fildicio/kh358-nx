@@ -1339,8 +1339,10 @@ std::string switch_mods_find(const char *relative)
         }
     }
     /* kept once the index is whole: before, a folder listed alone is as good, so this is too */
-    std::lock_guard<std::mutex> lock(mods_lock);
-    mods_known.emplace(relative, text);
+    if (!text.empty() || khdays_mods_started_count() > 0) {
+        std::lock_guard<std::mutex> lock(mods_lock);
+        mods_known.emplace(relative, text);
+    }
     return text;
 }
 

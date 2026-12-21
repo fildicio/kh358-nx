@@ -12,6 +12,7 @@ void log_present(const char *format, ...);
 static volatile LONG on = -1;
 static LONGLONG frequency;
 static volatile LONGLONG ticks[KHDAYS_PHASE_COUNT]; /* the counter's ticks spent in each, since the last report */
+static volatile LONGLONG total[KHDAYS_PHASE_COUNT]; /* the same since the start (khdays_phases_since) */
 static volatile LONGLONG runs[KHDAYS_PHASE_COUNT];
 
 static const char *const names[KHDAYS_PHASE_COUNT] = {
@@ -53,6 +54,7 @@ void khdays_phase_end(KhdaysPhase phase, unsigned long long started)
     }
     QueryPerformanceCounter(&now);
     InterlockedAdd64(&ticks[phase], now.QuadPart - (LONGLONG)started);
+    InterlockedAdd64(&total[phase], now.QuadPart - (LONGLONG)started);
     InterlockedIncrement64(&runs[phase]);
 }
 
@@ -69,6 +71,38 @@ void khdays_phase_more(KhdaysPhase phase, unsigned long long started)
     }
     QueryPerformanceCounter(&now);
     InterlockedAdd64(&ticks[phase], now.QuadPart - (LONGLONG)started);
+    InterlockedAdd64(&total[phase], now.QuadPart - (LONGLONG)started);
+}
+
+void khdays_phases_since(char *line, int size)
+{
+    static LONGLONG before[KHDAYS_PHASE_COUNT];
+    double ms[KHDAYS_PHASE_COUNT];
+    int at = 0;
+    if (line != NULL && size > 0) {
+        line[0] = '\0';
+    }
+    if (!khdays_phases_on() || frequency <= 0) {
+        return;
+    }
+    for (int p = 0; p < KHDAYS_PHASE_COUNT; ++p) {
+        const LONGLONG t = InterlockedAdd64(&total[p], 0);
+        ms[p] = (double)(t - before[p]) * 1000.0 / (double)frequency;
+        before[p] = t;
+    }
+    for (int n = 0; line != NULL && n < 6; ++n) {
+        int most = 0;
+        for (int p = 1; p < KHDAYS_PHASE_COUNT; ++p) {
+            if (ms[p] > ms[most]) {
+                most = p;
+            }
+        }
+        if (ms[most] < 1.0 || at >= size - 32) {
+            break;
+        }
+        at += snprintf(line + at, (size_t)(size - at), "%s%s %.1f", at ? ", " : "", names[most], ms[most]);
+        ms[most] = 0.0;
+    }
 }
 
 void khdays_phases_second(void)

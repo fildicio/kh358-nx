@@ -348,6 +348,7 @@ static u64 wait_end, busy, waited, waits, report_at, longest;
  * spans that ended since the last report. The pieces are measured in ticks (armGetSystemTick) and
  * scaled per span onto the cycles `waited' counts, so a held clock (room_wait) skews neither. */
 static double waits_ms[KHDAYS_WAITS_COUNT];                 /* by cause, since the last report */
+static double waits_all[KHDAYS_WAITS_COUNT];                /* the same since the start (late_frame) */
 static unsigned long long waits_n[KHDAYS_WAITS_COUNT];
 static double waits_max[KHDAYS_WAITS_COUNT];                /* the longest halt each cause ended, per report */
 static u64 waits_ticks_[KHDAYS_WAITS_COUNT], waits_piece_n[KHDAYS_WAITS_COUNT]; /* the open halt's pieces */
@@ -453,6 +454,7 @@ static void waits_span_halt(u64 span_cycles, KhdaysWaitCause cause)
     int c;
     for (c = 0; c < KHDAYS_WAITS_COUNT; ++c) {
         waits_ms[c] += (double)waits_ticks_[c] * per_tick;
+        waits_all[c] += (double)waits_ticks_[c] * per_tick;
         waits_n[c] += waits_piece_n[c];
     }
     /* What the halt waited for: the span less every piece its loop body spent (in ticks). */
@@ -460,6 +462,7 @@ static void waits_span_halt(u64 span_cycles, KhdaysWaitCause cause)
         u64 rest = span_ticks > waits_children ? span_ticks - waits_children : 0;
         const double rest_ms = (double)rest * per_tick;
         waits_ms[cause] += rest_ms;
+        waits_all[cause] += rest_ms;
         if (rest_ms > waits_max[cause]) {
             waits_max[cause] = rest_ms;
         }
@@ -671,6 +674,50 @@ static double stall_part_ms(int part)
 
 #ifdef KHDAYS_SWITCH
 static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
+
+/* The late frames of play, one `late:' line each (400 a run): a frame of the game's (a pad sample to the next) that took 45 to 400 ms where
+ * two VBlanks are its pace -- what its thread ran (its longest run without a wait), what it waited for, and the phases in it. Longer ones are
+ * loads, the `stall:' lines'. Called as a wait begins, `ran' the cycles since the last one. */
+static void late_frame(u64 now, u64 ran)
+{
+    static const char *const names[KHDAYS_WAITS_COUNT] = {
+        "pace", "movie", "arm7", "card", "gx fifo", "picture", "split", "cloth", "skin lock", "movie open", "other",
+    };
+    static double before[KHDAYS_WAITS_COUNT];
+    static u64 began, sum, most;
+    static u32 frame, runs, said;
+    const u32 game = khdays_input_game_frames();
+    sum += ran;
+    most = ran > most ? ran : most;
+    ++runs;
+    if (game == frame) {
+        return;
+    }
+    const double ms = (double)(now - began) * 1000.0 / KHDAYS_CLOCK_HZ;
+    const int late = began != 0 && ms > 45.0 && ms < 400.0 && said < 400u;
+    char phases[200], waits_line[200];
+    int at = 0;
+    khdays_phases_since(late ? phases : NULL, (int)sizeof(phases));
+    waits_line[0] = '\0';
+    for (int c = 0; c < KHDAYS_WAITS_COUNT; ++c) {
+        const double w = waits_all[c] - before[c];
+        before[c] = waits_all[c];
+        if (late && w >= 0.5 && at < (int)sizeof(waits_line) - 32) {
+            at += snprintf(waits_line + at, sizeof(waits_line) - (size_t)at, "%s%s %.1f", at ? ", " : "", names[c], w);
+        }
+    }
+    if (late) {
+        ++said;
+        log_present("late: frame %u, scene %u, %.1f ms (%u frames): ran %.1f in %u runs (longest %.1f); waited %s", game,
+                    *(const volatile u32 *)KHDAYS_W(0x0204bdb0), ms, game - frame, (double)sum * 1000.0 / KHDAYS_CLOCK_HZ, runs,
+                    (double)most * 1000.0 / KHDAYS_CLOCK_HZ, waits_line);
+        log_present("late: %u's phases (ms): %s", game, phases);
+    }
+    frame = game;
+    began = now;
+    sum = most = 0;
+    runs = 0;
+}
 #endif
 
 static void wait_for_interrupt(int (*stop)(void))
@@ -678,7 +725,9 @@ static void wait_for_interrupt(int (*stop)(void))
     static u64 log_wait_end;
     const u64 enter = khdays_clock_cycles();
 #ifdef KHDAYS_SWITCH
+    static u64 ran_from; /* log_wait_end, and the waits another thread ended (`stop') too */
     __atomic_store_n(&game_busy_since, 0ull, __ATOMIC_RELEASE);
+    late_frame(enter, ran_from != 0 ? enter - ran_from : 0u);
 #endif
     profile_wait(enter);
     if (profile) {
@@ -733,12 +782,16 @@ static void wait_for_interrupt(int (*stop)(void))
             log_wait_end = khdays_clock_cycles();
 #ifdef KHDAYS_SWITCH
             __atomic_store_n(&game_busy_since, log_wait_end, __ATOMIC_RELEASE);
+            ran_from = log_wait_end;
 #endif
             khdays_irq_deliver();
             return;
         }
         if (stop != NULL && stop()) {
             waits_span_close(); /* not `wait:' waiting: the waited above counts only the halts */
+#ifdef KHDAYS_SWITCH
+            ran_from = khdays_clock_cycles();
+#endif
             return;
         }
         khdays_clock_sleep_until_or_woken(next_event());
@@ -902,11 +955,13 @@ double khdays_events_game_busy_ms(void)
 
 /* The hitch sampler, the window's thread's each loop: the game's thread over 30 ms in a frame without a wait (its
  * frames take ~20) is paused where it stands and that printed as a stall's sample (scripts/decode-stall.py names
- * it), up to four times 10 ms apart in one long frame, 120 a run. */
+ * it), up to four times 10 ms apart in one long frame. Eight in hand and one more every two seconds, 400 a run: a
+ * load takes its eight, and the late frames of play after it still have theirs. */
 int khdays_events_hitch(void)
 {
     static u64 hitch, last_at, profiled_at;
-    static unsigned in_hitch, taken, profiled;
+    static u64 filled_at;
+    static unsigned in_hitch, taken, profiled, in_hand = 8u;
     const u64 since = __atomic_load_n(&game_busy_since, __ATOMIC_ACQUIRE);
     const char *why = "hitch";
     u64 now;
@@ -918,7 +973,14 @@ int khdays_events_hitch(void)
     if (now < since) {
         return 0;
     }
-    if (now - since < KHDAYS_CLOCK_HZ / 33u || taken >= 120u) {
+    if (filled_at == 0) {
+        filled_at = now;
+    }
+    while (now - filled_at >= 2ull * KHDAYS_CLOCK_HZ) {
+        filled_at += 2ull * KHDAYS_CLOCK_HZ;
+        in_hand += in_hand < 8u ? 1u : 0u;
+    }
+    if (now - since < KHDAYS_CLOCK_HZ / 33u || taken >= 400u || in_hand == 0u) {
         /* the profile: the game's busy thread taken every tenth of a second, whatever it does (the
          * functions a frame's time goes to, counted over the run) */
         if (profiled >= 300u || now - profiled_at < KHDAYS_CLOCK_HZ / 10u) {
@@ -945,6 +1007,7 @@ int khdays_events_hitch(void)
         return 0;
     }
     ++taken;
+    --in_hand;
 said:
     have = __atomic_load_n(&khdays_stall_have, __ATOMIC_ACQUIRE);
     log_present("%s: %.0f ms into the game's frame", why, (double)(now - since) * 1000.0 / KHDAYS_CLOCK_HZ);

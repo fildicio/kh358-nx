@@ -56,6 +56,9 @@ void khdays_phase_end(KhdaysPhase phase, unsigned long long started);
 void khdays_phase_more(KhdaysPhase phase, unsigned long long started);
 /* Writes each phase's milliseconds and runs since the last call, and starts again (events.c, each second). */
 void khdays_phases_second(void);
+/* The phases over 1 ms since the last call, longest first (at most six): "skin 3.1, capture 5.0" (events.c's `late:' line, the game's thread's
+ * alone; the once a second report is apart). Whether or not they are wanted, the count starts again. */
+void khdays_phases_since(char *line, int size);
 /* Milliseconds in a span of the counter khdays_phase_start reads. */
 double khdays_phase_ms(unsigned long long ticks);
 

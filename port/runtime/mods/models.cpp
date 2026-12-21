@@ -1558,6 +1558,7 @@ void draw(Model &m)
     if (khdays_host_gpu_skinning() != 0)
         gpu_gate_draw(); // the tally's clock: its two lines every 300 model draws
     for (const Mesh &mesh : m.meshes) {
+        const unsigned long long head_at = khdays_phase_start();
         if (mesh.shadow_sprite && khdays_shadow_has_sprite()) {
             ++skipped_sprite;
             continue;
@@ -1584,6 +1585,7 @@ void draw(Model &m)
             attr = (attr & ~(31u << 16)) | (31u << 16);
         // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's
         // pieces behind and beside the camera)
+        khdays_phase_end(KHDAYS_PHASE_SK_HEAD, head_at);
         if (cull && (mesh.boxed || planes_on != nullptr)) {
             const unsigned long long cull_at = khdays_phase_start();
             const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
@@ -1598,6 +1600,7 @@ void draw(Model &m)
                 continue;
             }
         }
+        const unsigned long long prep_at = khdays_phase_start();
         // grown only: a resize down then up again zero-filled the new part for every piece (a room's hundreds a
         // frame); every slot read is one this piece's own pass writes first (indices < its vertex count)
         if (clip.size() < mesh.vertices.size())
@@ -1646,6 +1649,7 @@ void draw(Model &m)
         const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
         // gpu_skin_guard: an opaque mesh in front of the camera within the guard band goes whole
         const bool guard = gpu_mode == 1 && khdays_host_gpu_skin_guard() != 0 && !keys_needed;
+        khdays_phase_end(KHDAYS_PHASE_SK_PREP, prep_at);
         const unsigned long long safe_at = khdays_phase_start(); // sk safe: this test, the cells and the request
         const bool safe =
             has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard);

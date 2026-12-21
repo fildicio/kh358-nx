@@ -1419,8 +1419,13 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         const uint8_t opaque_reference = (uint8_t)(shadows ? id : 0u);
         /* a mod blend layer blends over what lies under it (the blend is on for every draw): hd_layer_bias draws it
          * nearer, and gpu_front_to_back must never move it ahead of the floor it fades into (KEY_BLENDS) */
-        const int blends = z && depth_test == DEPTH_LESS && (layer_bias || front_to_back) && !skinned &&
-                           blend_layer(list, p, alpha);
+        /* a GPU-skinned record has no corners here (its rows are the kernel's): its translucent mark stands for the
+         * corners' test -- a KH2 room's blend layers (the Back Alley's floor decals) are skinned, and z-fought the
+         * floor under them without the bias */
+        const int blends = z && depth_test == DEPTH_LESS && (layer_bias || front_to_back) &&
+                           (skinned ? (p->flags & KHDAYS_G3D_MOD) != 0 && (p->flags & KHDAYS_G3D_EFFECT) == 0 &&
+                                          p->translucent != 0
+                                    : blend_layer(list, p, alpha));
         const int layer = blends ? (layer_bias ? KEY_LAYER : 0) | KEY_BLENDS : 0;
         /* hd_hw_tex: the picture's image (its handle in the table the vertex shader reads), else KEY_HD's software
          * read draws the polygon */

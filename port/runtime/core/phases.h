@@ -51,6 +51,8 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_SK_CULL,       /* of skin: a piece's box tests (left out wholly past a side) */
     KHDAYS_PHASE_SK_SAFE,       /* of skin: its safe-box test and the GPU request (lights, viewport, palette) */
     KHDAYS_PHASE_SK_REST,       /* of skin: the CPU's whole-model work after the pieces (the loop's tail) */
+    KHDAYS_PHASE_SK_HEAD,       /* of skin: a piece's first checks, its picture and scroll (before the box test) */
+    KHDAYS_PHASE_SK_PREP,       /* of skin: after the box test, before the safe-box test (buffers, light, gates) */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

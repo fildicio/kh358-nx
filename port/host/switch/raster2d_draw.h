@@ -145,9 +145,32 @@ enum KhR2dReason {
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image BC-packed or past the HD buffer */
     KHR2D_FB_BOUNDS,   /* the memory, the records or the instance room is too small for what the frame names */
+    KHR2D_FB_SCREEN,   /* a screen the compose keeps (raster2d_skip_screens): the Moogle shop, the mission lists */
     KHR2D_FB_KINDS
 };
-_Static_assert(KHR2D_FB_KINDS == 7u, "the 300-frame log line prints seven reasons");
+_Static_assert(KHR2D_FB_KINDS == 8u, "the 300-frame log line prints eight reasons");
+
+/* Screens the old compose draws (hardware: the raster faults the GPU in the Moogle shop and leaves text fragments in the
+ * mission lists). ov026 the Moogle shop; ov025 the story's camp menu with its Holo-Missions list (RUNTIME_MAP.md:2740);
+ * ov008 Mission Mode's camp, whose screen 1 is the mission list (RUNTIME_MAP.md:4195). */
+#define KHR2D_SKIP_OVERLAYS {26, 25, 8}
+/* Whether the raster refuses every engine now: `on` (the setting) and one of the overlays loaded (loaded(id) != 0). */
+static inline int khdays_r2d_screen_refused(int on, int (*loaded)(int))
+{
+    static const int ids[] = KHR2D_SKIP_OVERLAYS;
+#ifdef KH_R2S_SABOTAGE
+    on = 0;
+#endif
+    if (!on) {
+        return 0;
+    }
+    for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
+        if (loaded(ids[i])) {
+            return 1;
+        }
+    }
+    return 0;
+}
 extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 
 /* The "engine" reason's causes, one bit each (step 5's census: which of them the real frames hit). */

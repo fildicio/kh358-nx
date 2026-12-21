@@ -14,6 +14,9 @@
 #include <switch.h>
 
 #include "raster2d_deko3d.h"
+#include "include/switch_sys.h"
+
+int khdays_overlay_loaded(int id);
 #include "../../gfx/frame.h"
 
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
@@ -87,6 +90,10 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     int n, l3d_ok;
 
     if (r2d.state < 0 || (engine != 0 && engine != 1) || scale < 1u || scale > 4u) {
+        return 0;
+    }
+    if (khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens, khdays_overlay_loaded)) {
+        ++r2d.fell[KHR2D_FB_SCREEN]; /* the compose draws this screen: the refuse path, as any other reason */
         return 0;
     }
     if (r2d.state == 0) {

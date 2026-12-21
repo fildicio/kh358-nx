@@ -595,6 +595,8 @@ typedef struct {
     int screens_join;     /* screens_join (screens_deko3d.cpp release_place): 1: a freed HD-screen picture's room joins its
                              neighbours and the block's end is taken back (the 20 Dec memory fix); 0 (default, the old
                              way): freed places kept one by one -- 20 Dec hardware: black menu panels with the fix on */
+    int raster2d_skip_screens; /* raster2d_skip_screens: 1 (default) the raster draws nothing while the Moogle shop (ov026) or a
+                             mission list (ov025, ov008) is loaded: the compose draws them (raster2d_draw.h); 0 raster2d everywhere */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

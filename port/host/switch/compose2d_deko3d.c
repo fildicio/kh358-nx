@@ -5404,11 +5404,11 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                     fell_all += fell[k];
                 }
                 log_present("raster2d: %s, %u engine frames drawn, %u fell back (%s %u, %s %u, %s %u, %s %u, %s %u, %s %u, "
-                            "%s %u, compose state %u), 2D GPU ms each: drawn %.2f (%u submits), composed %.2f (%u submits)",
+                            "%s %u, %s %u, compose state %u), 2D GPU ms each: drawn %.2f (%u submits), composed %.2f (%u submits)",
                             r2d_label ? "on" : "off", drawn, fell_all + r2d_state_fell, khdays_r2d_reason_name[0], fell[0],
                             khdays_r2d_reason_name[1], fell[1], khdays_r2d_reason_name[2], fell[2],
                             khdays_r2d_reason_name[3], fell[3], khdays_r2d_reason_name[4], fell[4],
-                            khdays_r2d_reason_name[5], fell[5], khdays_r2d_reason_name[6], fell[6], r2d_state_fell,
+                            khdays_r2d_reason_name[5], fell[5], khdays_r2d_reason_name[6], fell[6], khdays_r2d_reason_name[7], fell[7], r2d_state_fell,
                             r2d_n[1] != 0u ? r2d_ms[1] / (double)r2d_n[1] : 0.0, r2d_n[1],
                             r2d_n[0] != 0u ? r2d_ms[0] / (double)r2d_n[0] : 0.0, r2d_n[0]);
                 r2d_state_fell = 0u;

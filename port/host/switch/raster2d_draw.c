@@ -7,7 +7,7 @@
 
 #include "../../gfx/frame.h"
 
-const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS] = {"engine", "elements", "effect", "layer", "sprite", "hd", "bounds"};
+const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS] = {"engine", "elements", "effect", "layer", "sprite", "hd", "bounds", "screen"};
 
 #define FAIL(r) (-((int)(r) + 1))
 #define R2D_PARAM_WALK (1u << 25) /* params[20]: blend_tail runs for the first thing that shows */

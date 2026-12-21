@@ -14,6 +14,8 @@
 
 void log_present(const char *format, ...);
 int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+int khdays_switch_seq_worker_core(void);            /* profile_switch.c: settings.ini seq_worker_core */
+int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c */
 
 #include "../../gfx/sequence_image.h"
 #include "../../runtime/mods/textures.h"
@@ -493,7 +495,7 @@ static void helper_wait(void)
     pthread_mutex_unlock(&helper_lock);
 }
 
-/* seq_async: a worker on core 2 draws each changed picture into its own pixels; the window thread copies the
+/* seq_async: a worker on core 3 (seq_worker_core) draws each changed picture into its own pixels; the window thread copies the
  * finished ones into their outputs at the next frame's start, so no frame waits for a drawing (the HUD shows a
  * change a frame or two late). It copies the faces it reads under their locks first, so the game's thread,
  * which writes them (ui/elements.c), never waits for a whole drawing either. */
@@ -750,7 +752,13 @@ static void draw_job(Job *j)
 static void *worker_main(void *unused)
 {
     (void)unused;
-    khdays_switch_sys_pin(2, "the HUD's worker");
+    /* seq_worker_core: core 3 (default), the 4th, idle but for loads (imports, video, first texture reads: all
+     * above this worker, so a load still goes first); 2 shares the sound and the compose helper as before */
+    if (khdays_switch_seq_worker_core() == 2) {
+        khdays_switch_sys_pin(2, "the HUD's worker");
+    } else {
+        khdays_switch_sys_pin_spare(2, "the HUD's worker"); /* hbmenu's NRO has no core 3: core 2 there */
+    }
     /* 0x3b, the lowest an application may take (lower is refused): the game's tasks, the compose helper and
      * the sound sit above it, and its drawing yields between rows to its equals (draw_rows) */
     for (;;) {

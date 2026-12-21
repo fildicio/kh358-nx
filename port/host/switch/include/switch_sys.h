@@ -618,6 +618,7 @@ typedef struct {
     int hd_load_late; /* hd_load_late (runtime/mods/textures.c): 1 (default) a 3D HD texture first shown is read on core 3; 0 inside the frame */
     int hd_ahead; /* hd_ahead (runtime/mods/models.cpp): 1 (default) a loaded file's HD models and textures are begun at the load; 0 at their first draw */
     int capture_live; /* capture_live (runtime/display/capture_live.h): 1 (default) a scene showing its own capture is shown live; 0 its bank */
+    int seq_worker_core; /* seq_worker_core (sequence_switch.c): 3 (default) the HUD's CPU drawing worker on core 3 (the 4th, idle but for loads); 2 on core 2 as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -757,7 +757,7 @@ static int once_skin_now;      /* hd_3d_once_skin this picture: skinned polygons
 static uint32_t *opaque_version; /* the replacement's version when looked at: looked at again when it changes */
 static int opaque_room;
 static int said_not; /* the not-opaque replacements logged */
-static int rescans;  /* changed replacements looked at again */
+static int rescans;  /* changed replacements looked at again, one forgotten every other frame (a blinking face goes on all session) */
 int khdays_native3d_nx_skin_once;
 int khdays_native3d_nx_skin_runs;
 int khdays_native3d_nx_whole; /* hd_3d_whole: the last picture's solid polygons tested before shading */
@@ -801,6 +801,7 @@ static int opaque_replacement(int32_t id)
         return 0; /* hd_tex_ram_mb: freed texels are being read again on core 3 (or lost): not looked at, asked again next
                    * frame (nothing is remembered, so the scan runs once they are back) */
     }
+    const int was_known = opaque_known[id];
     opaque_known[id] = 2;
     opaque_version[id] = khdays_textures_version(id);
     r = khdays_textures_replacement(id);
@@ -820,6 +821,22 @@ static int opaque_replacement(int32_t id)
             khdays_textures_read_end(id);
         }
         return 0;
+    }
+    if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) == 0u) {
+        /* all solid, asked first: one AND over the texels (alpha 248 and up is 31 in 5 bits). A changed picture that was
+         * not solid and is not now stays not solid: no slower look at it */
+        const size_t n = (size_t)r->width * (size_t)r->height;
+        uint32_t all = 0xffffffffu;
+        for (size_t k = 0; k < n; ++k) {
+            all &= r->rgba[k];
+        }
+        if (all >= 0xf8000000u || was_known == 2) {
+            opaque_known[id] = all >= 0xf8000000u ? 1 : 2;
+            if (held) {
+                khdays_textures_read_end(id);
+            }
+            return opaque_known[id] == 1;
+        }
     }
     {
         const size_t n = (size_t)r->width * (size_t)r->height;
@@ -1330,6 +1347,10 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     run_count = 0;
     khdays_native3d_nx_once = 0;
     khdays_native3d_nx_whole = 0;
+    {
+        static unsigned pictures;
+        rescans -= (++pictures & 1u) == 0u && rescans > 0;
+    }
     khdays_native3d_nx_runs = 0;
     khdays_native3d_nx_skin_once = 0;
     khdays_native3d_nx_skin_runs = 0;

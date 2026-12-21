@@ -619,6 +619,7 @@ typedef struct {
     int hd_ahead; /* hd_ahead (runtime/mods/models.cpp): 1 (default) a loaded file's HD models and textures are begun at the load; 0 at their first draw */
     int capture_live; /* capture_live (runtime/display/capture_live.h): 1 (default) a scene showing its own capture is shown live; 0 its bank */
     int seq_worker_core; /* seq_worker_core (sequence_switch.c): 3 (default) the HUD's CPU drawing worker on core 3 (the 4th, idle but for loads); 2 on core 2 as before */
+    int cloth_core; /* cloth_core (runtime/core/split.c): 3 (default) the game's tasks (Roxas's cloth and hair ticks) on core 3; 2 on core 2 as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

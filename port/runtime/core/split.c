@@ -9,6 +9,8 @@
 #include <stdio.h>
 
 int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
+int khdays_switch_sys_pin_spare(int fallback, const char *who);
+int khdays_switch_cloth_core(void); /* profile_switch.c: settings.ini cloth_core */
 void khdays_switch_sys_raise(int steps, const char *who);
 int khdays_switch_cpu_trim_on(void); /* host/switch/compose2d_deko3d.c: cpu_trim's ab turn */
 
@@ -190,7 +192,14 @@ static int task_state; /* as `state` */
 static void *task_main(void *unused)
 {
     (void)unused;
-    khdays_switch_sys_pin(2, "the game's tasks");
+    /* cloth_core: core 3 (default), the NSP's 4th, off the sound's core 2 (Roxas's cloth and hair ticks: 10-12%
+     * of it); 2 as before. hbmenu's NRO has no core 3: core 2 there. Raised below, it runs ahead of core 3's
+     * loads (imports, first texture reads) and the log, so a load does not hold up a tick the game waits for. */
+    if (khdays_switch_cloth_core() == 2) {
+        khdays_switch_sys_pin(2, "the game's tasks");
+    } else {
+        khdays_switch_sys_pin_spare(2, "the game's tasks");
+    }
     /* above core 2's equal threads (the HUD's worker draws 40-130 ms at a time, and the kernel never switches
      * between equal priorities on its own): the game's thread waits for these (khdays_task_wait) */
     khdays_switch_sys_raise(1, "the game's tasks");

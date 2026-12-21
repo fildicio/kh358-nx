@@ -37,10 +37,15 @@
 
 /* pic_overlay_images: an image shape (KOF_IMAGE, its group's fade with it) is colour over what is under it, so the
  * record pass folds it into the overlay. A shape's flags as khdays_ov_tile_class is to see them: the image's own two
- * taken off when `images`; KOF_NATIVE_FADE without KOF_IMAGE is no shape known, and stays (the tile is walked). */
+ * taken off when `images`; KOF_NATIVE_FADE without KOF_IMAGE is no shape known (its words 14 and 15 are keys to the walk
+ * but not to the signature, so a changed key would replay stale): a bit no class allows, the tile is walked. */
 #define KHDAYS_OV_KOF_IMAGE 0x10000u
+#define KHDAYS_OV_NO_CLASS 0x80000000u
 static inline uint32_t khdays_ov_class_flags(uint32_t flags, int images)
 {
+    if ((flags & KHDAYS_OV_KOF_IMAGES) == (KHDAYS_OV_KOF_IMAGES & ~KHDAYS_OV_KOF_IMAGE)) {
+        return flags | KHDAYS_OV_NO_CLASS;
+    }
     return images && (flags & KHDAYS_OV_KOF_IMAGE) != 0u ? flags & ~(uint32_t)KHDAYS_OV_KOF_IMAGES : flags;
 }
 

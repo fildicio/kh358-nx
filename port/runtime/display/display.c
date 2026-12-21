@@ -368,6 +368,11 @@ static const char *shot_dir;
 static int engine_upper; /* engine A on the upper screen at the VBlank before */
 static u32 swap_history; /* bit n: engine A changed screens n VBlanks ago */
 static u32 engine_swaps; /* how many of the last 8 VBlanks engine A changed screens in */
+#ifdef KHDAYS_SWITCH
+int khdays_switch_dual_capture_every(void); /* profile_switch.c: settings.ini dual_capture_every */
+static u32 vblank_now;                      /* khdays_display_vblank's frame, for the dual 3D's captures */
+static u32 dual_written[4], dual_skipped, dual_taken; /* per bank: the VBlank its last capture was written */
+#endif
 
 /* KHDAYS_HEADLESS: only the frames a shot saves are drawn, with the two before them (they settle the
  * windows' vertical latch). The game reads nothing from the drawing, so it runs the same. */
@@ -1889,6 +1894,27 @@ static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *wi
         return;
     }
     khdays_capture_live_written(&capture_live, dest);
+    {
+        /* dual_capture_every: engine A swapping screens (the memories' 3D on both screens, 2+ swaps in the last 8
+         * VBlanks), not showing a bank itself, and on the lower screen (the right one; the upper is the main
+         * screen, never slowed): this capture is the lower screen's picture, drawn by the software
+         * 3D (~50 ms). Written at most once every N VBlanks; between, the bank keeps the last one (the second
+         * screen shows it a little older), and the game's thread keeps its time for the main screen. */
+        const int every = khdays_switch_dual_capture_every();
+        if (every > 0 && engine_swaps >= 2u && ((IO32(0x000) >> 16) & 3u) != 2u && !(IO16(0x304) & 0x8000)) {
+            if (vblank_now - dual_written[dest] < (u32)every) {
+                ++dual_skipped;
+                return; /* the bank as it is: its last capture */
+            }
+            dual_written[dest] = vblank_now;
+            if (dual_taken++ == 0u || dual_taken % 600u == 0u) {
+                khdays_log("dual_capture: capture %08x into bank %c written at VBlank %u (one every %d VBlanks): %u "
+                           "written, %u left out",
+                           (unsigned)cnt, 'A' + dest, (unsigned)vblank_now, every, (unsigned)dual_taken,
+                           (unsigned)dual_skipped);
+            }
+        }
+    }
 #endif
     if (mode != 1) {
         capture_source_a(cnt, in, window_a);
@@ -1951,6 +1977,7 @@ void khdays_display_vblank(u32 frame)
     }
     khdays_display_note_swap();
 #ifdef KHDAYS_SWITCH
+    vblank_now = frame;
     live_capture_step(frame);
 #endif
     if (InterlockedExchange(&mark_requests, 0) != 0 && mark_frame == ~0u) {

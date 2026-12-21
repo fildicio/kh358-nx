@@ -157,6 +157,13 @@ static const PadMap DS_BUTTONS[] = {
 };
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
+/* the settings' own enhancements, whatever the layout */
+static uint32_t chosen_enhancements(void)
+{
+    const KhdaysSwitchSettings *s = khdays_switch_settings();
+    return (s->kh2_camera ? KHDAYS_ENH_KH2_CAMERA : 0u) | (s->auto_lock ? KHDAYS_ENH_AUTO_LOCK : 0u);
+}
+
 /* The snapshot's buttons, actions and enhancements for the pad's buttons held (`down`). */
 static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
 {
@@ -165,7 +172,7 @@ static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
     if (ds_layout()) {
         snapshot->ds_buttons = (uint16_t)(keys_of(down, DS_BUTTONS, COUNT(DS_BUTTONS)) | stick | dpad);
         snapshot->ds_buttons_field = snapshot->ds_buttons;
-        snapshot->enhancements = KHDAYS_ENH_ANALOG_CAMERA;
+        snapshot->enhancements = KHDAYS_ENH_ANALOG_CAMERA | chosen_enhancements();
         return;
     }
     {
@@ -181,7 +188,8 @@ static void pad_state(uint64_t down, KhdaysInputSnapshot *snapshot)
                         ((down & KHDAYS_SWITCH_BTN_LEFT) ? KHDAYS_ACTION_MENU_LEFT : 0u) |
                         ((down & KHDAYS_SWITCH_BTN_RIGHT) ? KHDAYS_ACTION_MENU_RIGHT : 0u);
     snapshot->enhancements =
-        KHDAYS_ENH_ANALOG_CAMERA | KHDAYS_ENH_SEPARATE_LOCK_ON | KHDAYS_ENH_DPAD_COMMAND_MENU;
+        KHDAYS_ENH_ANALOG_CAMERA | KHDAYS_ENH_SEPARATE_LOCK_ON | KHDAYS_ENH_DPAD_COMMAND_MENU |
+        chosen_enhancements();
 }
 
 /* The stylus on the lower screen: the touch panel's pixels mapped into the screen's rectangle. */

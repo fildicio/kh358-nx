@@ -285,6 +285,8 @@ static KhdaysSwitchSettings settings = {
     1,   /* raster2d_keep: raster2d draws only the cells that changed */
     1,   /* vram_direct: texture uploads without moving the bank */
     1,   /* hd_3d_whole: solid HD polygons depth tested before shading */
+    0,   /* kh2_camera: Days' own field camera */
+    0,   /* auto_lock: a lost lock stays lost, as the game */
 };
 
 /* room_line.c's room_line (the runtime does not include switch_sys.h) */
@@ -565,6 +567,8 @@ static const char settings_default_file[] =
     "raster2d_keep = on    # on: raster2d draws only the 8x8 cells that changed; off: the whole screen each time; ab: turns\n"
     "vram_direct = on      # on: the game's textures go straight into video memory; off: the whole block copied around each one\n"
     "hd_3d_whole = on      # on: what a nearer solid HD surface hides is not shaded (the same picture); off: as before\n"
+    "kh2_camera = off      # on: the field camera moves as in Kingdom Hearts II (the game's Controls on Type A; the right stick's click centres it); off: the game's own\n"
+    "auto_lock = off       # on: a target the game lets go of (too far, behind a wall) is locked on again when it can be; off: as the game\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1300,6 +1304,10 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.raster2d_keep);
         }
+    } else if (strcasecmp(key, "kh2_camera") == 0) {
+        read_switch(key, value, &settings.kh2_camera);
+    } else if (strcasecmp(key, "auto_lock") == 0) {
+        read_switch(key, value, &settings.auto_lock);
     } else if (strcasecmp(key, "hd_3d_whole") == 0) {
         read_switch(key, value, &settings.hd_3d_whole);
     } else if (strcasecmp(key, "vram_direct") == 0) {
@@ -1746,6 +1754,8 @@ void khdays_switch_settings_load(void)
         log_present("settings: room_line=%s", settings.room_line ? "on" : "off");
         log_present("settings: vram_direct=%s hd_3d_whole=%s", settings.vram_direct ? "on" : "off",
                     settings.hd_3d_whole ? "on" : "off");
+        log_present("settings: kh2_camera=%s auto_lock=%s", settings.kh2_camera ? "on" : "off",
+                    settings.auto_lock ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

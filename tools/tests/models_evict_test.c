@@ -47,6 +47,13 @@ int main(void)
     drawn[5] = now - KHDAYS_MODELS_EVICT_ROOM_GAP - 1;
     n = khdays_models_evict_pick(drawn, room, 36, now, 32, out, 40);
     CHECK(n == 1 && out[0] == 5);
+    /* little memory left: the floor falls, a held model past its time goes though few are held */
+    CHECK(khdays_models_evict_floor(2048ull << 20) == KHDAYS_MODELS_EVICT_FLOOR);
+    CHECK(khdays_models_evict_floor(KHDAYS_MODELS_EVICT_LOW_BYTES) == KHDAYS_MODELS_EVICT_FLOOR);
+    CHECK(khdays_models_evict_floor(KHDAYS_MODELS_EVICT_LOW_BYTES - 1) == KHDAYS_MODELS_EVICT_FLOOR_LOW);
+    for (i = 0; i < 8; ++i) { drawn[i] = 1000 + i; room[i] = 0; }
+    CHECK(khdays_models_evict_pick(drawn, room, 8, now, khdays_models_evict_floor(2048ull << 20), out, 40) == 0);
+    CHECK(khdays_models_evict_pick(drawn, room, 8, now, khdays_models_evict_floor(100ull << 20), out, 40) == 4);
     if (failures) {
         fprintf(stderr, "models_evict_test: %d FAILED\n", failures);
         return 1;

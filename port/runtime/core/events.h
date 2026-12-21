@@ -17,6 +17,8 @@ void khdays_events_reset(void);
 
 /* VBlanks so far (the runtime presents a frame for each). */
 u32 khdays_events_vblank_count(void);
+/* The machine's free memory in bytes (all ones when it does not say). Walks the heap on the Switch: not each frame. */
+unsigned long long khdays_events_memory_free(void);
 
 /* The time of the VBlank being handled now (khdays_display_vblank's), in the
  * game's cycles. */

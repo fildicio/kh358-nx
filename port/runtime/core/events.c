@@ -884,6 +884,13 @@ int khdays_events_stall(double now)
     return 0;
 }
 
+unsigned long long khdays_events_memory_free(void)
+{
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+    return GlobalMemoryStatusEx(&memory) ? (unsigned long long)memory.ullAvailPhys : ~0ull;
+}
+
 /* load_boost (switch_sys.c, the window's thread): how long the game's thread has run without a wait, 0 while it
  * waits. The game's time: it stands while held (room_wait, the settings, a movie), so a hold never counts. */
 double khdays_events_game_busy_ms(void)

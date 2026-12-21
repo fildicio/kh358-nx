@@ -41,6 +41,7 @@ void *virtmemAddReservation(void *mem, size_t size);
 
 #include "../../runtime/core/enemy_overlays.h"
 #include "include/switch_sys.h"
+#include "alloc_ledger.h"
 
 /* The mem: report (evidence/PLAN.md's step 0) is below; its two window helpers are at the end of
  * this file, where WINDOW_SIZE and lean/lean_mapped are known. */
@@ -253,6 +254,7 @@ void khdays_mem_tick(void)
     }
     mem_report_next = now + MEM_REPORT_TICKS;
     khdays_mem_report("5 min");
+    khdays_ledger_report("5 min");
     mem_breakdown("5 min");
 }
 
@@ -260,6 +262,8 @@ void khdays_mem_tick(void)
  * not per frame) and log a breakdown when they are MEM_BREAKDOWN_STEP over the last one. Called with the
  * 5-minute tick, from the frame. */
 #define MEM_GROWTH_TICKS (10ull * 19200000ull)
+#define MEM_LEDGER_STEP (40ull * 1048576ull)
+static unsigned long long mem_ledger_last;
 static uint64_t mem_growth_next;
 
 static void mem_growth_check(uint64_t now)
@@ -269,7 +273,12 @@ static void mem_growth_check(uint64_t now)
     }
     mem_growth_next = now + MEM_GROWTH_TICKS;
     unsigned long long arena = 0;
-    if (khdays_memory_regions_grown(mem_heap_allocated(&arena), mem_breakdown_last, MEM_BREAKDOWN_STEP)) {
+    const unsigned long long allocated = mem_heap_allocated(&arena);
+    if (khdays_memory_regions_grown(allocated, mem_ledger_last, MEM_LEDGER_STEP)) {
+        mem_ledger_last = allocated;
+        khdays_ledger_report("grown 40 MB"); /* who took it: alloc_ledger.c */
+    }
+    if (khdays_memory_regions_grown(allocated, mem_breakdown_last, MEM_BREAKDOWN_STEP)) {
         mem_breakdown("grown 200 MB");
     }
 }

@@ -2046,9 +2046,14 @@ void evict_unused(u32 now)
             drawn.push_back(it->second->drawn_vblank);
             rooms.push_back(it->second->room ? 1 : 0);
         }
+    /* Heavy worlds (21 Dec): 32 of their models could fill the console before the first was let go. With little memory
+     * left the same rule, the oldest past their 30 s or 2 min first, goes on down to the last few. */
+    unsigned floor_n = KHDAYS_MODELS_EVICT_FLOOR;
+    if (held.size() > KHDAYS_MODELS_EVICT_FLOOR_LOW)
+        floor_n = khdays_models_evict_floor(khdays_events_memory_free());
     std::vector<unsigned> victims(KHDAYS_MODELS_EVICT_BATCH);
     const unsigned n = khdays_models_evict_pick(drawn.data(), rooms.data(), static_cast<unsigned>(held.size()), now,
-                                                KHDAYS_MODELS_EVICT_FLOOR, victims.data(), KHDAYS_MODELS_EVICT_BATCH);
+                                                floor_n, victims.data(), KHDAYS_MODELS_EVICT_BATCH);
     double bytes = 0;
     for (unsigned v = 0; v < n; ++v) {
         const auto it = held[victims[v]];

@@ -15,6 +15,19 @@ extern "C" {
 #define KHDAYS_MODELS_EVICT_ROOM_GAP 7200u
 #define KHDAYS_MODELS_EVICT_FLOOR 32u
 #define KHDAYS_MODELS_EVICT_BATCH 4u
+#define KHDAYS_MODELS_EVICT_FLOOR_LOW 4u                         /* with less than LOW_BYTES free */
+#define KHDAYS_MODELS_EVICT_LOW_BYTES (768ull * 1024ull * 1024ull)
+
+/* How many models stay whatever their age, by the memory free. */
+static inline unsigned khdays_models_evict_floor(unsigned long long free_bytes)
+{
+#ifdef MODELS_EVICT_SABOTAGE_SAMEFLOOR
+    (void)free_bytes;
+    return KHDAYS_MODELS_EVICT_FLOOR;
+#else
+    return free_bytes < KHDAYS_MODELS_EVICT_LOW_BYTES ? KHDAYS_MODELS_EVICT_FLOOR_LOW : KHDAYS_MODELS_EVICT_FLOOR;
+#endif
+}
 
 /* Writes the victims' indices (into the arrays) to `out`, oldest first; returns how many. */
 static inline unsigned khdays_models_evict_pick(const unsigned *drawn, const unsigned char *is_room, unsigned n,

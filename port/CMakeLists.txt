@@ -583,6 +583,7 @@ add_executable(khdays-native
     runtime/core/diag.c
     runtime/display/character_shadows.c
     runtime/display/display.c
+    runtime/rooms/room_line.c         # a room entered under a message opens at once, its line posted after
     runtime/display/field_wipe.c      # the field's room change being drawn (the window covers widescreen beside it)
     runtime/core/events.c
     runtime/core/split.c              # work split with the game's helper thread (the Switch's)

@@ -4698,6 +4698,28 @@ HOOKS["ov022@02085380"] += [
     ("return 0;", "if (runtimeMode == 0) khdays_reticles_end(1);\n    return 0;"),
     ("    Ov022_UpdateSelectionMarker();\n", "    Ov022_UpdateSelectionMarker();\n    khdays_reticles_end(0);\n"),
 ]
+# A room entered while a message is up opens at once, its own line posted after it (runtime/rooms/room_line.h).
+FILE_HOOKS["src/overlays/field/ov022_battle/Ov022_StateWaitForAction.c"] = [
+    (
+        "    if (data_0204be04 != 0) {",
+        "    { extern void khdays_room_line_wait(unsigned flags);\n"
+        "      khdays_room_line_wait(context->flags); }\n"
+        "    if (data_0204be04 != 0) {",
+    ),
+    (
+        "    if (Ov002_PostCrawlScoreLine(Ov022_GetEntryField66(QueryActiveStateOrDelegate())) == 0) {",
+        "    extern int khdays_room_line_post(int index);\n"
+        "    if (khdays_room_line_post(Ov022_GetEntryField66(QueryActiveStateOrDelegate())) == 0) {",
+    ),
+]
+FILE_HOOKS["src/overlays/field/ov022_battle/Ov022_StateGameplayHub.c"] = [
+    (
+        "    Ov022_UpdateCameraAndViews(1);\n",
+        "    Ov022_UpdateCameraAndViews(1);\n"
+        "    { extern void khdays_room_line_tick(unsigned flags);\n"
+        "      khdays_room_line_tick(context->flags); }\n",
+    ),
+]
 FILE_HOOKS["src/overlays/field/ov022_battle/Ov022_UpdateSelectionMarker.c"] = [
     (  # a KH2 enemy's lock-on mark at its aim point (runtime/kh2_enemies/shell.h)
         "        target = (char *)*context->type1List10 + 4;\n",

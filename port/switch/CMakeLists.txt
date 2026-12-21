@@ -443,6 +443,7 @@ add_executable(khdays_nro
     ../runtime/display/character_shadows.c
     ../runtime/display/display.c
     ../runtime/display/field_wipe.c
+    ../runtime/rooms/room_line.c
     ../runtime/display/frame_package.c
     ../runtime/display/gfx_check.c
     ../runtime/display/texture_banks.c
@@ -717,6 +718,7 @@ add_executable(khdays_nro
     ../host/switch/context_switch.c
     ../host/switch/context_aarch64.S
     ../host/switch/memory_switch.c
+    ../host/switch/alloc_ledger.c
     ../host/switch/files_switch.c
     ../host/switch/window_switch.c
     ../host/switch/present_deko3d.cpp
@@ -823,6 +825,8 @@ target_link_libraries(khdays_nro PRIVATE
 # Nothing calls the TLS probe, so --gc-sections would drop it (GCC here ignores `retain`): an
 # undefined-symbol root is what keeps it for scripts/check-switch-tls.py.
 target_link_options(khdays_nro PRIVATE "LINKER:--undefined=khdays_tls_probe")
+# the heap's functions through alloc_ledger.c: the "ledger:" lines say whose the large blocks are
+target_link_options(khdays_nro PRIVATE "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=memalign,--wrap=aligned_alloc,--wrap=_Znwm")
 # The record sections need nothing here: GNU ld merges each name (khdi/khfr/khrt) into one
 # contiguous run and bounds it with __start_/__stop_ symbols, which the walkers use.
 set_target_properties(khdays_nro PROPERTIES OUTPUT_NAME "khdays" SUFFIX ".elf")

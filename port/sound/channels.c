@@ -254,11 +254,14 @@ static void advance(KhdaysSoundHw *hw, int n)
     }
     if (c->source >= 0) {
         int32_t sample;
-        if (hw->source->sample(hw->source->context, c->source, c->played++, &sample)) {
+        const int got = hw->source->sample(hw->source->context, c->source, c->played++, &sample);
+        if (got > 0) {
             c->sample = sample;
             return;
         }
-        c->source = -1;
+        if (got == 0) {
+            c->source = -1; /* no longer this channel's; below 0: only not made yet, so this one sample is the memory's */
+        }
     }
     switch (format) {
     case PCM8:

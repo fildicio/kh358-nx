@@ -409,6 +409,7 @@ int khdays_streams_sample(void *context, int handle, uint64_t index, int32_t *sa
     if (!s->active || (s->generation & GENERATION_MASK) != generation) {
         goto done;
     }
+    ok = KHDAYS_STREAM_LATE; /* still its stream: a miss is this sample's alone, the channel stays on it (21 Dec: it was let go for good) */
     if (index >= s->wanted) {
         s->wanted = index + 1;
     }

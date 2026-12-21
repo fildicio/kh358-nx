@@ -839,8 +839,15 @@ static void stream_heard(int handle)
 
 static int heard_stream_sample(void *context, int handle, uint64_t index, int32_t *sample)
 {
-    if (!khdays_streams_sample(context, handle, index, sample)) {
-        return 0;
+    static int late_handle = -1; /* the stream whose first late sample was logged */
+    const int got = khdays_streams_sample(context, handle, index, sample);
+    if (got <= 0) {
+        if (got < 0 && late_handle != handle >> 6) {
+            late_handle = handle >> 6;
+            khdays_log("music: the stream's reader is late at sample %llu: the game's own ring until it is there",
+                       (unsigned long long)index);
+        }
+        return got;
     }
     if (delay_trace > 0 && *sample != 0) {
         stream_heard(handle);
@@ -872,12 +879,12 @@ static int heard_stream_sample(void *context, int handle, uint64_t index, int32_
                     u64 *last = &lag[handle & 63];
                     int32_t after;
                     int found = *last != 0 && *last < index &&
-                                khdays_streams_sample(context, handle, index - *last, &before) && before == held &&
-                                khdays_streams_sample(context, handle, index - *last + 1, &after) && after == held_next;
+                                khdays_streams_sample(context, handle, index - *last, &before) > 0 && before == held &&
+                                khdays_streams_sample(context, handle, index - *last + 1, &after) > 0 && after == held_next;
                     for (u64 back = quarter; !found && quarter != 0 && back < index && back < (1u << 18) - quarter;
                          back += quarter) {
-                        if (khdays_streams_sample(context, handle, index - back, &before) && before == held &&
-                            khdays_streams_sample(context, handle, index - back + 1, &after) && after == held_next) {
+                        if (khdays_streams_sample(context, handle, index - back, &before) > 0 && before == held &&
+                            khdays_streams_sample(context, handle, index - back + 1, &after) > 0 && after == held_next) {
                             *last = back;
                             found = 1;
                         }

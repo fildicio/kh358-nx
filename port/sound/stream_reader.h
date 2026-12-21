@@ -23,8 +23,8 @@ typedef struct KhdaysStreamFile {
 typedef struct KhdaysStreams KhdaysStreams;
 
 /* Async mode, for the sound thread (real time): the file is read by khdays_streams_feed, called in a loop from a
- * thread of its own, never by khdays_streams_sample, which then only returns what the feeder has made ahead (0 when
- * it has not: the channel reads its ring). `lock` guards the streams' shared state; it is held only for short
+ * thread of its own, never by khdays_streams_sample, which then only returns what the feeder has made ahead (KHDAYS_STREAM_LATE when
+ * it has not: the channel reads its ring for that sample). `lock` guards the streams' shared state; it is held only for short
  * steps, never over a read of the file, and is not the caller's own lock. Without this call everything is made on
  * demand by khdays_streams_sample, as the offline tools and tests want. */
 void khdays_streams_set_async(KhdaysStreams *streams, void (*lock)(void *), void (*unlock)(void *),
@@ -55,6 +55,8 @@ void khdays_streams_prepared(KhdaysStreams *streams, const KhdaysStreamPrepared 
  * rings is bound to it -- a handle below 1 << 30 -- then its index-th
  * sample since its start. */
 int khdays_streams_bind(void *streams, int channel, uint32_t sad, uint32_t len, int format);
+/* 1: *sample is it; 0: the handle is no longer a stream's; KHDAYS_STREAM_LATE: its stream's, not made yet */
+#define KHDAYS_STREAM_LATE (-1)
 int khdays_streams_sample(void *streams, int handle, uint64_t index, int32_t *sample);
 
 /* Where the ring holds a bound channel's index-th sample, and its size (1

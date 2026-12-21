@@ -37,7 +37,7 @@ typedef const uint8_t *(*KhdaysSoundMemory)(uint32_t address, int channel);
 /* Samples from elsewhere than a channel's data in memory: a music stream the port reads itself
  * (stream_reader.h), a wave a mod replaces (runtime/sound/sound_mods.h). At each start of a PCM or
  * ADPCM channel the source is asked whether that data is its own; if so the channel's samples come
- * from it until it answers 0. */
+ * from it until it answers 0; below 0, only this one comes from the memory (the source is late). */
 typedef struct KhdaysSoundSource {
     void *context;
     int (*bind)(void *context, int channel, uint32_t sad, uint32_t len, int format); /* a handle, or -1 */

@@ -179,6 +179,8 @@ PIECE_CALL_SITES = [
      "the pieces' placement in the lists buffer (their extent's offset)"),
     (r"memcpy\(lists \+ pieces_at, one->pieces, piece_bytes\)",
      "the pieces' upload (the 32-word records)"),
+    (r"const DkBufExtents try_u = \{fixed_gpu \+ AT_PARAMS_OVTRY, 0x100\}",
+     "the image tiles' trial dispatch's params extent (its own 0x100 copy at AT_PARAMS_OVTRY)"),
     (r"const DkBufExtents piece_u = \{fixed_gpu \+ AT_PARAMS_PIECE, 0x100\}",
      "the piece dispatch's params extent (its own 0x100 copy at AT_PARAMS_PIECE)"),
     (r"dkCmdBufBindUniformBuffers\(nx\.cmdbuf, DkStage_Compute, 0, &piece_u, 1\)",
@@ -210,7 +212,7 @@ PARAM_ALIASES = {"is_animated": "animated", "unused2": "scale2d", "unused7": "te
 # AT_DESCRIPTORS). A new AT_ name must land here first -- stale contracts fail, like above.
 POOL_SIZES = {
     "AT_PARAMS": 0x100, "AT_PARAMS_FLAT": 0x100, "AT_PARAMS_SLIM": 0x100, "AT_QUAD_BASE": 0x100,
-    "AT_PARAMS_LI": 0x100, "AT_PARAMS_OVREC": 0x100, "AT_PARAMS_OVREP": 0x100, "AT_PARAMS_PIECE": 0x100,
+    "AT_PARAMS_LI": 0x100, "AT_PARAMS_OVREC": 0x100, "AT_PARAMS_OVREP": 0x100, "AT_PARAMS_PIECE": 0x100, "AT_PARAMS_OVTRY": 0x100,
     "AT_DESCRIPTORS": 0x200, "AT_DUMMY": 0x100, "AT_SAMPLERS": 0x100, "AT_CMD": 0x10000,
 }
 

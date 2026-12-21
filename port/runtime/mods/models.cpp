@@ -1580,9 +1580,13 @@ void draw(Model &m)
         // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's
         // pieces behind and beside the camera)
         if (cull && (mesh.boxed || planes_on != nullptr)) {
+            const unsigned long long cull_at = khdays_phase_start();
             const Mat &s = mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned;
-            if (planes_on != nullptr ? mesh_frustum_past(mesh, skin, unskinned, proj, planes) != 0
-                                     : box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x, side_y) != 0) {
+            const bool past = planes_on != nullptr ? mesh_frustum_past(mesh, skin, unskinned, proj, planes) != 0
+                                                   : box_past_sides(s, proj, mesh.box_low, mesh.box_high, side_x,
+                                                                    side_y) != 0;
+            khdays_phase_end(KHDAYS_PHASE_SK_CULL, cull_at);
+            if (past) {
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
@@ -1633,6 +1637,7 @@ void draw(Model &m)
         const bool has_box = mesh.boxed || !mesh.joint_boxes.empty();
         // gpu_skin_guard: an opaque mesh in front of the camera within the guard band goes whole
         const bool guard = gpu_mode == 1 && khdays_host_gpu_skin_guard() != 0 && !keys_needed;
+        const unsigned long long safe_at = khdays_phase_start(); // sk safe: this test, the cells and the request
         const bool safe =
             has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard);
         const bool gpu_wants = gpu_mode != 0 && safe;
@@ -1675,6 +1680,7 @@ void draw(Model &m)
             gpu_gates.chunks_left += cells_left;
             gpu_gates.chunks += static_cast<unsigned>(mesh.cells.size());
             if (cells_left == mesh.cells.size()) {
+                khdays_phase_end(KHDAYS_PHASE_SK_SAFE, safe_at);
                 khdays_g3d_mod_skip(attr, mesh.drawn_triangles);
                 ++left_out;
                 ++gpu_gates.left;
@@ -1684,6 +1690,7 @@ void draw(Model &m)
         std::int32_t gpu_rows = 0, sent_rows = 0;
         if (wants && !validate)
             sent_rows = gpu_rows = send(nullptr);
+        khdays_phase_end(KHDAYS_PHASE_SK_SAFE, safe_at);
         if (gpu_rows > 0 && partial_wants) {
             /* the mesh split per triangle (khdays_g3d_mod_skinned_partial). The slim pass first: every
              * vertex's blend position and projection (the key pass's own skin_blend and skin_clip, bit
@@ -1901,6 +1908,7 @@ void draw(Model &m)
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, wants, sent_rows,
                            0);
     }
+    const unsigned long long rest_at = khdays_phase_start();
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,
                    left_out, m.meshes.size());
@@ -1909,6 +1917,7 @@ void draw(Model &m)
     absent_note(m.name.c_str(), static_cast<const void *>(&m), m.meshes.size(), skipped_sprite, skipped_hidden,
                 skipped_limit, left_out, game_alpha);
     khdays_g3d_set_clip_owner(0);
+    khdays_phase_end(KHDAYS_PHASE_SK_REST, rest_at);
     khdays_phase_end(KHDAYS_PHASE_MODEL_SKIN, skin_at);
     if (held_draw != nullptr) {
         // what this draw asked and what it sent, kept for the frames its inputs hold

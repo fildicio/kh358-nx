@@ -48,6 +48,9 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_PO_JOINTS,     /* of model pose: the joints placed (spine, limbs' reach, stretches, hands), skin made */
     KHDAYS_PHASE_PO_KH2,        /* of model pose: held weapons, the KH2 motions played, given poses, the face */
     KHDAYS_PHASE_PO_TWIST,      /* of model pose: bones.txt's twists and the cuffs */
+    KHDAYS_PHASE_SK_CULL,       /* of skin: a piece's box tests (left out wholly past a side) */
+    KHDAYS_PHASE_SK_SAFE,       /* of skin: its safe-box test and the GPU request (lights, viewport, palette) */
+    KHDAYS_PHASE_SK_REST,       /* of skin: the CPU's whole-model work after the pieces (the loop's tail) */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

@@ -60,7 +60,8 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #define MAX_REG 4096u             /* registered meshes; past that the mesh skins on the CPU */
 #define NEUTRAL_BYTES (96u * 1024u * 1024u) /* the meshes' vertices and indices, uploaded at load */
 #define STAGE_BYTES (4u * 1024u * 1024u)    /* a dispatch's table, palettes and constants, CPU-written */
-#define OUT_BYTES (32u * 1024u * 1024u)     /* the kernel's rows and cull words: the rows the native 3D draws */
+#define OUT_BYTES (64u * 1024u * 1024u)     /* the kernel's rows and cull words: the rows the native 3D draws
+                                             * (64 MB: a KH2 room's pieces overflowed a batch's 4 MB slice, 709 sent back to the CPU) */
 #define SKIN_BATCHES 8                      /* frames of requests sealed and not yet well behind */
 #define SKIN_WINDOW 300                     /* the gpu_skinning: line every this many collected frames */
 

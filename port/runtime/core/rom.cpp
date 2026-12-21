@@ -1294,14 +1294,18 @@ void walk_mods()
 
 std::string switch_mods_find(const char *relative)
 {
-    std::lock_guard<std::mutex> lock(mods_lock);
-    if (!mods_walking && khdays_mods_started_count() > 0) {
-        mods_walking = true;
-        new std::thread(walk_mods); /* never detached (libnx's detach throws) nor freed: it ends alone */
+    /* The lock is held only for the maps, never across an SD listing (an IPC call, ms each): the game's
+     * thread (the save list asks every frame) must not wait behind another thread's folder scan. */
+    {
+        std::lock_guard<std::mutex> lock(mods_lock);
+        if (!mods_walking && khdays_mods_started_count() > 0) {
+            mods_walking = true;
+            new std::thread(walk_mods); /* never detached (libnx's detach throws) nor freed: it ends alone */
+        }
+        const auto it = mods_known.find(relative);
+        if (it != mods_known.end())
+            return it->second;
     }
-    const auto it = mods_known.find(relative);
-    if (it != mods_known.end())
-        return it->second;
     const fs::path rel = utf8_path(relative);
     const auto leaf_u8 = rel.filename().u8string();
     const std::string leaf = lower(std::string(leaf_u8.begin(), leaf_u8.end()));
@@ -1312,18 +1316,30 @@ std::string switch_mods_find(const char *relative)
             continue;
         const fs::path candidate = utf8_path(mod) / rel;
         const std::string key = folder_key(candidate.parent_path());
-        auto listed = mods_folders.find(key);
-        if (listed == mods_folders.end()) {
-            if (mods_indexed)
+        bool found = false, have = false;
+        {
+            std::lock_guard<std::mutex> lock(mods_lock);
+            const auto listed = mods_folders.find(key);
+            if (listed != mods_folders.end()) {
+                have = true;
+                found = listed->second.count(leaf) != 0;
+            } else if (mods_indexed) {
                 continue; /* no such folder */
-            listed = mods_folders.emplace(key, list_folder(candidate.parent_path(), nullptr)).first;
+            }
         }
-        if (listed->second.count(leaf) != 0) {
+        if (!have) {
+            auto names = list_folder(candidate.parent_path(), nullptr); /* outside the lock */
+            found = names.count(leaf) != 0;
+            std::lock_guard<std::mutex> lock(mods_lock);
+            mods_folders.emplace(key, std::move(names));
+        }
+        if (found) {
             const auto utf8 = candidate.u8string();
             text.assign(utf8.begin(), utf8.end());
         }
     }
     /* kept once the index is whole: before, a folder listed alone is as good, so this is too */
+    std::lock_guard<std::mutex> lock(mods_lock);
     mods_known.emplace(relative, text);
     return text;
 }

@@ -1542,7 +1542,11 @@ void draw(Model &m)
     khdays_phase_more(KHDAYS_PHASE_MODEL_POSE, pose_more);
     const unsigned long long skin_at = khdays_phase_start();
     const uint32_t tex = (7u << 26) | (7u << 23) | (7u << 20) | (1u << 17) | (1u << 16); // 1024x1024, repeated
-    const uint32_t game_alpha = (material.attr >> 16) & 31u;
+    // room_solid: a room of a world its own mod replaces (a KH2 map) is drawn whole whatever alpha the game gives the
+    // room's model -- Days fades its room in at a door and fades the parts between the camera and the player, but a
+    // KH2 map is one model: the whole map went see-through (the uphill street; the room fading in over its sky).
+    // KH2 fades none of its maps; the door's fade to black is the screen's own and stays
+    const uint32_t game_alpha = m.room ? 31u : (material.attr >> 16) & 31u;
     // what lies wholly past a side of the view is left out (unless [video] culling is off): whole meshes by their
     // boxes, then triangles. The sides' margins are read even with culling off: the GPU skinning's safe box
     // (gpu_safe_box) is their half.
@@ -1571,16 +1575,13 @@ void draw(Model &m)
             ++skipped_limit;
             continue;
         }
-        // room_fade_sky: a replaced room the game fades in (its alpha under opaque, the first frames in a room) is
-        // seen through while it fades; its sky layers (KH2's far ground and sky) would show through it -- the
-        // green field before the room. Days's own room fades in over nothing: the sky is left out until it is whole
-        if (m.room && mesh.sky != 0 && game_alpha < 30u)
-            continue;
         // its picture now, and how far its texture has scrolled
         const Mesh::Picture picture = picture_now(mesh, m.frames);
         const float tex_w = picture.w, tex_h = picture.h;
         const auto offset = khdays::room::scroll_offset(mesh.scroll, m.frames, tex_w, tex_h);
         uint32_t attr = (material.attr & ~0xc0u) | (mesh.double_sided ? 0xc0u : 0x80u);
+        if (m.room)
+            attr = (attr & ~(31u << 16)) | (31u << 16); // room_solid: the game's fade alpha not taken
         if (!picture.translucent && game_alpha >= 30u)
             attr = (attr & ~(31u << 16)) | (31u << 16);
         // a piece wholly past a side of the view: left out before any of its vertices is placed (a big room's

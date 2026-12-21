@@ -57,6 +57,9 @@ const KhdaysProfile *khdays_devices_profile(void); // host/app/devices.h
 
 // the command deck's main rows (prepare.py's joins in Ov002_PanelAdvanceCursor's file): the row its cursor is on (-1 a
 // list open, -2 no deck), how many
+#ifdef KHDAYS_SWITCH
+extern "C" void log_present(const char *format, ...);
+#endif
 extern "C" int khdays_deck_main_row(void);
 extern "C" int khdays_deck_main_rows(void);
 
@@ -781,6 +784,25 @@ struct Bar {
             key = 0;
             leaving = kept = false;
         }
+#ifdef KHDAYS_SWITCH
+        {
+            // EXAMDIAG (21 Dec: the frame rate falls while the Examine triangle shows): its comings and goings in the
+            // stderr log, between the present60/gpu frame lines that time those VBlanks. Log only.
+            static int shown_key, lines;
+            static unsigned since;
+            if (key != shown_key && lines < 200) {
+                ++lines;
+                if (key != 0)
+                    log_present("examdiag: reaction command %#x shown at vblank %u (%s)", unsigned(key), vblank,
+                                key & 0x10000 ? "a KH2 enemy's" : "Days's own");
+                else
+                    log_present("examdiag: reaction command %#x gone at vblank %u after %u VBlanks", unsigned(shown_key),
+                                vblank, vblank - since);
+                since = vblank;
+            }
+            shown_key = key;
+        }
+#endif
         program = {};
         if (key != 0)
             emit();

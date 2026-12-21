@@ -1,8 +1,10 @@
 /* The music streams' file reads must stay off the sound thread (port/sound/stream_reader.c, async mode): the fake file
- * stalls 40 ms on every 16th read (the SD while the ROM's preload runs beside it); the sound thread's
+ * stalls 25 ms on every read and 60 on every 16th (the SD while a save loads: 21 Dec's log); the sound thread's
  * khdays_streams_sample, called every ms as the real one, must never take over ~2 ms, must give the file's own samples
  * when it gives any, and must have most of them after a warm-up. -DSABOTAGE leaves the streams on demand
- * (no set_async: the sample waits on the read) and must FAIL. */
+ * (no set_async: the sample waits on the read) and must FAIL; so must -DSMALL_READS (without read_ahead.h: the decode's own few
+ * hundred bytes a read cannot keep up, the noise of 1221n). */
+#include "../../port/sound/read_ahead.h"
 #include "../../port/sound/stream_reader.h"
 
 #include <pthread.h>
@@ -24,18 +26,25 @@ static double now_ms(void)
 
 #define DATA 0x40
 static unsigned reads;
-static uint32_t read_file(void *context, uint32_t offset, void *destination, uint32_t size)
+static void read_card(void *context, uint32_t offset, uint8_t *out, uint32_t size)
 {
-    uint8_t *out = destination;
     (void)context;
-    if (++reads % 16 == 0) {
-        usleep(40 * 1000);
-    }
+    usleep((++reads % 16 == 0 ? 60 : 25) * 1000);
     for (uint32_t i = 0; i < size; ++i) {
         const uint32_t at = offset + i - DATA; /* the file's data: sample n is n & 0x7fff */
         const uint32_t n = at / 2;
         out[i] = (uint8_t)(at % 2 ? (n & 0x7fff) >> 8 : n & 0xff);
     }
+}
+
+static uint32_t read_file(void *context, uint32_t offset, void *destination, uint32_t size)
+{
+#ifdef SMALL_READS
+    read_card(context, offset, destination, size);
+#else
+    static KhdaysReadAhead ahead;
+    khdays_read_ahead(&ahead, read_card, context, offset, DATA + 100u * 0x4000u, destination, size);
+#endif
     return size;
 }
 
@@ -120,9 +129,26 @@ int main(void)
     }
     printf("sound_stream_async_test: longest sample() %.2f ms, served %u of %u (%u after 500 ms of %u), wrong %d\n",
            longest, served, asked, served_late, 1000u * 32u, bad);
-    if (longest > 2.0 || bad != 0 || served_late < 1000u * 32u * 9 / 10) {
+    if (longest > 2.0 || bad != 0 || served_late < 1000u * 32u) {
         printf("sound_stream_async_test: FAIL\n");
         return 1;
+    }
+    { /* any place in any order, the file's end among them: the same bytes as asked straight */
+        static KhdaysReadAhead ahead;
+        static uint8_t got[70000], want[70000];
+        const uint32_t end = DATA + 200001u;
+        uint32_t r = 1u;
+        for (int i = 0; i < 60; ++i) {
+            r = r * 1103515245u + 12345u;
+            const uint32_t size = i % 5 == 0 ? 69999u : 1u + (r >> 8) % 3000u;
+            const uint32_t from = i % 7 == 0 ? end - size : DATA + (r >> 4) % (200001u - size);
+            khdays_read_ahead(&ahead, read_card, NULL, from, end, got, size);
+            read_card(NULL, from, want, size);
+            if (memcmp(got, want, size) != 0 || ahead.from + ahead.size > end) {
+                printf("sound_stream_async_test: read_ahead gave other bytes: FAIL\n");
+                return 1;
+            }
+        }
     }
     printf("sound_stream_async_test: ok\n");
     return 0;

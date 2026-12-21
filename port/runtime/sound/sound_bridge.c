@@ -19,6 +19,7 @@
 #include "../movies/video_mod.h"
 #include "../../sound/mix_pc.h"
 #include "../../sound/snd7_native.h"
+#include "../../sound/read_ahead.h"
 #include "../../sound/stream_reader.h"
 
 #include <stdarg.h>
@@ -655,8 +656,26 @@ typedef struct StreamFile {
 static StreamFile stream_file[KHDAYS_STREAM_PLAYERS][STREAM_SLOTS];
 static unsigned stream_slot_next[KHDAYS_STREAM_PLAYERS];
 
+/* each player's file in large pieces, by its place in the ROM (read_ahead.h); the feeder's thread alone */
+static KhdaysReadAhead stream_ahead[KHDAYS_STREAM_PLAYERS];
+static void read_stream_rom(void *context, uint32_t from, uint8_t *destination, uint32_t size)
+{
+    LARGE_INTEGER t0, t1, frequency;
+    static unsigned told;
+    (void)context;
+    QueryPerformanceCounter(&t0);
+    khdays_rom_reader_read(stream_rom, from, destination, size);
+    QueryPerformanceCounter(&t1);
+    QueryPerformanceFrequency(&frequency);
+    if ((t1.QuadPart - t0.QuadPart) * 1000 > 50 * frequency.QuadPart && told < 100) {
+        ++told;
+        khdays_log("sound: a stream's read of %u bytes took %.1f ms (the stream feeder's thread)", size,
+                   (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)frequency.QuadPart);
+    }
+}
+
 /* The sound thread never reads the SD: this runs on the stream feeder's thread (stream_reader.h, async). A read
- * over 5 ms is logged: the evidence of what the SD costs while the ROM's preload runs beside it. */
+ * over 50 ms is logged: the evidence of what the SD costs while the ROM's preload runs beside it. */
 static u32 read_stream(void *context, u32 offset, void *destination, u32 size)
 {
     const StreamFile *file = (const StreamFile *)context;
@@ -666,20 +685,11 @@ static u32 read_stream(void *context, u32 offset, void *destination, u32 size)
     } else {
         const u32 from = file->top + file->at + offset;
         const u32 left = from < file->bottom ? file->bottom - from : 0;
-        LARGE_INTEGER t0, t1, frequency;
-        static unsigned told;
         if (size > left) {
             size = left;
         }
-        QueryPerformanceCounter(&t0);
-        khdays_rom_reader_read(stream_rom, from, destination, size);
-        QueryPerformanceCounter(&t1);
-        QueryPerformanceFrequency(&frequency);
-        if ((t1.QuadPart - t0.QuadPart) * 1000 > 5 * frequency.QuadPart && told < 30) {
-            ++told;
-            khdays_log("sound: a stream's read of %u bytes took %.1f ms (the stream feeder's thread)", size,
-                       (double)(t1.QuadPart - t0.QuadPart) * 1000.0 / (double)frequency.QuadPart);
-        }
+        khdays_read_ahead(&stream_ahead[(file - &stream_file[0][0]) / STREAM_SLOTS], read_stream_rom, NULL, from, file->bottom,
+                          (uint8_t *)destination, size);
         return size;
     }
 }

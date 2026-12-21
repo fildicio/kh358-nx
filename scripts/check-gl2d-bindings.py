@@ -79,6 +79,14 @@ CONTRACT = {
         ("comp", "ubo", 0): "the params page (BindUniformBuffers Compute 0, 0x100 aligned)",
         ("comp", "image", 0): "the engine's picture, rgba8: the compose's image handle 1 + e (BindImages Compute 0)",
     },
+    # its STEP 9 shader (raster2d_gather): the same bindings, chosen by the page's bit 26
+    "raster2d_gather.comp.glsl": {
+        ("comp", "ssbo", 0): "the compose's whole fixed block, ONE binding (bufs[0]; the areas are word offsets in the page)",
+        ("comp", "ssbo", 1): "the HD buffer, the elements' images (bufs[1], khdays_hd_nx_buffer)",
+        ("comp", "ssbo", 2): "the records then their cell lists (raster2d's heap slice, bufs[2])",
+        ("comp", "ubo", 0): "the params page (BindUniformBuffers Compute 0, 0x100 aligned)",
+        ("comp", "image", 0): "the engine's picture, rgba8: the compose's image handle 1 + e (BindImages Compute 0)",
+    },
 }
 
 # The emitter's call sites the contract is built on: if any of these patterns disappears from
@@ -377,6 +385,7 @@ PROBE_CALL_SITES = [
 # ---- RASTER2D: the single-target 2D raster against raster2d_deko3d.c ----
 R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
 R2D_CALL_SITES = [
+    (r"sh\[1\] = \{\(page\[20\] & KHR2D_PARAM_GATHER\) != 0u \? &r2d\.gather : &r2d\.comp\}", "which of the two shaders: the page's own bit"),
     (r"dkCmdBufBindShaders\(cmdbuf, DkStageFlag_Compute, sh, 1\)", "the compute shader (no graphics pipeline)"),
     (r"bufs\[0\] = block;", "the whole fixed block (Compute slot 0)"),
     (r"bufs\[1\] = hd_ext;", "the HD buffer (Compute slot 1)"),
@@ -459,7 +468,7 @@ def main():
 
     if want("raster2d_probe.vert.glsl") or want("raster2d_probe.frag.glsl"):
         problems += audit_probe_host()
-    if want("raster2d.comp.glsl"):
+    if want("raster2d.comp.glsl") or want("raster2d_gather.comp.glsl"):
         problems += audit_r2d_host()
 
     if args.only is None or any(n in CONTRACT for n in args.only):

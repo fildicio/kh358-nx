@@ -315,6 +315,45 @@ static int image_readable(const uint32_t *r, const uint32_t *hd, size_t hd_words
     return (hd[at] >> 28) == 1u && first + n <= 0x10000000u && (first + n - 1u) >> 1 < hd_words;
 }
 
+/* A replaced tile's sheet (a map word: bits 20-31 the picture + 1, 0-19 the tile): every texel the sampler can ask for, the smaller
+ * copies after it included (info bit 3), inside the HD buffer in a format hd_texel reads. `seen' remembers the answer a sheet. */
+#define KHR2D_SHEETS 4096u
+static int sheet_readable(uint32_t entry, const uint32_t *hd, size_t hd_words, uint8_t *seen)
+{
+    const uint32_t id = (entry >> 20) - 1u;
+    uint64_t n = 0u, first;
+    uint32_t w, h, info, side;
+    if (hd == NULL || id >= KHR2D_SHEETS || (size_t)id * 4u + 3u >= hd_words) {
+        return 0;
+    }
+    if (seen[id] != 0u) {
+        return seen[id] == 1u;
+    }
+    seen[id] = 2u;
+    first = hd[id * 4u];
+    w = hd[id * 4u + 1u];
+    h = hd[id * 4u + 2u];
+    info = hd[id * 4u + 3u];
+    if (w == 0u || h == 0u || w > 16384u || h > 16384u || ((info >> 8) & 0xffu) > KHR2D_HD_MAX_SCALE) {
+        return 0;
+    }
+    n = (uint64_t)w * h;
+    if ((info & 8u) != 0u) {
+        for (side = 8u * ((info >> 8) & 0xffu); side != 0u && (side & 1u) == 0u; side >>= 1) {
+            w = w > 1u ? w >> 1 : 1u;
+            h = h > 1u ? h >> 1 : 1u;
+            n += (uint64_t)w * h;
+        }
+    }
+    if ((first >> 28) == 0u) {
+        seen[id] = first + n <= hd_words ? 1u : 2u;
+    } else {
+        first &= 0x0fffffffu;
+        seen[id] = (hd[id * 4u] >> 28) == 1u && first + n <= 0x10000000u && (first + n - 1u) >> 1 < hd_words ? 1u : 2u;
+    }
+    return seen[id] == 1u;
+}
+
 /* the tile offset (a multiple of 8) of a box's first piece that touches the screen */
 static uint32_t first_piece(int32_t origin)
 {
@@ -390,6 +429,39 @@ static int left_obj(const uint32_t *desc, uint32_t count, uint32_t i)
 #endif
 }
 
+uint32_t khdays_r2d_blockers(const uint32_t *desc, int l3d_ok, const uint32_t *hd, size_t hd_words)
+{
+    const uint32_t flags = desc[KD_FLAGS], count = desc[KD_ELEMENTS] <= KHR2D_MAX_ELEMENTS ? desc[KD_ELEMENTS] : 0u;
+    uint32_t c = khdays_r2d_engine_causes3d(desc, l3d_ok & KHR2D_3D_WORDS) != 0u ? 1u << KHR2D_FB_ENGINE : 0u, i, prio = 0u;
+    for (i = (flags & KDF_BG0_IS_3D) != 0u ? 1u : 0u; i < 4u; ++i) {
+        const uint32_t base = KD_LAYERS + i * KD_LAYER_WORDS, kind = desc[base + KDL_KIND];
+        if ((flags & (1u << (KDF_BG_ON_SHIFT + i))) != 0u && (kind & 0xffu) != KDK_NONE &&
+            ((kind & 0xffu) != KDK_TEXT || (kind & KDL_MOSAIC) != 0u || !pow2_in(desc[base + KDL_WIDTH], 8u, 1024u) ||
+             !pow2_in(desc[base + KDL_HEIGHT], 8u, 1024u))) {
+            c |= 1u << KHR2D_FB_LAYER;
+        }
+    }
+    for (i = 0u; i < 128u && (flags & KDF_OBJ_ON) != 0u; ++i) {
+        const uint32_t sb = KD_SPRITES + i * KD_SPRITE_WORDS, size = desc[sb + KDS_SIZE], box = desc[sb + KDS_BOX];
+        const uint32_t w = size & 0xffu, h = (size >> 8) & 0xffu;
+        if ((size & KDS_SHOWN) != 0u && !left_obj(desc, count, i) &&
+            (((size >> KDS_MODE_SHIFT) & 3u) != 0u || (size & KDS_AFFINE) != 0u || w < 8u || w > 64u || h < 8u || h > 64u ||
+             (w & 7u) != 0u || (h & 7u) != 0u || ((box >> 8) & 0xffu) != w || ((box >> 16) & 0xffu) != h)) {
+            c |= 1u << KHR2D_FB_SPRITE;
+        }
+    }
+    for (i = 0u; i < count; ++i) {
+        const uint32_t *r = record(desc, i);
+        ElPlace pl;
+        const int cls = element_class(desc, r, &pl, NULL);
+        const int sprites = (r[KE_SLOT] & KES_SPRITES) != 0u;
+        c |= cls == EL_NOMATCH || (cls == EL_DRAW && sprites && (r[KE_SLOT] & KES_NUMBER_MASK) < prio) ? 1u << KHR2D_FB_ELEMENTS : 0u;
+        prio = cls == EL_DRAW && sprites && (r[KE_SLOT] & KES_NUMBER_MASK) > prio ? r[KE_SLOT] & KES_NUMBER_MASK : prio;
+        c |= cls == EL_DRAW && !image_readable(r, hd, hd_words) ? 1u << KHR2D_FB_HD : 0u;
+    }
+    return c;
+}
+
 int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                      const uint32_t *hd, size_t hd_words, KhR2dInstance *out, uint32_t cap, uint32_t params[KHR2D_PARAM_WORDS])
 {
@@ -410,9 +482,15 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
     uint32_t order[4], prio_of[4], shown = 0u, tiles = 0u;
     int p, i;
 
+    const uint32_t *const hd_all = hd; /* the HD buffer (the map's word is `hd' in the layers' loop) */
     int marker = 0, behind;
     const int blend3d = (l3d_ok & (KHR2D_3D_WORDS | KHR2D_3D_BLEND)) == (KHR2D_3D_WORDS | KHR2D_3D_BLEND);
+    const int gather_ok = (l3d_ok & KHR2D_GATHER) != 0 &&
+                          ((flags & KDF_BG0_IS_3D) == 0u || (l3d_ok & KHR2D_3D_WORDS) != 0);
+    int gather = 0;
+    uint8_t sheet[KHR2D_SHEETS]; /* the replaced tiles' sheets looked at: 0 not yet, 1 readable, 2 not */
     l3d_ok &= KHR2D_3D_WORDS;
+    memset(sheet, 0, sizeof(sheet));
     is3d_on = (flags & KDF_BG0_IS_3D) != 0u && (flags & (1u << KDF_BG_ON_SHIFT)) != 0u;
     if (khdays_r2d_engine_causes3d(desc, l3d_ok) != 0u) {
         return FAIL(KHR2D_FB_ENGINE);
@@ -507,10 +585,16 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
 #else
     if (direct_layers != 0u && ((flags & KDF_BG0_IS_3D) != 0u || (direct_layers & (direct_layers - 1u)) != 0u)) {
 #endif
-        return FAIL(KHR2D_FB_ELEMENTS);
+        if (!gather_ok) {
+            return FAIL(KHR2D_FB_ELEMENTS);
+        }
+        gather = 1;
     }
     if (blend_walk != 0 && ((is3d_on && !blend3d) || direct_layers != 0u)) {
-        return FAIL(KHR2D_FB_EFFECT);
+        if (!gather_ok) {
+            return FAIL(KHR2D_FB_EFFECT);
+        }
+        gather = 1;
     }
 #ifndef R2D_SABOTAGE_B3MARK /* the sabotage: the 3D left out of the walk (the blend takes what is behind it, or the backdrop) */
     if (blend_walk != 0 && is3d_on) {
@@ -567,6 +651,7 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
                             const uint32_t sxs = (((hofs >> 3) + i0) & (w / 8u - 1u)) * 8u;
                             const uint32_t sys = (((vofs >> 3) + j0) & (h / 8u - 1u)) * 8u;
                             uint32_t screen, entry, tile, at, f, hd;
+                            const uint32_t *const hd_buf = hd_all;
                             if (sx >= 256 || sy >= 192) {
                                 continue;
                             }
@@ -585,7 +670,11 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
                             at = (chars + tile * (c256 ? 64u : 32u)) & bgmask;
                             hd = rd32(bg + ((size_t)hd_bg + (at >> 5)) * 4u);
                             if (hd != 0u) {
-                                return FAIL(KHR2D_FB_HD);
+                                if (!gather_ok || !sheet_readable(hd, hd_buf, hd_words, sheet)) {
+                                    return FAIL(KHR2D_FB_HD);
+                                }
+                                gather = 1;
+                                at |= KHR2D_AT_HD;
                             }
                             f = (c256 ? KHR2D_F_256 : 0u) | ((entry & 0x400u) != 0u ? KHR2D_F_HFLIP : 0u) |
                                 ((entry & 0x800u) != 0u ? KHR2D_F_VFLIP : 0u) | (b << KHR2D_LAYER_SHIFT);
@@ -640,9 +729,17 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
                             addr = tile * 32u + vv * 1024u + uu * 32u;
                         }
                         at = addr & objmask;
-                        if (rd32(obj + ((size_t)hd_obj + (at >> 5)) * 4u) != 0u) {
-                            return FAIL(KHR2D_FB_HD);
+                        {
+                            const uint32_t entry = rd32(obj + ((size_t)hd_obj + (at >> 5)) * 4u);
+                            if (entry != 0u) {
+                                if (!gather_ok || !sheet_readable(entry, hd, hd_words, sheet)) {
+                                    return FAIL(KHR2D_FB_HD);
+                                }
+                                gather = 1;
+                                at |= KHR2D_AT_HD;
+                            }
                         }
+                        at |= (uint32_t)p << KHR2D_AT_PRIO_SHIFT; /* what the gather's sprite is over */
                         f = KHR2D_F_OBJ | (c256 ? KHR2D_F_256 : 0u) | ((size & KDS_HFLIP) != 0u ? KHR2D_F_HFLIP : 0u) |
                             ((size & KDS_VFLIP) != 0u ? KHR2D_F_VFLIP : 0u) | (4u << KHR2D_LAYER_SHIFT);
                         if (c256 && (o & KDO_OBJ_EXT_PAL) != 0u) {
@@ -699,6 +796,9 @@ int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes,
 #endif
     if (blend_walk != 0) { /* the two-thing walk (blend_tail): bit 25, and the arithmetic's bit 24 (the blend's own, effect or not) */
         params[20] |= R2D_PARAM_WALK | ((flags & KDF_FINE) != 0u ? 1u << 24 : 0u);
+    }
+    if (gather != 0) { /* STEP 9: the gather's frame (its shader), and the arithmetic's bit 24 */
+        params[20] |= KHR2D_PARAM_GATHER | ((flags & KDF_FINE) != 0u ? 1u << 24 : 0u);
     }
     return (int)n;
 }
@@ -1329,11 +1429,408 @@ static uint32_t blend_tail(const KhR2dInstance *inst, const uint32_t *list, uint
     return blend_mix(c0, c1, eva, evb, fine) | R2D_ALPHA;
 }
 
+/* ---- STEP 9: the gather (raster2d_gather.comp.glsl, line for line) -------------------------------------------------------------
+ * One walk of the cell's list from its last record: each layer's colour as kd_layer and kd_element_layer_walk make it, the topmost sprite
+ * as kd_sprites and kd_element_sprites do; then kd_pixel's own end -- kd_through, kd_split with and without what lets the pixel under it
+ * show, kd_mix_split. The colours are 8 bits a channel with G_SHOWN, and in bits 24-30 how much shows through (KD_SEE_THROUGH):
+ * a 5-bit colour widened by kd_fine loses nothing, >> 3 gives it back. The windows are not looked at in the walk, as the compose's. */
+#define G_SHOWN 0x80000000u
+#define G_SEEN(c) (((c) >> 24) & 0x7fu)
+
+static float g_min(float a, float b) { return a < b ? a : b; }
+static float g_max(float a, float b) { return a > b ? a : b; }
+static float g_floor(float x) { const float t = (float)(int)x; return t > x ? t - 1.0f : t; }
+static int g_clamp(int x, int lo, int hi) { return x < lo ? lo : x > hi ? hi : x; }
+static float g_cubic(float d)
+{
+    const float x = d < 0.0f ? -d : d;
+    return x < 1.0f ? (1.5f * x - 2.5f) * x * x + 1.0f : x < 2.0f ? ((-0.5f * x + 2.5f) * x - 4.0f) * x + 2.0f : 0.0f;
+}
+
+/* kd_hd_colour (hd_2d_bilinear off): the sheet's colour under an output pixel `reach' DS pixels wide at (u, v) of the tile */
+static uint32_t hd_tile_colour(const uint32_t *hd, uint32_t hw, uint32_t id, uint32_t tile, float u, float v, float reach)
+{
+    const uint32_t info = word_in(hd, id * 4u + 3u, hw), scale = (info >> 8) & 0xffu, columns = info >> 16;
+    uint32_t first = word_in(hd, id * 4u, hw), width = word_in(hd, id * 4u + 1u, hw), height = word_in(hd, id * 4u + 2u, hw);
+    uint32_t side = 8u * scale, ox, oy, seen, n;
+    float texels = reach * (float)scale, k, r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f, area = 0.0f;
+    float x0 = 0.0f, x1 = 0.0f, y0 = 0.0f, y1 = 0.0f, fx = 0.0f, fy = 0.0f;
+    int smooth, bx = 0, by = 0, nx, ny, i;
+    if ((info & 8u) != 0u) {
+        while (texels >= 2.0f && (side & 1u) == 0u) {
+            first += width * height;
+            width = width > 1u ? width >> 1 : 1u;
+            height = height > 1u ? height >> 1 : 1u;
+            side >>= 1;
+            texels *= 0.5f;
+        }
+    }
+    k = (float)side / 8.0f;
+    ox = (tile % columns) * side;
+    oy = (tile / columns) * side;
+    if (texels < 1.0f && scale == 1u) {
+        const uint32_t tx = (uint32_t)g_clamp((int)u, 0, 7), ty = (uint32_t)g_clamp((int)v, 0, 7);
+        const uint32_t t = ox + tx < width && oy + ty < height ? hd_texel(hd, first + (oy + ty) * width + ox + tx, hw) : 0u;
+        seen = (uint32_t)((1.0f - (float)(t >> 24) / 255.0f) * 127.0f + 0.5f);
+        return seen >= 127u ? 0u : G_SHOWN | (seen << 24) | (t & 0xffffffu);
+    }
+    smooth = texels < 1.0f;
+    if (smooth) { /* the 4 x 4 round the centre */
+        fx = u * k - 0.5f;
+        fy = v * k - 0.5f;
+        bx = (int)g_floor(fx) - 1;
+        by = (int)g_floor(fy) - 1;
+        nx = ny = 4;
+    } else { /* the texels the pixel covers */
+        x0 = g_max((u - 0.5f * reach) * k, 0.0f);
+        x1 = g_min((u + 0.5f * reach) * k, (float)side);
+        y0 = g_max((v - 0.5f * reach) * k, 0.0f);
+        y1 = g_min((v + 0.5f * reach) * k, (float)side);
+        bx = (int)x0;
+        by = (int)y0;
+        for (nx = 0; (float)(bx + nx) < x1; ++nx) {}
+        for (ny = 0; (float)(by + ny) < y1; ++ny) {}
+    }
+    n = (uint32_t)(nx * ny);
+    for (i = 0; i < (int)n; ++i) { /* one flat loop, the compose's order: a row's texels, then the next row */
+        const int px = bx + i % nx, py = by + i / nx;
+        uint32_t tx, ty, t = 0u;
+        float w, ta;
+        if (smooth) {
+            w = g_cubic(fy - (float)py) * g_cubic(fx - (float)px);
+            tx = (uint32_t)g_clamp(px, 0, (int)side - 1);
+            ty = (uint32_t)g_clamp(py, 0, (int)side - 1);
+        } else {
+            w = (g_min((float)(py + 1), y1) - g_max((float)py, y0)) * (g_min((float)(px + 1), x1) - g_max((float)px, x0));
+            tx = (uint32_t)px;
+            ty = (uint32_t)py;
+        }
+        area += w;
+        if (ox + tx < width && oy + ty < height) { /* past the picture: clear */
+            t = hd_texel(hd, first + (oy + ty) * width + ox + tx, hw);
+        }
+        ta = w * (float)(t >> 24);
+        r += ta * (float)(t & 255u);
+        g += ta * (float)((t >> 8) & 255u);
+        b += ta * (float)((t >> 16) & 255u);
+        a += ta;
+    }
+    if (a <= 0.0f || area <= 0.0f) {
+        return 0u;
+    }
+    seen = (uint32_t)((1.0f - g_min(a / (area * 255.0f), 1.0f)) * 127.0f + 0.5f);
+#ifdef R2D_SABOTAGE_G9SEEN /* the sabotage: a replaced tile's soft edge drawn opaque */
+    seen = seen >= 127u ? 127u : 0u;
+#endif
+    if (seen >= 127u) {
+        return 0u;
+    }
+    return G_SHOWN | (seen << 24) | (uint32_t)(g_min(g_max(r / a, 0.0f), 255.0f) + 0.5f) |
+           ((uint32_t)(g_min(g_max(g / a, 0.0f), 255.0f) + 0.5f) << 8) |
+           ((uint32_t)(g_min(g_max(b / a, 0.0f), 255.0f) + 0.5f) << 16);
+}
+
+/* a replaced tile's colour at the output place (kd_text's and kd_sprite_texel's `hd != 0' branch): kd_hd, then an index's palette */
+static uint32_t hd_tile(const KhR2dInstance *in, int tx, int ty, const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc,
+                        const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd)
+{
+    const uint32_t f = in->flags, hw = params[22], is_obj = f & KHR2D_F_OBJ, mask = is_obj != 0u ? params[1] : params[0];
+    /* the map past the pages: 1 word a 32 bytes, at the memory's size (the mask + 1) -- engine A's layers 0x20000 words in */
+    const uint32_t entry = rd32((is_obj != 0u ? obj : bg) + (mask + 1u) + ((in->at & mask) >> 5) * 4u);
+    const uint32_t id = (entry >> 20) - 1u, tile = entry & 0xfffffu, info = word_in(hd, id * 4u + 3u, hw);
+    const uint32_t scale = (info >> 8) & 0xffu, columns = info >> 16, pm = (f >> KHR2D_PM_SHIFT) & 3u, param = f >> KHR2D_PARAM_SHIFT;
+    const float sub_x = ((float)g_place_x + 0.5f) / (float)g_scale, sub_y = ((float)g_place_y + 0.5f) / (float)g_scale;
+#ifdef R2D_SABOTAGE_G9FLIP /* the sabotage: the place inside a flipped replaced tile's pixel not flipped */
+    const float fu = sub_x, fv = sub_y;
+#else
+    const float fu = (f & KHR2D_F_HFLIP) != 0u ? 1.0f - sub_x : sub_x, fv = (f & KHR2D_F_VFLIP) != 0u ? 1.0f - sub_y : sub_y;
+#endif
+    const float u = (float)((f & KHR2D_F_HFLIP) != 0u ? 7 - tx : tx) + fu, v = (float)((f & KHR2D_F_VFLIP) != 0u ? 7 - ty : ty) + fv;
+    uint32_t x, y, side, index, col, a;
+    g_place_dep = 1;
+    if ((info & 4u) != 0u || columns == 0u || scale == 0u) {
+        return 0u;
+    }
+    if ((info & 1u) == 0u) {
+        return hd_tile_colour(hd, hw, id, tile, u, v, 1.0f / (float)g_scale);
+    }
+    side = 8u * scale;
+    x = (uint32_t)(u * (float)scale);
+    y = (uint32_t)(v * (float)scale);
+    x = (x < side ? x : side - 1u) + (tile % columns) * side;
+    y = (y < side ? y : side - 1u) + (tile / columns) * side;
+    if (x >= word_in(hd, id * 4u + 1u, hw) || y >= word_in(hd, id * 4u + 2u, hw)) {
+        return 0u;
+    }
+    index = hd_texel(hd, word_in(hd, id * 4u, hw) + y * word_in(hd, id * 4u + 1u, hw) + x, hw) & 0xffu;
+    if (index == 0u) {
+        return 0u;
+    }
+    if ((f & KHR2D_F_256) == 0u) {
+        index &= 15u;
+        if (index == 0u && is_obj != 0u) { /* a sprite cuts the index before it looks, a layer after */
+            return 0u;
+        }
+    }
+    if (pm == KHR2D_PM_BGEXT) {
+        a = (param + index * 2u) & 0x7ffeu;
+        col = (uint32_t)bgext[a] | ((uint32_t)bgext[a + 1u] << 8);
+    } else if (pm == KHR2D_PM_OBJEXT) {
+        a = (param + index * 2u) & 0x1ffeu;
+        col = (uint32_t)objext[a] | ((uint32_t)objext[a + 1u] << 8);
+    } else {
+        a = param + index;
+        col = (word_in(desc, params[2] + (a >> 1), params[21]) >> ((a & 1u) * 16u)) & 0xffffu;
+    }
+    return G_SHOWN | expand555(col & 0x7fffu);
+}
+
+typedef struct Gathered {
+    uint32_t color[4], sprite, sprite_prio, sprite_semi, mask, a3;
+    int is3d;
+} Gathered;
+
+/* kd_top's pick (kd_compose's too): the two things in front at the dot, `skip' (0-3, 4 the sprite; 5 none) taken out */
+static void top_two(const Gathered *s, const uint32_t *desc, uint32_t skip, uint32_t layer[2])
+{
+    uint32_t found = 0u, i;
+    layer[0] = layer[1] = 5u;
+    for (i = 0u; i < 20u && found < 2u; ++i) { /* a priority's sprite, then its layers */
+        const uint32_t p = i / 5u, b = i % 5u == 0u ? 4u : i % 5u - 1u;
+        const uint32_t prio = b == 4u ? s->sprite_prio : (desc[KD_LAYERS + b * KD_LAYER_WORDS + KDL_KIND] >> 8) & 3u;
+        const uint32_t c = b == 4u ? s->sprite : s->color[b];
+        if (b != skip && prio == p && (c & G_SHOWN) != 0u && (s->mask & (1u << b)) != 0u) {
+            layer[found++] = b;
+        }
+    }
+}
+
+/* kd_compose on the two things picked, the 3D's colour `x3d' (0 or 0xffffff): 8 bits a channel, a 5-bit frame's widened */
+static uint32_t compose_two(const Gathered *s, const uint32_t *desc, const uint32_t layer[2], uint32_t x3d, int fine)
+{
+    const uint32_t blendw = desc[KD_BLEND], coef = desc[KD_COEF], effect = (blendw >> 16) & 3u, l0 = layer[0], l1 = layer[1];
+    const uint32_t second = (blendw >> 8) & (1u << l1), fx = (effect << 8) | (((coef >> 16) & 31u) << 16);
+    uint32_t c[2], n;
+    for (n = 0u; n < 2u; ++n) {
+        const uint32_t l = layer[n];
+        c[n] = l == 5u ? expand555(desc[KD_BACKDROP] & 0x7fffu) : l == 4u ? s->sprite : l == 0u && s->is3d ? x3d : s->color[l];
+        c[n] &= 0xffffffu;
+    }
+    if (s->is3d && l0 == 0u && second != 0u && (s->a3 < 31u || (effect == 1u && (blendw & 1u) != 0u))) {
+        return s->a3 < 31u ? blend_mix(c[0], c[1], s->a3 / 2u, 16u - s->a3 / 2u, fine) : c[0];
+    }
+    if ((s->mask & 0x20u) != 0u) {
+        const uint32_t first = (blendw >> l0) & 1u;
+        if (second != 0u && ((l0 == 4u && s->sprite_semi != 0u) || (first != 0u && effect == 1u))) {
+            return blend_mix(c[0], c[1], coef & 31u, (coef >> 8) & 31u, fine);
+        }
+        if (first != 0u && effect >= 2u) {
+            if (fine) {
+                return lift_acc(c[0], 8u, 255u, fx) & 0xffffffu;
+            }
+            n = ((c[0] >> 3) & 31u) | (((c[0] >> 11) & 31u) << 5) | (((c[0] >> 19) & 31u) << 10);
+            return expand555(lift_acc(n, 5u, 31u, fx) & 0x7fffu);
+        }
+    }
+    if (!fine) { /* a direct colour is cut to the DS's 5 bits */
+        return expand555(((c[0] >> 3) & 31u) | (((c[0] >> 11) & 31u) << 5) | (((c[0] >> 19) & 31u) << 10));
+    }
+    return c[0];
+}
+
+/* kd_split: the word with the 3D's colour left out */
+static uint32_t split_word(const Gathered *s, const uint32_t *desc, uint32_t skip, int fine)
+{
+    const uint32_t blendw = desc[KD_BLEND], coef = desc[KD_COEF];
+    uint32_t layer[2], k, w, f;
+    top_two(s, desc, skip, layer);
+    if (s->is3d && layer[0] == 0u && layer[1] == 5u && s->a3 < 31u && ((blendw >> 8) & 32u) != 0u) {
+        const uint32_t eva = s->a3 / 2u, bd = expand555(desc[KD_BACKDROP] & 0x7fffu);
+        uint32_t kb = 0u, sh;
+        for (sh = 0u; sh < 24u; sh += 8u) {
+            kb |= ((((bd >> sh) & 255u) * (16u - eva)) >> 4) << sh;
+        }
+        return kb | ((1u + ((eva * 254u + 8u) >> 4)) << 24);
+    }
+    if (layer[0] == 5u || (s->is3d && layer[0] == 0u && (s->a3 >= 31u || layer[1] == 5u))) {
+        return 0u;
+    }
+    if (s->is3d && layer[1] == 0u && (s->mask & 0x20u) != 0u && ((blendw >> 8) & 1u) != 0u) {
+        const int semi = layer[0] == 4u && s->sprite_semi != 0u, alpha = ((blendw >> layer[0]) & 1u) != 0u && ((blendw >> 16) & 3u) == 1u;
+        if ((semi || alpha) && (coef & 31u) == 0u && ((coef >> 8) & 31u) >= 16u) {
+            return 0u;
+        }
+    }
+    k = compose_two(s, desc, layer, 0u, fine);
+    w = compose_two(s, desc, layer, 0xffffffu, fine);
+    f = ((w >> 8) & 255u) > ((k >> 8) & 255u) ? ((w >> 8) & 255u) - ((k >> 8) & 255u) : 0u;
+    return k | ((1u + khdays_r2d_div255(f * 254u + 127u)) << 24);
+}
+
+/* whether nothing further back can change the dot, the thing just found (`l') being shown by the window: no colour so far lets anything
+ * through, and two solid things are found -- or one, that no blend takes, with no translucent 3D that could be over it */
+static int gather_enough(const Gathered *s, const uint32_t *desc, uint32_t any_seen, uint32_t solid, uint32_t l)
+{
+    const uint32_t blendw = desc[KD_BLEND];
+    if (any_seen != 0u || solid == 0u || ((s->mask >> l) & 1u) == 0u) {
+        return 0;
+    }
+#ifdef R2D_SABOTAGE_G9ENOUGH /* the sabotage: the walk stops at the first thing, a blend or not */
+    return 1;
+#endif
+    if (solid >= 2u) {
+        return 1;
+    }
+    return !(s->is3d && s->a3 != 0u && s->a3 != 31u) &&
+           ((s->mask & 0x20u) == 0u || (!(l == 4u && s->sprite_semi != 0u) && !(((blendw >> l) & 1u) != 0u && ((blendw >> 16) & 3u) == 1u)));
+}
+
+static uint32_t khdays_r2d_gather(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
+                                  const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
+                                  const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd, const uint32_t *l3d)
+{
+    const uint32_t flags = desc[KD_FLAGS];
+    const int fine = ((params[20] >> 24) & 1u) != 0u;
+    uint32_t open[KHR2D_PARAM_WORDS], k, b, cur = 5u, done = 0u, through = 5u, layer[2], word;
+    uint32_t w3d = 0u, any_seen = 0u, solid = 0u;
+    float r = 0.0f, g = 0.0f, bl = 0.0f, left = 1.0f;
+    Gathered s;
+    memset(&s, 0, sizeof(s));
+    memcpy(open, params, sizeof(open));
+    s.mask = dot_window_mask(params, dot_x, dot_y);
+    s.is3d = (flags & KDF_BG0_IS_3D) != 0u && (flags & (1u << KDF_BG_ON_SHIFT)) != 0u;
+    s.a3 = 31u;
+    if (s.is3d) {
+        const uint32_t sx = ((uint32_t)dot_x + desc[KD_HOFS3D]) & 511u;
+        w3d = sx < 256u && l3d != NULL ? l3d[(uint32_t)dot_y * 256u + sx] : 0u;
+        s.a3 = sx >= 256u ? 31u : ((w3d >> 29) & 1u) != 0u ? 0u : (w3d >> 24) & 31u;
+    }
+    open[3] = 0u; /* no window in the walk: kd_through looks at a layer the window hides too */
+    open[20] = 0u;
+    for (k = count + 1u; k > 0u; --k) {
+        const KhR2dInstance *in = k > 1u ? &inst[list[k - 2u]] : NULL; /* the last turn only closes the last layer */
+        const uint32_t l = in != NULL ? (in->flags >> KHR2D_LAYER_SHIFT) & 7u : 5u;
+        uint32_t c, t = 0u, tfx = 0u;
+        int tx, ty;
+        if (in != NULL && is_marker(in)) {
+            continue; /* the 3D is read from its words below */
+        }
+        if (l != cur) {
+            if (cur < 4u && left < 1.0f && done != 2u) { /* direct images with nothing of the layer under them: kd_element_layer_walk's end */
+                if (!(left > 0.0f)) {
+                    s.color[cur] = G_SHOWN | (uint32_t)(r + 0.5f) | ((uint32_t)(g + 0.5f) << 8) | ((uint32_t)(bl + 0.5f) << 16);
+                } else {
+                    const float kf = 1.0f / (1.0f - left);
+                    uint32_t seen = (uint32_t)(left * 127.0f + 0.5f);
+                    seen = seen > 127u ? 127u : seen;
+                    s.color[cur] = G_SHOWN | (seen << 24) | (uint32_t)(r * kf + 0.5f) | ((uint32_t)(g * kf + 0.5f) << 8) |
+                                   ((uint32_t)(bl * kf + 0.5f) << 16);
+                }
+                any_seen |= G_SEEN(s.color[cur]);
+            }
+            cur = l;
+            done = l == 4u && (s.sprite & G_SHOWN) != 0u ? 2u : 0u;
+            r = g = bl = 0.0f;
+            left = 1.0f;
+        }
+        if (in == NULL || done != 0u) {
+            continue;
+        }
+        tx = dot_x - ((int)in->sx - (int)KHR2D_BIAS);
+        ty = dot_y - ((int)in->sy - (int)KHR2D_BIAS);
+        if (tx < 0 || tx > 7 || ty < 0 || ty > 7) {
+            continue;
+        }
+        if (((in->flags >> KHR2D_PM_SHIFT) & 3u) != KHR2D_PM_ELEMENT && (in->at & KHR2D_AT_HD) != 0u) {
+            c = hd_tile(in, tx, ty, params, desc, bg, obj, bgext, objext, hd);
+        } else {
+            c = shade_dot(in, tx, ty, dot_x, dot_y, open, desc, bg, obj, bgext, objext, hd, 1, &t, &tfx);
+            c = c != 0u ? G_SHOWN | (c & 0xffffffu) : 0u;
+        }
+        if (c == 0u) {
+            continue;
+        }
+        if (l == 4u) { /* the first sprite that shows: its priority's elements come before its sprites, the lowest priority first */
+            const int element = ((in->flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT;
+            s.sprite = c;
+            s.sprite_prio = element ? word_in(desc, params[2] + KHR2D_EL_AT + ((in->flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) * KE_WORDS + KE_SLOT,
+                                              params[21]) & KES_NUMBER_MASK
+                                    : (in->at >> KHR2D_AT_PRIO_SHIFT) & 3u;
+            s.sprite_semi = (uint32_t)record_semi(in, params, desc);
+            done = 2u;
+            any_seen |= G_SEEN(c);
+            solid += (s.mask >> 4) & 1u;
+            if (gather_enough(&s, desc, any_seen, solid, 4u)) {
+                break;
+            }
+            continue;
+        }
+        if (t != 0u) { /* a direct image in the layer's slot */
+            const float a = (float)(t >> 24) / 255.0f;
+            if (a >= 1.0f && left >= 1.0f) {
+                s.color[l] = G_SHOWN | (t & 0xffffffu);
+                done = 2u;
+                solid += (s.mask >> l) & 1u;
+                if (gather_enough(&s, desc, any_seen, solid, l)) {
+                    break;
+                }
+                continue;
+            }
+            r += left * a * (float)(t & 255u);
+            g += left * a * (float)((t >> 8) & 255u);
+            bl += left * a * (float)((t >> 16) & 255u);
+            left *= 1.0f - a;
+            done = left > 0.0f ? 0u : 1u;
+            continue;
+        }
+        if (left < 1.0f) { /* the layer's own colour under them: it covers the rest */
+            r += left * (float)(c & 255u);
+            g += left * (float)((c >> 8) & 255u);
+            bl += left * (float)((c >> 16) & 255u);
+            c = G_SHOWN | (uint32_t)(r + 0.5f) | ((uint32_t)(g + 0.5f) << 8) | ((uint32_t)(bl + 0.5f) << 16);
+        }
+        s.color[l] = c;
+        done = 2u;
+        any_seen |= G_SEEN(c);
+        solid += (s.mask >> l) & 1u;
+        if (gather_enough(&s, desc, any_seen, solid, l)) {
+            break;
+        }
+    }
+    if (s.is3d) {
+        s.color[0] = ((w3d >> 24) & 31u) != 0u ? G_SHOWN : 0u; /* kd_layer's 3D, for kd_through alone */
+    }
+    for (b = 4u; b > 0u; --b) { /* kd_through_layer: the lowest layer that lets what is under it show */
+        through = G_SEEN(s.color[b - 1u]) != 0u ? b - 1u : through;
+    }
+    if (G_SEEN(s.sprite) != 0u) {
+        top_two(&s, desc, 5u, layer);
+#ifdef R2D_SABOTAGE_G9SPRITE /* the sabotage: a see-through sprite over a see-through layer loses to it */
+        layer[0] = 5u;
+#endif
+        through = through == 5u || layer[0] == 4u ? 4u : through;
+    }
+    if (s.is3d) {
+        s.color[0] = s.a3 != 0u ? G_SHOWN : 0u;
+    }
+    word = split_word(&s, desc, 5u, fine);
+#ifndef R2D_SABOTAGE_G9MIX /* the sabotage: what is under a see-through colour not mixed in */
+    if (through != 5u) {
+        const uint32_t seen = G_SEEN(through == 4u ? s.sprite : s.color[through]);
+        word = mix_split(word, split_word(&s, desc, through, fine), 1.0f - (float)seen / 127.0f);
+    }
+#endif
+    return word;
+}
+
 uint32_t khdays_r2d_dot(const KhR2dInstance *inst, const uint32_t *list, uint32_t count, int dot_x, int dot_y,
                         const uint32_t params[KHR2D_PARAM_WORDS], const uint32_t *desc, const uint8_t *bg, const uint8_t *obj,
                         const uint8_t *bgext, const uint8_t *objext, const uint32_t *hd, const uint32_t *l3d)
 {
     uint32_t k, word, ft, ffx;
+    if ((params[20] & KHR2D_PARAM_GATHER) != 0u) {
+        return khdays_r2d_gather(inst, list, count, dot_x, dot_y, params, desc, bg, obj, bgext, objext, hd, l3d);
+    }
     for (k = count; k > 0u; --k) {
         const KhR2dInstance *in = &inst[list[k - 1u]];
         if (is_marker(in)) { /* the 3D layer's place in the order */

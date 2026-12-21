@@ -30,7 +30,7 @@ build() { # name, extra flags...
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" || fail "the raster does not match the oracle"
 
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE; do
+for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH; do
     build "sab_$s" -DR2D_SABOTAGE_$s
     if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
         fail "the $s sabotage PASSED: the test does not catch it"
@@ -55,6 +55,18 @@ awk '/int raster2d_skip_screens;/{h=1} h&&/^    int raster2d_blend3d;/{ok=1} /^}
     "$sw/include/switch_sys.h" || fail "raster2d_blend3d is not appended after raster2d_skip_screens"
 [ "$(grep -c 'raster2d_blend3d' "$sw/profile_switch.c")" = 5 ] || fail "raster2d_blend3d is not wired in the settings' four places"
 grep -q 'l3d_flags = l3d_ok ? KHR2D_3D_WORDS' "$sw/raster2d_deko3d.c" || fail "the blend over the 3D is not tied to the 3D's words"
+
+# raster2d_gather (STEP 9): appended last, off by default, never with hd_2d_bilinear (its shader samples the other way)
+awk '/int raster2d_blend3d;/{h=1} h&&/^    int raster2d_gather;/{ok=1} /^} KhdaysSwitchSettings;/{exit} END{exit !ok}' \
+    "$sw/include/switch_sys.h" || fail "raster2d_gather is not appended after raster2d_blend3d"
+[ "$(grep -c 'raster2d_gather' "$sw/profile_switch.c")" = 5 ] || fail "raster2d_gather is not wired in the settings' four places"
+grep -q 'raster2d_gather && !khdays_switch_settings()->hd_2d_bilinear' "$sw/raster2d_deko3d.c" || fail "the gather is not kept off hd_2d_bilinear"
+g="$sh/raster2d_gather.comp.glsl"
+grep -q 'raster2d.comp raster2d_gather.comp' "$root/port/switch/CMakeLists.txt" || fail "the gather's shader is not built"
+[ "$(grep -c 'fixed_words\._m0\[' "$g")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$g")" = 1 ] ||
+    fail "the gather reads the fixed block or hd outside area_word / hd_word"
+[ "$(grep -c 'gather_dot(' "$g")" = 2 ] && [ "$(grep -c 'split_word(' "$g")" = 2 ] && [ "$(grep -c 'hd_tile_colour(' "$g")" = 2 ] &&
+    [ "$(grep -c 'compose_two(' "$g")" = 2 ] || fail "a heavy function of the gather has more than one call site"
 
 # (4) the GPU wiring
 c="$sw/compose2d_deko3d.c"

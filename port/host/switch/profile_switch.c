@@ -277,6 +277,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* screens_join: off (the old way) until the black menu panels are explained */
     1,   /* raster2d_skip_screens: the compose draws the Moogle shop and the mission lists (the raster faults there) */
     0,   /* raster2d_blend3d: off until the hardware shows the blends over the 3D right */
+    0,   /* raster2d_gather: off until the hardware shows the replaced tiles and the pictures over the 3D right */
 };
 
 /* models.cpp's models_evict (the runtime does not include switch_sys.h) */
@@ -544,6 +545,7 @@ static const char settings_default_file[] =
     "screens_join = off    # on: freed HD-screen picture room is joined and reused (memory fix); off: the old way\n"
     "raster2d_skip_screens = on  # on: raster2d draws nothing while the Moogle shop (ov026) or a mission list (ov025, ov008) is open, the compose draws them; off: raster2d everywhere\n"
     "raster2d_blend3d = off  # on: raster2d also draws the frames whose 2D blends on the engine with the 3D (the field's HUD); off: the compose draws those\n"
+    "raster2d_gather = off   # on: raster2d also draws the frames with HD tiles or HD pictures over the 3D (needs hd_2d_bilinear off); off: the compose draws those\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1263,6 +1265,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.raster2d_skip_screens);
     } else if (strcasecmp(key, "raster2d_blend3d") == 0) {
         read_switch(key, value, &settings.raster2d_blend3d);
+    } else if (strcasecmp(key, "raster2d_gather") == 0) {
+        read_switch(key, value, &settings.raster2d_gather);
     } else if (strcasecmp(key, "hw_compress") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hw_compress = 2; /* image flags are fixed at creation: ab is on */
@@ -1693,6 +1697,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: screens_join=%s", settings.screens_join ? "on" : "off");
         log_present("settings: raster2d_skip_screens=%s", settings.raster2d_skip_screens ? "on" : "off");
         log_present("settings: raster2d_blend3d=%s", settings.raster2d_blend3d ? "on" : "off");
+        log_present("settings: raster2d_gather=%s", settings.raster2d_gather ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",
                     settings.gpu2d_partial_quads == 2 ? "ab" : settings.gpu2d_partial_quads ? "on" : "off",
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",

@@ -279,6 +279,76 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
     }
 }
 
+/* STEP 9: replaced (HD) tiles in a frame: 1-5 sheets after the elements' images -- 1x to 4x, 1-4 tiles a row, in their own colours (soft,
+ * clear and opaque texels, some packed RGB565, some with their smaller copies) or as palette indices, a dead one now and then (a
+ * bitmap's, no columns) -- under about a third of the tiles of the layers' and sprites' memories (some past the sheet's end) */
+typedef struct {
+    uint32_t colour, index, mips, packed, one;
+} HdCover;
+static void add_hd_tiles(Frame *f, HdCover *hc)
+{
+    const uint32_t sheets = 1u + rn(5), old = f->hd != NULL ? (uint32_t)f->hd_words : 64u;
+    const uint32_t cap = old + sheets * 64000u;
+    const uint32_t bgw = f->engine_b ? 0x8000u : 0x20000u, objw = f->engine_b ? 0x8000u : 0x10000u;
+    uint32_t at = old, *hd = calloc(cap, 4), *or = calloc(cap, 4);
+    if (f->hd != NULL) {
+        memcpy(hd, f->hd, (size_t)old * 4u);
+        memcpy(or, f->hd_oracle != NULL ? f->hd_oracle : f->hd, (size_t)old * 4u);
+    }
+    free(f->hd);
+    free(f->hd_oracle);
+    for (uint32_t s = 0; s < sheets; ++s) {
+        const uint32_t id = 10u + s, scale = 1u + rn(4), columns = 1u + rn(4), rows = 1u + rn(3), index = rn(4) == 0u;
+        const uint32_t mips = !index && rn(2) != 0u, packed = !index && rn(4) == 0u, smooth = rn(2);
+        uint32_t w = columns * 8u * scale, h = rows * 8u * scale, side = 8u * scale, n = w * h;
+        const uint32_t w0 = w, h0 = h;
+        if (mips) {
+            for (; (side & 1u) == 0u && side != 0u; side >>= 1) {
+                w = w > 1u ? w >> 1 : 1u;
+                h = h > 1u ? h >> 1 : 1u;
+                n += w * h;
+            }
+        }
+        for (uint32_t j = 0; j < n; ++j) {
+            uint32_t t = rnd() & 0xffffffu;
+            t |= (packed ? 255u : rn(3) == 0u ? rn(256) : (smooth ? (j / 7u) : rn(4)) % 3u != 0u ? 255u : 0u) << 24;
+            if (index) {
+                t = rn(3) == 0u ? 0u : rn(4) == 0u ? 16u * rn(16) : rn(256);
+            }
+            hd[at + j] = or[at + j] = t;
+        }
+        hd[id * 4u] = or[id * 4u] = at;
+        hd[id * 4u + 1u] = or[id * 4u + 1u] = w0;
+        hd[id * 4u + 2u] = or[id * 4u + 2u] = h0;
+        hd[id * 4u + 3u] = or[id * 4u + 3u] = ((rn(12) == 0u ? 0u : columns) << 16) | (scale << 8) | (mips ? 8u : 0u) |
+                                              (rn(12) == 0u ? 4u : 0u) | index;
+        if (packed) {
+            for (uint32_t j = 0; j < n; ++j) {
+                const uint32_t c = or[at + j], r5 = (c >> 3) & 31u, g6 = (c >> 10) & 63u, b5 = (c >> 19) & 31u;
+                const uint32_t v = (r5 << 11) | (g6 << 5) | b5;
+                or[at + j] = ((r5 << 3) | (r5 >> 2)) | (((g6 << 2) | (g6 >> 4)) << 8) | (((b5 << 3) | (b5 >> 2)) << 16) | 0xff000000u;
+                hd[at + j / 2u] = (j & 1u) != 0u ? hd[at + j / 2u] | (v << 16) : v;
+            }
+            hd[id * 4u] = (at << 1) | (1u << 28);
+        }
+        at += n;
+        hc->colour += !index;
+        hc->index += index;
+        hc->mips += mips;
+        hc->packed += packed;
+        hc->one += scale == 1u;
+    }
+    for (int m = 0; m < 2; ++m) {
+        uint32_t *map = (uint32_t *)(void *)(m == 0 ? f->bg : f->obj) + (m == 0 ? bgw : objw);
+        for (uint32_t u = 0; u < (m == 0 ? bgw : objw) / 8u; ++u) {
+            map[u] = rn(3) == 0u ? ((11u + rn(sheets)) << 20) | rn(14) : 0u;
+        }
+    }
+    f->hd = hd;
+    f->hd_oracle = or;
+    f->hd_words = at;
+}
+
 typedef struct {
     uint32_t frames, drawn, compared_px, fell[KHR2D_FB_KINDS];
 } Tally;
@@ -392,7 +462,7 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     int bad = 0;
     model_picture(f, inst, n, params, scale, a);
     model_binned(f, inst, n, params, scale, b);
-    int painter = !has_fold(f->desc) && (params[20] & (1u << 25)) == 0u; /* nor a blend (it needs the second thing that shows) */ /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
+    int painter = !has_fold(f->desc) && (params[20] & (1u << 25 | KHR2D_PARAM_GATHER)) == 0u; /* nor a blend (it needs the second thing that shows) */ /* neither a fold nor the 3D's marker (a K + F x X pixel from the 3D's words) is painted quad by quad */
     for (int q = 0; q < n && painter; ++q) {
         painter = !(((inst[q].flags >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT &&
                     (((inst[q].flags >> KHR2D_EL_INDEX_SHIFT) & 0xfffu) == KHR2D_EL_MARKER ||
@@ -410,6 +480,8 @@ static int same_pictures(const Frame *f, const KhR2dInstance *inst, int n, const
     return bad;
 }
 
+static uint32_t g_gathered; /* frames the gather (STEP 9) drew */
+static int g_gather_flag; /* KHR2D_GATHER to let the gate use it */
 static int g_l3d_flags = KHR2D_3D_WORDS | KHR2D_3D_BLEND; /* what the gate is told of a frame that has the 3D's words */
 static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
 {
@@ -425,7 +497,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     cparams[1] = W;
     cparams[2] = H;
     cparams[3] = f->l3d != NULL ? 1u : 0u;
-    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, f->l3d != NULL ? g_l3d_flags : 0, inst,
+    n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, (f->l3d != NULL ? g_l3d_flags : 0) | g_gather_flag, inst,
                            KHR2D_MAX_INSTANCES, params);
     ++t->frames;
     if (n < 0) {
@@ -435,6 +507,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
         return must_draw ? 1 : 0;
     }
     ++t->drawn;
+    g_gathered += (params[20] & KHR2D_PARAM_GATHER) != 0u;
     if (khdays_gfx_compose_host(f->desc, &mem, want, cparams) != 0) {
         printf("raster2d_test: the oracle refused a frame\n");
         bad = 1;
@@ -1317,6 +1390,56 @@ int main(void)
                     printf("raster2d_test: div255(%u) is wrong\n", v);
                     bad = 1;
                     break;
+                }
+            }
+        }
+        /* STEP 9: the gather -- replaced tiles, direct images over the 3D / in two layers' slots / under a blend, and all of it at once, byte
+         * for byte against kd_pixel; the other frames of the same builders must keep the first walk */
+        {
+            HdCover hc;
+            uint32_t made = 0u, by_kind[6] = {0};
+            memset(&hc, 0, sizeof(hc));
+            g_gather_flag = KHR2D_GATHER;
+            for (int i = 0; i < 480 && !bad; ++i) {
+                Frame f;
+                ElCover cv;
+                const int kind = i % 6, j = i / 6;
+                const uint32_t before = g_gathered;
+                memset(&cv, 0, sizeof(cv));
+                g_semi_mode = j % 3 == 1;
+                g_fold_mode = kind == 1 || kind == 3 ? 1 : kind == 5 ? 2 : 0;
+                if (kind == 0) { /* tiles alone, both engines */
+                    make_frame(&f, j & 1);
+                } else if (kind == 5) { /* direct images in two layers' slots, no 3D */
+                    make_element_frame(&f, j & 1, &cv);
+                } else {
+                    make_3d_behind_frame(&f, kind != 4, &cv);
+                }
+                g_semi_mode = g_fold_mode = 0;
+                if (kind != 1) {
+                    add_hd_tiles(&f, &hc);
+                }
+                f.desc[KD_FLAGS] |= KDF_FINE;
+                if (kind == 0 && j % 5 == 4) {
+                    f.desc[KD_FLAGS] &= ~(uint32_t)KDF_FINE;
+                }
+                if (kind >= 2 || j % 2 == 1) { /* a blend, brighter, darker, or the sprites' own */
+                    f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (rn(4) << 16) | (rnd() & 0x3f3fu);
+                    f.desc[KD_COEF] = j % 9 == 4 ? (16u + rn(16)) << 8 : rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
+                }
+                bad |= run_frame(&f, 1u + (uint32_t)(j % 4), &t, 0);
+                made += g_gathered != before;
+                by_kind[kind] += g_gathered != before;
+                frame_free(&f);
+            }
+            g_gather_flag = 0;
+            printf("raster2d_test: the gather drew %u of 480 (tiles %u, direct over 3D %u, blends %u, folds + tiles %u, 3D + tiles %u, two "
+                   "layers %u); sheets: colour %u, index %u, smaller copies %u, packed %u, 1x %u\n", made, by_kind[0], by_kind[1],
+                   by_kind[2], by_kind[3], by_kind[4], by_kind[5], hc.colour, hc.index, hc.mips, hc.packed, hc.one);
+            for (int k = 0; k < 6 && !bad; ++k) {
+                if (by_kind[k] < 20u) {
+                    printf("raster2d_test: too few of kind %d\n", k);
+                    bad = 1;
                 }
             }
         }

@@ -29,5 +29,7 @@ void khdays_raster2d_engine_causes(uint32_t causes[KHR2D_EC_KINDS]);
 /* The "elements" / "effect" / "hd" fall backs by what is wrong with their elements (KhR2dElementCause; a frame counts once under
  * each cause it has). Reset by reading. */
 void khdays_raster2d_element_causes(uint32_t causes[KHR2D_XC_KINDS]);
+/* since the last call: the frames the gather's shader drew (STEP 9), and the refused frames under EVERY reason they have, not the first */
+void khdays_raster2d_gather_counts(uint32_t *gathered, uint32_t blockers[KHR2D_FB_KINDS]);
 
 #endif

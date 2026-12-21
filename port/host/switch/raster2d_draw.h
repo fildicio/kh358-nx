@@ -232,6 +232,19 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
  * element on a 3D engine (STEP 8), where the marker is always drawn: the 3D can be the second thing of any blend. */
 #define KHR2D_3D_WORDS 1
 #define KHR2D_3D_BLEND 2
+/* STEP 9 (raster2d_gather): the frames the front-to-back walk cannot make are taken too -- a replaced (HD) tile of a layer or a sprite,
+ * direct images in a layer's slot over the 3D, in two layers' slots, or with a blend. params[20] then has KHR2D_PARAM_GATHER: the dot is
+ * made by gathering each layer's colour in one walk and running kd_pixel's own arithmetic on them (khdays_r2d_gather, its shader
+ * raster2d_gather.comp.glsl). On a 3D engine it needs WORDS. The other frames keep the first walk and its shader. */
+#define KHR2D_GATHER 4
+#define KHR2D_PARAM_GATHER (1u << 26)
+/* a tile quad's `at' above the memories' addresses (both walks mask them off): a sprite's priority, and "a replaced tile" */
+#define KHR2D_AT_PRIO_SHIFT 28
+#define KHR2D_AT_HD 0x80000000u
+#define KHR2D_HD_MAX_SCALE 16u /* a sheet's texels a DS pixel the sampler takes (its loops stay short) */
+/* Every reason `desc' would be refused for, not only the first (bit KHR2D_FB_*: ENGINE, ELEMENTS, LAYER, SPRITE, HD for an element's
+ * image; not BOUNDS, nor the map's tiles). */
+uint32_t khdays_r2d_blockers(const uint32_t *desc, int l3d_ok, const uint32_t *hd, size_t hd_words);
 int khdays_r2d_build3d(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
                        const uint32_t *hd, size_t hd_words, int l3d_ok, KhR2dInstance *out, uint32_t cap,
                        uint32_t params[KHR2D_PARAM_WORDS]);

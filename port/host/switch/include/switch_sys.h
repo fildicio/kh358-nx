@@ -599,6 +599,8 @@ typedef struct {
                              mission list (ov025, ov008) is loaded: the compose draws them (raster2d_draw.h); 0 raster2d everywhere */
     int raster2d_blend3d; /* raster2d_blend3d (raster2d_draw.h STEP 8): 1 raster2d also draws a frame whose 2D blends on the engine
                              with the 3D (the field's HUD); 0 (default, until the hardware shows it right): the compose draws those */
+    int raster2d_gather; /* raster2d_gather (raster2d_draw.h STEP 9): 1 raster2d also draws a frame with replaced (HD) tiles, or direct images
+                          * over the 3D / in two layers' slots / under a blend, with its second shader; 0 the compose draws those */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

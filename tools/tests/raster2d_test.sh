@@ -27,16 +27,24 @@ build() { # name, extra flags...
         -I "$root/port" -I "$sw" -I "$sw/gl2d" "$@" -o "$out/$name" "$root/tools/tests/raster2d_test.c" \
         "$sw/raster2d_draw.c" "$sw/gl2d/compose_host.c" -lm || fail "build of $name failed"
 }
+# one sabotage (the loop below runs them on every core): its build must FAIL the test
+if [ "${1:-}" = --sabotage ]; then
+    build "sab_$2" -DR2D_SABOTAGE_$2
+    "$out/sab_$2" > "$out/sab_$2.log" 2>&1
+    code=$?
+    [ "$code" != 0 ] || fail "the $2 sabotage PASSED: the test does not catch it"
+    [ "$2" = UNBOUNDED ] && [ "$code" = 139 ] && echo "a read past the memory (SIGSEGV)" >> "$out/sab_$2.log" || # what it is there to do
+        grep -q 'raster2d_test: FAIL' "$out/sab_$2.log" || fail "the $2 sabotage did not run to its verdict (killed, or not started)"
+    echo "raster2d_test.sh: sabotage $2 caught ($(grep -c . "$out/sab_$2.log") lines of failure)"
+    exit 0
+fi
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
-"$out/raster2d_test" || fail "the raster does not match the oracle"
-
-for s in CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE SIGFILL SIGELPAL SIGTILE SIGPAL SIGGLOBAL SIGWIN SIG3D; do
-    build "sab_$s" -DR2D_SABOTAGE_$s
-    if "$out/sab_$s" > "$out/sab_$s.log" 2>&1; then
-        fail "the $s sabotage PASSED: the test does not catch it"
-    fi
-    echo "raster2d_test.sh: sabotage $s caught ($(grep -c . "$out/sab_$s.log") lines of failure)"
-done
+"$out/raster2d_test" > "$out/plain.log" 2>&1 &
+plain=$!
+printf '%s\n' CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE SIGFILL SIGELPAL SIGTILE SIGPAL SIGGLOBAL SIGWIN SIG3D |
+    xargs -P "${JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 bash "$0" --sabotage || fail "a sabotage was not caught (above)"
+wait "$plain" || { tail -20 "$out/plain.log"; fail "the raster does not match the oracle"; }
+cat "$out/plain.log"
 
 # (3) settings wiring
 grep -qE '^    int raster2d;' "$sw/include/switch_sys.h" || fail "raster2d is not in the struct"

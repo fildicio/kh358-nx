@@ -2,6 +2,7 @@
  * and OAM as the game left them, sent to the window as a frame package. With a window a VBlank is not
  * drawn again when nothing it reads changed, or both screens stay the same single colours. */
 #include "display.h"
+#include "capture_live.h"
 #include "../core/phases.h"
 #include "../core/events.h"
 #include "../core/split.h"
@@ -760,6 +761,9 @@ static void track_memory(const uint8_t *from, uint8_t *seen, uint32_t *version, 
 
 /* Puts the port's own 2D into the package: both screens' descriptions and the
  * memory they read. */
+/* capture_live.h: engine A's layers shown in place of the bank it captures itself into (the Switch's) */
+static int live_capture;
+
 static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
 {
     static const struct {
@@ -774,6 +778,9 @@ static void capture_2d(KhdaysFramePackage *p, const KhdaysGpuInput *in)
     unsigned long long at_phase = khdays_phase_start();
     for (int e = 0; e < 2; ++e) {
         khdays_gfx_describe(in->io, in->palette, in->oam, e, &latch2d[e], p->desc2d[e]);
+        if (e == 0 && live_capture) {
+            p->desc2d[0][KD_FLAGS] = (p->desc2d[0][KD_FLAGS] & ~KDF_DISPLAY_MASK) | 1u;
+        }
         khdays_video_subtitles_out(in->io, e, p->desc2d[e]);
     }
     memcpy(p->palette2d, in->palette, sizeof(p->palette2d));
@@ -824,7 +831,7 @@ static void fill_info(int engine, KhdaysGpu2dInfo *info)
 {
     const u32 base = engine ? 0x1000 : 0;
     const u32 dispcnt = IO32(base);
-    const u32 display = (dispcnt >> 16) & (engine ? 1u : 3u);
+    const u32 display = engine == 0 && live_capture ? 1u : (dispcnt >> 16) & (engine ? 1u : 3u);
     const u32 bldalpha = IO16(base + 0x52), evy = IO16(base + 0x54) & 31;
     info->eva = (uint8_t)((bldalpha & 31) > 16 ? 16 : bldalpha & 31);
     info->evb = (uint8_t)(((bldalpha >> 8) & 31) > 16 ? 16 : (bldalpha >> 8) & 31);
@@ -1798,6 +1805,49 @@ static void capture_source_a(u32 cnt, const KhdaysGpuInput *in, const KhdaysGpu2
     }
 }
 
+#ifdef KHDAYS_SWITCH
+int khdays_switch_capture_live(void); /* profile_switch.c: settings.ini capture_live */
+void log_present(const char *format, ...);
+static KhdaysCaptureLive capture_live;
+
+/* This VBlank's live_capture, and in the log what the bank would have shown: its mean light and the 3D it lacks. */
+static void live_capture_step(u32 frame)
+{
+    static unsigned lines, run, starts;
+    const u32 dispcnt = IO32(0x000);
+    const int bank = khdays_capture_live_bank(dispcnt), was = live_capture;
+    const int intact = bank >= 0 && bank_captures[bank] != 0 && bank_sum(bank) == bank_sums[bank];
+    live_capture = khdays_capture_live_step(&capture_live, frame, dispcnt, IO32(0x64), intact) &&
+                   khdays_switch_capture_live() != 0;
+    if (live_capture && !was) {
+        ++starts;
+        run = 0;
+        if (lines < 40) {
+            const uint16_t *shown = (const uint16_t *)khdays_vram_bank(bank);
+            const KhdaysG3dList *list = khdays_g3d_shown();
+            unsigned long long light = 0;
+            int mods = 0;
+            for (int i = 0; i < PIXELS; ++i) {
+                light += (shown[i] & 31u) + (shown[i] >> 5 & 31u) + (shown[i] >> 10 & 31u);
+            }
+            for (int i = 0; list != NULL && i < list->npolys; ++i) {
+                mods += (list->polys[i].flags & KHDAYS_G3D_MOD) != 0;
+            }
+            ++lines;
+            log_present("capture_live: #%u at frame %u: bank %c not shown (its mean light %.2f of 31), engine A's layers "
+                        "live instead: %d polygons, %d of them the mods', which the bank lacks",
+                        starts, (unsigned)frame, 'A' + bank, (double)light / (3.0 * PIXELS),
+                        list != NULL ? list->npolys : 0, mods);
+        }
+    } else if (!live_capture && was && lines < 40) {
+        ++lines;
+        log_present("capture_live: #%u over at frame %u after %u VBlanks, DISPCNT A %08x", starts, (unsigned)frame, run,
+                    (unsigned)dispcnt);
+    }
+    run += live_capture != 0;
+}
+#endif
+
 /* The capture armed for this frame, if any. `window_a`: engine A's windows at the frame's start. */
 static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *window_a)
 {
@@ -1833,6 +1883,13 @@ static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *wi
             return;
         }
     }
+#ifdef KHDAYS_SWITCH
+    if (khdays_capture_live_skip(&capture_live, live_capture, IO32(0x000), cnt)) {
+        ++bank_captures[dest]; /* shown live: the bank left as it is */
+        return;
+    }
+    khdays_capture_live_written(&capture_live, dest);
+#endif
     if (mode != 1) {
         capture_source_a(cnt, in, window_a);
     }
@@ -1893,6 +1950,9 @@ void khdays_display_vblank(u32 frame)
         capture_used = 1;
     }
     khdays_display_note_swap();
+#ifdef KHDAYS_SWITCH
+    live_capture_step(frame);
+#endif
     if (InterlockedExchange(&mark_requests, 0) != 0 && mark_frame == ~0u) {
         mark_frame = frame + 2u; /* F12: two VBlanks on, so the frame before it draws its 3D */
     }

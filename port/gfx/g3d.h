@@ -62,6 +62,11 @@ typedef struct KhdaysG3dPreInfo {
 #define KHDAYS_G3D_BEYOND_DS 0x2   /* the DS's polygon or vertex RAM would not have held it */
 #define KHDAYS_G3D_MOD 0x4         /* a mod's model's, drawn instead of the game's (runtime/mods/models.h): no DS's */
 #define KHDAYS_G3D_SKY 0x10        /* a mod's sky: behind everything else, its layer in bits 8-15 */
+#define KHDAYS_G3D_CAPTURE_ONLY 0x8000 /* dual_ds_models: a game polygon of a model a mod replaces, sent while the 3D
+                                        * is on both screens: drawn only by the software 3D's display capture (the
+                                        * other screen's picture, which cannot draw the mod's), taken out of the
+                                        * frame package's lists (display.c). Never with KHDAYS_G3D_SKY (bits 8-15 are
+                                        * a sky's layer only then) */
 #define KHDAYS_G3D_SEQUENCE 0x20   /* ordered native sequence commands; pltt identifies the retained program */
 #define KHDAYS_G3D_MARKER 0x40     /* screen-projected selection art: after world geometry, inside the 3D layer */
 #define KHDAYS_G3D_CLIP 0x20000000 /* a mod model's clip volume: not drawn; the world inside it left out */
@@ -300,6 +305,8 @@ void khdays_g3d_set_widen(float k);
  * 2D (2: KHDAYS_G3D_OVER_2D), or not (0), so that widescreen can keep the HUD
  * to the sides and the one picture's 3D shapes place it (host/render/gpu_raster3d.c). */
 void khdays_g3d_set_hud(int on);
+/* dual_ds_models: the game's polygons sent from now on are the display capture's alone (KHDAYS_G3D_CAPTURE_ONLY) */
+void khdays_g3d_set_capture_only(int on);
 
 /* What the polygons drawn from now on are faded by, 0..1 (1: as they are; a polygon faded out is not drawn). */
 void khdays_g3d_set_fade(float fade);

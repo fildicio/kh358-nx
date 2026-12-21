@@ -2662,8 +2662,11 @@ int matrices_only(const void *list, unsigned int size)
 }
 } // namespace
 
+extern "C" int khdays_display_dual_3d(void); // runtime/display/display.c: dual_ds_models
+
 static int shape_impl(const void *list, unsigned int size)
 {
+    khdays_g3d_set_capture_only(0);
     if (active == nullptr) {
         if ((kh2_enemy_drawn || room_hidden) && depth == 1)
             return matrices_only(list, size);
@@ -2687,6 +2690,12 @@ static int shape_impl(const void *list, unsigned int size)
     }
     if (khdays_shadow_sprite_active())
         return 0; // retain the original flat shadow until its animated replacement is ready
+    // dual_ds_models: the 3D on both screens (the memories): the game's own shape sent too, for the lower screen's
+    // capture alone (the software 3D cannot draw the mod's model); the frame package leaves it out of the HD frame
+    if (khdays_display_dual_3d()) {
+        khdays_g3d_set_capture_only(1);
+        return 0;
+    }
     return matrices_only(list, size);
 }
 
@@ -2712,6 +2721,7 @@ extern "C" void khdays_models_dialogue_typed(void)
 
 extern "C" void khdays_models_draw_end(void)
 {
+    khdays_g3d_set_capture_only(0); // dual_ds_models: what follows is drawn as usual
     if (depth <= 0) {
         return;
     }

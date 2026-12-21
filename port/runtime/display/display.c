@@ -370,6 +370,7 @@ static u32 swap_history; /* bit n: engine A changed screens n VBlanks ago */
 static u32 engine_swaps; /* how many of the last 8 VBlanks engine A changed screens in */
 #ifdef KHDAYS_SWITCH
 int khdays_switch_dual_capture_every(void); /* profile_switch.c: settings.ini dual_capture_every */
+int khdays_switch_dual_ds_models(void);     /* profile_switch.c: settings.ini dual_ds_models */
 static u32 vblank_now;                      /* khdays_display_vblank's frame, for the dual 3D's captures */
 static u32 dual_written[4], dual_skipped, dual_taken; /* per bank: the VBlank its last capture was written */
 #endif
@@ -888,6 +889,20 @@ static void capture_3d(KhdaysFramePackage *p)
             said = 1;
         }
     }
+#ifdef KHDAYS_SWITCH
+    {
+        /* dual_ds_models: the game's own polygons of the replaced models, sent for the capture alone, never drawn
+         * by the window (the HD models are) */
+        static unsigned dropped_lines;
+        const int went = drop_capture_only(&p->list3d);
+        if (went > 0 && dropped_lines < 4u) {
+            ++dropped_lines;
+            khdays_log("dual_ds_models: %d of the game's own polygons of the replaced models kept for the lower "
+                       "screen's capture, out of the HD frame",
+                       went);
+        }
+    }
+#endif
     khdays_phase_end(KHDAYS_PHASE_C3_COPY, at_phase);
     at_phase = khdays_phase_start();
     khdays_textures_mark(&p->list3d); /* the textures drawn instead (HD graphics) */
@@ -1957,6 +1972,52 @@ void khdays_display_note_swap(void)
     const int a_upper = (IO16(0x304) & 0x8000) != 0;
     engine_swaps = khdays_situation_recent(&swap_history, a_upper != engine_upper);
     engine_upper = a_upper;
+}
+
+/* dual_ds_models (runtime/mods/models.cpp): a replaced model's own polygons sent now for the display capture --
+ * the 3D on both screens (engine A swapping, the memories) and the lower screen's capture drawn by the software 3D,
+ * which cannot draw the mods' models */
+int khdays_display_dual_3d(void)
+{
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_dual_ds_models() && engine_swaps >= 2u;
+#else
+    return 0;
+#endif
+}
+
+/* dual_ds_models: the display capture's polygons (KHDAYS_G3D_CAPTURE_ONLY) out of a package's list, its polygons
+ * and its polygons before clipping (with their keys) alike; how many went */
+static int drop_capture_only(KhdaysG3dList *l)
+{
+    int32_t kept = 0, went = 0;
+    KhdaysG3dPolygon *polys = l->polys;
+    for (int32_t i = 0; i < l->npolys; ++i) {
+        if (polys[i].flags & KHDAYS_G3D_CAPTURE_ONLY) {
+            ++went;
+        } else {
+            polys[kept++] = polys[i];
+        }
+    }
+    l->npolys = kept;
+    kept = 0;
+    {
+        KhdaysG3dPolygon *pre = l->pre;
+        KhdaysG3dPreInfo *info = l->pre_info;
+        for (int32_t i = 0; i < l->npre; ++i) {
+            if (!(pre[i].flags & KHDAYS_G3D_CAPTURE_ONLY)) {
+                if (kept != i) {
+                    pre[kept] = pre[i];
+                    if (info != NULL) {
+                        info[kept] = info[i];
+                    }
+                }
+                ++kept;
+            }
+        }
+        l->npre = kept;
+    }
+    return went;
 }
 
 /* how many of the last 8 VBlanks engine A swapped screens in */

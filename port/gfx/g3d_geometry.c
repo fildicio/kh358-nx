@@ -128,6 +128,7 @@ static struct {
     uint8_t viewport[4];       /* x1, y1, x2, y2 */
     int32_t widen, widen_next; /* the list being built's horizontal clip, the next list's */
     int hud;                   /* the polygons sent now are the HUD's */
+    int capture_only;          /* dual_ds_models: the game's polygons sent now are the display capture's alone */
     int marker;                /* selection art in the 3D layer, after the world's polygons */
     int clip_owner;            /* mod polygons sent are a clip volume's owner's (khdays_g3d_set_clip_owner) */
     int tinted;                /* the polygons' colours multiplied by `tint` (khdays_g3d_set_tint) */
@@ -802,7 +803,8 @@ static void emit_polygon(const Clip *v, int n)
     what.tex = g.teximage;
     what.pltt = g.pltt;
     what.flags =
-        (g.hud ? KHDAYS_G3D_HUD | (g.hud == 2 ? KHDAYS_G3D_OVER_2D : 0) : 0) | (g.marker ? KHDAYS_G3D_MARKER : 0);
+        (g.hud ? KHDAYS_G3D_HUD | (g.hud == 2 ? KHDAYS_G3D_OVER_2D : 0) : 0) | (g.marker ? KHDAYS_G3D_MARKER : 0) |
+        (g.capture_only ? KHDAYS_G3D_CAPTURE_ONLY : 0);
     what.replacement = g.tex_bank != 0 && ((g.teximage >> 26) & 7) != 0 ? KHDAYS_G3D_BANK_REPLACEMENT(g.tex_bank) : -1;
     KhdaysG3dPreInfo spare;
     finish_polygon(building, ds, v, n, &what, record_pre(v, n, &what, &spare), 1);
@@ -2103,6 +2105,11 @@ const KhdaysG3dList *khdays_g3d_shown(void)
 void khdays_g3d_set_hud(int on)
 {
     g.hud = on;
+}
+
+void khdays_g3d_set_capture_only(int on)
+{
+    g.capture_only = on != 0;
 }
 
 void khdays_g3d_set_marker(int on)

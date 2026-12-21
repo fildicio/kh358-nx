@@ -881,6 +881,39 @@ static void m_hd_obj(Frame *f)
 }
 
 /* hostile descriptions against exact-size memories: nothing may read or write outside them (ASAN/UBSAN) */
+/* raster2d_keep: exactly the cells whose signature moved, and the refresh row, are left to draw, each to its own shader */
+static int keep_test(void)
+{
+    static uint32_t bins[KHR2D_BIN_WORDS], old[KHR2D_BIN_WORDS];
+    static uint64_t was[KHR2D_CELLS], now[KHR2D_CELLS];
+    uint32_t left[2], want[2] = {0u, 0u}, kept;
+    int bad = 0;
+    for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+        was[c] = c * 77u;
+        now[c] = c % 5u == 0u ? was[c] + 1u : was[c];
+        old[2u * c] = c;
+        old[2u * c + 1u] = (c % 3u == 0u ? KHR2D_CELL_GATHER : 0u) | c % 9u;
+    }
+    memcpy(bins, old, sizeof(bins));
+    kept = khdays_r2d_keep_cells(bins, was, now, 7u, left);
+    for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+#ifndef R2D_SABOTAGE_KEEPALL
+        const int draw = c % 5u == 0u || c / 32u == 7u;
+#else
+        const int draw = c % 5u == 0u; /* the sabotage: the refresh row not wanted */
+#endif
+        want[c % 3u == 0u] += (uint32_t)draw;
+        bad |= bins[2u * c] != c || bins[2u * c + 1u] != (draw ? old[2u * c + 1u] : KHR2D_CELL_KEPT);
+    }
+    bad |= left[0] != want[0] || left[1] != want[1] || kept != KHR2D_CELLS - want[0] - want[1];
+    memcpy(bins, old, sizeof(bins));
+    bad |= khdays_r2d_keep_cells(bins, NULL, now, 7u, left) != 0u || memcmp(bins, old, sizeof(bins)) != 0 || left[0] + left[1] != KHR2D_CELLS;
+    if (bad) {
+        printf("raster2d_test: FAIL: khdays_r2d_keep_cells keeps the wrong cells\n");
+    }
+    return bad;
+}
+
 /* PICDIRTY: one input of a frame changed at a time: a cell whose picture (the compose's own) then differs must have another signature
  * (khdays_r2d_cell_sigs); and a frame made twice from the same inputs has the same signatures. */
 static uint32_t g_fill_of[8192];
@@ -1316,7 +1349,7 @@ static int empty_frame(int engine_b, int bg_on, int obj_on, uint32_t scale)
 int main(void)
 {
     Tally t;
-    int bad = 0;
+    int bad = keep_test();
     uint32_t with_win = 0, with_obj = 0, alpha_zero = 0;
     memset(&t, 0, sizeof(t));
     /* 1: the plain frames, both engines, 1x 2x 3x */

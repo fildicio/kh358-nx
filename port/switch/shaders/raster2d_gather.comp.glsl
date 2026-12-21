@@ -715,6 +715,9 @@ void main()
     if (word_ < 0x80000000u) {
         return; /* raster2d.comp.glsl's cell */
     }
+    if (word_ == 0xffffffffu) {
+        return; /* nothing it shows changed: the image keeps the cell (KHR2D_CELL_KEPT; raster2d.comp.glsl leaves it as a gather's) */
+    }
     const uint count = word_ & 0x7fffffffu;
     const int scale = int(R.d.x);
     const uint flags = desc_word(0u);

@@ -41,7 +41,7 @@ fi
 build raster2d_test -fsanitize=address,undefined -fno-sanitize-recover=all
 "$out/raster2d_test" > "$out/plain.log" 2>&1 &
 plain=$!
-printf '%s\n' CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE SIGFILL SIGELPAL SIGTILE SIGPAL SIGGLOBAL SIGWIN SIG3D |
+printf '%s\n' KEEPALL CAUSES BINLAST BINORDER PRIORITY WINDOW BLEND MARK FLIP ELORDER LEFTOUT ELTEXEL FINER FINER2 SEMI BLEND5 BLENDBACK DIRECT BRIGHT EFFWIN EFFTARGET FINE5 EVY MASTER PACKED RGB16 UNBOUNDED AREAS 3DBEHIND 3DBACKDROP FOLDMIX DIRECT2 DIRECT3D 3DMARK 3DBLEND 3DFINE EMPTYBIN B3MARK B3MOVED B3SECOND B3CLEAR B3SHARE G9SEEN G9FLIP G9SPRITE G9MIX G9ENOUGH G9BLANK G9CELLS TILEBLANK G9PIECE SIGFILL SIGELPAL SIGTILE SIGPAL SIGGLOBAL SIGWIN SIG3D |
     xargs -P "${JOBS:-$(getconf _NPROCESSORS_ONLN)}" -n 1 bash "$0" --sabotage || fail "a sabotage was not caught (above)"
 wait "$plain" || { tail -20 "$out/plain.log"; fail "the raster does not match the oracle"; }
 cat "$out/plain.log"
@@ -75,6 +75,10 @@ awk '/int raster2d_gather;/{h=1} h&&/^    int raster2d_cells;/{ok=1} /^} KhdaysS
 grep -q 'khdays_switch_settings()->raster2d_cells == 2' "$sw/compose2d_deko3d.c" || fail "raster2d_cells = ab never turns"
 [ "$(grep -c 'cells_tell(' "$sw/compose2d_deko3d.c")" = 2 ] || fail "cells_tell has more than one call site"
 grep -q '!told_cells\[e\]' "$sw/compose2d_deko3d.c" || fail "another path's frame leaves the cells' signatures"
+# raster2d_keep: what the image holds is known only when this frame's raster was the last to write it
+grep -q 'kept_was\[e\].ok = kept_now\[e\];' "$sw/compose2d_deko3d.c" || fail "another path's frame leaves cells to keep"
+grep -q '(text || quads_made\[e\] == 0u)' "$sw/compose2d_deko3d.c" || fail "cells the quads are blended into are kept"
+grep -q 'khdays_switch_settings()->raster2d_keep == 2' "$sw/compose2d_deko3d.c" || fail "raster2d_keep = ab never turns"
 g="$sh/raster2d_gather.comp.glsl"
 # no integer division by a variable: uam's leaves an IMAD nothing waits for (scripts/check-dksh-imad.py; the 21 Dec ghosts)
 grep -vE '^ *(/?\*|//)' "$sh/raster2d.comp.glsl" "$g" | grep -qE '[^*] (/|%) scale\b' && fail "a shader of the raster divides integers by the scale"
@@ -116,7 +120,7 @@ grep -q 'khdays_raster2d_draw_engine' "$c" || fail "compose2d_deko3d.c does not 
 grep -q 'r2_done\[e\]' "$c" || fail "the raster's engines are not marked done for the compose"
 grep -q 'if (!(dispatch & (1u << e)))' "$c" || true
 # the draw sits inside the engines the compose was going to run (reuse2d's skip stays): its loop starts with the dispatch bit
-grep -B30 'khdays_raster2d_draw_engine(nx.device' "$c" | grep -q 'dispatch & (1u << e)' || fail "the raster is not gated by the dispatch bit (reuse2d's skip)"
+grep -B45 'khdays_raster2d_draw_engine(nx.device' "$c" | grep -q 'dispatch & (1u << e)' || fail "the raster is not gated by the dispatch bit (reuse2d's skip)"
 
 # (4b) coexistence (STUDY step 1): the hook's compose-state refusal names this engine's bands and nothing else -- the quads,
 # hd_2d_text and the slices are drawn after it / abandoned by the slice machine, so they must not be in the refusal; a

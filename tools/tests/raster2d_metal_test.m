@@ -120,6 +120,42 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
             printf("raster2d_metal_test: %s %d: the GPU or the oracle failed\n", what, index);
             bad = 1;
         }
+        if (!g_real) { /* raster2d_keep: a kept cell's pixels stay as they were, every other cell's are the whole frame's */
+            uint8_t *const old = malloc((size_t)W * H * 4u), *const part = malloc((size_t)W * H * 4u);
+            uint32_t *const lw = (uint32_t *)((uint8_t *)lists.contents + bin_at);
+            memset(old, 0x5a, (size_t)W * H * 4u);
+            [out replaceRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0 withBytes:old bytesPerRow:W * 4u];
+            for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+                if ((c * 7u + (uint32_t)index) % 3u != 0u) {
+                    lw[2u * c + 1u] = KHR2D_CELL_KEPT;
+                }
+            }
+            id<MTLCommandBuffer> kc = [queue commandBuffer];
+            id<MTLComputeCommandEncoder> ke = [kc computeCommandEncoder];
+            [ke setBuffer:block offset:0 atIndex:0];
+            [ke setBuffer:hd offset:0 atIndex:1];
+            [ke setBuffer:lists offset:0 atIndex:2];
+            [ke setBytes:page length:sizeof(page) atIndex:5];
+            [ke setTexture:out atIndex:0];
+            for (int s = 0; s < 2; ++s) {
+                [ke setComputePipelineState:pso[s]];
+                [ke dispatchThreadgroups:MTLSizeMake(32, 24, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+            }
+            [ke endEncoding];
+            [kc commit];
+            [kc waitUntilCompleted];
+            [out getBytes:part bytesPerRow:W * 4u fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+            for (size_t i = 0; i < (size_t)W * H && !bad; ++i) {
+                const uint32_t c = (uint32_t)(i / W / scale / 8u * 32u + i % W / scale / 8u);
+                const uint8_t *const from_ = (c * 7u + (uint32_t)index) % 3u != 0u ? old : got;
+                if (memcmp(part + i * 4u, from_ + i * 4u, 4u) != 0) {
+                    printf("raster2d_metal_test: MISMATCH %s %d scale %u: cell %u kept or drawn wrongly\n", what, index, scale, c);
+                    bad = 1;
+                }
+            }
+            free(old);
+            free(part);
+        }
         /* the gather samples in floats, and this GPU's division is not the CPU's to the last bit: a step is
          * rounding, which a soft edge makes 2-4 (its share is in 127ths) and a 5-bit frame's cut 8 or 9. They are counted and must stay under one
          * byte in 20000; anything more is a wrong texel or wrong logic. The first shader has no such room */

@@ -58,6 +58,8 @@ static struct {
     uint32_t gathered, blockers[KHR2D_FB_KINDS];
     uint64_t cells, quads; /* the gather's cells and every quad since the last line */
     uint64_t build_ticks;
+    uint64_t sign_ticks, kept, left_gather; /* raster2d_keep since the line: the signing, the cells kept, the gather's drawn */
+    uint32_t keep_frames, whole, worst_gather;
     uint32_t drawn_all; /* engine frames since that line */
     uint32_t drawn, fell[KHR2D_FB_KINDS], causes[KHR2D_EC_KINDS], el_causes[KHR2D_XC_KINDS];
 } r2d;
@@ -65,26 +67,6 @@ static struct {
 /* CPU-cached staging, the engines one after the other */
 static KhR2dInstance stage_inst[KHR2D_MAX_INSTANCES];
 static uint32_t stage_bins[KHR2D_BIN_WORDS];
-
-/* PICDIRTY: the engine frame drawn last, for khdays_raster2d_cells (the stage arrays are the next engine's after it) */
-static struct {
-    int n, engine;
-    uint32_t params[KHR2D_PARAM_WORDS], scale;
-} last_drawn = {0, -1, {0}, 0};
-
-int khdays_raster2d_cells(int engine, KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS])
-{
-    if (last_drawn.engine != engine) {
-        return 0;
-    }
-    in->inst = stage_inst;
-    in->n = last_drawn.n;
-    in->bins = stage_bins;
-    in->params = last_drawn.params;
-    in->scale = last_drawn.scale;
-    khdays_r2d_cell_sigs(in, sig);
-    return 1;
-}
 
 static int make(DkDevice device)
 {
@@ -110,12 +92,12 @@ static int make(DkDevice device)
 
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
                                 const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                                const uint32_t *hd, const DkImage *image, uint32_t scale)
+                                const uint32_t *hd, const DkImage *image, uint32_t scale, KhR2dCells *cells)
 {
     uint32_t page[KHR2D_PAGE_WORDS];
     uint8_t *base;
     DkGpuAddr gpu;
-    uint32_t bin_words, marked;
+    uint32_t bin_words, marked, left[2];
     int n, l3d_ok, l3d_flags;
     const uint64_t from = armGetSystemTick();
 
@@ -199,15 +181,30 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     }
     page[24] = scale;
     page[25] = BIN_AT / 4u;
+    left[0] = KHR2D_CELLS - marked;
+    left[1] = marked;
+    if (cells != NULL) {
+        const uint64_t signed_from = armGetSystemTick();
+        cells->in.inst = stage_inst;
+        cells->in.n = n;
+        cells->in.bins = stage_bins;
+        cells->in.params = page;
+        cells->in.scale = scale;
+        khdays_r2d_cell_sigs(&cells->in, cells->sig);
+        if (cells->keep) {
+            r2d.kept += khdays_r2d_keep_cells(stage_bins, cells->was, cells->sig, cells->refresh, left);
+            ++r2d.keep_frames;
+            r2d.whole += cells->was == NULL;
+        }
+        r2d.sign_ticks += armGetSystemTick() - signed_from;
+    }
+    r2d.left_gather += left[1];
+    r2d.worst_gather = left[1] > r2d.worst_gather ? left[1] : r2d.worst_gather;
     memcpy(base + SLICE_AT(engine), page, sizeof(page));
     memcpy(base + SLICE_AT(engine) + UNIFORMS, stage_inst, (size_t)n * sizeof(KhR2dInstance));
     memcpy(base + SLICE_AT(engine) + UNIFORMS + BIN_AT, stage_bins, (size_t)bin_words * 4u);
     ++r2d.drawn;
     ++r2d.drawn_all;
-    last_drawn.engine = engine;
-    last_drawn.n = n;
-    last_drawn.scale = scale;
-    memcpy(last_drawn.params, page, sizeof(last_drawn.params));
     if (((page[20] >> 25) & 1u) != 0u && (desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u) { /* bit 25: a blend frame (khdays_r2d_build) */
         static unsigned blends;
         if (blends++ % 300u == 0u) {
@@ -260,10 +257,10 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         dkCmdBufBindStorageBuffers(cmdbuf, DkStage_Compute, 0, bufs, 3);
         dkCmdBufBindUniformBuffers(cmdbuf, DkStage_Compute, 0, &page_ext, 1);
         dkCmdBufBindImages(cmdbuf, DkStage_Compute, 0, &target, 1);
-        if (marked < KHR2D_CELLS) {
+        if (left[0] != 0u) {
             dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1);
         }
-        if (marked != 0u) { /* STEP 9: the marked cells, the other shader's (each leaves the other's cells: no barrier between) */
+        if (left[1] != 0u) { /* STEP 9: the marked cells, the other shader's (each leaves the other's cells: no barrier between) */
             sh[0] = &r2d.gather;
             dkCmdBufBindShaders(cmdbuf, DkStageFlag_Compute, sh, 1);
             dkCmdBufDispatchCompute(cmdbuf, 256u / 8u, 192u / 8u, 1);
@@ -301,6 +298,15 @@ void khdays_raster2d_gather_counts(uint32_t *gathered, uint32_t blockers[KHR2D_F
                     (double)r2d.quads / r2d.drawn_all, r2d.gathered != 0u ? (double)r2d.cells / r2d.gathered : 0.0,
                     (double)r2d.build_ticks / 19200.0 / r2d.drawn_all);
     }
+    if (r2d.drawn_all != 0u) {
+        log_present("raster2d_keep: %u engine frames, %.0f of 768 cells kept each (%u frames knew nothing to keep); the gather drew %.0f cells a "
+                    "frame, %u at the worst; %.2f ms of CPU to sign",
+                    r2d.keep_frames, r2d.keep_frames != 0u ? (double)r2d.kept / r2d.keep_frames : 0.0, r2d.whole,
+                    (double)r2d.left_gather / r2d.drawn_all, r2d.worst_gather,
+                    (double)armTicksToNs(r2d.sign_ticks) / 1e6 / r2d.drawn_all);
+    }
+    r2d.sign_ticks = r2d.kept = r2d.left_gather = 0u;
+    r2d.keep_frames = r2d.whole = r2d.worst_gather = 0u;
     r2d.quads = r2d.cells = r2d.build_ticks = 0u;
     r2d.drawn_all = 0u;
     *gathered = r2d.gathered;

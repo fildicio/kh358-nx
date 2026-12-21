@@ -32,9 +32,10 @@ msl raster2d sab_share 's/a8 = 1u + div255(f \* 254u + 127u);/a8 = 1u;/'
 msl raster2d sab_marker 's/under3d = marker_hit;/under3d = false;/'
 msl raster2d_gather sab_flip 's/(flags & 2u) != 0u ? 1.0 - sx : sx/sx/'
 msl raster2d_gather sab_through 's/top0 == 4u) {$/false) {/'
-for s in sab_share sab_marker sab_flip sab_through; do
+msl raster2d_gather sab_kept 's/if (word_ == 0xffffffffu) {/if (false) {/;s/count = word_ \& 0x7fffffffu/count = word_ \& 0xffu/'
+for s in sab_share sab_marker sab_flip sab_through sab_kept; do
     a="$out/$s.metal" b="$out/gather.metal" clean=shader
-    case $s in sab_flip|sab_through) a="$out/shader.metal" b="$out/$s.metal" clean=gather;; esac
+    case $s in sab_flip|sab_through|sab_kept) a="$out/shader.metal" b="$out/$s.metal" clean=gather;; esac
     cmp -s "$out/$s.comp" "$out/$clean.comp" && fail "the $s sabotage did not apply"
     "$out/test" "$a" "$b" > "$out/$s.txt" 2>&1 && fail "the $s sabotage PASSED: the test does not catch it"
     echo "raster2d_metal_test.sh: $s caught"

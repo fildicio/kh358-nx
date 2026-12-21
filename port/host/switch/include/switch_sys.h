@@ -607,6 +607,8 @@ typedef struct {
                         * a frame whose only 3D left to raster3d.comp is HUD marks writes no ID or depth target; 0 as before; 2 ab */
     int room_line; /* room_line: 1 (default) a room entered while a message is up opens at once, its own line posted after the
                     * message (runtime/rooms/room_line.h); 0 the game's own wait, black until the message ends */
+    int raster2d_keep; /* raster2d_keep (raster2d_draw.h khdays_r2d_keep_cells): 1 (default) raster2d draws only the 8x8 cells that changed since
+                        * the engine's image was last drawn, and a row in turn; 0 every cell; 2 (ab) in turn */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -306,6 +306,12 @@ typedef struct KhR2dCellInput {
     uint32_t (*fills)(uint32_t id);    /* a picture's fills: moves whenever its texels do */
 } KhR2dCellInput;
 void khdays_r2d_cell_sigs(const KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS]);
+/* raster2d_keep: the cells whose signature is the one the engine's image was last drawn from (`was') keep their pixels: their list word
+ * becomes KHR2D_CELL_KEPT, which both shaders leave alone. The cells of row `refresh' (0-23) are drawn all the same, a row a frame, so
+ * nothing wrong can stay. After khdays_r2d_cell_sigs, which reads the words. left[0] / left[1]: the cells raster2d.comp / the gather still
+ * draws. Returns the kept. */
+#define KHR2D_CELL_KEPT 0xffffffffu
+uint32_t khdays_r2d_keep_cells(uint32_t *bins, const uint64_t *was, const uint64_t *now, uint32_t refresh, uint32_t left[2]);
 /* The quads drawn over the picture afterwards (records of `words' words, the first four their box as floats): each goes into the cells it
  * can touch, with keys[k] (its picture's identity and fills) and `common' (the palettes). A box that is not finite: every cell. */
 void khdays_r2d_quad_sigs(const uint32_t *quads, uint32_t n, uint32_t words, const uint64_t *keys, uint64_t common, uint64_t sig[KHR2D_CELLS]);

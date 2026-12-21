@@ -2359,6 +2359,22 @@ void khdays_r2d_cell_sigs(const KhR2dCellInput *in, uint64_t sig[KHR2D_CELLS])
     }
 }
 
+uint32_t khdays_r2d_keep_cells(uint32_t *bins, const uint64_t *was, const uint64_t *now, uint32_t refresh, uint32_t left[2])
+{
+    uint32_t kept = 0u;
+    left[0] = left[1] = 0u;
+    for (uint32_t c = 0; c < KHR2D_CELLS; ++c) {
+        uint32_t *word = &bins[2u * c + 1u];
+        if (was != NULL && was[c] == now[c] && c / KHR2D_CELLS_X != refresh) {
+            *word = KHR2D_CELL_KEPT;
+            ++kept;
+        } else {
+            ++left[(*word & KHR2D_CELL_GATHER) != 0u ? 1 : 0];
+        }
+    }
+    return kept;
+}
+
 void khdays_r2d_quad_sigs(const uint32_t *quads, uint32_t n, uint32_t words, const uint64_t *keys, uint64_t common, uint64_t sig[KHR2D_CELLS])
 {
     for (uint32_t k = 0; k < n; ++k) {

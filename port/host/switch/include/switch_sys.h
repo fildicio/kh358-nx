@@ -615,6 +615,7 @@ typedef struct {
     int kh2_camera; /* kh2_camera (runtime/camera/kh2_camera.c, docs/KH2_CAMERA.md): 1 the field camera moves as KH2's; 0 (default) Days' own */
     int auto_lock;  /* auto_lock (runtime/input/input.c): 1 a lock lost but by letting it go locks on again; 0 (default) as the game */
     int pic_overlay_images; /* pic_overlay_images: 1 (default) pic_overlay records the tiles with HD images too; 0 walks them */
+    int hd_load_late; /* hd_load_late (runtime/mods/textures.c): 1 (default) a 3D HD texture first shown is read on core 3; 0 inside the frame */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

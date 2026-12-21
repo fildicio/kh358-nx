@@ -669,6 +669,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     if (hd.state < 0) {
         return 0;
     }
+    khdays_textures_set_load_late(khdays_switch_settings()->hd_load_late);
     khdays_textures_set_cpu_cap_mb((unsigned)khdays_switch_settings()->hd_tex_ram_mb); /* only moves when changed */
     if (hd.state == 0) {
         if (khdays_present_device() == NULL || (!make_block(FIRST_WORDS) && !make_block(FALLBACK_WORDS))) {

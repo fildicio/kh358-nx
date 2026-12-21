@@ -18,6 +18,10 @@ int khdays_textures_wanted(void);
 /* A new list is shown: its polygons' textures, named, dumped, their
  * replacements found. */
 void khdays_textures_shown(const KhdaysG3dList *list);
+/* hd_load_late (the Switch's): a mod's texture shown for the first time is read on core 3, the game's own drawn until
+ * then -- but while the screen is unseen (all black or white: a fade), read at once as before. Off by default. */
+void khdays_textures_set_load_late(int on);
+void khdays_textures_screen_unseen(int unseen);
 
 /* The frame package's copy of the shown list: each polygon's `replacement`,
  * the texture drawn instead, or -1. */

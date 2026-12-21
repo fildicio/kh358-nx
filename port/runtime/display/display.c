@@ -627,6 +627,11 @@ static int show_list(void)
     if (swapped) {
         /* the scene controller's current id (runtime.c): a new scene is a cut */
         const u32 scene = *(const volatile u32 *)KHDAYS_W(0x0204bdb0);
+        {
+            /* the 3D's screen faded whole to black or white: nothing of a new texture's wait is seen */
+            const u32 bright = IO16(0x006c);
+            khdays_textures_screen_unseen((bright & 0xc000u) != 0u && (bright & 31u) >= 16u);
+        }
         khdays_textures_shown(khdays_g3d_shown());
         khdays_steps_step(&steps, "textures named");
         ++list3d_serial;

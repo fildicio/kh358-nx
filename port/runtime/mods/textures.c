@@ -144,6 +144,7 @@ typedef struct Seen {
     u32 pal_hash;    /* its palette's bytes when resolved (0: none): a fade rewrites them without a name */
     u32 tex_hash;    /* cutblack3: its texels' bytes (a sample) when it last earned a replacement (0: none) */
     int good;        /* the replacement last found by name (-1: none yet) */
+    u32 waiting;     /* hd_load_late: its file is being read on core 3, asked at list walk `waiting` (0: no) */
     char good_name[112]; /* and the name that found it */
     char last_name[112]; /* the name resolved last (the log's "before") */
 } Seen;
@@ -804,9 +805,11 @@ void khdays_textures_set_frame(uint64_t frame)
     rq_frame = frame;
 }
 
+static void loads_stop(void);
 void khdays_textures_reload_stop(void)
 {
     int joined;
+    loads_stop();
     AcquireSRWLockExclusive(&rq_lock);
     joined = rq_state == 1;
     rq_state = -1;
@@ -850,7 +853,8 @@ void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long
 }
 #else
 void khdays_textures_set_frame(uint64_t frame) { (void)frame; }
-void khdays_textures_reload_stop(void) {}
+static void loads_stop(void);
+void khdays_textures_reload_stop(void) { loads_stop(); }
 static int reload_worker(void) { return 0; }
 static void reload_seen(int id) { (void)id; }
 static int reload_ask(int id) { (void)id; return -1; }
@@ -1028,6 +1032,151 @@ static int replacement_for_body(const char *name, u32 param)
     }
     return id;
 }
+
+/* --- hd_load_late: a texture's FIRST read off the game's thread ----------------------------------------------------
+ * A mod's texture shown for the first time was found, read from the card and decoded inside the frame that showed it: a
+ * new room's or character's took up to 412 ms (21 Dec). Its name is given to a worker (core 3) instead, the game's own
+ * texture drawn until the file is in memory; while the screen is all black or white (a fade) the frame waits as before,
+ * so what a fade uncovers has its HD textures. The worker only reads and registers (replacement_for_body: the mods'
+ * lookup, the PNG reader and add_src are each safe beside the game's thread); the list walk alone touches `seen`.
+ * ld_lock is a leaf: nothing is taken or read from the card while it is held. */
+static volatile int load_late, load_unseen;
+void khdays_textures_set_load_late(int on)
+{
+    load_late = on != 0;
+}
+void khdays_textures_screen_unseen(int unseen)
+{
+    load_unseen = unseen != 0;
+}
+static unsigned late_asked, late_waited, late_lists_max; /* since the last log line */
+#if defined(KHDAYS_SWITCH) || defined(TEXTURES_LATE_TEST)
+#include <pthread.h>
+#define LOADS 256
+enum { LOAD_FREE, LOAD_QUEUED, LOAD_READING, LOAD_DONE };
+typedef struct Load {
+    char name[160];
+    u32 param;
+    unsigned order; /* asked in this order, read in it */
+    int state, id;
+} Load;
+static Load loads[LOADS];
+static unsigned load_order;
+static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t ld_thread;
+static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
+
+static void *loads_main(void *arg)
+{
+    (void)arg;
+#ifdef KHDAYS_SWITCH
+    khdays_switch_sys_pin_spare(2, "the textures' first load"); /* core 3 when the process has it */
+#endif
+    pthread_mutex_lock(&ld_lock);
+    while (ld_state == 1) {
+        Load *next = NULL;
+        char name[160];
+        u32 param;
+        int id;
+        for (int k = 0; k < LOADS; ++k) {
+            if (loads[k].state == LOAD_QUEUED && (next == NULL || (int)(loads[k].order - next->order) < 0)) {
+                next = &loads[k];
+            }
+        }
+        if (next == NULL) {
+            pthread_cond_wait(&ld_cond, &ld_lock);
+            continue;
+        }
+        next->state = LOAD_READING; /* a slot being read is nobody else's to reuse */
+        memcpy(name, next->name, sizeof(name));
+        param = next->param;
+        pthread_mutex_unlock(&ld_lock);
+        id = replacement_for_body(name, param);
+        pthread_mutex_lock(&ld_lock);
+        next->id = id;
+        next->state = LOAD_DONE;
+    }
+    pthread_mutex_unlock(&ld_lock);
+    return NULL;
+}
+
+static void loads_stop(void)
+{
+    int joined;
+    pthread_mutex_lock(&ld_lock);
+    joined = ld_state == 1;
+    ld_state = -1;
+    pthread_cond_broadcast(&ld_cond);
+    pthread_mutex_unlock(&ld_lock);
+    if (joined) {
+        pthread_join(ld_thread, NULL);
+    }
+}
+
+/* `name`'s replacement from the worker: 1 with *id its answer (-1: no mod has one), 0 not yet, -1 no worker. */
+static int load_ask(const char *name, u32 param, int *id)
+{
+    Load *mine = NULL, *room = NULL;
+    int answer = 0;
+    *id = find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0));
+    if (*id >= 0) {
+        return 1;
+    }
+    pthread_mutex_lock(&ld_lock);
+    if (ld_state == 0) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 512 * 1024);
+        ld_state = 1;
+        if (pthread_create(&ld_thread, &attr, loads_main, NULL) != 0) {
+            ld_state = -1;
+        }
+        pthread_attr_destroy(&attr);
+    }
+    if (ld_state != 1) {
+        pthread_mutex_unlock(&ld_lock);
+        return -1;
+    }
+    for (int k = 0; k < LOADS && mine == NULL; ++k) {
+        Load *l = &loads[k];
+        if (l->state != LOAD_FREE && l->param == param && strcmp(l->name, name) == 0) {
+            mine = l;
+        } else if (l->state == LOAD_FREE ||
+                   (l->state == LOAD_DONE && (room == NULL || room->state == LOAD_DONE) &&
+                    (room == NULL || (int)(l->order - room->order) < 0))) {
+            if (room == NULL || room->state != LOAD_FREE) {
+                room = l; /* a free one, else the oldest answer nobody took */
+            }
+        }
+    }
+    if (mine != NULL) {
+        if (mine->state == LOAD_DONE) {
+            *id = mine->id;
+            mine->state = LOAD_FREE;
+            answer = 1;
+        }
+    } else if (room != NULL) { /* none: every one is queued, asked again at the next list */
+        snprintf(room->name, sizeof(room->name), "%s", name);
+        room->param = param;
+        room->order = ++load_order;
+        room->state = LOAD_QUEUED;
+        ++late_asked;
+        pthread_cond_signal(&ld_cond);
+    }
+    pthread_mutex_unlock(&ld_lock);
+    return answer;
+}
+#else
+static void loads_stop(void) {}
+static int load_ask(const char *name, u32 param, int *id)
+{
+    (void)name;
+    (void)param;
+    (void)id;
+    return -1;
+}
+#endif
 
 int khdays_textures_mod_replacement(const char *name, uint32_t param)
 {
@@ -1596,6 +1745,11 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                     "replacement back when the palette's bytes did, %u replacements checked, refused %u black + %u clear "
                     "(so far)",
                     re_resolved, pal_changed, pal_restored, vet_checked, vet_refused_dark, vet_refused_clear);
+        if (late_asked != 0u || late_waited != 0u) {
+            log_present("textures: hd_load_late: %u first looked for on core 3 in 300 lists, %u answered; the longest drawn "
+                        "as the game's own meanwhile: %u lists", late_asked, late_waited, late_lists_max);
+            late_asked = late_waited = late_lists_max = 0u;
+        }
         re_resolved = pal_changed = pal_restored = re_logged = 0;
     }
 #endif
@@ -1627,11 +1781,12 @@ void khdays_textures_shown(const KhdaysG3dList *list)
          * nameless while its VRAM was unreadable finds its texture by content once readable, even when nothing
          * else changes after the cut */
         const int retry = s != NULL && s->hd && !s->named && s->replacement < 0 && walk % 30u == 0u;
-        if (s != NULL && !stale(s, hd) && s->pal_hash == palette && !retry) {
+        const int waited = s != NULL && s->waiting != 0u; /* its file was not read yet at the last list */
+        if (s != NULL && !stale(s, hd) && s->pal_hash == palette && !retry && !waited) {
             continue;
         }
         const int reused = s != NULL; /* an entry re-resolved in place, not a new one */
-        if (reused) {
+        if (reused && !waited) {
             ++re_resolved;
             pal_changed += s->pal_hash != palette;
             pal_epoch += s->pal_hash != palette;
@@ -1642,12 +1797,30 @@ void khdays_textures_shown(const KhdaysG3dList *list)
             }
             s->good = -1;
             s->tex_hash = 0;
+            s->waiting = 0;
             s->good_name[0] = s->last_name[0] = '\0';
         }
         const int before = s->replacement; /* -1 for a slot new to the table */
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
         s->hd = hd;
-        s->replacement = s->named && s->hd ? replacement_for(name, param) : -1;
+        s->replacement = -1;
+        if (s->named && s->hd) {
+            int id = -1;
+            const int late = load_late && !load_unseen ? load_ask(name, param, &id) : -1;
+            if (late == 0) {
+                s->waiting = s->waiting != 0u ? s->waiting : walk; /* the game's own texture until it is read */
+            } else {
+                s->replacement = late == 1 ? id : replacement_for(name, param);
+                if (s->waiting != 0u) {
+                    const unsigned lists = walk - s->waiting;
+                    ++late_waited;
+                    late_lists_max = lists > late_lists_max ? lists : late_lists_max;
+                    s->waiting = 0u;
+                }
+            }
+        } else {
+            s->waiting = 0u;
+        }
         if (s->replacement >= 0) {
             s->replacement = vet(s->replacement, name, param, pltt);
         }
@@ -1683,7 +1856,7 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                 }
             }
 #endif
-            if (reused && re_logged < 8u) {
+            if (reused && !waited && re_logged < 8u) {
                 ++re_logged;
 #ifdef KHDAYS_SWITCH
                 log_present("textures: slot re-resolved: '%s' -> '%s', replacement %d -> %d (palette bytes %s)",

@@ -385,7 +385,7 @@ PROBE_CALL_SITES = [
 # ---- RASTER2D: the single-target 2D raster against raster2d_deko3d.c ----
 R2D_HOST = os.path.join(ROOT, "port", "host", "switch", "raster2d_deko3d.c")
 R2D_CALL_SITES = [
-    (r"sh\[1\] = \{\(page\[20\] & KHR2D_PARAM_GATHER\) != 0u \? &r2d\.gather : &r2d\.comp\}", "which of the two shaders: the page's own bit"),
+    (r"sh\[0\] = &r2d\.gather;", "the second shader on the same bindings (the marked cells)"),
     (r"dkCmdBufBindShaders\(cmdbuf, DkStageFlag_Compute, sh, 1\)", "the compute shader (no graphics pipeline)"),
     (r"bufs\[0\] = block;", "the whole fixed block (Compute slot 0)"),
     (r"bufs\[1\] = hd_ext;", "the HD buffer (Compute slot 1)"),

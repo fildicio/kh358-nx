@@ -26,6 +26,7 @@ msl() { # shader, name, sed script: the uniform page gets its own number (Metal 
 }
 msl raster2d shader ''
 msl raster2d_gather gather ''
+[ -n "${R2D_REAL:-}" ] && { "$out/test" "$out/shader.metal" "$out/gather.metal"; exit $?; } # the captured frames alone: tally and time
 "$out/test" "$out/shader.metal" "$out/gather.metal" || fail "the shader does not match the compose"
 msl raster2d sab_share 's/a8 = 1u + div255(f \* 254u + 127u);/a8 = 1u;/'
 msl raster2d sab_marker 's/under3d = marker_hit;/under3d = false;/'

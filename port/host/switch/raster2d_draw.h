@@ -238,6 +238,12 @@ int khdays_r2d_build(const uint32_t *desc, const uint8_t *bg, size_t bg_bytes, c
  * raster2d_gather.comp.glsl). On a 3D engine it needs WORDS. The other frames keep the first walk and its shader. */
 #define KHR2D_GATHER 4
 #define KHR2D_PARAM_GATHER (1u << 26)
+/* In a gather's frame only the cells that need it take its (slower) shader: the ones with a replaced tile or a direct image in a layer's
+ * slot, marked in their list's count word (khdays_r2d_mark_cells); raster2d.comp draws the others. A work group is one cell: each shader
+ * leaves the other's at once. KHR2D_PARAM_ALL: every cell (a blend on a 3D engine without KHR2D_3D_BLEND). */
+#define KHR2D_PARAM_ALL (1u << 27)
+#define KHR2D_CELL_GATHER 0x80000000u
+#define KHR2D_CELL_COUNT 0x7fffffffu
 /* a tile quad's `at' above the memories' addresses (both walks mask them off): a sprite's priority, and "a replaced tile" */
 #define KHR2D_AT_PRIO_SHIFT 28
 #define KHR2D_AT_HD 0x80000000u
@@ -273,5 +279,12 @@ int khdays_r2d_place_dep(void);
 uint32_t khdays_r2d_shade(const KhR2dInstance *in, int tx, int ty, int dot_x, int dot_y, const uint32_t params[KHR2D_PARAM_WORDS],
                           const uint32_t *desc, const uint8_t *bg, const uint8_t *obj, const uint8_t *bgext,
                           const uint8_t *objext, const uint32_t *hd);
+
+/* After khdays_r2d_bin, a gather's frame (params[20] KHR2D_PARAM_GATHER): marks the cells its shader draws; how many */
+uint32_t khdays_r2d_mark_cells(const KhR2dInstance *inst, int n, const uint32_t *desc, const uint32_t params[KHR2D_PARAM_WORDS], uint32_t *bins);
+
+/* gpu2d_empty's summaries (hd_empty.h): the word of the HD buffer where the table of them starts, a word a picture (0: none, the
+ * default): an element's piece whose texels are all clear makes no quad then. */
+void khdays_r2d_set_empty(uint32_t sums_at);
 
 #endif /* KHDAYS_RASTER2D_DRAW_H */

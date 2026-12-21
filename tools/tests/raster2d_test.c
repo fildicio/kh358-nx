@@ -34,6 +34,7 @@
 #include "compose_host.h"
 #include "gfx/frame.h"
 #include "raster2d_draw.h"
+#include "hd_empty.h"
 
 static uint64_t rng_state = 0x9e3779b97f4a7c15ull;
 static uint32_t rnd(void)
@@ -57,6 +58,7 @@ typedef struct {
     uint32_t *hd_oracle; /* the same decoded (hd_rgb16 images as RGBA8 words) for the oracle, NULL when hd has none packed */
     size_t bg_bytes, obj_bytes, hd_words;
     int engine_b;
+    uint32_t sums; /* where hd's summaries are named (khdays_r2d_set_empty), 0: none */
 } Frame;
 
 static void frame_alloc(Frame *f, int engine_b)
@@ -67,6 +69,7 @@ static void frame_alloc(Frame *f, int engine_b)
     f->bg_bytes = bgp + bgp / 8u;
     f->obj_bytes = objp + objp / 8u;
     f->desc = calloc(DESC_ALLOC, 4);
+    f->sums = 0u;
     f->bg = calloc(f->bg_bytes, 1);
     f->obj = calloc(f->obj_bytes, 1);
     f->bgext = calloc(0x9000, 1);
@@ -110,6 +113,16 @@ static void make_frame(Frame *f, int engine_b)
     fill_biased(f->obj, engine_b ? 8u * 0x4000u : 16u * 0x4000u);
     fill_biased(f->bgext, 0x8000);
     fill_biased(f->objext, 0x4000);
+    for (int m = 0; m < 2; ++m) { /* some DS tiles empty, some only in their first half */
+        uint8_t *mem = m == 0 ? f->bg : f->obj;
+        const uint32_t units = (engine_b ? 0x20000u : m == 0 ? 0x80000u : 0x40000u) / 32u;
+        for (uint32_t u = 0; u < units; ++u) {
+            const uint32_t how = rn(8);
+            if (how < 3u) {
+                memset(mem + u * 32u, 0, how < 2u ? 32u : 16u);
+            }
+        }
+    }
     for (uint32_t i = 0; i < 256u; ++i) {
         d[KHDAYS_DESC_WORDS + i] = rnd() ^ (rnd() << 16);
     }
@@ -283,7 +296,7 @@ static void make_element_frame(Frame *f, int engine_b, ElCover *cv)
  * clear and opaque texels, some packed RGB565, some with their smaller copies) or as palette indices, a dead one now and then (a
  * bitmap's, no columns) -- under about a third of the tiles of the layers' and sprites' memories (some past the sheet's end) */
 typedef struct {
-    uint32_t colour, index, mips, packed, one;
+    uint32_t colour, index, mips, packed, one, empty;
 } HdCover;
 static void add_hd_tiles(Frame *f, HdCover *hc)
 {
@@ -317,6 +330,32 @@ static void add_hd_tiles(Frame *f, HdCover *hc)
             }
             hd[at + j] = or[at + j] = t;
         }
+        for (uint32_t c = 0; !packed && c < columns * rows; ++c) { /* some tiles empty (now and then not in their smaller copies), some but for a texel of their last row */
+            const uint32_t how = rn(4), s8 = 8u * scale, x0 = c % columns * s8, y0 = c / columns * s8;
+            if (how > 1u) {
+                continue;
+            }
+            for (uint32_t k = 0; k < s8 * s8; ++k) {
+                hd[at + (y0 + k / s8) * w0 + x0 + k % s8] = or[at + (y0 + k / s8) * w0 + x0 + k % s8] = index ? 0u : rnd() & 0xffffffu;
+            }
+            if (how == 1u) {
+                const uint32_t k = at + (y0 + s8 - 1u) * w0 + x0 + rn(s8);
+                hd[k] = or[k] = index ? 1u + rn(15) : ((128u + rn(127)) << 24) | (rnd() & 0xffffffu);
+            } else if (mips && rn(2) != 0u) { /* clear all the way down */
+                uint32_t a = at, ww = w0, hh = h0;
+                for (uint32_t sd = s8; (sd & 1u) == 0u;) {
+                    a += ww * hh;
+                    ww = ww > 1u ? ww >> 1 : 1u;
+                    hh = hh > 1u ? hh >> 1 : 1u;
+                    sd >>= 1;
+                    for (uint32_t k = 0; k < sd * sd; ++k) {
+                        const uint32_t q = a + (c / columns * sd + k / sd) * ww + c % columns * sd + k % sd;
+                        hd[q] = or[q] = rnd() & 0xffffffu;
+                    }
+                }
+            }
+            hc->empty += how == 0u;
+        }
         hd[id * 4u] = or[id * 4u] = at;
         hd[id * 4u + 1u] = or[id * 4u + 1u] = w0;
         hd[id * 4u + 2u] = or[id * 4u + 2u] = h0;
@@ -347,6 +386,62 @@ static void add_hd_tiles(Frame *f, HdCover *hc)
     f->hd = hd;
     f->hd_oracle = or;
     f->hd_words = at;
+}
+
+/* gpu2d_empty's summaries for the elements' images (as hd_deko3d.c makes them), after clearing some boxes of the pictures: the table of
+ * them and the bits go to the buffer's end. Some pictures get none. */
+static uint32_t g_summed;
+static void add_sums(Frame *f, int clear)
+{
+    const uint32_t count = f->desc[KD_ELEMENTS];
+    uint32_t ids = 0u, at;
+    size_t cap;
+    if (f->hd == NULL || count == 0u || count > KHR2D_MAX_ELEMENTS) {
+        return;
+    }
+    for (uint32_t e = 0; e < count; ++e) {
+        const uint32_t *r = f->desc + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS;
+        ids = r[KE_IMAGE] + 1u > ids ? r[KE_IMAGE] + 1u : ids;
+    }
+    if ((size_t)ids * 4u > f->hd_words) {
+        return;
+    }
+    cap = f->hd_words + ids + (size_t)count * 5000u;
+    f->hd = realloc(f->hd, cap * 4u);
+    memset(f->hd + f->hd_words, 0, (cap - f->hd_words) * 4u);
+    if (f->hd_oracle != NULL) {
+        f->hd_oracle = realloc(f->hd_oracle, cap * 4u);
+        memset(f->hd_oracle + f->hd_words, 0, (cap - f->hd_words) * 4u);
+    }
+    f->sums = (uint32_t)f->hd_words;
+    at = f->sums + ids;
+    for (uint32_t e = 0; e < count; ++e) {
+        const uint32_t *r = f->desc + KHDAYS_DESC_WORDS + 256u + e * KE_WORDS, id = r[KE_IMAGE], iw = r[KE_IW], ih = r[KE_IH];
+        const uint32_t first = f->hd[id * 4u], words = khdays_empty_words(iw, ih, 0u);
+        if (iw == 0u || ih == 0u || (first >> 28) != 0u || f->hd[id * 4u + 1u] != iw || f->hd[id * 4u + 2u] != ih || f->hd[f->sums + id] != 0u ||
+            khdays_empty_is_sheet(f->hd[id * 4u + 3u]) || (size_t)first + (size_t)iw * ih > f->sums || (clear && rn(8) == 0u) || at + words > cap) {
+            continue;
+        }
+        for (uint32_t b = 0; clear && b < 6u; ++b) {
+            float ew;
+            memcpy(&ew, &r[KE_W], 4);
+            const uint32_t k = ew >= 1.0f && iw >= (uint32_t)ew && iw % (uint32_t)ew == 0u ? iw / (uint32_t)ew : 1u; /* a BLOCKY picture's blocks stay whole */
+            const uint32_t x0 = rn(iw) / k * k, y0 = rn(ih) / k * k, x1 = x0 + k * (1u + rn(iw)), y1 = y0 + k * (1u + rn(ih));
+            for (uint32_t y = y0; y < y1 && y < ih; ++y) {
+                for (uint32_t x = x0; x < x1 && x < iw; ++x) {
+                    f->hd[first + y * iw + x] = 0u;
+                    if (f->hd_oracle != NULL) {
+                        f->hd_oracle[f->hd_oracle[id * 4u] + y * iw + x] = 0u;
+                    }
+                }
+            }
+        }
+        khdays_empty_build(f->hd + at, f->hd + first, NULL, iw, ih, 0u);
+        f->hd[f->sums + id] = at;
+        at += words;
+        ++g_summed;
+    }
+    f->hd_words = cap;
 }
 
 typedef struct {
@@ -389,6 +484,7 @@ static int model_picture(const Frame *f, const KhR2dInstance *inst, int n, const
 
 /* The compute pass's picture: per DS dot, its cell's list from the last record to the first, the first that shows wins
  * (khdays_r2d_dot: the shader's thread, a direct image in a layer's slot folded) */
+static uint32_t g_marked, g_marked_of; /* cells of the gather's frames: its shader's, all */
 static uint32_t g_dep_dots, g_differ_dots; /* dots a record read by its output place reached; those where the places then differ */
 static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const uint32_t params[KHR2D_PARAM_WORDS],
                          uint32_t scale, uint8_t *out)
@@ -396,10 +492,19 @@ static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const
     static uint32_t bins[KHR2D_BIN_WORDS];
     const uint32_t W = 256u * scale;
     khdays_r2d_bin(inst, n, bins);
+    g_marked += khdays_r2d_mark_cells(inst, n, f->desc, params, bins);
+    g_marked_of += (params[20] & KHR2D_PARAM_GATHER) != 0u ? KHR2D_CELLS : 0u;
+    uint32_t own[2][KHR2D_PARAM_WORDS]; /* the first shader's page (it does not look at the gather's bit), the gather's */
+    memcpy(own[0], params, sizeof(own[0]));
+    memcpy(own[1], params, sizeof(own[1]));
+    if ((params[20] & KHR2D_PARAM_GATHER) != 0u) { /* the first shader sees the page with the gather's bits in it: a stray one must not matter */
+        own[0][20] = (params[20] & ~KHR2D_PARAM_GATHER) | KHR2D_PARAM_ALL;
+    }
     for (int dy = 0; dy < 192; ++dy) {
         for (int dx = 0; dx < 256; ++dx) {
             const uint32_t cell = (uint32_t)(dy >> 3) * KHR2D_CELLS_X + (uint32_t)(dx >> 3);
-            const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u];
+            const uint32_t first = bins[2u * cell], count = bins[2u * cell + 1u] & KHR2D_CELL_COUNT;
+            const uint32_t *const page = own[bins[2u * cell + 1u] >> 31];
             uint32_t c = 0u, words[16];
             int dep = 0;
 #ifdef R2D_SABOTAGE_BINORDER /* the sabotage: the walk starts at the first record, so the back-most shows */
@@ -413,14 +518,14 @@ static void model_binned(const Frame *f, const KhR2dInstance *inst, int n, const
 #endif
             /* the shader's main: walk the dot at place (0, 0); only when a record read by its place was reached, walk every place */
             khdays_r2d_set_place(scale, 0u, 0u);
-            words[0] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
+            words[0] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, page, f->desc, f->bg, f->obj, f->bgext, f->objext, f->hd, f->l3d);
             dep = khdays_r2d_place_dep();
             g_dep_dots += dep != 0;
             if (dep) {
                 for (uint32_t py = 0; py < scale; ++py) {
                     for (uint32_t px = 0; px < scale; ++px) {
                         khdays_r2d_set_place(scale, px, py);
-                        words[py * scale + px] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, params, f->desc, f->bg, f->obj,
+                        words[py * scale + px] = khdays_r2d_dot(inst, R2D_LIST, count, dx, dy, page, f->desc, f->bg, f->obj,
                                                                 f->bgext, f->objext, f->hd, f->l3d);
                         g_differ_dots += words[py * scale + px] != words[0];
                     }
@@ -497,6 +602,7 @@ static int run_frame(Frame *f, uint32_t scale, Tally *t, int must_draw)
     cparams[1] = W;
     cparams[2] = H;
     cparams[3] = f->l3d != NULL ? 1u : 0u;
+    khdays_r2d_set_empty(f->sums);
     n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words, (f->l3d != NULL ? g_l3d_flags : 0) | g_gather_flag, inst,
                            KHR2D_MAX_INSTANCES, params);
     ++t->frames;
@@ -1427,6 +1533,9 @@ int main(void)
                     f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | (rn(4) << 16) | (rnd() & 0x3f3fu);
                     f.desc[KD_COEF] = j % 9 == 4 ? (16u + rn(16)) << 8 : rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
                 }
+                if (j % 4 != 3) {
+                    add_sums(&f, 1);
+                }
                 bad |= run_frame(&f, 1u + (uint32_t)(j % 4), &t, 0);
                 made += g_gathered != before;
                 by_kind[kind] += g_gathered != before;
@@ -1434,8 +1543,8 @@ int main(void)
             }
             g_gather_flag = 0;
             printf("raster2d_test: the gather drew %u of 480 (tiles %u, direct over 3D %u, blends %u, folds + tiles %u, 3D + tiles %u, two "
-                   "layers %u); sheets: colour %u, index %u, smaller copies %u, packed %u, 1x %u\n", made, by_kind[0], by_kind[1],
-                   by_kind[2], by_kind[3], by_kind[4], by_kind[5], hc.colour, hc.index, hc.mips, hc.packed, hc.one);
+                   "layers %u), %u of their %u cells; sheets: colour %u, index %u, smaller copies %u, packed %u, 1x %u, empty tiles %u, summed images %u\n", made, by_kind[0], by_kind[1],
+                   by_kind[2], by_kind[3], by_kind[4], by_kind[5], g_marked, g_marked_of, hc.colour, hc.index, hc.mips, hc.packed, hc.one, hc.empty, g_summed);
             for (int k = 0; k < 6 && !bad; ++k) {
                 if (by_kind[k] < 20u) {
                     printf("raster2d_test: too few of kind %d\n", k);

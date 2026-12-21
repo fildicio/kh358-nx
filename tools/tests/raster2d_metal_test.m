@@ -12,6 +12,10 @@ static id<MTLDevice> dev;
 static id<MTLCommandQueue> queue;
 static id<MTLComputePipelineState> pso[2]; /* raster2d.comp.glsl, raster2d_gather.comp.glsl */
 static uint32_t g_by_shader[2];
+static uint64_t g_off5[2]; /* a 5-bit frame's: equal, not (a tie rounded the other way is 8 there, over a whole flat box) */
+static uint64_t g_cells; /* the cells the gather drew */
+static int g_real; /* the console's own frames: tally and time them */
+static void tally(const Frame *f, const KhR2dInstance *q, int n, const uint32_t *page);
 static uint64_t g_off[4]; /* the gather's bytes: equal, a step off, two, more */
 
 static uint32_t put(uint8_t *block, uint32_t *at, const void *from, size_t bytes)
@@ -34,6 +38,7 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
     int bad = 0;
     memset(page, 0, sizeof(page));
     memset(&ar, 0, sizeof(ar));
+    khdays_r2d_set_empty(f->sums);
     const int n = khdays_r2d_build3d(f->desc, f->bg, f->bg_bytes, f->obj, f->obj_bytes, f->hd, f->hd_words,
                                      (f->l3d != NULL ? KHR2D_3D_WORDS | KHR2D_3D_BLEND : 0) | KHR2D_GATHER, inst, KHR2D_MAX_INSTANCES, page);
     if (n < 0) {
@@ -58,6 +63,8 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
         page[24] = scale;
         page[25] = bin_at / 4u;
         words = khdays_r2d_bin(inst, n, bins);
+        const uint32_t marked = khdays_r2d_mark_cells(inst, n, f->desc, page, bins);
+        g_cells += marked;
         id<MTLBuffer> lists = [dev newBufferWithLength:bin_at + words * 4u options:MTLResourceStorageModeShared];
         memcpy(lists.contents, inst, (size_t)n * sizeof(inst[0]));
         memcpy((uint8_t *)lists.contents + bin_at, bins, words * 4u);
@@ -68,16 +75,45 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
         id<MTLTexture> out = [dev newTextureWithDescriptor:td];
         id<MTLCommandBuffer> cmd = [queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-        [enc setComputePipelineState:pso[which]];
+        [enc setComputePipelineState:pso[0]];
         [enc setBuffer:block offset:0 atIndex:0];
         [enc setBuffer:hd offset:0 atIndex:1];
         [enc setBuffer:lists offset:0 atIndex:2];
         [enc setBytes:page length:sizeof(page) atIndex:5];
         [enc setTexture:out atIndex:0];
         [enc dispatchThreadgroups:MTLSizeMake(32, 24, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        if (which) { /* the marked cells: the other shader, as raster2d_deko3d.c */
+            [enc setComputePipelineState:pso[1]];
+            [enc dispatchThreadgroups:MTLSizeMake(32, 24, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        }
         [enc endEncoding];
         [cmd commit];
         [cmd waitUntilCompleted];
+        if (g_real) {
+            tally(f, inst, n, page);
+            double best = 1e9;
+            for (int turn = 0; turn < 4; ++turn) {
+                id<MTLCommandBuffer> tc = [queue commandBuffer];
+                id<MTLComputeCommandEncoder> te = [tc computeCommandEncoder];
+                [te setBuffer:block offset:0 atIndex:0];
+                [te setBuffer:hd offset:0 atIndex:1];
+                [te setBuffer:lists offset:0 atIndex:2];
+                [te setBytes:page length:sizeof(page) atIndex:5];
+                [te setTexture:out atIndex:0];
+                for (int d = 0; d < 100; ++d) {
+                    for (int s = 0; s <= which; ++s) {
+                        [te setComputePipelineState:pso[s]];
+                        [te dispatchThreadgroups:MTLSizeMake(32, 24, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                    }
+                    [te memoryBarrierWithScope:MTLBarrierScopeTextures];
+                }
+                [te endEncoding];
+                [tc commit];
+                [tc waitUntilCompleted];
+                best = MIN(best, (tc.GPUEndTime - tc.GPUStartTime) * 1e4);
+            }
+            printf("  %.1f us a frame on this GPU, the gather's cells %u of 768\n", best, marked);
+        }
         uint8_t *want = malloc((size_t)W * H * 4u), *got = malloc((size_t)W * H * 4u);
         [out getBytes:got bytesPerRow:W * 4u fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
         if (cmd.status != MTLCommandBufferStatusCompleted || khdays_gfx_compose_host(f->desc, &mem, want, cparams) != 0) {
@@ -87,10 +123,11 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
         /* the gather samples in floats, and this GPU's division is not the CPU's to the last bit: a step is
          * rounding, which a soft edge makes 2-4 (its share is in 127ths) and a 5-bit frame's cut 8 or 9. They are counted and must stay under one
          * byte in 20000; anything more is a wrong texel or wrong logic. The first shader has no such room */
-        const int room = !which ? 0 : (f->desc[KD_FLAGS] & KDF_FINE) != 0u ? 4 : 9;
+        const int fine = (f->desc[KD_FLAGS] & KDF_FINE) != 0u, room = !which ? 0 : fine ? 4 : 9;
         for (size_t i = 0; i < (size_t)W * H * 4u; ++i) {
             const int d = abs((int)want[i] - (int)got[i]);
-            g_off[d > 3 ? 3 : d] += which;
+            g_off[d > 3 ? 3 : d] += which && fine;
+            g_off5[d != 0] += which && !fine;
         }
         for (size_t i = 0; i < (size_t)W * H * 4u && !bad; ++i) {
             if (abs((int)want[i] - (int)got[i]) > room) {
@@ -108,6 +145,112 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
         free(want);
         free(got);
     }
+    return bad;
+}
+
+/* What a list's quads are, the empty ones apart (a tile with no texel that shows costs the walk as much as one that does) */
+static void tally(const Frame *f, const KhR2dInstance *q, int n, const uint32_t *page)
+{
+    uint32_t plain = 0u, plain_empty = 0u, hd = 0u, hd_empty = 0u, el = 0u, cells = 0u;
+    static uint8_t cell[KHR2D_CELLS];
+    memset(cell, 0, sizeof(cell));
+    for (int i = 0; i < n; ++i) {
+        const uint32_t fl = q[i].flags, obj = fl & KHR2D_F_OBJ, mask = page[obj ? 1 : 0], at = q[i].at & mask;
+        const uint8_t *m = obj ? f->obj : f->bg;
+        if (((fl >> KHR2D_PM_SHIFT) & 3u) == KHR2D_PM_ELEMENT) {
+            ++el;
+        } else if ((q[i].at & KHR2D_AT_HD) != 0u) {
+            uint32_t e, any = 0u;
+            memcpy(&e, m + mask + 1u + (at >> 5) * 4u, 4);
+            const uint32_t *h = f->hd + ((e >> 20) - 1u) * 4u, sc = (h[3] >> 8) & 255u, col = h[3] >> 16, t = e & 0xfffffu;
+            for (uint32_t k = 0; sc != 0u && col != 0u && (h[3] & 4u) == 0u && k < 64u * sc * sc; ++k) {
+                const uint32_t x = t % col * 8u * sc + k % (8u * sc), y = t / col * 8u * sc + k / (8u * sc);
+                if (x < h[1] && y < h[2]) {
+                    any |= (h[0] >> 28) != 0u ? 1u : (h[3] & 1u) != 0u ? f->hd[h[0] + y * h[1] + x] & 255u : f->hd[h[0] + y * h[1] + x] >> 24;
+                }
+            }
+            ++hd;
+            hd_empty += any == 0u;
+            const int cx = ((int)q[i].sx - (int)KHR2D_BIAS) >> 3, cy = ((int)q[i].sy - (int)KHR2D_BIAS) >> 3;
+            if (any != 0u && cx >= 0 && cx < 32 && cy >= 0 && cy < 24) {
+                cell[cy * 32 + cx] = 1u;
+            }
+        } else {
+            uint32_t any = 0u;
+            for (uint32_t k = 0; k < ((fl & KHR2D_F_256) != 0u ? 64u : 32u); ++k) {
+                any |= m[(at + k) & mask];
+            }
+            ++plain;
+            plain_empty += any == 0u;
+        }
+    }
+    for (uint32_t i = 0; i < KHR2D_CELLS; ++i) {
+        cells += cell[i];
+    }
+    printf("  quads %d: plain %u (%u empty), HD %u (%u empty), element pieces %u; cells with a HD tile that shows about %u of 768\n", n, plain,
+           plain_empty, hd, hd_empty, el, cells);
+}
+
+static uint8_t *slurp(const char *dir, const char *name, size_t *bytes)
+{
+    NSData *d = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"%s/%s", dir, name]];
+    uint8_t *p = d != nil ? malloc(d.length) : NULL;
+    *bytes = d.length;
+    if (p != NULL) {
+        memcpy(p, d.bytes, d.length);
+    }
+    return p;
+}
+
+/* R2D_REAL=<dir>: the console's own captured frames (hd_2d_dump = capture; they stay local: game data), compared and timed */
+static int real_frames(const char *dir)
+{
+    size_t hd_bytes, bytes;
+    uint8_t *hd = slurp(dir, "dump000-hd.bin", &hd_bytes);
+    int bad = 0;
+    for (int i = 0; i < 40 && hd != NULL; ++i) {
+        char name[64];
+        snprintf(name, sizeof(name), "dump%03d-mem.bin", i);
+        uint8_t *mem = slurp(dir, name, &bytes);
+        if (mem == NULL || bytes != 1503232u) {
+            continue;
+        }
+        for (int e = 0; e < 2; ++e) {
+            static const uint32_t at[2][4] = {{0u, 589824u, 1179648u, 1216512u}, {884736u, 1032192u, 1234944u, 1271808u}};
+            Frame f;
+            uint8_t *desc;
+            snprintf(name, sizeof(name), "dump%03d-e%d-desc.bin", i, e);
+            desc = slurp(dir, name, &bytes);
+            if (desc == NULL) {
+                continue;
+            }
+            frame_alloc(&f, e);
+            memcpy(f.desc, desc, bytes < DESC_ALLOC * 4u ? bytes : DESC_ALLOC * 4u);
+            free(desc);
+            memcpy(f.bg, mem + at[e][0], f.bg_bytes);
+            memcpy(f.obj, mem + at[e][1], f.obj_bytes);
+            memcpy(f.bgext, mem + at[e][2], 0x9000u);
+            memcpy(f.objext, mem + at[e][3], 0x4800u);
+            f.hd = malloc(hd_bytes);
+            memcpy(f.hd, hd, hd_bytes);
+            f.hd_words = hd_bytes / 4u;
+            if ((f.desc[KD_FLAGS] & KDF_BG0_IS_3D) != 0u) { /* the captures hold no 3D: an opaque one, as the field's */
+                f.l3d = malloc(KHR2D_L3D_WORDS * 4u);
+                for (uint32_t k = 0; k < KHR2D_L3D_WORDS; ++k) {
+                    f.l3d[k] = 0x1f000000u | (k * 2654435u & 0xffffffu);
+                }
+            }
+            printf("frame %d engine %d: scene flags %x blend %x elements %u\n", i, e, f.desc[KD_FLAGS], f.desc[KD_BLEND], f.desc[KD_ELEMENTS]);
+            g_real = 1;
+            add_sums(&f, 0);
+            const int res = gpu_frame(&f, 2u, "real", i * 2 + e);
+            printf("  %s\n", res < 0 ? "refused by the gate" : res ? "MISMATCH" : "the same picture");
+            bad += res > 0;
+            frame_free(&f);
+        }
+        free(mem);
+    }
+    free(hd);
     return bad;
 }
 
@@ -138,6 +281,9 @@ int main(int argc, char **argv)
         }
     }
     queue = [dev newCommandQueue];
+    if (getenv("R2D_REAL") != NULL) {
+        return real_frames(getenv("R2D_REAL")) != 0;
+    }
     for (int i = 0; i < 300 * KINDS && bad < 5; ++i) {
         Frame f;
         ElCover cv;
@@ -159,11 +305,17 @@ int main(int argc, char **argv)
             add_hd_tiles(&f, &hc);
         }
         g_semi_mode = g_fold_mode = 0;
+        if (j % 4 != 3) {
+            add_sums(&f, 1);
+        }
         if (k == 4 || k >= 7 || ((k <= 1 || k == 5) && j % 2 == 1)) { /* a blend, brighter / darker, or none (the semi elements alone) */
             f.desc[KD_BLEND] = (f.desc[KD_BLEND] & 0x3f3fu) | ((j % 7 == 2 ? 0u : j % 7 == 5 ? 2u + rn(2) : 1u) << 16);
             f.desc[KD_BLEND] |= (rnd() & 0x3eu) | (rnd() & 0x1e00u) | (j % 6 != 5 ? 1u << 8 : 0u);
             f.desc[KD_COEF] = j % 9 == 4 ? (16u + rn(16)) << 8 : rn(6) == 0u ? rnd() : rn(17) | (rn(17) << 8) | (rn(17) << 16);
             f.desc[KD_BLEND] &= j % 8 == 4 ? ~(1u << 13) : ~0u;
+            if (k >= 5 && j % 8 == 4 && ((f.desc[KD_COEF] >> 16) & 31u) > 16u) {
+                f.desc[KD_COEF] &= ~(15u << 16); /* an EVY past 16 makes a 5-bit rounding step larger: raster2d_test.c has those, byte for byte */
+            }
             f.desc[KD_FLAGS] = j % 8 == 4 ? f.desc[KD_FLAGS] & ~(uint32_t)KDF_FINE : f.desc[KD_FLAGS] | KDF_FINE;
         }
         const int r = gpu_frame(&f, 1u + (uint32_t)(j % 3), kind[k], j);
@@ -176,8 +328,14 @@ int main(int argc, char **argv)
         printf("raster2d_metal_test: %s: %u of %u frames drawn by the shader as the compose does\n", kind[k], drawn[k], tried[k]);
         bad += drawn[k] < 40u;
     }
-    printf("raster2d_metal_test: the first shader drew %u, the gather %u\n", g_by_shader[0], g_by_shader[1]);
+    printf("raster2d_metal_test: the first shader alone drew %u, the two together %u (the gather %.0f%% of their cells)\n", g_by_shader[0],
+           g_by_shader[1], g_by_shader[1] != 0u ? 100.0 * (double)g_cells / (768.0 * g_by_shader[1]) : 0.0);
     printf("raster2d_metal_test: the gather's bytes: %llu equal, %llu a step off, %llu two, %llu more\n", g_off[0], g_off[1], g_off[2], g_off[3]);
+    printf("raster2d_metal_test: the 5-bit frames' bytes: %llu equal, %llu a 5-bit step off\n", g_off5[0], g_off5[1]);
+    if (g_off5[1] * 200u > g_off5[0]) {
+        printf("raster2d_metal_test: too many 5-bit steps for rounding\n");
+        ++bad;
+    }
     if ((g_off[1] + g_off[2] + g_off[3]) * 20000u > g_off[0]) {
         printf("raster2d_metal_test: too many for rounding\n");
         ++bad;

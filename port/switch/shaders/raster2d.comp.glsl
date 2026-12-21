@@ -142,13 +142,13 @@ uvec3 lift(uvec3 v, uint top)
  * or 8 bits with KDF_FINE) */
 uvec3 shown(uvec3 c, bool wide)
 {
-    if (fx != 0u && !wide && (fx >> 24) == 0u) {
+    if (fx != 0u && !wide && ((fx >> 24) & 1u) == 0u) {
         c = lift(c, 31u);
     }
     if (!wide) {
         c = (c << 3u) | (c >> 2u);
     }
-    if (fx != 0u && (fx >> 24) != 0u) {
+    if (fx != 0u && ((fx >> 24) & 1u) != 0u) {
         c = lift(c, 255u);
     }
     return c;
@@ -662,6 +662,9 @@ void main()
     const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
     const uint first = lists._m0[R.d.y + cell * 2u];
     const uint count = lists._m0[R.d.y + cell * 2u + 1u];
+    if (count >= 0x80000000u) {
+        return; /* the gather's cell (raster2d_gather.comp.glsl, KHR2D_CELL_GATHER) */
+    }
     const int scale = int(R.d.x);
     /* 20 Dec, hardware: two call sites of walk_dot (one of them two loops deep) faulted the GPU on the first frame,
      * step 6's single walk did not. ONE call site, ONE flat loop over the places: the dot is walked at place 0;

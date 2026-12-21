@@ -711,7 +711,11 @@ void main()
     const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
     const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
     const uint first = lists._m0[R.d.y + cell * 2u];
-    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
+    const uint word_ = lists._m0[R.d.y + cell * 2u + 1u];
+    if (word_ < 0x80000000u) {
+        return; /* raster2d.comp.glsl's cell */
+    }
+    const uint count = word_ & 0x7fffffffu;
     const int scale = int(R.d.x);
     const uint flags = desc_word(0u);
     g_blendw = R.c.w;

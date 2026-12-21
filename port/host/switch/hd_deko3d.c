@@ -1001,6 +1001,11 @@ uint32_t khdays_hd_nx_layout(void)
     return hd.layout;
 }
 
+uint32_t khdays_hd_nx_empty_sums(void)
+{
+    return hd.state > 0 && empty_on() ? EMPTY_SUMS : 0u;
+}
+
 uint32_t khdays_hd_nx_fills(uint32_t id)
 {
     return hd.state > 0 && id < hd.known ? fills[id] : 0u;

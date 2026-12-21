@@ -11,6 +11,7 @@
 #include "hd_pool.h"
 #include "hd_deko3d.h"
 #include "hd_empty.h"
+#include "hd_half.h"
 #include "overlap_switch.h"
 
 #include <switch.h>
@@ -70,6 +71,7 @@ static uint8_t *evicted;
  * only ones eviction may take. The 2D reads pictures through paths that do not stamp `drawn` (20 Dec: the
  * command menu's frame was evicted and never came back), so 2D pictures are never evicted. */
 static uint8_t *is3d;
+static uint32_t *idle_since; /* release_idle: the frame the UI had no more use for it (0: it has) */
 static KhdaysHdHoles holes;
 static int lru_on(void)
 {
@@ -177,8 +179,22 @@ static void pack_mips(uint16_t *out, const uint8_t *rgba, uint32_t w, uint32_t h
     }
 }
 
+/* hd_half.h: per picture, chosen at its placement: only its smaller copies are on the card */
+static uint8_t *halved;
+static int half_wanted(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const KhdaysSwitchSettings *s = khdays_switch_settings();
+    int most = s->hd_scale > s->hd_scale_docked ? s->hd_scale : s->hd_scale_docked;
+    most = s->hd_2d_scale > most ? s->hd_2d_scale : most;
+    return khdays_hd_half_can(r->info, KHDAYS_REPLACEMENT_TILES, KHDAYS_REPLACEMENT_INDEXED | KHDAYS_REPLACEMENT_BITMAP,
+                              has_smaller(id, r), (uint32_t)r->width, (uint32_t)r->height, most);
+}
+
 static uint32_t slots_of(uint32_t id, const KhdaysTextureReplacement *r)
 {
+    if (halved[id]) {
+        return khdays_mips_words((uint32_t)r->width, (uint32_t)r->height);
+    }
     const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
     return w * h + (has_smaller(id, r) ? khdays_mips_words(w, h) : 0u);
 }
@@ -211,12 +227,15 @@ static void write_entry(uint32_t id)
     if (out && empty_on()) {
         table()[EMPTY_SUMS + id] = 0u;
     }
-    entry[1] = out ? 1u : (uint32_t)r->width;
-    entry[2] = out ? 1u : (uint32_t)r->height;
+    entry[1] = out ? 1u : (uint32_t)r->width >> halved[id];
+    entry[2] = out ? 1u : (uint32_t)r->height >> halved[id];
     /* the BC bits name the CPU's blocks (textures.h); the GPU learns the format from entry[0] */
     entry[3] = out ? 0u
                    : (r->info & ~(KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) |
                          (has_smaller(id, r) ? SMALLER : 0u) | (p ? NX565 : 0u); /* the format bit's mirror */
+    if (!out && halved[id]) {
+        entry[3] = khdays_hd_half_info(entry[3]);
+    }
 }
 
 /* hd_3d_cutout: whether a picture's texels are each clear or solid (alpha 0 or 31 in the shader's 5 bits, as
@@ -250,7 +269,8 @@ static uint32_t summary_words(uint32_t id, const KhdaysTextureReplacement *r)
     if (!empty_on() || on_demand(r) || khdays_textures_version((int)id) != 0 || fmts[id] == 2 || fmts[id] >= 8) {
         return 0u;
     }
-    return khdays_empty_words((uint32_t)r->width, (uint32_t)r->height, info);
+    return khdays_empty_words((uint32_t)r->width >> halved[id], (uint32_t)r->height >> halved[id],
+                              halved[id] ? khdays_hd_half_info(info) : info);
 }
 
 /* gpu2d_empty: picture `id`'s summary from its texels just filled (`mips` its smaller copies as written, NULL:
@@ -269,8 +289,16 @@ static void summarize(uint32_t id, const KhdaysTextureReplacement *r, const uint
                                                KHDAYS_REPLACEMENT_BC3)) |
                                   (has_smaller(id, r) ? SMALLER : 0u);
             at = TABLE * 4u + places[id] + words_of(id, r);
-            khdays_empty_build(built, (const uint32_t *)r->rgba, (const uint32_t *)mips, (uint32_t)r->width,
-                               (uint32_t)r->height, info);
+            if (halved[id] && mips != NULL) { /* its first smaller copy is its full size on the card */
+                const uint32_t w = (uint32_t)r->width / 2u, h = (uint32_t)r->height / 2u;
+                khdays_empty_build(built, (const uint32_t *)mips, (const uint32_t *)mips + (size_t)w * h, w, h,
+                                   khdays_hd_half_info(info));
+            } else if (halved[id]) {
+                memset(built, 0, (size_t)n * 4u); /* no memory for its copies: filled clear */
+            } else {
+                khdays_empty_build(built, (const uint32_t *)r->rgba, (const uint32_t *)mips, (uint32_t)r->width,
+                                   (uint32_t)r->height, info);
+            }
             memcpy(table() + at, built, (size_t)n * 4u);
             free(built);
         }
@@ -384,6 +412,24 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
         khdays_textures_read_end((int)id);
         return;
     }
+    if (halved[id]) {
+        uint8_t *copies = (uint8_t *)malloc((size_t)khdays_mips_words(w, h) * 4u);
+        if (copies == NULL) {
+            memset(out, 0, (size_t)words_of(id, r) * 4u);
+        } else {
+            khdays_mips_make((const uint8_t *)r->rgba, w, h, copies);
+            if (p) {
+                pack_mips((uint16_t *)out, copies, w, h);
+            } else {
+                memcpy(out, copies, (size_t)khdays_mips_words(w, h) * 4u);
+            }
+        }
+        hd.filled += (uint64_t)words_of(id, r) * 4u;
+        summarize(id, r, copies);
+        free(copies);
+        khdays_textures_read_end((int)id);
+        return;
+    }
     if (p) {
         pack_level((uint16_t *)out, (const uint32_t *)r->rgba, w, h);
     } else {
@@ -438,7 +484,8 @@ static int missing(uint32_t id, uint32_t entries)
     r = khdays_textures_replacement((int)id);
     return r != NULL && (r->rgba != NULL || khdays_textures_evicted((int)id)) && r->width > 0 && r->height > 0 &&
            (!on_demand(r) || drawn[id] == hd.now) &&
-           (!evicted[id] || drawn[id] == hd.now); /* hd_pool_lru: an evicted one only when drawn again */
+           (!evicted[id] || drawn[id] == hd.now) && /* hd_pool_lru: an evicted one only when drawn again */
+           (drawn[id] == hd.now || !khdays_textures_idle((int)id)); /* the UI has no use for it (release_idle) */
 }
 
 /* Places and fills the pictures wanted and missing. Returns the words that had no room (0: all placed). */
@@ -477,6 +524,7 @@ static uint64_t place_wanted(uint32_t entries)
              * texels are palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture
              * stays RGBA8 for the log's line. */
             fmts[id] = 1;
+            halved[id] = (uint8_t)half_wanted(id, r);
             if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0) {
                 fmts[id] = (r->info & KHDAYS_REPLACEMENT_BC1) != 0 ? 8 : 9;
             } else if (!khdays_switch_settings()->hd_rgb16) {
@@ -496,8 +544,8 @@ static uint64_t place_wanted(uint32_t entries)
             }
             const uint32_t n = words_of(id, r) + summary_words(id, r); /* gpu2d_empty: its summary after it */
             unsigned hole_at = 0u;
-            if (lru_on() && khdays_hd_holes_take(&holes, n, &hole_at)) {
-                places[id] = hole_at; /* hd_pool_lru: the room an evicted picture left */
+            if (holes.n != 0u && khdays_hd_holes_take(&holes, n, &hole_at)) {
+                places[id] = hole_at; /* the room an evicted or idle picture left */
             } else if ((uint64_t)hd.end + n > hd.words) {
                 left += n;
                 continue;
@@ -582,6 +630,43 @@ static unsigned evict_lru(uint32_t entries, uint64_t need, uint64_t *words_out, 
     return n;
 }
 
+/* The room of the UI's pictures no part has a use for (elements.c: an image given back, an older copy of one that
+ * changed) is free again after IDLE_SYNCS frames; written again, such a picture is placed anew. 1221zc: they only
+ * ever grew, 71 MB after 7 minutes. */
+static void release_idle(uint32_t entries)
+{
+    enum { IDLE_SYNCS = 300, EVERY = 120 };
+    static uint32_t lines, count;
+    uint64_t words = 0u;
+    uint32_t n = 0u;
+    for (uint32_t id = 0; id < entries; ++id) {
+        if (!khdays_textures_idle((int)id)) {
+            idle_since[id] = 0u;
+        } else if (idle_since[id] == 0u) {
+            idle_since[id] = hd.now;
+        } else if (hd.now % EVERY == 0u && places[id] != NOWHERE && hd.now - idle_since[id] > IDLE_SYNCS &&
+                   hd.now - drawn[id] > IDLE_SYNCS && !is3d[id]) {
+            const uint32_t at = places[id], len = spans[id];
+            places[id] = NOWHERE;
+            write_entry(id); /* the entry first (the overlap guard waits for a draw still reading it) */
+            spans[id] = 0u;
+            khdays_hd_holes_release(&holes, at, len, &hd.end);
+            words += len;
+            ++n;
+        }
+    }
+    if (n != 0u) {
+        ++hd.changes;
+        ++hd.layout;
+        ++count;
+        if (lines < 40u) {
+            ++lines;
+            log_present("hd: %u pictures the UI is done with off the card (%.1f MB, #%u); %.1f MB used, %u holes", n,
+                        (double)words * 4.0 / 1048576.0, count, (double)hd.end * 4.0 / 1048576.0, holes.n);
+        }
+    }
+}
+
 static int make_block(uint32_t words)
 {
     const DkMemBlock block =
@@ -616,7 +701,7 @@ static void check_elements(const KhdaysFramePackage *p, uint32_t entries)
         for (uint32_t k = 0; records != NULL && k < p->elements[e].count; ++k) {
             const uint32_t *rec = records + k * KE_WORDS;
             const uint32_t id = rec[KE_IMAGE];
-            if (id >= entries || places[id] == NOWHERE || fmts[id] >= 8) {
+            if (id >= entries || places[id] == NOWHERE || fmts[id] >= 8 || halved[id]) {
                 continue; /* a BC picture's words are blocks, not the texels to compare */
             }
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
@@ -702,8 +787,10 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         spans = (uint32_t *)realloc(spans, n * sizeof(uint32_t));
         evicted = (uint8_t *)realloc(evicted, n * sizeof(uint8_t));
         is3d = (uint8_t *)realloc(is3d, n * sizeof(uint8_t));
+        halved = (uint8_t *)realloc(halved, n * sizeof(uint8_t));
+        idle_since = (uint32_t *)realloc(idle_since, n * sizeof(uint32_t));
         if (places == NULL || versions == NULL || drawn == NULL || fills == NULL || fmts == NULL || spans == NULL ||
-            evicted == NULL || is3d == NULL) {
+            evicted == NULL || is3d == NULL || halved == NULL || idle_since == NULL) {
             hd.state = -1;
             log_present("hd: no memory for the replacement graphics' places");
             return 0;
@@ -719,6 +806,8 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         spans[id] = 0u;
         evicted[id] = 0;
         is3d[id] = 0;
+        halved[id] = 0;
+        idle_since[id] = 0u;
         write_entry(id);
     }
     hd.known = entries;
@@ -743,6 +832,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         }
     }
 
+    release_idle(entries);
     left = place_wanted(entries);
     /* HDPOOL: hd_pool_mb holds the block's growth (run66: 512 MB, then the process out of memory) */
     uint32_t most = MOST_WORDS;
@@ -988,8 +1078,8 @@ int khdays_hd_nx_footprint(uint32_t id, uint32_t *bytes, uint32_t *width, uint32
         return 0;
     }
     *bytes = words_of(id, r) * 4u;
-    *width = (uint32_t)r->width;
-    *height = (uint32_t)r->height;
+    *width = (uint32_t)r->width >> halved[id];
+    *height = (uint32_t)r->height >> halved[id];
     return fmts[id];
 }
 

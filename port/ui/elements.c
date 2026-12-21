@@ -112,6 +112,7 @@ void khdays_ui_image_put(int image)
 {
     if (image >= 0 && image < image_count) {
         images[image].used = 0;
+        khdays_textures_set_idle(images[image].replacement, 1);
     }
 }
 
@@ -142,10 +143,13 @@ uint32_t *khdays_ui_image_begin(int image)
             }
             im->kept[0] = im->replacement;
             im->replacement = next;
+            khdays_textures_set_idle(im->kept[0], 1); /* only frames already made name it */
+            khdays_textures_set_idle(next, 0);
             im->given = 0;
             return texels;
         }
     }
+    khdays_textures_set_idle(im->replacement, 0);
     return khdays_textures_change_begin(im->replacement);
 }
 

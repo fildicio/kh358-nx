@@ -341,6 +341,7 @@ static Seen *seen_add(u32 param, u32 pltt)
  * than an int can count. Only the game's thread adds entries. */
 #define BLOCK 256
 typedef struct Replacement {
+    volatile LONG idle; /* (khdays_textures_set_idle) */
     KhdaysTextureReplacement texture;
     char *name;
     volatile LONG version; /* for one that changes, its version; else 0 */
@@ -1447,6 +1448,19 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     }
     InterlockedExchange(&nreplacements, n + 1);
     return n;
+}
+
+void khdays_textures_set_idle(int id, int idle)
+{
+    if (id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0)) {
+        InterlockedExchange(&entry(id)->idle, idle != 0);
+    }
+}
+
+int khdays_textures_idle(int id)
+{
+    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) &&
+           InterlockedCompareExchange(&entry(id)->idle, 0, 0) != 0;
 }
 
 int khdays_textures_add_info(const char *name, int width, int height, const uint32_t *texels, uint32_t info)

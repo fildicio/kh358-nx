@@ -141,6 +141,10 @@ const char *khdays_textures_name(int id);
  * first: written between khdays_textures_change_begin and _end, which moves its version; read on
  * another thread between khdays_textures_read_begin and _end. One that never changes has version 0. */
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info);
+/* Whether nothing has a use for the picture until it is written again: its room on the card may be taken back
+ * (the Switch's hd_deko3d.c). Any thread; no picture is until said so. */
+void khdays_textures_set_idle(int id, int idle);
+int khdays_textures_idle(int id);
 uint32_t *khdays_textures_change_begin(int id);
 void khdays_textures_change_end(int id);
 uint32_t khdays_textures_version(int id);

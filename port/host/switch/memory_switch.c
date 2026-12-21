@@ -299,6 +299,7 @@ static unsigned char *at(unsigned address)
  * memory too: lean saves most of it. Unmapped DS ranges fault, as on the PC. */
 static int lean;
 static unsigned long long lean_mapped;
+static const char *lean_why = "lean_memory is off"; /* why the window is flat, for present.log (stderr goes nowhere) */
 
 /* Maps fresh zeroed memory at [address, address + size), granule-aligned: heap pages moved into the
  * reserved window with svcMapMemory (as libnx does for thread stacks). */
@@ -440,6 +441,7 @@ static int lean_window(void)
     found = (unsigned char *)virtmemFindStack(span, 0x10000);
     if (found == NULL || virtmemAddReservation(found, span) == NULL) {
         virtmemUnlock();
+        lean_why = found == NULL ? "no 1 GB gap in the address space" : "the gap could not be reserved";
         fprintf(stderr, "memory map: no %llu MB of address space for the lean window\n",
                 (unsigned long long)(span >> 20));
         return 0;
@@ -461,6 +463,7 @@ static int lean_window(void)
         lean_map(KHDAYS_HEAPS_BASE, LEAN_MAIN_HEAP) && lean_map(KHDAYS_MAIN_HEAP_END, LEAN_SUB_HEAP)) {
         return 1;
     }
+    lean_why = "a region could not be mapped";
     /* The process is left with what was mapped (a few MB at most); the flat window replaces it. */
     fprintf(stderr, "memory map: the lean window could not be mapped (%llu MB done); the flat one is used\n",
             lean_mapped >> 20);
@@ -498,6 +501,9 @@ int khdays_memory_map(void)
     khdays_context_stack_source(window_stack, window_stack_release);
     khdays_io_host = at(KHDAYS_IO_VIEW);
     khdays_io2_host = at(KHDAYS_IO2_VIEW);
+    if (!lean) {
+        log_present("mem: boot: the window is FLAT, 1 GB of real memory: %s (%llu MB mapped before)", lean_why, lean_mapped >> 20);
+    }
     khdays_mem_report("boot"); /* the mem: report's boot line (step 0): the window just mapped */
     return 1;
 }

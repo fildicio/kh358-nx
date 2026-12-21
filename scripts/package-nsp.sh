@@ -51,6 +51,10 @@ docker run --rm --memory 4g -v "${WORK}:/w" -e "T=${TITLE}" -e "A=${AUTHOR}" -e 
   cd /w
   elf2nso khdays.elf exefs/main
   npdmtool khdays.npdm.json exefs/main.npdm
+  # META flags (offset 0xc): bit 0 64-bit, bits 1-3 the address space, 3 = 39-bit. The 36-bit one (1) leaves no sure 1 GB
+  # gap for lean_memory: 22 of 27 NSP runs fell back to the flat 1 GB window (21 Dec); the NRO never did.
+  f=$(od -An -tu1 -j12 -N1 exefs/main.npdm | tr -d " ")
+  [ $(( f & 15 )) = 7 ] || { echo "error: the npdm is not 64-bit with a 39-bit address space (flags $f)" >&2; exit 1; }
   nacptool --create "$T" "$A" "$V" control/control.nacp
   [ -f icon.jpg ] || cp /opt/devkitpro/libnx/default_icon.jpg icon.jpg
   cp icon.jpg control/icon_AmericanEnglish.dat

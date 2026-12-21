@@ -1987,6 +1987,7 @@ int khdays_display_dual_3d(void)
 #endif
 }
 
+#ifdef KHDAYS_SWITCH
 /* dual_ds_models: the display capture's polygons (KHDAYS_G3D_CAPTURE_ONLY) out of a package's list, its polygons
  * and its polygons before clipping (with their keys) alike; how many went */
 static int drop_capture_only(KhdaysG3dList *l)
@@ -2020,6 +2021,7 @@ static int drop_capture_only(KhdaysG3dList *l)
     }
     return went;
 }
+#endif
 
 /* how many of the last 8 VBlanks engine A swapped screens in */
 int khdays_display_engine_alternating(void)

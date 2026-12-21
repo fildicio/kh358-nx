@@ -106,4 +106,6 @@ void khdays_g3d_model_note(const char *, int, int, int) {}
 int khdays_g3d_pre_count(void) { return 0; }
 void khdays_stall_part_add(int, unsigned long long) {}
 unsigned long long khdays_stall_part_now(void) { return 0; }
+int khdays_display_dual_3d(void) { return 0; }
+void khdays_g3d_set_capture_only(int) {}
 }

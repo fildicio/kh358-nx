@@ -1099,8 +1099,26 @@ bool play_track(const Model &m, Kh2Track &track, std::size_t slot, const khdays:
         taken = taken_of(m, motion, ticks);
         // the player poses the motion as authored: `rotate_motions`' turn is the world's first step
         const Mat world = ground.on ? mul(ground.world, mul(taken, m.kh2_motion_turn)) : kIdentity;
-        track.player->evaluate(motion, ticks, world, ground.on ? &ground.ray : nullptr);
-        pose_on_model(m, slot, track.player->joints(), track.joints); // the mset's model's pose on this one
+        // pose_memo: the same player, motion, slot, time and place as its last evaluation: `joints` is already
+        // that pose (MotionPlayer keeps nothing else between calls that the same inputs would change)
+        static unsigned long long memo_hits, memo_misses;
+        if (track.memo_player == track.player.get() && track.memo_motion == &motion && track.memo_slot == slot &&
+            track.memo_ticks == ticks && track.memo_ground == ground.on && track.memo_world == world &&
+            !track.joints.empty()) {
+            ++memo_hits;
+        } else {
+            ++memo_misses;
+            track.player->evaluate(motion, ticks, world, ground.on ? &ground.ray : nullptr);
+            pose_on_model(m, slot, track.player->joints(), track.joints); // the mset's model's pose on this one
+            track.memo_player = track.player.get();
+            track.memo_motion = &motion;
+            track.memo_slot = slot;
+            track.memo_ticks = ticks;
+            track.memo_ground = ground.on;
+            track.memo_world = world;
+        }
+        if ((memo_hits + memo_misses) % 6000ull == 0ull)
+            khdays_log("models: pose_memo: %llu KH2 motion evaluations reused, %llu made", memo_hits, memo_misses);
         return true;
     } catch (const std::exception &e) {
         say_bad_motion(m, "its mset", static_cast<int>(slot), e.what());

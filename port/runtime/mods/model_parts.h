@@ -623,6 +623,13 @@ struct Kh2Track {
     float ticks = 0.0F;
     std::vector<khdays::assets::kh2::Mat4> joints; // the pose shown: the model's bones
     float face_ticks = -1.0F;                      // the motion time last shown, for its triggers (-1 none)
+    // pose_memo: the inputs of the last evaluation (`joints` its result): the same motion at the same time and
+    // place (a second draw of the same game frame) gives the same pose, so it is not evaluated again
+    const void *memo_player = nullptr, *memo_motion = nullptr;
+    std::size_t memo_slot = ~std::size_t{0};
+    float memo_ticks = -1.0F;
+    bool memo_ground = false;
+    Mat memo_world = kIdentity;
 };
 // A game animation an actor plays: its section and the motion time it last showed, the pose fading out
 // (kept as it was last shown) with the frames left of the fade, its frame and forward step at its last

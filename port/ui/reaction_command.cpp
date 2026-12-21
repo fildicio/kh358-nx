@@ -1476,6 +1476,25 @@ static bool tracing_controls()
 
 extern "C" int khdays_reaction_talk_offer(int kind, int usable)
 {
+#ifdef KHDAYS_SWITCH
+    {
+        // EXAMDIAG 3: the game's own command offers (Examine, Talk...), whichever bar shows them -- the KH2 bar may be
+        // off, the game's own 2D then draws it. A line when the kind changes or it comes back after a pause. Log only.
+        static int last_kind = -1, lines;
+        static unsigned last_frame;
+        const unsigned now = khdays_input_game_frames();
+        if (kind != 0 && (kind != last_kind || now > last_frame + 30u) && lines < 300) {
+            ++lines;
+            log_present("examdiag: the game offers command %d (%s) at game frame %u, vblank %u; KH2 bar %s", kind,
+                        usable != 0 ? "usable" : "not usable", now, khdays_link_frame(),
+                        bar.available() ? "on" : "off (the game's own 2D draws it)");
+        }
+        if (kind != 0) { // the offers only: the hook asks of every actor, most offering nothing
+            last_kind = kind;
+            last_frame = now;
+        }
+    }
+#endif
     if (kind == 0 || !bar.available())
         return 0;
     if (tracing_controls() &&

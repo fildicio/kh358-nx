@@ -1093,6 +1093,9 @@ void draw(Model &m)
     }
     joint_place.resize(m.joints.size());
     skin.resize(m.joints.size());
+    // pose_parts: the posing's own parts timed (log only)
+    unsigned long long part_at = khdays_phase_start();
+    khdays_phase_end(KHDAYS_PHASE_PO_SETUP, pose_at);
     const auto pose = [&](std::size_t j) {
         const Joint &joint = m.joints[j];
         const Mat *parent = joint.parent >= 0 ? &joint_place[static_cast<std::size_t>(joint.parent)] : nullptr;
@@ -1164,6 +1167,8 @@ void draw(Model &m)
         const Mat *w = moved_world(joint, moved);
         skin[j] = w != nullptr ? mul(scaled_root, mul(*w, joint.inverse_bind)) : mul(joint_place[j], joint.bind);
     }
+    khdays_phase_end(KHDAYS_PHASE_PO_JOINTS, part_at);
+    part_at = khdays_phase_start();
     // bones.txt's `held`: a weapon's bones from its root to the weapon itself where the body holding it puts them
     // (its `weapon_motions` pose, from the frame the game draws the weapon at), the bones under them carried
     // (a chain, for the cloth); a body unseen for a second leaves the model as the game's nodes place it
@@ -1213,6 +1218,8 @@ void draw(Model &m)
     if (posed_now != nullptr)
         pose_given(m, scaled_root);
     play_face(m);
+    khdays_phase_end(KHDAYS_PHASE_PO_KH2, part_at);
+    part_at = khdays_phase_start();
     // bones.txt's `twist`: those joints (and the ones under them) turned with the other joint's twist, before the
     // cloth reads the pose
     for (const Twist &t : m.twists) {
@@ -1255,6 +1262,7 @@ void draw(Model &m)
             skin[j] = mul(turn, skin[j]);
     }
     pose_cuffs(m);
+    khdays_phase_end(KHDAYS_PHASE_PO_TWIST, part_at);
     if (offline_joints != nullptr) { // khdays_models_offline_pose: the pose up to the cloth, and no more
         Mat unscale = kIdentity;
         unscale[0] = unscale[5] = unscale[10] = m.scale > 0.0F ? 1.0F / m.scale : 1.0F;

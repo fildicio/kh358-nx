@@ -21,6 +21,7 @@ static const char *const names[KHDAYS_PHASE_COUNT] = {
     "cap ui", "cap 2d", "cap elements", "cap 3d", "cap soft3d", "cap collect", "cap commands",
     "c2 describe",  "c2 track",   "c2 wide", "c2 hd2d",     "c3 copy",       "c3 marks",
     "c3 track",     "cap same",   "p decide", "p compose", "p model", "p images", "sk partial", "sk records", "sk cpu",
+    "po setup", "po joints", "po kh2", "po twist",
 };
 
 int khdays_phases_on(void)

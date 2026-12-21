@@ -44,6 +44,10 @@ typedef enum KhdaysPhase {
     KHDAYS_PHASE_SK_PARTIAL,    /* of skin: a mesh split per triangle (gpu_skin_partial), slim pass and records */
     KHDAYS_PHASE_SK_RECORDS,    /* of skin: a GPU-skinned mesh's key pass and per-triangle records */
     KHDAYS_PHASE_SK_CPU,        /* of skin: a mesh the CPU skins and records */
+    KHDAYS_PHASE_PO_SETUP,      /* of model pose: from the draw's start to its joints' posing (nodes read, own motion) */
+    KHDAYS_PHASE_PO_JOINTS,     /* of model pose: the joints placed (spine, limbs' reach, stretches, hands), skin made */
+    KHDAYS_PHASE_PO_KH2,        /* of model pose: held weapons, the KH2 motions played, given poses, the face */
+    KHDAYS_PHASE_PO_TWIST,      /* of model pose: bones.txt's twists and the cuffs */
     KHDAYS_PHASE_COUNT
 } KhdaysPhase;
 

@@ -51,6 +51,7 @@ inner() {
   # (scripts/check-switch-tls.py: why a -fPIC after the toolchain's -fPIE is a crash at boot, and
   # the one access the build keeps for the check to look at).
   python3 "${ROOT}/scripts/check-switch-tls.py" "${BUILD_DIR}/khdays.elf"
+  python3 "${ROOT}/scripts/check-dksh-imad.py" "${BUILD_DIR}"
 
   # The shader modules' own headers, decoded (scripts/check-dksh.py: the 2 Dec gl2d campaign's
   # lesson -- a driver constbuf-1 on a queue that never proved one is a silent no-fragments

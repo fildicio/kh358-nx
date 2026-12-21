@@ -672,15 +672,22 @@ void main()
     const int places = scale * scale;
     bool same = false;
     vec4 colour = vec4(0.0);
+    ivec2 place = ivec2(0);
     for (int p = 0; p < places; ++p) {
-        const int fx2 = p % scale, fy = p / scale;
         if (!same) {
-            place_x = uint(fx2);
-            place_y = uint(fy);
+            place_x = uint(place.x);
+            place_y = uint(place.y);
             place_dep = false;
             colour = walk_dot(dot, first, count);
             same = p == 0 && !place_dep; /* nothing in the walk reads the place: every output pixel is this colour */
         }
-        imageStore(out_image, dot * scale + ivec2(fx2, fy), colour);
+        imageStore(out_image, dot * scale + place, colour);
+        /* counted, never p % scale and p / scale: uam makes the division's last step an IMAD nothing waits for, so a warp's place was
+         * now and then wrong and the pixel kept the image before (21 Dec, hardware: dotted ghosts of the menus) */
+        ++place.x;
+        if (place.x == scale) {
+            place.x = 0;
+            ++place.y;
+        }
     }
 }

@@ -68,6 +68,8 @@ grep -q 'khdays_switch_settings()->raster2d_cells == 2' "$sw/compose2d_deko3d.c"
 [ "$(grep -c 'cells_tell(' "$sw/compose2d_deko3d.c")" = 2 ] || fail "cells_tell has more than one call site"
 grep -q '!told_cells\[e\]' "$sw/compose2d_deko3d.c" || fail "another path's frame leaves the cells' signatures"
 g="$sh/raster2d_gather.comp.glsl"
+# no integer division by a variable: uam's leaves an IMAD nothing waits for (scripts/check-dksh-imad.py; the 21 Dec ghosts)
+grep -vE '^ *(/?\*|//)' "$sh/raster2d.comp.glsl" "$g" | grep -qE '[^*] (/|%) scale\b' && fail "a shader of the raster divides integers by the scale"
 grep -q 'raster2d.comp raster2d_gather.comp' "$root/port/switch/CMakeLists.txt" || fail "the gather's shader is not built"
 [ "$(grep -c 'fixed_words\._m0\[' "$g")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$g")" = 1 ] ||
     fail "the gather reads the fixed block or hd outside area_word / hd_word"

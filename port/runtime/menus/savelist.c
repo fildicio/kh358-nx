@@ -498,9 +498,32 @@ static void title_start(u32 ctx)
     }
 }
 
+/* at most one line a second (the hardware log must name what holds the list: input dead, state stuck) */
+static int log_second(unsigned long long *last)
+{
+    const unsigned long long now = GetTickCount64();
+    if (now - *last < 1000ull) {
+        return 0;
+    }
+    *last = now;
+    return 1;
+}
+
 static u16 title_buttons(u32 ctx, u16 buttons)
 {
+    static unsigned long long last_log;
     const int state = (int)rd32(ctx + STATE);
+    if (log_second(&last_log)) {
+        khdays_log("save list: buttons on the title's list: state %d, card error %d, page %d, second %u, "
+                   "check step %u, steer %u, cursor %d, active %d, pad %04x held %04x -> %s",
+                   state, (int)(short)rd32(ctx + CARD_ERROR), (int)rd32(ctx + PAGE), rd32(ctx + SECOND),
+                   rd32(ctx + CHECK_STEP), (unsigned)steer_field, cursor, (int)active, (unsigned)buttons,
+                   (unsigned)held,
+                   state != 2 ? "the game's own (state is not 2: the port's cursor waits)"
+                              : (short)rd32(ctx + CARD_ERROR) != 0 ? "the game's own (card error)"
+                              : steer_field != 0 ? "steering (the port's buttons are consumed)"
+                                                 : "the port's cursor");
+    }
     const u16 pressed = (u16)(buttons & ~held);
     const int guest = (*(volatile u8 *)KHDAYS_W(ctx + GUEST_SHOWN)) != 0;
     const int rows_in = KHDAYS_SLOT_COUNT + (guest ? 1 : 0);
@@ -1218,6 +1241,7 @@ void khdays_savelist_frame_done(void)
 
 uint16_t khdays_savelist_buttons(uint16_t buttons)
 {
+    static unsigned long long last_log;
     const int available = khdays_savelist_available(language());
     u16 paged = buttons;
     follow_played();
@@ -1232,6 +1256,10 @@ uint16_t khdays_savelist_buttons(uint16_t buttons)
     u32 ctx = 0;
     const Camp *in_camp = available ? camp_of(&ctx) : NULL;
     const u32 camp = title == 0 ? camp_save(in_camp, ctx) : 0;
+    if (list_in_picture && title == 0 && log_second(&last_log)) {
+        khdays_log("save list: buttons, the list is in the picture but not taken: available %d, camp %u, "
+                   "all_files %u, paged %d", available, (unsigned)camp, (unsigned)all_files, page_top);
+    }
     u16 out = buttons;
     /* the port's view of the files while its list can show: on the title (its check of the files
      * for CONTINUE, its list) and in a camp's menu (its save screen) */

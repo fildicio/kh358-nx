@@ -1052,6 +1052,7 @@ void khdays_textures_screen_unseen(int unseen)
 static unsigned late_asked, late_waited, late_lists_max; /* since the last log line */
 #if defined(KHDAYS_SWITCH) || defined(TEXTURES_LATE_TEST)
 #include <pthread.h>
+#include <strings.h> /* strncasecmp */
 #define LOADS 256
 enum { LOAD_FREE, LOAD_QUEUED, LOAD_READING, LOAD_DONE };
 typedef struct Load {
@@ -1066,11 +1067,14 @@ static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t ld_thread;
 static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
-/* hd_ahead: a loaded file's names, walked by the worker between a list's own asks */
+/* hd_ahead: a loaded file's names, walked by the worker between a list's own asks. What the mods' folder for the file
+ * holds is looked at, not every texture with every palette: 1221zc asked for thousands of names no mod has, some
+ * 0.5 ms each, and a list's own texture waited 176 lists behind them. */
 typedef struct Ahead {
     struct Ahead *next;
-    char *textures, *palettes; /* a line each; cut into strings as they are walked */
-    const char *texture, *palette; /* the pair looked at next */
+    char *textures, *palettes; /* a line each */
+    char *names;               /* the folder's, a line each, from the first step on */
+    const char *at;            /* the one looked at next */
 } Ahead;
 static Ahead *ahead_first, *ahead_last; /* ld_lock */
 static unsigned ahead_read; /* ld_lock: textures read ahead since the last log line */
@@ -1079,45 +1083,101 @@ static void ahead_free(Ahead *a)
 {
     free(a->textures);
     free(a->palettes);
+    free(a->names);
     free(a);
 }
 
-/* The next texture of `a` a mod has and nobody read yet, read: 1, or 0 when `a` is done. No lock held. */
+typedef struct Lines {
+    char *text;
+    size_t len, room;
+} Lines;
+static void lines_add(void *ctx, const char *name)
+{
+    Lines *l = (Lines *)ctx;
+    const size_t n = strlen(name);
+    if (l->len + n + 2 > l->room) {
+        const size_t room = (l->room + n + 2) * 2;
+        char *grown = (char *)realloc(l->text, room);
+        if (grown == NULL) {
+            return;
+        }
+        l->text = grown;
+        l->room = room;
+    }
+    memcpy(l->text + l->len, name, n);
+    l->text[l->len + n] = '\n';
+    l->len += n + 1;
+    l->text[l->len] = '\0';
+}
+
+/* The line of `lines` whose end (after its last '/', where `leaf`) is `n` bytes the same as `name`, case aside. */
+static const char *line_named(const char *lines, const char *name, int n, int leaf, int *len)
+{
+    while (*lines != '\0') {
+        const int whole = (int)strcspn(lines, "\n");
+        const char *from = lines;
+        for (int k = 0; leaf && k < whole; ++k) {
+            from = lines[k] == '/' ? lines + k + 1 : from;
+        }
+        if (whole - (int)(from - lines) == n && strncasecmp(from, name, (size_t)n) == 0) {
+            *len = whole;
+            return lines;
+        }
+        lines += whole + (lines[whole] == '\n');
+    }
+    return NULL;
+}
+
+/* One name of `a`'s folder: 2 its texture read, 1 not one to read, 0 `a` is done. No lock held. */
 static int ahead_step(Ahead *a)
 {
-    while (*a->texture != '\0') {
-        const int tn = (int)strcspn(a->texture, "\n"), pn = (int)strcspn(a->palette, "\n");
-        char name[160], relative[200], path[MAX_PATH];
-        const int fits = snprintf(name, sizeof(name), "%.*s@%.*s", tn, a->texture, pn, a->palette) < (int)sizeof(name);
-        a->palette += pn + (a->palette[pn] == '\n');
-        if (*a->palette == '\0') {
-            a->palette = a->palettes;
-            a->texture += tn + (a->texture[tn] == '\n');
+    char name[160];
+    const char *file, *at, *texture, *palette;
+    int n, tn, pn;
+    if (a->names == NULL) {
+        Lines l = {NULL, 0, 0};
+        char folder[200];
+        int whole = (int)strcspn(a->textures, "\n");
+        while (whole > 0 && a->textures[whole - 1] != '/') {
+            --whole;
         }
-        if (!fits || find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0)) >= 0) {
-            continue;
+        if (whole == 0 || snprintf(folder, sizeof(folder), "graphics/%.*s", whole - 1, a->textures) >= (int)sizeof(folder) ||
+            khdays_mods_folder_names(folder, lines_add, &l) <= 0 || l.text == NULL) {
+            free(l.text);
+            return 0; /* no mod has any (or the index is not made yet: their first draw reads them) */
         }
-        snprintf(relative, sizeof(relative), "graphics/%s.kbc", name);
-        if (!khdays_mods_find(relative, path, sizeof(path))) {
-            snprintf(relative, sizeof(relative), "graphics/%s.png", name);
-            if (!khdays_mods_find(relative, path, sizeof(path))) {
-                continue;
-            }
-        }
-        if (cpu_cap_bytes != 0u) { /* never at the price of what is drawn now */
-            unsigned long long kept;
-            AcquireSRWLockExclusive(&lru_lock);
-            kept = lru.resident_bytes;
-            ReleaseSRWLockExclusive(&lru_lock);
-            if (kept > cpu_cap_bytes / 4u * 3u) {
-                return 0;
-            }
-        }
-        if (replacement_for_body(name, 0) >= 0) {
-            return 1;
+        a->names = l.text;
+        a->at = a->names;
+    }
+    if (*a->at == '\0') {
+        return 0;
+    }
+    file = a->at;
+    n = (int)strcspn(file, "\n");
+    a->at += n + (file[n] == '\n');
+    if (n < 5 || (strncmp(file + n - 4, ".kbc", 4) != 0 && strncmp(file + n - 4, ".png", 4) != 0) || file[0] == '.') {
+        return 1;
+    }
+    at = (const char *)memchr(file, '@', (size_t)n);
+    if (at == NULL) {
+        return 1; /* one for every palette: its name is known at the draw */
+    }
+    texture = line_named(a->textures, file, (int)(at - file), 1, &tn);
+    palette = texture != NULL ? line_named(a->palettes, at + 1, n - 5 - (int)(at - file), 0, &pn) : NULL;
+    if (palette == NULL || snprintf(name, sizeof(name), "%.*s@%.*s", tn, texture, pn, palette) >= (int)sizeof(name) ||
+        find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0)) >= 0) {
+        return 1;
+    }
+    if (cpu_cap_bytes != 0u) { /* never at the price of what is drawn now */
+        unsigned long long kept;
+        AcquireSRWLockExclusive(&lru_lock);
+        kept = lru.resident_bytes;
+        ReleaseSRWLockExclusive(&lru_lock);
+        if (kept > cpu_cap_bytes / 4u * 3u) {
+            return 0;
         }
     }
-    return 0;
+    return replacement_for_body(name, 0) >= 0 ? 2 : 1;
 }
 
 static void *loads_main(void *arg)
@@ -1143,7 +1203,7 @@ static void *loads_main(void *arg)
             pthread_mutex_unlock(&ld_lock);
             more = ahead_step(a);
             pthread_mutex_lock(&ld_lock);
-            ahead_read += more != 0;
+            ahead_read += more == 2;
             if (!more) {
                 ahead_first = a->next;
                 if (ahead_first == NULL) {
@@ -1219,8 +1279,6 @@ void khdays_textures_ahead(const char *textures, const char *palettes)
         ahead_free(a);
         return;
     }
-    a->texture = a->textures;
-    a->palette = a->palettes;
     if (ahead_last != NULL) {
         ahead_last->next = a;
     } else {

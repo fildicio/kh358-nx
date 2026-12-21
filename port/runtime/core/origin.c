@@ -7,6 +7,7 @@
 #include "game_heap.h"
 #include "rom.h"
 #include "runtime.h"
+#include "session_log.h"
 #include "../mods/textures.h"
 #include "vram.h"
 
@@ -215,7 +216,7 @@ static u32 name_index(const char *name)
 
 /* --- What the game does -------------------------------------------------------- */
 
-#define LOADED 64u
+#define LOADED 512u
 static char loaded_names[LOADED][128];
 static u32 loaded_in, loaded_out;
 
@@ -237,6 +238,9 @@ static void note_loaded(const char *path, const char *name, u32 within, u32 byte
         strncmp(path, "ev/", 3) != 0) {
         return;
     }
+    if (strncmp(path, "mi/mi/", 6) == 0 || strncmp(path, "mi/mo/", 6) == 0 || strncmp(path, "mi/se/", 6) == 0) {
+        return; /* a mission's data, motions and sounds */
+    }
     if (within == 0 && (!khdays_rom_find(path, &top, &size) || bytes < size)) {
         return;
     }
@@ -246,6 +250,11 @@ static void note_loaded(const char *path, const char *name, u32 within, u32 byte
         }
     }
     if (loaded_in - loaded_out == LOADED) {
+        static int said;
+        if (said++ < 8) {
+            khdays_log("models: hd_ahead: over %u files loaded and none drawn: %s left to its first draw", LOADED,
+                       loaded_names[loaded_out % LOADED]);
+        }
         ++loaded_out; /* the oldest is left to its first draw */
     }
     snprintf(loaded_names[loaded_in++ % LOADED], sizeof(loaded_names[0]), "%s", name);

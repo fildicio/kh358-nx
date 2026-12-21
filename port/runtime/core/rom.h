@@ -90,6 +90,10 @@ int khdays_rom_added_file(const char *path, unsigned int *bounds);
  * 0 if no mod has it. */
 int khdays_mods_find(const char *relative, char *path, int size);
 
+/* The Switch's: every name in the started mods' folder `relative`, in lower case, from the index of their folders (no
+ * read of the card): how many; -1 while the index is still being made. */
+int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const char *name), void *ctx);
+
 /* A reader of its own for a thread other than the game's (the sound's):
  * the same bytes as khdays_rom_read, through its own open files. */
 typedef struct KhdaysRomReader KhdaysRomReader;

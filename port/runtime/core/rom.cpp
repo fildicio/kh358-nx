@@ -1349,6 +1349,34 @@ std::string switch_mods_find(const char *relative)
 } // namespace
 #endif
 
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    const fs::path rel = utf8_path(relative);
+    int given = 0;
+    for (int i = 0; i < khdays_mods_started_count(); ++i) {
+        const char *mod = khdays_mods_started_path(i);
+        if (mod == nullptr)
+            continue;
+        const std::string key = folder_key(utf8_path(mod) / rel);
+        std::unordered_set<std::string> names; /* copied: `each` runs without the lock */
+        {
+            std::lock_guard<std::mutex> lock(mods_lock);
+            if (!mods_indexed)
+                return -1;
+            const auto listed = mods_folders.find(key);
+            if (listed != mods_folders.end())
+                names = listed->second;
+        }
+        for (const auto &name : names) {
+            each(ctx, name.c_str());
+            ++given;
+        }
+    }
+    return given;
+}
+#endif
+
 extern "C" int khdays_mods_find(const char *relative, char *path, int size)
 {
 #ifdef KHDAYS_SWITCH

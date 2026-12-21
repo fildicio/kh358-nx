@@ -133,7 +133,9 @@ int main(void)
     {
         const int before = reads;
         set_gate(0);
-        khdays_textures_ahead("f1/A/tex/t\nnone/B/tex/t\nf2/A/tex/t\n", "p\n");
+        khdays_textures_ahead("f1/A/tex/t\nf1/A/tex/s\n", "q\np\n");
+        khdays_textures_ahead("none/B/tex/t\n", "p\n");
+        khdays_textures_ahead("f2/A/tex/t\n", "p\n");
         khdays_textures_ahead("f3/A/tex/t\n", "p\n");
         usleep(50000); /* t1 at the gate */
         g_file = "first/A";

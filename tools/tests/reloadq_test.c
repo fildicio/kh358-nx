@@ -98,6 +98,13 @@ int khdays_mods_find(const char *relative, char *path, int size)
     snprintf(path, (size_t)size, "/fake/x.png");
     return 1;
 }
+int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    (void)relative;
+    (void)each;
+    (void)ctx;
+    return 0;
+}
 #define SZ 512 /* 1 MB of texels */
 static pthread_t g_main;
 static volatile int g_reads, g_off_thread;

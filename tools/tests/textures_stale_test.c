@@ -83,6 +83,18 @@ int khdays_mods_find(const char *relative, char *path, int size)
     return 1;
 }
 
+/* The mod's folder of a file's textures (hd_ahead), names in lower case as the Switch's index gives them. */
+int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    if (strstr(relative, "/A/tex") == NULL)
+        return 0;
+    each(ctx, "readme.txt");
+    each(ctx, "t@other.png");
+    each(ctx, "u@p.kbc");
+    each(ctx, "t@p.png");
+    return 4;
+}
+
 unsigned char *khdays_png_read(const char *path, int *width, int *height, const char **error)
 {
     (void)path;

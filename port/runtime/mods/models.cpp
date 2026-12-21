@@ -1777,7 +1777,8 @@ void draw(Model &m)
             // every 300th draw the CPU's skin+clip runs once more beside the kernel's, timed and thrown
             // away: its measured cost is what the gpu_skinning: line reports as saved (khdays_split runs
             // it on two threads: what the draw waited for is what was saved)
-            if (m.draws % 300 == 0) {
+            // only while tracing: a big room's every piece skinned again on the CPU at once was a hitch every 10 s
+            if (trace != 0 && m.draws % 300 == 0) {
                 const auto sampled = std::chrono::steady_clock::now();
                 place(0, mesh.vertices.size());
                 khdays_host_gpu_skin_saved(

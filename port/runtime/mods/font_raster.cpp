@@ -1,6 +1,7 @@
 #include "font_raster.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <list>
@@ -112,6 +113,72 @@ static std::uint8_t byte(double value)
     return static_cast<std::uint8_t>(std::clamp(whole + (value >= whole + .5), 0, 255));
 }
 
+// Whether the glyph's artwork is white under its alpha (a clear texel's colour is nothing): each of its premultiplied
+// channels is then its alpha, to the bit, and one channel's work is the four's.
+static bool white_art(const Atlas &atlas, const SampleBounds &b)
+{
+    for (int y = b.y_min; y <= b.y_max; ++y) {
+        const auto *p = &atlas.pixels()[(static_cast<std::size_t>(y) * atlas.width + b.x_min) * 4];
+        for (int x = b.x_min; x <= b.x_max; ++x, p += 4)
+            if (p[3] != 0 && (p[0] & p[1] & p[2]) != 255)
+                return false;
+    }
+    return true;
+}
+
+// render_tile for such artwork: sample()'s arithmetic, the columns' part worked out once and the alpha alone.
+static void render_white(Cached::Tile &tile, const Atlas &atlas, const Glyph &g, const SampleBounds &bounds, int width,
+                         int height, bool native_pixels)
+{
+    static const auto unit = [] {
+        std::array<double, 256> t{};
+        for (int i = 0; i < 256; ++i)
+            t[i] = i / 255.0;
+        return t;
+    }();
+    struct Place {
+        int a, b;
+        double f;
+    };
+    // where output texel `i` of `n` falls in the artwork: its two source texels and the weight of the second
+    const auto place = [native_pixels](int i, int n, double from, double size, int low, int high) -> Place {
+        const double u = (i + .5) / n;
+        if (native_pixels) {
+            const int at = std::clamp(static_cast<int>(std::floor(from + u * size)), low, high);
+            return {at, at, 0};
+        }
+        const double s = from + u * size - .5, whole = std::floor(s);
+        return {std::clamp(static_cast<int>(whole), low, high), std::clamp(static_cast<int>(whole) + 1, low, high),
+                std::clamp(s - whole, 0.0, 1.0)};
+    };
+    std::vector<Place> columns(static_cast<std::size_t>(width));
+    for (int x = 0; x < width; ++x)
+        columns[x] = place(x, width, g.image_x, g.image_w, bounds.x_min, bounds.x_max);
+    const auto *art = atlas.pixels().data();
+    for (int y = 0; y < height; ++y) {
+        const Place row = place(y, height, g.image_y, g.image_h, bounds.y_min, bounds.y_max);
+        const auto *r0 = art + static_cast<std::size_t>(row.a) * atlas.width * 4 + 3;
+        const auto *r1 = art + static_cast<std::size_t>(row.b) * atlas.width * 4 + 3;
+        auto *p = tile.pixels.data() + static_cast<std::size_t>(y) * width * 4;
+        for (int x = 0; x < width; ++x, p += 4) {
+            const Place &c = columns[x];
+            const int v00 = r0[c.a * 4], v10 = r0[c.b * 4], v01 = r1[c.a * 4], v11 = r1[c.b * 4];
+            if ((v00 | v10 | v01 | v11) == 0)
+                continue; // clear, as the tile already is
+            const double a = unit[v00], b = unit[v10], d = unit[v01], e = unit[v11];
+            const double upper = a + (b - a) * c.f, lower = d + (e - d) * c.f;
+            const std::uint8_t alpha = byte(upper + (lower - upper) * row.f);
+            p[0] = p[1] = p[2] = p[3] = alpha;
+            if (alpha) {
+                tile.left = std::min(tile.left, x);
+                tile.top = std::min(tile.top, y);
+                tile.right = std::max(tile.right, x + 1);
+                tile.bottom = std::max(tile.bottom, y + 1);
+            }
+        }
+    }
+}
+
 static std::shared_ptr<const Cached::Tile> render_tile(const Atlas &atlas, const Glyph &g, int width, int height,
                                                        bool native_pixels)
 {
@@ -125,6 +192,10 @@ static std::shared_ptr<const Cached::Tile> render_tile(const Atlas &atlas, const
     tile->left = width;
     tile->top = height;
     tile->right = tile->bottom = 0;
+    if (white_art(atlas, bounds)) {
+        render_white(*tile, atlas, g, bounds, width, height, native_pixels);
+        return tile;
+    }
     for (int y = 0; y < height; ++y) {
         const double v = (y + .5) / height;
         for (int x = 0; x < width; ++x) {
@@ -213,21 +284,33 @@ static std::shared_ptr<const Cached::Tile> phased_tile(const Key &key, const Cac
                    ? transparent
                    : source_pixels + (static_cast<std::size_t>(ty) * width + tx) * 4;
     };
+    struct Column {
+        int tx;
+        double f, rest; // the weights of its second and first source texels
+    };
+    std::vector<Column> columns(static_cast<std::size_t>(key.w));
+    for (int px = 0; px < key.w; ++px) {
+        const double sx = (px + .5 - key.phase_x) * width / key.draw_w - .5;
+        const int tx = static_cast<int>(std::floor(sx));
+        columns[px] = {tx, sx - tx, 1 - (sx - tx)};
+    }
     for (int py = 0; py < key.h; ++py) {
         const double sy = (py + .5 - key.phase_y) * height / key.draw_h;
         const double at_y = sy - .5;
         const int ty = static_cast<int>(std::floor(at_y));
-        const double fy = at_y - ty;
+        if (ty + 1 < source.top || ty >= source.bottom)
+            continue; // both source rows clear: the new tile is clear already
+        const double fy = at_y - ty, rest_y = 1 - fy;
         for (int px = 0; px < key.w; ++px) {
-            const double sx = (px + .5 - key.phase_x) * width / key.draw_w - .5;
-            const int tx = static_cast<int>(std::floor(sx));
-            const double fx = sx - tx;
-            const auto *a0 = texel(tx, ty), *a1 = texel(tx + 1, ty);
-            const auto *b0 = texel(tx, ty + 1), *b1 = texel(tx + 1, ty + 1);
+            const Column &c = columns[px];
+            if (c.tx + 1 < source.left || c.tx >= source.right)
+                continue;
+            const auto *a0 = texel(c.tx, ty), *a1 = texel(c.tx + 1, ty);
+            const auto *b0 = texel(c.tx, ty + 1), *b1 = texel(c.tx + 1, ty + 1);
             auto interpolate = [&](int channel) {
-                const double a = a0[channel] * (1 - fx) + a1[channel] * fx;
-                const double b = b0[channel] * (1 - fx) + b1[channel] * fx;
-                const double value = a * (1 - fy) + b * fy;
+                const double a = a0[channel] * c.rest + a1[channel] * c.f;
+                const double b = b0[channel] * c.rest + b1[channel] * c.f;
+                const double value = a * rest_y + b * fy;
                 const int whole = static_cast<int>(value);
                 return static_cast<std::uint8_t>(whole + (value >= whole + .5));
             };

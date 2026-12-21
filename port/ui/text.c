@@ -2681,27 +2681,64 @@ static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, doubl
     double fx, fy, texel;
     khdays_button_fit(painted_width(op), op->h, iw, ih, &fx, &fy, &texel);
     const double ox = x + fx, oy = y + fy;
-    /* a few samples a pixel where the icon is shrunk, so its edges stay smooth */
+    /* a few samples a pixel where the icon is shrunk, so its edges stay smooth: n across and n down, each between
+       four texels. Every weight is a column's times a row's, so the texels are added up along the rows once and
+       those sums down the columns -- the same picture for a small part of the work. */
     const int n = texel * scale < 1 ? (int)ceil(1 / (texel * scale)) < 4 ? (int)ceil(1 / (texel * scale)) : 4 : 1;
-    for (int py = t * scale; py < b * scale && py < height; ++py) {
-        for (int px = l * scale; px < r * scale && px < width; ++px) {
-            double sum[4] = {0, 0, 0, 0}; /* premultiplied red, green, blue, and alpha */
-            for (int s = 0; s < n * n; ++s) {
-                const double u = ((px + (s % n + .5) / n) / scale - ox) / texel - .5;
-                const double v = ((py + (s / n + .5) / n) / scale - oy) / texel - .5;
-                const int u0 = (int)floor(u), v0 = (int)floor(v);
-                for (int k = 0; k < 4; ++k) {
-                    const int iu = u0 + (k & 1), iv = v0 + (k >> 1);
-                    const double w = (k & 1 ? u - u0 : 1 - (u - u0)) * (k >> 1 ? v - v0 : 1 - (v - v0));
-                    if (iu < 0 || iv < 0 || iu >= iw || iv >= ih || w <= 0)
-                        continue;
-                    const uint8_t *p = icon + ((size_t)iv * iw + iu) * 4;
-                    const double a = p[3] * w;
-                    sum[0] += p[0] * a;
-                    sum[1] += p[1] * a;
-                    sum[2] += p[2] * a;
-                    sum[3] += a;
-                }
+    const int px0 = l * scale, px1 = r * scale < width ? r * scale : width;
+    const int py0 = t * scale, py1 = b * scale < height ? b * scale : height;
+    if (px0 >= px1 || py0 >= py1)
+        return 1;
+    static double (*sums)[4]; /* the icon's rows by the picture's columns: premultiplied red, green, blue, and alpha */
+    static size_t sums_room;
+    const size_t cells = (size_t)ih * (size_t)(px1 - px0);
+    if (cells > sums_room) {
+        double (*grown)[4] = (double (*)[4])realloc(sums, cells * sizeof(*grown));
+        if (!grown)
+            return 0;
+        sums = grown;
+        sums_room = cells;
+    }
+    memset(sums, 0, cells * sizeof(*sums));
+    for (int px = px0; px < px1; ++px) {
+        for (int k = 0; k < 2 * n; ++k) {
+            const double u = ((px + (k / 2 + .5) / n) / scale - ox) / texel - .5;
+            const int u0 = (int)floor(u), iu = u0 + (k & 1);
+            const double w = k & 1 ? u - u0 : 1 - (u - u0);
+            if (iu < 0 || iu >= iw || w <= 0)
+                continue;
+            for (int iv = 0; iv < ih; ++iv) {
+                const uint8_t *p = icon + ((size_t)iv * iw + iu) * 4;
+                double *to = sums[(size_t)iv * (size_t)(px1 - px0) + (size_t)(px - px0)];
+                const double a = p[3] * w;
+                if (p[3] == 0)
+                    continue;
+                to[0] += p[0] * a;
+                to[1] += p[1] * a;
+                to[2] += p[2] * a;
+                to[3] += a;
+            }
+        }
+    }
+    for (int py = py0; py < py1; ++py) {
+        int rows[8];
+        double weights[8];
+        int used = 0;
+        for (int k = 0; k < 2 * n; ++k) {
+            const double v = ((py + (k / 2 + .5) / n) / scale - oy) / texel - .5;
+            const int v0 = (int)floor(v), iv = v0 + (k & 1);
+            const double w = k & 1 ? v - v0 : 1 - (v - v0);
+            if (iv >= 0 && iv < ih && w > 0) {
+                rows[used] = iv;
+                weights[used++] = w;
+            }
+        }
+        for (int px = px0; used > 0 && px < px1; ++px) {
+            double sum[4] = {0, 0, 0, 0};
+            for (int k = 0; k < used; ++k) {
+                const double *from = sums[(size_t)rows[k] * (size_t)(px1 - px0) + (size_t)(px - px0)];
+                for (int channel = 0; channel < 4; ++channel)
+                    sum[channel] += from[channel] * weights[k];
             }
             const double alpha = sum[3] / (n * n);
             if (alpha < .5)
@@ -2845,7 +2882,37 @@ static uint64_t resource_hash(const char *s)
     return h;
 }
 
-static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, unsigned char *buf, size_t cap,
+/* The display ops whose clip reaches the row of tiles at `t`, in their order: a tile looks at these alone, not at
+ * every letter of the page (21 Dec: 374 tiles by 166 letters, 6.8 ms a redraw with every tile kept). `right` is
+ * where the op's paint ends, whole pixels up, worked out once. -1: no memory. */
+typedef struct RowOp {
+    int op, right;
+} RowOp;
+static RowOp *row_ops;
+static int row_ops_room;
+
+static int ops_of_row(const Canvas *c, int t)
+{
+    int n = 0;
+    if (row_ops_room < c->display_count) {
+        RowOp *grown = (RowOp *)realloc(row_ops, sizeof(*grown) * (size_t)c->display_count);
+        if (!grown)
+            return -1;
+        row_ops = grown;
+        row_ops_room = c->display_count;
+    }
+    for (int i = 0; i < c->display_count; ++i) {
+        const GlyphOp *op = &c->display_ops[i];
+        if (op->clip_t < t + 8 && op->clip_b > t) {
+            row_ops[n].op = i;
+            row_ops[n].right = (int)ceil(op->x + painted_width(op));
+            ++n;
+        }
+    }
+    return n;
+}
+
+static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, int count, unsigned char *buf, size_t cap,
                     size_t *len)
 {
     size_t at = 0;
@@ -2860,13 +2927,13 @@ static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, uns
     PUT(scale);
     PUT(l);
     PUT(t);
-    for (int i = 0; i < c->display_count; ++i) {
-        const GlyphOp *op = &c->display_ops[i];
+    for (int i = 0; i < count; ++i) {
+        const GlyphOp *op = &c->display_ops[row_ops[i].op];
         const int cl = op->clip_l > l ? op->clip_l : l;
         const int ct = op->clip_t > t ? op->clip_t : t;
         int cr = op->clip_r < r ? op->clip_r : r;
-        if (cr > op->x + painted_width(op))
-            cr = (int)ceil(op->x + painted_width(op));
+        if (cr > row_ops[i].right)
+            cr = row_ops[i].right;
         const int cb = op->clip_b < b ? op->clip_b : b;
         if (cl >= cr || ct >= cb)
             continue;
@@ -2932,6 +2999,7 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
     uint64_t mark = khdays_hitch_now_us();
     slow.image_us = mark - slow_from;
     for (int row = 0; row < c->area_h; ++row) {
+        int count = -1; /* the row's letters, looked for at its first tile that needs them */
         for (int col = 0; col < c->area_w; ++col) {
             const int tile = row * c->area_w + col;
             if (!(c->dirty[tile] & 1) && c->hd_palette == palette)
@@ -2942,9 +3010,17 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
             const KhdaysTextureReplacement *sheet = graphics_sheet(c->graphics[tile]);
             if (sheet && (sheet->info & KHDAYS_REPLACEMENT_INDEXED))
                 hash = (hash ^ palette) * 16777619u;
+            if (text && count < 0) {
+                count = ops_of_row(c, t);
+                if (count < 0) { /* no memory: the letters stay as they were, tried again at the next */
+                    if (out)
+                        khdays_ui_image_end(c->hd_image);
+                    return;
+                }
+            }
             if (cell != 0xffffu) {
-                for (int i = 0; text && i < c->display_count; ++i) {
-                    const GlyphOp *op = &c->display_ops[i];
+                for (int i = 0; text && i < count; ++i) {
+                    const GlyphOp *op = &c->display_ops[row_ops[i].op];
                     if (op->clip_l < r && op->clip_r > l && op->clip_t < b && op->clip_b > t)
                         hash = (hash ^ glyph_colour(c, op, cell)) * 16777619u;
                 }
@@ -2976,7 +3052,7 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                 uint32_t *const tile_out = out + (size_t)t * scale * width + l * scale;
                 const int n_tile = 8 * scale;
                 const int cache = khdays_hitch_text == 1 && text && font_display_enabled() &&
-                                  tile_key(c, cell, l, t, scale, key, sizeof(key), &key_len);
+                                  tile_key(c, cell, l, t, scale, count, key, sizeof(key), &key_len);
                 const uint64_t glyph_from = cache ? khdays_hitch_now_us() : 0;
                 int cached = 0;
                 if (cache) {
@@ -2984,16 +3060,18 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                     khdays_hitch_count(cached ? KHT_TILE_HIT : KHT_TILE_MISS);
                     paint_failed = 0;
                 }
-                for (int i = 0; !cached && text && i < c->display_count; ++i) {
-                    const GlyphOp *op = &c->display_ops[i];
+                slow.uncached += text && !cached;
+                for (int i = 0; !cached && text && i < count; ++i) {
+                    const GlyphOp *op = &c->display_ops[row_ops[i].op];
                     const int cl = op->clip_l > l ? op->clip_l : l;
                     const int ct = op->clip_t > t ? op->clip_t : t;
                     int cr = op->clip_r < r ? op->clip_r : r;
-                    if (cr > op->x + painted_width(op))
-                        cr = (int)ceil(op->x + painted_width(op));
+                    if (cr > row_ops[i].right)
+                        cr = row_ops[i].right;
                     const int cb = op->clip_b < b ? op->clip_b : b;
                     if (cl >= cr || ct >= cb)
                         continue;
+                    slow.buttons += op->button != KHDAYS_BUTTON_NONE;
                     paint_op(c, op, cell, op->x, op->y, out, width, height, scale, cl, ct, cr, cb);
                     ++paints;
                 }

@@ -17,6 +17,7 @@ uint64_t khdays_hitch_now_us(void);
 /* A canvas's HD image that took 8 ms or more to bring up to date: what of (the first 200 are logged). */
 typedef struct KhdaysSlowLetters {
     int width, height, tiles, letters, art; /* the image, the tiles drawn again, the canvas's letters, tiles with art under */
+    int uncached, buttons; /* tiles painted, not taken from the kept ones; button icons painted in them */
     uint64_t image_us, check_us, paint_us, art_us, end_us; /* got; the tiles looked at; painted; masked and art; handed over */
 } KhdaysSlowLetters;
 void khdays_hitch_slow_letters(const KhdaysSlowLetters *s, uint64_t total_us);

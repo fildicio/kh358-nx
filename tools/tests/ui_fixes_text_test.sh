@@ -16,7 +16,7 @@ sdl_cflags=$(pkg-config --cflags sdl3 2>/dev/null || echo -I/opt/homebrew/includ
 sdl_libs=$(pkg-config --libs sdl3 2>/dev/null || echo -L/opt/homebrew/lib -lSDL3)
 
 if ! $cc -std=c11 -O2 $sdl_cflags -o "$plain" "$root/port/tests/hd_text_test.c" \
-    "$root/port/host/app/hud_settings.c" $sdl_libs; then
+    "$root/port/host/app/hud_settings.c" "$root/port/ui/hitch_text.c" "$root/tools/tests/steps_stub.c" $sdl_libs; then
     echo "ui_fixes_text_test.sh: FAIL -- the plain build did not compile"
     exit 1
 fi
@@ -27,7 +27,7 @@ if ! "$plain" --ui-fixes-only >/dev/null 2>"$out.log"; then
 fi
 
 if ! $cc -std=c11 -O2 -DUI_FIXES_SABOTAGE $sdl_cflags -o "$sab" "$root/port/tests/hd_text_test.c" \
-    "$root/port/host/app/hud_settings.c" $sdl_libs; then
+    "$root/port/host/app/hud_settings.c" "$root/port/ui/hitch_text.c" "$root/tools/tests/steps_stub.c" $sdl_libs; then
     echo "ui_fixes_text_test.sh: FAIL -- the sabotage build did not compile"
     exit 1
 fi

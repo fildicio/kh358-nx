@@ -280,12 +280,45 @@ static int open_locked(void)
 
 /* ---- registration: a mesh's neutral vertices and indices, uploaded once (the game thread) ---- */
 
-static SkinMesh *reg_find(const void *mesh)
+/* reg_hash: the registered meshes by their address (open addressing, the entry's index + 1, 0 empty), so a request
+ * finds its mesh at once -- a KH2 world's rooms register thousands of pieces, each asked for every frame it is
+ * drawn (the walk over every entry was most of a room's request cost). Rebuilt when an entry is removed. */
+#define REG_HASH 8192u /* a power of two, twice MAX_REG */
+static uint16_t reg_hash[REG_HASH];
+
+static uint32_t reg_slot(const void *mesh)
+{
+    uint64_t k = (uint64_t)(uintptr_t)mesh;
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdull;
+    k ^= k >> 33;
+    return (uint32_t)k & (REG_HASH - 1u);
+}
+
+static void reg_hash_put(uint32_t index)
+{
+    uint32_t h = reg_slot(skin.reg[index].mesh);
+    while (reg_hash[h] != 0)
+        h = (h + 1u) & (REG_HASH - 1u);
+    reg_hash[h] = (uint16_t)(index + 1u);
+}
+
+static void reg_hash_rebuild(void)
 {
     uint32_t i;
-    for (i = 0; i < skin.nreg; ++i) {
-        if (skin.reg[i].mesh == mesh)
-            return &skin.reg[i];
+    memset(reg_hash, 0, sizeof(reg_hash));
+    for (i = 0; i < skin.nreg; ++i)
+        reg_hash_put(i);
+}
+
+static SkinMesh *reg_find(const void *mesh)
+{
+    uint32_t h = reg_slot(mesh);
+    while (reg_hash[h] != 0) {
+        SkinMesh *m = &skin.reg[reg_hash[h] - 1u];
+        if (m->mesh == mesh)
+            return m;
+        h = (h + 1u) & (REG_HASH - 1u);
     }
     return NULL;
 }
@@ -311,6 +344,7 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
     if ((m = reg_find(mesh)) == NULL) {
         m = &skin.reg[skin.nreg++];
         m->mesh = mesh;
+        reg_hash_put(skin.nreg - 1u);
         m->neutral_at = skin.neutral_at;
         m->indices_at = skin.neutral_at + neutral_bytes;
         skin.neutral_at += neutral_bytes + index_bytes;
@@ -333,6 +367,7 @@ void khdays_skin_nx_forget(const void *mesh)
     for (i = 0; i < skin.nreg; ++i) {
         if (skin.reg[i].mesh == mesh) {
             skin.reg[i] = skin.reg[--skin.nreg];
+            reg_hash_rebuild(); /* the moved entry's index changed */
             break;
         }
     }
@@ -496,7 +531,8 @@ void khdays_skin_nx_shown(void)
             for (j = 0; j < b->count; ++j) {
                 degenerate_rows(b->req[j]->clip_at, (uint32_t)b->req[j]->triangles * 3u);
             }
-            armDCacheFlush(skin.out_cpu + REGION_AT(i), REGION_BYTES); /* these rows were written here */
+            /* these rows were written here: up to the slice's last given-out byte (the whole slice is 8 MB) */
+            armDCacheFlush(skin.out_cpu + REGION_AT(i), b->out_at - REGION_AT(i));
             free_batch(b);
         }
     }

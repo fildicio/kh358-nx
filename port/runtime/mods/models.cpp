@@ -1570,6 +1570,11 @@ void draw(Model &m)
             ++skipped_limit;
             continue;
         }
+        // room_fade_sky: a replaced room the game fades in (its alpha under opaque, the first frames in a room) is
+        // seen through while it fades; its sky layers (KH2's far ground and sky) would show through it -- the
+        // green field before the room. Days's own room fades in over nothing: the sky is left out until it is whole
+        if (m.room && mesh.sky != 0 && game_alpha < 30u)
+            continue;
         // its picture now, and how far its texture has scrolled
         const Mesh::Picture picture = picture_now(mesh, m.frames);
         const float tex_w = picture.w, tex_h = picture.h;
@@ -1593,8 +1598,12 @@ void draw(Model &m)
                 continue;
             }
         }
-        clip.resize(mesh.vertices.size());
-        clip_past.resize(mesh.vertices.size());
+        // grown only: a resize down then up again zero-filled the new part for every piece (a room's hundreds a
+        // frame); every slot read is one this piece's own pass writes first (indices < its vertex count)
+        if (clip.size() < mesh.vertices.size())
+            clip.resize(mesh.vertices.size());
+        if (clip_past.size() < mesh.vertices.size())
+            clip_past.resize(mesh.vertices.size());
         // no light on (the material's light bits clear: Days' own): every vertex the material's colour, so
         // its normal is not skinned (khdays_g3d_light reads it only for a light)
         const bool lit = (material.attr & 0xfu) != 0;
@@ -1856,7 +1865,8 @@ void draw(Model &m)
         if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600) && !clip.empty()) {
             float x0 = 1e30F, x1 = -1e30F, y0 = 1e30F, y1 = -1e30F, w0 = 1e30F, w1 = -1e30F;
             int behind = 0;
-            for (const auto &o : clip) {
+            for (std::size_t ci = 0; ci < mesh.vertices.size(); ++ci) {
+                const auto &o = clip[ci];
                 if (o.w <= 0.0F) {
                     ++behind;
                     continue;
@@ -1867,7 +1877,7 @@ void draw(Model &m)
             }
             khdays_log(
                 "models:   mesh of %zu vertices: x/w %.2f..%.2f, y/w %.2f..%.2f, w %.3f..%.3f, %d behind; proj %s",
-                clip.size(), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0),
+                mesh.vertices.size(), static_cast<double>(x0), static_cast<double>(x1), static_cast<double>(y0),
                 static_cast<double>(y1), static_cast<double>(w0), static_cast<double>(w1), behind,
                 [&] {
                     std::string t;

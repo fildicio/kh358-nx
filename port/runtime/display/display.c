@@ -374,6 +374,7 @@ int khdays_switch_dual_ds_models(void);     /* profile_switch.c: settings.ini du
 static u32 vblank_now;                      /* khdays_display_vblank's frame, for the dual 3D's captures */
 static u32 dual_written[4], dual_skipped, dual_taken; /* per bank: the VBlank its last capture was written */
 #endif
+static int drop_capture_only(KhdaysG3dList *l); /* dual_ds_models (below) */
 
 /* KHDAYS_HEADLESS: only the frames a shot saves are drawn, with the two before them (they settle the
  * windows' vertical latch). The game reads nothing from the drawing, so it runs the same. */

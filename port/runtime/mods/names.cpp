@@ -913,6 +913,18 @@ extern "C" int khdays_names_file_textures(const char *file, void (*each)(void *c
     return given;
 }
 
+extern "C" int khdays_names_file_models(const char *file, void (*each)(void *ctx, const char *name, u32 offset), void *ctx)
+{
+    if (file == nullptr || each == nullptr)
+        return 0;
+    const FileNames &names = names_of(file);
+    for (const auto &m : names.models) {
+        const std::string name = names.label + "/mdl/" + m.name;
+        each(ctx, name.c_str(), m.offset);
+    }
+    return static_cast<int>(names.models.size());
+}
+
 extern "C" int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
 {
     if (file == nullptr || each == nullptr)

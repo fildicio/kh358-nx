@@ -939,7 +939,7 @@ static int blocks_for(const char *name, u32 param)
         return -1;
     }
     khdays_tex_size(param, &ow, &oh);
-    if (width % ow != 0 || height % oh != 0 || width / ow != height / oh) {
+    if (param != 0 && (width % ow != 0 || height % oh != 0 || width / ow != height / oh)) { /* 0: read ahead */
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path,
                 width, height, ow, oh);
     }
@@ -1010,7 +1010,7 @@ static int replacement_for_body(const char *name, u32 param)
         return -1;
     }
     khdays_tex_size(param, &ow, &oh);
-    if (width % ow != 0 || height % oh != 0 || width / ow != height / oh) {
+    if (param != 0 && (width % ow != 0 || height % oh != 0 || width / ow != height / oh)) { /* 0: read ahead */
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path, width,
                 height, ow, oh);
     }
@@ -1066,6 +1066,59 @@ static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER;
 static pthread_t ld_thread;
 static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
+/* hd_ahead: a loaded file's names, walked by the worker between a list's own asks */
+typedef struct Ahead {
+    struct Ahead *next;
+    char *textures, *palettes; /* a line each; cut into strings as they are walked */
+    const char *texture, *palette; /* the pair looked at next */
+} Ahead;
+static Ahead *ahead_first, *ahead_last; /* ld_lock */
+static unsigned ahead_read; /* ld_lock: textures read ahead since the last log line */
+
+static void ahead_free(Ahead *a)
+{
+    free(a->textures);
+    free(a->palettes);
+    free(a);
+}
+
+/* The next texture of `a` a mod has and nobody read yet, read: 1, or 0 when `a` is done. No lock held. */
+static int ahead_step(Ahead *a)
+{
+    while (*a->texture != '\0') {
+        const int tn = (int)strcspn(a->texture, "\n"), pn = (int)strcspn(a->palette, "\n");
+        char name[160], relative[200], path[MAX_PATH];
+        const int fits = snprintf(name, sizeof(name), "%.*s@%.*s", tn, a->texture, pn, a->palette) < (int)sizeof(name);
+        a->palette += pn + (a->palette[pn] == '\n');
+        if (*a->palette == '\0') {
+            a->palette = a->palettes;
+            a->texture += tn + (a->texture[tn] == '\n');
+        }
+        if (!fits || find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0)) >= 0) {
+            continue;
+        }
+        snprintf(relative, sizeof(relative), "graphics/%s.kbc", name);
+        if (!khdays_mods_find(relative, path, sizeof(path))) {
+            snprintf(relative, sizeof(relative), "graphics/%s.png", name);
+            if (!khdays_mods_find(relative, path, sizeof(path))) {
+                continue;
+            }
+        }
+        if (cpu_cap_bytes != 0u) { /* never at the price of what is drawn now */
+            unsigned long long kept;
+            AcquireSRWLockExclusive(&lru_lock);
+            kept = lru.resident_bytes;
+            ReleaseSRWLockExclusive(&lru_lock);
+            if (kept > cpu_cap_bytes / 4u * 3u) {
+                return 0;
+            }
+        }
+        if (replacement_for_body(name, 0) >= 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
 
 static void *loads_main(void *arg)
 {
@@ -1083,6 +1136,22 @@ static void *loads_main(void *arg)
             if (loads[k].state == LOAD_QUEUED && (next == NULL || (int)(loads[k].order - next->order) < 0)) {
                 next = &loads[k];
             }
+        }
+        if (next == NULL && ahead_first != NULL) {
+            Ahead *a = ahead_first; /* only this thread takes it off; others add behind it */
+            int more;
+            pthread_mutex_unlock(&ld_lock);
+            more = ahead_step(a);
+            pthread_mutex_lock(&ld_lock);
+            ahead_read += more != 0;
+            if (!more) {
+                ahead_first = a->next;
+                if (ahead_first == NULL) {
+                    ahead_last = NULL;
+                }
+                ahead_free(a);
+            }
+            continue;
         }
         if (next == NULL) {
             pthread_cond_wait(&ld_cond, &ld_lock);
@@ -1112,6 +1181,54 @@ static void loads_stop(void)
     if (joined) {
         pthread_join(ld_thread, NULL);
     }
+    while (ahead_first != NULL) { /* the worker is gone */
+        Ahead *a = ahead_first;
+        ahead_first = a->next;
+        ahead_free(a);
+    }
+    ahead_last = NULL;
+}
+
+static void loads_start(void) /* ld_lock held */
+{
+    pthread_attr_t attr;
+    if (ld_state != 0) {
+        return;
+    }
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
+    ld_state = 1;
+    if (pthread_create(&ld_thread, &attr, loads_main, NULL) != 0) {
+        ld_state = -1;
+    }
+    pthread_attr_destroy(&attr);
+}
+
+void khdays_textures_ahead(const char *textures, const char *palettes)
+{
+    Ahead *a = textures[0] != '\0' && palettes[0] != '\0' ? (Ahead *)calloc(1, sizeof(*a)) : NULL;
+    if (a == NULL) {
+        return;
+    }
+    a->textures = _strdup(textures);
+    a->palettes = _strdup(palettes);
+    pthread_mutex_lock(&ld_lock);
+    loads_start();
+    if (ld_state != 1 || a->textures == NULL || a->palettes == NULL) {
+        pthread_mutex_unlock(&ld_lock);
+        ahead_free(a);
+        return;
+    }
+    a->texture = a->textures;
+    a->palette = a->palettes;
+    if (ahead_last != NULL) {
+        ahead_last->next = a;
+    } else {
+        ahead_first = a;
+    }
+    ahead_last = a;
+    pthread_cond_signal(&ld_cond);
+    pthread_mutex_unlock(&ld_lock);
 }
 
 /* `name`'s replacement from the worker: 1 with *id its answer (-1: no mod has one), 0 not yet, -1 no worker. */
@@ -1124,16 +1241,7 @@ static int load_ask(const char *name, u32 param, int *id)
         return 1;
     }
     pthread_mutex_lock(&ld_lock);
-    if (ld_state == 0) {
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 512 * 1024);
-        ld_state = 1;
-        if (pthread_create(&ld_thread, &attr, loads_main, NULL) != 0) {
-            ld_state = -1;
-        }
-        pthread_attr_destroy(&attr);
-    }
+    loads_start();
     if (ld_state != 1) {
         pthread_mutex_unlock(&ld_lock);
         return -1;
@@ -1169,6 +1277,11 @@ static int load_ask(const char *name, u32 param, int *id)
 }
 #else
 static void loads_stop(void) {}
+void khdays_textures_ahead(const char *textures, const char *palettes)
+{
+    (void)textures;
+    (void)palettes;
+}
 static int load_ask(const char *name, u32 param, int *id)
 {
     (void)name;
@@ -1745,6 +1858,15 @@ void khdays_textures_shown(const KhdaysG3dList *list)
                     "replacement back when the palette's bytes did, %u replacements checked, refused %u black + %u clear "
                     "(so far)",
                     re_resolved, pal_changed, pal_restored, vet_checked, vet_refused_dark, vet_refused_clear);
+#if defined(KHDAYS_SWITCH) || defined(TEXTURES_LATE_TEST)
+        pthread_mutex_lock(&ld_lock);
+        const unsigned ahead_n = ahead_read;
+        ahead_read = 0u;
+        pthread_mutex_unlock(&ld_lock);
+        if (ahead_n != 0u) {
+            log_present("textures: hd_ahead: %u read as their file loaded, before a draw, in 300 lists", ahead_n);
+        }
+#endif
         if (late_asked != 0u || late_waited != 0u) {
             log_present("textures: hd_load_late: %u first looked for on core 3 in 300 lists, %u answered; the longest drawn "
                         "as the game's own meanwhile: %u lists", late_asked, late_waited, late_lists_max);

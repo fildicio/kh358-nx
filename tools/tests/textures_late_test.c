@@ -128,6 +128,32 @@ int main(void)
         CHECK(id >= 0 && strncmp(khdays_textures_name(id), names[k], strlen(names[k])) == 0);
         last = id;
     }
+    /* 5: hd_ahead: a loaded file's pairs read before any draw, at once at the first list; a list's own ask goes first */
+#ifndef TEXTURES_LATE_SABOTAGE
+    {
+        const int before = reads;
+        set_gate(0);
+        khdays_textures_ahead("f1/A/tex/t\nnone/B/tex/t\nf2/A/tex/t\n", "p\n");
+        khdays_textures_ahead("f3/A/tex/t\n", "p\n");
+        usleep(50000); /* t1 at the gate */
+        g_file = "first/A";
+        ++g_changes;
+        CHECK(show() == -1);
+        set_gate(1);
+        CHECK(settle() >= 0);
+        for (int k = 0; k < 400 && reads < before + 4; ++k)
+            usleep(5000);
+        usleep(50000);
+        CHECK(reads == before + 4); /* the three and the list's one, "none" never */
+        static const char *const ready[3] = {"f1/A", "f2/A", "f3/A"};
+        for (int k = 0; k < 3; ++k) {
+            g_file = ready[k];
+            ++g_changes;
+            CHECK(show() >= 0); /* the first list has it */
+        }
+        CHECK(reads == before + 4);
+    }
+#endif
     khdays_textures_reload_stop(); /* the worker ends, a later ask reads here */
     g_file = "z/A";
     ++g_changes;

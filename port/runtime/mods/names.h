@@ -65,6 +65,9 @@ int khdays_names_model(const char *file, u32 offset, char *out, int size);
 int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file, u32 offset),
                               void *ctx);
 
+/* Every model `file` holds, named as khdays_names_model names it, with its data's place: how many. */
+int khdays_names_file_models(const char *file, void (*each)(void *ctx, const char *name, u32 offset), void *ctx);
+
 /* The joint animation whose data (NNSG3dResJntAnm) starts at `offset` into `file`'s data: its name as its
  * BCA0's JNT0 dictionary gives it ("b_ro_A001"), or the texture pattern animation starting there as its
  * BTP0's PAT0 names it ("e_ro_eye02"), into `out`. 0 if none starts there. */

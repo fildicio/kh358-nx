@@ -19,6 +19,10 @@ void khdays_origin_want(void);
  * `compressed`. */
 void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int compressed);
 
+/* hd_ahead (mods/models.cpp): the whole graphics files and packed entries the game loaded (ba/, mi/, mo/, ev/),
+ * by the names above, oldest first, each given once a load; 0 when there is none. The last 64 are kept. */
+int khdays_origin_next_loaded(char *name, int size);
+
 /* `size` bytes copied from `source` to `destination`. */
 void khdays_origin_copy(u32 source, u32 destination, u32 size);
 

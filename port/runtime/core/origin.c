@@ -215,6 +215,42 @@ static u32 name_index(const char *name)
 
 /* --- What the game does -------------------------------------------------------- */
 
+#define LOADED 64u
+static char loaded_names[LOADED][128];
+static u32 loaded_in, loaded_out;
+
+int khdays_origin_next_loaded(char *name, int size)
+{
+    if (loaded_out == loaded_in) {
+        return 0;
+    }
+    snprintf(name, (size_t)size, "%s", loaded_names[loaded_out++ % LOADED]);
+    return 1;
+}
+
+/* A load of `bytes` of the ROM of the file `path`, named `name`: noted when it is a graphics file's whole data. A
+ * packed archive's header alone, read from the file's start, is not (its entries have loads of their own). */
+static void note_loaded(const char *path, const char *name, u32 within, u32 bytes)
+{
+    u32 top, size;
+    if (strncmp(path, "ba/", 3) != 0 && strncmp(path, "mi/", 3) != 0 && strncmp(path, "mo/", 3) != 0 &&
+        strncmp(path, "ev/", 3) != 0) {
+        return;
+    }
+    if (within == 0 && (!khdays_rom_find(path, &top, &size) || bytes < size)) {
+        return;
+    }
+    for (u32 i = loaded_out; i != loaded_in; ++i) {
+        if (strcmp(loaded_names[i % LOADED], name) == 0) {
+            return;
+        }
+    }
+    if (loaded_in - loaded_out == LOADED) {
+        ++loaded_out; /* the oldest is left to its first draw */
+    }
+    snprintf(loaded_names[loaded_in++ % LOADED], sizeof(loaded_names[0]), "%s", name);
+}
+
 #ifdef KHDAYS_SWITCH
 /* The window thread's heartbeat (events.c's beat lines): the last engine load begun. */
 char khdays_beat_last_file[128];
@@ -241,6 +277,7 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
     } else {
         snprintf(name, sizeof(name), "%s", path);
     }
+    note_loaded(path, name, within, bottom - top);
     if (size > room)
         size = room;
 #ifdef KHDAYS_SWITCH

@@ -30,6 +30,7 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
+extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
@@ -2107,6 +2108,79 @@ void light_tint(const float rgb[3])
 }
 } // namespace
 
+// hd_ahead: what a file holds that a mod replaces, begun when the game loads the file, not at its first draw. 21 Dec:
+// tt's scene loads Roxas's cutscene file (mi/ch/0C.z) more than two seconds before Roxas steps out of the dark
+// passage; the build (675 ms) began at that step, the game's own model drawn meanwhile. A file a call and a vblank,
+// one build at a time and none beside the game's own; the rooms of a world have room_preload. Game's thread alone.
+namespace {
+struct AheadModel {
+    std::string key, name, path, file;
+    u32 offset;
+};
+std::vector<AheadModel> ahead_models; // the first is the next, or the one building
+
+void hd_ahead_poll()
+{
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_hd_ahead() == 0)
+        return;
+#else
+    return;
+#endif
+    static u32 last = 0;
+    const u32 now = khdays_events_vblank_count();
+    if (now == last || khdays_textures_hd() == 0)
+        return;
+    last = now;
+    char file[128];
+    if (khdays_origin_next_loaded(file, sizeof(file))) {
+        std::string textures, palettes;
+        const auto line = [](void *to, const char *name) { *static_cast<std::string *>(to) += std::string(name) + "\n"; };
+        khdays_names_file_textures(file, line, &textures);
+        khdays_names_file_palettes(file, line, &palettes);
+        khdays_textures_ahead(textures.c_str(), palettes.c_str());
+        if (std::strstr(file, "mi/wd/wd_") == nullptr) {
+            khdays_names_file_models(
+                file,
+                [](void *from, const char *name, u32 offset) {
+                    const char *held = static_cast<const char *>(from);
+                    char key[160], relative[200], path[260];
+                    std::snprintf(key, sizeof(key), "%s@%x", held, offset);
+                    const auto queued = [&](const AheadModel &m) { return m.key == key; };
+                    if (models.count(key) != 0 || building(key) ||
+                        std::any_of(ahead_models.begin(), ahead_models.end(), queued) ||
+                        khdays_characters_model(name, path, sizeof(path)) || khdays_rooms_model(name, path, sizeof(path)))
+                        return;
+                    for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) { // draw_begin's order
+                        std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
+                        if (khdays_mods_find(relative, path, sizeof(path))) {
+                            ahead_models.push_back({key, name, path, held, offset});
+                            return;
+                        }
+                    }
+                },
+                file);
+        }
+    }
+    if (ahead_models.empty())
+        return;
+    const AheadModel m = ahead_models.front();
+    if (models.count(m.key) != 0) { // the game's draw took it
+        ahead_models.erase(ahead_models.begin());
+        return;
+    }
+    if (!building(m.key.c_str()) && building(nullptr))
+        return; // the game's own build first
+    std::unique_ptr<Model> loaded;
+    if (!load_ahead(m.key, m.name, m.path, m.file.c_str(), m.offset, loaded))
+        return;
+    ahead_models.erase(ahead_models.begin());
+    if (loaded)
+        khdays_log("models: hd_ahead: %s ready before its first draw", m.name.c_str());
+    models.emplace(m.key, std::move(loaded));
+}
+} // namespace
+
 extern "C" void khdays_models_draw_begin(const void *resource, const void *render_obj)
 {
     if (render_obj != nullptr)
@@ -2116,6 +2190,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         evict_unused(khdays_events_vblank_count());
         room_preload_poll(); /* a world's rooms built ahead (room_preload.cpp): the one finished kept, the
                                  next queued one started while the worker is otherwise idle */
+        hd_ahead_poll();
         begun_object = render_obj;
         khdays_g3d_draw_begin(resource); /* the polygons' key */
         lit = khdays_kh2_enemies_light(light_room, light_objects) != 0;

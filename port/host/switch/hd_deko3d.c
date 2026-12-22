@@ -1437,6 +1437,13 @@ DkBufExtents khdays_hd_nx_image_handles(void)
     return hw.state > 0 ? (DkBufExtents){dkMemBlockGetGpuAddr(hw.set) + HW_HANDLES_AT, TABLE * 4u} : none;
 }
 
+uint32_t khdays_hd_nx_image_handle_of(uint32_t id)
+{
+    return hw.state > 0 && id < TABLE
+               ? ((const uint32_t *)((const uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT))[id]
+               : ~0u;
+}
+
 void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t count)
 {
     uint8_t *set;

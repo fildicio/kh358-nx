@@ -632,11 +632,6 @@ size_t ram_preload_prime(KhdaysRamPreload *primer, const char *name, size_t want
     return got;
 }
 
-#ifdef KHDAYS_SWITCH
-bool mods_walking_now(); // the mods' index (below): started, finished
-bool mods_indexed_now();
-#endif
-
 void preload_files(std::vector<std::string> paths)
 {
     khdays_switch_sys_pin_spare(2, "the ROM's preload");
@@ -651,13 +646,6 @@ void preload_files(std::vector<std::string> paths)
         const u32 size = preload_sizes[id];
         if (size == 0 || paths[id].empty())
             continue;
-        // mods_first: while the mods' index walks the folders the preload waits (up to 20 s in all), so the SD
-        // serves the index first -- the world's first load lists folders on the game thread until it is done
-        // (22 Dec: both ~9 s late on a fuller card, the index after the world's entry, the load ~1 s slower)
-#ifdef KHDAYS_SWITCH
-        for (int waited = 0; mods_walking_now() && !mods_indexed_now() && waited < 4000; ++waited)
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-#endif
         u8 *bytes = static_cast<u8 *>(std::malloc(size));
         if (bytes == nullptr) {
             khdays_log("rom: no memory for file %u (%u bytes): the rest stay on the SD", id, size);
@@ -1302,18 +1290,6 @@ void walk_mods()
         mods_indexed = true;
     }
     khdays_log("mods: %zu folders, %zu names indexed", folders, names);
-}
-
-bool mods_walking_now()
-{
-    std::lock_guard<std::mutex> lock(mods_lock);
-    return mods_walking;
-}
-
-bool mods_indexed_now()
-{
-    std::lock_guard<std::mutex> lock(mods_lock);
-    return mods_indexed;
 }
 
 std::string switch_mods_find(const char *relative)

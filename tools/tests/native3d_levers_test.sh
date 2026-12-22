@@ -50,7 +50,7 @@ sabotage once-skin-frame $N 'once_skin_now = frame->once_skin != 0u;' 'once_skin
 sabotage once-skin-flip $R 'khdays_switch_ab_turn\(\) != 0 : setting != 0;\n\}\n\n/\* hd_3d_slim' '(cache_turn & 1u) != 0u : setting != 0;\n}\n\n/* hd_3d_slim'
 sabotage once-skin-getter $R 'frame\.once_skin = once_skin_on\(\) \? 1u : 0u;' 'frame.once_skin = 0u;'
 sabotage once-skin-list $N '\} else if \(khdays_switch_settings\(\)->hd_3d_once\) \{' '} else if (1) {'
-sabotage cutout-bc3     $N ' && \(r->info & KHDAYS_REPLACEMENT_BC3\) == 0u\) \{' ') {'
+sabotage cutout-bc3     $N 'khdays_alpha_kind_bc3\(r->rgba, w, h\)' 'khdays_alpha_kind_rgba(r->rgba, (size_t)w * h)'
 sabotage descriptor-clash $R '#define VRAM_TEXELS 9' '#define VRAM_TEXELS 8'
 sabotage early-vs-cache $R 'frame\.early = early_on\(\) \? 1u : 0u;' 'frame.early = 0u;'
 sabotage shader-slot    $S/native3d_early_z.frag.glsl 'binding = 4\) uniform usamplerBuffer vram_texels' 'binding = 7) uniform usamplerBuffer vram_texels'

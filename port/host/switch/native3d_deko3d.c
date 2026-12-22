@@ -24,10 +24,7 @@
 #include "switch_sys.h"
 #include "skin_deko3d.h" /* KHDAYS_G3D_SKINNED draws read the kernel's rows (khdays_skin_nx_arena) */
 #include "hd_deko3d.h"   /* gpu3d_probe: the replacements' footprints */
-#define uint uint32_t /* the shader source compiled as C (hd_3d_once's BC scan reads the blocks as the
-                       * shaders decode them; no HD_WORD, so hd_bc_word stays out) */
-#include "../../shaders/bc_decode.hlsli"
-#undef uint
+#include "alpha_kind.h"
 #include "native3d_sort.h"
 #include "hw_compress.h"
 #include "blackdiag.h"
@@ -799,6 +796,9 @@ int khdays_native3d_nx_whole; /* hd_3d_whole: the last picture's solid polygons 
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
 int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
 
+static uint64_t looked_ticks; /* this picture's looks at new replacements' alpha, and how many (prepare's line) */
+static uint32_t looked;
+
 static int opaque_replacement(int32_t id)
 {
     const KhdaysTextureReplacement *r;
@@ -857,66 +857,37 @@ static int opaque_replacement(int32_t id)
         }
         return 0;
     }
-    if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) == 0u) {
-        /* all solid, asked first: one AND over the texels (alpha 248 and up is 31 in 5 bits). A changed picture that was
-         * not solid and is not now stays not solid: no slower look at it */
+    if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) == 0u && was_known == 2) {
+        /* a changed picture that was not solid: solid now or not, no slower look at it (one AND over the texels: alpha
+         * 248 and up is 31 in 5 bits) */
         const size_t n = (size_t)r->width * (size_t)r->height;
         uint32_t all = 0xffffffffu;
         for (size_t k = 0; k < n; ++k) {
             all &= r->rgba[k];
         }
-        if (all >= 0xf8000000u || was_known == 2) {
-            opaque_known[id] = all >= 0xf8000000u ? 1 : 2;
-            if (held) {
-                khdays_textures_read_end(id);
-            }
-            return opaque_known[id] == 1;
+        opaque_known[id] = all >= 0xf8000000u ? KHDAYS_ALPHA_SOLID : KHDAYS_ALPHA_MIXED;
+        if (held) {
+            khdays_textures_read_end(id);
         }
+        return opaque_known[id] == 1;
     }
     {
-        const size_t n = (size_t)r->width * (size_t)r->height;
-        size_t clear = 0, between = 0;
-        unsigned lowest = 255u;
-        if ((r->info & (KHDAYS_REPLACEMENT_BC1 | KHDAYS_REPLACEMENT_BC3)) != 0u) {
-            /* hd_bc: the words are the .kbc's blocks, not texels: each texel's alpha decoded here with the
-             * shaders' own decode (bc_decode.hlsli), the base level as the RGBA8 scan below */
-            const uint32_t *words = r->rgba;
-            const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
-            const uint32_t per = (r->info & KHDAYS_REPLACEMENT_BC1) != 0u ? 2u : 4u;
-            const uint32_t across = (w + 3u) / 4u;
-            for (uint32_t by = 0; by < (h + 3u) / 4u; ++by) {
-                for (uint32_t bx = 0; bx < across; ++bx) {
-                    const uint32_t *block = words + ((size_t)by * across + bx) * per;
-                    for (uint32_t ly = 0; ly < 4u && by * 4u + ly < h; ++ly) {
-                        for (uint32_t lx = 0; lx < 4u && bx * 4u + lx < w; ++lx) {
-                            const unsigned a = per == 2u ? bc1_texel(block[0], block[1], lx, ly) >> 24
-                                                         : bc3_alpha(block[0], block[1], lx, ly);
-                            clear += a < 8u;
-                            between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
-                            lowest = a < lowest ? a : lowest;
-                        }
-                    }
-                }
-            }
-        } else for (size_t k = 0; k < n; ++k) {
-            const unsigned a = r->rgba[k] >> 24;
-            clear += a < 8u;
-            between += a >= 8u && a < 248u; /* not 0 or 31 in 5 bits */
-            lowest = a < lowest ? a : lowest;
-        }
-        if (clear == 0u && between == 0u) {
-            opaque_known[id] = 1;
-        } else if (between == 0u && (r->info & KHDAYS_REPLACEMENT_BC3) == 0u) {
-            /* a cut-out: noted whatever hd_3d_cutout, used only when it is on (below). Not a BC3 one: its smaller
-             * copies keep bc_encode's averaged alpha (hd_deko3d.c rounds an RGBA8 picture's only), so drawn once
-             * its far texels with in-between alpha would drop out instead of blending in a second draw */
-            opaque_known[id] = 3;
-        } else if (said_not < 8) {
+        /* alpha_kind.h: 1 solid, 2 mixed, 3 a cut-out (noted whatever hd_3d_cutout, used only when it is on). A block
+         * compressed picture is answered by its blocks: a room's first picture asks for a hundred, and each texel's
+         * alpha decoded held it for 220-330 ms. BC3 is never a cut-out: its smaller copies keep bc_encode's averaged
+         * alpha (hd_deko3d.c rounds an RGBA8 picture's only), so drawn once its far texels with in-between alpha
+         * would drop out instead of blending in a second draw */
+        const uint64_t look_at = armGetSystemTick();
+        const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+        opaque_known[id] = (uint8_t)((r->info & KHDAYS_REPLACEMENT_BC1) != 0u   ? khdays_alpha_kind_bc1(r->rgba, w, h)
+                                     : (r->info & KHDAYS_REPLACEMENT_BC3) != 0u ? khdays_alpha_kind_bc3(r->rgba, w, h)
+                                                                                : khdays_alpha_kind_rgba(r->rgba, (size_t)w * h));
+        looked_ticks += armGetSystemTick() - look_at;
+        ++looked;
+        if (opaque_known[id] == KHDAYS_ALPHA_MIXED && said_not < 8) {
             ++said_not;
-            log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x version %u: %zu of %zu texels clear, %zu "
-                        "in between (lowest alpha %u)",
-                        (int)id, r->width, r->height, (unsigned)r->info, (unsigned)opaque_version[id], clear, n,
-                        between, lowest);
+            log_present("native3d: hd_3d_once: replacement %d %dx%d info 0x%x version %u has translucent texels", (int)id,
+                        r->width, r->height, (unsigned)r->info, (unsigned)opaque_version[id]);
         }
     }
     if (held) {
@@ -1752,8 +1723,21 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
                         khdays_native3d_nx_zcull() ? "on" : "off");
         }
     }
+    looked_ticks = 0;
+    looked = 0;
+    const uint64_t build_at = armGetSystemTick();
     if (!build(list, count, hidden, frame->disp3dcnt, n3.outputs)) {
         return fail_here(__LINE__);
+    }
+    {
+        /* a slow build said: a room's first picture (its new replacements looked at) is where one would show */
+        static int slow_said;
+        const double ms = (double)(armGetSystemTick() - build_at) / 19200.0;
+        if (ms > 15.0 && slow_said < 60) {
+            ++slow_said;
+            log_present("native3d: slow build %.1f ms: %u new textures looked at in %.1f ms, %d draws", ms, looked,
+                        (double)looked_ticks / 19200.0, draw_count);
+        }
     }
     if (hw_now) {
         khdays_hd_nx_images_drawn(hw_polys[1], hw_polys[0]);

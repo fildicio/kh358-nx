@@ -321,7 +321,8 @@ def check(root):
     if fr is None or not ordered(fr, "PIXELS_OPAQUE", "if ((run[k] & RUN_ONCE) || no_second_draws)", "continue;",
                                  "PIXELS_TRANSLUCENT"):
         errors.append("9 once: flush_run must draw every polygon's opaque pass, and skip only the translucent one for RUN_ONCE")
-    if not re.search(r"between == 0u && \(r->info & KHDAYS_REPLACEMENT_BC3\) == 0u\) \{\s*opaque_known\[id\] = 3;", n3):
+    # alpha_kind.h's BC3 answer is only solid or mixed (tools/tests/alpha_kind_test.sh): every BC3 picture must ask it
+    if not re.search(r"KHDAYS_REPLACEMENT_BC3\) != 0u \? khdays_alpha_kind_bc3\(r->rgba, w, h\)", n3):
         errors.append("9 cutout: a BC3 picture must never be noted a cut-out (hd_deko3d.c rounds only RGBA8 mips: drawn once, "
                       "its far in-between alpha would drop out)")
     if "return opaque_known[id] == 1 || (opaque_known[id] == 3 && cutout_now);" not in n3:

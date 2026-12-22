@@ -67,6 +67,7 @@ static int gpu3d_columns = -1;
 /* CUT3D (gpu3d_trim): the kept picture (its image, slot and fences) re-presented on the frames the
  * picture pass is skipped -- present60's re-present contract (present_deko3d.cpp) */
 extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+#include "tt_test.h"
 extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
 static KhdaysOneScreenNxPicture trim_made;
 static int trim_made_ok;
@@ -1607,6 +1608,7 @@ static void tally(int reused, int had_2d, const uint64_t d2[2], const uint64_t d
     out[2] = (double)(pic[1] - pic[0]) / HD_GPU_TICKS_PER_MS;
     out[3] = out[0] + out[1] + out[2];
     spikes_gpu(out); /* SPIKES: counted only */
+    khdays_tt_gpu(out[0], out[1], out[2]);
     if (tl_tally_n[0] + tl_tally_n[1] >= TALLY) {
         log_present("gpu frame: 300 frames tallied (%d composes ran, %d reuse2d skipped), the two groups below",
                     tl_tally_n[0], tl_tally_n[1]);
@@ -2177,6 +2179,31 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
  * path: a picture of one screen made here, or both screens self-composed as they are. */
 static void switch_frame(const KhdaysFramePackage *p);
 
+/* tt_test: a picture's 3D by its counts, its camera and a few of its corners */
+static uint32_t tt_signature(const KhdaysG3dList *l)
+{
+    uint32_t h = 2166136261u;
+    const uint8_t *b = (const uint8_t *)l->camera;
+    const int n = l->nverts, step = n > 64 ? n / 64 : 1;
+    h = (h ^ (uint32_t)l->npolys) * 16777619u;
+    h = (h ^ (uint32_t)n) * 16777619u;
+    for (size_t i = 0; i < sizeof(l->camera); ++i) {
+        h = (h ^ b[i]) * 16777619u;
+    }
+    for (int v = 0; l->verts != NULL && v < n; v += step) {
+        b = (const uint8_t *)&l->verts[v];
+        for (size_t i = 0; i < sizeof(l->verts[v]); ++i) {
+            h = (h ^ b[i]) * 16777619u;
+        }
+    }
+    return h;
+}
+
+static void tt_say(const char *line)
+{
+    log_present("%s", line);
+}
+
 /* SLOWFRAME: a window frame over SLOW_FRAME_MS says where its time went (15 Dec session: 12 frames of 450 ms in
  * 5 s with the GPU idle and the window thread 97% busy, and the 300-picture split line never came, 300
  * pictures taking 2 minutes). The steps' own clocks are the HD_SPLIT ones (hd_frame) plus the CPU path's
@@ -2190,6 +2217,8 @@ static KhdaysSlowLimiter slow_limiter;
 void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
 {
     const double at = seconds_now();
+    const int tt = khdays_switch_settings()->tt_test;
+    const double tt_ran = tt ? khdays_switch_sys_thread_ms() : 0.0;
     double before[10], before_cpu[3], before_wait[2];
     unsigned i;
     for (i = 0; i < 10; ++i) {
@@ -2205,6 +2234,17 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     {
         const double cost = (seconds_now() - at) * 1000.0;
         hd_split_ms[9] += seconds_now() - at;
+        if (tt) {
+            KhdaysTtFrame f = {.at = at, .cost = cost, .signature = tt_signature(&p->list3d), .number = p->frame,
+                               .polys = (unsigned)p->list3d.npolys};
+            const double ran = khdays_switch_sys_thread_ms();
+            f.busy = tt_ran < 0.0 || ran < 0.0 ? -1.0 : ran - tt_ran;
+            for (i = 0; i < TT_PARTS; ++i) {
+                /* (the 300-picture line sets them to 0 mid-frame: that one's part is not known) */
+                f.part[i] = hd_split_ms[i] >= before[i] ? (hd_split_ms[i] - before[i]) * 1000.0 : 0.0;
+            }
+            khdays_tt_frame(&f, tt_say);
+        }
         if (khdays_slow_say(&slow_limiter, at, cost, SLOW_FRAME_MS, 2.0, 40u)) {
             double d[10], c[3], rest;
             for (i = 0; i < 10; ++i) {

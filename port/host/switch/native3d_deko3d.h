@@ -57,6 +57,7 @@ typedef struct KhdaysNative3dNxFrame {
     /* native3d_lean, set before prepare: solid draws without blending, the stencil wipes as clears, and (`marks_only`:
      * what raster3d.comp draws after is HUD sequences alone, which read the depth and no ID) no ID or depth target */
     uint32_t lean, marks_only;
+    uint32_t frag_lean; /* with lean: the lean HD pixel shaders (0: the old ones, the same picture: tt_test's turns) */
 } KhdaysNative3dNxFrame;
 
 /* native3d_lean: the depth buffer's own descriptor, this many after the six targets' first */

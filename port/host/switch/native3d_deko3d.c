@@ -164,7 +164,7 @@ static struct {
     /* the three above for a picture that writes only the colour and the flags (outputs 0): native3d_hd_hw_lean,
      * _lean_early, _whole_lean_early; with native3d_lean off, or one not loaded, the three above */
     DkShader hd_hw_lean_ps[3];
-    int frag_lean_ok;
+    int frag_lean_ok, frag_lean; /* loaded; this picture's (tt_test turns it) */
     int hd_hw_ok;
     DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
     int pack_dyn_ok;      /* all three loaded */
@@ -1669,6 +1669,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     n3.outputs |= (frame->disp3dcnt & 0x20u) || rest ? OUT_IDS : 0;
     n3.outputs |= (n3.outputs & (OUT_FOG | OUT_IDS)) || rest ? OUT_DEPTH : 0;
     n3.lean = frame->lean != 0u;
+    n3.frag_lean = frame->frag_lean != 0u;
     n3.depth_read = 0;
     if (n3.lean && n3.pack_lean_ok && rest && frame->marks_only != 0u && (frame->disp3dcnt & 0x40a0u) == 0u) {
         n3.outputs &= ~(OUT_IDS | OUT_DEPTH); /* no edges, no fog: only the marks' depth test, from the depth buffer */
@@ -1837,7 +1838,7 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD_HW_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_hw_early_ps;
     shaders[SHADERS_HD_HW_WHOLE][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
     shaders[SHADERS_HD_HW_WHOLE][1] = hd_plain ? &n3.hd_plain_ps[1] : n3.hw_whole_ok ? &n3.hd_hw_whole_ps : &n3.hd_hw_early_ps;
-    if (n3.lean && n3.outputs == 0 && n3.frag_lean_ok && !hd_plain) {
+    if (n3.frag_lean && n3.lean && n3.outputs == 0 && n3.frag_lean_ok && !hd_plain) {
         shaders[SHADERS_HD_HW][1] = &n3.hd_hw_lean_ps[0];
         shaders[SHADERS_HD_HW_EARLY][1] = &n3.hd_hw_lean_ps[1];
         shaders[SHADERS_HD_HW_WHOLE][1] = &n3.hd_hw_lean_ps[2];

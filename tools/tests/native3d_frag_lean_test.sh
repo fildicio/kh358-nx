@@ -27,5 +27,5 @@ pair() { # the old, the new, a define
 pair native3d_hd_hw_whole_early.frag.glsl native3d_hd_hw_whole_lean_early.frag.glsl WHOLE ''
 pair native3d_hd_hw.frag.glsl native3d_hd_hw_lean.frag.glsl '' 's/a <= least/a < least/'
 pair native3d_hd_hw_early.frag.glsl native3d_hd_hw_lean_early.frag.glsl '' 's/a <= least/a < least/'
-grep -q 'n3.lean && n3.outputs == 0 && n3.frag_lean_ok' "$root/port/host/switch/native3d_deko3d.c" || { echo "native3d_frag_lean_test.sh: the gate is gone"; exit 1; }
+grep -q 'n3.frag_lean && n3.lean && n3.outputs == 0 && n3.frag_lean_ok' "$root/port/host/switch/native3d_deko3d.c" || { echo "native3d_frag_lean_test.sh: the gate is gone"; exit 1; }
 echo "native3d_frag_lean_test.sh: PASS (11 sabotages caught)"

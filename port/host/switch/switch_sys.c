@@ -425,6 +425,13 @@ static u64 thread_ticks(Handle thread, int *ok, Result *rc_out)
     return ticks;
 }
 
+double khdays_switch_sys_thread_ms(void)
+{
+    int ok = 0;
+    const u64 ticks = thread_ticks(CUR_THREAD_HANDLE, &ok, NULL);
+    return ok ? (double)ticks / 19200.0 : -1.0;
+}
+
 /* cpu_census (CPU2, docs/ai-tasks/cpu-census.md): every thread we create or know, with the OS thread
  * CPU clock's ticks (thread_ticks above: svcGetInfo InfoType_ThreadTickCount; CLOCK_THREAD_CPUTIME_ID
  * is a POSIX host clock and does not exist on the Switch). Rows come from khdays_switch_sys_pin (the

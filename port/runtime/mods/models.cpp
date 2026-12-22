@@ -43,6 +43,7 @@ extern "C" void khdays_switch_load_boost_leave(void);
 #endif
 extern "C" int khdays_area_take(double *ms, unsigned *vblanks); /* core/overlays.c: area_timer */
 #ifdef KHDAYS_SWITCH
+#include "../../host/switch/tt_test.h"
 extern "C" void khdays_native3d_nx_probe_cycle_arm(void); /* native3d_deko3d.c: probe_cycle's start */
 #endif
 
@@ -2539,12 +2540,19 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         active->warm_from = 0; // player_ahead's model drawn: evicted as any other from now on
         if (active->room) {
 #ifdef KHDAYS_SWITCH
-            if (active->name.find("wd_tt") != std::string::npos)
+            if (active->name.find("wd_tt") != std::string::npos) {
                 khdays_native3d_nx_probe_cycle_arm(); // probe_cycle: a Twilight Town room on screen
+                khdays_tt_seen(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+            }
 #endif
             double area_ms = 0;
             unsigned area_vblanks = 0;
-            if (khdays_area_take(&area_ms, &area_vblanks) != 0 && area_ms < 120000.0)
+            const bool area_new = khdays_area_take(&area_ms, &area_vblanks) != 0;
+#ifdef KHDAYS_SWITCH
+            if (area_new)
+                khdays_tt_room(active->name.c_str());
+#endif
+            if (area_new && area_ms < 120000.0)
                 khdays_log("area: %s on screen %.0f ms after the last area ended (%u vblanks, %.1f game fps)",
                            active->name.c_str(), area_ms, area_vblanks,
                            area_ms > 0 ? 1000.0 * area_vblanks / area_ms : 0.0);

@@ -45,6 +45,8 @@
  * compares every input; this file builds its view of them (the skin batch's bytes included) and
  * owns the kept pixels. */
 extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
+#include "tt_test.h"
+#include <time.h>
 extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
 
 static int trim_kept;         /* this frame's 3D kept (khdays_raster3d_nx_kept): the pixels handed back */
@@ -873,6 +875,14 @@ static int cutout_on(void)
     return setting == 2 ? (cache_turn & 1u) != 0u : setting != 0;
 }
 
+static int tt_side = 1, inflight_tt_side = 1; /* tt_test: this picture's pixel shaders, and the one the GPU has */
+static double tt_seconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1.0e9;
+}
+
 /* native3d_lean this frame (ab: lever_turn's bit 0, the shared flip); never with a lever that grows the draws in the pack */
 static int native3d_lean_on(void)
 {
@@ -1191,6 +1201,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         frame.hw_tex = hw_tex_on() ? 1u : 0u;
         /* the late polygons (`late`: sequences by their flag) are drawn after too, and always marks */
         frame.lean = native3d_lean_on() ? 1u : 0u;
+        /* tt_test: the lean pixel shaders' side alone turns (the targets and blending as they are) */
+        tt_side = khdays_switch_settings()->tt_test ? khdays_tt_lean(tt_seconds(), frame.lean != 0u) : frame.lean != 0u;
+        frame.frag_lean = (uint32_t)tt_side;
         frame.marks_only = !clipped && marks_only(list, drawn_natively, hidden) ? 1u : 0u;
         native = khdays_native3d_nx_prepare(list, drawn_natively,
                                             hidden | (late_polys ? late : 0) | (clipped || skipped ? KHDAYS_G3D_CLIP : 0),
@@ -1542,6 +1555,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         armDCacheFlush(stamps, STAMPS * 16u);
     }
     inflight_native = native;
+    inflight_tt_side = tt_side;
     inflight_clipped = clipped;
     inflight_rest = rest;
     inflight_sequences = sequences;
@@ -1694,6 +1708,8 @@ int khdays_raster3d_nx_collect(uint32_t *out)
         if (inflight_native && stamp[9] >= stamp[1] && stamp[3] >= stamp[9]) {
             collected_draws_ms = (double)(stamp[9] - stamp[1]) / GPU_TICKS_PER_MS;
             collected_pack_ms = (double)(stamp[3] - stamp[9]) / GPU_TICKS_PER_MS;
+            if (khdays_switch_settings()->tt_test)
+                khdays_tt_draws(inflight_tt_side, collected_draws_ms);
         } else {
             collected_dyn = -1; /* no draws' time: nothing to judge by */
         }

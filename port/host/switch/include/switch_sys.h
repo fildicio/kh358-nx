@@ -69,6 +69,7 @@ void khdays_switch_sys_thread_watch(const char *who);
 /* prints the census every 300 game frames (the caller passes khdays_input_game_frames()), beside the
  * cpu: line: name, core, busy ms per frame, share of 33.3, then the critical path and the cores' busy */
 void khdays_switch_sys_census(unsigned frames);
+double khdays_switch_sys_thread_ms(void); /* the calling thread's own running time, ms; < 0 unknown */
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */
 void khdays_switch_sys_raise(int steps, const char *who);
@@ -626,6 +627,7 @@ typedef struct {
     int skin_noblank; /* [graphics] skin_noblank (skin_deko3d.c, with skin_carry): 1 (default) a request's rows not blanked by the CPU at request time (the kernel writes them; a never-dispatched one's are blanked when its batch is freed); 0 blanked as before */
     int near_clip; /* [graphics] near_clip (runtime/mods/models.cpp, native3d*.vert, skin*.comp): 1 (default) an opaque mod room piece skinned whole on the GPU wherever it lies, the hardware clipping it at the near plane (the floors under the camera off the CPU's per-triangle path); 0 as before */
     int probe_cycle; /* probe_cycle (native3d_deko3d.c): 1 once a run, from the first Twilight Town room: gpu3d_probe's timing by 300-frame turns -- normal, flat (no texture reads) -- three rounds, then off; 0 never */
+    int tt_test; /* tt_test (tt_test.h): 1 (default) counts and times Twilight Town's pictures for the log */
     int depth_prepass; /* depth_prepass (native3d_deko3d.c): 1 the solid HD room polygons' depth drawn first, then each pixel shaded once (the same picture); 2 (ab, default for the test) on and off by the A/B lever's turns; 0 as before */
     int boot_first; /* boot_first (rom.cpp start_preload): 1 (default) the sound bank read whole before the game starts (the 17 s black before the title); 0 as before */
     int room_layers; /* room_layers (model_load.cpp's mark_layers, native3d_deko3d.c): 1 (default) a mod room's solid mesh lying on another's floor drawn as a layer (no flashing); 0 as before */

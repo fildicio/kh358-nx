@@ -768,6 +768,13 @@ static void *worker_main(void *unused)
     } else {
         khdays_switch_sys_pin_spare(2, "the HUD's worker"); /* hbmenu's NRO has no core 3: core 2 there */
     }
+    /* hud_first: one step up, level with the game's tasks (split.c, 0x3A) and above the loads on core 3 (the ROM's
+     * preload, the textures' first load, the models' imports: 0x3B). At 0x3B a HUD picture took 300-800 ms while the
+     * first world loaded, Roxas's face in the HUD a second or two late (1222i); its drawing still yields between
+     * rows (draw_rows), so the game's tasks go on beside it */
+    if (khdays_switch_settings()->hud_first) {
+        khdays_switch_sys_raise(1, "the HUD's worker");
+    }
     /* 0x3b, the lowest an application may take (lower is refused): the game's tasks, the compose helper and
      * the sound sit above it, and its drawing yields between rows to its equals (draw_rows) */
     for (;;) {

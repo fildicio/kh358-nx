@@ -411,6 +411,8 @@ int khdays_g3d_mod_skinned(int32_t row, uint32_t attr, uint32_t tex, int32_t rep
 /* gpu_skin_runs: `triangles` opaque triangles of one attr whose rows lie one after another from `row` (3 a
  * triangle), one record (count 3 x triangles) taking all their ordinal places; 1 made, 0 none (a fade left
  * nothing, or the attr is translucent), -1 no room */
+/* gpu_skin_runs for khdays_g3d_mod_skinned_partial: its inside opaque triangles recorded as runs (0 default) */
+void khdays_g3d_mod_partial_runs(int on);
 int khdays_g3d_mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32_t tex, int32_t replacement);
 
 /* Whether a polygon of attributes `attr` drawn with the caller's `translucent` flag is translucent

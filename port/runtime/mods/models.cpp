@@ -1759,6 +1759,7 @@ void draw(Model &m)
                                 unlit_rgb, &offset, tex_w,     tex_h,      cull,
                                 side_x,   side_y,  planes_on};
             KhdaysG3dModPartial made{};
+            khdays_g3d_mod_partial_runs(khdays_host_gpu_skin_runs());
             khdays_g3d_mod_skinned_partial(clip.data(), clip_past.data(), mesh.indices.data(), tri_attrs.data(),
                                            static_cast<std::int32_t>(mesh.indices.size() / 3), gpu_rows, side_x,
                                            side_y, attr, tex, picture.replacement, translucent ? 1 : 0, mesh.sky,

@@ -1496,12 +1496,34 @@ static int mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32
  * the ones wholly past a side, the same backface rule and the same records -- so what the draw leaves
  * behind is bit for bit what the CPU's own would have: the same polygons in the same order with the
  * same keys, and the same places in the draw's ordinal stream. */
+static int partial_runs; /* gpu_skin_runs: khdays_g3d_mod_partial_runs */
+
+void khdays_g3d_mod_partial_runs(int on)
+{
+    partial_runs = on != 0;
+}
+
 int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned char *past, const uint32_t *indices,
                                    const uint32_t *tri_attrs, int32_t triangles, int32_t row_base, float side_x,
                                    float side_y, uint32_t attr, uint32_t tex, int32_t replacement, int translucent_,
                                    int sky, int guard, KhdaysG3dModFullRow full_row, void *full_ctx, KhdaysG3dModPartial *made)
 {
     uint32_t past_view = 0;
+    /* gpu_skin_runs: the inside opaque triangles that follow one another (rows and ordinals) one record; the run
+     * is flushed before anything else is made, so the stream's order is the per-triangle one's */
+    int32_t run_from = 0, run_tris = 0;
+    uint32_t run_attr = 0;
+#define FLUSH_RUN()                                                                                                 \
+    do {                                                                                                            \
+        if (run_tris > 0) {                                                                                         \
+            const int run_rec = khdays_g3d_mod_skinned_run(row_base + run_from * 3, run_tris, run_attr, tex,          \
+                                                           replacement);                                            \
+            if (run_rec < 0)                                                                                        \
+                return 0;                                                                                           \
+            made->rows += run_rec > 0 ? run_tris : 0;                                                               \
+            run_tris = 0;                                                                                           \
+        }                                                                                                           \
+    } while (0)
     made->rows = 0;
     made->polygons = 0;
     made->left = 0;
@@ -1512,6 +1534,7 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
         float ymin, ymax;
         int inside, c;
         if (tri_attr == 0) {
+            FLUSH_RUN(); /* the run's rows stop following one another here */
             continue; /* triangle_attr left it out: no record and no ordinal, as the CPU path's loop */
         }
         i0 = indices[t * 3];
@@ -1523,6 +1546,7 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
         /* wholly past one side of the view: counted, not made (the CPU path batches the skips and
          * flushes them at the next drawn triangle, with that triangle's attributes) */
         if (((uint32_t)past[i0] & (uint32_t)past[i1] & (uint32_t)past[i2]) != 0) {
+            FLUSH_RUN();
             ++past_view;
             continue;
         }
@@ -1550,9 +1574,22 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
              * the record set is the CPU path's exactly */
             int rec;
             if (!khdays_g3d_mod_skinned_keys(corner, tri_attr, &ymin, &ymax)) {
+                FLUSH_RUN();
                 khdays_g3d_mod_skip(tri_attr, 1); /* its place kept, no record, as the CPU path's drop */
                 continue;
             }
+            if (partial_runs && !khdays_g3d_mod_translucent(tri_attr, translucent_)) {
+                if (run_tris > 0 && (tri_attr != run_attr || run_from + run_tris != t)) {
+                    FLUSH_RUN();
+                }
+                if (run_tris == 0) {
+                    run_from = t;
+                    run_attr = tri_attr;
+                }
+                ++run_tris;
+                continue;
+            }
+            FLUSH_RUN();
             rec = khdays_g3d_mod_skinned(row_base + t * 3, tri_attr, tex, replacement, translucent_, ymin, ymax);
             if (rec < 0) {
                 return 0; /* no room for a record: the mesh's rest is left out (the CPU's degradation) */
@@ -1563,6 +1600,7 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
         /* crossing a side, the near plane or MOD_FAR: the CPU's own path for this triangle alone. Its
          * full rows first -- the caller's lazy skin_vertices for the corners, once each -- then
          * finish_mod_polygon clips and records it exactly as before */
+        FLUSH_RUN();
         full_row(full_ctx, (int32_t)i0);
         full_row(full_ctx, (int32_t)i1);
         full_row(full_ctx, (int32_t)i2);
@@ -1572,6 +1610,8 @@ int khdays_g3d_mod_skinned_partial(KhdaysG3dClipVertex *rows, const unsigned cha
         khdays_g3d_mod_polygon(tri, 3, tri_attr, tex, replacement, translucent_, sky);
         ++made->polygons;
     }
+    FLUSH_RUN();
+#undef FLUSH_RUN
     if (past_view != 0) {
         khdays_g3d_mod_skip(attr, past_view);
         made->left += (int32_t)past_view;

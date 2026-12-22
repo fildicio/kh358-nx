@@ -1578,6 +1578,46 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     return 1;
 }
 
+/* probe_cycle: once a run, armed by the first Twilight Town room on screen (models.cpp), gpu3d_probe times the 3D
+ * in 300-frame turns -- 0 normal, 1 no pixels (tiny_viewport: the vertices and fixed costs alone), 2 no rooms
+ * (skip_skinned: the room draws left out, the kernel still runs) -- three rounds after a settling turn, then the
+ * probe off for good. Each turn starts a fresh timing window, so every gpu3d_probe line is one mode's. hd_hw_tex
+ * stays on (raster3d_deko3d.c hw_tex_on): the times are the played textures' */
+static struct {
+    int armed, done;
+    unsigned frames, turn;
+} cycle;
+
+void khdays_native3d_nx_probe_cycle_arm(void)
+{
+    if (!cycle.armed && !cycle.done && khdays_switch_settings()->probe_cycle)
+        cycle.armed = 1;
+}
+
+static void probe_cycle_step(void)
+{
+    enum { TURN = 300, TURNS = 10 }; /* turn 0 settles (normal), turns 1-9: normal, no pixels, no rooms x3 */
+    if (!cycle.armed || cycle.done)
+        return;
+    if (cycle.frames++ % TURN != 0u)
+        return;
+    if (cycle.turn >= TURNS) {
+        khdays_switch_set_probe(0, 0, 0);
+        cycle.done = 1;
+        log_present("probe_cycle: done -- the probe off, the picture as played");
+        return;
+    }
+    {
+        const int mode = cycle.turn == 0 ? 0 : (int)((cycle.turn - 1u) % 3u);
+        static const char *names[3] = {"normal", "no pixels (tiny_viewport)", "no rooms (skip_skinned)"};
+        khdays_switch_set_probe(1, mode == 1, mode == 2);
+        memset(&probe.window, 0, sizeof(probe.window)); /* the next line is this mode's alone */
+        probe.at = 0;
+        log_present("probe_cycle: turn %u of %d: %s", cycle.turn, TURNS - 1, names[mode]);
+    }
+    ++cycle.turn;
+}
+
 int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden, int rest,
                                const KhdaysNative3dNxFrame *frame)
 {
@@ -1600,6 +1640,7 @@ int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hid
     if (khdays_native3d_nx_zcull() && (frame->swap_params & 2u) != 0u) {
         return 0; /* a W-buffer picture: its shaders write the depth, which Z-cull does not see (raster3d.comp) */
     }
+    probe_cycle_step();
     probe.on = 0;
     if (khdays_switch_settings()->gpu3d_probe) {
         if (probe.block == NULL) {

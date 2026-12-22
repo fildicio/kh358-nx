@@ -625,6 +625,7 @@ typedef struct {
     int skin_carry; /* [graphics] skin_carry (skin_deko3d.c): 1 (default) a picture's GPU skinning also runs the requests of an earlier picture the window skipped (the game draws the next picture's first models before the VBlank: the room drawn blank for a frame, the sky alone seen); 0 as before */
     int skin_noblank; /* [graphics] skin_noblank (skin_deko3d.c, with skin_carry): 1 (default) a request's rows not blanked by the CPU at request time (the kernel writes them; a never-dispatched one's are blanked when its batch is freed); 0 blanked as before */
     int near_clip; /* [graphics] near_clip (runtime/mods/models.cpp, native3d*.vert, skin*.comp): 1 (default) an opaque mod room piece skinned whole on the GPU wherever it lies, the hardware clipping it at the near plane (the floors under the camera off the CPU's per-triangle path); 0 as before */
+    int probe_cycle; /* probe_cycle (native3d_deko3d.c): 1 once a run, from the first Twilight Town room: gpu3d_probe's timing by 300-frame turns -- normal, no pixels (tiny_viewport), no rooms (skip_skinned) -- three rounds, then off; 0 never */
     int depth_prepass; /* depth_prepass (native3d_deko3d.c): 1 the solid HD room polygons' depth drawn first, then each pixel shaded once (the same picture); 2 (ab, default for the test) on and off by the A/B lever's turns; 0 as before */
     int boot_first; /* boot_first (rom.cpp start_preload): 1 (default) the sound bank read whole before the game starts (the 17 s black before the title); 0 as before */
     int room_layers; /* room_layers (model_load.cpp's mark_layers, native3d_deko3d.c): 1 (default) a mod room's solid mesh lying on another's floor drawn as a layer (no flashing); 0 as before */
@@ -650,6 +651,7 @@ void khdays_switch_sys_load_boost_poll(void);
 void khdays_switch_sys_save_hooks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */
 const KhdaysSwitchSettings *khdays_switch_settings(void); /* what was read, or the defaults */
+void khdays_switch_set_probe(int on, int tiny_viewport, int skip_skinned); /* probe_cycle's modes */
 /* 1 when diagnostics are on: the hang trap, the stall sampler and the script traces run only
  * then. On when the old flag sdmc:/switch/khdays/diagnostics exists (it wins) or settings.ini
  * says so. Looked for once (the first call, from khdays_host_start, before any thread). */

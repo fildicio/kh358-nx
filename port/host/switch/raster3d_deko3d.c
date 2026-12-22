@@ -920,7 +920,8 @@ static int slim_on(void)
 /* hd_hw_tex this frame (ab: odd turns, cache_turn's); never with gpu3d_probe (probe_flat_tex swaps the table) */
 static int hw_tex_on(void)
 {
-    if (small_list || khdays_switch_settings()->gpu3d_probe) {
+    /* probe_cycle: the probe times the textures as played (hd_hw_tex on); only flat_tex swaps the table */
+    if (small_list || (khdays_switch_settings()->gpu3d_probe && khdays_switch_settings()->probe_flat_tex)) {
         return 0;
     }
     const int setting = khdays_switch_settings()->hd_hw_tex;

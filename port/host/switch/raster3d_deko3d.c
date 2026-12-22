@@ -16,6 +16,7 @@
  * signalled with a flush; the CPU writes its data uncached, the GPU writes the result uncached, and
  * the CPU's cache is invalidated before it reads it. */
 #include "raster3d_deko3d.h"
+#include "wait_watch.h"
 
 #include <deko3d.h>
 #include <switch.h>
@@ -1217,6 +1218,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
     }
     rest = !native || drawn_natively < list->npolys || late_polys > 0 || clipped;
+    khdays_ww_step("3D prepared");
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */
@@ -1414,9 +1416,11 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         khdays_native3d_nx_stamp = stamps_gpu + 64u;
         khdays_native3d_nx_decode_stamp = stamps_gpu + 80u;
         /* the mod models' skinning kernel (skin_deko3d.c), before the native 3D's draws read its output */
+        khdays_ww_step("3D lists copied");
         if (khdays_switch_settings()->gpu_skinning != 0) {
             khdays_skin_nx_record(nx.cmdbuf, p->list3d_serial, stamps_gpu + 96u);
         }
+        khdays_ww_step("3D skinning recorded");
         inflight_dyn = -1;
         inflight_dyn_shrunk = 0;
         inflight_fsr = 0;
@@ -1572,9 +1576,11 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             dkQueueWaitFence(nx.queue, picture);
         }
     }
+    khdays_ww_step("3D draws recorded");
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
+    khdays_ww_step("3D handed to the GPU");
     inflight_columns = columns;
     inflight_scale = scale;
     inflight_at = at;

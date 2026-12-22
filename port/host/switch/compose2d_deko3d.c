@@ -17,6 +17,7 @@
  * (a fault mid-compose) is handed nothing from then on: that next submit is what aborts the game
  * (queue_died). */
 #include "compose2d_deko3d.h"
+#include "wait_watch.h"
 #include "pic_overlay.h"
 #include "hw_compress.h"
 
@@ -3058,6 +3059,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         slice_give_up(1);
         return 0;
     }
+    khdays_ww_step("2D last one waited");
     whole_a = whole_wanted && p->upper != 0; /* as gfx_render.c's whole_a: engine A is the lower screen */
     /* PARTIAL2D step 3: this submit's window (the setter's is one submit's alone) and whether it
      * differs from the one the image was last composed for */
@@ -3391,6 +3393,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
     }
     *(uint32_t *)(fixed + AT_BAND_BASE(8)) = 0u;
 
+    khdays_ww_step("2D described");
     dkCmdBufClear(nx.cmdbuf);
     dkCmdBufAddMemory(nx.cmdbuf, nx.fixed, AT_CMD, CMD_BYTES);
     {

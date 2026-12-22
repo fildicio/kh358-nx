@@ -9,6 +9,7 @@
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
 #include "hd_pool.h"
+#include "wait_watch.h"
 #include "hd_deko3d.h"
 #include "hd_empty.h"
 #include "hd_half.h"
@@ -446,9 +447,9 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
         return;
     }
     {
-        /* REFILLS2: was this refill's texels the same as the refill before's (a needless redraw)? */
-        const uint64_t h = rf_hash_of(r->rgba, fmts[id] >= 8 ? (size_t)words_of(id, r) * 4u : (size_t)bytes);
-        if (rf_hash[id] == h) {
+        /* only a changing picture's (refill compares it): a still one, a room's, was hashed whole for a count */
+        const uint64_t h = versions[id] == 0u ? 0u : rf_hash_of(r->rgba, fmts[id] >= 8 ? (size_t)words_of(id, r) * 4u : (size_t)bytes);
+        if (h != 0u && rf_hash[id] == h) {
             ++rf_same[id];
             ++rf_total_same;
         }
@@ -990,6 +991,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         }
     }
 
+    khdays_ww_step("HD places and first copies");
     /* the pictures the game's thread changed (a movie's frame), again in place */
     for (uint32_t id = 0; id < entries; ++id) {
         if (places[id] != NOWHERE) {

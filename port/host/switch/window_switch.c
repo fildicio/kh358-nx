@@ -507,8 +507,8 @@ static void *window_thread(void *unused)
         if (khdays_switch_sys_diagnostics()) {
             khdays_events_stall(now);
             hang_trap(now);
-        } else if (khdays_switch_settings()->session_log) {
-            khdays_events_hitch();
+        } else if (khdays_switch_settings()->session_log && khdays_switch_settings()->probe_log) {
+            khdays_events_hitch(); /* it stops the game's thread to look at it: only when asked for */
         }
         poll_input();
         { /* MODO CINE's chapters, the port's list (the PC's event loop feeds it every pass): the

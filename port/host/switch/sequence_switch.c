@@ -3,6 +3,7 @@
  * (affine, source-alpha/add/subtract), its text face and the radar's mask. The PC draws them on its GPU
  * into the HD buffer; here the one-screen pass reads the pictures' texels, so they are drawn there. */
 #include "sequence_switch.h"
+#include "wait_watch.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -878,6 +879,7 @@ static void publish_3d(Job *j)
 static void publish_jobs(void)
 {
     pthread_mutex_lock(&job_lock);
+    khdays_ww_step("HUD worker's lock");
     for (int i = 0; i < JOBS; ++i) {
         Job *j = &jobs[i];
         if (j->state == JOB_DONE && (j->output & SEQ3D_TAG)) {
@@ -1099,7 +1101,9 @@ void khdays_sequence_nx_draw(const KhdaysFramePackage *p)
     const double at = seq_now();
     ++seq_frame_count;
     publish_jobs();
+    khdays_ww_step("HUD pictures taken");
     each_image(p, draw_image);
+    khdays_ww_step("HUD pictures asked");
     {
         const double frame = seq_now() - at;
         seq_frame_ms += frame;

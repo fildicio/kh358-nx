@@ -425,6 +425,27 @@ static u64 thread_ticks(Handle thread, int *ok, Result *rc_out)
     return ticks;
 }
 
+void khdays_switch_sys_threads_look(char *text, int size)
+{
+    static u64 noted[PINNED_MAX];
+    int at = 0;
+    if (text != NULL && size > 0) {
+        text[0] = '\0';
+    }
+    mutexLock(&pinned_lock);
+    for (int i = 0; i < pinned_count; ++i) {
+        int ok = 0;
+        const u64 ticks = thread_ticks(pinned[i].thread, &ok, NULL);
+        if (text == NULL) {
+            noted[i] = ok ? ticks : ~0ull;
+        } else if (ok && ticks > noted[i] && ticks - noted[i] >= 2u * 19200u && at < size - 1) {
+            at += snprintf(text + at, (size_t)(size - at), "%s%s (core %d) %.1f", at != 0 ? ", " : "", pinned[i].who,
+                           pinned[i].core, (double)(ticks - noted[i]) / 19200.0);
+        }
+    }
+    mutexUnlock(&pinned_lock);
+}
+
 double khdays_switch_sys_thread_ms(void)
 {
     int ok = 0;

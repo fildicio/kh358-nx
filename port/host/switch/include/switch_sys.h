@@ -69,6 +69,8 @@ void khdays_switch_sys_thread_watch(const char *who);
 /* prints the census every 300 game frames (the caller passes khdays_input_game_frames()), beside the
  * cpu: line: name, core, busy ms per frame, share of 33.3, then the critical path and the cores' busy */
 void khdays_switch_sys_census(unsigned frames);
+/* text NULL: the pinned threads' clocks noted; else those that ran 2 ms or more since, with their cores */
+void khdays_switch_sys_threads_look(char *text, int size);
 double khdays_switch_sys_thread_ms(void); /* the calling thread's own running time, ms; < 0 unknown */
 /* Raises the calling thread's priority `steps` above the one it has (a lower number is higher on
  * Horizon), said in the log under `who`. */

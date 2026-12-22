@@ -1220,7 +1220,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
          * vertex's mean colour (0..63 each) and alpha, and DISP3DCNT. Black world + NPCs with HD art intact
          * names it: colours ~0 (lights/material), alpha 0, a mode, or none of these (then not the 3D's) */
         static unsigned frames;
-        if (++frames % 60u == 0u) {
+        if (khdays_switch_settings()->diagnostics && ++frames % 60u == 0u) {
             unsigned mode[4] = {0, 0, 0, 0}, hd = 0, ds = 0, plain = 0, mods = 0, wire = 0;
             double r = 0, g = 0, b = 0, a = 0;
             unsigned n = 0;
@@ -1257,7 +1257,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
                         n ? r / n : 0.0, n ? g / n : 0.0, n ? b / n : 0.0, n ? a / n : 0.0, (unsigned)disp3dcnt);
         }
     }
-    {
+    if (khdays_switch_settings()->diagnostics) {
         /* BLACKDIAG (15 Dec, the Darkside / Heartless cutscenes black): every picture is summarised; an episode of
          * the list holding only the mods' polygons (or a dark game's list) says what the 3D, the camera and the HD
          * pictures were, and what the picture before it had (blackdiag.h). Rate-limited, no effect on drawing. */

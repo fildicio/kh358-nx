@@ -150,7 +150,6 @@ static struct {
     int lean_ready; /* it loaded */
     DkShader fast;  /* skin_fast: skin_fast.comp (a corner placed by one matrix) */
     int fast_ready;
-    uint32_t fast_turn;                          /* one picture in 64 stays skin_lean's: the two timed in the same play */
     double kernel_ms[2];                         /* the window's GPU ms and vertices by kernel: [0] skin_lean, [1] skin_fast */
     uint64_t kernel_vertices[2];
     uint32_t kernel_frames[2];
@@ -930,7 +929,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             count += (c == b || !c->req[j]->dispatched) ? 1u : 0u;
     }
     int dropped_blank = 0;
-    const int fast = skin.fast_ready && (skin.fast_turn++ & 63u) != 63u;
+    const int fast = skin.fast_ready;
     {
         const uint32_t wanted = count;
         uint32_t made = 0;

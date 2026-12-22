@@ -18,6 +18,7 @@
  * 2D beside it, the one thing each keeps to its own memory. The frame's cost is told to the SD
  * with the window's own line, for the pacing pass that follows. */
 #include "../render/onescreen.h"
+#include "wait_watch.h"
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
 #include "onescreen_deko3d.h"
@@ -1752,11 +1753,21 @@ static void overlap_log(void)
 }
 
 /* hd_settle, its wait counted in the split (7); 1 */
+/* wait_watch.h: what is left of each HD_SPLIT step after the marks inside it */
+static const char *const ww_rest[7] = {"GPU's last picture", "HUD pictures", "HD pictures changed", "2D handed to the GPU",
+                                       "3D rest", "picture", "present"};
+void khdays_ww_step(const char *step)
+{
+    khdays_ww_mark(step, seconds_now() * 1000.0, khdays_switch_sys_thread_ms());
+}
+
 static int hd_settle_timed(void)
 {
+    khdays_ww_step("prepare");
     const double at = seconds_now();
     hd_settle();
     hd_split_ms[7] += seconds_now() - at;
+    khdays_ww_step("GPU settle");
     return 1;
 }
 
@@ -1913,6 +1924,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
         const double now_ = seconds_now();         \
         hd_split_ms[k] += now_ - split;            \
         split = now_;                              \
+        khdays_ww_step(ww_rest[k]);                \
     } while (0)
 
     drop_early_3d();
@@ -2230,7 +2242,17 @@ void khdays_onescreen_switch_frame(const KhdaysFramePackage *p)
     before_wait[0] = hd_wait_2d_ms;
     before_wait[1] = hd_wait_3d_ms;
     slow_path = 4;
+    khdays_switch_sys_threads_look(NULL, 0);
+    khdays_ww_begin(at * 1000.0, khdays_switch_sys_thread_ms());
     switch_frame(p);
+    {
+        char steps[300], who[300];
+        if (khdays_ww_end(seconds_now() * 1000.0, khdays_switch_sys_thread_ms(), steps, (int)sizeof(steps))) {
+            khdays_switch_sys_threads_look(who, (int)sizeof(who));
+            log_present("wait_watch: frame %u, %.1f ms: %s | ran meanwhile: %s", tl_window_frame,
+                        (seconds_now() - at) * 1000.0, steps, who);
+        }
+    }
     {
         const double cost = (seconds_now() - at) * 1000.0;
         hd_split_ms[9] += seconds_now() - at;

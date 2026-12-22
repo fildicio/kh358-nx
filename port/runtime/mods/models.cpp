@@ -1642,6 +1642,11 @@ void draw(Model &m)
         if (!lit) {
             const float up[3] = {0.0F, 0.0F, 0.0F};
             khdays_g3d_light(&material, up, unlit_rgb);
+            // a KH2 room's light is all in its vertex colours. The game's own room gives its material a grey (25 of
+            // 31 in most of Twilight Town) that the DS never shows: every shape sets its colours before its first
+            // vertex. Multiplied in, it took a fifth of the room's light
+            if (m.room)
+                unlit_rgb[0] = unlit_rgb[1] = unlit_rgb[2] = 63.0F;
         }
         // each vertex alone (its skin, place and light): the pieces split with the game's helper thread
         const auto place = [&](std::size_t from, std::size_t to) {

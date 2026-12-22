@@ -133,6 +133,7 @@ static struct {
     SkinBatch *building;  /* the game thread's pile */
     SkinBatch *submitted; /* the window thread's, between record and collect */
     int reg_overflow, request_overflow, dispatch_dropped;
+    uint32_t carried_pictures, carried_requests; /* skin_carry: pictures that ran an earlier batch's requests */
     /* the window's totals (khdays_skin_nx_collect's) */
     uint32_t window_frames, window_meshes, window_vertices;
     double window_gpu_ms;
@@ -620,7 +621,15 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
 {
     const DkShader *shaders[1];
     SkinBatch *b = NULL;
-    uint32_t i, at, count, max_triangles = 0, slot;
+    /* skin_carry: the batches before this picture's whose requests never ran. The game draws the next picture's
+     * first models between a SwapBuffers and the VBlank that seals the batch (gfx/g3d_geometry.c swap_buffers: the
+     * next list starts at once), so those requests are sealed with the picture before; when the window skips that
+     * picture (a merge, a hitch: a cutscene's start) they were never dispatched and the next picture drew them
+     * blank -- the room gone for a frame, the CPU's sky alone left: the green flash. Their rows are their own
+     * (each batch its own slot of the arena), so they run in this dispatch with this picture's. */
+    SkinBatch *batches[SKIN_BATCHES];
+    uint32_t nbatches = 0, carried = 0;
+    uint32_t i, k, at, count, max_triangles = 0, slot;
     DkBufExtents bufs[4];
     if (!skin.on)
         return;
@@ -631,7 +640,33 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             break;
         }
     }
-    if (b == NULL) {
+    if (khdays_switch_settings()->skin_carry) {
+        /* the older sealed batches with a request not yet run, oldest first (serials only grow) */
+        for (;;) {
+            SkinBatch *oldest = NULL;
+            for (i = 0; i < SKIN_BATCHES; ++i) {
+                SkinBatch *c = &skin.batches[i];
+                uint32_t j;
+                int waiting = 0;
+                /* (within 3 pictures: khdays_skin_nx_shown frees a batch 5 behind, never one the GPU may still run) */
+                if (c == b || c->serial == 0 || c->count == 0 || (int32_t)(c->serial - serial) >= 0 ||
+                    serial - c->serial > 3u)
+                    continue;
+                for (k = 0; k < nbatches; ++k)
+                    waiting |= batches[k] == c ? 2 : 0;
+                if (waiting)
+                    continue;
+                for (j = 0; j < c->count && !waiting; ++j)
+                    waiting = !c->req[j]->dispatched;
+                if (waiting && (oldest == NULL || (int32_t)(c->serial - oldest->serial) < 0))
+                    oldest = c;
+            }
+            if (oldest == NULL)
+                break;
+            batches[nbatches++] = oldest;
+        }
+    }
+    if (b == NULL && nbatches == 0) {
         /* greendiag: a picture whose requests' batch is not here (its skinned rows stay blank: only the CPU's
          * polygons, a room's sky among them, are seen) */
         static unsigned said;
@@ -652,50 +687,84 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         unlock();
         return;
     }
-    slot = (uint32_t)(b - skin.batches);
-    memcpy(b->place, skin_place, sizeof(b->place));
+    if (b != NULL)
+        batches[nbatches++] = b; /* this picture's own, last: every one of its requests (a re-record runs them again) */
     /* the dispatch's table at the stage's byte 0, then each mesh's palette and constants (the stage is
      * CPU-uncached: written here, the GPU reads it at once) */
-    count = b->count;
-    at = TABLE_FIRST + count * TABLE_ENTRY;
-    for (i = 0; i < count; ++i) {
-        SkinRequest *r = b->req[i];
-        uint32_t palette_bytes = (uint32_t)r->joints * SKIN_PALETTE_JOINT;
-        uint8_t *entry = skin.stage_cpu + TABLE_FIRST + i * TABLE_ENTRY;
-        if (at + palette_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
-            /* no room in the stage: the requests left over draw nothing (their rows stay degenerate) */
-            skin.dispatch_dropped += (int)(count - i);
-            count = i;
-            break;
+    count = 0;
+    for (k = 0; k < nbatches; ++k) {
+        SkinBatch *c = batches[k];
+        uint32_t j;
+        for (j = 0; j < c->count; ++j)
+            count += (c == b || !c->req[j]->dispatched) ? 1u : 0u;
+    }
+    {
+        const uint32_t wanted = count;
+        uint32_t made = 0;
+        at = TABLE_FIRST + wanted * TABLE_ENTRY;
+        for (k = 0; k < nbatches && made < wanted; ++k) {
+            SkinBatch *c = batches[k];
+            uint32_t j;
+            memcpy(c->place, skin_place, sizeof(c->place));
+            for (j = 0; j < c->count; ++j) {
+                SkinRequest *r = c->req[j];
+                uint32_t palette_bytes = (uint32_t)r->joints * SKIN_PALETTE_JOINT;
+                uint8_t *entry = skin.stage_cpu + TABLE_FIRST + made * TABLE_ENTRY;
+                if (c != b && r->dispatched)
+                    continue;
+                if (at + palette_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
+                    /* no room in the stage: the requests left over draw nothing (their rows stay degenerate) */
+                    skin.dispatch_dropped += (int)(wanted - made);
+                    k = nbatches;
+                    break;
+                }
+                put_u32(entry + E_NEUTRAL, r->neutral_at);
+                put_u32(entry + E_INDICES, r->indices_at);
+                put_u32(entry + E_PALETTE, at);
+                memcpy(skin.stage_cpu + at, r->data + SKIN_PARAMS_BYTES, palette_bytes);
+                at += palette_bytes;
+                put_u32(entry + E_PARAMS, at);
+                memcpy(skin.stage_cpu + at, r->data, SKIN_PARAMS_BYTES);
+                {
+                    float vp[4], placed[4];
+                    memcpy(vp, r->data + 528, sizeof(vp));
+                    placed_viewport(vp, placed, c->place);
+                    memcpy(skin.stage_cpu + at + 528, placed, sizeof(placed));
+                }
+                at += SKIN_PARAMS_BYTES;
+                put_u32(entry + E_OUT_ROWS, r->clip_at);
+                put_u32(entry + E_OUT_CULL, r->out_cull_at);
+                put_u32(entry + E_TRIANGLES, (uint32_t)r->triangles);
+                put_u32(entry + E_JOINTS, (uint32_t)r->joints);
+                r->dispatched = 1;
+                carried += c != b ? 1u : 0u;
+                ++made;
+                if ((uint32_t)r->triangles > max_triangles)
+                    max_triangles = (uint32_t)r->triangles;
+            }
         }
-        put_u32(entry + E_NEUTRAL, r->neutral_at);
-        put_u32(entry + E_INDICES, r->indices_at);
-        put_u32(entry + E_PALETTE, at);
-        memcpy(skin.stage_cpu + at, r->data + SKIN_PARAMS_BYTES, palette_bytes);
-        at += palette_bytes;
-        put_u32(entry + E_PARAMS, at);
-        memcpy(skin.stage_cpu + at, r->data, SKIN_PARAMS_BYTES);
-        {
-            float vp[4], placed[4];
-            memcpy(vp, r->data + 528, sizeof(vp));
-            placed_viewport(vp, placed, b->place);
-            memcpy(skin.stage_cpu + at + 528, placed, sizeof(placed));
+        count = made;
+    }
+    if (carried != 0u) {
+        static unsigned carry_lines;
+        ++skin.carried_pictures;
+        skin.carried_requests += carried;
+        if (carry_lines < 40u) {
+            ++carry_lines;
+            log_present("skin_carry: picture serial %u ran %u requests an earlier batch never ran (%u batches)", serial,
+                        carried, nbatches - (b != NULL ? 1u : 0u));
         }
-        at += SKIN_PARAMS_BYTES;
-        put_u32(entry + E_OUT_ROWS, r->clip_at);
-        put_u32(entry + E_OUT_CULL, r->out_cull_at);
-        put_u32(entry + E_TRIANGLES, (uint32_t)r->triangles);
-        put_u32(entry + E_JOINTS, (uint32_t)r->joints);
-        r->dispatched = 1;
-        if ((uint32_t)r->triangles > max_triangles)
-            max_triangles = (uint32_t)r->triangles;
     }
     if (count > 0) {
-        /* the request-time rows written on the game thread's core, made visible before the dispatch */
-        armDCacheFlush(skin.out_cpu + REGION_AT(slot), b->out_at - REGION_AT(slot));
+        /* the request-time rows written on the game thread's core, made visible before the dispatch (each batch's
+         * own slot) */
+        for (k = 0; k < nbatches; ++k) {
+            slot = (uint32_t)(batches[k] - skin.batches);
+            armDCacheFlush(skin.out_cpu + REGION_AT(slot), batches[k]->out_at - REGION_AT(slot));
+            batches[k]->lean = skin.lean_ready;
+        }
         put_u32(skin.stage_cpu + TABLE_AT, count);
         shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
-        b->lean = skin.lean_ready;
         dkCmdBufBindShaders(cmd, DkStageFlag_Compute, shaders, 1);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp);
         bufs[0].addr = skin.neutral_gpu;
@@ -711,7 +780,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         /* the rows the native 3D's draws read after this (and validate reads back) */
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp + 16u);
-        skin.submitted = b;
+        skin.submitted = b != NULL ? b : batches[nbatches - 1];
     } else {
         skin.submitted = NULL;
     }

@@ -38,7 +38,7 @@ static void fail(const char *what)
 /* ---- the scene: two text layers and two sprites, one of them the "box" the scenarios move ---- */
 
 static uint32_t desc[WORDS];
-static uint8_t bg[BG_BYTES], obj[OBJ_BYTES];
+static uint8_t bg[BG_BYTES + 0x10000u] /* the HD tiles' words follow the bytes (compose_host.c KD_HD_BG) */, obj[OBJ_BYTES];
 static uint32_t hd[HD_WORDS];
 
 static void build_scene(int box_x, int box_shown)
@@ -82,7 +82,7 @@ static void build_scene(int box_x, int box_shown)
         const uint32_t base = KD_SPRITES + KD_SPRITE_WORDS;
         d[base + KDS_X] = (uint32_t)box_x;
         d[base + KDS_BOX] = 30u | 32u << 8 | 32u << 16;
-        d[base + KDS_SIZE] = 8u | 8u << 8 | (box_shown ? KDS_SHOWN : 0u) | 2u << KDS_PRIO_SHIFT;
+        d[base + KDS_SIZE] = 8u | 8u << 8 | (box_shown ? KDS_SHOWN : 0u); /* priority 0: in front of the layers */
         d[base + KDS_TILE] = 7u | 3u << 12;
     }
     d[KD_ELEMENTS] = 0u;

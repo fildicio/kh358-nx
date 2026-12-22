@@ -436,7 +436,8 @@ int khdays_dirty2d_bg_runs(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *runs
                 const int run = (int)(8u - (sx & 7u));
                 const uint32_t c = (y >> 3) * 64u + (sx >> 3);
                 if (bit(cell_set[l], c)) {
-                    for (int dx = 0; dx < run; ++dx) {
+                    /* (a cell cut by the right edge: its dots past it are the next row's bits, past the last row no one's) */
+                    for (int dx = 0; dx < run && x + dx < DW; ++dx) {
                         dots[row * (DW / 32u) + (uint32_t)(x + dx) / 32u] |= 1u << ((x + dx) & 31);
                     }
                 }

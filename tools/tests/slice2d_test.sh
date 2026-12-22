@@ -8,9 +8,9 @@ set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/build/tests/slice2d"
 mkdir -p "$out"
-cc -O2 -std=c11 -I "$root/port" -I "$root/port/host/switch/gl2d" -o "$out/test" \
+cc -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -std=c11 -I "$root/port" -I "$root/port/host/switch/gl2d" -o "$out/test" \
     "$root/tools/tests/slice2d_test.c" "$root/port/host/switch/gpu2d_slice.c" -lm || exit 1
-cc -O2 -std=c11 -DSLICE_SABOTAGE -I "$root/port" -I "$root/port/host/switch/gl2d" -o "$out/sab" \
+cc -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -std=c11 -DSLICE_SABOTAGE -I "$root/port" -I "$root/port/host/switch/gl2d" -o "$out/sab" \
     "$root/tools/tests/slice2d_test.c" "$root/port/host/switch/gpu2d_slice.c" -lm || exit 1
 if ! "$out/test"; then
     echo "slice2d_test.sh: the plain build FAILED (it must PASS)"

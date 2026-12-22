@@ -10,9 +10,9 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 out="$root/build/tests/bgpart2d"
 mkdir -p "$out"
 incs="-I$root/port/host/switch -I$root/port/host/switch/gl2d -I$root/port"
-cc -O2 -std=c11 -o "$out/test" "$root/tools/tests/bgpart2d_test.c" "$root/port/host/switch/dirty2d.c" \
+cc -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -std=c11 -o "$out/test" "$root/tools/tests/bgpart2d_test.c" "$root/port/host/switch/dirty2d.c" \
     $incs -lm || exit 1
-cc -O2 -std=c11 -DBGPART2D_SABOTAGE -o "$out/sab" "$root/tools/tests/bgpart2d_test.c" \
+cc -O2 -g -fsanitize=address,undefined -fno-sanitize-recover=all -std=c11 -DBGPART2D_SABOTAGE -o "$out/sab" "$root/tools/tests/bgpart2d_test.c" \
     "$root/port/host/switch/dirty2d.c" $incs -lm || exit 1
 if ! "$out/test"; then
     echo "bgpart2d_test.sh: the plain build FAILED (it must PASS)"

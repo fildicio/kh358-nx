@@ -299,10 +299,12 @@ def check(root):
     # 9. once / cutout
     sq = squash(n3)
     if not re.search(r"if \(list->npolys > KHDAYS_NX_LEVER_POLYS\) \{ if \(skinned\) \{ if \(once_skin_now\) \{ "
-                     r"once = khdays_native3d_once_skin\(alpha == 31u, p->translucent, textured, "
+                     r"const int part = p->translucent == KHDAYS_G3D_TRANSLUCENT_WHOLE \? 0 : p->translucent; "
+                     r"faint = khdays_native3d_faint_skin\(p->translucent\); "
+                     r"once = khdays_native3d_once_skin\(alpha == 31u, part, textured, "
                      r"p->replacement >= 0 && opaque_replacement\(p->replacement\)\);", sq):
         errors.append("9 once_skin: a skinned polygon is drawn once only under `npolys > KHDAYS_NX_LEVER_POLYS`, `once_skin_now`, "
-                      "and native3d_once.h's gate fed alpha == 31, p->translucent, textured and opaque_replacement "
+                      "and native3d_once.h's gate fed alpha == 31, p->translucent (0 for g3d.h's WHOLE), textured and opaque_replacement "
                       "(the rows are the kernel's: judged by what is known at load)")
     if not re.search(r"\} else if \(khdays_switch_settings\(\)->hd_3d_once\) \{ once = no_translucent_pixels\(list, p, textured, format, mode\);", sq):
         errors.append("9 once: a list's polygon is drawn once only under hd_3d_once and no_translucent_pixels "
@@ -310,6 +312,15 @@ def check(root):
     if "once_skin_now = frame->once_skin != 0u;" not in n3:
         errors.append("9 once_skin: prepare must set once_skin_now from frame->once_skin (raster3d's getter)")
     gate_h = strip_comments(read(root, "port/host/switch/native3d_once.h"))
+    # a skinned polygon's opaque draw is left out for one kind alone: every corner's alpha under whole (faint_skin_test.sh)
+    if "return kind == 2;" not in gate_h or \
+            "#define KHDAYS_G3D_TRANSLUCENT_FAINT 2" not in read(root, "port/gfx/g3d.h") or \
+            "return a <= 250u && b <= 250u && c <= 250u ? KHDAYS_G3D_TRANSLUCENT_FAINT" not in squash(read(root, "port/gfx/g3d.h")) or \
+            sq.count("RUN_FAINT") != 4 or \
+            "once ? i | RUN_ONCE | (whole ? RUN_WHOLE : 0) : faint ? i | RUN_FAINT : i" not in sq or \
+            "if (run[k] & RUN_FAINT) { ++khdays_native3d_nx_faint; continue; } if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE," not in sq:
+        errors.append("9 faint: flush_run may leave out the opaque draw only of a RUN_FAINT polygon, one whose three corners' "
+                      "alpha are all 250 or less of 255 (g3d.h khdays_g3d_translucent_kind)")
     if "#include \"native3d_once.h\"" not in n3 or \
             "return alpha31 != 0 && translucent == 0 && (textured == 0 || replacement_whole != 0);" not in gate_h:
         errors.append("9 once_skin: native3d_once.h's gate must be included and say alpha31 && !translucent && "
@@ -320,7 +331,7 @@ def check(root):
     fr = func_body(n3, "static int flush_run(")
     if fr is None or not ordered(fr, "PIXELS_OPAQUE", "if ((run[k] & RUN_ONCE) || no_second_draws)", "continue;",
                                  "PIXELS_TRANSLUCENT"):
-        errors.append("9 once: flush_run must draw every polygon's opaque pass, and skip only the translucent one for RUN_ONCE")
+        errors.append("9 once: flush_run must draw every polygon's opaque pass (but RUN_FAINT's, empty), and skip only the translucent one for RUN_ONCE")
     # alpha_kind.h's BC3 answer is only solid or mixed (tools/tests/alpha_kind_test.sh): every BC3 picture must ask it
     if not re.search(r"KHDAYS_REPLACEMENT_BC3\) != 0u \? khdays_alpha_kind_bc3\(r->rgba, w, h\)", n3):
         errors.append("9 cutout: a BC3 picture must never be noted a cut-out (hd_deko3d.c rounds only RGBA8 mips: drawn once, "

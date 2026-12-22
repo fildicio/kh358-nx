@@ -2524,7 +2524,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         }
     }
     active = it != models.end() ? it->second.get() : nullptr;
-    if (active != nullptr)
+    if (active != nullptr) { /* braces: 1222k crashed on the title (the lines below ran for a model with no mod) */
         active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count()); // 0 is "never drawn": not evicted
         active->warm_from = 0; // player_ahead's model drawn: evicted as any other from now on
         if (active->room) {
@@ -2535,6 +2535,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                            active->name.c_str(), area_ms, area_vblanks,
                            area_ms > 0 ? 1000.0 * area_vblanks / area_ms : 0.0);
         }
+    }
     if (lit && active != nullptr && active->room)
         light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {

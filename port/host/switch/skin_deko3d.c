@@ -457,9 +457,10 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
         return KHDAYS_HOST_SKIN_REFUSED_ARENA;
     }
     b->out_at = out_next;
-    /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
-     * drawn) -- a request whose dispatch is lost must not show the last batch's rows */
-    degenerate_rows(clip_at, rows);
+    /* the rows are not blanked here (that was every row written and flushed by the CPU, the KH2 rooms' biggest
+     * per-piece cost): the kernel writes every row of every triangle it is dispatched for, the stage's dropped
+     * requests are blanked at dispatch, and a picture whose batch is not dispatched draws no skinned record
+     * (khdays_skin_nx_dispatched) */
     if ((r = (SkinRequest *)malloc(sizeof(SkinRequest) + bytes)) == NULL) {
         unlock();
         return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
@@ -527,12 +528,7 @@ void khdays_skin_nx_shown(void)
         SkinBatch *b = &skin.batches[i];
         if (b->serial != 0 && b != skin.submitted && b != skin.building &&
             b->serial + 5u < khdays_display_3d_serial()) {
-            uint32_t j;
-            for (j = 0; j < b->count; ++j) {
-                degenerate_rows(b->req[j]->clip_at, (uint32_t)b->req[j]->triangles * 3u);
-            }
-            /* these rows were written here: up to the slice's last given-out byte (the whole slice is 8 MB) */
-            armDCacheFlush(skin.out_cpu + REGION_AT(i), b->out_at - REGION_AT(i));
+            /* no blank: a picture naming a retired batch finds none to dispatch, so it draws no skinned record */
             free_batch(b);
         }
     }
@@ -616,12 +612,15 @@ uint32_t khdays_skin_nx_batch_bytes(uint32_t serial, void *out, uint32_t room)
     return need;
 }
 
+int khdays_skin_nx_dispatched;
+
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
 {
     const DkShader *shaders[1];
     SkinBatch *b = NULL;
     uint32_t i, at, count, max_triangles = 0, slot;
     DkBufExtents bufs[4];
+    khdays_skin_nx_dispatched = 0;
     if (!skin.on)
         return;
     lock();
@@ -640,13 +639,19 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
     /* the dispatch's table at the stage's byte 0, then each mesh's palette and constants (the stage is
      * CPU-uncached: written here, the GPU reads it at once) */
     count = b->count;
+    int dropped_rows = 0;
     at = TABLE_FIRST + count * TABLE_ENTRY;
     for (i = 0; i < count; ++i) {
         SkinRequest *r = b->req[i];
         uint32_t palette_bytes = (uint32_t)r->joints * SKIN_PALETTE_JOINT;
         uint8_t *entry = skin.stage_cpu + TABLE_FIRST + i * TABLE_ENTRY;
         if (at + palette_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
-            /* no room in the stage: the requests left over draw nothing (their rows stay degenerate) */
+            /* no room in the stage: the requests left over draw nothing (their rows blanked here, flushed below) */
+            uint32_t j;
+            for (j = i; j < count; ++j) {
+                degenerate_rows(b->req[j]->clip_at, (uint32_t)b->req[j]->triangles * 3u);
+            }
+            dropped_rows = 1;
             skin.dispatch_dropped += (int)(count - i);
             count = i;
             break;
@@ -673,9 +678,12 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         if ((uint32_t)r->triangles > max_triangles)
             max_triangles = (uint32_t)r->triangles;
     }
-    if (count > 0) {
-        /* the request-time rows written on the game thread's core, made visible before the dispatch */
+    if (dropped_rows) {
+        /* the dropped requests' blanked rows, made visible before the draws */
         armDCacheFlush(skin.out_cpu + REGION_AT(slot), b->out_at - REGION_AT(slot));
+    }
+    if (count > 0) {
+        khdays_skin_nx_dispatched = 1;
         put_u32(skin.stage_cpu + TABLE_AT, count);
         shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
         b->lean = skin.lean_ready;

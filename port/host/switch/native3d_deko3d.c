@@ -2029,6 +2029,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         }
         /* a skinned draw reads its rows from the skin output (KHDAYS_G3D_SKINNED: khdays_skin_nx_arena),
          * the vertices' slot rebound to the whole arena: the rows' numbers index it directly */
+        if (d->skinned && !khdays_skin_nx_dispatched) {
+            continue; /* the picture's batch was not dispatched: its rows are not this picture's */
+        }
         if ((int)d->skinned != skinned_bound) {
             DkBufExtents rows = buffers[1];
             if (d->skinned) {

@@ -747,6 +747,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         for (j = 0; j < c->count; ++j)
             count += (c == b || !c->req[j]->dispatched) ? 1u : 0u;
     }
+    int dropped_blank = 0;
     {
         const uint32_t wanted = count;
         uint32_t made = 0;
@@ -762,8 +763,20 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 if (c != b && r->dispatched)
                     continue;
                 if (at + palette_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
-                    /* no room in the stage: the requests left over draw nothing (their rows stay degenerate) */
+                    /* no room in the stage: the requests left over draw nothing (their rows stay degenerate;
+                     * skin_noblank's were never blanked: blanked now, flushed below) */
                     skin.dispatch_dropped += (int)(wanted - made);
+                    if (khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank) {
+                        uint32_t kk, jj;
+                        for (kk = k; kk < nbatches; ++kk) {
+                            SkinBatch *d = batches[kk];
+                            for (jj = kk == k ? j : 0u; jj < d->count; ++jj) {
+                                if (d == b || !d->req[jj]->dispatched)
+                                    degenerate_rows(d->req[jj]->clip_at, (uint32_t)d->req[jj]->triangles * 3u);
+                            }
+                        }
+                        dropped_blank = 1;
+                    }
                     k = nbatches;
                     break;
                 }
@@ -802,6 +815,12 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             ++carry_lines;
             log_present("skin_carry: picture serial %u ran %u requests an earlier batch never ran (%u batches)", serial,
                         carried, nbatches - (b != NULL ? 1u : 0u));
+        }
+    }
+    if (count == 0 && dropped_blank) {
+        for (k = 0; k < nbatches; ++k) {
+            slot = (uint32_t)(batches[k] - skin.batches);
+            armDCacheFlush(skin.out_cpu + REGION_AT(slot), batches[k]->out_at - REGION_AT(slot));
         }
     }
     if (count > 0) {

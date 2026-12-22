@@ -469,7 +469,10 @@ static void polygon_targets(State *s, int colours, int depth_written, int blendi
     blend(&s->blend[4], DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One, DkBlendFactor_Zero,
           blending ? DkBlendOp_Max : DkBlendOp_Add);
     for (int i = 0; i <= 4; ++i) {
-        dkColorStateSetBlendEnable(&s->color, (uint32_t)i, true);
+        /* pixel_lean: target 4 not blending is One/Zero/Add -- the new value alone, the same bits blending off,
+         * without the GPU reading the old pixel first (every 3D pixel) */
+        dkColorStateSetBlendEnable(&s->color, (uint32_t)i,
+                                   !(i == 4 && !blending && khdays_switch_settings()->pixel_lean));
     }
     dkColorWriteStateSetMask(&s->write, 5, colours && depth_written && (out & OUT_DEPTH) ? DkColorMask_R : 0);
 }

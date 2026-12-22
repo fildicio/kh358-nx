@@ -442,6 +442,8 @@ struct Model {
     Spine spine;                        // `spine` (end -1: none)
     int draws = 0;                      // for the session log's diagnosis
     u32 drawn_vblank = 0;               // the vblank of its last draw_begin (0: none yet): models_evict.h's age
+    u32 warm_from = 0;                  // player_ahead: built before the world (the vblank then), kept from eviction
+                                        // till its first draw or 10 min (0: not such a model)
     bool room = false;                  // a room of a world its own mod replaces: drawn with HD graphics off too
     std::array<float, 3> low{}, high{}; // its size at rest (a placed model's, khdays_models_placed_bounds)
     bool character = false;             // a mod's character's (runtime/characters): the same

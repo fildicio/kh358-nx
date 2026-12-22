@@ -31,6 +31,8 @@ extern "C" {
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
 extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
+extern "C" int khdays_switch_player_ahead(void); /* profile_switch.c: settings.ini player_ahead */
+extern "C" int khdays_mods_indexed(void);        /* core/rom.cpp: the mods' folders all listed */
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
 extern "C" int khdays_switch_room_keep(void);    /* profile_switch.c: settings.ini room_keep */
 extern "C" int khdays_switch_room_floor_decals(void); /* profile_switch.c: settings.ini room_floor_decals */
@@ -2170,7 +2172,8 @@ void evict_unused(u32 now)
     std::vector<unsigned> drawn;
     std::vector<unsigned char> rooms;
     for (auto it = models.begin(); it != models.end(); ++it)
-        if (it->second != nullptr && !(keep_rooms && it->second->room)) {
+        if (it->second != nullptr && !(keep_rooms && it->second->room) &&
+            !(it->second->warm_from != 0 && now - it->second->warm_from < 36000U)) { /* player_ahead's: kept */
             held.push_back(it);
             drawn.push_back(it->second->drawn_vblank);
             rooms.push_back(it->second->room ? 1 : 0);
@@ -2244,8 +2247,40 @@ namespace {
 struct AheadModel {
     std::string key, name, path, file;
     u32 offset;
+    bool warm = false; // player_ahead's: built before the game asks for its file
 };
 std::vector<AheadModel> ahead_models; // the first is the next, or the one building
+
+// a file's models a mod replaces queued to build ahead (the characters' and rooms' own paths left out)
+void queue_file_models(const char *file, bool warm)
+{
+    struct Ask {
+        const char *file;
+        bool warm;
+    } ask{file, warm};
+    khdays_names_file_models(
+        file,
+        [](void *from, const char *name, u32 offset) {
+            const Ask *a = static_cast<const Ask *>(from);
+            char key[160], relative[200], path[260];
+            std::snprintf(key, sizeof(key), "%s@%x", a->file, offset);
+            const auto queued = [&](const AheadModel &m) { return m.key == key; };
+            if (models.count(key) != 0 || building(key) ||
+                std::any_of(ahead_models.begin(), ahead_models.end(), queued) ||
+                khdays_characters_model(name, path, sizeof(path)) || khdays_rooms_model(name, path, sizeof(path)))
+                return;
+            for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) { // draw_begin's order
+                std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
+                if (khdays_mods_find(relative, path, sizeof(path))) {
+                    AheadModel m{key, name, path, a->file, offset};
+                    m.warm = a->warm;
+                    ahead_models.push_back(std::move(m));
+                    return;
+                }
+            }
+        },
+        &ask);
+}
 
 void hd_ahead_poll()
 {
@@ -2267,31 +2302,25 @@ void hd_ahead_poll()
         khdays_names_file_textures(file, line, &textures);
         khdays_names_file_palettes(file, line, &palettes);
         khdays_textures_ahead(textures.c_str(), palettes.c_str());
-        if (std::strstr(file, "mi/wd/wd_") == nullptr) {
-            khdays_names_file_models(
-                file,
-                [](void *from, const char *name, u32 offset) {
-                    const char *held = static_cast<const char *>(from);
-                    char key[160], relative[200], path[260];
-                    std::snprintf(key, sizeof(key), "%s@%x", held, offset);
-                    const auto queued = [&](const AheadModel &m) { return m.key == key; };
-                    if (models.count(key) != 0 || building(key) ||
-                        std::any_of(ahead_models.begin(), ahead_models.end(), queued) ||
-                        khdays_characters_model(name, path, sizeof(path)) || khdays_rooms_model(name, path, sizeof(path)))
-                        return;
-                    for (const char *extension : {".gltf", ".glb", ".fbx", ".mdlx"}) { // draw_begin's order
-                        std::snprintf(relative, sizeof(relative), "graphics/%s%s", name, extension);
-                        if (khdays_mods_find(relative, path, sizeof(path))) {
-                            ahead_models.push_back({key, name, path, held, offset});
-                            return;
-                        }
-                    }
-                },
-                file);
-        }
+        if (std::strstr(file, "mi/wd/wd_") == nullptr)
+            queue_file_models(file, false);
     }
+#ifdef KHDAYS_SWITCH
+    /* player_ahead: Roxas's own file (his body in every mission) queued once, when the mods' index is done -- the
+     * title and the save list, the SD otherwise idle. 22 Dec: his HD model was built at the world's first entry
+     * (1.5-2 s reading the SD, the game's DS Roxas drawn meanwhile; the first load slower than the next) */
+    static bool player_queued = false;
+    if (!player_queued && khdays_switch_player_ahead() != 0 && khdays_mods_indexed() != 0) {
+        player_queued = true;
+        const std::size_t before = ahead_models.size();
+        queue_file_models("ba/ch/ro/def_hb.p.z", true);
+        khdays_log("models: player_ahead: %zu of Roxas's models queued before the world",
+                   ahead_models.size() - before);
+    }
+#endif
     if (ahead_models.empty())
         return;
+
     const AheadModel m = ahead_models.front();
     if (models.count(m.key) != 0) { // the game's draw took it
         ahead_models.erase(ahead_models.begin());
@@ -2303,8 +2332,12 @@ void hd_ahead_poll()
     if (!load_ahead(m.key, m.name, m.path, m.file.c_str(), m.offset, loaded))
         return;
     ahead_models.erase(ahead_models.begin());
-    if (loaded)
-        khdays_log("models: hd_ahead: %s ready before its first draw", m.name.c_str());
+    if (loaded) {
+        khdays_log("models: hd_ahead: %s ready before its first draw%s", m.name.c_str(),
+                   m.warm ? " (player_ahead: kept till then)" : "");
+        if (m.warm)
+            loaded->warm_from = std::max<u32>(1U, khdays_events_vblank_count());
+    }
     models.emplace(m.key, std::move(loaded));
 }
 } // namespace
@@ -2492,6 +2525,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     active = it != models.end() ? it->second.get() : nullptr;
     if (active != nullptr)
         active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count()); // 0 is "never drawn": not evicted
+        active->warm_from = 0; // player_ahead's model drawn: evicted as any other from now on
     if (lit && active != nullptr && active->room)
         light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {

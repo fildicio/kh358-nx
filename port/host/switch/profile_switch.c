@@ -298,6 +298,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
     1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* near_clip: opaque room pieces whole on the GPU, clipped by the hardware */
+    1,   /* player_ahead: Roxas's HD model built on the title */
     1,   /* hud_first: the HUD's worker above core 3's loads */
     0,   /* room_floor_decals: a mod room's flat blended floor layers left out (the flashing floor) */
     1,   /* gpu_skin_runs: a GPU-skinned opaque mesh's triangles one record a run */
@@ -344,6 +345,12 @@ int khdays_switch_hd_ahead(void)
 int khdays_switch_models_evict(void)
 {
     return settings.models_evict;
+}
+
+/* models.cpp's player_ahead (the runtime does not include switch_sys.h) */
+int khdays_switch_player_ahead(void)
+{
+    return settings.player_ahead;
 }
 
 /* models.cpp's room_floor_decals (the runtime does not include switch_sys.h) */
@@ -528,6 +535,7 @@ static const char settings_default_file[] =
     "skin_carry = on        # on: GPU work the window skipped with a frame is run with the next frame (the room no longer blank for a frame: the green flash before a cutscene); off: as before\n"
     "skin_noblank = on      # on (with skin_carry): the CPU no longer blanks every GPU room piece's output first (a big cost in KH2 rooms); off: blanked as before -- turn off if pieces show garbage for a frame\n"
     "near_clip = on         # on: KH2 room floors near the camera drawn wholly by the GPU, which clips them itself (much less CPU work in mod rooms); off: the CPU clips them triangle by triangle as before -- turn off if a floor near the camera tears or vanishes\n"
+    "player_ahead = on      # on: Roxas's HD model built in the background on the title screen (the first world load as quick as the next); off: built at the world's entry\n"
     "hud_first = on         # on: the HUD's pictures drawn ahead of the loads (Roxas's face at once on the first world load); off: after them, as before\n"
     "room_floor_decals = off # off: a KH2 room's flat see-through layers painted on its floors are left out (they flashed: the Back Alley); on: drawn\n"
     "gpu_skin_runs = on     # on: a GPU-drawn room piece's triangles sent as a few runs instead of one by one (less CPU work a frame, the same picture); off: one by one as before\n"
@@ -1505,6 +1513,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.skin_noblank);
     } else if (strcasecmp(key, "near_clip") == 0) {
         read_switch(key, value, &settings.near_clip);
+    } else if (strcasecmp(key, "player_ahead") == 0) {
+        read_switch(key, value, &settings.player_ahead);
     } else if (strcasecmp(key, "hud_first") == 0) {
         read_switch(key, value, &settings.hud_first);
     } else if (strcasecmp(key, "room_floor_decals") == 0) {

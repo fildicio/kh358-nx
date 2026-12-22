@@ -1292,6 +1292,17 @@ void walk_mods()
     khdays_log("mods: %zu folders, %zu names indexed", folders, names);
 }
 
+std::string switch_mods_find(const char *relative);
+} // namespace
+
+/* player_ahead (models.cpp): the mods' index is done (khdays_mods_find answers without listing the SD) */
+extern "C" int khdays_mods_indexed(void)
+{
+    std::lock_guard<std::mutex> lock(mods_lock);
+    return mods_indexed ? 1 : 0;
+}
+
+namespace {
 std::string switch_mods_find(const char *relative)
 {
     /* The lock is held only for the maps, never across an SD listing (an IPC call, ms each): the game's

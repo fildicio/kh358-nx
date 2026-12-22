@@ -55,6 +55,15 @@ void khdays_room_line_wait(unsigned flags)
     }
 }
 
+int khdays_room_line_music(void)
+{
+    if (SoundMgr_IsState1() != 0) {
+        return 1; /* the new music loading: a step or two, the game's own wait */
+    }
+    /* in a multiplayer session every console opens its room in step */
+    return SoundMgr_IsBgmFadingOut() != 0 && (!khdays_switch_room_line() || (BOOT_MODE & 4) != 0);
+}
+
 int khdays_room_line_post(int index)
 {
     int posted = Ov002_PostCrawlScoreLine(index);

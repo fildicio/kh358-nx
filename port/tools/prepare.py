@@ -4707,6 +4707,11 @@ FILE_HOOKS["src/overlays/field/ov022_battle/Ov022_StateWaitForAction.c"] = [
         "    if (data_0204be04 != 0) {",
     ),
     (
+        "    if (SoundMgr_IsBgmFadingOut() != 0 || SoundMgr_IsState1() != 0) {",
+        "    extern int khdays_room_line_music(void);\n"
+        "    if (khdays_room_line_music() != 0) {",
+    ),
+    (
         "    if (Ov002_PostCrawlScoreLine(Ov022_GetEntryField66(QueryActiveStateOrDelegate())) == 0) {",
         "    extern int khdays_room_line_post(int index);\n"
         "    if (khdays_room_line_post(Ov022_GetEntryField66(QueryActiveStateOrDelegate())) == 0) {",

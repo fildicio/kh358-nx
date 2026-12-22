@@ -13,6 +13,10 @@ extern "C" {
 
 /* Ov022_StateWaitForAction, each frame: which of its waits holds the room (counted, logged past a second). */
 void khdays_room_line_wait(unsigned flags);
+/* In place of its music wait: 1 while the music holds the room closed. A room whose music differs stayed black until
+ * the last room's had faded out (22 Dec, Twilight Town: 1.0 s of a 1.8 s door); it opens now, and the fade and the new
+ * music's start go on under it (SoundMgr_Update's own phases, which wait for nothing of the room's). */
+int khdays_room_line_music(void);
 /* In Ov002_PostCrawlScoreLine's place there: 1 when the room may open (its line posted, or kept for later). */
 int khdays_room_line_post(int index);
 /* Ov022_StateGameplayHub, each frame it runs: a kept line posted once the panel is idle. */

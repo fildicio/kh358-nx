@@ -13,8 +13,9 @@ int Ov002_GetPanelField018c(void) { return !(panel >= 9 && panel <= 11); }
 int Ov002_PostCrawlScoreLine(int i) { if (Ov002_Hud_IsPanelOpen()) return 0; ++posts; posted_room = i; return 1; }
 int Ov002_ElementList_IsEmpty(void) { return 1; }
 int Ov002_GetRootField8b68Alt(void) { return 0; }
-int SoundMgr_IsBgmFadingOut(void) { return 0; }
-int SoundMgr_IsState1(void) { return 0; }
+static int fading, loading;
+int SoundMgr_IsBgmFadingOut(void) { return fading; }
+int SoundMgr_IsState1(void) { return loading; }
 int Ov022_GetEntryField66(int i) { return i; }
 int QueryActiveStateOrDelegate(void) { return room; }
 #define KHDAYS_W(a) ((void *)((a) == 0x0207fa00u ? (void *)&root : (a) == 0x0204c240u ? (void *)&memory[1] : (void *)&memory[0]))
@@ -46,6 +47,12 @@ int main(void)
     panel = 3; memory[1] = 4; CHECK(enter(6, 10) == -1); memory[1] = 0; /* multiplayer: the game's own wait */
     setting = 0; CHECK(enter(7, 10) == -1); setting = 1;
     (void)multi;
+    /* the music: a fade holds no room, a load does; multiplayer and the setting off keep the game's wait */
+    CHECK(khdays_room_line_music() == 0);
+    fading = 1; CHECK(khdays_room_line_music() == 0);
+    setting = 0; CHECK(khdays_room_line_music() == 1); setting = 1;
+    memory[1] = 4; CHECK(khdays_room_line_music() == 1); memory[1] = 0;
+    fading = 0; loading = 1; CHECK(khdays_room_line_music() == 1); loading = 0;
     if (!bad) printf("room_line_test: PASS\n");
     return bad;
 }

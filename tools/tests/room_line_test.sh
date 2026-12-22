@@ -9,6 +9,7 @@ try t ''; "$out/t" || fail FAILED
 try s1 's/Ov002_GetPanelField018c() == 0/Ov002_GetPanelField018c() != 0/'; "$out/s1" 2>/dev/null && fail "sabotage 1 passed"
 try s2 's/^        kept = index;/        ;/'; "$out/s2" 2>/dev/null && fail "sabotage 2 passed"
 try s3 's/kept_root != FIELD_ROOT || //'; "$out/s3" 2>/dev/null && fail "sabotage 3 passed"
+try s4 's/return SoundMgr_IsBgmFadingOut() != 0 \&\& .*/return SoundMgr_IsBgmFadingOut() != 0;/'; "$out/s4" 2>/dev/null && fail "sabotage 4 passed"
 cc -O2 -std=c11 -Wall -Wextra -DKHDAYS_LEDGER_TEST -I"$root/port/host/switch" "$root/port/host/switch/alloc_ledger.c" "$root/tools/tests/alloc_ledger_test.c" -o "$out/l" || exit 1
 "$out/l" || fail "the ledger FAILED"
 sed 's/>= ((j - i)/> ((j - i)/' "$root/port/host/switch/alloc_ledger.c" > "$out/ls.c"

@@ -40,6 +40,7 @@ extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sy
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
 #endif
+extern "C" int khdays_area_take(double *ms, unsigned *vblanks); /* core/overlays.c: area_timer */
 
 namespace khdays::model_parts {
 
@@ -2526,6 +2527,14 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     if (active != nullptr)
         active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count()); // 0 is "never drawn": not evicted
         active->warm_from = 0; // player_ahead's model drawn: evicted as any other from now on
+        if (active->room) {
+            double area_ms = 0;
+            unsigned area_vblanks = 0;
+            if (khdays_area_take(&area_ms, &area_vblanks) != 0 && area_ms < 120000.0)
+                khdays_log("area: %s on screen %.0f ms after the last area ended (%u vblanks, %.1f game fps)",
+                           active->name.c_str(), area_ms, area_vblanks,
+                           area_ms > 0 ? 1000.0 * area_vblanks / area_ms : 0.0);
+        }
     if (lit && active != nullptr && active->room)
         light_tint(light_room);
     if (active != nullptr && !hd && !active->room && !active->character) {

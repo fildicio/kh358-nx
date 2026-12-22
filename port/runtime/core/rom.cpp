@@ -640,20 +640,33 @@ void preload_files(std::vector<std::string> paths)
                              "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
         khdays::hd_fonts::preload(font);
     const auto began = std::chrono::steady_clock::now();
-    unsigned long long total = 0;
-    u32 kept = 0;
-    for (u32 id = 0; id < preload_count; ++id) {
+    std::atomic<unsigned long long> total{0};
+    std::atomic<u32> kept{0}, next{0};
+    std::atomic<bool> no_memory{false};
+    /* rom_readers: the files read by this many threads at once, each taking the next file (all on the spare core:
+     * they wait on the SD, not the CPU). 22 Dec: 1876 files, 248 MB in 30-55 s one at a time -- mostly each file's
+     * open (a few ms of the SD's own time each), which the others' overlap; the game's own loads before the end
+     * read the SD (the World Map's first opening held 1.4 s) */
+    const auto reader = [&](bool pin) {
+        if (pin)
+            khdays_switch_sys_pin_spare(2, "the ROM's preload");
+        for (;;) {
+            const u32 id = next.fetch_add(1);
+            if (id >= preload_count || no_memory.load())
+                return;
         const u32 size = preload_sizes[id];
         if (size == 0 || paths[id].empty())
             continue;
         u8 *bytes = static_cast<u8 *>(std::malloc(size));
         if (bytes == nullptr) {
             khdays_log("rom: no memory for file %u (%u bytes): the rest stay on the SD", id, size);
-            break;
+            no_memory.store(true);
+            return;
         }
         std::FILE *in = std::fopen(paths[id].c_str(), "rb");
         std::size_t got = 0;
         if (in != nullptr) {
+            std::setvbuf(in, nullptr, _IONBF, 0); // read straight into `bytes` (the 1 MB reads below)
             while (got < size) {
                 const std::size_t n = std::fread(bytes + got, 1, std::min<std::size_t>(size - got, 1u << 20), in);
                 if (n == 0)
@@ -669,6 +682,17 @@ void preload_files(std::vector<std::string> paths)
         preloaded[id].store(bytes, std::memory_order_release); // never freed: the game reads it until the end
         total += size;
         ++kept;
+        }
+    };
+    {
+        const int readers = std::clamp(khdays_switch_settings()->rom_readers, 1, 4);
+        std::vector<std::thread> more;
+        for (int r = 1; r < readers; ++r)
+            more.emplace_back(reader, true);
+        reader(false);
+        for (auto &t : more)
+            t.join();
+        khdays_log("rom: the preload read by %d threads", readers);
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     MEMORYSTATUSEX memory;
@@ -676,8 +700,8 @@ void preload_files(std::vector<std::string> paths)
     if (!GlobalMemoryStatusEx(&memory)) {
         memory.ullAvailPhys = memory.ullTotalPhys = 0;
     }
-    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept,
-               total / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
+    khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept.load(),
+               total.load() / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
                (unsigned long long)(memory.ullTotalPhys >> 20));
     // the Menu Overhaul's camp pictures: its first opening decoded them on the window's thread (1.4 s)
     const auto menu_began = std::chrono::steady_clock::now();

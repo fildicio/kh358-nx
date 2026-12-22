@@ -46,6 +46,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -209,8 +210,12 @@ std::uint64_t file_bytes(const std::string &path)
     std::error_code ec;
     const std::filesystem::path model = u8(path);
     const std::filesystem::path kmc = u8(path + ".kmc");
-    if (std::filesystem::exists(kmc, ec))
-        return std::filesystem::file_size(kmc, ec);
+    /* area_fast: one SD query for the .kmc, not exists() then file_size() (each an IPC call, ms each, on the game's
+     * thread: 26 rooms at Twilight Town's entry) */
+    const std::uint64_t cached = std::filesystem::file_size(kmc, ec);
+    if (!ec)
+        return cached;
+    ec.clear();
     std::uint64_t bytes = std::filesystem::file_size(model, ec);
     if (ec)
         bytes = 0;
@@ -320,9 +325,21 @@ bool room_of_replaced_world(const std::string &name, const char *path)
         return false;
     // mods/<Mod>/files/mi/wd/wd_<code>: the mod is four folders up
     const std::filesystem::path mod = u8(archive).parent_path().parent_path().parent_path().parent_path();
+    /* area_fast: the paths compared as text first (both built by khdays_mods_find from the same mod folder and
+     * name): equivalent() asks the SD for both files (two IPC calls, a room, every room the game loads and the
+     * preload's enumeration) -- kept only for a spelling that differs */
+    const std::filesystem::path own = (mod / "graphics" / (u8(name).string() + u8(path).extension().string()))
+                                          .lexically_normal();
+    const std::filesystem::path given = u8(path).lexically_normal();
+    const auto low = [](std::string s) {
+        for (char &c : s)
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    if (low(own.generic_string()) == low(given.generic_string()))
+        return true;
     std::error_code ec;
-    return std::filesystem::equivalent(mod / "graphics" / (u8(name).string() + u8(path).extension().string()), u8(path),
-                                       ec);
+    return std::filesystem::equivalent(own, given, ec);
 }
 
 namespace {

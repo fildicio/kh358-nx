@@ -12,6 +12,30 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* area_timer: an area change's length, from the old area's first overlay ended to the new one's first room drawn
+ * (models.cpp asks khdays_area_take). The doors' black screens, measured (22 Dec: "loading got slower") */
+static double area_left_ms;
+static unsigned area_left_vblank;
+
+static double area_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+int khdays_area_take(double *ms, unsigned *vblanks)
+{
+    if (area_left_ms == 0.0) {
+        return 0;
+    }
+    *ms = area_now_ms() - area_left_ms;
+    *vblanks = khdays_events_vblank_count() - area_left_vblank;
+    area_left_ms = 0.0;
+    return 1;
+}
 
 typedef struct Overlay {
     u32 start, end; /* RAM range, BSS included */
@@ -118,6 +142,10 @@ void khdays_overlay_ended(int id)
     }
     overlays[id].ended = 1;
     khdays_log("overlay %d ended", id);
+    if (area_left_ms == 0.0) {
+        area_left_ms = area_now_ms();
+        area_left_vblank = khdays_events_vblank_count();
+    }
     if (getenv("KHDAYS_TRACE_OVERLAYS") != NULL) {
         fprintf(stderr, "overlay: %d ended (frame %u)\n", id, khdays_events_vblank_count());
     }

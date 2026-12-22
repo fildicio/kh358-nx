@@ -4729,7 +4729,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             const int drew = khdays_savelist_title_load_page() && load_page_draw(renderer, &list, now);
             const int over = khdays_savelist_title_load_cover(drew);
             if (over == 2) {
-                const double LIST_FADE = 0.4;
+                const double LIST_FADE = 0.8; /* 22 Dec: 0.4 s was too quick */
                 if (list_fade_from < 0.0)
                     list_fade_from = now;
                 const double t = (now - list_fade_from) / LIST_FADE;

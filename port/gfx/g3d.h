@@ -100,6 +100,21 @@ typedef struct KhdaysG3dPreInfo {
                                   * picture puts it in front of its shapes, widescreen leaves it in place (the
                                   * game over's floating orb, by the menu's line) */
 
+/* A GPU-skinned translucent triangle's `translucent` (any but 0: translucent, sorted as such) also says which of its
+ * two draws can show a pixel, by its corners' colour alpha (0..255), which a pixel only lies between:
+ * FAINT, every corner under whole: no pixel's alpha reaches 31, the opaque draw draws nothing; WHOLE, every corner
+ * whole: the corners alone leave none in between, the picture's texels decide. 250 of 255 leaves room under the
+ * shader's step to 31 (30.5 / 31, 250.9 of 255). */
+#define KHDAYS_G3D_TRANSLUCENT_MIXED 1
+#define KHDAYS_G3D_TRANSLUCENT_FAINT 2
+#define KHDAYS_G3D_TRANSLUCENT_WHOLE 3
+static inline int khdays_g3d_translucent_kind(unsigned a, unsigned b, unsigned c)
+{
+    return a <= 250u && b <= 250u && c <= 250u      ? KHDAYS_G3D_TRANSLUCENT_FAINT
+           : a == 255u && b == 255u && c == 255u ? KHDAYS_G3D_TRANSLUCENT_WHOLE
+                                                 : KHDAYS_G3D_TRANSLUCENT_MIXED;
+}
+
 /* A pointer member in 8 bytes whatever the process's pointers are: a frame
  * package (runtime/display/frame_package.h) records the list as it is in memory,
  * and is read the same by any build that writes one. */

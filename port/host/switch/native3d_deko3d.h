@@ -99,6 +99,7 @@ int khdays_native3d_nx_draws(void);
 /* The prepared picture's polygons drawn once, their texture all opaque (hd_3d_once; the timing line). */
 extern int khdays_native3d_nx_skin_once; /* of the last picture's skinned two-pass polygons (hd_3d_once_skin), the ones drawn once */
 extern int khdays_native3d_nx_skin_runs; /* and all of them, once or twice */
+extern int khdays_native3d_nx_faint;     /* and those without their opaque draw, no pixel of theirs being whole */
 extern int khdays_native3d_nx_whole; /* the last picture's polygons drawn by hd_3d_whole */
 extern int khdays_native3d_nx_once;
 /* ... and its draws gpu_front_to_back sorted to a nearer place (the timing line: how many the sort moved). */

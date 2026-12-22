@@ -501,7 +501,7 @@ static void waits_report(void)
 {
     static const char *const names[KHDAYS_WAITS_COUNT] = {
         "pacing (idle, fine)", "movie alarm", "arm7 reply", "card read", "gx fifo",
-        "picture", "split helper", "cloth task", "skin lock", "movie open", "other",
+        "picture", "split helper", "cloth task", "skin lock", "movie open", "hand-over", "another thread", "other",
     };
     char by[512];
     int at = 0, c;
@@ -681,11 +681,11 @@ static u64 game_busy_since; /* the cycles the game's thread last left a wait at;
 static void late_frame(u64 now, u64 ran)
 {
     static const char *const names[KHDAYS_WAITS_COUNT] = {
-        "pace", "movie", "arm7", "card", "gx fifo", "picture", "split", "cloth", "skin lock", "movie open", "other",
+        "pace", "movie", "arm7", "card", "gx fifo", "picture", "split", "cloth", "skin lock", "movie open", "hand-over", "another thread", "other",
     };
     static double before[KHDAYS_WAITS_COUNT];
     static u64 began, sum, most;
-    static u32 frame, runs, said;
+    static u32 frame, runs, said, vblanks, merges;
     const u32 game = khdays_input_game_frames();
     sum += ran;
     most = ran > most ? ran : most;
@@ -708,12 +708,15 @@ static void late_frame(u64 now, u64 ran)
     }
     if (late) {
         ++said;
-        log_present("late: frame %u, scene %u, %.1f ms (%u frames): ran %.1f in %u runs (longest %.1f); waited %s", game,
+        log_present("late: frame %u, scene %u, %.1f ms (%u frames): ran %.1f in %u runs (longest %.1f); %u VBlanks passed, %u merged; waited %s", game,
                     *(const volatile u32 *)KHDAYS_W(0x0204bdb0), ms, game - frame, (double)sum * 1000.0 / KHDAYS_CLOCK_HZ, runs,
-                    (double)most * 1000.0 / KHDAYS_CLOCK_HZ, waits_line);
+                    (double)most * 1000.0 / KHDAYS_CLOCK_HZ, (unsigned)(vblank_count - vblanks),
+                    (unsigned)(timing_merged - merges), waits_line);
         log_present("late: %u's phases (ms): %s", game, phases);
     }
     frame = game;
+    vblanks = (u32)vblank_count;
+    merges = (u32)timing_merged;
     began = now;
     sum = most = 0;
     runs = 0;
@@ -730,9 +733,13 @@ static void wait_for_interrupt(int (*stop)(void))
     late_frame(enter, ran_from != 0 ? enter - ran_from : 0u);
 #endif
     profile_wait(enter);
+#ifdef KHDAYS_SWITCH
+    waits_span_open(); /* always: the `late:' lines name what a late frame waited for */
+#else
     if (profile) {
         waits_span_open(); /* waits.h: the halt's span of `wait:' time, its pieces measured */
     }
+#endif
     if (log_wait_end != 0 && enter - log_wait_end > KHDAYS_CLOCK_HZ / 20 && khdays_log_on()) {
         /* the session log: over 50 ms without a wait (so without a frame), and in which scene */
         /* the memory free then: a PC short of it pages, and the game's thread waits on the disk */
@@ -769,7 +776,11 @@ static void wait_for_interrupt(int (*stop)(void))
         khdays_events_update();
         if (presented != vblank_count) {
             presented = vblank_count;
-            khdays_host_frame();
+            {
+                const unsigned long long wait_at = khdays_waits_begin(); /* waits.h: `hand-over' */
+                khdays_host_frame();
+                khdays_waits_end(KHDAYS_WAITS_HOST, wait_at);
+            }
             frame_pace();
         }
         if (irq_line()) {
@@ -778,6 +789,11 @@ static void wait_for_interrupt(int (*stop)(void))
                 waited += wait_end - enter;
                 waits_span_halt(wait_end - enter, halt_cause()); /* waits.h: the span's time by cause */
             }
+#ifdef KHDAYS_SWITCH
+            else {
+                waits_span_halt(khdays_clock_cycles() - enter, halt_cause());
+            }
+#endif
             waits_span_close();
             log_wait_end = khdays_clock_cycles();
 #ifdef KHDAYS_SWITCH
@@ -788,6 +804,11 @@ static void wait_for_interrupt(int (*stop)(void))
             return;
         }
         if (stop != NULL && stop()) {
+#ifdef KHDAYS_SWITCH
+            if (!profile) { /* not in the `wait:' line's sum, which counts the halts alone */
+                waits_span_halt(khdays_clock_cycles() - enter, KHDAYS_WAITS_THREAD);
+            }
+#endif
             waits_span_close(); /* not `wait:' waiting: the waited above counts only the halts */
 #ifdef KHDAYS_SWITCH
             ran_from = khdays_clock_cycles();

@@ -1466,7 +1466,8 @@ static int mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32
     what.tex = replacement >= 0 ? tex : 0;
     what.flags = KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED | (g.layer ? KHDAYS_G3D_LAYER : 0);
     what.replacement = replacement;
-    what.translucent = khdays_g3d_mod_translucent(attr, translucent_);
+    /* its kind kept (g3d.h KHDAYS_G3D_TRANSLUCENT_*); translucent by its attributes alone: 1 */
+    what.translucent = translucent_ != 0 ? translucent_ : khdays_g3d_mod_translucent(attr, 0);
     what.first = row; /* the skin output's rows, not the list's verts */
     what.count = 3 * triangles; /* a run: its triangles' rows lie one after another (3 a triangle) */
     /* the Y sort keys travel with the record: khdays_g3d_mod_skinned_keys' for a translucent one (its

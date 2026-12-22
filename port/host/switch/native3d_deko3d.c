@@ -792,6 +792,7 @@ static int said_not; /* the not-opaque replacements logged */
 static int rescans;  /* changed replacements looked at again, one forgotten every other frame (a blinking face goes on all session) */
 int khdays_native3d_nx_skin_once;
 int khdays_native3d_nx_skin_runs;
+int khdays_native3d_nx_faint; /* the last picture's polygons without their (empty) opaque draw */
 int khdays_native3d_nx_whole; /* hd_3d_whole: the last picture's solid polygons tested before shading */
 int khdays_native3d_nx_once;  /* the last picture's polygons drawn once by it (raster3d_deko3d.c's line) */
 int khdays_native3d_nx_sorted; /* gpu_front_to_back: the last picture's draws the sort moved to a nearer place */
@@ -1009,7 +1010,9 @@ static int blend_layer(const KhdaysG3dList *list, const KhdaysG3dPolygon *p, uin
 #define RUN_ONCE 0x40000000
 /* and one with no clear pixel either (hd_3d_whole): its opaque draw is KEY_WHOLE's */
 #define RUN_WHOLE 0x20000000
-#define RUN_FLAGS (RUN_ONCE | RUN_WHOLE)
+/* and one no pixel of which is whole: no opaque draw (khdays_native3d_faint_skin) */
+#define RUN_FAINT 0x10000000
+#define RUN_FLAGS (RUN_ONCE | RUN_WHOLE | RUN_FAINT)
 static int whole_now;       /* hd_3d_whole this picture */
 static int hw_now;          /* hd_hw_tex this picture: KEY_HD polygons with an image keyed KEY_HW (frame->hw_tex) */
 extern void khdays_onescreen_switch_diag(int out[16]); /* onescreen_switch.c: the last composition's choices */
@@ -1027,6 +1030,10 @@ static int flush_run(const KhdaysG3dList *list)
             ++khdays_native3d_nx_skin_runs;
             khdays_native3d_nx_skin_once += (run[k] & RUN_ONCE) != 0;
         }
+        if (run[k] & RUN_FAINT) {
+            ++khdays_native3d_nx_faint;
+            continue;
+        }
         if (!add_polygon(list, &list->polys[index], index, PIXELS_OPAQUE,
                          run_opaque_key | ((run[k] & RUN_WHOLE) ? KEY_WHOLE : 0), run_opaque_reference, 0)) {
             return fail_here(__LINE__);
@@ -1037,7 +1044,8 @@ static int flush_run(const KhdaysG3dList *list)
             ++khdays_native3d_nx_once;
             continue;
         }
-        if (!add_polygon(list, &list->polys[run[k]], run[k], PIXELS_TRANSLUCENT, run_translucent_key,
+        const int index = run[k] & ~RUN_FLAGS;
+        if (!add_polygon(list, &list->polys[index], index, PIXELS_TRANSLUCENT, run_translucent_key,
                          run_translucent_reference, 0)) {
             return fail_here(__LINE__);
         }
@@ -1360,6 +1368,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
     khdays_native3d_nx_runs = 0;
     khdays_native3d_nx_skin_once = 0;
     khdays_native3d_nx_skin_runs = 0;
+    khdays_native3d_nx_faint = 0;
     khdays_native3d_nx_sorted = 0;
     /* the ds slots' words a polygon each (native3d_hd.hlsl reads them by the polygon's index): room for
      * every polygon, the ones past `count`'s split included (a KHDAYS_G3D_SKINNED one draws natively
@@ -1487,14 +1496,17 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
              * triangle's are the kernel's, so hd_3d_once_skin judges it by what its rows' alpha and its
              * texture are known to be at load (native3d_once.h's gate), or it is drawn as with the levers
              * off (both passes) */
-            int once = 0;
+            int once = 0, faint = 0;
             if (list->npolys > KHDAYS_NX_LEVER_POLYS) {
                 if (skinned) {
                     if (once_skin_now) {
-                        once = khdays_native3d_once_skin(alpha == 31u, p->translucent, textured,
+                        /* its corners all whole: only its picture's texels can be part way (g3d.h's kinds) */
+                        const int part = p->translucent == KHDAYS_G3D_TRANSLUCENT_WHOLE ? 0 : p->translucent;
+                        faint = khdays_native3d_faint_skin(p->translucent);
+                        once = khdays_native3d_once_skin(alpha == 31u, part, textured,
                                                          p->replacement >= 0 && opaque_replacement(p->replacement));
-                        if (!once) {
-                            ++khdays_native3d_nx_why[p->translucent ? NX_WHY_SKIN_TRANSLUCENT : NX_WHY_REPLACEMENT];
+                        if (!once && !faint) {
+                            ++khdays_native3d_nx_why[part ? NX_WHY_SKIN_TRANSLUCENT : NX_WHY_REPLACEMENT];
                         }
                     }
                 } else if (khdays_switch_settings()->hd_3d_once) {
@@ -1507,7 +1519,7 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
             /* solid at every pixel: drawn once, its picture without a clear texel (not a cut-out) */
             const int whole = once && whole_now && lean == KEY_HD && !blends && whole_replacement(p->replacement);
             khdays_native3d_nx_whole += whole;
-            if (!add_to_run(list, once ? i | RUN_ONCE | (whole ? RUN_WHOLE : 0) : i, opaque_key | (n3.lean ? KEY_SOLID : 0), opaque_reference, second_key,
+            if (!add_to_run(list, once ? i | RUN_ONCE | (whole ? RUN_WHOLE : 0) : faint ? i | RUN_FAINT : i, opaque_key | (n3.lean ? KEY_SOLID : 0), opaque_reference, second_key,
                             (uint8_t)(0x40u | id))) {
                 return fail_here(__LINE__);
             }

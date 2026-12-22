@@ -34,6 +34,8 @@ typedef enum KhdaysWaitCause {
     KHDAYS_WAITS_TASK,       /* a cloth task on the tasks' worker (split.c's wait) */
     KHDAYS_WAITS_SKIN,       /* the GPU skinning's lock (skin_deko3d.c's spin) */
     KHDAYS_WAITS_MOVIE,      /* the HD movie's open, its decoder thread (movie_hd_switch.c) */
+    KHDAYS_WAITS_HOST,       /* the finished picture handed to the window's thread (khdays_host_frame) */
+    KHDAYS_WAITS_THREAD,     /* another thread's work, that thread ending the wait (khdays_runtime_wait_or) */
     KHDAYS_WAITS_OTHER,      /* the unexplained remainder: kept last, printed without a count */
     KHDAYS_WAITS_COUNT
 } KhdaysWaitCause;

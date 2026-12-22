@@ -22,6 +22,17 @@
 #ifndef KHDAYS_NATIVE3D_ONCE_H
 #define KHDAYS_NATIVE3D_ONCE_H
 
+/* Whether a two-pass polygon's first, opaque draw is sure to draw nothing: its corners' alpha all under whole
+ * (`kind` KHDAYS_G3D_TRANSLUCENT_FAINT, g3d.h), so no pixel's reaches 31 whatever its texture. */
+static inline int khdays_native3d_faint_skin(int kind)
+{
+#ifdef KHDAYS_FAINT_SABOTAGE
+    return kind != 0; /* the host test's: a mixed triangle's whole pixels lost */
+#else
+    return kind == 2;
+#endif
+}
+
 #ifdef KHDAYS_ONCE_SKIN_SABOTAGE
 /* the host test's sabotages (tools/tests/native3d_once_test.c, native3d_once_test.sh): each must be caught.
  * 1 trusts every polygon the run feeds it, only looking at its own alpha; 2 skips the texture (a texel

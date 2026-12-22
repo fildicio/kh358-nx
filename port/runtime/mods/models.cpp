@@ -1921,8 +1921,17 @@ void draw(Model &m)
                         continue;
                     }
                 }
+                // which of a translucent triangle's two draws can show a pixel (g3d.h): its corners' alpha as the
+                // kernel writes it (a blended mesh's colours; any other's 1)
+                const int kind =
+                    !translucent ? 0
+                    : mesh.vertex_alpha == VertexAlpha::blended
+                        ? khdays_g3d_translucent_kind(mesh.vertices[mesh.indices[t]].color[3],
+                                                      mesh.vertices[mesh.indices[t + 1]].color[3],
+                                                      mesh.vertices[mesh.indices[t + 2]].color[3])
+                        : KHDAYS_G3D_TRANSLUCENT_WHOLE;
                 const int rec = khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
-                                                       picture.replacement, translucent ? 1 : 0, ymin, ymax);
+                                                       picture.replacement, kind, ymin, ymax);
                 if (rec < 0)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)
                 drawn += rec > 0 ? 1u : 0u;

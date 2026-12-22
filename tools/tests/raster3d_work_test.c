@@ -64,8 +64,88 @@ static double check(const char *name, int columns, int scale)
     return (double)(w.gx * w.gy) / (double)(groups_x * groups_y);
 }
 
+/* khdays_raster3d_boxes: every group of every tile with work in exactly one box, no group of an empty tile in any
+ * (unless the one box stands in for too many); returns the groups dispatched */
+static uint32_t check_boxes(const char *name, int columns, int scale)
+{
+    static uint8_t seen[1024 * 512];
+    const int tiles_x = (columns + TILE - 1) / TILE;
+    const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
+    const uint32_t groups_y = ((uint32_t)(TILES_Y * TILE * scale) + 7u) / 8u;
+    KhdaysRaster3dWork box[KHDAYS_WORK_BOXES];
+    const int n = khdays_raster3d_boxes(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y, box);
+    int bad = 0;
+    uint32_t sum = 0;
+    memset(seen, 0, sizeof(seen));
+    for (int k = 0; k < n; ++k) {
+        bad += box[k].gx0 + box[k].gx > groups_x || box[k].gy0 + box[k].gy > groups_y;
+        for (uint32_t y = box[k].gy0; y < box[k].gy0 + box[k].gy && y < groups_y; ++y) {
+            for (uint32_t x = box[k].gx0; x < box[k].gx0 + box[k].gx && x < groups_x; ++x) {
+                ++seen[y * groups_x + x];
+                ++sum;
+            }
+        }
+    }
+    for (uint32_t y = 0; y < groups_y; ++y) {
+        for (uint32_t x = 0; x < groups_x; ++x) {
+            uint32_t tx = x * 8u / (uint32_t)(TILE * scale), ty = y * 8u / (uint32_t)(TILE * scale);
+            tx = tx < (uint32_t)tiles_x ? tx : (uint32_t)tiles_x - 1u;
+            ty = ty < TILES_Y ? ty : TILES_Y - 1u;
+            const int want = count[ty * (uint32_t)tiles_x + tx] != 0;
+            bad += n > 1 ? seen[y * groups_x + x] != want : seen[y * groups_x + x] > 1 || seen[y * groups_x + x] < want;
+        }
+    }
+    if (bad) {
+        printf("FAIL boxes, %s (scale %d, %d columns): %d groups missed, drawn twice or for nothing\n", name, scale,
+               columns, bad);
+        ++failures;
+    }
+    return sum;
+}
+
+static void boxes(void)
+{
+    uint32_t rng = 7u;
+    for (int scale = 1; scale <= 4; ++scale) {
+        const int widths[] = {256, 342, 260};
+        for (int k = 0; k < 3; ++k) {
+            const int columns = widths[k], tiles_x = (columns + TILE - 1) / TILE;
+            memset(count, 0, sizeof(count));
+            check_boxes("no work", columns, scale);
+            mark(tiles_x, 2, 5, 3, 6);
+            mark(tiles_x, 26, 29, 15, 18);
+            const uint32_t two = check_boxes("two marks far apart", columns, scale);
+            const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u;
+            const KhdaysRaster3dWork one = khdays_raster3d_work(count, tiles_x, TILES_Y, TILE, scale, groups_x,
+                                                                (uint32_t)(TILES_Y * scale));
+            if (two * 10u > one.gx * one.gy) {
+                printf("FAIL boxes: two marks far apart still dispatch %u of %u groups\n", two, one.gx * one.gy);
+                ++failures;
+            }
+            memset(count, 0, sizeof(count));
+            mark(tiles_x, 0, tiles_x - 1, 0, TILES_Y - 1);
+            check_boxes("the whole screen", columns, scale);
+            for (int t = 0; t < tiles_x * TILES_Y; ++t) {
+                count[t] = (uint32_t)((t % tiles_x + t / tiles_x) & 1);
+            }
+            check_boxes("a chessboard (too many boxes)", columns, scale);
+            for (int round = 0; round < 300; ++round) {
+                memset(count, 0, sizeof(count));
+                for (int m = 0; m < 1 + round % 5; ++m) {
+                    rng = rng * 1664525u + 1013904223u;
+                    const int x = (int)(rng >> 8) % tiles_x, y = (int)(rng >> 16) % TILES_Y;
+                    const int w = (int)(rng >> 24) % 7, h = (int)(rng >> 27) % 7;
+                    mark(tiles_x, x, x + w < tiles_x ? x + w : tiles_x - 1, y, y + h < TILES_Y ? y + h : TILES_Y - 1);
+                }
+                check_boxes("random marks", columns, scale);
+            }
+        }
+    }
+}
+
 int main(void)
 {
+    boxes();
     for (int scale = 1; scale <= 4; ++scale) {
         const int widths[] = {256, 342, 260};
         for (int k = 0; k < 3; ++k) {

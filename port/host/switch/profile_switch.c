@@ -298,6 +298,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
     1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* near_clip: opaque room pieces whole on the GPU, clipped by the hardware */
+    2,   /* depth_prepass: ab -- the solid rooms' depth first, on and off by turns (the test) */
     1,   /* boot_first: the sound bank read before the game starts */
     1,   /* room_layers: solid floor layers drawn over the floor they lie on */
     1,   /* room_static: the rooms' lighting kept on the GPU */
@@ -545,6 +546,7 @@ static const char settings_default_file[] =
     "skin_carry = on        # on: GPU work the window skipped with a frame is run with the next frame (the room no longer blank for a frame: the green flash before a cutscene); off: as before\n"
     "skin_noblank = on      # on (with skin_carry): the CPU no longer blanks every GPU room piece's output first (a big cost in KH2 rooms); off: blanked as before -- turn off if pieces show garbage for a frame\n"
     "near_clip = on         # on: KH2 room floors near the camera drawn wholly by the GPU, which clips them itself (much less CPU work in mod rooms); off: the CPU clips them triangle by triangle as before -- turn off if a floor near the camera tears or vanishes\n"
+    "depth_prepass = ab     # on: the rooms' solid shapes' depth drawn first, each pixel then shaded once (same picture); ab: on and off by turns (to measure); off: as before\n"
     "boot_first = on        # on: the sound bank read in one go before the game starts (title in a few seconds, not ~18); off: as before\n"
     "room_layers = on       # on: a room's floor pieces lying on other floor pieces drawn on top every frame (no flashing floor); off: as before\n"
     "room_static = on       # on: the rooms' lighting worked out once and kept on the GPU (the GPU's room pass a few ms lighter); off: worked out every frame, as before\n"
@@ -1528,6 +1530,12 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.skin_noblank);
     } else if (strcasecmp(key, "near_clip") == 0) {
         read_switch(key, value, &settings.near_clip);
+    } else if (strcasecmp(key, "depth_prepass") == 0) {
+        if (strcasecmp(value, "ab") == 0) {
+            settings.depth_prepass = 2;
+        } else {
+            read_switch(key, value, &settings.depth_prepass);
+        }
     } else if (strcasecmp(key, "boot_first") == 0) {
         read_switch(key, value, &settings.boot_first);
     } else if (strcasecmp(key, "room_layers") == 0) {

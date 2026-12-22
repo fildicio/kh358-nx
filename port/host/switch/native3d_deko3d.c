@@ -60,6 +60,7 @@
 #include "native3d_hd_hw_frag_dksh.h"
 #include "native3d_hd_hw_early_frag_dksh.h"
 #include "native3d_hd_hw_whole_early_frag_dksh.h"
+#include "native3d_depth_only_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
 #include "native3d_ds_slim_frag_dksh.h"
@@ -121,6 +122,9 @@ typedef struct Params {
 #define LAYER_UNITS 64.0f
 #define LAYER_SLOPE 2.0f
 unsigned khdays_native3d_nx_layers;
+extern int khdays_switch_ab_turn(void); /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
+/* depth_prepass's window: the solid draws pre-passed, the frames it ran in, of the frames recorded */
+static unsigned n3_prepassed, n3_prepass_frames, n3_prepass_window;
 
 static const DkImageFormat formats[TARGETS] = {DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
                                                DkImageFormat_RGBA8_Unorm, DkImageFormat_RGBA8_Unorm,
@@ -150,6 +154,8 @@ static struct {
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
     DkShader hd_hw_vs, hd_hw_ps, hd_hw_early_ps; /* hd_hw_tex: native3d_hd_hw(_early), after every other */
+    DkShader depth_only_ps; /* depth_prepass: native3d_depth_only (depth_only_ok 0: no pre-pass) */
+    int depth_only_ok;
     DkShader hd_hw_whole_ps; /* hd_3d_whole: native3d_hd_hw_whole_early; hw_whole_ok 0: hd_hw_early_ps in its place */
     int hw_whole_ok;
     int hd_hw_ok;
@@ -265,8 +271,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
                                 native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
-                                native3d_hd_hw_whole_early_frag_dksh_size +
-                                38u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_hd_hw_whole_early_frag_dksh_size + native3d_depth_only_frag_dksh_size +
+                                39u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -361,6 +367,8 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                         &n3.hd_hw_early_ps, &code_at);
     n3.hw_whole_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_whole_early_frag_dksh,
                                            native3d_hd_hw_whole_early_frag_dksh_size, &n3.hd_hw_whole_ps, &code_at);
+    n3.depth_only_ok = khdays_nx_load_shader(n3.code, native3d_depth_only_frag_dksh, native3d_depth_only_frag_dksh_size,
+                                             &n3.depth_only_ps, &code_at);
     n3.pack_lean_ok = khdays_nx_load_shader(n3.code, native3d_pack_lean_comp_dksh, native3d_pack_lean_comp_dksh_size,
                                             &n3.pack_lean, &code_at);
     /* the six targets, drawn into and read by the pack, and the depth and stencil */
@@ -1783,6 +1791,24 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     }
 }
 
+/* depth_prepass: a draw whose depth the pre-pass writes -- a solid HD polygon (SHADERS_HD_HW_WHOLE: every pixel drawn,
+ * no discard), the nearer-wins test, depth written, no nudge, and a stencil that never refuses a pixel (the
+ * opaque rule: always, replace) -- so where it would have drawn, its depth is the pre-pass's */
+static int prepass_draw(const State *s)
+{
+    return s->shaders == SHADERS_HD_HW_WHOLE && s->bias == 0 && s->depth.depthWriteEnable &&
+           s->depth.depthCompareOp == DkCompareOp_Less &&
+           (!s->depth.stencilTestEnable || (s->depth.stencilFrontCompareOp == DkCompareOp_Always &&
+                                            s->depth.stencilBackCompareOp == DkCompareOp_Always));
+}
+
+/* depth_prepass's turn: 0 off, 1 on, 2 (ab) on in the A/B lever's "on" turns */
+static int prepass_on(void)
+{
+    const int v = khdays_switch_settings()->depth_prepass;
+    return v == 2 ? khdays_switch_ab_turn() != 0 : v != 0;
+}
+
 void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame, const DkBufExtents buffers[4],
                                uint32_t targets, uint32_t out_color, uint32_t out_attr)
 {
@@ -2005,6 +2031,67 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         ++occl.frame_no;
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, dkMemBlockGetGpuAddr(occl.block) + 16u * OCCL_AT_START);
     }
+    /* depth_prepass: the solid HD polygons' depth first (no colour, no texture), then the picture's pass shades a
+     * pixel of theirs only where it ends nearest -- a room merged into ~109 draws cannot be sorted nearest-first
+     * inside them, and every hidden layer was shaded and textured. The same picture: their colour pass tests LEQUAL
+     * against their own depth (the same vertex shader: the same depth to the bit); any other draw sees the solid
+     * depth early, where it would have been painted over by it anyway */
+    const int prepass = n3.depth_only_ok && n3.split != 1 && n3.split != 5 && !probe.on && prepass_on();
+    unsigned prepassed = 0;
+    if (prepass) {
+        State p;
+        int key = 0x7fffffff, ok = 0, bound = 0;
+        for (int i = 0; i < draw_count; ++i) {
+            const Draw *d = &draws[i];
+            if (d->key < 0)
+                continue;
+            if (d->key != key) {
+                state_for(d->key, n3.outputs, &p);
+                key = d->key;
+                ok = prepass_draw(&p);
+            }
+            if (!ok)
+                continue;
+            if (!bound) {
+                const DkShader *depth_shaders[2] = {&n3.hd_hw_vs, &n3.depth_only_ps};
+                DkDepthStencilState depth = p.depth;
+                DkColorWriteState none;
+                dkColorWriteStateDefaults(&none);
+                for (int t = 0; t < TARGETS; ++t)
+                    dkColorWriteStateSetMask(&none, (uint32_t)t, 0);
+                depth.stencilTestEnable = false;
+                dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, depth_shaders, 2);
+                bind_rasterizer(cmd, 0);
+                dkCmdBufBindDepthStencilState(cmd, &depth);
+                dkCmdBufBindColorWriteState(cmd, &none);
+                bound = 1;
+            }
+            if ((int)d->skinned != skinned_bound) {
+                DkBufExtents rows = buffers[1];
+                if (d->skinned)
+                    khdays_skin_nx_arena(&rows.addr, &rows.size);
+                dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 1, &rows, 1);
+                dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 1, &rows, 1);
+                skinned_bound = d->skinned != 0;
+            }
+            dkCmdBufDraw(cmd, DkPrimitive_Triangles, d->count, 1, d->first, 0);
+            ++prepassed;
+        }
+        if (bound) {
+            was = NULL; /* the picture's pass binds every state again */
+            bound_key = 0x7fffffff;
+            reference = -1;
+        }
+    }
+    n3_prepassed += prepassed;
+    n3_prepass_frames += prepass != 0;
+    if (++n3_prepass_window >= 300u) {
+        if (khdays_switch_settings()->depth_prepass != 0)
+            log_present("depth_prepass: on in %u of 300 frames, %u solid HD draws a frame's depth first (ab turn %d)",
+                        n3_prepass_frames, n3_prepass_frames ? n3_prepassed / n3_prepass_frames : 0u,
+                        khdays_switch_ab_turn());
+        n3_prepassed = n3_prepass_frames = n3_prepass_window = 0;
+    }
     for (int i = 0; i < draw_count; ++i) {
         const Draw *d = &draws[i];
         const int group = probe.on ? khdays_probe3d_group(d->key, d->skinned, d->mod) : 0;
@@ -2020,6 +2107,8 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         if (d->key != bound_key) {
             State *s = &states[was == &states[0] ? 1 : 0];
             state_for(d->key, n3.outputs, s);
+            if (prepassed > 0 && prepass_draw(s))
+                s->depth.depthCompareOp = DkCompareOp_Lequal; /* its own pre-passed depth passes */
             bind_state(cmd, s, was);
             was = s;
             bound_key = d->key;

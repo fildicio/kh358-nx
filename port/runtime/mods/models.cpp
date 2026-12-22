@@ -389,6 +389,7 @@ static bool gpu_safe_box(const Mesh &mesh, const std::vector<Mat> &skin, const M
 }
 
 extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: the log the SD keeps */
+extern "C" std::uint32_t khdays_display_3d_serial(void); /* runtime/display/display.c: greendiag */
 void khdays_models_log_maps(const char *why); /* defined after placed_models: the maps' sizes at a model load */
 
 // gpu_skinning's tally (gpu_skinning on or validate): why mesh draws stay on the CPU and what the
@@ -1546,7 +1547,8 @@ void draw(Model &m)
     // room's model -- Days fades its room in at a door and fades the parts between the camera and the player, but a
     // KH2 map is one model: the whole map went see-through (the uphill street; the room fading in over its sky).
     // KH2 fades none of its maps; the door's fade to black is the screen's own and stays
-    const uint32_t game_alpha = m.room ? 31u : (material.attr >> 16) & 31u;
+    const uint32_t game_alpha_raw = (material.attr >> 16) & 31u; // greendiag: the alpha the game asked for
+    const uint32_t game_alpha = m.room ? 31u : game_alpha_raw;
     // what lies wholly past a side of the view is left out (unless [video] culling is off): whole meshes by their
     // boxes, then triangles. The sides' margins are read even with culling off: the GPU skinning's safe box
     // (gpu_safe_box) is their half.
@@ -1557,6 +1559,7 @@ void draw(Model &m)
     const CullFrustum planes = cull_frustum(side_x, side_y);
     const CullFrustum *planes_on = cull && khdays_host_cull_frustum() != 0 ? &planes : nullptr;
     std::size_t left_out = 0;
+    unsigned green_sent = 0, green_refused = 0, green_sky = 0; // greendiag: this draw's GPU requests and sky meshes
     unsigned skipped_sprite = 0, skipped_hidden = 0, skipped_limit = 0; // absent_note's reasons (the mesh loop's skips)
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
@@ -1702,8 +1705,14 @@ void draw(Model &m)
             }
         }
         std::int32_t gpu_rows = 0, sent_rows = 0;
-        if (wants && !validate)
+        if (wants && !validate) {
             sent_rows = gpu_rows = send(nullptr);
+            if (gpu_rows > 0)
+                ++green_sent;
+            else
+                ++green_refused;
+        }
+        green_sky += mesh.sky != 0 ? 1u : 0u;
         khdays_phase_end(KHDAYS_PHASE_SK_SAFE, safe_at);
         if (gpu_rows > 0 && partial_wants) {
             /* the mesh split per triangle (khdays_g3d_mod_skinned_partial). The slim pass first: every
@@ -1965,6 +1974,20 @@ void draw(Model &m)
                    left_out, m.meshes.size());
     khdays_g3d_model_note(m.name.c_str(), static_cast<int>(m.meshes.size()), static_cast<int>(left_out),
                           khdays_g3d_pre_count() - polys_before);
+    // greendiag: a room's first draws, and any draw that left out most of it (the green field before a
+    // cutscene: only the sky seen), with what went to the GPU, what it refused and the game's alpha
+    if (m.room && khdays_log_on()) {
+        static unsigned green_lines;
+        const std::size_t skipped = left_out + skipped_sprite + skipped_hidden + skipped_limit;
+        if (green_lines < 400u && (m.draws < 4 || skipped * 10u >= m.meshes.size() * 9u)) {
+            ++green_lines;
+            khdays_log("greendiag: %s draw %d: %zu meshes, %zu left out past the view, %u hidden, %u limit, %u sky "
+                       "reached, GPU sent %u refused %u, %d records, game alpha %u, list serial %u",
+                       m.name.c_str(), m.draws, m.meshes.size(), left_out, skipped_hidden, skipped_limit, green_sky,
+                       green_sent, green_refused, khdays_g3d_pre_count() - polys_before, game_alpha_raw,
+                       khdays_display_3d_serial());
+        }
+    }
     absent_note(m.name.c_str(), static_cast<const void *>(&m), m.meshes.size(), skipped_sprite, skipped_hidden,
                 skipped_limit, left_out, game_alpha);
     khdays_g3d_set_clip_owner(0);

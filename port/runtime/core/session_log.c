@@ -6,6 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SWITCH__)
+#include <unistd.h> /* fsync */
+#endif
 #include <windows.h>
 
 static FILE *file;
@@ -82,10 +85,25 @@ static void write_queued(void)
 static DWORD WINAPI writer(LPVOID unused)
 {
     (void)unused;
+#if defined(__SWITCH__)
+    unsigned ticks = 0;
+#endif
     for (;;) {
         Sleep(200);
         AcquireSRWLockExclusive(&write_lock);
         write_queued();
+#if defined(__SWITCH__)
+        /* every 2 s the files' data and sizes made the card's own (fsync: the SD's file flush): a Switch put to
+         * sleep or switched off with the game open lost the logs' last minutes, which fflush alone leaves to
+         * the file system */
+        if (++ticks % 10u == 0u) {
+            if (file != NULL) {
+                fsync(fileno(file));
+            }
+            fflush(stderr);
+            fsync(fileno(stderr));
+        }
+#endif
         ReleaseSRWLockExclusive(&write_lock);
     }
     return 0;

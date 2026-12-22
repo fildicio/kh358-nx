@@ -632,6 +632,23 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         }
     }
     if (b == NULL) {
+        /* greendiag: a picture whose requests' batch is not here (its skinned rows stay blank: only the CPU's
+         * polygons, a room's sky among them, are seen) */
+        static unsigned said;
+        int any = 0;
+        for (i = 0; i < SKIN_BATCHES; ++i) {
+            any |= skin.batches[i].count > 0;
+        }
+        if (any && said < 200u) {
+            ++said;
+            log_present("greendiag: picture serial %u found no skin batch (batches: %u/%u %u/%u %u/%u %u/%u %u/%u "
+                        "%u/%u %u/%u %u/%u serial/count, building %d)",
+                        serial, skin.batches[0].serial, skin.batches[0].count, skin.batches[1].serial,
+                        skin.batches[1].count, skin.batches[2].serial, skin.batches[2].count, skin.batches[3].serial,
+                        skin.batches[3].count, skin.batches[4].serial, skin.batches[4].count, skin.batches[5].serial,
+                        skin.batches[5].count, skin.batches[6].serial, skin.batches[6].count, skin.batches[7].serial,
+                        skin.batches[7].count, skin.building != NULL ? (int)(skin.building - skin.batches) : -1);
+        }
         unlock();
         return;
     }

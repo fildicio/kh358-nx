@@ -2136,11 +2136,14 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
 #undef HD_SPLIT
     hd_ms += seconds_now() - at;
     if (++hd_frames % 300 == 0) {
+        static uint64_t filled_said;
+        const uint64_t filled_now = khdays_hd_nx_filled_bytes();
         log_present("hd: the window thread's split (ms each): GPU idle wait %.1f, sequences %.1f, HD pictures "
                     "upload %.1f (%.2f MB), 2D submit %.1f, 3D submit %.1f, picture %.1f, present %.1f",
                     hd_split_ms[0] / 0.3, hd_split_ms[1] / 0.3, hd_split_ms[2] / 0.3,
-                    (double)khdays_hd_nx_filled_bytes() / 300.0 / 1048576.0, hd_split_ms[3] / 0.3,
+                    (double)(filled_now - filled_said) / 300.0 / 1048576.0, hd_split_ms[3] / 0.3,
                     hd_split_ms[4] / 0.3, hd_split_ms[5] / 0.3, hd_split_ms[6] / 0.3);
+        filled_said = filled_now;
         log_present("hd: and before it: 2D and 3D settle wait %.1f (the 2D %.1f, the 3D %.1f), prepare %.1f "
                     "(hd_pipeline %s); the whole frame %.1f",
                     hd_split_ms[7] / 0.3, hd_wait_2d_ms / 0.3, hd_wait_3d_ms / 0.3, hd_split_ms[8] / 0.3,

@@ -58,7 +58,7 @@ static struct {
     uint32_t now;   /* the frame, for the on-demand pictures drawn in it */
     uint32_t changes; /* anything placed, refilled or moved: a reused 2D's images may differ */
     uint32_t layout;  /* only placed or moved (no refill): with each image's fills, a 2D's precise test */
-    uint64_t filled;  /* bytes written into the block since the last khdays_hd_nx_filled_bytes */
+    uint64_t filled;  /* bytes written into the block, all told */
     int full_said, table_said;
 } hd;
 
@@ -371,6 +371,54 @@ static void refills_log(void)
 
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
+static void fill(uint32_t id, const KhdaysTextureReplacement *r);
+
+/* A changing picture written again at the place it holds: only the rows the game's thread wrote since its last
+ * upload (a blink moves some of a 1024x1024 face's: whole, it was 4 MB hashed and copied, twice a blink), and
+ * nothing at all, nor a wait for the picture still drawing, when its texels are the ones on the card. */
+static void refill(uint32_t id, const KhdaysTextureReplacement *r)
+{
+    const uint32_t w = (uint32_t)r->width, h = (uint32_t)r->height;
+    int from = 0, to = 0, same = 0;
+    if (fmts[id] == 2 || fmts[id] >= 8 || halved[id] || slots_of(id, r) != w * h || summary_words(id, r) != 0u) {
+        fill(id, r); /* packed, blocks, or with copies or a summary made from the whole: whole */
+        return;
+    }
+    khdays_textures_read_begin((int)id);
+    if (r->rgba == NULL) {
+        khdays_textures_read_end((int)id);
+        fill(id, r);
+        return;
+    }
+    versions[id] = khdays_textures_version((int)id);
+    khdays_textures_take_rows((int)id, &from, &to);
+    from = from < 0 ? 0 : from;
+    to = to > (int)h ? (int)h : to;
+    if (from >= to) {
+        same = 1;
+    } else if (from == 0 && to == (int)h) {
+        const uint64_t sum = rf_hash_of(r->rgba, (size_t)w * h * 4u);
+        same = rf_hash[id] == sum;
+        rf_hash[id] = sum;
+    } else {
+        rf_hash[id] = 0u; /* the card's texels no longer the hashed ones */
+    }
+    ++rf_total;
+    ++rf_count[id];
+    if (same) {
+        ++rf_same[id];
+        ++rf_total_same;
+    } else {
+        const size_t at = (size_t)from * w, n = (size_t)(to - from) * w;
+        khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
+        memcpy(table() + TABLE * 4u + places[id] + at, r->rgba + at, n * 4u);
+        hd.filled += (uint64_t)n * 4u;
+        ++hd.changes;
+        ++fills[id];
+    }
+    khdays_textures_read_end((int)id);
+}
+
 static void fill(uint32_t id, const KhdaysTextureReplacement *r)
 {
     uint8_t *out = (uint8_t *)(table() + TABLE * 4u + places[id]);
@@ -385,6 +433,10 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     ++rf_total;
     khdays_textures_read_begin((int)id);
     versions[id] = khdays_textures_version((int)id);
+    if (versions[id] != 0u) {
+        int from, to;
+        khdays_textures_take_rows((int)id, &from, &to); /* written whole here */
+    }
     if (r->rgba == NULL) { /* hd_tex_ram_mb: freed and its file gone since (lost): drawn clear, never garbage */
         memset(out, 0, (size_t)words_of(id, r) * 4u);
         if (empty_on()) {
@@ -943,7 +995,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
         if (places[id] != NOWHERE) {
             const uint32_t version = khdays_textures_version((int)id);
             if (version != 0 && version != versions[id]) {
-                fill(id, khdays_textures_replacement((int)id));
+                refill(id, khdays_textures_replacement((int)id));
             }
         }
     }
@@ -1011,9 +1063,7 @@ DkMemBlock khdays_hd_nx_block(void)
 
 uint64_t khdays_hd_nx_filled_bytes(void)
 {
-    const uint64_t n = hd.filled;
-    hd.filled = 0;
-    return n;
+    return hd.filled; /* a running total: each log line keeps its own last one (two readers took it from each other) */
 }
 
 uint32_t khdays_hd_nx_changes(void)

@@ -198,6 +198,9 @@ static struct {
                                  * sticks (quads_yield's 300 pictures). Restarted at every window
                                  * (khdays_onescreen_nx_quads_log): the decision is per scene/window, never
                                  * frame-by-frame */
+    uint32_t quads_wait;        /* the last yield's length: doubled at each lost probe, 300 to 4800 */
+    uint32_t quads_kept_slow;   /* pictures in a row the kept way was slower than quads_lost_ms */
+    double quads_lost_ms;       /* the quads' mean at the probe they lost */
     uint64_t quads_probe_ticks; /* the quads pictures' GPU ticks since the last verdict ... */
     uint32_t quads_probe_pics;  /* ... and how many (the verdict every 60) */
     uint64_t quads_ms_ticks[2]; /* every picture's GPU ticks, by the way it drew (the pic_quads line's pair) */
@@ -630,6 +633,15 @@ int khdays_onescreen_nx_idle(void)
         if (!nx.quads_last) { /* a quads picture is no overlay picture: its time is the pic_quads line's */
             nx.po.ticks[nx.ov_last_on] += stamp[3] - stamp[1]; /* pic_overlay: the window it ran in */
             ++nx.po.timed[nx.ov_last_on];
+            if (nx.quads_yield != 0u) { /* the scene changed: 30 pictures in a row slower than the quads were */
+                const double kept = (double)(stamp[3] - stamp[1]) / GPU_TICKS_PER_MS;
+                nx.quads_kept_slow = kept > nx.quads_lost_ms ? nx.quads_kept_slow + 1u : 0u;
+                if (nx.quads_kept_slow >= 30u) {
+                    nx.quads_yield = 0u;
+                    nx.quads_wait = 0u;
+                    nx.quads_kept_slow = 0u;
+                }
+            }
         } else if (khdays_switch_settings()->pic_quads == 1 && khdays_switch_settings()->pic_overlay != 0) {
             /* pic_quads = on beside pic_overlay: the overlay's replay (gameplay picture 9.4 -> 2.6 ms measured)
              * must not be given away. Every 60 quads pictures their mean is held against the overlay's own
@@ -647,8 +659,16 @@ int khdays_onescreen_nx_idle(void)
                 nx.quads_streak = ms > ref ? (nx.quads_streak < 0 ? nx.quads_streak - 1 : -1)
                                            : (nx.quads_streak > 0 ? nx.quads_streak + 1 : 1);
                 if (nx.quads_streak <= -2) {
-                    nx.quads_yield = 300u;
+                    /* lost again: the next probe later (300, 600 ... 4800 pictures), not 120 slow pictures in each
+                     * 420; the wait ends early when the kept way slows (below) */
+                    nx.quads_wait = nx.quads_wait == 0u ? 300u : nx.quads_wait < 4800u ? nx.quads_wait * 2u : 4800u;
+                    nx.quads_yield = nx.quads_wait;
+                    nx.quads_lost_ms = ms;
+                    nx.quads_kept_slow = 0u;
                     nx.quads_streak = 0;
+                }
+                if (nx.quads_streak > 0) {
+                    nx.quads_wait = 0u; /* the quads won: a later loss starts from the short wait */
                 }
                 nx.quads_probe_ticks = 0u;
                 nx.quads_probe_pics = 0u;

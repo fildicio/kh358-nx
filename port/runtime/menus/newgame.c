@@ -22,6 +22,8 @@ extern int GetLanguage(void);
 extern int PlaySound(int bank, int sound);
 extern void Ov000_WaitSubMenuResult(void);
 extern void Ov000_TickBootFadeTransition(void);
+extern void Ov000_BootFadeAndSubScreenSetup(void);
+extern void Ov000_TickBootTeardown(void);
 int khdays_overlay_loaded(int id); /* overlays.c */
 int khdays_language_wanted(void);  /* language.c */
 extern u16 khdays_input_delivered; /* input.c: the buttons after every port menu, one frame behind */
@@ -32,6 +34,7 @@ extern unsigned long long khdays_tick_now(void); /* hal/sdk_time.c: OS_GetTick's
 #define SCENE_OBJECT 0x0u
 #define SCENE_CURRENT 0x8u
 #define OBJECT_UPDATE 0x14u
+#define OBJECT_HEAP 0x20u
 /* data_ov000_0205ac28, the context's pointer: the word after data_ov000_0205ac24 in ov000's
  * data (both ROM addresses: the DS symbols the port reads hold the first) */
 #define NEWGAME_CONTEXT (KHDAYS_DS_data_ov000_0205ac24 + 4u)
@@ -85,6 +88,26 @@ static khdays_function_pointer title_update(void)
         return NULL;
     }
     return khdays_function_lookup((KhdaysRef)rd32(object + OBJECT_UPDATE));
+}
+
+/* Continue pressed, its save list not there yet: how dark the title's picture is, 0 (not leaving) to 255.
+ * The step between (Ov000_BootFadeAndSubScreenSetup, its frames 0-16 at the title's context's first word) fades
+ * the lower screen only, then rewrites its backgrounds while they are shown: the picture goes black over those
+ * same frames and stays so until the list (Ov000_TickBootTeardown) has the screen. The game's thread. */
+int khdays_title_load_dark(void)
+{
+    enum { DARK_BY = 12 }; /* whole black before the 17th frame's rewrite, pictures shown late included */
+    const khdays_function_pointer update = title_update();
+    if (update == Ov000_TickBootTeardown) {
+        return 255;
+    }
+    if (update == Ov000_BootFadeAndSubScreenSetup) {
+        const u32 object = rd32(KHDAYS_DS_gSceneCtl + SCENE_OBJECT);
+        const u32 ctx = rd32(object + OBJECT_HEAP);
+        const u32 frame = khdays_game_ram(ctx) ? rd32(ctx) : DARK_BY;
+        return frame >= DARK_BY ? 255 : (int)(frame * 255u / DARK_BY);
+    }
+    return 0;
 }
 
 /* The new game's context, or 0 when its sub-scene is not on. */

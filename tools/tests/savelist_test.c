@@ -43,6 +43,8 @@
 #include "../../port/runtime/menus/savelist.h"
 #include "../../port/runtime/mods/installed.h"
 
+int khdays_title_load_dark(void) { return 0; } /* newgame.c's: Continue's fade to black */
+
 /* ---- The event log ----------------------------------------------------------------------------- */
 
 static char events[65536];

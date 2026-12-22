@@ -345,6 +345,7 @@ typedef struct Replacement {
     KhdaysTextureReplacement texture;
     char *name;
     volatile LONG version; /* for one that changes, its version; else 0 */
+    int dirty_from, dirty_to; /* its rows changed since khdays_textures_take_rows, [from, to); under `lock` */
     SRWLOCK lock;          /* for one that changes, guards its texels; for a `lockable` one, its texels' life */
     /* hd_tex_ram_mb: a texture read from a file (a mod's PNG or .kbc) can have its CPU texels freed once the GPU
      * has them and be read again from `src` when wanted. `lockable` is set when the entry is made (never later):
@@ -1605,8 +1606,31 @@ uint32_t *khdays_textures_change_begin(int id)
 
 void khdays_textures_change_end(int id)
 {
-    InterlockedIncrement(&entry(id)->version);
-    ReleaseSRWLockExclusive(&entry(id)->lock);
+    khdays_textures_change_end_rows(id, 0, entry(id)->texture.height);
+}
+
+void khdays_textures_change_end_rows(int id, int from, int to)
+{
+    Replacement *e = entry(id);
+    if (from < to) {
+        if (e->dirty_from >= e->dirty_to) {
+            e->dirty_from = from;
+            e->dirty_to = to;
+        } else { /* two changes between two uploads: the rows of both */
+            e->dirty_from = from < e->dirty_from ? from : e->dirty_from;
+            e->dirty_to = to > e->dirty_to ? to : e->dirty_to;
+        }
+    }
+    InterlockedIncrement(&e->version);
+    ReleaseSRWLockExclusive(&e->lock);
+}
+
+void khdays_textures_take_rows(int id, int *from, int *to)
+{
+    Replacement *e = entry(id);
+    *from = e->dirty_from;
+    *to = e->dirty_to;
+    e->dirty_from = e->dirty_to = 0;
 }
 
 uint32_t khdays_textures_version(int id)

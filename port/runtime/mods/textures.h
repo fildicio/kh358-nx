@@ -147,6 +147,11 @@ void khdays_textures_set_idle(int id, int idle);
 int khdays_textures_idle(int id);
 uint32_t *khdays_textures_change_begin(int id);
 void khdays_textures_change_end(int id);
+/* khdays_textures_change_end when only the rows [from, to) were written. */
+void khdays_textures_change_end_rows(int id, int from, int to);
+/* The rows written since the last take (none: from >= to), taken. Between khdays_textures_read_begin and _end of
+ * one that changes, by the one thread that uploads it. */
+void khdays_textures_take_rows(int id, int *from, int *to);
 uint32_t khdays_textures_version(int id);
 void khdays_textures_read_begin(int id);
 void khdays_textures_read_end(int id);

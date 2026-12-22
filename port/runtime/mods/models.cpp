@@ -625,12 +625,15 @@ void play_face(Model &m)
             changed = changed || (block->animation.texture == t.key && block->player->sprite() != block->shown);
         if (!changed)
             continue;
+        int rows_from = t.height, rows_to = 0; // the rows written: a blink's few, not the 1024 of its picture
         auto *texels = reinterpret_cast<std::uint8_t *>(khdays_textures_change_begin(t.replacement));
         for (const auto &block : m.face_blocks) {
             const auto &a = block->animation;
             if (a.texture != t.key)
                 continue;
             const int sprite = block->player->sprite();
+            rows_from = std::min(rows_from, std::max(0, static_cast<int>(a.y)));
+            rows_to = std::max(rows_to, std::min(static_cast<int>(t.height), static_cast<int>(a.y + a.height)));
             for (int y = std::max(0, -a.y); y < a.height && a.y + y < t.height; ++y)
                 for (int x = std::max(0, -a.x); x < a.width && a.x + x < t.width; ++x) {
                     const std::size_t at = 4 * (static_cast<std::size_t>(a.y + y) * static_cast<std::size_t>(t.width) +
@@ -646,7 +649,7 @@ void play_face(Model &m)
                     texels[at + 3] = t.alpha == 1 ? 255 : t.alpha == 2 ? (px[3] >= t.least ? 255 : 0) : px[3];
                 }
         }
-        khdays_textures_change_end(t.replacement);
+        khdays_textures_change_end_rows(t.replacement, rows_from, rows_to);
     }
     for (auto &block : m.face_blocks)
         block->shown = block->player->sprite();

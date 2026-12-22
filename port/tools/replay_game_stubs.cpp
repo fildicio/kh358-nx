@@ -446,6 +446,8 @@ uint32_t *khdays_textures_change_begin(int)
 
 void khdays_textures_change_end(int) {}
 
+void khdays_textures_change_end_rows(int, int, int) {}
+
 extern "C" const char *const khdays_hud_setting_keys[KHDAYS_OPT_COUNT] = {};
 
 int khdays_hud_setting(int)

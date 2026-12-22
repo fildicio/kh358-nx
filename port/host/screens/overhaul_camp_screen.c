@@ -4729,7 +4729,7 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             const int drew = khdays_savelist_title_load_page() && load_page_draw(renderer, &list, now);
             const int over = khdays_savelist_title_load_cover(drew);
             if (over == 2) {
-                const double LIST_FADE = 0.8; /* 22 Dec: 0.4 s was too quick */
+                const double LIST_FADE = 0.4; /* 22 Dec, the user: 0.8 s was too long, half of it */
                 if (list_fade_from < 0.0)
                     list_fade_from = now;
                 const double t = (now - list_fade_from) / LIST_FADE;
@@ -4742,6 +4742,15 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             return over == 1 ? load_cover_draw(renderer) : over == 2;
         }
         list_fade_from = -1.0; /* the list gone: the next one fades in again */
+        if (!got) {
+            const int dark = khdays_savelist_title_dark(); /* Continue pressed: to black before the list */
+            if (dark > 0) {
+                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+                SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)dark);
+                SDL_RenderFillRect(renderer, NULL);
+                return 1;
+            }
+        }
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
             /* the save screen without the port's list: the game's own (and its pieces) */
             khdays_camp_set_page_drawn(0);

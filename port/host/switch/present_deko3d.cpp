@@ -45,6 +45,7 @@ extern "C" int khdays_savelist_title_load_page(void);
 /* runtime/menus/savelist.c: that list in the picture being presented -- the page or, while the
  * page cannot draw, a black cover over the game's own DS list (title-load-flash2) */
 extern "C" int khdays_savelist_title_load_in_picture(void);
+extern "C" int khdays_savelist_title_dark(void);
 
 namespace {
 
@@ -883,7 +884,8 @@ void khdays_present_frame_side(const void *upper, const void *lower, int side)
          * cannot draw yet, the pass draws a black cover over the game's own DS list instead
          * (title-load-flash2): the pass runs for the cover too. */
         if (khdays_present_one_picture() &&
-            (khdays_savelist_title_load_page() || khdays_savelist_title_load_in_picture())) {
+            (khdays_savelist_title_load_page() || khdays_savelist_title_load_in_picture() ||
+             khdays_savelist_title_dark() > 0)) {
             khdays_screens_overlay(present.device, present.queue, present.cmdbuf,
                                    present.framebuffers[image], staging);
         }

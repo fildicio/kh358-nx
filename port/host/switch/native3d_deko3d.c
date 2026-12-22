@@ -1579,13 +1579,15 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
 }
 
 /* probe_cycle: once a run, armed by the first Twilight Town room on screen (models.cpp), gpu3d_probe times the 3D
- * in 300-frame turns -- 0 normal, 1 no pixels (tiny_viewport: the vertices and fixed costs alone), 2 no rooms
- * (skip_skinned: the room draws left out, the kernel still runs) -- three rounds after a settling turn, then the
- * probe off for good. Each turn starts a fresh timing window, so every gpu3d_probe line is one mode's. hd_hw_tex
- * stays on (raster3d_deko3d.c hw_tex_on): the times are the played textures' */
+ * in 300-frame turns -- 0 normal, 1 flat: every HD picture's handle read as 0, the shaders' plain white with no
+ * texture read, all else the same -- three rounds after a settling turn, then the probe off for good. (1222t's run
+ * said the pixels cost it all, 9.4 ms against 1.7 with none; this splits them into the textures' reads and the
+ * shader's own work.) Each turn starts a fresh timing window, so every gpu3d_probe line is one mode's. */
 static struct {
-    int armed, done;
+    int armed, done, flat;
     unsigned frames, turn;
+    DkMemBlock zeros; /* the handles' table, all 0 */
+    uint32_t zeros_size;
 } cycle;
 
 void khdays_native3d_nx_probe_cycle_arm(void)
@@ -1596,26 +1598,46 @@ void khdays_native3d_nx_probe_cycle_arm(void)
 
 static void probe_cycle_step(void)
 {
-    enum { TURN = 300, TURNS = 10 }; /* turn 0 settles (normal), turns 1-9: normal, no pixels, no rooms x3 */
+    enum { TURN = 300, TURNS = 7 }; /* turn 0 settles (normal), turns 1-6: normal, flat x3 */
     if (!cycle.armed || cycle.done)
         return;
     if (cycle.frames++ % TURN != 0u)
         return;
     if (cycle.turn >= TURNS) {
         khdays_switch_set_probe(0, 0, 0);
+        cycle.flat = 0;
         cycle.done = 1;
         log_present("probe_cycle: done -- the probe off, the picture as played");
         return;
     }
-    {
-        const int mode = cycle.turn == 0 ? 0 : (int)((cycle.turn - 1u) % 3u);
-        static const char *names[3] = {"normal", "no pixels (tiny_viewport)", "no rooms (skip_skinned)"};
-        khdays_switch_set_probe(1, mode == 1, mode == 2);
-        memset(&probe.window, 0, sizeof(probe.window)); /* the next line is this mode's alone */
-        probe.at = 0;
-        log_present("probe_cycle: turn %u of %d: %s", cycle.turn, TURNS - 1, names[mode]);
-    }
+    cycle.flat = cycle.turn != 0u && cycle.turn % 2u == 0u;
+    khdays_switch_set_probe(1, 0, 0);
+    memset(&probe.window, 0, sizeof(probe.window)); /* the next line is this mode's alone */
+    probe.at = 0;
+    log_present("probe_cycle: turn %u of %d: %s", cycle.turn, TURNS - 1,
+                cycle.flat ? "flat (no texture reads)" : "normal");
     ++cycle.turn;
+}
+
+/* The handles' table the draws read: hd_deko3d.c's, or in a flat turn one as large of zeros */
+static DkBufExtents cycle_handles(DkBufExtents handles)
+{
+    if (!cycle.flat || handles.size == 0u)
+        return handles;
+    if (cycle.zeros == NULL) {
+        const uint32_t size = ((uint32_t)handles.size + 0xfffu) & ~0xfffu;
+        cycle.zeros = khdays_nx_make_block(n3.device, size, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        if (cycle.zeros != NULL) {
+            memset(dkMemBlockGetCpuAddr(cycle.zeros), 0, size);
+            cycle.zeros_size = size;
+        }
+    }
+    if (cycle.zeros == NULL || cycle.zeros_size < handles.size) {
+        log_present("probe_cycle: no table of zeros: this flat turn is a normal one");
+        return handles;
+    }
+    handles.addr = dkMemBlockGetGpuAddr(cycle.zeros);
+    return handles;
 }
 
 int khdays_native3d_nx_prepare(const KhdaysG3dList *list, int count, int32_t hidden, int rest,
@@ -1934,7 +1956,7 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
     }
     if (hw_now) {
         /* hd_hw_tex: native3d_hd_hw.vert's handles (hd_deko3d.c's; its images' set bound by raster3d_deko3d.c) */
-        const DkBufExtents handles = khdays_hd_nx_image_handles();
+        const DkBufExtents handles = cycle_handles(khdays_hd_nx_image_handles());
         dkCmdBufBindStorageBuffers(cmd, DkStage_Vertex, 5, &handles, 1);
     }
     dkCmdBufBindStorageBuffers(cmd, DkStage_Fragment, 0, buffers, 4);

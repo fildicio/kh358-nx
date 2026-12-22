@@ -38,6 +38,6 @@ int main(int argc, char **argv)
     first = r->rgba;
     CHECK(khdays_textures_mend(id) == 1 && r->rgba == first); /* no file: not NULL, not a crash */
     CHECK(khdays_textures_mend(-1) == 0 && khdays_textures_mend(id + 1) == 0);
-    puts("mend ok");
-    return 0;
+    if (failures == 0) puts("mend ok");
+    return failures != 0;
 }

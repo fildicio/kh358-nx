@@ -555,6 +555,51 @@ static unsigned drawn_unplaced(uint32_t entries)
     return n;
 }
 
+/* A small compressed picture (an effect's) looked at again on the card a second after it was placed, one a frame: its
+ * blocks there against the file's (the Twilight Town portal's smog_d drew another thing's first 224 bytes, 22 Dec), and
+ * its image copied once more. Reading the uncached block costs, so only up to RECHECK_WORDS. */
+enum { RECHECK_WORDS = 6144, RECHECK_AFTER = 30 };
+static uint32_t recheck_at[TABLE];
+static unsigned mended, card_mended;
+static void recheck(uint32_t entries)
+{
+    static uint32_t copy[RECHECK_WORDS];
+    for (uint32_t id = 0; id < entries; ++id) {
+        if (recheck_at[id] == 0u || hd.now < recheck_at[id]) {
+            continue;
+        }
+        recheck_at[id] = 0u;
+        const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+        if (places[id] == NOWHERE || fmts[id] < 8 || r == NULL || khdays_textures_evicted((int)id)) {
+            continue;
+        }
+        const uint32_t n = words_of(id, r);
+        const int late = khdays_textures_mend((int)id); /* written over after its upload: the card's may be whole */
+        uint32_t bad = n;
+        memcpy(copy, table() + TABLE * 4u + places[id], (size_t)n * 4u);
+        khdays_textures_read_begin((int)id);
+        for (uint32_t k = 0; r->rgba != NULL && k < n; ++k) {
+            if (copy[k] != r->rgba[k]) {
+                bad = k;
+                break;
+            }
+        }
+        khdays_textures_read_end((int)id);
+        mended += late != 0;
+        if (bad < n) {
+            ++card_mended;
+            log_present("hd: MENDED on the card: %s, word %u of %u at %u: %08x %08x %08x %08x", khdays_textures_name((int)id),
+                        bad, n, places[id], copy[bad], bad + 1u < n ? copy[bad + 1u] : 0u,
+                        bad + 2u < n ? copy[bad + 2u] : 0u, bad + 3u < n ? copy[bad + 3u] : 0u);
+            fill(id, r);
+        } else {
+            ++fills[id]; /* the same texels: its image is copied from them once more */
+            ++hd.changes;
+        }
+        return;
+    }
+}
+
 static uint64_t place_wanted(uint32_t entries)
 {
     uint64_t left = 0;
@@ -612,6 +657,10 @@ static uint64_t place_wanted(uint32_t entries)
             spans[id] = n;
             evicted[id] = 0;
             ++hd.layout;
+            if (fmts[id] >= 8 && khdays_textures_mend((int)id)) {
+                ++mended; /* something wrote over its blocks since they were read: the file's again (textures.c says whose) */
+            }
+            recheck_at[id] = fmts[id] >= 8 && n <= RECHECK_WORDS ? hd.now + RECHECK_AFTER : 0u;
             fill(id, r);
             write_entry(id);
             if (is3d[id]) {
@@ -1004,7 +1053,11 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
             }
         }
     }
+    recheck(entries);
     check_elements(p, entries);
+    if (said % 300u == 299u && mended + card_mended != 0u) {
+        log_present("hd: pictures mended so far: %u in memory, %u on the card", mended, card_mended);
+    }
     if (++said % 300u == 0u) { /* every ~10 s: how much of the block the pictures hold (the HD work's measure) */
         /* by fmts: 1 RGBA8 (hd_rgb16 off), 2 packed, 8 BC1 and 9 BC3 blocks (hd_bc), 3-7 why RGBA8 */
         uint32_t on_card = 0, n[10] = {0}, od = 0, od_packed = 0, od_alpha = 0, od_bc = 0;
@@ -1435,13 +1488,6 @@ DkBufExtents khdays_hd_nx_image_handles(void)
 {
     const DkBufExtents none = {0, 0};
     return hw.state > 0 ? (DkBufExtents){dkMemBlockGetGpuAddr(hw.set) + HW_HANDLES_AT, TABLE * 4u} : none;
-}
-
-uint32_t khdays_hd_nx_image_handle_of(uint32_t id)
-{
-    return hw.state > 0 && id < TABLE
-               ? ((const uint32_t *)((const uint8_t *)dkMemBlockGetCpuAddr(hw.set) + HW_HANDLES_AT))[id]
-               : ~0u;
 }
 
 void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t count)

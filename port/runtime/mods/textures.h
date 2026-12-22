@@ -172,6 +172,9 @@ int khdays_textures_evicted(int id); /* 1: texels freed, to be read again on dem
 int khdays_textures_try_resident(int id);
 void khdays_textures_set_frame(uint64_t frame); /* the render thread's frame number: the wait is counted in frames */
 void khdays_textures_reload_stop(void);         /* joins the worker (the host closing); later asks read on the caller */
+/* A compressed picture's blocks checked just before they are uploaded, and read from the file again when something wrote
+ * over them (1; textures.c). Not between read_begin and read_end. */
+int khdays_textures_mend(int id);
 void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long *sync, unsigned long long *waits,
                                   unsigned long long *wait_sum, unsigned long long *wait_max);
 int khdays_textures_reload(int id);  /* texels in memory now (read again if freed)? 0: lost, it cannot be drawn */

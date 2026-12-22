@@ -47,8 +47,6 @@
  * owns the kept pixels. */
 extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
 #include "tt_test.h"
-#include "portal_log.h"
-#include "../../runtime/mods/textures.h"
 #include <time.h>
 extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
 
@@ -1082,41 +1080,6 @@ static int cache_texels(void)
     return hd_texels(1);
 }
 
-/* TEST ONLY (portal_log.h): an HD picture as the card has it */
-static void portal_ask(int32_t id, KhdaysPortalPicture *out, const char **name)
-{
-    const KhdaysTextureReplacement *r = khdays_textures_replacement(id);
-    const DkBufExtents handles = khdays_hd_nx_image_handles();
-    *name = khdays_textures_name(id);
-    if (r != NULL) {
-        out->info = r->info;
-    }
-    out->version = (uint32_t)khdays_textures_version(id);
-    out->format = (uint32_t)khdays_hd_nx_footprint((uint32_t)id, &out->bytes, &out->width, &out->height);
-    out->first = khdays_hd_nx_first((uint32_t)id);
-    out->handle = handles.size / 4u > (uint32_t)id ? khdays_hd_nx_image_handle_of((uint32_t)id) : ~0u;
-}
-
-static void portal_log(const KhdaysFramePackage *p, const KhdaysG3dList *list)
-{
-    static KhdaysPortalLog l;
-    const int seen = khdays_portal_seen(list, khdays_textures_name);
-    char path[64];
-    if (!khdays_portal_due(&l, seen)) {
-        return;
-    }
-    snprintf(path, sizeof(path), "sdmc:/switch/khdays/portal-%d.bin", ++l.files);
-    FILE *const f = fopen(path, "wb");
-    int ok = 0;
-    if (f != NULL) {
-        ok = khdays_portal_write(f, list, p->disp3dcnt, seen, p->tex, sizeof(p->tex), p->texpal, sizeof(p->texpal),
-                                 p->io3d, sizeof(p->io3d), portal_ask);
-        ok = fclose(f) == 0 && ok;
-    }
-    log_present("portal: picture %d kept (%s%s, %d polygons): %s", l.files, (seen & 1) ? "the portal" : "no portal",
-                (seen & 2) ? ", the Examine mark" : "", (int)list->npolys, ok ? "saved" : "NOT saved");
-}
-
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
 {
@@ -1256,7 +1219,6 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     }
     rest = !native || drawn_natively < list->npolys || late_polys > 0 || clipped;
     khdays_ww_step("3D prepared");
-    portal_log(p, list);
 
     /* the lists' block: the polygons, the vertices (back in the DS's columns, as raster3d.hlsl takes
      * them with origin_x), the tiles, and the package's native 3D sequences when a polygon draws one */

@@ -356,6 +356,7 @@ typedef struct Replacement {
     volatile LONG lockable;
     volatile LONG state;
     volatile LONG waiting; /* asked of the reload worker, not yet seen ready by the caller (reloadq's `since`) */
+    uint64_t sum; /* a .kbc's: its blocks' hash as they were read (0: none), khdays_textures_mend's */
 } Replacement;
 #define SRC_PNG 1
 #define SRC_KBC 2       /* a .kbc as it is */
@@ -363,6 +364,7 @@ typedef struct Replacement {
 typedef struct TexSource {
     const char *path;
     int kind, alpha, least;
+    uint64_t sum;
 } TexSource;
 static Replacement *volatile blocks[32];
 static volatile LONG nreplacements;
@@ -605,9 +607,23 @@ static void free_texels(const Replacement *e, void *texels)
     }
 }
 
+/* The blocks' hash, 64 bits a step */
+static uint64_t blocks_sum(const uint32_t *words, int w, int h, uint32_t info)
+{
+    const uint32_t n = khdays_bc_words((uint32_t)w, (uint32_t)h, (info & KHDAYS_REPLACEMENT_BC1) != 0 ? 2u : 4u);
+    uint64_t sum = 0x9e3779b97f4a7c15ull ^ n;
+    for (uint32_t i = 0; i + 1u < n; i += 2u) {
+        uint64_t v;
+        memcpy(&v, words + i, 8);
+        sum = (sum ^ v) * 0x100000001b3ull;
+        sum ^= sum >> 29;
+    }
+    return sum | 1ull;
+}
+
 /* Entry `id` (state 1, its lock held exclusive): its file read again exactly as the first time. 0 and state 2 when
  * the file is gone or is not the same texture (never different texels under the same size). */
-static int reload_locked(int id, Replacement *e)
+static uint32_t *read_again(const Replacement *e, const char **why)
 {
     uint32_t *words = NULL, info = 0, flags = 0;
     int w = 0, h = 0;
@@ -627,6 +643,14 @@ static int reload_locked(int id, Replacement *e)
         words = NULL;
         error = "it is not the texture first read";
     }
+    *why = error;
+    return words;
+}
+
+static int reload_locked(int id, Replacement *e)
+{
+    const char *error;
+    uint32_t *words = read_again(e, &error);
     if (words == NULL) {
         e->state = 2;
         fprintf(stderr, "textures: %s cannot be read again (%s): it is not drawn\n", e->src, error);
@@ -646,6 +670,63 @@ static int reload_locked(int id, Replacement *e)
         ReleaseSRWLockExclusive(&lru_lock);
     }
     return 1;
+}
+
+/* A .kbc's blocks checked against what its file held, just before they go to the card (the render thread, no lock held):
+ * something wrote over the first 224 bytes of the Twilight Town portal's smog_d (22 Dec: white and purple blocks on
+ * it). 1: they differed; their first bytes are logged (whose they are names the writer) and the file's are in their
+ * place. The old memory is left alone, never freed: something else still writes there. */
+int khdays_textures_mend(int id)
+{
+    static int said;
+    Replacement *e;
+    int differed = 0;
+    if (id < 0 || id >= (int)InterlockedCompareExchange(&nreplacements, 0, 0)) {
+        return 0;
+    }
+    e = entry(id);
+    if (!e->lockable || e->sum == 0u) {
+        return 0;
+    }
+    AcquireSRWLockExclusive(&e->lock);
+    if (e->state == 0 && e->texture.rgba != NULL &&
+        blocks_sum(e->texture.rgba, e->texture.width, e->texture.height, e->texture.info) != e->sum) {
+        const uint32_t *was = e->texture.rgba;
+        const uint32_t n = khdays_bc_words((uint32_t)e->texture.width, (uint32_t)e->texture.height,
+                                           (e->texture.info & KHDAYS_REPLACEMENT_BC1) != 0 ? 2u : 4u);
+        const char *error;
+        uint32_t *words = read_again(e, &error);
+        uint32_t from = 0, to = n;
+        differed = 1;
+        if (words != NULL) {
+            while (from < n && words[from] == was[from]) {
+                ++from;
+            }
+            while (to > from && words[to - 1u] == was[to - 1u]) {
+                --to;
+            }
+        }
+        if (said < 16) {
+            char hex[65 * 9];
+            size_t at = 0;
+            ++said;
+            hex[0] = 0;
+            for (uint32_t i = from; i < to && i < from + 64u; ++i) {
+                at += (size_t)snprintf(hex + at, sizeof(hex) - at, " %08x", was[i]);
+            }
+            fprintf(stderr, "textures: %s was written over in memory\n", e->name);
+#ifdef KHDAYS_SWITCH
+            log_present("textures: MENDED: %s (%dx%d, at %p) was written over in memory, bytes %u to %u of %u; %s:%s",
+                        e->name, e->texture.width, e->texture.height, (const void *)was, from * 4u, to * 4u, n * 4u,
+                        words != NULL ? "read again" : error, hex);
+#endif
+        }
+        if (words != NULL) {
+            InterlockedExchangePointer((void *volatile *)&e->texture.rgba, words);
+        }
+    }
+    ReleaseSRWLockExclusive(&e->lock);
+    return differed;
 }
 
 static void trim(void);
@@ -949,6 +1030,7 @@ static int blocks_for(const char *name, u32 param)
         TexSource from;
         from.path = path;
         from.kind = SRC_KBC;
+        from.sum = blocks_sum(words, width, height, info);
         from.alpha = from.least = 0;
         id = add_src(name, width, height, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0, &from, &taken);
     }
@@ -1020,6 +1102,7 @@ static int replacement_for_body(const char *name, u32 param)
         TexSource from;
         from.path = path;
         from.kind = SRC_PNG;
+        from.sum = 0u;
         from.alpha = from.least = 0;
         id = add_src(name, width, height, (const uint32_t *)pixels, KHDAYS_REPLACEMENT_ON_DEMAND, 0, &from, &taken);
     }
@@ -1430,6 +1513,7 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
                     e->src_kind = src->kind;
                     e->src_alpha = src->alpha;
                     e->src_least = src->least;
+                    e->sum = src->sum;
                     e->state = 0;
                     e->lockable = 1;
                 } else {
@@ -1504,6 +1588,7 @@ static int take_kbc(const char *name, const char *path, const char *file, uint32
         from.kind = SRC_KBC_ADAPT;
         from.alpha = alpha;
         from.least = least;
+        from.sum = blocks_sum(words, w, h, info);
         id = add_src(name, w, h, words, info | KHDAYS_REPLACEMENT_ON_DEMAND, 0, file != NULL ? &from : NULL, &taken);
         if (id < 0) {
             free(words); /* add_alone said why */

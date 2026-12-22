@@ -1382,9 +1382,9 @@ static void mark_layers(Model &model)
             if (mesh.indices[t] >= mesh.vertices.size() || mesh.indices[t + 1] >= mesh.vertices.size() ||
                 mesh.indices[t + 2] >= mesh.vertices.size())
                 continue;
-            const float *a = mesh.vertices[mesh.indices[t]].position;
-            const float *b = mesh.vertices[mesh.indices[t + 1]].position;
-            const float *c = mesh.vertices[mesh.indices[t + 2]].position;
+            const float *a = mesh.vertices[mesh.indices[t]].position.data();
+            const float *b = mesh.vertices[mesh.indices[t + 1]].position.data();
+            const float *c = mesh.vertices[mesh.indices[t + 2]].position.data();
             if (std::max({a[1], b[1], c[1]}) - std::min({a[1], b[1], c[1]}) > level)
                 continue;
             tris.push_back({a[0], a[2], b[0], b[2], c[0], c[2], (a[1] + b[1] + c[1]) / 3.0F, mi});

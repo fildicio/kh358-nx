@@ -4,6 +4,7 @@
  * into the HD buffer; here the one-screen pass reads the pictures' texels, so they are drawn there. */
 #include "sequence_switch.h"
 #include "wait_watch.h"
+#include "seq_jobs.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -501,9 +502,8 @@ static void helper_wait(void)
  * change a frame or two late). It copies the faces it reads under their locks first, so the game's thread,
  * which writes them (ui/elements.c), never waits for a whole drawing either. */
 enum { JOBS = 8 };
-enum { JOB_FREE, JOB_QUEUED, JOB_DRAWING, JOB_DONE };
 typedef struct {
-    int state;
+    KhdaysSeqSlot slot; /* seq_jobs.h: whose the job is, and (seq_fifo) its place in the queue */
     uint32_t output;
     uint64_t hash;
     KhdaysSequenceImage image;
@@ -512,12 +512,10 @@ typedef struct {
     int width, height;
     double drew;
     uint32_t texels, all_texels; /* the texels drawn (a partial redraw's box) of the picture's */
-    uint32_t ticket; /* seq_fifo: when it was queued (job_tickets), kept while a newer program replaces its own */
     double queued_at; /* seq_fifo: seq_now() then (a long wait logged) */
 } Job;
 static Job jobs[JOBS];
-static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t job_go = PTHREAD_COND_INITIALIZER;
+static LEvent job_go; /* a job queued: no lock comes with it, so the worker woken holds nothing while it waits for its core */
 static int worker_state; /* 0 not started, 1 running, -1 would not start */
 /* seq_fifo: the worker draws the job queued longest ago. It took the lowest-numbered one, and the freed numbers
  * go to whichever picture asks first in each_image's order: two pictures that change all the time (the minimap
@@ -780,31 +778,29 @@ static void *worker_main(void *unused)
      * the sound sit above it, and its drawing yields between rows to its equals (draw_rows) */
     for (;;) {
         Job *j = NULL;
-        pthread_mutex_lock(&job_lock);
         for (;;) {
+            j = NULL;
             for (int i = 0; i < JOBS; ++i) {
-                if (jobs[i].state == JOB_QUEUED && (j == NULL || (int32_t)(jobs[i].ticket - j->ticket) < 0)) {
+                if (khdays_seq_state(&jobs[i].slot) == JOB_QUEUED &&
+                    (j == NULL || (int32_t)(jobs[i].slot.ticket - j->slot.ticket) < 0)) {
                     j = &jobs[i]; /* seq_fifo: the oldest (the ticket's difference: right past the wrap) */
                 }
             }
-            if (j != NULL) {
+            if (j == NULL) {
+                leventWait(&job_go, UINT64_MAX); /* set by a job queued since the look: returns at once */
+            } else if (khdays_seq_take(&j->slot, JOB_DRAWING)) {
                 break;
-            }
-            pthread_cond_wait(&job_go, &job_lock);
+            } /* else the window rewrites it this moment, and sets job_go after */
         }
-        j->state = JOB_DRAWING;
         const double waited = seq_now() - j->queued_at;
         const uint32_t waited_output = j->output;
-        pthread_mutex_unlock(&job_lock);
         if (waited > 1.0 && job_waits_said < 20u) {
             ++job_waits_said; /* seq_fifo's evidence: a picture that waited over a second to be drawn */
             log_present("seq: output %u waited %.0f ms in the HUD worker's queue", waited_output & ~SEQ3D_TAG,
                         waited * 1000.0);
         }
         draw_job(j);
-        pthread_mutex_lock(&job_lock);
-        j->state = JOB_DONE;
-        pthread_mutex_unlock(&job_lock);
+        khdays_seq_give(&j->slot, JOB_DONE);
     }
     return NULL;
 }
@@ -813,6 +809,7 @@ static int worker_start(void)
 {
     if (worker_state == 0) {
         pthread_t thread;
+        leventInit(&job_go, false, true);
         worker_state = pthread_create(&thread, NULL, worker_main, NULL) == 0 ? 1 : -1;
         log_present(worker_state > 0 ? "seq: the HUD's pictures drawn in the background (seq_async)"
                                      : "seq: the HUD's worker would not start: the frame draws them");
@@ -878,17 +875,18 @@ static void publish_3d(Job *j)
 /* the finished drawings into their outputs (the window thread, each frame's start) */
 static void publish_jobs(void)
 {
-    pthread_mutex_lock(&job_lock);
-    khdays_ww_step("HUD worker's lock");
     for (int i = 0; i < JOBS; ++i) {
         Job *j = &jobs[i];
-        if (j->state == JOB_DONE && (j->output & SEQ3D_TAG)) {
+        if (khdays_seq_state(&j->slot) != JOB_DONE) {
+            continue; /* not drawn yet */
+        }
+        if (j->output & SEQ3D_TAG) {
             publish_3d(j);
-            j->state = JOB_FREE;
+            khdays_seq_give(&j->slot, JOB_FREE);
             continue;
         }
-        if (j->state != JOB_DONE || (j->width > 0 && !show_due(j->output))) {
-            continue; /* not drawn yet, or seq_every: kept for a later frame */
+        if (j->width > 0 && !show_due(j->output)) {
+            continue; /* seq_every: kept for a later frame */
         }
         const KhdaysTextureReplacement *r = khdays_textures_replacement((int)j->output);
         if (j->width > 0 && r != NULL && r->rgba != NULL && j->width <= r->width && j->height <= r->height) {
@@ -911,42 +909,39 @@ static void publish_jobs(void)
                 seq_worst_h = (uint32_t)j->height;
             }
         }
-        j->state = JOB_FREE;
+        khdays_seq_give(&j->slot, JOB_FREE);
     }
-    pthread_mutex_unlock(&job_lock);
 }
 
 /* image (hash `hash`) handed to the worker: 1 if it took it, or already has it */
 static int queue_job(const KhdaysSequenceImage *image, uint32_t output, uint64_t hash)
 {
-    int taken = 0;
-    pthread_mutex_lock(&job_lock);
     Job *j = NULL, *free_one = NULL;
     for (int i = 0; i < JOBS; ++i) {
-        if (jobs[i].state != JOB_FREE && jobs[i].output == output) {
+        /* (a job's output is this thread's to write, so its to read whoever has the job) */
+        if (khdays_seq_state(&jobs[i].slot) == JOB_FREE) {
+            free_one = free_one == NULL ? &jobs[i] : free_one;
+        } else if (jobs[i].output == output) {
             j = &jobs[i];
-        } else if (jobs[i].state == JOB_FREE && free_one == NULL) {
-            free_one = &jobs[i];
         }
     }
-    if (j != NULL && j->state != JOB_QUEUED) {
-        taken = 1; /* drawing or done: the next frames see whether it is still the latest */
-    } else if (j != NULL || free_one != NULL) {
-        if (j == NULL) {
-            j = free_one;
-            j->ticket = job_tickets++; /* seq_fifo: a newer program for a queued job keeps its place */
-            j->queued_at = seq_now();
-        }
-        const uint32_t count = image->words[KSI_COUNT];
-        memcpy(j->image.words, image->words, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u);
-        j->output = output;
-        j->hash = hash;
-        j->state = JOB_QUEUED;
-        pthread_cond_signal(&job_go);
-        taken = 1;
+    if (j != NULL && !khdays_seq_take(&j->slot, JOB_FREE)) {
+        return 1; /* drawing or done: the next frames see whether it is still the latest */
     }
-    pthread_mutex_unlock(&job_lock);
-    return taken;
+    if (j == NULL) {
+        if (free_one == NULL) {
+            return 0;
+        }
+        j = free_one;
+        j->slot.ticket = job_tickets++; /* seq_fifo: a newer program for a queued job keeps its place */
+        j->queued_at = seq_now();
+    }
+    memcpy(j->image.words, image->words, (KSI_HEADER + image->words[KSI_COUNT] * KSI_QUAD_WORDS) * 4u);
+    j->output = output;
+    j->hash = hash;
+    khdays_seq_give(&j->slot, JOB_QUEUED);
+    leventSignal(&job_go);
+    return 1;
 }
 
 static void draw_image(const KhdaysSequenceImage *image)

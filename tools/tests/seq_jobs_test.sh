@@ -1,0 +1,16 @@
+#!/bin/sh
+# seq_jobs.h under ThreadSanitizer; two sabotages must fail; sequence_switch.c's window side takes no job lock.
+set -eu
+root=$(cd "$(dirname "$0")/../.." && pwd); h="$root/port/host/switch"; out="$root/build/tests/seq_jobs"
+mkdir -p "$out/s1" "$out/s2"
+b() { cc -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=thread -I "$2" "$root/tools/tests/seq_jobs_test.c" -o "$out/$1"; }
+b test "$h"; "$out/test"
+sed 's/atomic_store_explicit(&s->state, state, memory_order_release)/atomic_store_explicit(\&s->state, state, memory_order_relaxed)/' "$h/seq_jobs.h" > "$out/s1/seq_jobs.h"
+sed 's/return atomic_compare_exchange_strong_explicit(.*/(void)was; khdays_seq_give(s, to); return 1;/' "$h/seq_jobs.h" > "$out/s2/seq_jobs.h"
+for s in s1 s2; do
+    cmp -s "$h/seq_jobs.h" "$out/$s/seq_jobs.h" && { echo "$s changed nothing"; exit 1; }
+    b t$s "$out/$s"
+    if perl -e 'alarm 30; exec @ARGV' "$out/t$s" >/dev/null 2>&1; then echo "sabotage $s not caught"; exit 1; fi
+done
+grep -q "job_lock" "$h/sequence_switch.c" && { echo "the job lock is back"; exit 1; }
+echo "seq_jobs_test.sh: PASS (2 sabotages caught)"

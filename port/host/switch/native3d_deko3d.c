@@ -60,6 +60,9 @@
 #include "native3d_hd_hw_frag_dksh.h"
 #include "native3d_hd_hw_early_frag_dksh.h"
 #include "native3d_hd_hw_whole_early_frag_dksh.h"
+#include "native3d_hd_hw_lean_frag_dksh.h"
+#include "native3d_hd_hw_lean_early_frag_dksh.h"
+#include "native3d_hd_hw_whole_lean_early_frag_dksh.h"
 #include "native3d_depth_only_early_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
@@ -158,6 +161,10 @@ static struct {
     int depth_only_ok;
     DkShader hd_hw_whole_ps; /* hd_3d_whole: native3d_hd_hw_whole_early; hw_whole_ok 0: hd_hw_early_ps in its place */
     int hw_whole_ok;
+    /* the three above for a picture that writes only the colour and the flags (outputs 0): native3d_hd_hw_lean,
+     * _lean_early, _whole_lean_early; with native3d_lean off, or one not loaded, the three above */
+    DkShader hd_hw_lean_ps[3];
+    int frag_lean_ok;
     int hd_hw_ok;
     DkShader pack_dyn[3]; /* dyn_res: the pack growing the shrunk draws back: bilinear, FSR EASU, sharp unsharp */
     int pack_dyn_ok;      /* all three loaded */
@@ -272,7 +279,9 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
                                 native3d_hd_hw_whole_early_frag_dksh_size + native3d_depth_only_early_frag_dksh_size +
-                                39u * DK_SHADER_CODE_ALIGNMENT;
+                                native3d_hd_hw_lean_frag_dksh_size + native3d_hd_hw_lean_early_frag_dksh_size +
+                                native3d_hd_hw_whole_lean_early_frag_dksh_size +
+                                42u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
     uint32_t offset[TARGETS + 1], at = 0, code_at = 0;
@@ -367,6 +376,12 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                         &n3.hd_hw_early_ps, &code_at);
     n3.hw_whole_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_whole_early_frag_dksh,
                                            native3d_hd_hw_whole_early_frag_dksh_size, &n3.hd_hw_whole_ps, &code_at);
+    n3.frag_lean_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_lean_frag_dksh, native3d_hd_hw_lean_frag_dksh_size,
+                                            &n3.hd_hw_lean_ps[0], &code_at) &&
+                      khdays_nx_load_shader(n3.code, native3d_hd_hw_lean_early_frag_dksh,
+                                            native3d_hd_hw_lean_early_frag_dksh_size, &n3.hd_hw_lean_ps[1], &code_at) &&
+                      khdays_nx_load_shader(n3.code, native3d_hd_hw_whole_lean_early_frag_dksh,
+                                            native3d_hd_hw_whole_lean_early_frag_dksh_size, &n3.hd_hw_lean_ps[2], &code_at);
     n3.depth_only_ok = khdays_nx_load_shader(n3.code, native3d_depth_only_early_frag_dksh, native3d_depth_only_early_frag_dksh_size,
                                              &n3.depth_only_ps, &code_at);
     n3.pack_lean_ok = khdays_nx_load_shader(n3.code, native3d_pack_lean_comp_dksh, native3d_pack_lean_comp_dksh_size,
@@ -1822,6 +1837,11 @@ static void bind_state(DkCmdBuf cmd, const State *s, const State *was)
     shaders[SHADERS_HD_HW_EARLY][1] = hd_plain ? &n3.hd_plain_ps[1] : &n3.hd_hw_early_ps;
     shaders[SHADERS_HD_HW_WHOLE][0] = hd_plain ? &n3.hd_vs : &n3.hd_hw_vs;
     shaders[SHADERS_HD_HW_WHOLE][1] = hd_plain ? &n3.hd_plain_ps[1] : n3.hw_whole_ok ? &n3.hd_hw_whole_ps : &n3.hd_hw_early_ps;
+    if (n3.lean && n3.outputs == 0 && n3.frag_lean_ok && !hd_plain) {
+        shaders[SHADERS_HD_HW][1] = &n3.hd_hw_lean_ps[0];
+        shaders[SHADERS_HD_HW_EARLY][1] = &n3.hd_hw_lean_ps[1];
+        shaders[SHADERS_HD_HW_WHOLE][1] = &n3.hd_hw_lean_ps[2];
+    }
     shaders[SHADERS_DS][0] = &n3.hd_vs;
     shaders[SHADERS_DS][1] = ds_plain ? &n3.hd_plain_ps[0] : ds_lean ? &n3.ds_lean_ps : &n3.ds_ps;
     shaders[SHADERS_DS_EARLY][0] = &n3.hd_vs;

@@ -97,6 +97,8 @@ def main():
         "native3d_hd_hw.frag", "native3d_hd_hw_early.frag",
         # hd_3d_whole: native3d_hd_hw_early.frag with its alpha arithmetic left out
         "native3d_hd_hw_whole_early.frag",
+        # native3d_lean: the three above with only the colour and flags outputs
+        "native3d_hd_hw_lean.frag", "native3d_hd_hw_lean_early.frag", "native3d_hd_hw_whole_lean_early.frag",
     ], help="modules PROVEN on hardware to run with a driver constbuf-1")
     args = ap.parse_args()
 

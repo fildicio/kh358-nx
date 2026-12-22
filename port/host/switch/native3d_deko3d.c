@@ -60,7 +60,7 @@
 #include "native3d_hd_hw_frag_dksh.h"
 #include "native3d_hd_hw_early_frag_dksh.h"
 #include "native3d_hd_hw_whole_early_frag_dksh.h"
-#include "native3d_depth_only_frag_dksh.h"
+#include "native3d_depth_only_early_frag_dksh.h"
 #include "native3d_hd_plain_frag_dksh.h"
 #include "native3d_hd_plain_early_frag_dksh.h"
 #include "native3d_ds_slim_frag_dksh.h"
@@ -154,7 +154,7 @@ static struct {
     uint32_t slots_at; /* the prepared picture's ds slots in the corners' block (native3d_hd.hlsl ds_slots) */
     DkShader vs, ps, ps_z, ps_tex, ps_tex_z, ps_fast, ps_fast_z, ps_probe[4][2], ps_early_z, hd_vs, hd_ps, hd_early_ps, hd_plain_ps[2], ds_ps, ds_early_ps, ds_lean_ps, ds_lean_early_ps, ds_lean_wrap_ps[2][2], ds_decode, rear_vs, rear_ps, pack;
     DkShader hd_hw_vs, hd_hw_ps, hd_hw_early_ps; /* hd_hw_tex: native3d_hd_hw(_early), after every other */
-    DkShader depth_only_ps; /* depth_prepass: native3d_depth_only (depth_only_ok 0: no pre-pass) */
+    DkShader depth_only_ps; /* depth_prepass: native3d_depth_only_early (depth_only_ok 0: no pre-pass) */
     int depth_only_ok;
     DkShader hd_hw_whole_ps; /* hd_3d_whole: native3d_hd_hw_whole_early; hw_whole_ok 0: hd_hw_early_ps in its place */
     int hw_whole_ok;
@@ -271,7 +271,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                 native3d_pack_dyn_easu_comp_dksh_size + native3d_pack_dyn_sharp_comp_dksh_size +
                                 native3d_hd_hw_vert_dksh_size +
                                 native3d_hd_hw_frag_dksh_size + native3d_hd_hw_early_frag_dksh_size +
-                                native3d_hd_hw_whole_early_frag_dksh_size + native3d_depth_only_frag_dksh_size +
+                                native3d_hd_hw_whole_early_frag_dksh_size + native3d_depth_only_early_frag_dksh_size +
                                 39u * DK_SHADER_CODE_ALIGNMENT;
     DkImageLayoutMaker maker;
     DkImageLayout layout[TARGETS + 1];
@@ -367,7 +367,7 @@ int khdays_native3d_nx_open(DkDevice device, int max_width, int max_height, DkIm
                                         &n3.hd_hw_early_ps, &code_at);
     n3.hw_whole_ok = khdays_nx_load_shader(n3.code, native3d_hd_hw_whole_early_frag_dksh,
                                            native3d_hd_hw_whole_early_frag_dksh_size, &n3.hd_hw_whole_ps, &code_at);
-    n3.depth_only_ok = khdays_nx_load_shader(n3.code, native3d_depth_only_frag_dksh, native3d_depth_only_frag_dksh_size,
+    n3.depth_only_ok = khdays_nx_load_shader(n3.code, native3d_depth_only_early_frag_dksh, native3d_depth_only_early_frag_dksh_size,
                                              &n3.depth_only_ps, &code_at);
     n3.pack_lean_ok = khdays_nx_load_shader(n3.code, native3d_pack_lean_comp_dksh, native3d_pack_lean_comp_dksh_size,
                                             &n3.pack_lean, &code_at);

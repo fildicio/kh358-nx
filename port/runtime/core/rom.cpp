@@ -655,8 +655,8 @@ void preload_files(std::vector<std::string> paths)
             if (id >= preload_count || no_memory.load())
                 return;
         const u32 size = preload_sizes[id];
-        if (size == 0 || paths[id].empty())
-            continue;
+        if (size == 0 || paths[id].empty() || preloaded[id].load(std::memory_order_acquire) != nullptr)
+            continue; // (boot_first's sound bank: kept before the game started)
         u8 *bytes = static_cast<u8 *>(std::malloc(size));
         if (bytes == nullptr) {
             khdays_log("rom: no memory for file %u (%u bytes): the rest stay on the SD", id, size);
@@ -760,6 +760,43 @@ void start_preload()
         preloaded[id].store(nullptr, std::memory_order_relaxed);
     preload_sizes = std::move(sizes);
     preload_count = count;
+    /* boot_first: the sound bank read whole before the game starts. The game's thread scans its index at boot in
+     * ~18,000 tiny reads, each an SD seek (~1 ms): 17.6 s of black before the title (evidence/run-1213-latest.log,
+     * 22 Dec's log the same), the preload thread reaching it only after. One 63 MB read is ~1-2 s */
+    if (khdays_switch_settings()->boot_first != 0) {
+        const auto began = std::chrono::steady_clock::now();
+        for (u32 id = 0; id < count; ++id) {
+            const std::string &path = paths[id];
+            static const char kBank[] = "snd/sound_data.sdat";
+            if (preload_sizes[id] == 0 || path.size() < sizeof(kBank) - 1 ||
+                path.compare(path.size() - (sizeof(kBank) - 1), sizeof(kBank) - 1, kBank) != 0)
+                continue;
+            const u32 size = preload_sizes[id];
+            u8 *bytes = static_cast<u8 *>(std::malloc(size));
+            std::FILE *in = bytes != nullptr ? std::fopen(path.c_str(), "rb") : nullptr;
+            std::size_t got = 0;
+            if (in != nullptr) {
+                std::setvbuf(in, nullptr, _IONBF, 0);
+                while (got < size) {
+                    const std::size_t n = std::fread(bytes + got, 1, std::min<std::size_t>(size - got, 4u << 20), in);
+                    if (n == 0)
+                        break;
+                    got += n;
+                }
+                std::fclose(in);
+            }
+            if (got == size) {
+                preloaded[id].store(bytes, std::memory_order_release); // never freed, as the preload's
+            } else {
+                std::free(bytes); // the preload thread reads it as before
+                got = 0;
+            }
+            khdays_log("rom: boot_first: the sound bank (%u bytes) %s in %.2f s, before the game started", size,
+                       got == size ? "kept" : "not read (left to the preload)",
+                       std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+            break;
+        }
+    }
     new std::thread(preload_files, std::move(paths)); /* never detached (libnx's detach throws) nor freed */
 }
 

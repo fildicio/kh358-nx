@@ -130,6 +130,7 @@ static struct {
     int hud;                   /* the polygons sent now are the HUD's */
     int capture_only;          /* dual_ds_models: the game's polygons sent now are the display capture's alone */
     int marker;                /* selection art in the 3D layer, after the world's polygons */
+    int layer;                 /* room_layers: a mod room's mesh lying on another's floor */
     int clip_owner;            /* mod polygons sent are a clip volume's owner's (khdays_g3d_set_clip_owner) */
     int tinted;                /* the polygons' colours multiplied by `tint` (khdays_g3d_set_tint) */
     float tint[3];
@@ -1321,7 +1322,7 @@ static void mod_polygon(const KhdaysG3dClipVertex *v, int n, uint32_t attr, uint
     what.attr = attr;
     what.tex = replacement >= 0 ? tex : 0;
     what.pltt = pltt;
-    what.flags = KHDAYS_G3D_MOD | flags | (g.marker ? KHDAYS_G3D_MARKER : 0) |
+    what.flags = KHDAYS_G3D_MOD | flags | (g.marker ? KHDAYS_G3D_MARKER : 0) | (g.layer ? KHDAYS_G3D_LAYER : 0) |
                  (g.clip_owner ? KHDAYS_G3D_CLIP_OWNER : 0) |
                  (sky > 0 ? KHDAYS_G3D_SKY | (((sky < 255 ? sky : 255) & 0xff) << 8) : 0) |
                  (g.hud ? KHDAYS_G3D_HUD | (g.hud == 2 ? KHDAYS_G3D_OVER_2D : 0) : 0);
@@ -1463,7 +1464,7 @@ static int mod_skinned_run(int32_t row, int32_t triangles, uint32_t attr, uint32
     memset(&what, 0, sizeof(what));
     what.attr = attr;
     what.tex = replacement >= 0 ? tex : 0;
-    what.flags = KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED;
+    what.flags = KHDAYS_G3D_MOD | KHDAYS_G3D_SKINNED | (g.layer ? KHDAYS_G3D_LAYER : 0);
     what.replacement = replacement;
     what.translucent = khdays_g3d_mod_translucent(attr, translucent_);
     what.first = row; /* the skin output's rows, not the list's verts */
@@ -2133,6 +2134,11 @@ void khdays_g3d_set_capture_only(int on)
 void khdays_g3d_set_marker(int on)
 {
     g.marker = on != 0;
+}
+
+void khdays_g3d_set_layer(int on)
+{
+    g.layer = on != 0;
 }
 
 void khdays_g3d_set_widen(float k)

@@ -36,6 +36,7 @@ extern "C" int khdays_mods_indexed(void);        /* core/rom.cpp: the mods' fold
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
 extern "C" int khdays_switch_room_keep(void);    /* profile_switch.c: settings.ini room_keep */
 extern "C" int khdays_switch_room_floor_decals(void); /* profile_switch.c: settings.ini room_floor_decals */
+extern "C" int khdays_switch_room_layers(void);       /* profile_switch.c: settings.ini room_layers */
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
@@ -1583,6 +1584,8 @@ void draw(Model &m)
             ++skipped_hidden; // room_floor_decals off: the flat blended layers on the room's floors left out
             continue;
         }
+        // room_layers: this mesh's polygons drawn as a layer over the floor it lies on (off again after the loop)
+        khdays_g3d_set_layer(m.room && mesh.lies_on && khdays_switch_room_layers() != 0);
 #endif
         if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0) {
             ++skipped_hidden;
@@ -1989,6 +1992,7 @@ void draw(Model &m)
                            mesh.vertex_alpha == VertexAlpha::blended, mesh.sky != 0, state, safe, wants, sent_rows,
                            0);
     }
+    khdays_g3d_set_layer(0); // room_layers: never past this model's meshes
     const unsigned long long rest_at = khdays_phase_start();
     if (trace != 0 && khdays_log_on() && (m.draws == 120 || m.draws == 600))
         khdays_log("models: %s draw %d: %zu of its %zu meshes past the view, left out", m.name.c_str(), m.draws,

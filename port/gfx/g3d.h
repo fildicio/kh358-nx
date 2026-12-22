@@ -87,6 +87,8 @@ typedef struct KhdaysG3dPreInfo {
  * (A - B) * C / 128 + D, with A, B, D the source colour, the colour there or 0 and C the source alpha. Its own
  * depth rules below. (Bits 0x80, 0x100 and 0x10000-0x40000 are the shadows', and a sprite shadow's receiver ID is in
  * bits 18-23: character_shadow.h.) */
+#define KHDAYS_G3D_LAYER 0x800000 /* room_layers: a mod room's solid mesh lying on another's floor (Mesh::lies_on): \
+                                    * drawn with hd_layer_bias's nudge, after the floor */
 #define KHDAYS_G3D_EFFECT 0x1000000
 #define KHDAYS_G3D_EFFECT_DEPTH_WRITE 0x2000000   /* writes its depth (the GS's ZBUF without ZMSK) */
 #define KHDAYS_G3D_EFFECT_DEPTH_ONLY 0x4000000    /* its depth alone, no colour (the GS's TEST 0x72001) */
@@ -318,6 +320,7 @@ void khdays_g3d_set_tint(float r, float g, float b);
 
 /* Selection-marker draws only. Does not change HUD placement or the ordering of the 2D layers. */
 void khdays_g3d_set_marker(int on);
+void khdays_g3d_set_layer(int on); /* room_layers: the mod polygons recorded next are KHDAYS_G3D_LAYER */
 
 /* The building list's stable slot (0..3), for transient images retained with that list. */
 int khdays_g3d_build_slot(void);

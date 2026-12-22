@@ -200,6 +200,10 @@ struct Mesh {
     // room_floor_decals: a blended mesh lying flat (its height under 0.5% of its width): a layer painted on a floor
     // (KH2's maps blend ground over ground); hidden with the setting off, where it z-fought the floor (Back Alley)
     bool flat_decal = false;
+    // room_layers: a solid mesh with floor triangles lying on an earlier mesh's (the Back Alley's map_t12 and
+    // map_t120 on map_t4, within 0.05): drawn as a layer (KHDAYS_G3D_LAYER, hd_layer_bias's nudge), so it wins
+    // the depth test every frame instead of flashing with the floor under it
+    bool lies_on = false;
     int kh2_part = -1; // a KH2 model's subpart's part (NeutralMesh::kh2_part), -1 none
     // for leaving it out where the view does not reach it (box_meshes): whether all its vertices follow one
     // joint (`box_joint`, kNoJoint the model's first node), the box round them there, and how many of its

@@ -17,6 +17,8 @@ extern "C" {
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <unordered_map>
 #include <chrono>
 #include <iterator>
 #include <map>
@@ -1360,6 +1362,78 @@ void hide_vertices(Model *model, const Loading &loading)
 // Each mesh's box, for leaving it out of a draw where the view does not reach it: a mesh whose vertices all
 // follow one joint (or none: the model's first node), as a room's pieces do, gets the box round its vertices
 // there and the count of its triangles drawn; one that bends between joints, or a sky, is always drawn.
+/* room_layers: Mesh::lies_on -- a solid mesh's level triangle whose middle lies inside an earlier solid
+ * mesh's level triangle at the same height (0.05: KH2's layers sit 0.000-0.045 apart). Their two triangles
+ * reach the same depth, and which one wins changes by the pixel and the frame: the floor flashes */
+static void mark_layers(Model &model)
+{
+    struct Level { float ax, az, bx, bz, cx, cz, y; std::uint32_t mesh; };
+    constexpr float cell = 8.0F, same = 0.05F, level = 0.02F;
+    std::vector<Level> tris;
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> grid;
+    const auto key = [](int x, int z) {
+        return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(z);
+    };
+    for (std::uint32_t mi = 0; mi < model.meshes.size(); ++mi) {
+        const Mesh &mesh = model.meshes[mi];
+        if (mesh.translucent || mesh.sky != 0)
+            continue; // a blended layer already takes the nudge (blend_layer); a sky lies behind everything
+        for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+            if (mesh.indices[t] >= mesh.vertices.size() || mesh.indices[t + 1] >= mesh.vertices.size() ||
+                mesh.indices[t + 2] >= mesh.vertices.size())
+                continue;
+            const float *a = mesh.vertices[mesh.indices[t]].position;
+            const float *b = mesh.vertices[mesh.indices[t + 1]].position;
+            const float *c = mesh.vertices[mesh.indices[t + 2]].position;
+            if (std::max({a[1], b[1], c[1]}) - std::min({a[1], b[1], c[1]}) > level)
+                continue;
+            tris.push_back({a[0], a[2], b[0], b[2], c[0], c[2], (a[1] + b[1] + c[1]) / 3.0F, mi});
+        }
+    }
+    for (std::uint32_t k = 0; k < tris.size(); ++k) {
+        const Level &t = tris[k];
+        const int x0 = static_cast<int>(std::floor(std::min({t.ax, t.bx, t.cx}) / cell));
+        const int x1 = static_cast<int>(std::floor(std::max({t.ax, t.bx, t.cx}) / cell));
+        const int z0 = static_cast<int>(std::floor(std::min({t.az, t.bz, t.cz}) / cell));
+        const int z1 = static_cast<int>(std::floor(std::max({t.az, t.bz, t.cz}) / cell));
+        if ((x1 - x0) > 256 || (z1 - z0) > 256)
+            continue; // a huge triangle (a whole floor in two): its middle still finds the ones on it
+        for (int x = x0; x <= x1; ++x)
+            for (int z = z0; z <= z1; ++z)
+                grid[key(x, z)].push_back(k);
+    }
+    const auto inside = [](float px, float pz, const Level &u) {
+        const auto side = [](float x1, float z1, float x2, float z2, float x3, float z3) {
+            return (x1 - x3) * (z2 - z3) - (x2 - x3) * (z1 - z3);
+        };
+        const float d1 = side(px, pz, u.ax, u.az, u.bx, u.bz), d2 = side(px, pz, u.bx, u.bz, u.cx, u.cz),
+                    d3 = side(px, pz, u.cx, u.cz, u.ax, u.az);
+        const bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+        return !(neg && pos);
+    };
+    unsigned marked = 0;
+    for (const Level &t : tris) {
+        Mesh &mesh = model.meshes[t.mesh];
+        if (mesh.lies_on)
+            continue;
+        const float px = (t.ax + t.bx + t.cx) / 3.0F, pz = (t.az + t.bz + t.cz) / 3.0F;
+        const auto at = grid.find(key(static_cast<int>(std::floor(px / cell)), static_cast<int>(std::floor(pz / cell))));
+        if (at == grid.end())
+            continue;
+        for (const std::uint32_t k : at->second) {
+            const Level &u = tris[k];
+            if (u.mesh < t.mesh && std::fabs(u.y - t.y) <= same && inside(px, pz, u)) {
+                mesh.lies_on = true; // the later one is the layer (the order KH2 paints them)
+                ++marked;
+                break;
+            }
+        }
+    }
+    if (marked > 0)
+        khdays_log("models: room_layers: %u solid meshes lie on an earlier one's floor (drawn as layers in a room)",
+                   marked);
+}
+
 void box_meshes(Model &model)
 {
     for (Mesh &mesh : model.meshes) {
@@ -1821,6 +1895,7 @@ std::unique_ptr<Model> finish_load(std::unique_ptr<Model> model, Loading &loadin
     }
     if (const int lod = mod_lod_percent(); lod > 0)
         apply_mod_lod(*model, name, lod);
+    mark_layers(*model); // room_layers: after the weld and the LOD (the triangles as drawn); read for rooms only
     box_meshes(*model); // last: the meshes as they are drawn
     laps.lap("boxes");
     return model;

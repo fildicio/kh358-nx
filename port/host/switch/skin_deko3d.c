@@ -25,6 +25,7 @@
 #include "../../gfx/g3d.h"
 #include "../../runtime/core/waits.h" /* a halt's `skin lock' piece (events.c's waits_by line) */
 
+#include <math.h> /* room_static's key: fabs, sqrt, llround */
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -48,7 +49,15 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 
 /* ---- the kernel's byte contract (skin.comp.hlsl's header), the one source of truth ---- */
 
-#define SKIN_PARAMS_BYTES 552u
+#define SKIN_PARAMS_BYTES 560u /* 552: room_static's mode, 556: its light cache's byte (skin_lean.comp) */
+/* room_static: a room piece's (no joints) lit colour, texture coordinate and alpha a vertex, kept on the GPU and
+ * reused while its lighting's inputs stay (lit_key) -- skin_lean then only places its corners */
+#define LIT_BYTES (24u * 1024u * 1024u)
+#define LIT_VERTEX 24u
+#define LIT_NONE 0xffffffffu
+#define LIT_NORMAL 0u /* computed, as before */
+#define LIT_FILL 1u   /* computed and kept: every triangle's corners, the culled ones' too */
+#define LIT_USE 2u    /* the kept ones read */
 #define SKIN_NEUTRAL_BYTES 68u
 #define SKIN_CLIP_BYTES 40u
 #define SKIN_PALETTE_JOINT 64u /* 16 floats a joint */
@@ -90,6 +99,9 @@ typedef struct SkinMesh {
     const void *mesh; /* the Mesh* key (models.cpp); models are kept for the session */
     uint32_t neutral_at, indices_at;
     int32_t vertices, triangles;
+    uint32_t lit_at;  /* room_static: its light cache's byte (LIT_NONE: none) */
+    uint64_t lit_key; /* the lighting's inputs the cache was (or is being) filled for */
+    int lit_valid;    /* a fill of lit_key was dispatched alone: the cache holds it */
 } SkinMesh;
 
 /* One mesh's skinning (skin.comp): the kernel's Params at data[0], the palette after it, then
@@ -103,6 +115,9 @@ typedef struct SkinRequest {
     int32_t ref_at;      /* 0: no reference */
     uint32_t clip_at, out_cull_at;
     int dispatched;
+    const void *mesh_key; /* room_static: its mesh (reg_find), its key and its mode (LIT_*) */
+    uint64_t lit_key;
+    uint32_t lit_mode;
     uint8_t data[]; /* SKIN_PARAMS_BYTES + joints*64 + [ref: vertices*40] */
 } SkinRequest;
 
@@ -129,6 +144,10 @@ static struct {
     int lean_ready; /* it loaded */
     uint32_t window_lean;           /* the window's frames dispatched by skin_lean.comp */
     DkGpuAddr neutral_gpu, stage_gpu, out_gpu;
+    DkMemBlock lit;       /* room_static's light cache (GPU-only) */
+    DkGpuAddr lit_gpu;
+    uint32_t lit_used;
+    uint64_t lit_fills, lit_uses, lit_rooms; /* the window's room requests filled, reusing, all */
     uint8_t *neutral_cpu, *stage_cpu, *out_cpu;
     uint32_t neutral_at;
     SkinMesh reg[MAX_REG];
@@ -273,6 +292,13 @@ static int open_locked(void)
                     skin.lean_ready ? "loaded: only drawn triangles lit" : "would not load; skin.comp as before");
     }
     skin.neutral_gpu = dkMemBlockGetGpuAddr(skin.neutral);
+    /* room_static: the light cache (none: every room piece computed as before) */
+    skin.lit = khdays_switch_settings()->room_static && skin.lean_ready
+                   ? khdays_nx_make_block(device, LIT_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
+                   : NULL;
+    skin.lit_gpu = skin.lit != NULL ? dkMemBlockGetGpuAddr(skin.lit) : 0;
+    skin.lit_used = 0;
+    log_present("room_static: the rooms' light cache %s", skin.lit != NULL ? "on (24 MB)" : "off");
     skin.stage_gpu = dkMemBlockGetGpuAddr(skin.stage);
     skin.out_gpu = dkMemBlockGetGpuAddr(skin.out);
     skin.neutral_cpu = (uint8_t *)dkMemBlockGetCpuAddr(skin.neutral);
@@ -354,7 +380,17 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
         m->neutral_at = skin.neutral_at;
         m->indices_at = skin.neutral_at + neutral_bytes;
         skin.neutral_at += neutral_bytes + index_bytes;
+        {
+            const uint32_t lit_bytes = ALIGN256((uint32_t)vertices * LIT_VERTEX);
+            m->lit_at = LIT_NONE;
+            if (skin.lit != NULL && skin.lit_used + lit_bytes <= LIT_BYTES) {
+                m->lit_at = skin.lit_used;
+                skin.lit_used += lit_bytes;
+            }
+        }
     }
+    m->lit_valid = 0; /* (re)written: the cache is filled again before it is read */
+    m->lit_key = 0;
     memcpy(skin.neutral_cpu + m->neutral_at, neutral, (size_t)vertices * SKIN_NEUTRAL_BYTES);
     if (triangles > 0)
         memcpy(skin.neutral_cpu + m->indices_at, indices, (size_t)triangles * 3u * 4u);
@@ -430,6 +466,75 @@ static void *batch_alloc(SkinBatch *b, size_t bytes)
         b->chunk_used += (uint32_t)need;
         return at;
     }
+}
+
+/* ---- room_static's key: what a room piece's lit colours depend on, the same while the camera only moves ----
+ *
+ * skin_lean lights a vertex with n = normalize(U * normal) (U: `unskinned`'s 3x3, the model-view) against the
+ * lights' vectors in the view's space. With U a similarity (s * Q, Q a rotation: no shear, one scale)
+ * n . l = normal' . (Q^T l), so the lights' vectors taken into the model's space (U^T l / s) are what count; a
+ * turn of the camera turns U and l together and leaves them. The rest is the material, the light colours, the
+ * texture's offset and size (a scrolling texture changes it every frame: computed every frame, as before).
+ * Returns 0 when U is not a similarity (no cache: computed as before). */
+static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static int lit_key(const uint8_t *data, uint64_t *key)
+{
+    float u[16];
+    int32_t vec[3];
+    uint32_t attr, lit;
+    int32_t spec[3];
+    uint64_t h = 1469598103934665603ull;
+    double len[3], s2;
+    memcpy(u, data, sizeof(u));
+    for (int c = 0; c < 3; ++c)
+        len[c] = (double)u[c * 4] * u[c * 4] + (double)u[c * 4 + 1] * u[c * 4 + 1] + (double)u[c * 4 + 2] * u[c * 4 + 2];
+    s2 = len[0];
+    if (!(s2 > 1e-12))
+        return 0;
+    for (int c = 0; c < 3; ++c) {
+        if (fabs(len[c] / s2 - 1.0) > 1e-3)
+            return 0; /* a scale differing by axis */
+        for (int d = c + 1; d < 3; ++d) {
+            const double dot = (double)u[c * 4] * u[d * 4] + (double)u[c * 4 + 1] * u[d * 4 + 1] +
+                               (double)u[c * 4 + 2] * u[d * 4 + 2];
+            if (fabs(dot) / s2 > 1e-3)
+                return 0; /* a shear */
+        }
+    }
+    memcpy(&attr, data + 128, 4);
+    memcpy(&lit, data + 492, 4);
+    memcpy(spec, data + 168, sizeof(spec));
+    h = fnv(h, data + 128, 192 - 128); /* attr, colour, diffuse, ambient, specular, emission */
+    h = fnv(h, data + 288, 468 - 288); /* the light colours, the shininess table and its switch */
+    h = fnv(h, data + 476, 520 - 476); /* offset, texture size, lit, cull, sky, vertex alpha, unlit colour */
+    if (lit != 0u && (attr & 0xfu) != 0u) {
+        const double s = sqrt(s2);
+        const int specular = spec[0] != 0 || spec[1] != 0 || spec[2] != 0;
+        for (int i = 0; i < 4; ++i) {
+            if ((attr & (1u << i)) == 0u)
+                continue;
+            for (int which = 0; which < (specular ? 2 : 1); ++which) {
+                int64_t q[3];
+                memcpy(vec, data + (which ? 240 : 192) + i * 12, sizeof(vec));
+                for (int c = 0; c < 3; ++c) {
+                    const double v = ((double)u[c * 4] * vec[0] + (double)u[c * 4 + 1] * vec[1] +
+                                      (double)u[c * 4 + 2] * vec[2]) / s;
+                    q[c] = (int64_t)llround(v * 256.0); /* 1/256 of a light unit: far below a colour step */
+                }
+                h = fnv(h, (const uint8_t *)q, sizeof(q));
+            }
+        }
+    }
+    *key = h != 0 ? h : 1u;
+    return 1;
 }
 
 /* ---- requests: one mesh's skinning for this frame (the game thread, during the list's building) ---- */
@@ -521,6 +626,29 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     if (validate) {
         memcpy(r->data + r->ref_at, reference, (size_t)vertices * SKIN_CLIP_BYTES);
     }
+    /* room_static: a room piece reads its kept colours when the cache holds this key (a dispatched fill), else
+     * fills it; never with validate (the CPU's own rows compared) nor for a sky */
+    r->mesh_key = mesh;
+    r->lit_key = 0;
+    r->lit_mode = LIT_NORMAL;
+    if (skin.lit != NULL && joints == 0 && !sky && !validate && m->lit_at != LIT_NONE &&
+        khdays_switch_settings()->room_static) {
+        uint64_t key;
+        if (lit_key(r->data, &key)) {
+            r->lit_key = key;
+            if (m->lit_valid && m->lit_key == key) {
+                r->lit_mode = LIT_USE;
+            } else {
+                r->lit_mode = LIT_FILL;
+                if (m->lit_key != key) {
+                    m->lit_key = key;
+                    m->lit_valid = 0; /* valid again once this fill is dispatched alone (record) */
+                }
+            }
+        }
+    }
+    put_u32(r->data + 552, r->lit_mode);
+    put_u32(r->data + 556, r->lit_mode != LIT_NORMAL ? m->lit_at : 0u);
     if (b->count == b->room) {
         uint32_t room = b->room ? b->room * 2u : 32u;
         SkinRequest **grown = (SkinRequest **)realloc(b->req, room * sizeof(SkinRequest *));
@@ -680,10 +808,13 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
     SkinBatch *batches[SKIN_BATCHES];
     uint32_t nbatches = 0, carried = 0;
     uint32_t i, k, at, count, max_triangles = 0, slot, flat_groups = 0;
-    DkBufExtents bufs[4];
+    DkBufExtents bufs[5];
     /* skin_flat: each table entry's triangles, for the group map (the stage is uncached: not read back) */
     static uint32_t *entry_triangles;
     static uint32_t entry_room;
+    /* room_static: each table entry's request and its params' byte in the stage (the same room as above) */
+    static SkinRequest **entry_reqs;
+    static uint32_t *entry_params;
     if (!skin.on)
         return;
     lock();
@@ -805,13 +936,22 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 if (made >= entry_room) {
                     const uint32_t room = entry_room ? entry_room * 2u : 1024u;
                     uint32_t *grown = (uint32_t *)realloc(entry_triangles, room * sizeof(uint32_t));
-                    if (grown != NULL) {
+                    SkinRequest **grown_reqs = (SkinRequest **)realloc(entry_reqs, room * sizeof(SkinRequest *));
+                    uint32_t *grown_params = (uint32_t *)realloc(entry_params, room * sizeof(uint32_t));
+                    if (grown != NULL)
                         entry_triangles = grown;
+                    if (grown_reqs != NULL)
+                        entry_reqs = grown_reqs;
+                    if (grown_params != NULL)
+                        entry_params = grown_params;
+                    if (grown != NULL && grown_reqs != NULL && grown_params != NULL)
                         entry_room = room;
-                    }
                 }
-                if (made < entry_room)
+                if (made < entry_room) {
                     entry_triangles[made] = (uint32_t)r->triangles;
+                    entry_reqs[made] = r;
+                    entry_params[made] = at - SKIN_PARAMS_BYTES; /* the params were just copied there */
+                }
                 r->dispatched = 1;
                 carried += c != b ? 1u : 0u;
                 ++made;
@@ -846,6 +986,46 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             batches[k]->lean = skin.lean_ready;
         }
         put_u32(skin.stage_cpu + TABLE_AT, count);
+        /* room_static: a mesh filled in this dispatch is filled by every request of it here (a reuse beside a
+         * fill would read what the fill is writing: a carried picture's fill with this one's reuse) -- and its
+         * cache is valid from now on only when all those fills were for the key it now holds */
+        if (skin.lit != NULL) {
+            uint32_t e, f;
+            if (entry_room < count) {
+                /* no list (out of memory for it): no cache trusted from here, every piece fills again */
+                for (e = 0; e < skin.nreg; ++e)
+                    skin.reg[e].lit_valid = 0;
+            } else {
+                for (e = 0; e < count; ++e) {
+                    SkinRequest *r = entry_reqs[e];
+                    if (r->lit_mode != LIT_NORMAL)
+                        ++skin.lit_rooms;
+                    if (r->lit_mode != LIT_FILL)
+                        continue;
+                    ++skin.lit_fills;
+                    for (f = 0; f < count; ++f) {
+                        SkinRequest *o = entry_reqs[f];
+                        if (o->mesh_key == r->mesh_key && o->lit_mode == LIT_USE)
+                            put_u32(skin.stage_cpu + entry_params[f] + 552u, LIT_FILL);
+                    }
+                }
+                for (e = 0; e < count; ++e) {
+                    SkinRequest *r = entry_reqs[e];
+                    SkinMesh *m;
+                    int alone = 1;
+                    if (r->lit_mode == LIT_USE)
+                        ++skin.lit_uses;
+                    if (r->lit_mode != LIT_FILL || (m = reg_find(r->mesh_key)) == NULL)
+                        continue;
+                    for (f = 0; f < count && alone; ++f) {
+                        const SkinRequest *o = entry_reqs[f];
+                        if (o->mesh_key == r->mesh_key && o->lit_mode == LIT_FILL && o->lit_key != m->lit_key)
+                            alone = 0; /* another key's fill beside it: the cache holds a mix */
+                    }
+                    m->lit_valid = alone && r->lit_key == m->lit_key;
+                }
+            }
+        }
         /* skin_flat: skin_lean's grid one group per 64 of a request's triangles (a map at the stage's end: the
          * request and its first triangle, two words a group), not the largest request's groups times the requests
          * -- a room's 140 pieces of 2 to 5000 triangles launched mostly empty groups (22 Dec: 4-5.5 ms of the GPU
@@ -882,7 +1062,10 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         bufs[2].size = OUT_BYTES;
         bufs[3].addr = skin.out_gpu; /* the cull words, the same arena at their own bytes */
         bufs[3].size = OUT_BYTES;
-        dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, bufs, 4);
+        /* room_static's light cache (none: the rows' arena, never read -- every mode there is LIT_NORMAL) */
+        bufs[4].addr = skin.lit != NULL ? skin.lit_gpu : skin.out_gpu;
+        bufs[4].size = skin.lit != NULL ? LIT_BYTES : OUT_BYTES;
+        dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, bufs, 5);
         skin.grid_would += (uint64_t)((max_triangles + 63u) / 64u) * count;
         if (flat_groups != 0u) {
             dkCmdBufDispatchCompute(cmd, flat_groups, 1, 1); /* skin_flat */
@@ -1043,6 +1226,10 @@ void khdays_skin_nx_collect(double gpu_ms)
                     khdays_switch_settings()->skin_flat ? "on" : "off", (unsigned long long)skin.flat_launched,
                     (unsigned long long)skin.grid_would);
         skin.flat_launched = skin.grid_would = 0;
+        log_present("room_static: %llu room piece draws, %llu reused their kept light, %llu filled it (in this window)",
+                    (unsigned long long)skin.lit_rooms, (unsigned long long)skin.lit_uses,
+                    (unsigned long long)skin.lit_fills);
+        skin.lit_rooms = skin.lit_uses = skin.lit_fills = 0;
         if (skin.window_compared > 0) { /* "0 of N" is the pass: silent would read as "not run" */
             log_present("gpu_skinning: validate: %u of %u vertices differed from the CPU (worst %.4f x tolerance)",
                         skin.window_differing, skin.window_compared, (double)skin.window_worst);

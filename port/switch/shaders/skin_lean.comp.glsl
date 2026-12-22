@@ -27,6 +27,12 @@ layout(binding = 2, std430) buffer out_rows
     uint _data[];
 } out_rows_1;
 
+// room_static (skin_deko3d.c): a room piece's kept colour, texture coordinate and alpha a vertex (24 bytes)
+layout(binding = 4, std430) buffer lit_cache
+{
+    uint _data[];
+} lit_1;
+
 layout(binding = 3, std430) buffer out_cull
 {
     uint _data[];
@@ -42,7 +48,8 @@ const uint OFF_P_UNSKINNED = 0u, OFF_P_PROJ = 64u, OFF_P_ATTR = 128u, OFF_P_COLO
            OFF_P_HALF_VEC = 240u, OFF_P_LIGHT_COLOR = 288u, OFF_P_SHININESS = 336u, OFF_P_SHININESS_ON = 464u,
            OFF_P_SIDE = 468u, OFF_P_OFFSET = 476u, OFF_P_TEX_W = 484u, OFF_P_TEX_H = 488u, OFF_P_LIT = 492u, OFF_P_SKY = 500u,
            OFF_P_VERTEX_ALPHA_BLENDED = 504u, OFF_P_UNLIT_RGB = 508u, OFF_P_VIEWPORT = 528u,
-           OFF_P_DRAW_ATTR = 544u;
+           OFF_P_DRAW_ATTR = 544u, OFF_P_LIT_MODE = 552u, OFF_P_LIT_AT = 556u;
+const uint LIT_NORMAL = 0u, LIT_FILL = 1u, LIT_USE = 2u, LIT_VERTEX = 24u;
 const uint TABLE_AT = 0u, TABLE_ENTRY = 32u, TABLE_FIRST = 32u;
 const uint E_NEUTRAL = 0u, E_INDICES = 4u, E_PALETTE = 8u, E_PARAMS = 12u, E_OUT_ROWS = 16u, E_OUT_CULL = 20u,
            E_TRIANGLES = 24u, E_JOINTS = 28u;
@@ -228,6 +235,40 @@ void write_row(uint at, vec4 xyzw, vec3 rgb, vec2 st_, float a)
     out_rows_1._data[i + 9u] = floatBitsToUint(a);
 }
 
+// one corner's lit colour, texture coordinate and alpha: main's loop as it was (room_static's fill keeps them)
+void corner_light(uint b, uint palette_at, uint pa, uint joint_count, out vec3 rgb_out, out vec2 st_, out float a)
+{
+    uint lit = st(pa + OFF_P_LIT);
+    vec3 rgb = vec3(stf(pa + OFF_P_UNLIT_RGB), stf(pa + OFF_P_UNLIT_RGB + 4u), stf(pa + OFF_P_UNLIT_RGB + 8u));
+    vec2 offset = vec2(stf(pa + OFF_P_OFFSET), stf(pa + OFF_P_OFFSET + 4u));
+    float tex_w = stf(pa + OFF_P_TEX_W), tex_h = stf(pa + OFF_P_TEX_H);
+    uint alpha_blended = st(pa + OFF_P_VERTEX_ALPHA_BLENDED);
+    if (lit != 0u)
+    {
+        vec3 nrm = skin_normal(b, palette_at, pa, joint_count);
+        float ln = length(nrm);
+        rgb = g3d_light(ln > 1e-6 ? nrm / ln : vec3(0.0), pa);
+    }
+    uint color = nt(b + OFF_N_COLOR);
+    rgb_out = vec3(rgb.x * float(color & 0xffu) * 0.0039215688593685626983642578125,
+                   rgb.y * float((color >> 8u) & 0xffu) * 0.0039215688593685626983642578125,
+                   rgb.z * float((color >> 16u) & 0xffu) * 0.0039215688593685626983642578125);
+    st_ = vec2((ntf(b + OFF_N_TEXCOORD) + offset.x) / tex_w * 1024.0 * 16.0,
+               (ntf(b + OFF_N_TEXCOORD + 4u) + offset.y) / tex_h * 1024.0 * 16.0);
+    a = alpha_blended != 0u ? float(color >> 24u) * 0.0039215688593685626983642578125 : 1.0;
+}
+
+void keep_light(uint at, vec3 rgb_out, vec2 st_, float a)
+{
+    uint i = at >> 2u;
+    lit_1._data[i + 0u] = floatBitsToUint(rgb_out.x);
+    lit_1._data[i + 1u] = floatBitsToUint(rgb_out.y);
+    lit_1._data[i + 2u] = floatBitsToUint(rgb_out.z);
+    lit_1._data[i + 3u] = floatBitsToUint(st_.x);
+    lit_1._data[i + 4u] = floatBitsToUint(st_.y);
+    lit_1._data[i + 5u] = floatBitsToUint(a);
+}
+
 void main()
 {
     // skin_flat (skin_deko3d.c): a 1-D grid, each group's request and first triangle from the stage's map (header
@@ -294,6 +335,19 @@ void main()
                              (clip[0].x > kx * clip[0].w && clip[1].x > kx * clip[1].w && clip[2].x > kx * clip[2].w) ||
                              (clip[0].y < -ky * clip[0].w && clip[1].y < -ky * clip[1].w && clip[2].y < -ky * clip[2].w) ||
                              (clip[0].y > ky * clip[0].w && clip[1].y > ky * clip[1].w && clip[2].y > ky * clip[2].w));
+    uint lit_mode = st(pa + OFF_P_LIT_MODE), lit_at = st(pa + OFF_P_LIT_AT);
+    vec3 fill_rgb[3];
+    vec2 fill_st[3];
+    float fill_a[3];
+    if (lit_mode == LIT_FILL)
+    {
+        // every corner kept, this triangle drawn or not: a later reuse may draw it
+        for (uint k = 0u; k < 3u; ++k)
+        {
+            corner_light(base[k], palette_at, pa, joint_count, fill_rgb[k], fill_st[k], fill_a[k]);
+            keep_light(lit_at + nt(index_at + k * 4u) * LIT_VERTEX, fill_rgb[k], fill_st[k], fill_a[k]);
+        }
+    }
     if (culled != 0u || outside)
     {
         vec4 gone = place(clip[0], viewport);
@@ -303,28 +357,30 @@ void main()
         }
         return;
     }
-    uint lit = st(pa + OFF_P_LIT);
-    vec3 unlit_rgb = vec3(stf(pa + OFF_P_UNLIT_RGB), stf(pa + OFF_P_UNLIT_RGB + 4u), stf(pa + OFF_P_UNLIT_RGB + 8u));
-    vec2 offset = vec2(stf(pa + OFF_P_OFFSET), stf(pa + OFF_P_OFFSET + 4u));
-    float tex_w = stf(pa + OFF_P_TEX_W), tex_h = stf(pa + OFF_P_TEX_H);
-    uint alpha_blended = st(pa + OFF_P_VERTEX_ALPHA_BLENDED);
     for (uint k = 0u; k < 3u; ++k)
     {
-        uint b = base[k];
-        vec3 rgb = unlit_rgb;
-        if (lit != 0u)
+        vec3 rgb_out;
+        vec2 st_;
+        float a;
+        if (lit_mode == LIT_FILL)
         {
-            vec3 nrm = skin_normal(b, palette_at, pa, joint_count);
-            float ln = length(nrm);
-            rgb = g3d_light(ln > 1e-6 ? nrm / ln : vec3(0.0), pa);
+            rgb_out = fill_rgb[k]; // computed above
+            st_ = fill_st[k];
+            a = fill_a[k];
         }
-        uint color = nt(b + OFF_N_COLOR);
-        vec3 rgb_out = vec3(rgb.x * float(color & 0xffu) * 0.0039215688593685626983642578125,
-                            rgb.y * float((color >> 8u) & 0xffu) * 0.0039215688593685626983642578125,
-                            rgb.z * float((color >> 16u) & 0xffu) * 0.0039215688593685626983642578125);
-        vec2 st_ = vec2((ntf(b + OFF_N_TEXCOORD) + offset.x) / tex_w * 1024.0 * 16.0,
-                        (ntf(b + OFF_N_TEXCOORD + 4u) + offset.y) / tex_h * 1024.0 * 16.0);
-        float a = alpha_blended != 0u ? float(color >> 24u) * 0.0039215688593685626983642578125 : 1.0;
+        else if (lit_mode == LIT_USE)
+        {
+            // room_static: the corner kept by an earlier dispatch's fill
+            uint i = (lit_at + nt(index_at + k * 4u) * LIT_VERTEX) >> 2u;
+            rgb_out = vec3(uintBitsToFloat(lit_1._data[i + 0u]), uintBitsToFloat(lit_1._data[i + 1u]),
+                           uintBitsToFloat(lit_1._data[i + 2u]));
+            st_ = vec2(uintBitsToFloat(lit_1._data[i + 3u]), uintBitsToFloat(lit_1._data[i + 4u]));
+            a = uintBitsToFloat(lit_1._data[i + 5u]);
+        }
+        else
+        {
+            corner_light(base[k], palette_at, pa, joint_count, rgb_out, st_, a);
+        }
         write_row(rows_at + k * CLIP_SIZE, place(clip[k], viewport), rgb_out, st_, a);
     }
 }

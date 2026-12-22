@@ -298,6 +298,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
     1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* near_clip: opaque room pieces whole on the GPU, clipped by the hardware */
+    1,   /* room_static: the rooms' lighting kept on the GPU */
     1,   /* skin_flat: the skinning kernel's grid sized to the triangles */
     3,   /* rom_readers: the game files' preload, 3 files at once */
     1,   /* player_ahead: Roxas's HD model built on the title */
@@ -537,6 +538,7 @@ static const char settings_default_file[] =
     "skin_carry = on        # on: GPU work the window skipped with a frame is run with the next frame (the room no longer blank for a frame: the green flash before a cutscene); off: as before\n"
     "skin_noblank = on      # on (with skin_carry): the CPU no longer blanks every GPU room piece's output first (a big cost in KH2 rooms); off: blanked as before -- turn off if pieces show garbage for a frame\n"
     "near_clip = on         # on: KH2 room floors near the camera drawn wholly by the GPU, which clips them itself (much less CPU work in mod rooms); off: the CPU clips them triangle by triangle as before -- turn off if a floor near the camera tears or vanishes\n"
+    "room_static = on       # on: the rooms' lighting worked out once and kept on the GPU (the GPU's room pass a few ms lighter); off: worked out every frame, as before\n"
     "skin_flat = on         # on: the GPU's skinning pass launched for the triangles it has (a room's small pieces no longer launch the biggest piece's work); off: as before\n"
     "rom_readers = 3        # the game files read into memory at the start by this many threads at once (1-4; 1: one at a time as before)\n"
     "player_ahead = on      # on: Roxas's HD model built in the background on the title screen (the first world load as quick as the next); off: built at the world's entry\n"
@@ -1517,6 +1519,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.skin_noblank);
     } else if (strcasecmp(key, "near_clip") == 0) {
         read_switch(key, value, &settings.near_clip);
+    } else if (strcasecmp(key, "room_static") == 0) {
+        read_switch(key, value, &settings.room_static);
     } else if (strcasecmp(key, "skin_flat") == 0) {
         read_switch(key, value, &settings.skin_flat);
     } else if (strcasecmp(key, "rom_readers") == 0) {

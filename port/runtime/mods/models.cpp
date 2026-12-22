@@ -33,6 +33,7 @@ extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini 
 extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
 extern "C" int khdays_switch_room_keep(void);    /* profile_switch.c: settings.ini room_keep */
+extern "C" int khdays_switch_room_floor_decals(void); /* profile_switch.c: settings.ini room_floor_decals */
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
@@ -1571,6 +1572,12 @@ void draw(Model &m)
             ++skipped_sprite;
             continue;
         }
+#ifdef KHDAYS_SWITCH
+        if (m.room && mesh.flat_decal && khdays_switch_room_floor_decals() == 0) {
+            ++skipped_hidden; // room_floor_decals off: the flat blended layers on the room's floors left out
+            continue;
+        }
+#endif
         if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0) {
             ++skipped_hidden;
             continue; // a part its script hides (1:109)

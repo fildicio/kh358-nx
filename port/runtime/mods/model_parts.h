@@ -197,6 +197,9 @@ struct Mesh {
     std::size_t frames_loop_from = 0;
     // 0, or the sky layer it is (1 is painted first), drawn around the camera behind everything
     int sky = 0;
+    // room_floor_decals: a blended mesh lying flat (its height under 0.5% of its width): a layer painted on a floor
+    // (KH2's maps blend ground over ground); hidden with the setting off, where it z-fought the floor (Back Alley)
+    bool flat_decal = false;
     int kh2_part = -1; // a KH2 model's subpart's part (NeutralMesh::kh2_part), -1 none
     // for leaving it out where the view does not reach it (box_meshes): whether all its vertices follow one
     // joint (`box_joint`, kNoJoint the model's first node), the box round them there, and how many of its

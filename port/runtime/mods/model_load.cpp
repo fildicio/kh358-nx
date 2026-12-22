@@ -1199,6 +1199,17 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         out.cutoff = in.alpha_mode == AlphaMode::mask ? in.alpha_cutoff : 0.5F;
         out.scroll = in.scroll;
         out.sky = in.sky ? 1 : 0;
+        if (out.translucent && out.sky == 0 && !out.vertices.empty()) {
+            float low[3] = {out.vertices[0].position[0], out.vertices[0].position[1], out.vertices[0].position[2]};
+            float high[3] = {low[0], low[1], low[2]};
+            for (const auto &v : out.vertices)
+                for (int c = 0; c < 3; ++c) {
+                    low[c] = std::min(low[c], v.position[c]);
+                    high[c] = std::max(high[c], v.position[c]);
+                }
+            const float width = std::max(high[0] - low[0], high[2] - low[2]);
+            out.flat_decal = width > 0.0F && high[1] - low[1] <= width * 0.005F;
+        }
         for (const auto &[picture, length] : in.texture_frames) {
             Mesh::Picture shown;
             if (const Made *t = texture_for(picture, in.alpha_mode, in.alpha_cutoff)) {

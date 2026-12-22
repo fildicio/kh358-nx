@@ -830,6 +830,11 @@ int khdays_host_gpu_skin_runs(void)
     return khdays_switch_settings()->gpu_skin_runs;
 }
 
+int khdays_host_near_clip(void)
+{
+    return khdays_switch_settings()->near_clip;
+}
+
 int khdays_host_cull_frustum(void)
 {
     return khdays_switch_settings()->cull_frustum;

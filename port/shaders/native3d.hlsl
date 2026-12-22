@@ -63,12 +63,16 @@ Corner vs_main(uint2 c : TEXCOORD0)
     const bool smoothing = ((smooth & 1u) != 0u || ((uint)p.flags & G3D_EFFECT) != 0u) && ((p.tex >> 26) & 7u) != 0u;
     Corner o;
     // the depth as the DS's Z buffer has it, over 2^24: z * 2^23 + 0x7ffe00 (depth_of), for native3d_z.hlsl
-    const float depth = clamp(v.z * 0.5f + 8388096.0f / 16777216.0f, 0.0f, 1.0f);
+    // near_clip: a corner past the near plane (z / w under -1) or behind the camera (w < 0) keeps its depth
+    // unclamped, so the hardware clips the triangle there (a GPU-skinned room floor under the camera; the CPU's
+    // polygons are clipped already and lie within, their corners on the plane clamped as before)
+    const float raw = v.z * 0.5f + 8388096.0f / 16777216.0f;
+    const float depth = v.w > 0.0f && v.z >= -1.0001f ? clamp(raw, 0.0f, 1.0f) : v.w > 0.0f ? min(raw, 1.0f) : raw;
     o.position = float4((v.x * to_clip.x + to_clip.y) * v.w, (v.y * to_clip.z + to_clip.w) * v.w, depth * v.w, v.w);
     o.shade = float4(v.r, v.g, v.b, v.a);
     o.st = float2(v.s, v.t);
     o.w = v.w;
-    o.z = v.z;
+    o.z = v.w > 0.0f ? v.z : -1.0f; // near_clip: behind the camera the near plane's (a clipped corner's fog and depth)
     o.polygon = c.y;
     o.art = smoothing && p.replacement < 0 && pixel_art(p) ? 1u : 0u;
     o.texels = smoothing ? polygon_texels(p) : int4(0, 0, 0, 0);

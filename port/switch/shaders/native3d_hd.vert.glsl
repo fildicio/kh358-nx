@@ -126,10 +126,10 @@ void main()
     {
         _245 = vec4(_194, _198, 1.0, 0.0);
     }
-    gl_Position = vec4(((_91.x * Params.to_clip.x) + Params.to_clip.y) * _110, ((_91.y * Params.to_clip.z) + Params.to_clip.w) * _110, clamp((_109 * 0.5) + 0.499969482421875, 0.0, 1.0) * _110, _110);
+    gl_Position = vec4(((_91.x * Params.to_clip.x) + Params.to_clip.y) * _110, ((_91.y * Params.to_clip.z) + Params.to_clip.w) * _110, ((_110 > 0.0 && _109 >= -1.0001) ? clamp((_109 * 0.5) + 0.499969482421875, 0.0, 1.0) : (_110 > 0.0 ? min((_109 * 0.5) + 0.499969482421875, 1.0) : ((_109 * 0.5) + 0.499969482421875))) * _110, _110);
     out_var_COLOR0 = vec4(_106.xyz, uintBitsToFloat(verts_1._m0[_116 + 1u]));
     out_var_TEXCOORD0 = vec2(_106.w, uintBitsToFloat(verts_1._m0[_116]));
-    out_var_TEXCOORD1 = _109;
+    out_var_TEXCOORD1 = _110 > 0.0 ? _109 : -1.0;
     out_var_TEXCOORD2 = _190.xyz;
     out_var_TEXCOORD3 = _245;
     out_var_TEXCOORD4 = ((((((in_var_TEXCOORD0.y >> 30u) | (((polys._m0[_130] >> 16u) & 15u) << 2u)) | (((polys._m0[_127] >> 15u) & 1u) << 6u)) | (((polys._m0[_137] >> 3u) & 1u) << 7u)) | (((polys._m0[_127] >> 24u) & 63u) << 8u)) | ((polys._m0[_137] & 4u) << 12u)) | (((polys._m0[_127] >> 16u) & 31u) << 16u);

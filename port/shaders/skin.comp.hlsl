@@ -311,7 +311,8 @@ ClipVertex place_row(ClipVertex v, Const c)
 {
     const float w = v.w != 0.0f ? v.w : 1.0f / 4096.0f;
     ClipVertex o = v;
-    if (v.z > v.w * MOD_FAR)
+    // near_clip: a corner behind the camera (w < 0) keeps its own z (the hardware clips at the near plane)
+    if (v.w > 0.0f && v.z > v.w * MOD_FAR)
         o.z = v.w * MOD_FAR;
     o.x = (v.x + w) * c.viewport.z / (2.0f * w) + c.viewport.x;
     o.y = 192.0f - ((v.y + w) * c.viewport.w / (2.0f * w) + c.viewport.y);

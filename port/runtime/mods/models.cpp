@@ -1656,8 +1656,13 @@ void draw(Model &m)
         const bool guard = gpu_mode == 1 && khdays_host_gpu_skin_guard() != 0 && !keys_needed;
         khdays_phase_end(KHDAYS_PHASE_SK_PREP, prep_at);
         const unsigned long long safe_at = khdays_phase_start(); // sk safe: this test, the cells and the request
-        const bool safe =
-            has_box && sides != 0 && state && gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard);
+        // near_clip: an opaque room piece goes to the kernel whole wherever it lies -- the hardware clips its
+        // triangles at the near plane and the sides (native3d*.vert keep the depth of a corner past the plane,
+        // skin*.comp its z behind the camera), so the big floors under the camera no longer take
+        // gpu_skin_partial's per-triangle CPU path. Opaque only (never sorted: its records' order is free)
+        const bool near_whole = m.room && guard && !keys_needed && khdays_host_near_clip() != 0;
+        const bool safe = has_box && sides != 0 && state &&
+                          (near_whole || gpu_safe_box(mesh, skin, unskinned, proj, side_x, side_y, guard));
         const bool gpu_wants = gpu_mode != 0 && safe;
         // gpu_skin_partial (settings.ini): a mesh that fails only the safe box still goes to the kernel
         // (host.h khdays_host_gpu_skin_partial). Per triangle (khdays_g3d_mod_skinned_partial): one

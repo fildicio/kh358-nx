@@ -210,11 +210,11 @@ void main()
     {
         _381 = ivec4(0);
     }
-    gl_Position = vec4(((_90.x * Params.to_clip.x) + Params.to_clip.y) * _109, ((_90.y * Params.to_clip.z) + Params.to_clip.w) * _109, clamp((_108 * 0.5) + 0.499969482421875, 0.0, 1.0) * _109, _109);
+    gl_Position = vec4(((_90.x * Params.to_clip.x) + Params.to_clip.y) * _109, ((_90.y * Params.to_clip.z) + Params.to_clip.w) * _109, ((_109 > 0.0 && _108 >= -1.0001) ? clamp((_108 * 0.5) + 0.499969482421875, 0.0, 1.0) : (_109 > 0.0 ? min((_108 * 0.5) + 0.499969482421875, 1.0) : ((_108 * 0.5) + 0.499969482421875))) * _109, _109);
     out_var_COLOR0 = vec4(_105.xyz, uintBitsToFloat(verts_1._m0[_115 + 1u]));
     out_var_TEXCOORD0 = vec2(_105.w, uintBitsToFloat(verts_1._m0[_115]));
     out_var_TEXCOORD1 = _109;
-    out_var_TEXCOORD2 = _108;
+    out_var_TEXCOORD2 = _109 > 0.0 ? _108 : -1.0;
     out_var_TEXCOORD3 = in_var_TEXCOORD0.y;
     out_var_TEXCOORD4 = uint(_321);
     out_var_TEXCOORD5 = _381;

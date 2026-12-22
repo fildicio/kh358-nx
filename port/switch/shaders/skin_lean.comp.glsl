@@ -206,7 +206,9 @@ vec3 g3d_light(vec3 n, uint pa)
 vec4 place(vec4 v, vec4 viewport)
 {
     float w = v.w != 0.0 ? v.w : 1.0 / 4096.0;
-    float z = v.z > v.w * MOD_FAR ? v.w * MOD_FAR : v.z;
+    // near_clip: a corner behind the camera (w < 0) keeps its own z -- the hardware clips the triangle at the
+    // near plane from z, w as the clip space has them (native3d*.vert's depth)
+    float z = v.w > 0.0 && v.z > v.w * MOD_FAR ? v.w * MOD_FAR : v.z;
     return vec4((v.x + w) * viewport.z / (2.0 * w) + viewport.x,
                 192.0 - ((v.y + w) * viewport.w / (2.0 * w) + viewport.y), z / w, w * 4096.0);
 }

@@ -298,7 +298,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
     1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* near_clip: opaque room pieces whole on the GPU, clipped by the hardware */
-    1,   /* probe_cycle: the 2-minute GPU split test in the first Twilight Town room (once a run) */
+    0,   /* probe_cycle: the 2-minute GPU split test in the first Twilight Town room (once a run) */
     0,   /* depth_prepass: off -- 1222s's test: only 5-17 solid draws a frame qualified, nothing to gain */
     1,   /* boot_first: the sound bank read before the game starts */
     0,   /* room_layers: off -- 1222q's lift moved 1,000-3,400 triangles a room: floating floor stones */
@@ -556,7 +556,7 @@ static const char settings_default_file[] =
     "skin_carry = on        # on: GPU work the window skipped with a frame is run with the next frame (the room no longer blank for a frame: the green flash before a cutscene); off: as before\n"
     "skin_noblank = on      # on (with skin_carry): the CPU no longer blanks every GPU room piece's output first (a big cost in KH2 rooms); off: blanked as before -- turn off if pieces show garbage for a frame\n"
     "near_clip = on         # on: KH2 room floors near the camera drawn wholly by the GPU, which clips them itself (much less CPU work in mod rooms); off: the CPU clips them triangle by triangle as before -- turn off if a floor near the camera tears or vanishes\n"
-    "probe_cycle = on       # on: once a run, in the first Twilight Town room, ~1 minute of GPU timing (the 3D plain white every 10 s: the test), then normal; off: never\n"
+    "probe_cycle = off      # on: once a run, in the first Twilight Town room, ~1 minute of GPU timing (the 3D plain white every 10 s: the test), then normal; off: never\n"
     "depth_prepass = off    # on: the rooms' solid shapes' depth drawn first, each pixel then shaded once (same picture); ab: on and off by turns (to measure); off: as before\n"
     "boot_first = on        # on: the sound bank read in one go before the game starts (title in a few seconds, not ~18); off: as before\n"
     "room_layers = off      # on: a room's floor pieces lying on other floor pieces drawn on top every frame (no flashing floor); off: as before\n"

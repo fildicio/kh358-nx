@@ -298,6 +298,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
     1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* gpu_skin_runs: a GPU-skinned opaque mesh's triangles one record a run */
+    1,   /* room_keep: models_evict leaves the rooms (a few MB of meshes; rebuilt, each is a held room_wait) */
 };
 
 /* room_line.c's room_line (the runtime does not include switch_sys.h) */
@@ -340,6 +341,12 @@ int khdays_switch_hd_ahead(void)
 int khdays_switch_models_evict(void)
 {
     return settings.models_evict;
+}
+
+/* models.cpp's room_keep (the runtime does not include switch_sys.h) */
+int khdays_switch_room_keep(void)
+{
+    return settings.room_keep;
 }
 
 /* models.cpp's room_wait (the runtime does not include switch_sys.h) */
@@ -598,6 +605,7 @@ static const char settings_default_file[] =
     "hd_pool_smart = off   # on (HDPOOLSMART): a full HD block places what the frame draws first and is emptied only when a drawn picture has no room, not every sync (15 Dec: 200 ms of copying a frame, the character and HUD text missing); off: as before\n"
     "hd_pool_lru = off     # on (HDPOOLLRU): a full HD block evicts only the least recently drawn pictures (never one drawn this or the last frame) until the drawn ones fit, not everything (a 700-780 ms frame, 8 times in 4 minutes); emptying all stays the last resort; off: as before\n"
     "models_evict = on      # off: HD models are kept for the whole session; on: one not drawn for 30 s (a room: 2 min) is freed, oldest first, while more than 32 are loaded (reloaded as on first use if needed again)\n"
+    "room_keep = on         # on (with models_evict): a mod's rooms (Twilight Town's) are never freed while their meshes stay under 256 MB, so a door finds its room built (no wait, the music not cut); off: a room not drawn for 2 min is freed and built again, the game held, at its next door\n"
     "hw_compress = off      # on: the depth target and the colour targets only drawn and sampled (hd_2d_text's) use the GPU's memory compression (less memory traffic, the same picture); the load/store targets stay plain; ab: same as on (image flags are fixed when made)\n"
     "hd_tex_ram_mb = 96    # how many MB of HD texture texels read from a file (mod PNG/.kbc) the CPU may keep once the GPU holds them, the least recently used freed and read again from the file when drawn again (0-1024; 0: no cap, as before)\n"
     "occl_probe = off      # diagnostic: on: once every 300 frames the HD model draws are queried (samples passed) and the log's occl_probe line says how many were fully hidden; needs gpu3d, hd_graphics\n"
@@ -1487,6 +1495,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.skin_carry);
     } else if (strcasecmp(key, "gpu_skin_runs") == 0) {
         read_switch(key, value, &settings.gpu_skin_runs);
+    } else if (strcasecmp(key, "room_keep") == 0) {
+        read_switch(key, value, &settings.room_keep);
     } else if (strcasecmp(key, "gpu_skin_chunks") == 0) {
         read_switch(key, value, &settings.gpu_skin_chunks);
     } else if (strcasecmp(key, "cull_frustum") == 0) {
@@ -1813,6 +1823,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: hd_pool_smart=%s", settings.hd_pool_smart ? "on" : "off");
         log_present("settings: hd_pool_lru=%s", settings.hd_pool_lru ? "on" : "off");
         log_present("settings: models_evict=%s", settings.models_evict ? "on" : "off");
+        log_present("settings: room_keep=%s", settings.room_keep ? "on" : "off");
         log_present("settings: hw_compress=%s", settings.hw_compress == 2 ? "ab (on: flags are fixed at creation)"
                                                 : settings.hw_compress ? "on" : "off");
         log_present("settings: hd_tex_ram_mb=%d%s", settings.hd_tex_ram_mb, settings.hd_tex_ram_mb == 0 ? " (no cap)" : "");

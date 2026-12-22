@@ -284,7 +284,9 @@ void drop_over_cap()
             return a.second.built < b.second.built;
         });
         const auto it = models.find(oldest->first);
-        if (it == models.end()) { // taken meanwhile (the game asked for it: no longer kept)
+        if (it == models.end()) { // freed meanwhile by models_evict (room_keep off): its bytes leave the count too,
+                                  // or the cap stays crossed and drops every kept room after it
+            kept_bytes -= oldest->second.bytes;
             kept.erase(oldest);
             continue;
         }

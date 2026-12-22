@@ -32,6 +32,7 @@ extern "C" {
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
 extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
+extern "C" int khdays_switch_room_keep(void);    /* profile_switch.c: settings.ini room_keep */
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
@@ -2129,11 +2130,30 @@ void evict_unused(u32 now)
             entry.second->drawn_vblank = std::max<u32>(1U, now);
             ++never;
         }
+    /* room_keep (22 Dec hardware, the 520 s session): Twilight Town's rooms, built ahead at the world's entry (65-76 s,
+     * room_preload -- once a world), were stamped by the first pass and freed four a pass from 198 s, 2 min later
+     * (0.1-5 MB of meshes each); every later door then read its room again with the game held (room_wait 188-955 ms,
+     * tt_02 955, tt_37 524) and its time held with it, the music silent: the sound ring starved after each wait. A
+     * room is kept while the rooms' meshes stay under kRoomKeepBytes (the whole world ~25 MB; its textures are the
+     * replacement buffer's, freed on their own); past it they go as before, oldest first. */
+    bool keep_rooms = false;
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_room_keep() != 0) {
+        constexpr double kRoomKeepBytes = 256.0 * 1048576.0;
+        double room_bytes = 0;
+        for (const auto &entry : models)
+            if (entry.second != nullptr && entry.second->room)
+                for (const Mesh &mesh : entry.second->meshes)
+                    room_bytes += static_cast<double>(mesh.vertices.size() * sizeof(mesh.vertices[0]) +
+                                                      mesh.indices.size() * sizeof(mesh.indices[0]));
+        keep_rooms = room_bytes < kRoomKeepBytes;
+    }
+#endif
     std::vector<std::unordered_map<std::string, std::unique_ptr<Model>>::iterator> held;
     std::vector<unsigned> drawn;
     std::vector<unsigned char> rooms;
     for (auto it = models.begin(); it != models.end(); ++it)
-        if (it->second != nullptr) {
+        if (it->second != nullptr && !(keep_rooms && it->second->room)) {
             held.push_back(it);
             drawn.push_back(it->second->drawn_vblank);
             rooms.push_back(it->second->room ? 1 : 0);

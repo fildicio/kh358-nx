@@ -13,6 +13,7 @@
 #include "hd_deko3d.h"
 #include "hd_empty.h"
 #include "hd_half.h"
+#include "hd_pack.h"
 #include "overlap_switch.h"
 
 #include <switch.h>
@@ -571,8 +572,8 @@ static uint64_t place_wanted(uint32_t entries)
              * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never
              * changes (a movie's frame or a face's texture is written again) is packed when every texel is
              * opaque and all its words stay below bit 28 (NX565_SLOT's format bits); else the RGBA8 stream it
-             * has always had. An on-demand one (a 3D texture, uploaded when its polygons draw it) is packed
-             * too: only WHEN it is filled changes, not how. A tile sheet packs too: every shader reads it as
+             * has always had. An on-demand one (a 3D texture, uploaded when its polygons draw it) is never
+             * packed (hd_pack.h). A tile sheet packs too: every shader reads it as
              * the entry's first slot plus an offset through nx_texel, as a plain picture. An indexed one's
              * texels are palette numbers and a bitmap is a movie's frame: RGBA8. fmts 3-7 keep why a picture
              * stays RGBA8 for the log's line. */
@@ -588,6 +589,8 @@ static uint64_t place_wanted(uint32_t entries)
                 fmts[id] = 5;
             } else if (khdays_textures_version((int)id) != 0) {
                 fmts[id] = 6;
+            } else if (!khdays_hd_may_pack(r->info)) {
+                /* a 3D model's: RGBA8 (hd_pack.h: packed, it was invisible), and so an image of its own */
             } else if (!opaque(id, r)) {
                 fmts[id] = 3;
             } else if ((uint64_t)TABLE * 4u + hd.end + ((slots_of(id, r) + 1u) >> 1) <= (1u << 27)) {

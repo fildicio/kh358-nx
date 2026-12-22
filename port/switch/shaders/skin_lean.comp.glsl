@@ -230,12 +230,30 @@ void write_row(uint at, vec4 xyzw, vec3 rgb, vec2 st_, float a)
 
 void main()
 {
-    uint entry = TABLE_FIRST + gl_GlobalInvocationID.y * TABLE_ENTRY;
-    if (gl_GlobalInvocationID.y >= st(TABLE_AT))
+    // skin_flat (skin_deko3d.c): a 1-D grid, each group's request and first triangle from the stage's map (header
+    // words 4: its byte, 8: its groups); 0 at word 4: the old grid, x the triangle and y the request
+    uint flat_at = st(TABLE_AT + 4u);
+    uint req, tri;
+    if (flat_at != 0u)
+    {
+        uint g = gl_WorkGroupID.x;
+        if (g >= st(TABLE_AT + 8u))
+        {
+            return;
+        }
+        req = st(flat_at + g * 8u);
+        tri = st(flat_at + g * 8u + 4u) + gl_LocalInvocationID.x;
+    }
+    else
+    {
+        req = gl_GlobalInvocationID.y;
+        tri = gl_GlobalInvocationID.x;
+    }
+    uint entry = TABLE_FIRST + req * TABLE_ENTRY;
+    if (req >= st(TABLE_AT))
     {
         return;
     }
-    uint tri = gl_GlobalInvocationID.x;
     if (tri >= st(entry + E_TRIANGLES))
     {
         return;

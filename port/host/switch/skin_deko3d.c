@@ -142,6 +142,7 @@ static struct {
     uint32_t window_frames, window_meshes, window_vertices;
     double window_gpu_ms;
     uint32_t window_differing, window_compared; /* validate */
+    uint64_t flat_launched, grid_would; /* skin_flat: the groups launched, and what the old grid would have */
     float window_worst;
     /* the CPU skin+clip the samples timed (khdays_skin_nx_cpu_sample): its cost a vertex, times the
      * vertices the kernel skinned, is the log's "CPU saved" */
@@ -678,8 +679,11 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
      * (each batch its own slot of the arena), so they run in this dispatch with this picture's. */
     SkinBatch *batches[SKIN_BATCHES];
     uint32_t nbatches = 0, carried = 0;
-    uint32_t i, k, at, count, max_triangles = 0, slot;
+    uint32_t i, k, at, count, max_triangles = 0, slot, flat_groups = 0;
     DkBufExtents bufs[4];
+    /* skin_flat: each table entry's triangles, for the group map (the stage is uncached: not read back) */
+    static uint32_t *entry_triangles;
+    static uint32_t entry_room;
     if (!skin.on)
         return;
     lock();
@@ -798,6 +802,16 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 put_u32(entry + E_OUT_CULL, r->out_cull_at);
                 put_u32(entry + E_TRIANGLES, (uint32_t)r->triangles);
                 put_u32(entry + E_JOINTS, (uint32_t)r->joints);
+                if (made >= entry_room) {
+                    const uint32_t room = entry_room ? entry_room * 2u : 1024u;
+                    uint32_t *grown = (uint32_t *)realloc(entry_triangles, room * sizeof(uint32_t));
+                    if (grown != NULL) {
+                        entry_triangles = grown;
+                        entry_room = room;
+                    }
+                }
+                if (made < entry_room)
+                    entry_triangles[made] = (uint32_t)r->triangles;
                 r->dispatched = 1;
                 carried += c != b ? 1u : 0u;
                 ++made;
@@ -832,6 +846,31 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             batches[k]->lean = skin.lean_ready;
         }
         put_u32(skin.stage_cpu + TABLE_AT, count);
+        /* skin_flat: skin_lean's grid one group per 64 of a request's triangles (a map at the stage's end: the
+         * request and its first triangle, two words a group), not the largest request's groups times the requests
+         * -- a room's 140 pieces of 2 to 5000 triangles launched mostly empty groups (22 Dec: 4-5.5 ms of the GPU
+         * a frame in Twilight Town). The header's words 4 and 8: the map's byte and its groups (0: the old grid) */
+        put_u32(skin.stage_cpu + TABLE_AT + 4u, 0u);
+        put_u32(skin.stage_cpu + TABLE_AT + 8u, 0u);
+        if (skin.lean_ready && khdays_switch_settings()->skin_flat && entry_room >= count) {
+            uint32_t groups = 0, map_at = (at + 15u) & ~15u, e;
+            for (e = 0; e < count; ++e)
+                groups += (entry_triangles[e] + 63u) >> 6;
+            if (groups > 0u && map_at + groups * 8u <= STAGE_BYTES) {
+                uint8_t *w = skin.stage_cpu + map_at;
+                for (e = 0; e < count; ++e) {
+                    uint32_t first;
+                    for (first = 0; first < entry_triangles[e]; first += 64u) {
+                        put_u32(w, e);
+                        put_u32(w + 4u, first);
+                        w += 8u;
+                    }
+                }
+                put_u32(skin.stage_cpu + TABLE_AT + 4u, map_at);
+                put_u32(skin.stage_cpu + TABLE_AT + 8u, groups);
+                flat_groups = groups;
+            }
+        }
         shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
         dkCmdBufBindShaders(cmd, DkStageFlag_Compute, shaders, 1);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp);
@@ -844,7 +883,14 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         bufs[3].addr = skin.out_gpu; /* the cull words, the same arena at their own bytes */
         bufs[3].size = OUT_BYTES;
         dkCmdBufBindStorageBuffers(cmd, DkStage_Compute, 0, bufs, 4);
-        dkCmdBufDispatchCompute(cmd, (max_triangles + 63u) / 64u, count, 1);
+        skin.grid_would += (uint64_t)((max_triangles + 63u) / 64u) * count;
+        if (flat_groups != 0u) {
+            dkCmdBufDispatchCompute(cmd, flat_groups, 1, 1); /* skin_flat */
+            skin.flat_launched += flat_groups;
+        } else {
+            dkCmdBufDispatchCompute(cmd, (max_triangles + 63u) / 64u, count, 1);
+            skin.flat_launched += (uint64_t)((max_triangles + 63u) / 64u) * count;
+        }
         /* the rows the native 3D's draws read after this (and validate reads back) */
         dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp + 16u);
@@ -993,6 +1039,10 @@ void khdays_skin_nx_collect(double gpu_ms)
                     skin.window_gpu_ms / (double)skin.window_frames,
                     per_vertex * (double)skin.window_vertices / (double)skin.window_frames, skin.window_lean,
                     skin.window_frames);
+        log_present("gpu_skinning: skin_flat %s: %llu groups launched, the old grid %llu (in this window)",
+                    khdays_switch_settings()->skin_flat ? "on" : "off", (unsigned long long)skin.flat_launched,
+                    (unsigned long long)skin.grid_would);
+        skin.flat_launched = skin.grid_would = 0;
         if (skin.window_compared > 0) { /* "0 of N" is the pass: silent would read as "not run" */
             log_present("gpu_skinning: validate: %u of %u vertices differed from the CPU (worst %.4f x tolerance)",
                         skin.window_differing, skin.window_compared, (double)skin.window_worst);

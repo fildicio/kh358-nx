@@ -86,7 +86,8 @@ static DWORD WINAPI writer(LPVOID unused)
 {
     (void)unused;
 #if defined(__SWITCH__)
-    unsigned ticks = 0;
+    unsigned ticks = 0, synced_tick = 0;
+    LONG synced_frame = 0;
 #endif
     for (;;) {
         Sleep(200);
@@ -96,12 +97,22 @@ static DWORD WINAPI writer(LPVOID unused)
         /* every 2 s the files' data and sizes made the card's own (fsync: the SD's file flush): a Switch put to
          * sleep or switched off with the game open lost the logs' last minutes, which fflush alone leaves to
          * the file system */
+        /* ...but only every 10 s and only while the game runs smoothly (its frame counter moved on at least 110 of
+         * the 120 VBlanks of the last 2 s): an fsync during a load made the game's own reads from the card wait
+         * (22 Dec: the first world load ~2 s slower, the HUD's face late) */
         if (++ticks % 10u == 0u) {
-            if (file != NULL) {
-                fsync(fileno(file));
+            const LONG now_frame = frame;
+            const int smooth = (unsigned long)(now_frame - synced_frame) >= 110ul * 5ul;
+            if (ticks - synced_tick >= 50u && smooth) {
+                if (file != NULL) {
+                    fsync(fileno(file));
+                }
+                fflush(stderr);
+                fsync(fileno(stderr));
+                synced_tick = ticks;
             }
-            fflush(stderr);
-            fsync(fileno(stderr));
+            if (ticks - synced_tick >= 50u || synced_tick == ticks)
+                synced_frame = now_frame;
         }
 #endif
         ReleaseSRWLockExclusive(&write_lock);

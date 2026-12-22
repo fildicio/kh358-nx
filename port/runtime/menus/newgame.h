@@ -21,8 +21,6 @@ typedef struct KhdaysNewGame {
 
 /* The game's thread: the dialogs' state now. */
 void khdays_newgame_state(KhdaysNewGame *out);
-/* Continue's way to the save list: how dark the title's picture is (0-255). The game's thread. */
-int khdays_title_load_dark(void);
 
 /* The game's thread, each game frame (input.c): the buttons the game gets; while the port asks its
  * question they are the port's (its B given to the game). */

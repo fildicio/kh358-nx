@@ -30,6 +30,7 @@ extern void Ov000_TickMenuLoop(void);
 extern void Ov000_TickMenuLevelChange(void);
 extern void Ov000_TickFadeOutToScene(void);
 extern void Ov000_BootFadeAndSubScreenSetup(void);
+extern void Ov000_TickBootTeardown(void);
 extern void Ov000_TickFadeThenPublishContext(void);
 extern void Ov000_FadeOutAndStartMovie(void);
 
@@ -134,6 +135,9 @@ static uint8_t title_passing(u32 object)
     const khdays_function_pointer update = khdays_function_lookup((KhdaysRef)u32_at(object + OBJECT_UPDATE));
     return update == NULL                                                   ? 0
            : update == Ov000_TickFadeOutToScene                             ? 1
+           /* the save list's way in (CONTINUE, and Mission Mode's): the game darkens the lower screen, rewrites its
+            * backgrounds and makes the list; the title's picture stays as it is until the list has the screen */
+           : update == Ov000_BootFadeAndSubScreenSetup || update == Ov000_TickBootTeardown ? 1
            : update == Ov000_ReentryState || update == Ov000_TickBootFadeIn ? 2
                                                                             : 0;
 }
@@ -145,6 +149,7 @@ static uint8_t title_shown(u32 object, u32 context)
                                                    Ov000_TickMenuLevelChange,
                                                    Ov000_TickFadeOutToScene,
                                                    Ov000_BootFadeAndSubScreenSetup,
+                                                   Ov000_TickBootTeardown,
                                                    Ov000_TickFadeThenPublishContext,
                                                    Ov000_FadeOutAndStartMovie,
                                                    Ov000_ReentryState,

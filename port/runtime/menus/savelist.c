@@ -5,7 +5,6 @@
  * docs/RUNTIME_MAP.md section 15.4. */
 #include "savelist.h"
 #include "autosave.h"
-#include "newgame.h"
 
 #include "../input/input.h"
 #include "../core/io.h"
@@ -1176,18 +1175,6 @@ int khdays_savelist_title_load_in_picture(void)
  * (`page_drew`): 2 the page, 1 a black cover over the game's own DS list while the page could not
  * draw (its pieces or its words not there yet), 0 nothing over the picture (no load list in it, or
  * hd_save_list off). */
-static volatile LONG title_dark; /* khdays_title_load_dark at the picture being mailed */
-
-int khdays_savelist_title_dark(void)
-{
-#ifdef KHDAYS_SWITCH
-    if (!khdays_switch_hd_save_list_on()) {
-        return 0; /* the game's own list and its own fade */
-    }
-#endif
-    return (int)title_dark;
-}
-
 int khdays_savelist_title_load_cover(int page_drew)
 {
 #ifdef FLASH2_SABOTAGE
@@ -1229,7 +1216,6 @@ void khdays_savelist_frame_done(void)
         }
     }
     InterlockedExchange(&list_in_picture, title != 0); /* as the view: the picture being mailed */
-    InterlockedExchange(&title_dark, khdays_title_load_dark());
     if (!khdays_savelist_available(language())) {
         const int lang = language();
         if (title != 0 && lang >= 1 && lang <= 5 && !logged_cannot

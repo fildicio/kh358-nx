@@ -83,9 +83,6 @@ int khdays_savelist_title_load_page(void);
  * before). */
 int khdays_savelist_title_load_in_picture(void);
 int khdays_savelist_title_load_cover(int page_drew);
-/* Continue pressed, the list not in the picture yet: how dark the title is drawn (0-255), over the step that
- * rewrites its backgrounds while they show. */
-int khdays_savelist_title_dark(void);
 
 /* Milliseconds since the title's Load was chosen (its list's context first seen; 0 before that):
  * the clock the flash's measurement lines carry (docs/ai-tasks/title-load-flash2.md), read on the

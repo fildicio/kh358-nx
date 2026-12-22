@@ -4720,36 +4720,12 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             list_seen = 0;
         }
         sp.drawn = 0;
-        /* list_fade: the title's load list comes in from black over LIST_FADE seconds (Continue's cut
-         * straight to the page showed the change as a jump); its clock starts at the page's first drawn frame */
-        static double list_fade_from = -1.0;
         if (!got && khdays_savelist_title_load_in_picture()) {
             /* the title's load list (title-load-flash2): the port's page over the picture, or a
              * black cover while the page cannot draw -- the game's own DS list never shows */
             const int drew = khdays_savelist_title_load_page() && load_page_draw(renderer, &list, now);
             const int over = khdays_savelist_title_load_cover(drew);
-            if (over == 2) {
-                const double LIST_FADE = 0.6; /* 22 Dec, the user: 0.8 s too long, 0.4 s too short */
-                if (list_fade_from < 0.0)
-                    list_fade_from = now;
-                const double t = (now - list_fade_from) / LIST_FADE;
-                if (t < 1.0) {
-                    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                    SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)(255.0 * (1.0 - (t < 0.0 ? 0.0 : t)) + 0.5));
-                    SDL_RenderFillRect(renderer, NULL);
-                }
-            }
             return over == 1 ? load_cover_draw(renderer) : over == 2;
-        }
-        list_fade_from = -1.0; /* the list gone: the next one fades in again */
-        if (!got) {
-            const int dark = khdays_savelist_title_dark(); /* Continue pressed: to black before the list */
-            if (dark > 0) {
-                SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-                SDL_SetRenderDrawColor(renderer, 0, 0, 0, (Uint8)dark);
-                SDL_RenderFillRect(renderer, NULL);
-                return 1;
-            }
         }
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
             /* the save screen without the port's list: the game's own (and its pieces) */

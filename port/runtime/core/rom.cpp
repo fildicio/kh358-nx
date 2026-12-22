@@ -639,6 +639,13 @@ void preload_files(std::vector<std::string> paths)
     for (const char *font : {"text/font_eu_08.nftr", "text/font_eu_08s.nftr", "text/font_eu_10.nftr",
                              "text/font_eu_10s.nftr", "text/font_eu_10all.nftr"})
         khdays::hd_fonts::preload(font);
+    // the Menu Overhaul's camp pictures: its first opening decoded them on the window's thread (1.4 s).
+    // Before the ROM's files (they took 40 s): the title's save list draws with them, and CONTINUE pressed sooner
+    // held the window on the frame before it for 1.3-1.5 s
+    const auto menu_began = std::chrono::steady_clock::now();
+    khdays_camp_preload(khdays_settings_game_language());
+    khdays_log("rom: the camp menu's pictures decoded ahead in %.2f s",
+               std::chrono::duration<double>(std::chrono::steady_clock::now() - menu_began).count());
     const auto began = std::chrono::steady_clock::now();
     std::atomic<unsigned long long> total{0};
     std::atomic<u32> kept{0}, next{0};
@@ -703,11 +710,6 @@ void preload_files(std::vector<std::string> paths)
     khdays_log("rom: %u files, %.1f MB kept in memory in %.1f s; %llu of %llu MB of memory free", kept.load(),
                total.load() / 1048576.0, seconds, (unsigned long long)(memory.ullAvailPhys >> 20),
                (unsigned long long)(memory.ullTotalPhys >> 20));
-    // the Menu Overhaul's camp pictures: its first opening decoded them on the window's thread (1.4 s)
-    const auto menu_began = std::chrono::steady_clock::now();
-    khdays_camp_preload(khdays_settings_game_language());
-    khdays_log("rom: the camp menu's pictures decoded ahead in %.2f s",
-               std::chrono::duration<double>(std::chrono::steady_clock::now() - menu_began).count());
     // RAM_PRELOAD's primer (runtime/core/ram_preload.h): the loads the evidence log shows costing
     // the stalls -- snd/sound_data.sdat's bank index (evidence/run-1213-latest.log: 18,217 loads,
     // 17.6 s of SD seeks in the boot/title window alone), the fonts and the small UI archives --

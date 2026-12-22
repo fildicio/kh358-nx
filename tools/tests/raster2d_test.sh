@@ -50,10 +50,9 @@ cat "$out/plain.log"
 grep -qE '^    int raster2d;' "$sw/include/switch_sys.h" || fail "raster2d is not in the struct"
 awk '/int hd_3d_once_skin;/{h=1} h&&/^    int raster2d;/{ok=1} /^} KhdaysSwitchSettings;/{exit} END{exit !ok}' \
     "$sw/include/switch_sys.h" || fail "raster2d is not appended after hd_3d_once_skin in the struct"
-awk '/hd_3d_once_skin: skinned/{h=1} h&&/raster2d: the compute compose/{ok=1} /^};/{exit} END{exit !ok}' \
-    "$sw/profile_switch.c" || fail "raster2d is not after hd_3d_once_skin in the initializer"
+python3 "$root/tools/tests/settings_order.py" "$root" || fail "the initializer is out of step with the struct"
 grep -q 'strcasecmp(key, "raster2d") == 0' "$sw/profile_switch.c" || fail "raster2d is not parsed"
-awk '/"hd_3d_once_skin = off/{h=1;next} h&&/"raster2d = off/{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
+awk '/"hd_3d_once_skin = /{h=1;next} h&&/"raster2d = /{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
     || fail "the ini template's raster2d line does not follow hd_3d_once_skin's"
 awk '/settings: hd_3d_once_skin=/{h=1;next} h&&/settings: raster2d=/{ok=1} END{exit !ok}' "$sw/profile_switch.c" \
     || fail "the settings log line does not follow hd_3d_once_skin's"

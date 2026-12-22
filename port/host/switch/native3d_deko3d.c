@@ -1402,9 +1402,6 @@ static int build(const KhdaysG3dList *list, int count, int32_t hidden, uint32_t 
         if (i >= count && !skinned) {
             continue;
         }
-        if (skinned && !khdays_skin_nx_rows_ready(p->first)) {
-            continue; /* its batch never dispatched: its rows are not the kernel's (not blanked at request) */
-        }
         const int depth_test = marker ? DEPTH_ALWAYS : (attr & 0x4000u) ? DEPTH_EQUAL : DEPTH_LESS;
         const int z = zbuffer && (depth_test != DEPTH_EQUAL || zcull);
         const int write_opaque = !marker, write_translucent = !marker && (attr & 0x800u) != 0;
@@ -2032,6 +2029,9 @@ void khdays_native3d_nx_record(DkCmdBuf cmd, const KhdaysNative3dNxFrame *frame,
         }
         /* a skinned draw reads its rows from the skin output (KHDAYS_G3D_SKINNED: khdays_skin_nx_arena),
          * the vertices' slot rebound to the whole arena: the rows' numbers index it directly */
+        if (d->skinned && !khdays_skin_nx_dispatched) {
+            continue; /* the picture's batch was not dispatched: its rows are not this picture's */
+        }
         if ((int)d->skinned != skinned_bound) {
             DkBufExtents rows = buffers[1];
             if (d->skinned) {

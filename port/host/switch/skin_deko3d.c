@@ -114,7 +114,6 @@ typedef struct SkinBatch {
     uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
-    volatile int dispatched; /* recorded at least once: its rows are the kernel's (khdays_skin_nx_rows_ready) */
     SkinRequest **req;
 } SkinBatch;
 
@@ -613,12 +612,15 @@ uint32_t khdays_skin_nx_batch_bytes(uint32_t serial, void *out, uint32_t room)
     return need;
 }
 
+int khdays_skin_nx_dispatched;
+
 void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
 {
     const DkShader *shaders[1];
     SkinBatch *b = NULL;
     uint32_t i, at, count, max_triangles = 0, slot;
     DkBufExtents bufs[4];
+    khdays_skin_nx_dispatched = 0;
     if (!skin.on)
         return;
     lock();
@@ -681,7 +683,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         armDCacheFlush(skin.out_cpu + REGION_AT(slot), b->out_at - REGION_AT(slot));
     }
     if (count > 0) {
-        b->dispatched = 1;
+        khdays_skin_nx_dispatched = 1;
         put_u32(skin.stage_cpu + TABLE_AT, count);
         shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
         b->lean = skin.lean_ready;
@@ -705,15 +707,6 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         skin.submitted = NULL;
     }
     unlock();
-}
-
-/* whether row `row`'s slot holds a batch the kernel was dispatched for (the window thread, after this frame's
- * khdays_skin_nx_record): a picture may draw rows of an earlier, still-held batch (a merged or repeated picture),
- * but never rows no kernel wrote -- they are not blanked at request time, so they would show another batch's */
-int khdays_skin_nx_rows_ready(int32_t row)
-{
-    const uint32_t slot = row < 0 ? SKIN_BATCHES : (uint32_t)row * SKIN_CLIP_BYTES / REGION_BYTES;
-    return skin.on && slot < SKIN_BATCHES && skin.batches[slot].dispatched != 0;
 }
 
 int khdays_skin_nx_arena(DkGpuAddr *addr, uint32_t *size)

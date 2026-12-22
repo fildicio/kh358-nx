@@ -48,6 +48,7 @@
 extern int khdays_switch_gpu3d_trim_on(void); /* compose2d_deko3d.c: the lever's way this frame */
 #include "tt_test.h"
 #include "portal_log.h"
+#include "../../runtime/mods/textures.h"
 #include <time.h>
 extern int khdays_switch_ab_turn(void);       /* compose2d_deko3d.c: lever_turn's bit 0 (the flip) */
 

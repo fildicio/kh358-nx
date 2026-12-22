@@ -515,7 +515,7 @@ typedef struct {
     double queued_at; /* seq_fifo: seq_now() then (a long wait logged) */
 } Job;
 static Job jobs[JOBS];
-static LEvent job_go; /* a job queued: no lock comes with it, so the worker woken holds nothing while it waits for its core */
+static KhdaysSeqWake job_go; /* a job queued: no lock comes with it, so the worker woken holds nothing while it waits for its core */
 static int worker_state; /* 0 not started, 1 running, -1 would not start */
 /* seq_fifo: the worker draws the job queued longest ago. It took the lowest-numbered one, and the freed numbers
  * go to whichever picture asks first in each_image's order: two pictures that change all the time (the minimap
@@ -777,21 +777,7 @@ static void *worker_main(void *unused)
     /* 0x3b, the lowest an application may take (lower is refused): the game's tasks, the compose helper and
      * the sound sit above it, and its drawing yields between rows to its equals (draw_rows) */
     for (;;) {
-        Job *j = NULL;
-        for (;;) {
-            j = NULL;
-            for (int i = 0; i < JOBS; ++i) {
-                if (khdays_seq_state(&jobs[i].slot) == JOB_QUEUED &&
-                    (j == NULL || (int32_t)(jobs[i].slot.ticket - j->slot.ticket) < 0)) {
-                    j = &jobs[i]; /* seq_fifo: the oldest (the ticket's difference: right past the wrap) */
-                }
-            }
-            if (j == NULL) {
-                leventWait(&job_go, UINT64_MAX); /* set by a job queued since the look: returns at once */
-            } else if (khdays_seq_take(&j->slot, JOB_DRAWING)) {
-                break;
-            } /* else the window rewrites it this moment, and sets job_go after */
-        }
+        Job *j = &jobs[khdays_seq_next(&jobs[0].slot, JOBS, sizeof(Job), &job_go)]; /* seq_fifo: the oldest */
         const double waited = seq_now() - j->queued_at;
         const uint32_t waited_output = j->output;
         if (waited > 1.0 && job_waits_said < 20u) {
@@ -940,7 +926,7 @@ static int queue_job(const KhdaysSequenceImage *image, uint32_t output, uint64_t
     j->output = output;
     j->hash = hash;
     khdays_seq_give(&j->slot, JOB_QUEUED);
-    leventSignal(&job_go);
+    khdays_seq_wake_signal(&job_go);
     return 1;
 }
 

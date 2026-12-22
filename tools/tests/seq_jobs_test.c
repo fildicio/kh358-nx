@@ -3,6 +3,21 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
+#include <unistd.h>
+/* libnx's levent, its machine code read 22 Dec: 0 clear, 2 set; a wait on a set one returns at once and LEAVES it set, a
+ * wait that slept takes it */
+struct KhdaysSeqWake { pthread_mutex_t m; pthread_cond_t c; int set; };
+static struct KhdaysSeqWake wake = {PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0};
+static atomic_uint waits;
+void khdays_seq_wake_clear(KhdaysSeqWake *w) { pthread_mutex_lock(&w->m); w->set = 0; pthread_mutex_unlock(&w->m); }
+void khdays_seq_wake_signal(KhdaysSeqWake *w) { pthread_mutex_lock(&w->m); w->set = 1; pthread_cond_signal(&w->c); pthread_mutex_unlock(&w->m); }
+void khdays_seq_wake_wait(KhdaysSeqWake *w)
+{
+    atomic_fetch_add(&waits, 1);
+    pthread_mutex_lock(&w->m);
+    if (!w->set) { while (!w->set) pthread_cond_wait(&w->c, &w->m); w->set = 0; }
+    pthread_mutex_unlock(&w->m);
+}
 #define JOBS 4
 #define PICTURES 6
 #define LAST 60000u
@@ -14,10 +29,7 @@ static void *worker(void *u)
 {
     (void)u;
     while (!atomic_load(&stop)) {
-        Job *j = 0;
-        for (int i = 0; i < JOBS; ++i)
-            if (khdays_seq_state(&jobs[i].slot) == JOB_QUEUED && (!j || (int32_t)(jobs[i].slot.ticket - j->slot.ticket) < 0)) j = &jobs[i];
-        if (!j || !khdays_seq_take(&j->slot, JOB_DRAWING)) { sched_yield(); continue; }
+        Job *j = &jobs[khdays_seq_next(&jobs[0].slot, JOBS, sizeof(Job), &wake)];
         for (int w = 1; w < WORDS; ++w) if (j->words[w] != j->words[0]) atomic_store(&bad, 1); /* torn */
         j->drawn = j->words[0];
         khdays_seq_give(&j->slot, JOB_DONE);
@@ -48,12 +60,18 @@ int main(void)
             for (int w = 0; w < WORDS; ++w) j->words[w] = want;
             j->output = p;
             khdays_seq_give(&j->slot, JOB_QUEUED);
+            khdays_seq_wake_signal(&wake);
         }
         if (n >= LAST && !left) break;
-        if (n > LAST + 50000000u) { atomic_store(&bad, 3); break; } /* one never drawn */
-        if (n % 7 == 0) sched_yield();
+        if (n > LAST + 2000u) { atomic_store(&bad, 3); break; } /* one never drawn */
+        if (n >= LAST) usleep(1000);
+        else if (n % 7 == 0) sched_yield();
     }
-    atomic_store(&stop, 1); pthread_join(t, 0);
+    /* idle, once signalled with nothing to do (a job taken before its signal came): it must sleep */
+    khdays_seq_wake_signal(&wake);
+    usleep(20000);
+    { const unsigned was = atomic_load(&waits); usleep(100000); if (atomic_load(&waits) - was > 2) atomic_store(&bad, 4); }
+    atomic_store(&stop, 1); /* (the worker sleeps on: the process ends it) */
     printf("drew %u, rewrote %u, bad %d\n", drew, rewritten, atomic_load(&bad));
     return atomic_load(&bad) || !rewritten || !drew;
 }

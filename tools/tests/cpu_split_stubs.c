@@ -70,3 +70,14 @@ void log_present(const char *format, ...)
     vsnprintf(stub_log, sizeof(stub_log), format, ap);
     va_end(ap);
 }
+
+int khdays_switch_cloth_core(void)
+{
+    return 2;
+}
+
+int khdays_switch_sys_pin_spare(int fallback, const char *who)
+{
+    (void)who;
+    return fallback;
+}

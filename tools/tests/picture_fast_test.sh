@@ -62,14 +62,6 @@ if ! grep -q 'picture_fast %s: picture' "$root/port/host/switch/onescreen_deko3d
     echo "picture_fast_test.sh: no picture_fast line"
     exit 1
 fi
-if ! awk '/int picture_fast;/ {seen = 1; next} seen && /^    int / && !/int (pic_full_fast|load_freeze);/ {bad = 1} /} KhdaysSwitchSettings;/ {exit !(seen && !bad)}' \
-    "$root/port/host/switch/include/switch_sys.h"; then
-    echo "picture_fast_test.sh: picture_fast is not the struct's last field (but the later-appended pic_full_fast)"
-    exit 1
-fi
-if ! awk '/settings = \{/ {on = 1} on && /picture_fast:/ {seen = 1; next} on && seen && /^    [0-9]+,/ && !/(pic_full_fast|load_freeze):/ {bad = 1} on && /^};/ {exit !(seen && !bad)}' \
-    "$root/port/host/switch/profile_switch.c"; then
-    echo "picture_fast_test.sh: picture_fast is not the initializer's last entry"
-    exit 1
-fi
+# the initializer is by position: every field of the struct in the same place in both lists
+python3 "$root/tools/tests/settings_order.py" "$root" || exit 1
 echo "picture_fast_test.sh: PASS the ab gate, the just-ran label and the settings' place"

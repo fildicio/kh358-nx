@@ -46,6 +46,8 @@ int khdays_switch_decode_ahead_on(void) { return on; }
 int khdays_switch_decode_ahead_mb(void) { return mb; }
 int khdays_switch_decode_ahead_setting(void) { return setting; }
 int khdays_textures_hd(void) { return 1; }
+unsigned long long khdays_stall_part_now(void) { return 0; } /* stall_parts.h: times only */
+void khdays_stall_part_add(int part, unsigned long long since) { (void)part; (void)since; }
 
 int khdays_mods_find(const char *relative, char *path, int size)
 {

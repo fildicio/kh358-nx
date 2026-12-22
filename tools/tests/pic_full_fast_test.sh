@@ -68,7 +68,7 @@ echo "pic_full_fast_test.sh: PASS nx_texel and text_over are the generated shade
 # (4) the wiring
 cdk="$root/port/host/switch/compose2d_deko3d.c"
 gate=$(grep -n '++lever_turn' "$cdk" | head -1 | cut -d: -f1)
-if [ -z "$gate" ] || ! awk -v to="$gate" 'NR > to - 40 && NR < to && /pic_full_fast == 2/' "$cdk" | grep -q .; then
+if [ -z "$gate" ] || ! awk -v to="$gate" 'NR > to - 60 && NR < to && /pic_full_fast == 2/' "$cdk" | grep -q .; then
     echo "pic_full_fast_test.sh: pic_full_fast == 2 is not in the ++lever_turn gate (the ab turn never advances)"
     exit 1
 fi

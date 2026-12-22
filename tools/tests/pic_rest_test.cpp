@@ -105,6 +105,7 @@ static uint ko_list(uint at)
 {
     return list_words[at];
 }
+static uint nx_mark3d; /* the shader's global (the 3D mark): not compared here */
 #include "pic_rest_region.inc"
 } // namespace rest
 

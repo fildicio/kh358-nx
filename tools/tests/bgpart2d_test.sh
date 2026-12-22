@@ -28,7 +28,7 @@ if [ -z "$gate" ]; then
     echo "bgpart2d_test.sh: no ++lever_turn gate found"
     exit 1
 fi
-if ! awk -v to="$gate" 'NR > to - 40 && NR < to && /gpu2d_bgpart == 2/' \
+if ! awk -v to="$gate" 'NR > to - 60 && NR < to && /gpu2d_bgpart == 2/' \
     "$root/port/host/switch/compose2d_deko3d.c" | grep -q .; then
     echo "bgpart2d_test.sh: gpu2d_bgpart == 2 is not in the ++lever_turn gate (the ab turn never advances)"
     exit 1

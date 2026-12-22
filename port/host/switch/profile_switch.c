@@ -238,8 +238,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* arm7_fast_reply: the sound command lists run at the driver's periodic tick, as before */
     0,   /* cpu_trim: the per-frame CPU kept as it is until the Switch times the kept pictures and waits (CPU_TRIM) */
     0,   /* hd_save_list: the game's own lists page through the files as before; the port's list behind the setting */
-    0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
     0,   /* cpu_census: no per-thread CPU census until the user asks (CPU2's measure; default off) */
+    0,   /* ui_fixes: today's font reparse and whole 3D sequence redraws, until the Switch times the cache (UIFIXES) */
     0,   /* cpu2: the mission panel marks as before until the Switch times the gate (CPU2's part 2) */
     1,   /* hud_map_every: the minimap drawn every frame, as before (MAPEVERY) */
     1,   /* hud_slow_every: the not-live HUD pictures drawn every frame, as before (HUDSLOW) */

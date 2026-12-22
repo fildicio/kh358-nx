@@ -115,6 +115,10 @@ typedef struct SkinBatch {
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
     SkinRequest **req;
+    /* the requests' memory: 256 KB chunks the requests are cut from in turn (a room asks for hundreds a frame:
+     * one malloc each was a lock and a search each); freed whole with the batch. A chunk never moves */
+    uint8_t **chunks;
+    uint32_t nchunks, chunks_room, chunk_used;
 } SkinBatch;
 
 static struct {
@@ -395,6 +399,38 @@ static void degenerate_rows(uint32_t clip_at, uint32_t rows)
     }
 }
 
+#define REQ_CHUNK (256u * 1024u)
+
+/* `bytes` of batch b's request memory (16-aligned), or NULL: a chunk's rest, else a new chunk (a request bigger
+ * than a chunk takes one of its own) */
+static void *batch_alloc(SkinBatch *b, size_t bytes)
+{
+    const size_t need = (bytes + 15u) & ~(size_t)15u;
+    if (b->nchunks == 0 || b->chunk_used + need > REQ_CHUNK) {
+        const size_t size = need > REQ_CHUNK ? need : REQ_CHUNK;
+        uint8_t *chunk;
+        if (b->nchunks == b->chunks_room) {
+            const uint32_t room = b->chunks_room ? b->chunks_room * 2u : 8u;
+            uint8_t **grown = (uint8_t **)realloc(b->chunks, room * sizeof(uint8_t *));
+            if (grown == NULL)
+                return NULL;
+            b->chunks = grown;
+            b->chunks_room = room;
+        }
+        if ((chunk = (uint8_t *)malloc(size)) == NULL)
+            return NULL;
+        b->chunks[b->nchunks++] = chunk;
+        b->chunk_used = need > REQ_CHUNK ? REQ_CHUNK : 0u; /* an oversized one leaves its chunk full */
+        if (need > REQ_CHUNK)
+            return chunk;
+    }
+    {
+        void *at = b->chunks[b->nchunks - 1u] + b->chunk_used;
+        b->chunk_used += (uint32_t)need;
+        return at;
+    }
+}
+
 /* ---- requests: one mesh's skinning for this frame (the game thread, during the list's building) ---- */
 
 int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
@@ -465,7 +501,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
      * The blank was every row written and flushed by the CPU: a KH2 room's biggest per-piece cost */
     if (!(khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank))
         degenerate_rows(clip_at, rows);
-    if ((r = (SkinRequest *)malloc(sizeof(SkinRequest) + bytes)) == NULL) {
+    if ((r = (SkinRequest *)batch_alloc(b, sizeof(SkinRequest) + bytes)) == NULL) {
         unlock();
         return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
     }
@@ -488,7 +524,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
         uint32_t room = b->room ? b->room * 2u : 32u;
         SkinRequest **grown = (SkinRequest **)realloc(b->req, room * sizeof(SkinRequest *));
         if (grown == NULL) {
-            free(r);
+            /* (r stays in the batch's chunk, freed with it) */
             unlock();
             return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
         }
@@ -506,9 +542,10 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
 static void free_batch(SkinBatch *b)
 {
     uint32_t j;
-    for (j = 0; j < b->count; ++j) {
-        free(b->req[j]);
+    for (j = 0; j < b->nchunks; ++j) {
+        free(b->chunks[j]); /* the requests were cut from these (batch_alloc) */
     }
+    free(b->chunks);
     free(b->req);
     memset(b, 0, sizeof(*b));
 }

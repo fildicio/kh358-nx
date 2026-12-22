@@ -1562,6 +1562,9 @@ void draw(Model &m)
     const CullFrustum *planes_on = cull && khdays_host_cull_frustum() != 0 ? &planes : nullptr;
     std::size_t left_out = 0;
     unsigned green_sent = 0, green_refused = 0, green_sky = 0; // greendiag: this draw's GPU requests and sky meshes
+    KhdaysG3dLights draw_lights;   // the GPU requests' lights and viewport: the same for every mesh of the draw,
+    float draw_viewport[4] = {};   // read at its first request
+    bool draw_lights_read = false;
     unsigned skipped_sprite = 0, skipped_hidden = 0, skipped_limit = 0; // absent_note's reasons (the mesh loop's skips)
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
@@ -1688,16 +1691,18 @@ void draw(Model &m)
         // backface_culled)
         const uint32_t draw_attr = attr | ((keys_needed || partial_wants) ? 0x100u : 0u);
         const auto send = [&](const void *reference) -> std::int32_t {
-            KhdaysG3dLights lights;
-            float viewport[4];
-            khdays_g3d_lights(&lights);
-            khdays_g3d_mod_viewport(viewport);
+            // the lights and the viewport are the draw's (read once before the loop: a room asks for hundreds)
+            if (!draw_lights_read) {
+                khdays_g3d_lights(&draw_lights);
+                khdays_g3d_mod_viewport(draw_viewport);
+                draw_lights_read = true;
+            }
             return khdays_host_gpu_skin(&mesh, skin.data(), static_cast<int32_t>(skin.size()), &unskinned, &proj,
-                                        &material, &lights, side_x, side_y, offset[0], offset[1], tex_w, tex_h,
+                                        &material, &draw_lights, side_x, side_y, offset[0], offset[1], tex_w, tex_h,
                                         lit ? 1 : 0, cull ? 1 : 0, mesh.sky != 0 ? 1 : 0,
                                         mesh.vertex_alpha == VertexAlpha::blended ? 1 : 0, unlit_rgb, reference,
                                         static_cast<int32_t>(mesh.vertices.size()),
-                                        static_cast<int32_t>(mesh.indices.size() / 3), viewport, draw_attr);
+                                        static_cast<int32_t>(mesh.indices.size() / 3), draw_viewport, draw_attr);
         };
         // cull_frustum: the mesh's place-grouped cells tested before the kernel is asked: every cell past a plane
         // leaves the whole mesh out (no rows skinned, no triangle drawn), and a cell past one is not drawn from

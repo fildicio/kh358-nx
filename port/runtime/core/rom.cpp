@@ -5,6 +5,7 @@
 #include "enemy_overlays.h"
 #include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
 #include "ram_preload.h" // RAM_PRELOAD: the hot loads' bytes primed before the game asks
+#include "mods_index.h"  // the mods' index kept between starts
 #include "load_freeze.h" // LOAD_FREEZE: a game file read ahead whole on its first load
 #include "text_patches.h"
 
@@ -1330,14 +1331,64 @@ std::unordered_set<std::string> list_folder(const fs::path &folder, std::vector<
     return names;
 }
 
+constexpr const char *MODS_INDEX = "sdmc:/switch/khdays/mods_index.txt";
+
+std::string whole_file(const char *path)
+{
+    std::string text;
+    if (std::FILE *in = std::fopen(path, "rb")) {
+        std::fseek(in, 0, SEEK_END);
+        const long size = std::ftell(in);
+        std::rewind(in);
+        if (size > 0 && size < (16 << 20)) {
+            text.resize(static_cast<std::size_t>(size));
+            text.resize(std::fread(text.data(), 1, text.size(), in));
+        }
+        std::fclose(in);
+    }
+    return text;
+}
+
+void keep_index(const std::string &key, const khdays::mods_index::Folders &all)
+{
+    const std::string text = khdays::mods_index::write(key, all), part = std::string(MODS_INDEX) + ".part";
+    std::FILE *out = text.empty() ? nullptr : std::fopen(part.c_str(), "wb");
+    if (out == nullptr)
+        return;
+    const bool whole = std::fwrite(text.data(), 1, text.size(), out) == text.size();
+    if (std::fclose(out) != 0 || !whole) {
+        std::remove(part.c_str());
+        return;
+    }
+    std::remove(MODS_INDEX); /* the SD's rename does not replace; a file missing or cut short is listed again */
+    std::rename(part.c_str(), MODS_INDEX);
+}
+
+/* The last start's index (mods_index.h) answers at once; the card is then listed again, a little at a time from a
+ * minute on (some 5% of its time), and what changed since taken in and kept for the next start. With no index of
+ * these mods, the card is listed at full speed, as before. */
 void walk_mods()
 {
     khdays_switch_sys_pin_spare(2, "the mods' index");
-    std::unordered_map<std::string, std::unordered_set<std::string>> all;
+    std::unordered_map<std::string, std::unordered_set<std::string>> all, kept;
     std::vector<fs::path> todo;
+    std::string key;
     for (int i = 0; i < khdays_mods_started_count(); ++i)
-        if (const char *mod = khdays_mods_started_path(i))
+        if (const char *mod = khdays_mods_started_path(i)) {
             todo.push_back(utf8_path(mod));
+            key += std::string(mod) + "|";
+        }
+    const bool known = khdays::mods_index::read(whole_file(MODS_INDEX), key, kept);
+    if (known) {
+        const std::size_t folders = kept.size();
+        {
+            std::lock_guard<std::mutex> lock(mods_lock);
+            mods_folders = kept;
+            mods_indexed = true;
+        }
+        khdays_log("mods: %zu folders known from the last start (mods_index.txt)", folders);
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+    }
     std::size_t names = 0;
     while (!todo.empty()) {
         const fs::path folder = todo.back();
@@ -1345,14 +1396,22 @@ void walk_mods()
         auto listed = list_folder(folder, &todo);
         names += listed.size();
         all[folder_key(folder)] = std::move(listed);
+        if (known)
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
     }
     const std::size_t folders = all.size();
-    {
+    const bool changed = !known || all != kept;
+    if (changed) {
         std::lock_guard<std::mutex> lock(mods_lock);
-        mods_folders = std::move(all);
+        mods_folders = all;
         mods_indexed = true;
+        if (known)
+            mods_known.clear(); /* answered from the old names */
     }
-    khdays_log("mods: %zu folders, %zu names indexed", folders, names);
+    khdays_log("mods: %zu folders, %zu names indexed%s", folders, names,
+               !known ? "" : changed ? " again: the mods changed since the last start" : " again: as the last start's");
+    if (changed)
+        keep_index(key, all);
 }
 
 std::string switch_mods_find(const char *relative);

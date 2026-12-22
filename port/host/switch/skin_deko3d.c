@@ -46,6 +46,8 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #include "skin_comp_dksh.h"
 #include "skin_lean_comp_dksh.h"
 #include "skin_needed.h"
+#include "skin_fast_comp_dksh.h"
+#include "skin_clip.h"
 
 /* ---- the kernel's byte contract (skin.comp.hlsl's header), the one source of truth ---- */
 
@@ -102,6 +104,7 @@ typedef struct SkinMesh {
     uint32_t lit_at;  /* room_static: its light cache's byte (LIT_NONE: none) */
     uint64_t lit_key; /* the lighting's inputs the cache was (or is being) filled for */
     int lit_valid;    /* a fill of lit_key was dispatched alone: the cache holds it */
+    int32_t one_joint; /* skin_fast: the joint every vertex hangs on whole (skin_clip.h) */
     uint32_t lit_misses, lit_skipped; /* its key's changes in a row (a moving mesh), its requests skipped since */
 } SkinMesh;
 
@@ -119,6 +122,7 @@ typedef struct SkinRequest {
     const void *mesh_key; /* room_static: its mesh (reg_find), its key and its mode (LIT_*) */
     uint64_t lit_key;
     uint32_t lit_mode;
+    int32_t one_joint; /* skin_fast: its mesh's */
     uint8_t data[]; /* SKIN_PARAMS_BYTES + joints*64 + [ref: vertices*40] */
 } SkinRequest;
 
@@ -130,6 +134,7 @@ typedef struct SkinBatch {
     uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
+    int fast;          /* by skin_fast.comp, the same rows (skin_fast) */
     SkinRequest **req;
     /* the requests' memory: 256 KB chunks the requests are cut from in turn (a room asks for hundreds a frame:
      * one malloc each was a lock and a search each); freed whole with the batch. A chunk never moves */
@@ -143,6 +148,13 @@ static struct {
     DkShader shader;
     DkShader lean;  /* gpu_skin_needed: skin_lean.comp (the work only the drawn triangles need) */
     int lean_ready; /* it loaded */
+    DkShader fast;  /* skin_fast: skin_fast.comp (a corner placed by one matrix) */
+    int fast_ready;
+    uint32_t fast_turn;                          /* one picture in 64 stays skin_lean's: the two timed in the same play */
+    double kernel_ms[2];                         /* the window's GPU ms and vertices by kernel: [0] skin_lean, [1] skin_fast */
+    uint64_t kernel_vertices[2];
+    uint32_t kernel_frames[2];
+    uint64_t clip_made, clip_shared, one_joints; /* the window's clip palettes made and shared, its one-joint meshes */
     uint32_t window_lean;           /* the window's frames dispatched by skin_lean.comp */
     DkGpuAddr neutral_gpu, stage_gpu, out_gpu;
     DkMemBlock lit;       /* room_static's light cache (GPU-only) */
@@ -255,12 +267,17 @@ uint32_t khdays_skin_nx_scratch(void)
 {
     const uint32_t *header = (const uint32_t *)skin_comp_dksh;
     const uint32_t *lean = (const uint32_t *)skin_lean_comp_dksh;
-    uint32_t need, lean_need;
+    const uint32_t *fast = (const uint32_t *)skin_fast_comp_dksh;
+    uint32_t need, lean_need, fast_need;
     if (khdays_switch_settings()->gpu_skinning == 0)
         return 0;
     need = ((const uint32_t *)(skin_comp_dksh + header[4]))[5]; /* the program entry's 6th word */
     lean_need = ((const uint32_t *)(skin_lean_comp_dksh + lean[4]))[5];
-    return khdays_switch_settings()->gpu_skin_needed && lean_need > need ? lean_need : need;
+    fast_need = ((const uint32_t *)(skin_fast_comp_dksh + fast[4]))[5];
+    if (!khdays_switch_settings()->gpu_skin_needed)
+        return need;
+    need = lean_need > need ? lean_need : need;
+    return khdays_switch_settings()->skin_fast && fast_need > need ? fast_need : need;
 }
 
 /* ---- opening: the shader and the three arenas, once, the first mesh registered ---- */
@@ -274,7 +291,8 @@ static int open_locked(void)
     if (khdays_switch_settings()->gpu_skinning == 0)
         return 0;
     device = khdays_present_device();
-    skin.code = khdays_nx_make_code_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + 2u * DK_SHADER_CODE_ALIGNMENT, 2,
+    skin.code = khdays_nx_make_code_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + skin_fast_comp_dksh_size +
+                                         3u * DK_SHADER_CODE_ALIGNMENT, 3,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     skin.neutral = khdays_nx_make_block(device, NEUTRAL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     skin.stage = khdays_nx_make_block(device, STAGE_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
@@ -291,6 +309,12 @@ static int open_locked(void)
         log_present("gpu_skin_needed: the lean kernel (skin_lean.comp, %u bytes, skin.comp %u) %s",
                     skin_lean_comp_dksh_size, skin_comp_dksh_size,
                     skin.lean_ready ? "loaded: only drawn triangles lit" : "would not load; skin.comp as before");
+        if (skin.lean_ready && khdays_switch_settings()->skin_fast) {
+            skin.fast_ready =
+                khdays_nx_load_shader(skin.code, skin_fast_comp_dksh, skin_fast_comp_dksh_size, &skin.fast, &code_at);
+            log_present("skin_fast: skin_fast.comp (%u bytes) %s", skin_fast_comp_dksh_size,
+                        skin.fast_ready ? "loaded: a corner placed by one matrix" : "would not load; skin_lean.comp as before");
+        }
     }
     skin.neutral_gpu = dkMemBlockGetGpuAddr(skin.neutral);
     /* room_static: the light cache (none: every room piece computed as before) */
@@ -396,6 +420,7 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
     memcpy(skin.neutral_cpu + m->neutral_at, neutral, (size_t)vertices * SKIN_NEUTRAL_BYTES);
     if (triangles > 0)
         memcpy(skin.neutral_cpu + m->indices_at, indices, (size_t)triangles * 3u * 4u);
+    m->one_joint = skin.fast_ready ? khdays_skin_one_joint(neutral, vertices) : KHDAYS_SKIN_MANY;
     m->vertices = vertices;
     m->triangles = triangles;
     unlock();
@@ -645,6 +670,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     /* room_static: a room piece reads its kept colours when the cache holds this key (a dispatched fill), else
      * fills it; never with validate (the CPU's own rows compared) nor for a sky */
     r->mesh_key = mesh;
+    r->one_joint = m->one_joint;
     r->lit_key = 0;
     r->lit_mode = LIT_NORMAL;
     /* a mesh whose key changed at its last 4 fills (a walking character, a moving piece) is computed as before,
@@ -904,9 +930,14 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             count += (c == b || !c->req[j]->dispatched) ? 1u : 0u;
     }
     int dropped_blank = 0;
+    const int fast = skin.fast_ready && (skin.fast_turn++ & 63u) != 63u;
     {
         const uint32_t wanted = count;
         uint32_t made = 0;
+        /* skin_fast: the last request's palette and clip palette in the stage, taken by the next one when they are
+         * the same (a model's meshes share its pose) */
+        const SkinRequest *before = NULL;
+        uint32_t palette_was = 0, clip_was = 0;
         at = TABLE_FIRST + wanted * TABLE_ENTRY;
         for (k = 0; k < nbatches && made < wanted; ++k) {
             SkinBatch *c = batches[k];
@@ -918,7 +949,8 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 uint8_t *entry = skin.stage_cpu + TABLE_FIRST + made * TABLE_ENTRY;
                 if (c != b && r->dispatched)
                     continue;
-                if (at + palette_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
+                const uint32_t clip_bytes = fast ? palette_bytes + SKIN_PALETTE_JOINT : 0u;
+                if (at + palette_bytes + clip_bytes + SKIN_PARAMS_BYTES > STAGE_BYTES) {
                     /* no room in the stage: the requests left over draw nothing (their rows stay degenerate;
                      * skin_noblank's were never blanked: blanked now, flushed below) */
                     skin.dispatch_dropped += (int)(wanted - made);
@@ -938,9 +970,39 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 }
                 put_u32(entry + E_NEUTRAL, r->neutral_at);
                 put_u32(entry + E_INDICES, r->indices_at);
-                put_u32(entry + E_PALETTE, at);
-                memcpy(skin.stage_cpu + at, r->data + SKIN_PARAMS_BYTES, palette_bytes);
-                at += palette_bytes;
+                if (!fast) {
+                    put_u32(entry + E_PALETTE, at);
+                    memcpy(skin.stage_cpu + at, r->data + SKIN_PARAMS_BYTES, palette_bytes);
+                    at += palette_bytes;
+                } else {
+                    const int same = before != NULL && before->joints == r->joints &&
+                                     memcmp(before->data + SKIN_PARAMS_BYTES, r->data + SKIN_PARAMS_BYTES, palette_bytes) == 0;
+                    if (!same) {
+                        palette_was = at;
+                        memcpy(skin.stage_cpu + at, r->data + SKIN_PARAMS_BYTES, palette_bytes);
+                        at += palette_bytes;
+                    }
+                    put_u32(entry + E_PALETTE, palette_was);
+                    /* `unskinned` and the projection (bytes 0-127), and whether it is a sky */
+                    if (!same || memcmp(before->data, r->data, 128) != 0 || memcmp(before->data + 500, r->data + 500, 4) != 0) {
+                        float proj[16], joint[16], clip[16];
+                        uint32_t sky;
+                        memcpy(proj, r->data + 64, sizeof(proj));
+                        memcpy(&sky, r->data + 500, 4);
+                        clip_was = at;
+                        for (int32_t jt = 0; jt <= r->joints; ++jt) {
+                            memcpy(joint, jt < r->joints ? r->data + SKIN_PARAMS_BYTES + (size_t)jt * SKIN_PALETTE_JOINT : r->data,
+                                   sizeof(joint));
+                            khdays_skin_clip_matrix(proj, joint, sky != 0u, clip);
+                            memcpy(skin.stage_cpu + at, clip, sizeof(clip));
+                            at += SKIN_PALETTE_JOINT;
+                        }
+                        ++skin.clip_made;
+                    } else {
+                        ++skin.clip_shared;
+                    }
+                    before = r;
+                }
                 put_u32(entry + E_PARAMS, at);
                 memcpy(skin.stage_cpu + at, r->data, SKIN_PARAMS_BYTES);
                 {
@@ -948,6 +1010,16 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                     memcpy(vp, r->data + 528, sizeof(vp));
                     placed_viewport(vp, placed, c->place);
                     memcpy(skin.stage_cpu + at + 528, placed, sizeof(placed));
+                }
+                if (fast) {
+                    /* two words of the stage's copy skin_lean and skin_fast never read as they were (cull, the vertex count) */
+                    uint32_t one = 0u;
+                    if (r->one_joint != KHDAYS_SKIN_MANY) {
+                        one = clip_was + (uint32_t)(r->one_joint < r->joints ? r->one_joint : r->joints) * SKIN_PALETTE_JOINT;
+                        ++skin.one_joints;
+                    }
+                    put_u32(skin.stage_cpu + at + 496u, clip_was);
+                    put_u32(skin.stage_cpu + at + 520u, one);
                 }
                 at += SKIN_PARAMS_BYTES;
                 put_u32(entry + E_OUT_ROWS, r->clip_at);
@@ -1005,6 +1077,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
             slot = (uint32_t)(batches[k] - skin.batches);
             armDCacheFlush(skin.out_cpu + REGION_AT(slot), batches[k]->out_at - REGION_AT(slot));
             batches[k]->lean = skin.lean_ready;
+            batches[k]->fast = fast;
         }
         put_u32(skin.stage_cpu + TABLE_AT, count);
         /* room_static: a mesh filled in this dispatch is filled by every request of it here (a reuse beside a
@@ -1072,7 +1145,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
                 flat_groups = groups;
             }
         }
-        shaders[0] = skin.lean_ready ? &skin.lean : &skin.shader;
+        shaders[0] = fast ? &skin.fast : skin.lean_ready ? &skin.lean : &skin.shader;
         dkCmdBufBindShaders(cmd, DkStageFlag_Compute, shaders, 1);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp);
         bufs[0].addr = skin.neutral_gpu;
@@ -1233,6 +1306,9 @@ void khdays_skin_nx_collect(double gpu_ms)
     skin.window_vertices += b->vertices;
     skin.window_gpu_ms += gpu_ms;
     skin.window_lean += b->lean ? 1u : 0u;
+    skin.kernel_ms[b->fast != 0] += gpu_ms;
+    skin.kernel_vertices[b->fast != 0] += b->vertices;
+    ++skin.kernel_frames[b->fast != 0];
     ++skin.window_frames;
     if (skin.window_frames >= SKIN_WINDOW) {
         const double per_vertex = skin.saved_vertices > 0 ? skin.saved_ms / (double)skin.saved_vertices : 0.0;
@@ -1247,6 +1323,21 @@ void khdays_skin_nx_collect(double gpu_ms)
                     khdays_switch_settings()->skin_flat ? "on" : "off", (unsigned long long)skin.flat_launched,
                     (unsigned long long)skin.grid_would);
         skin.flat_launched = skin.grid_would = 0;
+        if (skin.fast_ready) {
+            double per[2];
+            for (int i = 0; i < 2; ++i) /* ms per 10000 vertices: the pictures differ, the work a vertex does not */
+                per[i] = skin.kernel_vertices[i] ? skin.kernel_ms[i] * 1e4 / (double)skin.kernel_vertices[i] : 0.0;
+            log_present("skin_fast: new kernel %.2f ms a picture (%.3f per 10000 vertices, %u pictures), old one %.2f ms (%.3f, %u); "
+                        "%llu one-joint meshes, palettes %llu made %llu shared",
+                        skin.kernel_frames[1] ? skin.kernel_ms[1] / skin.kernel_frames[1] : 0.0, per[1], skin.kernel_frames[1],
+                        skin.kernel_frames[0] ? skin.kernel_ms[0] / skin.kernel_frames[0] : 0.0, per[0], skin.kernel_frames[0],
+                        (unsigned long long)skin.one_joints, (unsigned long long)skin.clip_made,
+                        (unsigned long long)skin.clip_shared);
+        }
+        memset(skin.kernel_ms, 0, sizeof(skin.kernel_ms));
+        memset(skin.kernel_vertices, 0, sizeof(skin.kernel_vertices));
+        memset(skin.kernel_frames, 0, sizeof(skin.kernel_frames));
+        skin.clip_made = skin.clip_shared = skin.one_joints = 0;
         log_present("room_static: %llu room piece draws, %llu reused their kept light, %llu filled it (in this window)",
                     (unsigned long long)skin.lit_rooms, (unsigned long long)skin.lit_uses,
                     (unsigned long long)skin.lit_fills);

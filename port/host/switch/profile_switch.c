@@ -305,6 +305,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* room_layers: off -- 1222q's lift moved 1,000-3,400 triangles a room: floating floor stones */
     1,   /* room_static: the rooms' lighting kept on the GPU */
     1,   /* skin_flat: the skinning kernel's grid sized to the triangles */
+    1,   /* skin_fast: a skinned corner placed by one matrix the CPU made */
     3,   /* rom_readers: the game files' preload, 3 files at once */
     1,   /* player_ahead: Roxas's HD model built on the title */
     1,   /* hud_first: the HUD's worker above core 3's loads */
@@ -564,6 +565,7 @@ static const char settings_default_file[] =
     "room_layers = off      # on: a room's floor pieces lying on other floor pieces drawn on top every frame (no flashing floor); off: as before\n"
     "room_static = on       # on: the rooms' lighting worked out once and kept on the GPU (the GPU's room pass a few ms lighter); off: worked out every frame, as before\n"
     "skin_flat = on         # on: the GPU's skinning pass launched for the triangles it has (a room's small pieces no longer launch the biggest piece's work); off: as before\n"
+    "skin_fast = on         # on: the GPU places each corner of a mod model or room with one matrix made ahead by the CPU (walls and floors do far less work, the same picture); off: as before\n"
     "rom_readers = 3        # the game files read into memory at the start by this many threads at once (1-4; 1: one at a time as before)\n"
     "player_ahead = on      # on: Roxas's HD model built in the background on the title screen (the first world load as quick as the next); off: built at the world's entry\n"
     "hud_first = on         # on: the HUD's pictures drawn ahead of the loads (Roxas's face at once on the first world load); off: after them, as before\n"
@@ -1561,6 +1563,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.room_static);
     } else if (strcasecmp(key, "skin_flat") == 0) {
         read_switch(key, value, &settings.skin_flat);
+    } else if (strcasecmp(key, "skin_fast") == 0) {
+        read_switch(key, value, &settings.skin_fast);
     } else if (strcasecmp(key, "rom_readers") == 0) {
         settings.rom_readers = atoi(value);
     } else if (strcasecmp(key, "player_ahead") == 0) {

@@ -309,7 +309,7 @@ set(KHDAYS_GPU_SHADERS raster3d.comp finish3d.comp compose2d.comp compose2d_tex.
     picquads.vert picquads.frag picquads_bright.comp
     gl2d_layer.vert gl2d_text.frag gl2d_affine.frag gl2d_elements.vert gl2d_elements.frag gl2d_3d.frag
     gl2d_sprites.vert gl2d_sprites.frag gl2d_store.comp gl2d_stack.comp gl2d_clear.vert gl2d_clear.frag
-    skin.comp skin_lean.comp)
+    skin.comp skin_lean.comp skin_fast.comp)
 set(KHDAYS_GPU_DKSH)
 # The shared-text includes (gen-dksh.py resolves #include textually): a shared file's edit must
 # rebuild its includers' .dksh -- or the shared model (picquads_math/rect.glsl) and the shipped

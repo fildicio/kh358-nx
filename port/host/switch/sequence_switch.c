@@ -511,11 +511,20 @@ typedef struct {
     int width, height;
     double drew;
     uint32_t texels, all_texels; /* the texels drawn (a partial redraw's box) of the picture's */
+    uint32_t ticket; /* seq_fifo: when it was queued (job_tickets), kept while a newer program replaces its own */
+    double queued_at; /* seq_fifo: seq_now() then (a long wait logged) */
 } Job;
 static Job jobs[JOBS];
 static pthread_mutex_t job_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t job_go = PTHREAD_COND_INITIALIZER;
 static int worker_state; /* 0 not started, 1 running, -1 would not start */
+/* seq_fifo: the worker draws the job queued longest ago. It took the lowest-numbered one, and the freed numbers
+ * go to whichever picture asks first in each_image's order: two pictures that change all the time (the minimap
+ * and its radar while Roxas walks, each 200-600 ms a drawing while a load holds core 3) took the low numbers
+ * in turn and a later one never drew -- the KH2 portrait's face blank in the HUD's circle for seconds (1222f,
+ * the Grey Room). Oldest first, a queued picture waits at most JOBS-1 drawings. */
+static uint32_t job_tickets;
+static unsigned job_waits_said; /* the long waits logged (at most 20) */
 static uint32_t seq_frame_count; /* the window thread's frames, for seq_every */
 static struct {
     uint32_t output, frame;
@@ -765,9 +774,9 @@ static void *worker_main(void *unused)
         Job *j = NULL;
         pthread_mutex_lock(&job_lock);
         for (;;) {
-            for (int i = 0; i < JOBS && j == NULL; ++i) {
-                if (jobs[i].state == JOB_QUEUED) {
-                    j = &jobs[i];
+            for (int i = 0; i < JOBS; ++i) {
+                if (jobs[i].state == JOB_QUEUED && (j == NULL || (int32_t)(jobs[i].ticket - j->ticket) < 0)) {
+                    j = &jobs[i]; /* seq_fifo: the oldest (the ticket's difference: right past the wrap) */
                 }
             }
             if (j != NULL) {
@@ -776,7 +785,14 @@ static void *worker_main(void *unused)
             pthread_cond_wait(&job_go, &job_lock);
         }
         j->state = JOB_DRAWING;
+        const double waited = seq_now() - j->queued_at;
+        const uint32_t waited_output = j->output;
         pthread_mutex_unlock(&job_lock);
+        if (waited > 1.0 && job_waits_said < 20u) {
+            ++job_waits_said; /* seq_fifo's evidence: a picture that waited over a second to be drawn */
+            log_present("seq: output %u waited %.0f ms in the HUD worker's queue", waited_output & ~SEQ3D_TAG,
+                        waited * 1000.0);
+        }
         draw_job(j);
         pthread_mutex_lock(&job_lock);
         j->state = JOB_DONE;
@@ -909,6 +925,8 @@ static int queue_job(const KhdaysSequenceImage *image, uint32_t output, uint64_t
     } else if (j != NULL || free_one != NULL) {
         if (j == NULL) {
             j = free_one;
+            j->ticket = job_tickets++; /* seq_fifo: a newer program for a queued job keeps its place */
+            j->queued_at = seq_now();
         }
         const uint32_t count = image->words[KSI_COUNT];
         memcpy(j->image.words, image->words, (KSI_HEADER + count * KSI_QUAD_WORDS) * 4u);

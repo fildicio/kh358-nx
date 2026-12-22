@@ -296,6 +296,7 @@ static KhdaysSwitchSettings settings = {
     6,   /* dual_capture_every: the memories' second screen at 10 pictures a second */
     1,   /* dual_ds_models: the memories' second screen with the game's own models */
     1,   /* skin_carry: a skipped picture's GPU skinning run with the next one's */
+    1,   /* skin_noblank: no CPU blank of the rows at request time (with skin_carry) */
     1,   /* gpu_skin_runs: a GPU-skinned opaque mesh's triangles one record a run */
 };
 
@@ -509,6 +510,7 @@ static const char settings_default_file[] =
     "gpu_skin_static = off  # on (with gpu_skinning): a mod mesh with no skeleton (Twilight Town's rooms) is skinned by the GPU too (the same rows); off: it skins on the CPU\n"
     "gpu_skin_guard = off   # on (with gpu_skinning): an opaque mod triangle crossing the screen's sides is drawn from the GPU's rows (the hardware clips it) instead of being clipped on the CPU; off: the CPU clips it\n"
     "skin_carry = on        # on: GPU work the window skipped with a frame is run with the next frame (the room no longer blank for a frame: the green flash before a cutscene); off: as before\n"
+    "skin_noblank = on      # on (with skin_carry): the CPU no longer blanks every GPU room piece's output first (a big cost in KH2 rooms); off: blanked as before -- turn off if pieces show garbage for a frame\n"
     "gpu_skin_runs = on     # on: a GPU-drawn room piece's triangles sent as a few runs instead of one by one (less CPU work a frame, the same picture); off: one by one as before\n"
     "gpu_skin_chunks = off  # on (with gpu_skin_partial): a big room piece's runs of triangles wholly off the screen are left out before the CPU places their corners; off: every corner placed\n"
     "cull_frustum = off     # on: a mod's room pieces, their parts grouped by place and their triangles are left out when wholly off the screen (its true sides plus 10%) or behind the camera, before the GPU skins or draws them (the same picture, fewer triangles); off: only what lies past twice the screen's width or height\n"
@@ -1479,6 +1481,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.gpu_skin_static);
     } else if (strcasecmp(key, "gpu_skin_guard") == 0) {
         read_switch(key, value, &settings.gpu_skin_guard);
+    } else if (strcasecmp(key, "skin_noblank") == 0) {
+        read_switch(key, value, &settings.skin_noblank);
     } else if (strcasecmp(key, "skin_carry") == 0) {
         read_switch(key, value, &settings.skin_carry);
     } else if (strcasecmp(key, "gpu_skin_runs") == 0) {
@@ -1824,12 +1828,12 @@ void khdays_switch_settings_load(void)
         log_present("settings: room_line=%s", settings.room_line ? "on" : "off");
         log_present("settings: vram_direct=%s hd_3d_whole=%s", settings.vram_direct ? "on" : "off",
                     settings.hd_3d_whole ? "on" : "off");
-        log_present("settings: kh2_camera=%s auto_lock=%s pic_overlay_images=%s hd_load_late=%s hd_ahead=%s capture_live=%s seq_worker_core=%d cloth_core=%d dual_capture_every=%d dual_ds_models=%s gpu_skin_runs=%s skin_carry=%s", settings.kh2_camera ? "on" : "off",
+        log_present("settings: kh2_camera=%s auto_lock=%s pic_overlay_images=%s hd_load_late=%s hd_ahead=%s capture_live=%s seq_worker_core=%d cloth_core=%d dual_capture_every=%d dual_ds_models=%s gpu_skin_runs=%s skin_carry=%s skin_noblank=%s", settings.kh2_camera ? "on" : "off",
                     settings.auto_lock ? "on" : "off", settings.pic_overlay_images ? "on" : "off", settings.hd_load_late ? "on" : "off",
                     settings.hd_ahead ? "on" : "off", settings.capture_live ? "on" : "off", settings.seq_worker_core,
                     settings.cloth_core, settings.dual_capture_every,
                     settings.dual_ds_models ? "on" : "off", settings.gpu_skin_runs ? "on" : "off",
-                    settings.skin_carry ? "on" : "off");
+                    settings.skin_carry ? "on" : "off", settings.skin_noblank ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

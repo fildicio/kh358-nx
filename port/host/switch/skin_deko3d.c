@@ -459,8 +459,12 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     }
     b->out_at = out_next;
     /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
-     * drawn) -- a request whose dispatch is lost must not show the last batch's rows */
-    degenerate_rows(clip_at, rows);
+     * drawn) -- a request whose dispatch is lost must not show the last batch's rows. skin_noblank (with
+     * skin_carry): not written here -- every request a drawn picture names is dispatched (skin_carry runs a
+     * skipped picture's), and the few never run are blanked when their batch is freed (khdays_skin_nx_shown).
+     * The blank was every row written and flushed by the CPU: a KH2 room's biggest per-piece cost */
+    if (!(khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank))
+        degenerate_rows(clip_at, rows);
     if ((r = (SkinRequest *)malloc(sizeof(SkinRequest) + bytes)) == NULL) {
         unlock();
         return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
@@ -529,11 +533,19 @@ void khdays_skin_nx_shown(void)
         if (b->serial != 0 && b != skin.submitted && b != skin.building &&
             b->serial + 5u < khdays_display_3d_serial()) {
             uint32_t j;
+            /* skin_noblank: only the requests never dispatched (their rows were never the kernel's; a dispatched
+             * one's rows are its own triangles, already drawn) -- the slot's next batch claims its rows anew */
+            const int noblank = khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank;
+            int wrote = 0;
             for (j = 0; j < b->count; ++j) {
+                if (noblank && b->req[j]->dispatched)
+                    continue;
                 degenerate_rows(b->req[j]->clip_at, (uint32_t)b->req[j]->triangles * 3u);
+                wrote = 1;
             }
             /* these rows were written here: up to the slice's last given-out byte (the whole slice is 8 MB) */
-            armDCacheFlush(skin.out_cpu + REGION_AT(i), b->out_at - REGION_AT(i));
+            if (wrote)
+                armDCacheFlush(skin.out_cpu + REGION_AT(i), b->out_at - REGION_AT(i));
             free_batch(b);
         }
     }

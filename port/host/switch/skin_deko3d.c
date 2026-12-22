@@ -102,6 +102,7 @@ typedef struct SkinMesh {
     uint32_t lit_at;  /* room_static: its light cache's byte (LIT_NONE: none) */
     uint64_t lit_key; /* the lighting's inputs the cache was (or is being) filled for */
     int lit_valid;    /* a fill of lit_key was dispatched alone: the cache holds it */
+    uint32_t lit_misses, lit_skipped; /* its key's changes in a row (a moving mesh), its requests skipped since */
 } SkinMesh;
 
 /* One mesh's skinning (skin.comp): the kernel's Params at data[0], the palette after it, then
@@ -391,6 +392,7 @@ int khdays_skin_nx_register(const void *mesh, const void *neutral, int32_t verti
     }
     m->lit_valid = 0; /* (re)written: the cache is filled again before it is read */
     m->lit_key = 0;
+    m->lit_misses = m->lit_skipped = 0;
     memcpy(skin.neutral_cpu + m->neutral_at, neutral, (size_t)vertices * SKIN_NEUTRAL_BYTES);
     if (triangles > 0)
         memcpy(skin.neutral_cpu + m->indices_at, indices, (size_t)triangles * 3u * 4u);
@@ -485,7 +487,7 @@ static uint64_t fnv(uint64_t h, const uint8_t *p, size_t n)
     return h;
 }
 
-static int lit_key(const uint8_t *data, uint64_t *key)
+static int lit_key(const uint8_t *data, int32_t joints, uint64_t *key)
 {
     float u[16];
     int32_t vec[3];
@@ -508,6 +510,20 @@ static int lit_key(const uint8_t *data, uint64_t *key)
             if (fabs(dot) / s2 > 1e-3)
                 return 0; /* a shear */
         }
+    }
+    /* a room's pieces hang on its bones (KH2 rooms have a skeleton): each bone's turn against U (U^T J / s^2,
+     * the same while the camera only moves and the bone stays) -- a moving bone gives a new key */
+    for (int32_t j = 0; j < joints; ++j) {
+        float jm[16];
+        int32_t q[9];
+        memcpy(jm, data + SKIN_PARAMS_BYTES + (size_t)j * SKIN_PALETTE_JOINT, sizeof(jm));
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) {
+                const double r = ((double)u[a * 4] * jm[b * 4] + (double)u[a * 4 + 1] * jm[b * 4 + 1] +
+                                  (double)u[a * 4 + 2] * jm[b * 4 + 2]) / s2;
+                q[a * 3 + b] = (int32_t)lrint(r * 4096.0);
+            }
+        h = fnv(h, (const uint8_t *)q, sizeof(q));
     }
     memcpy(&attr, data + 128, 4);
     memcpy(&lit, data + 492, 4);
@@ -631,16 +647,21 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     r->mesh_key = mesh;
     r->lit_key = 0;
     r->lit_mode = LIT_NORMAL;
-    if (skin.lit != NULL && joints == 0 && !sky && !validate && m->lit_at != LIT_NONE &&
-        khdays_switch_settings()->room_static) {
+    /* a mesh whose key changed at its last 4 fills (a walking character, a moving piece) is computed as before,
+     * tried again every 64th request */
+    if (skin.lit != NULL && joints <= 64 && !sky && !validate && m->lit_at != LIT_NONE &&
+        khdays_switch_settings()->room_static && (m->lit_misses < 4 || (++m->lit_skipped & 63u) == 0u)) {
         uint64_t key;
-        if (lit_key(r->data, &key)) {
+        if (lit_key(r->data, joints, &key)) {
             r->lit_key = key;
             if (m->lit_valid && m->lit_key == key) {
                 r->lit_mode = LIT_USE;
+                m->lit_misses = 0;
             } else {
                 r->lit_mode = LIT_FILL;
                 if (m->lit_key != key) {
+                    if (m->lit_key != 0 && m->lit_misses < 255u)
+                        ++m->lit_misses;
                     m->lit_key = key;
                     m->lit_valid = 0; /* valid again once this fill is dispatched alone (record) */
                 }

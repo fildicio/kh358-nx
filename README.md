@@ -1,6 +1,6 @@
 # kh358-nx
 
-**Kingdom Hearts 358/2 Days** on the **Nintendo Switch** as homebrew (`.nro`): the game's own code,
+**Kingdom Hearts 358/2 Days** on the **Nintendo Switch** as homebrew (`.nro` or `.nsp`): the game's own code,
 run natively on the console, with GPU drawing (deko3d), optional HD mods, and settings in a text file.
 
 ## Credits
@@ -105,7 +105,7 @@ menus and fonts.
 
 ### Memory and loading
 
-- The port needs the console's full memory, so it starts from hbmenu by title takeover (see
+- The port needs the console's full memory, so start it by title takeover or from the NSP (see
   "Installing"). In applet mode it logs that there is no room for the game's memory.
 - `lean_memory` (off): the game's memory window holds only what the game uses. Its description in
   `settings.ini` says about 800 MB more free memory; the log shows `memory map: lean window` when it
@@ -128,7 +128,7 @@ menus and fonts.
 
 ### Experimental settings
 
-`settings.ini` has about 160 keys. Most are speed experiments from the 30 fps work, written `off`
+`settings.ini` has more than 200 keys. Most are speed experiments from the 30 fps work, written `off`
 until they are proven on hardware, and several say "test" in their own description. Examples:
 `frame_skip`, `hd_pipeline`, `hd_3d_slim`, `pic_fast`, `gpu2d_split`, `gpu2d_dirty`, `cpu_trim`,
 `ui_fixes`. `present60` and `frame_gen` (frame doubling; `frame_gen` needs a shader cache you provide
@@ -136,104 +136,125 @@ in `sdmc:/switch/khdays/lsfg/Cache/`) are experiments too. Turn one on, play, an
 the picture breaks, turn it off. The `*_REPORT.md` files in the root folder say what each one
 measured.
 
-## Installing
+## Building the game
 
-You need a Switch that runs homebrew, an SD card, and your own copy of the game as a `.nds` file
-(`tools/supported_roms.json` lists the supported European and US dumps by SHA-256).
+You build the game yourself: this repository has no ready-made `.nro` or `.nsp`. The compiler and
+everything else it needs run inside Docker, so there is little to install, and the build itself does not
+need your copy of the game. You only need that for [step 5](#5-extract-your-games-data).
 
-1. **Extract the game's data on your PC** (Python 3.11 or newer, from the repository's root):
+### 1. What you need
 
-   ```sh
-   python3 tools/verify_rom.py /path/to/game.nds      # checks that the dump is a supported one
-   python3 tools/extract_data.py /path/to/game.nds    # writes data/extracted/<16 hex digits>/
-   ```
+- **A computer** with macOS or Linux. On Windows, use [WSL 2](https://learn.microsoft.com/windows/wsl/install)
+  and run every command below in its terminal. Only macOS has been tested.
+- **[Docker](https://www.docker.com/)**, installed and running.
+- **git**, and **Python 3.11 or newer** for step 5.
+- **About 10 GB of free disk space** (the Docker image alone is 5.5 GB) and an internet connection for the
+  first build.
+- **Your own copy of the game** as a `.nds` file, European or US version.
+- **A Switch that runs homebrew**, and its SD card.
 
-   The result has `system/` and `nitrofs/` (the game's files). `extract_data.py --help` lists
-   `--output` and `--force`.
-2. **Get `khdays.nro`**: build it (see "Building").
-3. **Copy to the SD card** this layout:
-
-   ```text
-   sdmc:/switch/khdays/
-   ├── khdays.nro
-   ├── data/
-   │   └── extracted/
-   │       └── <16 hex digits>/      the folder step 1 made (system/, nitrofs/, ...)
-   ├── mods/                         optional: one folder per mod
-   ├── saves/                        made by the game
-   ├── settings.ini                  made on the first run
-   ├── present.log                   made on every run
-   └── logs/                         made when the log settings are on
-   ```
-
-   `scripts/package-switch.sh` builds the empty tree (the NRO, `data/`, `mods/`, `saves/`) in
-   `build-switch/package/sdmc/`; copy its `sdmc` folder to the root of the card, then add your data.
-4. **Launch with a title takeover.** Hold **R** while you start any game, then pick `khdays` in
-   hbmenu. Do not start it from the Album: that is applet mode, where homebrew gets only a few
-   hundred MB, too little for the game.
-5. **First run.** The port writes `settings.ini` with the defaults and a comment on every setting.
-   Quit the game, edit the file, start again: settings are read once at start.
-
-`scripts/package-nsp.sh` makes an installable NSP from your own build (it needs hacbrewpack and your
-console's keys; its header comment says how). The NSP can use all four CPU cores.
-
-## Building
-
-The build runs inside the devkitPro Docker image, so the host needs few tools.
-
-**Prerequisites**
-
-- [Docker](https://www.docker.com/). The script runs `devkitpro/devkita64:latest` and Docker pulls it
-  the first time. The toolchain, libnx, the portlibs and the shader compiler are inside it.
-- `git`, with submodules: the game's decompiled C is the `external/khdays-decomp` submodule.
-- Internet on the first build: `scripts/gen-switch-sources.sh` downloads `pycparser` 3.12 into
-  `build/deps/` (the image has no pip). The generator runs on the image's Python, which must be 3.10
-  or newer; the host's Python is not used for the build.
-- The build needs no ROM and no game data.
-
-**Steps**
+### 2. Download the code
 
 ```sh
 git clone --recurse-submodules https://github.com/fildicio/kh358-nx.git
 cd kh358-nx
-scripts/build-switch.sh
 ```
 
-If you cloned without `--recurse-submodules`, run `git submodule update --init` first.
+`--recurse-submodules` matters: it also downloads the decompiled game code the build is made from. If you
+forgot it, run `git submodule update --init`. GitHub's "Download ZIP" button leaves that code out, so do not
+use it.
 
-The first run generates the game's rewritten sources (one pass; the script says "several minutes")
-and then compiles. The output is `build-switch/khdays.nro`, and the last line printed is
-`Built .../build-switch/khdays.nro`.
-
-**What a good build prints.** Before the NRO is packed, four checks run, and each one stops the build
-if it fails. The lines to look for:
-
-```text
-tls-check: PASS, ...
-dksh-check: PASS, ...
-bindings-check: PASS, ...
-diag-hooks-check: PASS
-```
-
-`tls-check` guards against a thread-local codegen problem that crashes the game at boot. The notes
-`[switch] no icon at ...` and `[switch] no nacptool in this image ...` are harmless: the NRO just has
-no icon or title.
-
-**Incremental rebuilds.** Run `scripts/build-switch.sh` again. The generated sources in
-`build/port/gen-nx` are made again only when a file in `port/hal`, `port/tools`, `port/abi` or
-`port/compat` is newer than them; the rest is a normal Ninja rebuild. Environment variables the script
-reads: `BUILD_DIR` (output folder), `GEN_DIR`, `JOBS`, `DEVKIT_CPUS` (Docker CPU limit),
-`DEVKIT_IMAGE`, `CMAKE_BUILD_TYPE` (default `Release`).
-
-**Host tests.** Small tests of the decision logic run on your computer with only a C compiler.
-For example:
+### 3. Build
 
 ```sh
-tools/tests/frameskip_test.sh                   # ends with "frameskip_test.sh: PASS ..."
-python3 -m unittest discover -s tools/tests     # the ROM and extraction tools' tests
+KHDAYS_DKSH_CACHE="$PWD/build/dksh-cache" scripts/build-switch.sh
 ```
 
-There are about 57 `tools/tests/*.sh` scripts; the header comment of each says what it checks.
+The first build is slow: it downloads the Docker image, generates the game's sources, and compiles all the
+shaders, which alone can take about an hour. `KHDAYS_DKSH_CACHE` is the folder that keeps the compiled
+shaders, so later builds are much faster. Use the same folder each time.
+
+### 4. Check that it worked
+
+The last line should be:
+
+```text
+Built /your/folder/kh358-nx/build-switch/khdays.nro
+```
+
+Before that, the script runs several checks that print `PASS`. If one fails, the build stops and no new
+`.nro` is made. These two messages are harmless: `[switch] no icon at ...` and
+`[switch] no nacptool in this image ...`.
+
+### 5. Extract your game's data
+
+```sh
+python3 tools/verify_rom.py /path/to/game.nds      # is this a supported version?
+python3 tools/extract_data.py /path/to/game.nds    # writes data/extracted/<a long code>/
+```
+
+Now go to [Installing](#installing).
+
+### Optional: make an NSP
+
+An NSP installs the game on the home screen and lets it use all four CPU cores. You need the `.elf` file from
+step 3, your own console's `prod.keys`, and `hacbrewpack`, which you build once:
+
+```sh
+git clone https://github.com/rlaphoenix/hacBrewPack.git ../hacBrewPack
+(cd ../hacBrewPack && cp config.mk.template config.mk && make)
+```
+
+Then, from the `kh358-nx` folder:
+
+```sh
+KEYS="$HOME/.switch/prod.keys" HACBREWPACK="$PWD/../hacBrewPack/hacbrewpack" scripts/package-nsp.sh
+```
+
+The result is `build-switch/khdays.nsp`. Never share your keys.
+
+### If something goes wrong
+
+| Problem | What to do |
+|---|---|
+| `Cannot connect to the Docker daemon` | Start Docker and try again |
+| Files missing in `external/khdays-decomp` | `git submodule update --init` |
+| The build is killed, or runs out of memory | Give Docker more memory in its settings, then run the build again: it goes on from where it stopped |
+| `... is older than port/hal, port/tools, ...` after an update | Delete `build/port/gen-nx` and build again |
+| Anything else | Open an [issue](https://github.com/fildicio/kh358-nx/issues) with the last 50 lines printed |
+
+To update later, run `git pull --recurse-submodules`, then `git submodule update --init`, then build again.
+
+### For developers
+
+- The script's settings are environment variables: `BUILD_DIR` (output folder), `GEN_DIR` (generated
+  sources), `DEVKIT_CPUS` (Docker's CPU limit), `DEVKIT_IMAGE` and `KHDAYS_DKSH_CACHE` (`off` for no cache).
+- Host tests need only a C compiler. For example, `tools/tests/frameskip_test.sh`, or
+  `python3 -m unittest discover -s tools/tests` for the ROM and extraction tools. Each script's header says
+  what it checks.
+- [`docs/BUILD.md`](docs/BUILD.md) explains how the sources are generated. Its commands are for the PC port.
+
+## Installing
+
+1. **Copy the files** to the SD card like this:
+
+   ```text
+   sdmc:/switch/khdays/
+   ├── khdays.nro                    from build-switch/ (not needed if you use the NSP)
+   ├── data/
+   │   └── extracted/
+   │       └── <a long code>/        from step 5 above (it holds system/ and nitrofs/)
+   └── mods/                         optional: one folder per mod
+   ```
+
+   The game makes `saves/`, `settings.ini`, `present.log` and `logs/` itself.
+2. **Start it.**
+   - **NRO:** hold **R** while you start any game, then pick `khdays` in hbmenu. Do not start it from the
+     Album: homebrew gets too little memory there.
+   - **NSP:** install it with your usual installer and start it from the home screen. It still needs the
+     `data/` folder above.
+3. **Change settings** if you want to. The first start writes `settings.ini`, with a comment on every
+   setting. Quit the game, edit the file, and start again.
 
 ## Most useful settings
 
@@ -276,7 +297,7 @@ anything else that is not yours to share (see [`CONTRIBUTING.md`](CONTRIBUTING.m
 | `port/switch/` | the Switch CMake project and shaders |
 | `port/runtime/`, `port/hal/`, `port/ui/` | the game's runtime, the NitroSDK stand-ins, the 2D/UI parts shared with the PC port |
 | `external/khdays-decomp` | the decompilation (submodule, read-only) |
-| `scripts/` | `build-switch.sh`, `package-switch.sh`, `stage-switch-mods.py`, the build's checks |
+| `scripts/` | `build-switch.sh`, `package-nsp.sh`, `package-switch.sh`, `stage-switch-mods.py`, the build's checks |
 | `tools/` | ROM check and extraction, HD mod tools, host tests (see `tools/README.md`) |
 | `docs/` | how the port works (`BUILD.md`, `PLATFORM.md`, `RUNTIME_MAP.md`, `SOUND.md`, ...) |
 | `sdk/`, `studio/`, `installer/` | upstream's mod SDK, mod studio and Windows installer (PC port) |

@@ -103,6 +103,44 @@ static void one(unsigned fmt, unsigned w, unsigned h, unsigned info, unsigned fi
     }
 }
 
+/* deko3d 0.5.0's adjustTileSize (dk_image.cpp): the tile a level of `rows` rows takes */
+static unsigned dk_adjust(unsigned shift, unsigned rows)
+{
+    unsigned x;
+    if (shift == 0u) {
+        return 0u;
+    }
+    x = 8u << (shift - 1u);
+    if (x >= rows) {
+        while (--shift != 0u) {
+            x >>= 1;
+            if (x < rows) {
+                break;
+            }
+        }
+    }
+    return shift;
+}
+
+/* the first level's GOBs: where a copy writes each (the image's tile as given) and where the size and the level offsets
+ * have it (calcLevelOffset's adjusted tile): the same place, inside the first level's bytes */
+static void tiles(unsigned kind, unsigned w, unsigned h)
+{
+    const unsigned block = kind == HD_IMAGE_RGBA8 ? 1u : 4u;
+    const unsigned bytes = kind == HD_IMAGE_BC1 ? 8u : kind == HD_IMAGE_BC3 ? 16u : 4u;
+    const unsigned rows = (h + block - 1u) / block, wide = ((w + block - 1u) / block * bytes + 63u) / 64u;
+    const unsigned tile = hd_image_tile(kind, h), laid = dk_adjust(tile, rows);
+    const unsigned size = (wide * (((rows + 7u) / 8u + (1u << laid) - 1u) >> laid)) << (9u + laid);
+    for (unsigned gy = 0; gy < (rows + 7u) / 8u; ++gy) {
+        for (unsigned gx = 0; gx < wide; ++gx) {
+            const unsigned at = ((gx + wide * (gy >> tile)) << (9u + tile)) + ((gy & ((1u << tile) - 1u)) << 9);
+            const unsigned read = ((gx + wide * (gy >> laid)) << (9u + laid)) + ((gy & ((1u << laid) - 1u)) << 9);
+            check(at == read, "tile place", at, read);
+            check(at + 512u <= size, "tile past the level", at + 512u, size);
+        }
+    }
+}
+
 int main(void)
 {
     static const unsigned sizes[][2] = {{6, 6}, {5, 3}, {1, 1}, {2, 1}, {1, 7}, {64, 32}, {13, 50}, {256, 4}};
@@ -128,6 +166,16 @@ int main(void)
         hd_image_plan(empty, WHITE, BLOCK_WORDS, &p);
         check(p.kind == HD_IMAGE_NONE, "no width", p.kind, HD_IMAGE_NONE);
     }
+    for (unsigned h = 1; h <= 1100u; ++h) {
+        static const unsigned widths[] = {1, 16, 20, 32, 64, 100, 256, 1024};
+        for (unsigned k = 0; k < sizeof(widths) / sizeof(widths[0]); ++k) {
+            tiles(HD_IMAGE_RGBA8, widths[k], h);
+            tiles(HD_IMAGE_BC1, widths[k], h);
+            tiles(HD_IMAGE_BC3, widths[k], h);
+        }
+    }
+    check(hd_image_tile(HD_IMAGE_BC3, 32u) == 0u, "smog_d's tile", hd_image_tile(HD_IMAGE_BC3, 32u), 0u);
+    check(hd_image_tile(HD_IMAGE_BC3, 128u) == 2u, "deko3d's pick kept", hd_image_tile(HD_IMAGE_BC3, 128u), 2u);
     /* deko3d's dkMakeTextureHandle: (image & 0xFFFFF) | (sampler << 20) */
     check(hd_image_handle(16u + 4095u, 0u) == 16u + 4095u, "handle", hd_image_handle(16u + 4095u, 0u), 4111u);
     check(hd_image_handle(17u, 3u) == (17u | (3u << 20)), "handle sampler", hd_image_handle(17u, 3u), 17u | 3u << 20);

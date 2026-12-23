@@ -92,6 +92,25 @@ static inline int hd_image_plan(const uint32_t entry[4], uint32_t white, uint32_
     return 1;
 }
 
+/* The height of a picture's tiles, as deko3d's DkTileSize (a power of two of 8-row GOBs), for DkImageFlags_CustomTileSize.
+ * deko3d's own pick is by one and a half times the rows, and its size and level offsets then take the smaller tile a
+ * level's rows fit in -- the first level's too, while a copy into the first level still writes the pick. For 6 to 8 rows
+ * (a BC picture 21 to 32 high, an RGBA8 one 6 to 8) the two differ: past the first 64 bytes of a row the copy landed in
+ * the next level's room and the GPU read what was never written (the Twilight Town portal's smog_d, 32x32: the middle
+ * of its disc white, purple or clear). The pick already fitted to the rows is the same for both. */
+static inline uint32_t hd_image_tile(uint32_t kind, uint32_t height)
+{
+    const uint32_t rows = kind == HD_IMAGE_RGBA8 ? height : (height + 3u) / 4u;
+    const uint32_t gobs = (rows + rows / 2u + 7u) / 8u;
+    uint32_t tile = gobs >= 16u ? 4u : gobs >= 8u ? 3u : gobs >= 4u ? 2u : gobs >= 2u ? 1u : 0u;
+#ifndef HD_IMAGE_TILE_SABOTAGE
+    while (tile != 0u && (8u << (tile - 1u)) >= rows) {
+        --tile;
+    }
+#endif
+    return tile;
+}
+
 /* the shader's handle: the image's descriptor in the bound set, the sampler's index above it */
 static inline uint32_t hd_image_handle(uint32_t descriptor, uint32_t sampler)
 {

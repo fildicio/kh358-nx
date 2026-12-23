@@ -1373,6 +1373,8 @@ static void hw_layout(const HdImagePlan *plan, DkImageLayout *layout)
     maker.dimensions[0] = plan->width;
     maker.dimensions[1] = plan->height;
     maker.mipLevels = plan->levels;
+    maker.flags = DkImageFlags_CustomTileSize; /* not deko3d's pick: hd_image_tile says why */
+    maker.tileSize = (DkTileSize)hd_image_tile(plan->kind, plan->height);
     dkImageLayoutInitialize(layout, &maker);
 }
 

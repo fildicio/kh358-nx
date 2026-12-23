@@ -8,6 +8,7 @@
  * again twice as large (up to MOST_WORDS), every picture placed anew in it; at the most it is emptied and
  * only what this frame draws, and the pictures kept on the GPU, placed again. The window thread only, with
  * the GPU idle (onescreen_switch.c waits for both passes before the next frame). */
+#include "hd_image_plan.h"
 #include "hd_pool.h"
 #include "wait_watch.h"
 #include "hd_deko3d.h"
@@ -371,6 +372,9 @@ static void refills_log(void)
     rf_total = rf_total_same = 0;
 }
 
+/* hd_hw_tex: each picture's rows written since its image was copied (hd_image_plan.h) */
+static HdImageRows image_rows[TABLE];
+
 /* Picture `id`'s texels and smaller copies at its place (gpu_hd.c's fill). hd_rgb16: a packed picture's
  * stream is halfwords (two RGB565 per word), its smaller copies packed level by level after the base. */
 static void fill(uint32_t id, const KhdaysTextureReplacement *r);
@@ -417,6 +421,7 @@ static void refill(uint32_t id, const KhdaysTextureReplacement *r)
         hd.filled += (uint64_t)n * 4u;
         ++hd.changes;
         ++fills[id];
+        hd_image_rows_add(&image_rows[id], (uint32_t)from, (uint32_t)to);
     }
     khdays_textures_read_end((int)id);
 }
@@ -431,6 +436,7 @@ static void fill(uint32_t id, const KhdaysTextureReplacement *r)
     khdays_overlap_guard(id); /* gpu_overlap: the picture still drawing may read these texels */
     ++hd.changes;
     ++fills[id];
+    hd_image_rows_add(&image_rows[id], 0u, UINT32_MAX); /* past any height: whole */
     ++rf_count[id]; /* REFILLS: counted only */
     ++rf_total;
     khdays_textures_read_begin((int)id);
@@ -594,6 +600,7 @@ static void recheck(uint32_t entries)
             fill(id, r);
         } else {
             ++fills[id]; /* the same texels: its image is copied from them once more */
+            hd_image_rows_add(&image_rows[id], 0u, UINT32_MAX);
             ++hd.changes;
         }
         return;
@@ -1244,7 +1251,6 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
  * when the block or the set is full the pictures left over draw by the software shader, and the next frame
  * starts both again empty. Window thread only, with the 3D's GPU idle (raster3d_deko3d.c's submit). */
 #include "hd_image_heat.h"
-#include "hd_image_plan.h"
 
 #define HW_FIRST_SLOT 16u
 #define HW_IMAGES 4096u
@@ -1259,6 +1265,7 @@ typedef struct HwImage {
     uint32_t entry[4], fills; /* what it was copied from: changed, copied again */
     uint32_t frame;           /* the frame its copy was asked in (pending until recorded) */
     uint8_t pending;
+    uint8_t whole;            /* every row to copy: new, or its texels moved */
 } HwImage;
 
 static struct {
@@ -1274,7 +1281,7 @@ static struct {
     HdImageHeat *heat;   /* per replacement: how often it changes (hd_image_heat.h) */
     uint32_t *fills_seen; /* per replacement: its fills when last asked for */
     uint32_t pending[HW_IMAGES], npending;
-    uint64_t copied_bytes, copies;
+    uint64_t copied_bytes, copies, parts; /* parts: of the copies, those of the changed rows alone */
     uint32_t drawn_hw, drawn_soft, resets;
     uint32_t why_none, why_white, why_soft, why_full, why_recopy, why_back; /* cutblack2: the pictures asked for and refused, a frame each */
 } hw;
@@ -1431,11 +1438,13 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
                 hw.image_of[id] = 0u;
                 im = NULL;
             } else if (!im->pending) {
+                im->whole |= was[0] != copy[0];
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
                 im->pending = 1;
                 hw.pending[hw.npending++] = (uint32_t)(im - hw.images);
             } else {
+                im->whole |= was[0] != copy[0];
                 memcpy(im->entry, copy, sizeof(copy));
                 im->fills = fills[id];
             }
@@ -1475,6 +1484,7 @@ int khdays_hd_nx_image(uint32_t id, DkResHandle *handle)
             memcpy(im->entry, copy, sizeof(copy));
             im->fills = fills[id];
             im->pending = 1;
+            im->whole = 1;
             hw.pending[hw.npending++] = hw.count;
             hw.used = at + (uint32_t)bytes;
             hw.image_of[id] = ++hw.count;
@@ -1507,17 +1517,22 @@ void khdays_hd_nx_images_record(DkCmdBuf cmd, const void *descriptors, uint32_t 
         HwImage *im = &hw.images[hw.pending[k]];
         HdImagePlan plan;
         hd_image_plan(im->entry, TABLE * 4u, TABLE * 4u + hd.words, &plan);
+        uint32_t row = 0u, end = 0u;
+        const int part = hd_image_rows_part(&plan, &image_rows[im->id], im->whole, &row, &end);
         for (uint32_t l = 0; l < plan.levels; ++l) {
             DkImageView view;
-            const DkCopyBuf src = {from + (DkGpuAddr)plan.level_word[l] * 4u, 0u, 0u};
-            const DkImageRect rect = {0u, 0u, 0u, plan.level_width[l], plan.level_height[l], 1u};
+            const DkCopyBuf src = {from + ((DkGpuAddr)plan.level_word[l] + (part ? (DkGpuAddr)row * plan.width : 0u)) * 4u, 0u, 0u};
+            const DkImageRect rect = {0u, part ? row : 0u, 0u, plan.level_width[l], part ? end - row : plan.level_height[l], 1u};
             dkImageViewDefaults(&view, &im->image);
             view.mipLevelOffset = l;
             view.mipLevelCount = 1u;
             dkCmdBufCopyBufferToImage(cmd, &src, &view, &rect, 0);
         }
         im->pending = 0;
-        hw.copied_bytes += (uint64_t)plan.words * 4u;
+        im->whole = 0;
+        image_rows[im->id] = (HdImageRows){0u, 0u};
+        hw.parts += part != 0;
+        hw.copied_bytes += (part ? (uint64_t)(end - row) * plan.width : (uint64_t)plan.words) * 4u;
         ++hw.copies;
     }
     hw.npending = 0u;
@@ -1541,10 +1556,10 @@ void khdays_hd_nx_images_log(void)
     if (hw.state <= 0) {
         return;
     }
-    log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB) in 300 frames; HD polys %u by the "
+    log_present("hd_hw_tex: %u images, %.1f of %u MB, %llu copies (%.1f MB; %llu of the changed rows alone) in 300 frames; HD polys %u by the "
                 "texture unit, %u by the software shader (no image); %u restarts so far",
                 hw.count, (double)hw.used / 1048576.0, hw.memory_size >> 20, (unsigned long long)hw.copies,
-                (double)hw.copied_bytes / 1048576.0, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets);
+                (double)hw.copied_bytes / 1048576.0, (unsigned long long)hw.parts, hw.drawn_hw / 300u, hw.drawn_soft / 300u, hw.resets);
     log_present("hd_hw_tex: pictures a frame asked for and not given an image (cutblack2), in 300 frames: no plan %u, not on the card (white) %u, "
                 "left to the software shader %u (pictures newly sent there for changing too often %u, given an image again %u), no room %u",
                 hw.why_none, hw.why_white, hw.why_soft, hw.why_recopy, hw.why_back, hw.why_full);
@@ -1559,6 +1574,7 @@ void khdays_hd_nx_images_log(void)
     }
     hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_back = hw.why_full = 0u;
     hw.copies = 0u;
+    hw.parts = 0u;
     hw.copied_bytes = 0u;
     hw.drawn_hw = 0u;
     hw.drawn_soft = 0u;

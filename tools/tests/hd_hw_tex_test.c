@@ -141,6 +141,55 @@ static void tiles(unsigned kind, unsigned w, unsigned h)
     }
 }
 
+/* a changing picture's image after rounds of rows written into the block: hd_deko3d.c's record, by the plan's answer */
+static void rows(void)
+{
+    enum { W = 8, H = 32 };
+    static unsigned block[W * H], image[W * H];
+    const unsigned e[4] = {20000u, W, H, 0u}, mips[4] = {20000u, W, H, HD_IMAGE_SMALLER}, bc[4] = {(3u << 28) | 20000u, W, H, 0u};
+    HdImageRows changed = {0u, 0u};
+    HdImagePlan p, m, b;
+    unsigned seed = 7u, parts = 0u, from = 0u, to = 0u;
+    int whole = 1;
+    hd_image_plan(e, WHITE, BLOCK_WORDS, &p);
+    hd_image_plan(mips, WHITE, BLOCK_WORDS, &m);
+    hd_image_plan(bc, WHITE, BLOCK_WORDS, &b);
+    for (unsigned round = 1; round < 4000u; ++round) {
+        for (unsigned writes = round % 3u; writes-- > 0u;) { /* several between two copies, or none */
+            seed = seed * 1103515245u + 12345u;
+            const unsigned y0 = (seed >> 8) % H, y1 = y0 + 1u + (seed >> 16) % (H - y0);
+            for (unsigned k = y0 * W; k < y1 * W; ++k) {
+                block[k] = round * 1000u + k;
+            }
+            hd_image_rows_add(&changed, y0, round % 97u == 0u ? 0xffffffffu : y1); /* a fill's: past any height */
+        }
+        if (round % 5u == 0u) {
+            continue; /* the frame given up: not copied, its rows kept */
+        }
+        if (hd_image_rows_part(&p, &changed, whole, &from, &to)) {
+            ++parts;
+        } else {
+            from = 0u;
+            to = H;
+        }
+        for (unsigned k = from * W; k < to * W; ++k) {
+            image[k] = block[k];
+        }
+        whole = 0;
+        changed.from = changed.to = 0u;
+        for (unsigned k = 0; k < W * H; ++k) {
+            check(image[k] == block[k], "image texel", image[k], block[k]);
+        }
+    }
+    check(parts > 1000u, "copies in part", parts, 1000u);
+    changed.from = 3u;
+    changed.to = 5u;
+    check(hd_image_rows_part(&p, &changed, 0, &from, &to) && from == 3u && to == 5u, "its rows", from, to);
+    check(!hd_image_rows_part(&p, &changed, 1, &from, &to), "a new image whole", 0u, 1u);
+    check(!hd_image_rows_part(&m, &changed, 0, &from, &to), "smaller levels whole", 0u, 1u);
+    check(!hd_image_rows_part(&b, &changed, 0, &from, &to), "blocks whole", 0u, 1u);
+}
+
 int main(void)
 {
     static const unsigned sizes[][2] = {{6, 6}, {5, 3}, {1, 1}, {2, 1}, {1, 7}, {64, 32}, {13, 50}, {256, 4}};
@@ -166,6 +215,7 @@ int main(void)
         hd_image_plan(empty, WHITE, BLOCK_WORDS, &p);
         check(p.kind == HD_IMAGE_NONE, "no width", p.kind, HD_IMAGE_NONE);
     }
+    rows();
     for (unsigned h = 1; h <= 1100u; ++h) {
         static const unsigned widths[] = {1, 16, 20, 32, 64, 100, 256, 1024};
         for (unsigned k = 0; k < sizeof(widths) / sizeof(widths[0]); ++k) {

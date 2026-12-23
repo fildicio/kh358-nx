@@ -111,6 +111,40 @@ static inline uint32_t hd_image_tile(uint32_t kind, uint32_t height)
     return tile;
 }
 
+/* The rows of a changing picture written into the block since its image was last copied, [from, to) (none: from >= to):
+ * a blink writes some of a 1024x1024 face's, and the whole of it was copied again (4 MB, two pictures a blink). */
+typedef struct HdImageRows {
+    uint32_t from, to;
+} HdImageRows;
+
+static inline void hd_image_rows_add(HdImageRows *rows, uint32_t from, uint32_t to)
+{
+    if (from >= to) {
+        return;
+    }
+    if (rows->from >= rows->to) {
+        rows->from = from;
+        rows->to = to;
+        return;
+    }
+    rows->from = from < rows->from ? from : rows->from;
+    rows->to = to > rows->to ? to : rows->to;
+}
+
+/* The rows of the first level to copy: 1 and [from, to) when only they changed, else 0 (every level whole) -- a new or
+ * moved image (`whole`), smaller levels (made from all of it), blocks, or no row known. */
+static inline int hd_image_rows_part(const HdImagePlan *plan, const HdImageRows *rows, int whole, uint32_t *from,
+                                     uint32_t *to)
+{
+    if (whole || plan->kind != HD_IMAGE_RGBA8 || plan->levels != 1u || rows->from >= rows->to || rows->to > plan->height ||
+        (rows->from == 0u && rows->to == plan->height)) {
+        return 0;
+    }
+    *from = rows->from;
+    *to = rows->to;
+    return 1;
+}
+
 /* the shader's handle: the image's descriptor in the bound set, the sampler's index above it */
 static inline uint32_t hd_image_handle(uint32_t descriptor, uint32_t sampler)
 {

@@ -11,6 +11,7 @@
 
 #include "khdays/assets/gltf_export.h"  // Scene
 #include "khdays/assets/kh2_map.h"      // Motion
+#include "khdays/assets/kh2_plain.h"    // PlainRoom
 #include "khdays/assets/texture.h"      // DecodedTexture
 
 namespace khdays::assets::kh2 {
@@ -30,9 +31,9 @@ using PictureSink = std::function<void(const std::string& file, const DecodedTex
 
 // `data` a .map; `hd_folder` its remastered pictures (-N.dds); `name` the map's
 // (tt02), which begins its pictures' file names. Throws std::runtime_error
-// when the map cannot be read.
+// when the map cannot be read. `plain`: its shapes and pictures alone, as kh2_plain.h says, its root at Days's size.
 Room room_model(const std::uint8_t* data, std::size_t size, const std::filesystem::path& hd_folder,
-                const std::string& name, const PictureSink& write_picture);
+                const std::string& name, const PictureSink& write_picture, const PlainRoom* plain = nullptr);
 
 // How an object is made: pictures put in place of some of its remastered ones (by N), the pose it is made in
 // (a motion's first frame; else its bones' rest) and a turn about the up axis (degrees).

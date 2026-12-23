@@ -275,6 +275,7 @@ void read_map_model(const Bytes& b, const std::size_t h, Model& model) {
         group.texture = static_cast<int>(b.u32(entry + 4));
         group.transparent = b.u16(entry + 0x0a) != 0;
         group.uv_option = b.u8(entry + 0x0c);
+        group.specular = (b.u16(entry + 6) & 1U) != 0;
         std::size_t p = h + b.u32(entry);
         for (;;) {
             const std::uint64_t tag = b.u64(p);
@@ -857,6 +858,7 @@ std::vector<Placement> read_placements(const std::uint8_t* data, const std::size
         row.rotation = {b.f32(o + 12), b.f32(o + 16), b.f32(o + 20)};
         row.scale = {b.f32(o + 24), b.f32(o + 28), b.f32(o + 32)};
         row.piece = static_cast<int>(b.u32(o + 36));
+        row.group = static_cast<int>(b.u32(o + 40));
         row.motion = b.i32(o + 44);
         rows.push_back(row);
     }
@@ -1027,6 +1029,8 @@ MapFile read_map(const std::uint8_t* data, const std::size_t size) {
             map.placements = i;
         } else if (e.type == kEntryCollision && !map.collision && e.name.rfind("ID_", 0) == 0 && e.size != 0) {
             map.collision = i;
+        } else if (e.type == kEntryDrawOctree && !map.draw_octree && e.size != 0) {
+            map.draw_octree = i;
         } else if (e.type == kEntryRadar && e.size != 0) {
             map.radar.push_back(i);
         }
@@ -1050,6 +1054,63 @@ MapFile read_map(const std::uint8_t* data, const std::size_t size) {
         map.hd_pictures += read_textures(data, size, entries[i].offset).hd_count;
     }
     return map;
+}
+
+DrawOctree read_draw_octree(const std::uint8_t* data, const std::size_t size, const std::size_t doct_at,
+                            const std::size_t model_at) {
+    const Bytes b(data, size);
+    if (std::memcmp(b.at(doct_at, 4), "DOCT", 4) != 0) {
+        throw std::runtime_error("KH2 map: no DOCT at " + hex(static_cast<std::uint32_t>(doct_at)));
+    }
+    if (b.u32(doct_at + 4) != 2) {
+        throw std::runtime_error("KH2 map: DOCT version " + std::to_string(b.u32(doct_at + 4)) + " not read");
+    }
+    const auto box_at = [&](std::size_t o) {
+        Box box{};
+        for (std::size_t k = 0; k < 6; ++k) {
+            box[k] = as_float(b.u32(o + k * 4));
+        }
+        return box;
+    };
+    DrawOctree tree;
+    const std::size_t nodes_at = doct_at + b.u32(doct_at + 0x14), node_count = b.u32(doct_at + 0x18) / 48U;
+    const std::size_t entries_at = doct_at + b.u32(doct_at + 0x1c), entry_count = b.u32(doct_at + 0x20) / 28U;
+    tree.nodes.resize(node_count);
+    for (std::size_t n = 0; n < node_count; ++n) {
+        const std::size_t o = nodes_at + n * 48U;
+        DrawOctreeNode& node = tree.nodes[n];
+        for (std::size_t c = 0; c < 8; ++c) {
+            node.children[c] = b.i16(o + c * 2);
+        }
+        node.box = box_at(o + 0x10);
+        node.first_entry = b.i16(o + 0x28);
+        node.end_entry = b.i16(o + 0x2a);
+    }
+    tree.entries.resize(entry_count);
+    for (std::size_t e = 0; e < entry_count; ++e) {
+        const std::size_t o = entries_at + e * 28U;
+        tree.entries[e].group = b.u8(o + 1);
+        tree.entries[e].floor = b.u8(o + 2);
+        tree.entries[e].box = box_at(o + 4);
+    }
+    // each entry's packets: the background model's group table (its header at +0x90)
+    const std::size_t h = model_at + 0x90;
+    const std::size_t groups = b.u16(h + 0x16);
+    if (groups != 0) {
+        const std::size_t table = h + b.u32(h + 0x18);
+        const std::size_t packets = b.u16(h + 0x10);
+        for (std::size_t e = 0; e < entry_count && e < groups; ++e) {
+            std::size_t p = h + b.u32(table + e * 4);
+            for (std::int16_t k = b.i16(p); k >= 0; p += 2, k = b.i16(p)) {
+                if (static_cast<std::size_t>(k) >= packets) {
+                    throw std::runtime_error("KH2 map: draw entry " + std::to_string(e) + " names packet " +
+                                             std::to_string(k) + " of " + std::to_string(packets));
+                }
+                tree.entries[e].packets.push_back(k);
+            }
+        }
+    }
+    return tree;
 }
 
 }  // namespace khdays::assets::kh2

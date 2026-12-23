@@ -1,0 +1,12 @@
+# Beast's Castle's room 5, the ballroom (mi/wd/wd_bb #22 bb_04), from KINGDOM HEARTS II's bb04: shapes and pictures
+# alone (made by assets/tools/kh2_plain_room.cpp). Days's own collision is kept, so the picture is put where Days's floors are.
+# The groups and the door's copy are those of upstream's pull request 82 (Disgustor), bb_04.kh2map.txt.
+#
+# Groups 0, 1, 2 and 5. Left out: the south door's other side (3), the chandelier's second copy (4), a barrier (62).
+groups 27
+# Days's upper door, which bb04 lacks: the lower door's block again on the gallery, 7% taller to reach the cornice.
+copy -3.07 -0.12 29.0 3.07 10.85 29.7  0 0 29.39  0 11.57 29.09  0 scale 1 1.0738 1
+# bb04's gallery is at 11.57, Days's at 9.12: lowered to it, what is above moved down with it.
+height 0 0
+height 11.57 9.12
+# Not made: Days's outside wall south of the windows (`keep polygon11 ...` there), a shape of the game's own model.

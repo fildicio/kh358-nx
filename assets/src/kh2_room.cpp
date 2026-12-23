@@ -93,8 +93,8 @@ struct Picture final {
 class Maker final {
 public:
     Maker(const std::uint8_t* data, std::size_t size, const std::filesystem::path& hd, const std::string& name,
-          const PictureSink& sink)
-        : data_(data), size_(size), hd_(hd), name_(name), sink_(sink) {}
+          const PictureSink& sink, const PlainRoom* plain = nullptr)
+        : data_(data), size_(size), hd_(hd), name_(name), sink_(sink), plain_(plain) {}
 
     Room run() {
         const MapFile map = read_map(data_, size_);
@@ -103,10 +103,14 @@ public:
             part.info = info;
             part.model = read_model(data_, size_, map.entries[info.model_entry].offset);
             part.textures = read_textures(data_, size_, map.entries[info.texture_entry].offset);
+            if (plain_ != nullptr && info.name == "MAP")
+                plain_background(part.model, map, info);
             parts_.push_back(std::move(part));
         }
         room_.scene.name = name_;
         room_.scene.nodes.push_back({"room"});
+        if (plain_ != nullptr)
+            room_.scene.nodes[0].scale = {0.01F, 0.01F, 0.01F};
         std::vector<std::size_t> pieces;
         for (std::size_t p = 0; p < parts_.size(); ++p) {
             if (parts_[p].info.name == "BOB") {
@@ -114,6 +118,10 @@ public:
                 continue;
             }
             const std::string& n = parts_[p].info.name;
+            if (plain_ != nullptr && n.rfind("SK", 0) == 0) {
+                note("sky " + lower(n) + " left out");
+                continue;
+            }
             SceneNode node;
             node.name = n == "MAP" ? "background" : lower(n);
             node.parent = 0;
@@ -132,6 +140,12 @@ public:
                 continue;
             }
             placed[static_cast<std::size_t>(row.piece)] = true;
+            if (plain_ != nullptr &&
+                (row.group < 0 || row.group > 63 || ((plain_->groups >> static_cast<unsigned>(row.group)) & 1U) == 0)) {
+                note("piece " + std::to_string(row.piece) + " (placement " + std::to_string(r) + "): of group " +
+                     std::to_string(row.group) + ", not shown");
+                continue;
+            }
             if (row.motion < 0 && std::fabs(row.position[1]) >= kHiddenHeight) {
                 note("piece " + std::to_string(row.piece) + " (placement " + std::to_string(r) +
                      "): hidden until an event, left out");
@@ -194,6 +208,20 @@ public:
     }
 
 private:
+    void plain_background(Model& model, const MapFile& map, const MapPart& info) {
+        DrawOctree tree;
+        if (map.draw_octree)
+            tree = read_draw_octree(data_, size_, map.entries[*map.draw_octree].offset,
+                                    map.entries[info.model_entry].offset);
+        else if (plain_->groups != ~std::uint64_t{0})
+            throw std::runtime_error("KH2 map: groups chosen, but it has no draw octree (entry 0x05) to say which is which");
+        const PlainCount count = make_plain(model, tree.entries, *plain_);
+        note(std::to_string(count.hidden) + " triangles of groups not shown, " + std::to_string(count.effects) +
+             " of effects left out; " + std::to_string(count.copied) + " copied");
+        if (count.copied == 0 && !plain_->copies.empty())
+            note("WARNING: the copies took no triangle: their boxes hold none");
+    }
+
     void note(const std::string& text) {
         if (std::find(room_.report.begin(), room_.report.end(), text) == room_.report.end())
             room_.report.push_back(text);
@@ -255,7 +283,7 @@ private:
             else
                 note(where + ": several texture animations, the first played");
         }
-        if (anim != nullptr && !anim->animations.empty() && anim->sprite_count > 0)
+        if (plain_ == nullptr && anim != nullptr && !anim->animations.empty() && anim->sprite_count > 0)
             animate(pic, part, *gs, *anim, base, hd, where);
         return pic;
     }
@@ -357,7 +385,7 @@ private:
     }
 
     int material(std::size_t p, const Group& g, bool two_sided, bool vertex_alpha) {
-        const int scroll_index = g.scroll_index().value_or(-1);
+        const int scroll_index = plain_ != nullptr ? -1 : g.scroll_index().value_or(-1);
         const auto key =
             std::make_tuple(p, g.light ? -1 - g.texture : g.texture, g.transparent, two_sided, scroll_index);
         const auto found = materials_.find(key);
@@ -411,7 +439,7 @@ private:
         const Part& part = parts_[p];
         std::map<int, ScenePrimitive> primitives;
         for (const Group& g : part.model.groups) {
-            if (g.triangles.empty())
+            if (g.triangles.empty() || (plain_ != nullptr && is_effect(g)))
                 continue;
             for (const bool two_sided : {false, true}) {
                 bool any = false;
@@ -461,6 +489,8 @@ private:
         node.parent = 0;
         // KH2's world axes to the models'
         node.translation = {row.position[0], -row.position[1], -row.position[2]};
+        if (plain_ != nullptr)  // (moved whole: a piece is not stretched by the heights)
+            node.translation[1] = plain_height(plain_->heights, node.translation[1] / 100.0F) * 100.0F;
         node.rotation = quaternion(row.rotation[0], -row.rotation[1], -row.rotation[2]);
         node.scale = row.scale;
         room_.scene.nodes.push_back(node);
@@ -574,6 +604,7 @@ private:
     std::filesystem::path hd_;
     std::string name_;
     const PictureSink& sink_;
+    const PlainRoom* plain_ = nullptr;
     std::vector<Part> parts_;
     std::map<std::pair<std::size_t, int>, Picture> pictures_;
     std::map<std::tuple<std::size_t, int, bool, bool, int>, int> materials_;
@@ -584,8 +615,8 @@ private:
 }  // namespace
 
 Room room_model(const std::uint8_t* data, std::size_t size, const std::filesystem::path& hd_folder,
-                const std::string& name, const PictureSink& write_picture) {
-    return Maker(data, size, hd_folder, name, write_picture).run();
+                const std::string& name, const PictureSink& write_picture, const PlainRoom* plain) {
+    return Maker(data, size, hd_folder, name, write_picture, plain).run();
 }
 
 Room object_model(const std::uint8_t* data, std::size_t size, const std::filesystem::path& hd_folder,

@@ -27,6 +27,7 @@ inline constexpr std::uint32_t kEntryRadar = 0x0a;       // rada: the room's top
 inline constexpr std::uint32_t kEntryPlacements = 0x15;  // out: where each piece (BOB) stands
 inline constexpr std::uint32_t kEntryMotions = 0x1e;     // low 16 bits: a piece's motions (a BAR)
 inline constexpr std::uint32_t kEntryMotion = 0x09;      // in a motion BAR: one motion
+inline constexpr std::uint32_t kEntryDrawOctree = 0x05;  // DOCT: the background's draw entries and their boxes
 
 // --- Textures ---
 
@@ -166,7 +167,8 @@ struct Group final {
     int texture = 0;  // GS info index in the model's container
     bool transparent = false;
     bool light = false;          // an object's light added over the model (its chain's flag 0x400000)
-    std::uint8_t uv_option = 0;  // as stored: bit 1 scrolls, bits 2-5 the UVSC index
+    std::uint8_t uv_option = 0;  // as stored: bit 1 scrolls, bits 2-5 the UVSC index, bit 6 added, bit 7 taken away
+    bool specular = false;       // a map model's chain drawn as a reflection (its row's u16 +6 bit 0)
     // Object models: the subpart's attribute word as stored (kn::ModelSKLRAWAttribute):
     // bit 1 translucent, bits 16-20 its drawing priority, bit 27 additive.
     std::uint32_t attribute = 0;
@@ -203,6 +205,7 @@ struct Placement final {
     std::array<float, 3> scale{1.0F, 1.0F, 1.0F};
     int piece = 0;    // which BOB, in BAR order
     int motion = -1;  // which of its motions it plays; -1 none
+    int group = 0;    // +40: shown while the map's group is
 };
 
 std::vector<Placement> read_placements(const std::uint8_t* data, std::size_t size, std::size_t at);
@@ -286,8 +289,39 @@ struct MapFile final {
     std::optional<std::size_t> collision;  // ID_
     std::vector<std::size_t> radar;
     int hd_pictures = 0;  // the -N.dds the parts' textures take
+    std::optional<std::size_t> draw_octree;
 };
 
 MapFile read_map(const std::uint8_t* data, std::size_t size);
+
+// --- The background's draw entries (DOCT, PS3 dk::OctDrawFile) ---
+// (as read by upstream's pull request 82, Yokimitsuro/khdays-port, by Disgustor)
+
+// A box: its least corner, then its greatest, in KH2's world axes (a model vertex's (x, -y, -z)).
+using Box = std::array<float, 6>;
+
+struct DrawOctreeNode final {
+    std::array<int, 8> children{-1, -1, -1, -1, -1, -1, -1, -1};
+    Box box{};
+    int first_entry = 0;
+    int end_entry = 0;
+};
+
+// A draw entry: the background's chains (in read_model's group order) shown while the map's group is.
+struct DrawOctreeEntry final {
+    int group = 0;  // 0..63
+    int floor = 0;
+    Box box{};
+    std::vector<int> packets;
+};
+
+struct DrawOctree final {
+    std::vector<DrawOctreeNode> nodes;  // the root first
+    std::vector<DrawOctreeEntry> entries;
+};
+
+// The octree at `doct_at` and the chains of each entry from the background model at `model_at` (its BAR entry). A
+// model without the table gives each entry none. Throws std::runtime_error when either cannot be read.
+DrawOctree read_draw_octree(const std::uint8_t* data, std::size_t size, std::size_t doct_at, std::size_t model_at);
 
 }  // namespace khdays::assets::kh2

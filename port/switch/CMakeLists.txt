@@ -661,6 +661,7 @@ add_executable(khdays_nro
     ../tools/kh2_object_export.cpp
     ../../assets/src/kh2_map.cpp
     ../../assets/src/kh2_room.cpp
+    ../../assets/src/kh2_plain.cpp
     ../../assets/src/animation.cpp
     ../ui/kh2_reticles.cpp
     ../ui/prize_effects.cpp

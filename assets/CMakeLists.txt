@@ -101,6 +101,7 @@ add_library(
         src/kh2_motion.cpp
         src/kh2_sequence.cpp
         src/kh2_room.cpp
+        src/kh2_plain.cpp
         src/ddd_map.cpp
         src/kh1_map.cpp
         src/recom_map.cpp
@@ -133,3 +134,8 @@ if(BUILD_TESTING)
     endforeach()
     add_custom_target(khdays-asset-tests DEPENDS ${KHDAYS_TEST_TARGETS})
 endif()
+
+# A KH2 map made into a room's model without KH2's effects (tools/hd/kh2_plain/): built when asked for by name.
+add_executable(kh2-plain-room EXCLUDE_FROM_ALL tools/kh2_plain_room.cpp)
+target_include_directories(kh2-plain-room SYSTEM PRIVATE "${stb_SOURCE_DIR}")
+target_link_libraries(kh2-plain-room PRIVATE khdays-assets)

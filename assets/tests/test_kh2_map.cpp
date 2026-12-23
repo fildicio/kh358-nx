@@ -15,6 +15,7 @@
 
 #include "khdays/assets/dds.h"
 #include "khdays/assets/kh2_map.h"
+#include "khdays/assets/kh2_plain.h"
 #include "khdays/assets/kh2_room.h"
 
 // KH2 map files made here, byte by byte, as the readers expect them: a BAR
@@ -943,6 +944,179 @@ void test_refusals() {
     expect(refused(Bytes(32, 0), "BAR"), "not a BAR refused");
 }
 
+// A draw octree of three entries (their groups 0, 5 and 4), and its table after a background model: chains 0 and 1 in
+// the first two entries, chain 0 in the third too.
+Bytes draw_octree() {
+    Writer w;
+    w.text("DOCT", 4);
+    w.u32(2);
+    w.zeros(12);
+    w.u32(0x40);
+    w.u32(0);
+    w.u32(0x40);
+    w.u32(3 * 28);
+    w.zeros(0x40 - w.size());
+    for (const unsigned group : {0U, 5U, 4U}) {
+        w.u8(0);
+        w.u8(group);
+        w.u16(0);
+        w.zeros(24);
+    }
+    return w.b;
+}
+
+Bytes grouped_model() {
+    Writer w;
+    w.b = map_model();
+    const std::size_t h = 0x90, table = w.size();
+    w.b[h + 0x16] = 3;
+    w.set_u32(h + 0x18, static_cast<std::uint32_t>(table - h));
+    for (unsigned e = 0; e < 3; ++e)
+        w.u32(static_cast<std::uint32_t>(table - h + 12 + e * 4));
+    for (const unsigned chain : {0U, 1U, 0U}) {
+        w.u16(chain);
+        w.u16(0xFFFF);
+    }
+    return w.b;
+}
+
+kh2::Triangle triangle(std::array<std::array<float, 3>, 3> at) {
+    kh2::Triangle t;
+    for (std::size_t c = 0; c < 3; ++c) {
+        t.corners[c].position = at[c];
+        t.corners[c].uv = {at[c][0] / 100.0F, at[c][1] / 100.0F};
+    }
+    return t;
+}
+
+float area(const kh2::Triangle& t) {
+    const auto& a = t.corners[0].position;
+    const auto& b = t.corners[1].position;
+    const auto& c = t.corners[2].position;
+    return ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+}
+
+bool refuses(const std::string& text, const char* what) {
+    try {
+        (void)kh2::read_plain_room(text);
+    } catch (const std::runtime_error& e) {
+        return std::string(e.what()).find(what) != std::string::npos;
+    }
+    return false;
+}
+
+// A plain room: shapes and pictures alone
+void test_plain() {
+    const auto read = kh2::read_plain_room(
+        "# a comment\ngroups 27 # 0, 1, 2, 5\n\ncopy -1 -1 -1 2 2 2 0 0 0 5 0 0 90 scale 1 2 1\nheight 0 0\nheight 10 8\n");
+    expect(read.groups == 0x27 && read.copies.size() == 1 && near(read.copies[0].turn, 90.0F) &&
+               near(read.copies[0].scale[1], 2.0F) && near(read.copies[0].to[0], 5.0F) && read.heights.size() == 2,
+           "plain settings");
+    expect(refuses("groups 1\nfog_limits 1 2\n", "line 2: `fog_limits`") && refuses("copy 1 2 3", "line 1") &&
+               refuses("height 0 0\nheight 5 -1", "line 2") && refuses("copy 1 0 0 0 1 1 0 0 0 0 0 0 0", "least corner") &&
+               refuses("groups 27 28", "line 1"),
+           "plain settings it cannot read refused, by line");
+    expect(near(kh2::plain_height(read.heights, 5.0F), 4.0F) && near(kh2::plain_height(read.heights, -3.0F), -3.0F) &&
+               near(kh2::plain_height(read.heights, 12.0F), 10.0F) && near(kh2::plain_height({}, 7.0F), 7.0F),
+           "heights between and past the lines");
+
+    // heights: a wall cut where they bend, its area and facing kept, its picture still where it was
+    kh2::Model wall;
+    wall.groups.emplace_back().triangles = {triangle({{{0, 0, 0}, {100, 0, 0}, {0, 2000, 0}}})};
+    kh2::PlainRoom room;
+    room.heights = read.heights;
+    (void)kh2::make_plain(wall, {}, room);
+    const auto& cut = wall.groups[0].triangles;
+    expect(cut.size() == 3, "a wall over the bend cut in three");
+    float whole = 0.0F, top = 0.0F;
+    for (const auto& t : cut) {
+        expect(area(t) > 0.0F, "a cut keeps its facing");
+        whole += area(t);
+        for (const auto& v : t.corners) {
+            const float was = v.uv[1];  // (its height in KH2, by the picture)
+            expect(near(v.position[1], kh2::plain_height(room.heights, was) * 100.0F), "a cut's picture at its height");
+            expect(near(v.uv[0] * 100.0F, v.position[0]), "a cut's picture along it");
+            top = std::max(top, v.position[1]);
+        }
+    }
+    // (half its width at the bend: 75 wide on average below it, 25 above)
+    expect(near(top, 1800.0F) && std::fabs(whole - (75.0F * 800.0F + 25.0F * 1000.0F)) < 0.1F, "the wall's area");
+
+    // a copy: only what is wholly in its box, turned about its `from`
+    kh2::Model door;
+    door.groups.emplace_back().triangles = {triangle({{{0, 0, 0}, {100, 0, 0}, {0, 100, 0}}}),
+                                            triangle({{{0, 0, 0}, {300, 0, 0}, {0, 100, 0}}})};
+    kh2::PlainRoom copies;
+    copies.copies = read.copies;
+    expect(kh2::make_plain(door, {}, copies).copied == 1 && door.groups[0].triangles.size() == 3, "one triangle copied");
+    const auto& put = door.groups[0].triangles[2].corners;
+    expect(near(put[0].position[0], 500.0F) && near(put[1].position[0], 500.0F) && near(put[1].position[2], -100.0F) &&
+               near(put[2].position[1], 200.0F),
+           "the copy sized, turned and put");
+
+    // the effects: each kind taken out, the plain chain left
+    kh2::Model glowing;
+    for (int k = 0; k < 5; ++k)
+        glowing.groups.emplace_back().triangles = {triangle({{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}})};
+    glowing.groups[1].light = true;
+    glowing.groups[2].specular = true;
+    glowing.groups[3].uv_option = 0x40;
+    glowing.groups[4].uv_option = 0x80;
+    expect(kh2::make_plain(glowing, {}, {}).effects == 4 && glowing.groups[0].triangles.size() == 1 &&
+               glowing.groups[1].triangles.empty() && glowing.groups[2].triangles.empty() &&
+               glowing.groups[3].triangles.empty() && glowing.groups[4].triangles.empty(),
+           "lights, reflections and glows left out");
+
+    // a whole map, with a sky, a moving and a changing picture
+    const Bytes file = bar({{kh2::kEntryModel, "MAP", grouped_model()},
+                            {kh2::kEntryTextures, "MAP", texture_container(true)},
+                            {kh2::kEntryDrawOctree, "DOCT", draw_octree()},
+                            {kh2::kEntryPlacements, "out", placements()},
+                            {kh2::kEntryModel, "SK0", map_model()},
+                            {kh2::kEntryTextures, "SK0", texture_container(false)},
+                            {kh2::kEntryModel, "BOB", object_model()},
+                            {kh2::kEntryTextures, "BOB", texture_container(false)}});
+    const auto map = kh2::read_map(file.data(), file.size());
+    expect(map.draw_octree == 2U, "the map's draw octree");
+    const auto tree = kh2::read_draw_octree(file.data(), file.size(), map.entries[2].offset, map.entries[0].offset);
+    expect(tree.entries.size() == 3 && tree.entries[1].group == 5 && tree.entries[1].packets == std::vector<int>{1} &&
+               tree.entries[2].packets == std::vector<int>{0},
+           "each entry's group and chains");
+    const auto folder = std::filesystem::temp_directory_path() / "khdays-kh2-plain-test";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const Bytes picture = dds(nullptr, 4, 4, Bytes(64, 255));
+    for (int i = 0; i < 3; ++i) {
+        std::ofstream out(folder / ("-" + std::to_string(i) + ".dds"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(picture.data()), static_cast<std::streamsize>(picture.size()));
+    }
+    const auto sink = [](const std::string&, const khdays::assets::DecodedTexture&) {};
+    const auto full = kh2::room_model(file.data(), file.size(), folder, "bb99", sink);
+    expect(kh2::effects_in(full.scene).size() >= 3, "the check sees a sky, a moving and a changing picture");
+    const auto triangles = [](const kh2::Room& r) {
+        std::size_t n = 0;
+        for (const auto& m : r.scene.meshes) {
+            if (m.node == 1) {
+                for (const auto& p : m.primitives)
+                    n += p.indices.size() / 3;
+            }
+        }
+        return n;
+    };
+    for (const auto& [groups, count] : {std::pair{0x21U, 3U}, std::pair{0x20U, 1U}, std::pair{0x10U, 2U}}) {
+        kh2::PlainRoom chosen;
+        chosen.groups = groups;
+        const auto plain = kh2::room_model(file.data(), file.size(), folder, "bb99", sink, &chosen);
+        expect(triangles(plain) == count, "the groups chosen drawn alone");
+        expect(kh2::effects_in(plain.scene).empty(), "no effect left in a plain room");
+        expect(near(plain.scene.nodes[0].scale[0], 0.01F), "a plain room at Days's size");
+        const std::string gltf = khdays::assets::scene_to_gltf(plain.scene);
+        for (const char* extra : {"khdays_sky", "khdays_scroll", "khdays_frames"})
+            expect(gltf.find(extra) == std::string::npos, std::string("no ") + extra + " in its glTF");
+    }
+    std::filesystem::remove_all(folder);
+}
+
 }  // namespace
 
 int main() {
@@ -951,6 +1125,7 @@ int main() {
         test_map();
         test_room(map_file());
         test_object();
+        test_plain();
         test_refusals();
         std::cout << "KH2 map test passed\n";
         return 0;

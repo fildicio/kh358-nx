@@ -174,7 +174,8 @@ You need a Switch that runs homebrew, an SD card, and your own copy of the game 
 5. **First run.** The port writes `settings.ini` with the defaults and a comment on every setting.
    Quit the game, edit the file, start again: settings are read once at start.
 
-There is no NSP forwarder or packaging script on this branch; `khdays.nro` is the way to run it.
+`scripts/package-nsp.sh` makes an installable NSP from your own build (it needs hacbrewpack and your
+console's keys; its header comment says how). The NSP can use all four CPU cores.
 
 ## Building
 

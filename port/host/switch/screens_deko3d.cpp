@@ -22,6 +22,7 @@
  * and backdrop in one pass); the textures live in growable image blocks made the raster path's own
  * way (khdays_nx_make_block), their descriptors in ninety-six slots of the same CPU block. Nothing
  * here clears with dkCmdBufClear (stock deko3d leaks it); SDL_RenderClear is a full-target quad. */
+#include "screens_texels.h"
 #include "screens_deko3d.h"
 #include "switch_sys.h"
 
@@ -106,6 +107,9 @@ struct SDL_Texture {
     dk::Image image{};         /* in images[block] at offset */
     int block;
     uint32_t offset, bytes;
+    int kind;    /* KHDAYS_TEXELS_*: how the pictures it is given come (its own texels are RGBA8) */
+    int filled;  /* a whole picture reached it once, or it was drawn into */
+    int waiting; /* its FIRST picture is still kept for the passes after: what it holds is the memory's old content */
 };
 
 /* The facade's one renderer: the pass's recording state. The shim's SDL_Renderer is this struct,
@@ -444,6 +448,7 @@ void forget_pending(SDL_Texture *t)
             ++k;
         }
     }
+    t->waiting = 0;
 }
 
 /* The picture kept for the passes after, from its `rows_at` row. false only when memory is out: then
@@ -462,6 +467,7 @@ bool defer_upload(SDL_Texture *t, const uint8_t *pixels, int pitch, uint32_t row
     }
     memcpy(copy, pixels, bytes);
     backend.pending.push_back(PendingUpload{t, copy, pitch, rows_at});
+    t->waiting = !t->filled;
     return true;
 }
 
@@ -476,6 +482,7 @@ bool upload_texture(SDL_Texture *t, const void *pixels, int pitch)
         copy_rows(t, (const uint8_t *)pixels, pitch, 0u, now);
     }
     if (now >= (uint32_t)t->h) {
+        t->filled = 1;
         return true;
     }
     if (!backend.upload_blocked_said) {
@@ -500,6 +507,8 @@ void drain_pending(void)
         copy_rows(p.texture, p.pixels, p.pitch, p.rows_at, now);
         p.rows_at += now;
         if (p.rows_at >= (uint32_t)p.texture->h) {
+            p.texture->filled = 1;
+            p.texture->waiting = 0;
             free(p.pixels);
             backend.pending.erase(backend.pending.begin());
         }
@@ -1003,6 +1012,13 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
 
 extern "C" {
 
+static int texel_kind(SDL_PixelFormat format)
+{
+    return format == SDL_PIXELFORMAT_ARGB8888   ? KHDAYS_TEXELS_ARGB
+           : format == SDL_PIXELFORMAT_XRGB8888 ? KHDAYS_TEXELS_XRGB
+                                                : KHDAYS_TEXELS_RGBA;
+}
+
 SDL_BlendMode SDL_ComposeCustomBlendMode(SDL_BlendFactor src_color, SDL_BlendFactor dst_color,
                                          SDL_BlendOperation color_op, SDL_BlendFactor src_alpha,
                                          SDL_BlendFactor dst_alpha, SDL_BlendOperation alpha_op)
@@ -1026,12 +1042,15 @@ SDL_Texture *SDL_CreateTexture(SDL_Renderer *renderer, SDL_PixelFormat format,
                                SDL_TextureAccess access, int w, int h)
 {
     (void)renderer;
-    (void)format; /* every texture here is RGBA8; the surfaces are converted before they come */
     (void)access; /* every image is made a render target too: the screens' composed cards */
     if (backend.state <= 0) {
         return NULL;
     }
-    return screens_make_texture(NULL, w, h);
+    SDL_Texture *t = screens_make_texture(NULL, w, h);
+    if (t != NULL) {
+        t->kind = texel_kind(format);
+    }
+    return t;
 }
 
 SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *renderer, SDL_Surface *surface)
@@ -1042,6 +1061,7 @@ SDL_Texture *SDL_CreateTextureFromSurface(SDL_Renderer *renderer, SDL_Surface *s
     }
     SDL_Texture *t = screens_make_texture(NULL, surface->w, surface->h);
     if (t != NULL) {
+        t->kind = texel_kind(surface->format);
         SDL_UpdateTexture(t, NULL, surface->pixels, (int)surface->pitch);
     }
     return t;
@@ -1053,7 +1073,29 @@ int SDL_UpdateTexture(SDL_Texture *texture, const void *rect, const void *pixels
     if (texture == NULL || pixels == NULL || backend.state <= 0) {
         return -1;
     }
+    if (texture->kind != KHDAYS_TEXELS_RGBA) {
+        /* the shop's list, the Files and Panels pages' DS screens: 0xAARRGGBB words, red and blue swapped without this */
+        uint8_t *const rgba = (uint8_t *)malloc((size_t)texture->w * (size_t)texture->h * 4u);
+        if (rgba == NULL) {
+            return -1;
+        }
+        khdays_texels_rgba(rgba, (const uint8_t *)pixels, texture->w, texture->h, pitch, texture->kind);
+        const int ok = upload_texture(texture, rgba, texture->w * 4);
+        free(rgba);
+        return ok ? 0 : -1;
+    }
     return upload_texture(texture, pixels, pitch) ? 0 : -1;
+}
+
+/* Whether a texture's first picture is still on its way (more than a pass's staging): a page that would draw it holds. */
+int khdays_screens_pictures_waiting(void)
+{
+    for (const PendingUpload &p : backend.pending) {
+        if (p.texture->waiting) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void SDL_DestroyTexture(SDL_Texture *texture)
@@ -1250,6 +1292,9 @@ SDL_bool SDL_SetRenderTarget(SDL_Renderer *renderer, SDL_Texture *texture)
         return SDL_FALSE;
     }
     r.target = texture;
+    if (texture != NULL) {
+        texture->filled = 1;
+    }
     bind_target();
     return SDL_TRUE;
 }
@@ -1393,6 +1438,9 @@ SDL_bool SDL_RenderTexture(SDL_Renderer *renderer, SDL_Texture *texture, const S
     if (texture == NULL || backend.state <= 0) {
         return SDL_FALSE;
     }
+    if (texture->waiting) {
+        return SDL_TRUE; /* not whole yet: nothing, never the memory's old content */
+    }
     if (srcrect != NULL) {
         u0 = srcrect->x / (float)texture->w;
         v0 = srcrect->y / (float)texture->h;
@@ -1420,6 +1468,9 @@ SDL_bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
             said = 1;
             log_present("screens: a rotated piece (angle %.1f) drawn unrotated", angle);
         }
+    }
+    if (texture != NULL && texture->waiting) {
+        return SDL_TRUE; /* as SDL_RenderTexture's */
     }
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
     if (texture != NULL && srcrect != NULL) {
@@ -1466,6 +1517,9 @@ SDL_bool SDL_RenderGeometry(SDL_Renderer *renderer, SDL_Texture *texture,
     }
     if (texture->descriptor < 0 || indices == NULL || num_indices <= 0) {
         return SDL_FALSE; /* every caller passes indices (the ovals' fans, the glyphs' quads) */
+    }
+    if (texture->waiting) {
+        return SDL_TRUE; /* as SDL_RenderTexture's */
     }
     /* the indices expanded into triangles on the CPU, the vertices' colours kept whole */
     for (int k = 0; k + 2 < num_indices; k += 3) {
@@ -1556,29 +1610,7 @@ void SDL_DestroySurface(SDL_Surface *surface)
 /* One surface's pixels as RGBA rows (the textures' own format); the formats the screens hold. */
 static void surface_rgba(const SDL_Surface *surface, uint8_t *out)
 {
-    const int w = surface->w, h = surface->h;
-    const uint8_t *pixels = (const uint8_t *)surface->pixels;
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *row = pixels + (size_t)y * (size_t)surface->pitch;
-        uint8_t *to = out + (size_t)y * w * 4u;
-        if (surface->format == SDL_PIXELFORMAT_ARGB8888) {
-            for (int x = 0; x < w; ++x) {
-                to[x * 4u + 0u] = row[x * 4u + 2u];
-                to[x * 4u + 1u] = row[x * 4u + 1u];
-                to[x * 4u + 2u] = row[x * 4u + 0u];
-                to[x * 4u + 3u] = row[x * 4u + 3u];
-            }
-        } else if (surface->format == SDL_PIXELFORMAT_XRGB8888) {
-            for (int x = 0; x < w; ++x) {
-                to[x * 4u + 0u] = row[x * 4u + 2u];
-                to[x * 4u + 1u] = row[x * 4u + 1u];
-                to[x * 4u + 2u] = row[x * 4u + 0u];
-                to[x * 4u + 3u] = 255u;
-            }
-        } else { /* RGBA32 already */
-            memcpy(to, row, (size_t)w * 4u);
-        }
-    }
+    khdays_texels_rgba(out, (const uint8_t *)surface->pixels, surface->w, surface->h, (int)surface->pitch, texel_kind(surface->format));
 }
 
 SDL_Surface *SDL_ConvertSurface(SDL_Surface *surface, SDL_PixelFormat format)

@@ -2963,6 +2963,9 @@ static void save_draw(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const Khday
 
 /* The title's load list (the story's and Mission Mode's) in the save page's look, the LOAD pill in its
  * band: no camp under it, the camp's pieces read for the list's language. 1 drawn. */
+#ifdef KHDAYS_SWITCH
+int khdays_screens_pictures_waiting(void); /* host/switch/screens_deko3d.cpp */
+#endif
 static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, double now)
 {
     KhdaysCampView v;
@@ -2992,6 +2995,11 @@ static int load_page_draw(SDL_Renderer *renderer, const KhdaysSaveView *sl, doub
         }
         return 0;
     }
+#ifdef KHDAYS_SWITCH
+    if (khdays_screens_pictures_waiting()) {
+        return 0; /* the page's 28 MB sheet is more than one pass uploads: black until it is whole, not half a page of old memory */
+    }
+#endif
     if (logged != 2) {
         khdays_log("save list: the page first drawn at t+%llu ms", t);
         logged = 2;

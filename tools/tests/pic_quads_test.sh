@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # pic_quads' host test (tools/tests/pic_quads_test.c): the quad path's CPU model must PASS against
 # port/gfx/onescreen.h's walk, and the sabotage builds must be caught by it -- FAIL, exit 1:
 # -DPIC_QUADS_SABOTAGE (picquads.h's records forwards instead of backwards, picquads_math.glsl's

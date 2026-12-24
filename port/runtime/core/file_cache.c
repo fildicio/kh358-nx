@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The file cache (file_cache.h): kept file bytes, keyed by path+offset+size, the least recently
  * used gone first when the budget is full. A read stitches a hit from the kept ranges of its
  * file that cover it (a file loaded whole is one range, and any later read of any part of it

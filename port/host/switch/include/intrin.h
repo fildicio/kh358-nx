@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* intrin.h for the Switch build (port/host/switch): the MSVC intrinsics the portable sources
  * call, each mapped to the compiler's own builtins. */
 #ifndef KHDAYS_SWITCH_INTRIN_H

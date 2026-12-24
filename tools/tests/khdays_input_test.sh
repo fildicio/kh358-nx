@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Builds and runs the PC's input test (port/tests/input_test.c, the khdays-input ctest) on this
 # host, without the Windows build: khdays-host-input's own sources, the bits of it that are
 # Windows-only stubbed here (host_stub.c: the player's instance), ImGui and stb fetched once into

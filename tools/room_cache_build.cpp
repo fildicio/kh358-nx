@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_cache's .kmc files made on the PC, so even a room's first visit on the Switch reads one file
 // (import_cache.h): for every .gltf under the folders given, the import the Switch makes (import_gltf, the PNGs
 // beside a .kbc deferred: room_prefetch), its pictures' .kbc bytes (hd_bc) and the texels add_meshes would

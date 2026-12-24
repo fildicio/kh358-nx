@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hitch_text: the HD-text and KH2-art work taken off the game thread's hot path (setting hitch_text =
  * off|on|ab). Plain C, no runtime headers (they pull hal.h, which clashes with libnx). */
 #ifndef KHDAYS_HITCH_TEXT_H

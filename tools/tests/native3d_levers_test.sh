@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # native3d_levers: the GPU wiring contract of hd_3d_once / cutout / slim / early / cache
 # (scripts/check-native3d-levers.py), plus sabotages in a copy of the tree: each must make the check FAIL.
 #     tools/tests/native3d_levers_test.sh

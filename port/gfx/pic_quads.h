@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_quads' frame decision and quad records (DESIGN.md, settings.ini pic_quads): when a frame's whole
  * shape list maps to quads the picture draws as rasterised quads (picquads.vert/frag.glsl), when
  * anything does not the frame keeps today's compute pass whole (the reason counted in the log's

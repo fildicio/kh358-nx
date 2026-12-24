@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* SPRITES2D's proof (port/host/switch/sprite_rects.h): every dot a changed sprite covers in the old or the
  * new description lies inside an output rect; a change outside the sprites' words, or a mosaic, is refused.
  * -DSPRITE_RECTS_SABOTAGE drops the old boxes: the test must FAIL.

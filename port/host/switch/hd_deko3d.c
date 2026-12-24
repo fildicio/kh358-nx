@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The replacement graphics on the Switch's GPU (see hd_deko3d.h): host/render/gpu_hd.c's layout -- a table
  * of four words per replacement (its first texel's word in the buffer, its width, height and info), then the
  * texels, the first of them white (a picture not on the GPU reads as it: the game's colours untextured), a

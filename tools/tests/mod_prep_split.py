@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Makes a fixture for `mod_prep --merge`: every triangle-list primitive of every glTF under IN is cut in two, the
 second half going to a new mesh on a new node that copies the first one's transform, skin and extras (same parent).
 The rendered triangles stay the same, so `mod_prep --merge` should join the halves back and `mod_prep_test --merged`

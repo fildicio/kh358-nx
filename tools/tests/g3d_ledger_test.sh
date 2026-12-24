@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # g3d_ledger's tests: the swap notes, the third-swap drop marking the oldest list, the text, the rate limit
 # (g3d_ledger_test.c; the NODROP sabotage must FAIL), and the wiring (g3d_geometry.c, models.cpp, native3d_deko3d.c).
 #     tools/tests/g3d_ledger_test.sh

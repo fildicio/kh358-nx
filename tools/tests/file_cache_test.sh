@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # FILECACHE's host test (tools/tests/file_cache_test.c): reads through the cache must be the
 # straight reads bit for bit and PASS their own build, and the -DFILE_CACHE_SABOTAGE build (a
 # write keeps the cached old bytes: a stale read after the source changes) must be caught by it

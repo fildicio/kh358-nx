@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef KHDAYS_SKIN_CLIP_H
 #define KHDAYS_SKIN_CLIP_H
 #include <stdint.h>

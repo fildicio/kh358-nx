@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """The game hooks that live in the PC's diag.c, against the Switch's diag_stub.c.
 
 prepare.py injects calls to khdays_trace_script (Game_RunActionScript) and khdays_check_update

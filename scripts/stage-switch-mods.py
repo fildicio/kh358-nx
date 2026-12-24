@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Stage the mods the Switch can use today into the package (scripts/package-switch.sh's layout):
     build-switch/package/sdmc/switch/khdays/mods/<Mod>/
 

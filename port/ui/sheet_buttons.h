@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A mod's HUD sheet with another console's buttons baked in: the player's own button icons drawn over them
  * when the sheet is read (sheet_buttons.c; runtime/mods/tiles2d.c calls it on the Switch). */
 #ifndef KHDAYS_UI_SHEET_BUTTONS_H

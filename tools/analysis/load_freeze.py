@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """List the game thread's stalls (LOADFREEZE): every one over 40 ms with its scene, its cost
 split and the top frames of its nearest hitch/stall stack sample, then grouped by cause.
 

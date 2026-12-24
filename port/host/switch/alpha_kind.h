@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef KHDAYS_ALPHA_KIND_H
 #define KHDAYS_ALPHA_KIND_H
 #include <stddef.h>

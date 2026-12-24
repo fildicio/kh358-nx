@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # seq_jobs.h under ThreadSanitizer; three sabotages must fail (s3: 1223c's own fault); sequence_switch.c's window side takes no job lock.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd); h="$root/port/host/switch"; out="$root/build/tests/seq_jobs"

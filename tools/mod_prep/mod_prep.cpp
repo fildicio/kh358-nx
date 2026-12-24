@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // mod_prep: an offline host tool that rewrites a mods tree's glTF models so the Switch loads and draws them sooner,
 // with the same triangles. Per triangle primitive it welds the vertices that are bit-identical in every attribute
 // (meshopt_generateVertexRemapMulti), orders the triangles for the vertex cache (meshopt_optimizeVertexCache; not

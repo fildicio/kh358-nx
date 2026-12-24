@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_overlay (settings.ini; REPORT.md has the audit): the overlay of a picture's tile is recorded from everything
  * but the 3D, and replayed over a later 3D. This test runs the WHOLE protocol on the host, with the shaders' own text:
  *

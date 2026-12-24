@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Work the game's thread splits with a helper thread (the Switch's third core): the chunks of [0, n)
  * taken by whichever thread is free, so a helper busy elsewhere costs nothing but its own chunk.
  * Elsewhere (the PC) the caller runs them all, in order. */

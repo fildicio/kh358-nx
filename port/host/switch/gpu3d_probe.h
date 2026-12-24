@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu3d_probe (settings.ini, default off): where the native 3D's GPU time goes. Plain C, no deko3d, so the
  * host test (tools/tests/gpu3d_probe_test.c) runs the very code the Switch build does.
  *

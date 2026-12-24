@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* CPU2's host test (cpu_census.h's math): the census's ticks -> ms/frame -> share-of-33.3 numbers
  * must match exact reference values (dyadic cases where any correct formula is bit-exact), and the
  * -DCPU_CENSUS_SABOTAGE build (the frame count + 1, the frame 33.0 ms) must be caught: FAIL.

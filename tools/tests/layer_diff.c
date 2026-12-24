@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Step 1 of the SwitchGL migration (docs/SWITCHGL_MIGRATION.md): the BG text layer as a
  * textured quad, gated offline. For every captured frame's every shown TEXT layer:
  * render the layer through the new backend (gl2d/render2d.c -- the renderer's own encoding

@@ -304,5 +304,15 @@ anything else that is not yours to share (see [`CONTRIBUTING.md`](CONTRIBUTING.m
 
 ## License
 
-MIT, as upstream: see [`LICENSE`](LICENSE) (Copyright (c) 2026 Yokimitsuro and contributors) and
-[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
+MIT: see [`LICENSE`](LICENSE).
+
+- **The original port:** Copyright (c) 2026 Yokimitsuro and contributors.
+- **The Switch port:** Copyright (c) 2026 fildicio and contributors. This covers everything written for it: the new
+  2D engine (`raster2d*`), `port/host/switch/`, `port/switch/` with its shaders, and the scripts, tools and tests
+  added here.
+
+You may use, change and share this code, also in other projects, as long as you keep the copyright and licence text.
+
+Other people's code keeps its own licence, listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md). In particular,
+`third_party/lsfg-deko3d` (frame generation, left out of normal builds) is GPL-3.0-or-later. The MIT licence does not
+cover the original game.

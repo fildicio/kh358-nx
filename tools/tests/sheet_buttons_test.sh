@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # sheet_buttons: the "HUD" mod's PlayStation discs get the player's buttons (port/ui/sheet_buttons.c).
 # Plain must PASS; the sabotage (the symbols not painted out) must FAIL.
 set -e

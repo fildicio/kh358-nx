@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* load_boost: when Nintendo's own CPU boost (appletSetCpuBoostMode FastLoad: CPU 1785 MHz, the GPU down to
  * 76.8 MHz) is on -- only while the game's thread is held up by a load the frame waits for, never in play.
  * Pure C, no <switch.h>: switch_sys.c drives the console from it; tools/tests/load_boost_test.c proves it.

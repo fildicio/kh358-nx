@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # wait_watch.c: the slow picture's line; two sabotages must fail.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd); out="$root/build/tests/wait_watch"; mkdir -p "$out"

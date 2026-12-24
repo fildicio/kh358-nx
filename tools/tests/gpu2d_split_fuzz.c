@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_split's adversarial fuzz proof: the merged elements' fold (compose.h's KD_GPU2D_SPLIT)
  * against today's five walks on fixtures no captured frame covers -- random element slot flags
  * (sprites' slots at every priority, direct vs indexed, semi-transparent), random texel values

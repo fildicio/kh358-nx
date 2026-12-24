@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_cache's proof (import_cache.h): for every .gltf under a mods folder, the import made as the Switch makes it
 // (import_gltf, the PNGs beside a .kbc deferred -- room_prefetch -- and, a second time, every PNG decoded), written
 // to a .kmc with its pictures' .kbc bytes, read back, and compared field by field, byte for byte, with the import

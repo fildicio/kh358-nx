@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* kept_bytes.h: what a replacement keeps in memory (the 5-minute "mem: consumers2:" line). */
 #include <stdio.h>
 #include "../../port/runtime/mods/kept_bytes.h"

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Stage 0a (docs/ai-tasks/L2-quads-campaign.md): the band form's exactness harness.
  *
  * compose.h is shared CPU/GPU; this compiles the KD_ELEMENT_BAND band form (the one

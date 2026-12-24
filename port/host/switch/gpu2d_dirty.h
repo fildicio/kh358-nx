@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_dirty: the rectangle of an engine's screen its 2D compose must write again when the only thing
  * that changed since the last compose is some of its elements' HD pictures (compose2d_deko3d.c's
  * WHY_HD with everything else the same). Every element whose picture or place changed is covered at

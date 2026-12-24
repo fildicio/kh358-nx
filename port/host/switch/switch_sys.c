@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The implementations behind include/switch_sys.h -- this and win32_shim.c are the only files
  * that include <switch.h> (see that header for why). */
 #include "include/switch_sys.h"

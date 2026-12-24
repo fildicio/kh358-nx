@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dyn_res proved on the host (port/host/switch/dynres.c, the file the Switch builds -- no deko3d, no GPU):
  *
  * 1. the sizes: level 0 is the full target; a lower level never draws under 2.5x the DS (the user's hard

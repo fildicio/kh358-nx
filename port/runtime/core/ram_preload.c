@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RAM_PRELOAD's primer (ram_preload.h): filling the file cache's kept bytes with the head of a
  * file before the game asks for it. No host calls of its own: malloc aside, everything it
  * touches is the cache and the caller's source callbacks. */

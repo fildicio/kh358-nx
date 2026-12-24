@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* DECODE_AHEAD: the 3D's HD replacement pictures (a mod's PNGs drawn instead of the game's textures,
  * textures.c) decoded when the game file's textures load (texture_banks.c's Tex_LoadVram hook), on a
  * worker thread -- not at each texture's first draw, where their 17-52 ms decodes were the 30 fps

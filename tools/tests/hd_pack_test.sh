@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hd_rgb16 and the 3D's pictures (port/host/switch/hd_pack.h): the HD Shadow was invisible because its picture was packed
 # to RGB565 and the shaders' texture-buffer decoder gives a packed texel's alpha in .y, which no caller reads.
 # The decoders are taken from the generated shaders themselves and run here on a packed white texel.

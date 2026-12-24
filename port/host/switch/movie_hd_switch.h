@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The HD video backend on the Switch (movie_hd_switch.c): what the sound thread and the presenter use
  * beside host/movies/movie_hd.h, which the backend implements in the PC backend's place. */
 #ifndef KHDAYS_MOVIE_HD_SWITCH_H

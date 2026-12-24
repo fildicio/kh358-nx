@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The Switch's menu cue voices (host/switch/menu_cue_mix.c) on a Mac or Linux: the resample to 48 kHz
  * stereo, and the mix into a buffer -- gained, saturated, two voices together, ended at their last frame.
  * Prints "all menu cue checks passed" and exits 0, or names each failure.

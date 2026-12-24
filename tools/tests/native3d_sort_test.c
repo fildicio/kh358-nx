@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_front_to_back's sort proved on the host, against the port's own algebra (native3d_deko3d.c's keys,
  * native3d.hlsl's targets and native3d_pack.hlsl's sum -- no deko3d, no game data, no GPU):
  *

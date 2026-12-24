@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The contexts on the Switch (context.h): the switch is the port's own (context_aarch64.S); each
  * context runs on a stack the port allocates, in the game's memory when the runtime provides it
  * (memory_switch.c), as on Windows. There are no guard pages: the stacks area's granule below

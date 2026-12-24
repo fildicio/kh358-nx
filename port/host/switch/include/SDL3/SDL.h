@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* SDL3/SDL.h for the Switch build (port/host/switch): the small SDL surface the port's portable
  * sources use, over libnx and pthreads. Only on the include path of the KHDAYS_SWITCH build.
  *

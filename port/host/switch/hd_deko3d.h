@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The replacement graphics on the Switch's GPU (hd_deko3d.c): host/render/gpu_hd.c's buffer for deko3d,
  * which raster3d.comp (a polygon's replacement) and compose2d.comp (an element's image) read. */
 #ifndef KHDAYS_HD_DEKO3D_H

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* clear_skip.h -- clear_skip's rule (the idea of Ounce2NX's clearskip.h, MIT, reimplemented smaller): a clear is
  * left out when it repeats the armed one and nothing was drawn to the targets since. The caller packs every
  * input that decides what the clear writes (targets in use, values, masks, the cleared area) into `key`.

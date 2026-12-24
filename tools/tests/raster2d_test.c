@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D's host proof (port/host/switch/raster2d_draw.[ch], settings.ini raster2d): the draw list the Switch's
  * single-target raster builds, rasterized on the CPU with the fragment stage's twin (khdays_r2d_shade) in the order
  * the GPU draws it, against the CPU oracle -- gl2d/compose_host.c's kd_pixel, the compose the GPU runs today -- over

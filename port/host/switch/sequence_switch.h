@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The KH2 HUD's native sequence images on the Switch (sequence_switch.c): host/render/kh2_sequence_gpu.c's
  * pass, on the CPU, into the output pictures' own texels (the one-screen pass and compose_cpu.c read
  * those; the change moves their version, so hd_deko3d.c puts them on the GPU again). */

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """quad-state-check: pic_quads' GPU draw state contract, checked at BUILD time (15 Dec's lesson).
 
 The pic_quads quad draw (onescreen_deko3d.c's `if (quads_frame)` block) drew NOTHING on hardware,

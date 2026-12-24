@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # arm7_fast's host test (tools/tests/arm7_test.c): the routing must PASS its own build, and the
 # -DARM7_FAST_SABOTAGE build (the lever ignored: command lists run at once even when off, so the
 # default is no longer byte for byte) must be caught by it -- FAIL, exit 1. Expects nothing of

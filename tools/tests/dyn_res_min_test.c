@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dyn_res_min proved on the host (port/host/switch/dynres.c, the file the Switch builds -- no deko3d, no GPU):
  *
  * 1. the floor: dyn_res_min (2.5, 2.25 or 2.0 the DS's) is kept exactly -- a level's sizes never draw under it,

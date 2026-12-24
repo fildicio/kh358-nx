@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* cutblack2: (1) a palette fade -- the palette bytes go dark by CPU writes nothing names, then are written back --
  * must leave the world textured by its HD replacement once the bytes are back (the game's own, faded, while they are
  * dark); (2) a replacement that is plainly black where the game's own texture is lit is refused (the DS texture is

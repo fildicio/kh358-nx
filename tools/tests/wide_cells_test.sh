@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # The cells the HUD's layers cover, tile by tile (gfx/compose_cpu.c text_covers), against the pixel by pixel of
 # before: the same description over random maps, characters, scrolls, sizes and unmapped pages. Three sabotages.
 set -euo pipefail

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* One thread-local access, for the build to read back (scripts/check-switch-tls.py, run by
  * scripts/build-switch.sh on the linked ELF).
  *

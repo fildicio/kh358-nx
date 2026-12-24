@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Who holds the memory (alloc_ledger.h).
  *
  * The linker sends the heap's functions here (port/switch/CMakeLists.txt, --wrap). Only blocks of 64 KB or more are

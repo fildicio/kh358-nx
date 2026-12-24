@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* memory_regions's host test (memory_regions_test.sh): kinds, sums and the growth rule. */
 #include "../../port/runtime/core/memory_regions.h"
 

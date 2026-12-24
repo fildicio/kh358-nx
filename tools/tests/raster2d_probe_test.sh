@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # raster2d_probe's host tests (RASTER2DPROBE, docs/STUDY-2D-RASTER's steps 0 and 1):
 #  (1) tools/tests/raster2d_probe_test.c: the census counters (khdays_raster2d_census) on synthetic
 #      DS register states -- every counter fires for its own feature and nothing else -- and the

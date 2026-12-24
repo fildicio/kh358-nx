@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A room entered while a message is still on the screen.
  *
  * The field's room change keeps its black wipe closed until Ov022_StateWaitForAction has posted the room's own

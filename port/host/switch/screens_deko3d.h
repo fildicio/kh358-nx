@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The port's overlay screens on the Switch (screens_deko3d.cpp): drawn natively on deko3d, each
  * screen's SDL calls recorded into the present's own frame list, over the one-screen picture, as
  * the PC's window.c "redraw" draws them over its picture. Window's thread only, and only inside

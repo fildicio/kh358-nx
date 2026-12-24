@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """native3d-levers-check: the GPU wiring of the hd_3d_once / cutout / slim / early / cache levers, at BUILD time.
 
 Why: three levers (pic_quads, fsr_mask, pic_piece_lean) passed every CPU test and drew NOTHING on hardware

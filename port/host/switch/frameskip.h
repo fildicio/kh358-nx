@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* frameskip (settings.ini frame_skip): the game's step goes on when the picture is late -- while the
  * frame before is still being drawn or presented at the step's VBlank, the step runs anyway and its
  * picture is dropped (merged into the next capture, which shows that step's state too). The game's

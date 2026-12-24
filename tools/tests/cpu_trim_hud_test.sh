@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # cpu_trim's HUD cut host test (tools/tests/cpu_trim_hud_test.c): the window-limited probe compare
 # must PASS its own build, and the -DHUD_WINDOW_SABOTAGE build (the window compared at the screen's
 # corner instead of the layer's scroll, the tiles left out: two stale-HUD ghosts) must be caught by

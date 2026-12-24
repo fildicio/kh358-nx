@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # skin_fast.comp against skin_lean.comp: both kernels' own text compiled as C++, the same requests through both. The
 # sabotages must FAIL.     tools/tests/skin_fast_test.sh
 set -u

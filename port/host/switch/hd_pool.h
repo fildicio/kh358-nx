@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_pool_smart (settings.ini, HDPOOLSMART): when to empty the HD block that is full (hd_deko3d.c, pure C,
  * tools/tests/hd_pool_test.sh). 15 Dec hardware (run82/run83): the pictures the game keeps (537 "changing"
  * ones, 171 MB, growing with every room) filled the 256 MB block, so a picture nothing drew was missing at

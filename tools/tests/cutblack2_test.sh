@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # cutblack2's host test (tools/tests/cutblack2_test.c): a palette fade then restore, and a blank replacement.
 # The -DTEXTURES_CUTBLACK2_SABOTAGE build must be caught (FAIL). Needs nothing but cc.
 #     tools/tests/cutblack2_test.sh

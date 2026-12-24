@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* engine_same's verdict (port/host/switch/reuse_verdict.h): the reuse decision as the early returns
  * made it -- not reusable if ANY test failed (a shape, 3D or page-only change must NEVER read "reused
  * whole": the game would show a stale 2D picture), `why` the first failed test in the returns' order,

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_shown: see shown2d.h */
 #include "shown2d.h"
 

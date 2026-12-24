@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* wait_watch.h */
 #include "wait_watch.h"
 #include <stdio.h>

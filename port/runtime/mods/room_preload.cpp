@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // A world a mod replaces, its rooms built before the game asks for them (settings.ini room_preload). A
 // replaced world's rooms are big and slow to build -- Twilight Town's, 8 Dec (the session log): tt_06_1
 // 5166 ms (file 2666: the 4 MB glTF read from the card, its 3.8 MB base64 mesh buffer, 215 PNG header

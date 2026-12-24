@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dksh_check.h (shader_harden's pure rules) on the host: a .dksh whose sizes lie is refused, a shader is placed
  * on the alignment with the unusable tail reserved, a block too small says no. -DKH_DKSH_SABOTAGE (32-bit sum,
  * no tail) must FAIL. tools/tests/dksh_check_test.sh runs both. */

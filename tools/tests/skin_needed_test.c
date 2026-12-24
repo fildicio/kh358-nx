@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_skin_needed's rule (port/host/switch/skin_needed.h, skin_lean.comp.glsl's `outside`): a triangle it
  * says is wholly past a side of the drawn view must have no point inside it (|x| <= widen * w, |y| <= w,
  * w > 0; the one-screen 3D is drawn widened to 342/256) -- the hardware clips the triangle's homogeneous hull,

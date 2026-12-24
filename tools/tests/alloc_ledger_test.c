@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* alloc_ledger.c's table against a plain list: random adds, removes, recalls. */
 #include "alloc_ledger.h"
 

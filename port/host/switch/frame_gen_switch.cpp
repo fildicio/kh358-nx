@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The frame_gen flow (frame_gen_switch.h): the vendored lsfg-deko3d (GPL, third_party/lsfg-deko3d)
  * generating one frame between two real ones. Compiled only with KHDAYS_FRAME_GEN; without it these
  * are stubs and nothing here touches the lsfg headers, the GPU or memory. */

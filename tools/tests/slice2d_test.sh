@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # gpu2d_slice's host test (tools/tests/slice2d_test.c): the bands and the state machine must PASS
 # their own build, and the -DSLICE_SABOTAGE build (the inputs drift ignored: the slice composes its
 # second band from newer inputs than its first, seaming the picture) must be caught by it -- FAIL,

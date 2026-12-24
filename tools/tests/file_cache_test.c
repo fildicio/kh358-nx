@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The file cache's host test (file_cache_test.sh): every read through the cache must be
  * byte-for-byte the straight read's (random offsets and sizes, past the file's end included),
  * a repeated read must stop touching the source, eviction must keep the budget, and a write

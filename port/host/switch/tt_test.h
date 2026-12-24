@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* tt_test (settings.ini, default on; counted only): Twilight Town's own answer in the log. For each of its rooms: the new
  * pictures a second (a picture whose 3D is not the last one's: the present's and frame_skip's counts take repeats and
  * steps), the freezes and what held each (the window thread's steps, or its wait for the game), the GPU's time, and the

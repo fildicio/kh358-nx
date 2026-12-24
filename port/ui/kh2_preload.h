@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef KHDAYS_KH2_PRELOAD_H
 #define KHDAYS_KH2_PRELOAD_H
 #ifdef __cplusplus

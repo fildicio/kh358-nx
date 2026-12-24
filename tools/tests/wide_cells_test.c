@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* wide_cells_test.sh */
 #include "describe.h"
 #include <stdio.h>

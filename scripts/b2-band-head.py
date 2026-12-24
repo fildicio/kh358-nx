@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Parse the B2 band head (BAND_AT = word 32768, 18 words) from the desc.bin dumps."""
 import struct, sys, os
 

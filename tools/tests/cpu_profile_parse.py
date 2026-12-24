@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Parse run logs: rank CPU phases per frame from 'phases:'/'phases+:' window reports."""
 import re, sys, collections
 

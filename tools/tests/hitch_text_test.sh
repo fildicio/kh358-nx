@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hitch_text's host test (tools/tests/hitch_text_test.c): the painted-tile cache keys (same key -> same
 # pixels, any differing input -> miss, LRU bounds) -- plain build: PASS; the -DTILECACHE_SABOTAGE build
 # (keys compared on eight bytes only) must be caught -- FAIL, exit 1. The grep checks prove the wiring: the

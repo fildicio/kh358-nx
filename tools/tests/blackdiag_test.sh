@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # blackdiag's tests: (1) the rule and the rate limits (blackdiag_test.c; the NEVER sabotage must FAIL), (2) the
 # wiring (native3d_deko3d.c summarises every picture and says the line).   tools/tests/blackdiag_test.sh
 set -u

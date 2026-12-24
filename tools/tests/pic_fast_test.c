@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_fast (port/host/switch/pic_fast.h): the flag's way as settings.ini says (off, on, ab in turns of 300
  * pictures), the turn cadence (frame bit 0: flips at KHDAYS_PIC_TURN, never elsewhere), and the two rules
  * that keep the slim rest shader on 85c682a3's side of its contract ("never an animated one"):

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # core/split.c's cpu_trim cut host test (tools/tests/cpu_split_test.c): the condvar wait behind
 # cpu_trim must return only when every chunk is done (the plain build PASSes), and the
 # -DCPU_TRIM_SPLIT_SABOTAGE build (the wait skipped) must be caught (FAIL, exit 1) without hanging.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* unpack_cache's host test: the real decoder (port/hal/sdk_mi.c's func_02004484, lz_feed and the cache's wrapper,
  * extracted by unpack_cache_test.sh) and the real cache (runtime/core/unpack_cache.c). Random and crafted LZ10 and
  * LZ11 streams -- compressible, random, near-copies of each other (one byte changed, the same length), repeated,

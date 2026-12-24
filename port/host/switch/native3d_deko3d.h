@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The 3D list drawn by the Switch GPU's own rasterizer (native3d_deko3d.c, host/render/gpu_native3d.c's
  * port): the polygons up to the first it cannot draw, into raster3d_deko3d.c's two targets, which
  * raster3d.comp then resumes from for the rest. raster3d_deko3d.c's thread only. */

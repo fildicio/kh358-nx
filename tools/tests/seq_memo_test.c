@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* UIFIXES's host test for the sequence programs' partial redraws (port/host/switch/seq_memo.c,
  * the draw_3d_job memo the heart counter needs): every partial redraw must be bit-for-bit the
  * whole compose for vanishing and moving quads, and -DUI_FIXES_SABOTAGE (the changed quads' old

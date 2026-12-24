@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_fold and pic_buckets (port/host/switch/pic_buckets.h): the fold takes an animated picture's tiles into
  * the buckets (a tile any piece can reach stays the generated shader's), the buckets' way as settings.ini
  * says (off, on, ab in turns of 300 pictures), the split's fate classified as the draw's own condition

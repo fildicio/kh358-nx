@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* sheet_buttons (port/ui/sheet_buttons.c) proved on the host: on a synthetic copy of the "HUD" mod's battle
  * sheet (2048 x 1216, dark discs with coloured PlayStation symbols in the known boxes), every symbol is painted
  * out in its disc's colour and the button's icon drawn on it; texels outside the boxes never change; another

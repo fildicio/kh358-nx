@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // mod_lod (settings.ini): a mod model's skinned meshes simplified at build time to a percent of their
 // triangles, so draw()'s per-vertex skin loop (models.cpp) has fewer vertices to walk. model_lod.cpp,
 // called from model_load.cpp's finish_load once every fitting step that reads the meshes has run.

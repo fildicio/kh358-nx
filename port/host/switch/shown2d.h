@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_shown (ONESCREEN, after sonofskywalker3/khdays-358-android 07ffe1f5, MIT): on one screen the picture
  * reads the DS screens only through its shapes (port/gfx/onescreen.h), so an engine's 2D need compose only
  * the 8 x 8 dot tiles those shapes' source rectangles touch. This is that set as pure C (no GPU):

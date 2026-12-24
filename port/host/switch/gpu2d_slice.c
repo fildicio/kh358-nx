@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_slice's plan: see gpu2d_slice.h. Every rule below follows the dispatch's own (the bounded
  * forms' rects in compose2d_deko3d.c), so a band's compose writes exactly the rows its name says. */
 #include "gpu2d_slice.h"

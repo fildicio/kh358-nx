@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # DECODE_AHEAD's host test (tools/tests/decode_ahead_test.c): the pictures decoded at a texture
 # file's load must reach the first draw byte for byte as the on-demand decode would, decoded at
 # the warm, capped by decode_ahead_mb (falling back to first draw), and nothing runs with the

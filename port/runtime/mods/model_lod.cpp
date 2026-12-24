@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // mod_lod (settings.ini): a mod model's skinned meshes simplified at build time with meshoptimizer
 // (third_party/meshoptimizer, MIT), and the vertices no triangle keeps compacted out -- draw()'s skin
 // loop (models.cpp) costs per vertex, so the vertex count is what this lowers. Only skinned meshes:

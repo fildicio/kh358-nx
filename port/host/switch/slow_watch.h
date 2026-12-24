@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The two log gates of the 15 Dec hardware session's diagnostics (pure C, tools/tests/slow_watch_test.sh):
  *  - khdays_absent_step: models.cpp's absent_note. A model draw in which no mesh was drawn is "absent"; `after`
  *    of them in a row say it once (ABSENT_SAY), the next drawn one says it is back (ABSENT_BACK) -- a model

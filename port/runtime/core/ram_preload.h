@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RAM_PRELOAD's primer (ram_preload.c): the mod/HD loads the evidence log shows costing the
  * stalls -- snd/sound_data.sdat's bank index (evidence/run-1213-latest.log: 18,217 loads, 17.6 s
  * in the boot/title window alone), the fonts and the small UI archives -- read into the file

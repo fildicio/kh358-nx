@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # The HD cutscene videos as the Switch plays them: every file 1280x720 (the player's
 # size), the sound untouched. The files that are not 720p -- the two 1080p ones and the
 # monologue clips at 912x512 -- are scaled to it, H.264 High at the batch's own bitrate

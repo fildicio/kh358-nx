@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # CPU2 part 2 host test: the mission panel's mark gate keeps the picture bit-for-bit the always-mark
 # run (baseline vs gated dumps diffed every frame), marks exactly the frames the picture moves on,
 # and the sabotage build (the status compare dropped) is caught both in-test and by the dump diff.

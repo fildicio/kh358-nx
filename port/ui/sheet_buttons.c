@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A mod's HUD sheet with another console's buttons baked in (sheet_buttons.h): the "HUD" mod's battle sheet
  * draws the shortcuts' A/B/X/Y as PlayStation discs (circle, square, triangle, cross). Each known disc's
  * coloured symbol is repainted in the disc's own colour and the icon of the input the player has for that

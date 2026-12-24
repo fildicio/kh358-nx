@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_3d_once_skin: whether a GPU-skinned two-pass polygon's second, translucent draw is sure to draw nothing,
  * so the run may skip it (native3d_deko3d.c; its no_translucent_pixels answers the same question for a polygon
  * whose rows are the list's). Plain C on purpose: the Switch build and the host test

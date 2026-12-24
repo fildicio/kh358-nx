@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_pool.h's rule (hd_pool_smart): a full HD block is emptied only when a picture the frame draws has no
  * room, and not again for QUIET syncs after an emptying that still left one without. The 15 Dec session's
  * case: pictures nothing draws had no room at every sync and the block was emptied and refilled every sync

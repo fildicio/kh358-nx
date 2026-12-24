@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* roxas_only (settings.ini mem_roxas_only): in the story's memories the game draws Roxas's fight and
  * Sora's one VBlank each, engine A swapping screens in turn (display.c engine_swaps, the situation
  * field-3d-both). With mem_onescreen on only the upper screen (Roxas) is shown, but every VBlank's

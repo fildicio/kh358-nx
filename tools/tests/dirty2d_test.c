@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_2d_dirty's proof (port/host/switch/dirty2d.c): every DS dot whose composed colour changes between
  * two frames lies inside the rectangle khdays_dirty2d_rect gives -- so composing only that rectangle and
  * keeping the rest of the last image is the whole compose, bit for bit.

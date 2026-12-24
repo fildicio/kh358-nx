@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # LOAD_FREEZE's host test (tools/tests/load_freeze_test.c): the read-ahead bytes must be the
 # on-demand bytes bit for bit and PASS their own build, and the -DLOAD_FREEZE_SABOTAGE build
 # (the bytes kept under a name no load asks for, the budget thrown away) must be caught by it --

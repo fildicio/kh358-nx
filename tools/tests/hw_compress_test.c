@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hw_compress: the flag chooser (port/host/switch/hw_compress.h). Build with -DHWC_SABOTAGE=1: it must FAIL. */
 #include <stdio.h>
 #include "../../port/host/switch/hw_compress.h"

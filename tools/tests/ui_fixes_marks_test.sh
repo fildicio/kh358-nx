@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # UIFIXES problem 2 host test: the mark gates mark exactly what the picture changes with ui_fixes on
 # (every frame with it off), and the sabotage build (each gate's motion clause dropped) is caught.
 set -e

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hitch_text's painted-tile cache (port/ui/hitch_text.c): the same key gives the same pixels back, a key that
  * differs in any one byte misses, a different tile size misses, the bounds hold (LRU), the frame tick logs. The
  * -DTILECACHE_SABOTAGE build (keys compared on their first eight bytes only) must FAIL here. */

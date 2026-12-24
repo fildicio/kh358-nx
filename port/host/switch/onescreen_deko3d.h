@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The one-screen picture on the Switch's GPU (onescreen_deko3d.c): the PC's onescreen.hlsl through deko3d, in
  * place of onescreen_switch.c's CPU pass, at N times the DS's size -- the display's own 720p or 1080p. */
 #ifndef KHDAYS_ONESCREEN_DEKO3D_H

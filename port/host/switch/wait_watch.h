@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* What holds the window's thread in a slow picture: each step's time and how much of it the thread ran (the rest it
  * waited: a lock, the GPU, another thread on its core). A picture with a step over WW_STEP_MS says one line, its worst
  * steps first. Counted only. The window's thread alone calls it. Pure C: tools/tests/wait_watch_test.sh. */

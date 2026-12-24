@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The 3D list drawn by the Switch GPU's own rasterizer: host/render/gpu_native3d.c through deko3d. Each
  * polygon a fan of triangles, drawn in the list's order, with the DS's per-pixel rules a fragment shader
  * cannot carry in the GPU's fixed stages: the depth test, the polygon IDs and shadow masks in the stencil,

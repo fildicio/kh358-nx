@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # frameskip's host test (tools/tests/frameskip_test.c): the decision must PASS its own build,
 # and the -DFRAMESKIP_SABOTAGE build (the skip cap forgotten: the screen can go dark while the
 # window is behind) must be caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

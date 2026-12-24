@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The bridge's lock discipline (runtime/sound/sound_bridge.c, sound_mods.c): the game's thread does the slow scan of
  * the mods' files BEFORE taking the bridge's lock, and holds the lock only for a short step; the sound thread's
  * advance (every ms, under the same lock) must then never wait behind a scan. A fake 400 ms scan runs; the lock's

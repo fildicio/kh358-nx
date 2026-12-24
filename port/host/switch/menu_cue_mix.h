@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The menus' cues on the Switch (menu_cue_switch.cpp): a few voices of 48 kHz stereo PCM the sound thread
  * adds to each audout buffer (sound_output_switch.c), as it adds the HD video's sound: the game's own mix is
  * held while the port's pause panel is open, so the cue cannot go through it. Plain C, no libnx. */

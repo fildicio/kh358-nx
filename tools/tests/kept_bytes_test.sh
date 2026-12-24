@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # kept_bytes_test: the replacement byte count (plain must PASS, the sabotage must FAIL), and the wiring of the
 # 5-minute memory line's counters.
 #     tools/tests/kept_bytes_test.sh

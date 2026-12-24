@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # pic_fast's host test (tools/tests/pic_fast_test.c): pic_fast.h's rules as the header says them must pass
 # their own build, and each sabotage build must be caught -- FAIL, exit 1:
 #   -DPIC_FAST_SABOTAGE       (the slim draws piece, animated and flagged tiles: the 9-10 Dec bug classes)

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu3d_probe's pure part (gpu3d_probe.h). */
 #include "gpu3d_probe.h"
 

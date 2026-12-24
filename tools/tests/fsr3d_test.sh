@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # fsr3d's host tests (FSR3D):
 #  (1) tools/tests/fsr3d_test.c: the size math of both modes (3D 768x576 -> 960x720 handheld, 1024x768 -> 1440x1080 docked).
 #  (2) the wiring: fsr3d appended last in the struct and the initializer, parsed (ab too), the ini template line, the

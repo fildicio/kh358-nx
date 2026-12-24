@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_text — the offline model of the text program's fragment shader (Step 1's gates).
  *
  * What the .dksh will compute on deko3d, written once here so the offline gates can replay

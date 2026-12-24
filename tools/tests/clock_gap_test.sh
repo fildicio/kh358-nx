@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # clock_gap's host test (tools/tests/clock_gap_test.c): the gap decision must PASS its own build,
 # and the -DCLOCK_GAP_SABOTAGE build (the gap forgotten: the DS's time jumps) must be caught -- FAIL, exit 1.
 #     tools/tests/clock_gap_test.sh

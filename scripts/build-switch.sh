@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Build khdays-port as a Nintendo Switch NRO (.nro) inside the devkitPro Docker image.
 #
 # The host needs only Docker: everything -- devkitA64 GCC, libnx, the portlibs, uam (the deko3d

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """KhdaysSwitchSettings' fields (switch_sys.h) against the by-position initializer (profile_switch.c), whose entries
 each start with a comment naming their field: one out of step gives every later setting another's value, silently.
     tools/tests/settings_order.py <root>"""

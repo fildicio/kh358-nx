@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_quads (port/gfx/pic_quads.h, port/switch/shaders/picquads_math.glsl, settings.ini pic_quads): the
  * quad path's bit-exactness host test (DESIGN.md 8). The picture pass's per-texel walk (port/gfx/onescreen.h's
  * ko_pixel_at) against the quad path's CPU model (picquads_math.glsl's koq_pixel_at -- the SAME text

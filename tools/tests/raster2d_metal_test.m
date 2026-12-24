@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The SHIPPED raster2d.comp.glsl run on this Mac's GPU (glslang -> spirv-cross -> Metal) against compose_host.c's kd_pixel:
  * raster2d_test.c proves raster2d_draw.c, the shader's twin in C; this proves the shader itself, every pixel and alpha byte, over the
  * same frame builders (raster2d_test.c is included, its main renamed). raster2d_metal_test.sh builds it. It proves the shader's

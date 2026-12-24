@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The music streams' file reads must stay off the sound thread (port/sound/stream_reader.c, async mode): the fake file
  * stalls 25 ms on every read and 60 on every 16th (the SD while a save loads: 21 Dec's log); the sound thread's
  * khdays_streams_sample, called every ms as the real one, must never take over ~2 ms, must give the file's own samples

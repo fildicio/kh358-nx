@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # A voice played after one that was stopped early must be as far ahead of the device as the first (the crackle in Roxas's thoughts, 1221r).
 # The track's own code out of movie_hd_switch.c, a decoder and a device played over it. -DOLD counts as before the fix: it must fail.
 set -e

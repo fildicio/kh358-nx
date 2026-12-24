@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* g3d_ledger.h (20 Dec, cutscene 3D): a small ring of what each SwapBuffers closed, so one hardware session can prove
  * where the game's own polygons go in a story cutscene (the "black Darkside": a list of only the mods' polygons, and
  * the flashing frames). Per swap: the polygons recorded for the game and for the mods, the camera flushes, how many of

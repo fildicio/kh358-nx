@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* skin_fast_test.sh: skin_lean.comp and skin_fast.comp's own text as C++, the same made-up requests through both, the
  * stage written as skin_deko3d.c's record writes it. */
 #include <math.h>

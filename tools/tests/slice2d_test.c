@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_slice's proof (port/host/switch/gpu2d_slice.c, gpu2d_slice.h): the two bands' rows cover the
  * screen exactly once (no seam left uncomposed -- the ghost's stripe), an in-flight slice always
  * completes its image (band by band while the inputs hold, else a fresh whole compose), the picture

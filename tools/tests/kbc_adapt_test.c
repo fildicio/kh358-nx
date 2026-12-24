@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_bc_more's .kbc adaptation (port/runtime/mods/kbc_adapt.h) against the shaders' own decode
  * (port/shaders/bc_decode.hlsli compiled as C):
  * - khdays_kbc_choice with hd_bc_more off is take_kbc's old rule, case for case; on, an opaque

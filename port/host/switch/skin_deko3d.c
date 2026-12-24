@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* GPU skinning for the mod models (port/shaders/skin.comp.hlsl): skin_vertices (models.cpp) runs as a
  * compute dispatch over the mesh's neutral vertices instead of on the CPU. The vertices (and the mesh's
  * triangles) are uploaded once at its model's load; each draw sends the pose's palette and the kernel's

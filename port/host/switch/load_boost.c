@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* load_boost's decision (load_boost.h): pure C, host-tested by tools/tests/load_boost_test.c. */
 #include "load_boost.h"
 

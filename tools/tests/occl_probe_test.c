@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* occl_probe proved on the host (port/host/switch/occl_probe.c, the file the Switch builds):
  * 1. the sampler: off never samples; on samples exactly every OCCL_PERIOD-th frame, the first not;
  * 2. the collect: zero-sample draws counted with their triangles and corners, unwritten reports not counted as

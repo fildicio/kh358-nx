@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # frag_lean: the three lean HD pixel shaders against the ones they stand for, both shaders' own text compiled as C++ and
 # run on random pixels: the same ones dropped, the same texel read, the same colour and flags. The sabotages must FAIL.
 #     tools/tests/native3d_frag_lean_test.sh

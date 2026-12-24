@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # reloadq_test: the texture reload worker's queue (FIFO, dedupe, bounded, frames waited) and a freed file-backed texture
 # read again on the worker thread through the real textures.c (plain must PASS, the sabotage must FAIL), plus the wiring.
 #     tools/tests/reloadq_test.sh

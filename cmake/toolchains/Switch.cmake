@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Cross-compilation toolchain for Nintendo Switch homebrew (NRO) via devkitPro's devkitA64.
 # Mirrors the hardware-proven pattern of fildicio/jak-project-nx's cmake/toolchains/Switch.cmake.
 # Inside the devkitpro/devkita64 Docker image DEVKITPRO is always /opt/devkitpro.

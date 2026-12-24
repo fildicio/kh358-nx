@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // UIFIXES problem 2 host test: the mark gates (kh2_portrait_hud, kh2_hud_labels, kh2_enemy_hud) keep
 // today's every-frame KHDAYS_UI_HUD mark with ui_fixes off, and with it on fire only when what each
 // part draws from changed -- a playing portrait, a moved native layer, a taken hit mark every frame,

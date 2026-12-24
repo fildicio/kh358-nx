@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A call through an address several enemy overlays share on the DS (prepare.py's thunks) runs the
  * class loaded there last. Pete's capture (Ov016_FollowerComplete) calls 020cc5a8, ov233's or
  * ov291's completion hook by the class loaded; the lookup stopped the game when the function list

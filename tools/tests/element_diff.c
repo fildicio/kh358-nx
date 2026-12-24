@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Step 3 of the SwitchGL migration (docs/SWITCHGL_MIGRATION.md): the elements as quads,
  * gated offline. For every captured frame's every engine: render the elements through the
  * new backend (gl2d/render2d.c's quad stream), replay the fold's offline model

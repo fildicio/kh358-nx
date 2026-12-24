@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The settings the game reads from the player's side (host.h): on the PC they are profile.c's
  * file, written by the settings menu. The Switch has no settings menu yet, so the language is
  * read the same way the PC reads it without a file: KHDAYS_LANGUAGE if it is set, else the

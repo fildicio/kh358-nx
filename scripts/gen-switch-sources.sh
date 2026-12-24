@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Generate the decompilation's rewritten sources for the Switch build (KHDAYS_GEN). Runs inside
 # the devkitPro image's Python 3.11 (macOS system Pythons are older than the 3.10 prepare.py
 # needs), fetching pycparser beside the build once: the image has no pip.

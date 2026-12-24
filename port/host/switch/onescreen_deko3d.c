@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The one-screen picture on the Switch's GPU: onescreen.hlsl (made GLSL by scripts/gen-switch-compute.py) reads
  * the two engines' 2D as compose2d_deko3d.c leaves it, finishes raster3d_deko3d.c's 3D itself (its targets left
  * unfinished), and draws the situation's shapes, keys, pieces and backdrop -- gfx_render.c's one-screen pass --

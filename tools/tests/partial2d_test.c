@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* PARTIAL2D's host test: a partial compose must leave EXACTLY the picture a whole compose would
  * write -- bit for bit -- with the over-picture quads on, with an animated HUD element (its picture
  * refilled in place every frame), and over engine B's HUD pieces. The model here is the pipeline's

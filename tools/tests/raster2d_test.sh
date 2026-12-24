@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # RASTER2D's host tests (settings.ini raster2d, port/host/switch/raster2d_draw.[ch], docs/STUDY-2D-RASTER.md):
 #  (1) tools/tests/raster2d_test.c: the draw list rasterized on the CPU (the shader's per-dot twin, back to front and as the compute pass's binned front-to-back walk) against compose_host.c's
 #      kd_pixel over synthetic frames -- byte for byte, the alpha mark included -- the gate's refusals each under its

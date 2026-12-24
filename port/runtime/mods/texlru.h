@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* texlru: which replacement's CPU texels to free when the bytes the CPU keeps pass the cap (hd_tex_ram_mb).
  * Pure bookkeeping, no memory of the texels' own and no locks (textures.c holds its lock around every call):
  * per id its byte count, the tick it was last needed on the CPU, whether it may be freed (`cand`: the GPU has

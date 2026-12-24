@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # dksh_check's host test (tools/tests/dksh_check_test.c): the decision must PASS its own build,
 # and the -DKH_DKSH_SABOTAGE build (the sum wrapping and the tail forgotten: a lying module and a
 # too-small block pass) must be caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

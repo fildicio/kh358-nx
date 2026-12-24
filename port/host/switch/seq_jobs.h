@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The HUD worker's jobs handed over without a lock. A mutex with a condition variable stopped the window's thread for
  * 30-40 ms (1223b's wait_watch): the wake-up hands the mutex to the worker before it runs, and while the game's tasks hold
  * core 3 it does not run. Here each slot has one owner by its state, and nobody waits:

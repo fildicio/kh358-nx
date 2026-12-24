@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // frame_gen_prepass_only's offline proof: with a real picture whose generated frame will not be shown,
 // the host runs only the graph's prepass stage (stage 0). That is safe only if
 //  (a) no prepass dispatch reads an image any later stage writes (else the prepass would read a

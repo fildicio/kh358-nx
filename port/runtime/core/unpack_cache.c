@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The unpack cache (unpack_cache.h): one trie node per decoder call, LRU under a byte budget. */
 #include "unpack_cache.h"
 

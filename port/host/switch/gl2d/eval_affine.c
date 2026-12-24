@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_affine.c — see eval_affine.h. The affine fragment's algebra written against the
  * draw's own contract (render2d.h): everything the sample needs comes in through `t`.
  * kd_affine's own paths, mirrored: the transform at the DS dot (the reference point moved

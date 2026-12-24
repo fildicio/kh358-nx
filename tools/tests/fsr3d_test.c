@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* fsr3d's size math (onescreen_switch.c's fsr_pic_scale and raster3d's dyn size, restated): for both modes the 3D is
  * drawn at hd_scale (3) / hd_scale_docked (4) over a 256x192 DS screen, the picture composed at the display's N
  * (ceil(height / 192): 4 handheld, 6 docked), and the present's linear stretch fits it to the game image 960x720 /

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Refuses commits that would publish copyrighted material: the game's data, ROMs, saves, builds,
 # mods (HD music, voices, models, videos) or official art. Only files this fork adds are checked;
 # what upstream (Yokimitsuro/khdays-port) already tracks is upstream's to answer for.

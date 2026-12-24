@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The game's sounds as plain PCM (menu_cue_load.h): the sound archive read through a ROM reader of its own --
 // the sound driver belongs to the game -- and the menus' cues.
 #include "menu_cue_load.h"

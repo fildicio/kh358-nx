@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* texlru_test: the cap/LRU logic of hd_tex_ram_mb (port/runtime/mods/texlru.h) and a reload-after-evict model of how
  * textures.c uses it: texels freed under the cap are made again from their "file" byte for byte, never garbage. */
 #include "../../port/runtime/mods/texlru.h"

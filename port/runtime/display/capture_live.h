@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* capture_live (the Switch's): a scene that shows its own display capture is shown live.
  * The game blends its camera shots by capturing engine A's picture into a VRAM bank at every frame and showing that
  * bank (the VRAM display mode) in place of its layers. The bank is written by the software 3D: the DS's width, 40 ms

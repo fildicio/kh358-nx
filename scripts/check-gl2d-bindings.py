@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """The gl2d binding audit: every shader's declared layout(binding = N) against what the emitter
 actually binds at its call sites, checked at BUILD time. Also the pic_piece_lean family
 (onescreen_piece.comp.glsl against onescreen_deko3d.c): its declared bindings and names, the

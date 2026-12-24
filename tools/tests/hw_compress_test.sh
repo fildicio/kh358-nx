@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hw_compress: the flag chooser on the host; the load/store sabotage must FAIL; the wiring is in the struct, ini and log.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)

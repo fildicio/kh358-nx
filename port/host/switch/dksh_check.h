@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dksh_check.h -- the pure part of loading a .dksh into a code block (shader_harden), host-testable:
  * no deko3d call here. raster3d_deko3d.c's khdays_nx_load_shader uses it on the Switch,
  * tools/tests/dksh_check_test.c on the host.

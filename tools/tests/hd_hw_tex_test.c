@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_hw_tex: hd_image_plan.h (port/host/switch) against native3d_hd.vert/frag's own walk through the HD block.
  *
  * For each fake table entry (laid out as hd_deko3d.c's write_entry does: RGBA8, BC1 and BC3 with and without

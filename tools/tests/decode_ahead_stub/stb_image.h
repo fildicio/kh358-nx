@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef STB_IMAGE_STUB_H
 #define STB_IMAGE_STUB_H
 /* A minimal stb_image for DECODE_AHEAD's host test (tools/tests/decode_ahead_test.sh): a

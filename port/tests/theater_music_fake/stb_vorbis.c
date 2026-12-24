@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A stand-in for stb_vorbis.c, for port/tests/theater_music_test.c alone: theater_music.c includes
  * "stb_vorbis.c" with STB_VORBIS_HEADER_ONLY and the test builds the rest of it (as
  * port/sound/third_party_decoders.c does the real one). The decoder is a fixed tone of the test's

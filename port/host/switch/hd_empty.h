@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_empty: where a replacement picture shows nothing, as compose2d_split_empty.hlsl reads it
  * (compose.h's KD_EMPTY_MAP). Built on the CPU when a picture is filled (hd_deko3d.c) and by the host
  * proof (tools/tests/gpu2d_empty_proof.c) from the same texels the shader reads.

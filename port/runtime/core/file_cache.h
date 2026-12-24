@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* An in-RAM cache of the game's file bytes (file_cache.c), behind settings.ini's file_cache.
  * The game loads the same files again and again (the fonts, the UI's archives, the field's
  * pieces), every load a read off the SD and a stall at 460 MHz: a load whose bytes a previous

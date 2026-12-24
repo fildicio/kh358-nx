@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # The shipped raster2d.comp.glsl and raster2d_gather.comp.glsl run on this Mac's GPU against compose_host.c, byte for byte (raster2d_metal_test.m), and four
 # sabotaged shaders it must catch. Skipped where there is no Mac GPU, glslangValidator or spirv-cross.
 #     tools/tests/raster2d_metal_test.sh

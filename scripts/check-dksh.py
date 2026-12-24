@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Audit the build's .dksh shader modules before the NRO ships (the 2 Dec gl2d campaign's lesson).
 
 deko3d's own dksh.h struct decodes each program's header offline: the stage type, the register

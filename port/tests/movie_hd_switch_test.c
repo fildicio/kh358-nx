@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The Switch's HD video backend (host/switch/movie_hd_switch.c) on a Mac or Linux with FFmpeg, on one of
  * the player's files: opened, played to its end at the pace of a 60 Hz display (every picture taken as
  * khdays_hd_picture_begin offers it), it must end within a second of the file's length, or of the part

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The menus' cues' voices (menu_cue_mix.h). The window thread starts them, the sound thread mixes them: a
  * mutex held for a few hundred samples' work keeps the two apart. */
 #include "menu_cue_mix.h"

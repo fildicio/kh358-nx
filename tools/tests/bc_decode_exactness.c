@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The BC1/BC3 decode's exactness harness (port/shaders/bc_decode.hlsli, scripts/bc_encode.py).
  *
  * bc_decode.hlsli is one source compiled two ways: as HLSL in the shaders that read a replacement's

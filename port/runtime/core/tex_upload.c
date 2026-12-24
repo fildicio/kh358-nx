@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The game's texture and texture palette uploads (Gfd_LoadTexB / Gfd_LoadTexPlttB: begin, load, end) made where the bank lives (vram.c's khdays_vram_upload) instead of moving the bank to the LCDC and back around each. The
  * game's own routine stays the way of anything else. vram_direct (profile_switch.c) turns it off. The routes are the generated code's
  * (references/emit.py), pointed here as the I/O is reset; a plugin's replacement goes over it. */

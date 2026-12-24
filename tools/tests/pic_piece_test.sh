@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # pic_piece_lean's host tests (PICPIECE):
 #  (1) tools/tests/pic_piece_test.cpp: the piece shader's ground (onescreen_piece.comp.glsl's `pic_piece_walk` region,
 #      compiled as C++) over random animated pictures, the tile lists built as bin_tiles builds them, every texel

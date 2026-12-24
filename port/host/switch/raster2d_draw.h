@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D (settings.ini raster2d = off|on|ab, docs/STUDY-2D-RASTER.md): the single-target 2D raster.
  *
  * A qualifying engine frame is DRAWN into the picture's image (nx.out[e], the image the compute compose writes)

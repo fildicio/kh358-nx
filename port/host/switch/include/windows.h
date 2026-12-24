@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* windows.h for the Switch build (port/host/switch): a POSIX/libnx implementation of the small
  * Windows surface the port's portable sources use. It is only on the include path of the
  * KHDAYS_SWITCH build (-I port/host/switch/include), so the PC build keeps the real header.

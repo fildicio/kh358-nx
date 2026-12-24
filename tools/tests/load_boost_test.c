@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* load_boost proved on the host (port/host/switch/load_boost.c, the file the Switch builds -- no <switch.h>):
  *
  * 1. off (load_boost off, or fast_clocks on): nothing ever boosts;

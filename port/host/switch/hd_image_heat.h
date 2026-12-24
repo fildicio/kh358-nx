@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_hw_tex: whether a changing picture is worth its own GPU image, by how often it changes NOW. Copying it again costs
  * once a change; the software shader costs every pixel of every frame. It used to be judged by the changes of the whole
  * session (three, then never again), which left Roxas's body on the slow shader for good after a few blinks.

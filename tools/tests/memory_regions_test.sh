@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # memory_regions's host test (tools/tests/memory_regions_test.c): kinds, sums and the growth rule must
 # PASS their own build, and the -DMEMORY_REGIONS_SABOTAGE build (every wobble counts as growth) must be
 # caught by it

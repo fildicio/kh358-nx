@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # SAVELIST's host test (tools/tests/savelist_test.c): the port's save list state machine driven
 # against a scripted button stream, bit for bit vs the expected slot sequence (the cursor and its
 # wrap, the game's own lists in pages when hd_save_list is off, the slot choose on both lists, the

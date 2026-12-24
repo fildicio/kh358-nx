@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* text.c's build_hd on random pages (letters, fits, clips, button icons with shadows, flips, repaints), its pictures
  * written to stdout: tools/tests/text_rows_test.sh compares them with an earlier text.c's. HARNESS: hd_text_test.c with
  * the text.c to test. -DTEXT_ROWS_SABOTAGE moves one letter a pixel. */

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # mem_roxas_only's tests: (1) the decision (roxas_only_test.c; both sabotages must FAIL), (2) the wiring
 # (the setting appended after raster2d_probe in the struct, initializer, parse, ini template, settings log;
 # events.c's call; the swap history fed for pictures not captured; the log line; no game C touched).

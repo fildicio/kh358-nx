@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # PARTIAL2D's host test (tools/tests/partial2d_test.c): the partial compose's model must PASS its
 # own build, and the -DPARTIAL2D_SABOTAGE build (the compose before's quads' rectangles left out of
 # the union: a moved quad ghosts, a vanished one leaves its blend) must be caught by it -- FAIL,

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_slice (evidence/PLAN.md's lever A): a whole 2D compose spread over N horizontal bands on
  * consecutive frames -- one ~23 ms whole-compose spike becomes N smaller dispatches. The picture is
  * held until the last band lands (never a half-updated picture: the previous complete image stays

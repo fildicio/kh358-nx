@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The theater's music over an HD video (host/movies/theater_music.c) on a Mac or Linux: which cue
  * starts at which of the video's frames (music_schedule.c) and where its track is seeked for it --
  * the video clock's own sample, the sync the music keeps -- the pause's hold, a cue that comes

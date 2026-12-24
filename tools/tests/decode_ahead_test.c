@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* DECODE_AHEAD's host test (tools/tests/decode_ahead_test.sh): the mod's HD pictures decoded at
  * a texture file's load must reach the first draw byte for byte as the on-demand decode would
  * (the same khdays_png_read of the same path, png_io.c's kept picture), and:

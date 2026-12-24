@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_sprite — the offline model of the sprite program's fragment shader (Step 2's
  * gates). As the layer models: it reads ONLY what the renderer bound (the program's
  * uniform page, the texture units, and the vertex stream of per-sprite records the draw

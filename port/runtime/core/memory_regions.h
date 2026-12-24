@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* What the console's address space is made of: the regions svcQueryMemory walks (memory_switch.c), added up
  * by kind for the session log's memory breakdown. Idea from sonofskywalker3/khdays-358-android (memory_parts.c,
  * which reads Linux's smaps; Horizon has no smaps, so the regions come from the kernel's query instead).

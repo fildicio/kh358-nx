@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef KHDAYS_HD_PACK_H
 #define KHDAYS_HD_PACK_H
 /* hd_rgb16: which replacement pictures may be packed to RGB565 (hd_deko3d.c), its texels' alphas aside.

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Name the wait a parked game thread sleeps in, from a present.log beat2 line.
 #
 # beat2 prints each thread's park as two offsets from khdays_thread_park_anchor

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The 3D on the Switch's GPU (Phase 3, M1): the PC's own compute rasterizer (port/shaders/raster3d.hlsl,
  * made GLSL for uam by scripts/gen-switch-compute.py) draws the list at the DS's resolution, then
  * finish3d.comp.glsl edge-marks and fogs it into the CPU rasterizer's format (gpu/gpu3d.c's), so the

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The implementation behind port/host/switch/include/SDL3/SDL.h. */
 #include <stdarg.h>
 #include <string.h>

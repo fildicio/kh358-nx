@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hd_3d_whole: native3d_hd_hw_whole_early.frag.glsl against native3d_hd_hw.frag.glsl, both shaders' own text compiled as
 # C++ and run on random solid pixels: no discard, and the same six targets. The sabotages must FAIL.
 #     tools/tests/native3d_whole_test.sh

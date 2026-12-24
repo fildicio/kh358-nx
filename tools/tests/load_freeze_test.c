@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* LOAD_FREEZE's host test (load_freeze_test.sh): the read-ahead's bytes must be the on-demand
  * bytes bit for bit, a load inside a file read ahead must stop touching the source (the kept RAM
  * is what answers), a file must be read ahead at most once, and the shared byte cap must hold.

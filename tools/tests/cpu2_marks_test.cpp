@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // CPU2 part 2 host test: the mission panel's mark gate (kh2_mission_panel.cpp's frame) keeps today's
 // every-frame KHDAYS_UI_TEXT mark with cpu2 off, and with it on marks only while the panel's picture
 // can still change -- the intro and outro's motion, a moving counter loop, a changed status, a moved

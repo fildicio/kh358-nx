@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu3d_trim's host test (CUT3D): the exact-equality guard must say "same" only when a redraw
  * would write exactly the kept pixels again, and "different" the moment any input it is built
  * from moves. Proven here on a synthetic frame package with two boxes (the 3D) and a picture of

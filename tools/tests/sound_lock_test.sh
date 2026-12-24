@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # sound_lock_test.c: a 400 ms fake scan must not hold the bridge's lock or block the sound thread's advance; the
 # -DLOCK_SABOTAGE build (the scan inside the lock) must FAIL. Also checks the real sources keep the order:
 # the scan hooks run before the lock in sound_bridge.c, and sound_mods.c's locked functions never call the scan.

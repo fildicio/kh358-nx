@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_fast (settings.ini): port/switch/shaders/onescreen_rest.comp.glsl's ko_pixel_rest, the hand-written walk
  * the picture's full tiles take instead of the generated onescreen.comp, gives every texel the reference
  * gives -- port/gfx/onescreen.h's ko_pixel_fast (hd_pic_fast on) and ko_pixel (hd_pic_fast off, over2d 1).

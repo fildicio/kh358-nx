@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_hw_tex: hd_image_heat.h -- a blinking character keeps its image, a picture changing all the time does not, and
  * one that calms down gets it back.
  *   cc -std=c11 -Wall -Wextra -Werror -O2 -o build/heat tools/tests/hd_image_heat_test.c && build/heat    # PASS

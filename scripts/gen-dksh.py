@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Compile a GLSL stage to a deko3d shader module (.dksh) with uam, embedding the result as a C
 header. Used only by the Switch build; the PC build never runs it."""
 import argparse

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The console's own services, behind a plain C face: this is the ONLY file beside win32_shim.c
  * that includes <switch.h>, because libnx's types.h and the port's hal.h define the same names
  * with different underlying types (u64), and the two must never meet in one translation unit.

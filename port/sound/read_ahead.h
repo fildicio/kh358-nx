@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A stream's file read in large pieces: the decode asks for a block's few hundred bytes at a time, and each read of the SD waits its turn
  * behind the game's own loading (21 Dec, hardware: the short music at a save's loading ran dry, its 512-byte reads 5-45 ms each, and the
  * channel repeated its old ring). One read of KHDAYS_READ_AHEAD costs about the same wait and lasts seconds. One thread's (the stream feeder's). */

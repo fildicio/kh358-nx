@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The game thread's waits, each attributed to its cause (events.c's `waits_by:' line).
  *
  * The game thread has one real wait: its halt (khdays_wait_point, OS_Halt, SWI Halt, the RTC's,

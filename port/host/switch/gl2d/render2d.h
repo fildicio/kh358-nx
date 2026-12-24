@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* render2d — the native 2D backend's frame logic (docs/SWITCHGL_MIGRATION.md, Step 1).
  *
  * The DS's 2D as gl2d draws, built from the same inputs the per-pixel emulator composes

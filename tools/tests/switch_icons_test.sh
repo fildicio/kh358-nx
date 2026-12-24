@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # ICONS's host test for the Switch's button icons (tools/tests/switch_icons_test.c,
 # port/host/switch/devices_switch.c): the family `button_icons` resolves to, the Kenney names by
 # position and the prompt bindings naming the physical buttons must PASS their own build, and the

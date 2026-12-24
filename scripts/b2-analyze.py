@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """B2 dump analysis, bytes only (no image rendering): desc.bin record walk + BMP pixel stats."""
 import struct, sys, os
 from collections import Counter

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* kept_bytes: what a replacement (textures.h) keeps in the CPU's heap, for the 5-minute "mem: consumers:" line.
  * Pure: the same words the renderer reads at `rgba` (RGBA8 words, with their smaller copies when KHDAYS_REPLACEMENT_SMALLER,
  * or BC1/BC3 blocks). tools/tests/kept_bytes_test.sh. */

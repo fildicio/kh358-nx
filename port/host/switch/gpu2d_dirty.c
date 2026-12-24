@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_dirty's rectangle: see gpu2d_dirty.h. The element's place mirrors dirty2d.c's element_box
  * (kd_element_texel: dot x shows it when x + 1 > ex and x < ex + ew, a dot round it) and the rounding
  * its own (the dispatch's groups of 8 dots), so the two agree dot for dot where both speak. */

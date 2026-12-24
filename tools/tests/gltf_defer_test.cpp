@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_prefetch's proof: every .gltf/.glb under a mods folder imported eagerly and with import_gltf(path, true);
 // each deferred texture, read later as model_load.cpp's add_meshes does, must equal the eager one byte for byte.
 // Build: c++ -std=c++20 -I assets/include -I <cgltf/stb deps> tools/tests/gltf_defer_test.cpp assets/src/gltf.cpp

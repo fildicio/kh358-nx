@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # gpu2d_shown's host test (tools/tests/shown2d_test.c): the shown-tile set must cover every engine-B dot the
 # one-screen pass reads (3 x 3 margin), never be empty while a shape reads engine B, and its rects must be
 # grid-aligned and non-overlapping; the -DSHOWN2D_SABOTAGE build (the edge tiles left out) must be caught by

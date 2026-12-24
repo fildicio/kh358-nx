@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The 3D on the Switch's GPU (raster3d_deko3d.c): raster3d.hlsl through deko3d, in place of
  * gpu/gpu3d.c's CPU rasterizer for the one-screen pass. */
 #ifndef KHDAYS_RASTER3D_DEKO3D_H

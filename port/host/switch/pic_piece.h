@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_piece_lean (settings.ini): which tiles of an animated picture the piece pass (onescreen_piece.comp) draws, as
  * onescreen_deko3d.c's split_tiles decides them -- plain C, so tools/tests/pic_piece_test.cpp checks them on the host.
  *

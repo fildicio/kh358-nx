@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef STB_IMAGE_WRITE_STUB_H
 #define STB_IMAGE_WRITE_STUB_H
 /* stb_image_write for DECODE_AHEAD's host test: writes the test's PNG-shaped fixtures (one body

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # elements.c's images: one given back, and an older copy of one that changed, are said idle; one a part has, or
 # written again, is not. The image functions as they are in elements.c, over a fake textures.h; without the calls
 # (the sabotage) the test must fail.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # replacement_vet.h split in two (the replacement looked at once, with an early stop): the same verdict as the one
 # function it was (git 65bdbd89), on random pictures of every kind. The sabotage must FAIL.
 #     tools/tests/vet_once_test.sh

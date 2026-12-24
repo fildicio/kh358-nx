@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* diag.c's surface without Windows' debug machinery: the crash and stall reports walk the stack
  * through the PDB and vectored exception handling, neither of which the Switch has. Names answer
  * "?", the call stack says only the failing thread, and a fatal report is stderr and the log, as

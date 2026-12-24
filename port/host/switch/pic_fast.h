@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_fast (settings.ini): the picture's choices onescreen_deko3d.c makes on the CPU, plain C so
  * tools/tests/pic_fast_test.c checks them on the host.
  *

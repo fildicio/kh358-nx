@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # CUT3D's host test (tools/tests/gpu3d_trim_test.c): the gpu3d_trim guard must PASS its own
 # build, and the -DGPU3D_TRIM_SABOTAGE build (the pre vertices' compare weakened: a mutation
 # there slips through and the kept pixels go stale) must be caught by it -- FAIL, exit 1.

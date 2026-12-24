@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # UIFIXES's host test for the text hitch's font state (port/ui/text.c's glyph_button):
 # a text box open reloads the same NFTR into another block, and the button table built
 # from its bytes must come back by content -- same glyph answers, one entry, nothing

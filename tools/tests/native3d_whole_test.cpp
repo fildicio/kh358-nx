@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* native3d_whole_test.sh */
 #include <math.h>
 #include <stdio.h>

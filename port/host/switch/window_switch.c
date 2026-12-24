@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* host.h on the Switch: the window is the console's display, drawn by present_deko3d.cpp, and
  * the input is the pad and the touch screen (switch_sys.c's bridge to libnx). The shape mirrors
  * the PC's window.c: the game's thread hands finished frames over and reads the input through a

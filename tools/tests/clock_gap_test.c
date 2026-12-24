@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* clock_gap.h's decision on the host: a gap between two clock readings that is a console asleep
  * (minutes) is taken out of the DS's time but one frame; ordinary gaps (a frame, a long load) and the
  * first reading are left alone. Run by clock_gap_test.sh (plain must pass; -DCLOCK_GAP_SABOTAGE must fail). */

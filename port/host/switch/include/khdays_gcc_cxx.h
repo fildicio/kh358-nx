@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The standard C++ headers, included before everything: several of the port's C++ sources
  * include their own headers inside `extern "C"` blocks -- MSVC takes templates with C linkage
  * where the standard (and GCC) does not, and an include guard already set makes the later

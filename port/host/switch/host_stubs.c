@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The PC's overlay screens that the Switch build has not drawn yet, each stubbed at its own
  * header's contract: the pause-picture hooks answer "not ready" (the game's own pause stays),
  * the pad's icon PNGs come from the NRO's embedded Kenney set, the theater's subtitles and

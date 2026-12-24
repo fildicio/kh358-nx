@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* cpu_trim's HUD cut on the host (port/ui/hud_window.h): the window-limited probe compare may
  * only answer "the same" when every byte a HUD piece could read is the same -- the window's
  * entries at the layer's scroll and the tiles those entries point at. The model here is the

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """slow2d_compare: why did slow 2D composes double (6.8% -> 13.8%)?
 
 Parses two hardware logs of the same build family (before/after the HD texture

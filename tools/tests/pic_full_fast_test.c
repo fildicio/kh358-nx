@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_full_fast (PICFULL): pic_fast.h's li class routing -- the rest tiles blocked from the slim only by KOF_LOWER
  * take the slim walk's own dispatch. Checked over EVERY flag word (all 18 bits) x pieces x animated
  * x unreadable against an independent oracle written here from literals, plus: li tiles are always tiles the old

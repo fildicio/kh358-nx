@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The window hands pictures over and rewrites them, the worker draws them: nothing torn, nothing lost, oldest first. */
 #include "seq_jobs.h"
 #include <pthread.h>

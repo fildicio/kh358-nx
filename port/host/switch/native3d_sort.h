@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The native 3D's draw list's own order helpers (native3d_sort.c): the keys a draw's state comes from
  * (native3d_deko3d.c's, gpu_native3d.c's), a draw's record, and gpu_front_to_back's sort of the opaque
  * draws nearest-first. Plain C on purpose: the Switch build and the host's sort test

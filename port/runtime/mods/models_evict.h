@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* models_evict (settings.ini): which HD models to free (models.cpp, pure C, tools/tests/models_evict_test.sh).
  * 20 Dec hardware: the `models` map was never erased, so every HD model ever loaded stayed (1 -> 178 models,
  * 1287 -> 2371 MB in 22 minutes). The rule: only above FLOOR loaded models; a model goes when it has not been

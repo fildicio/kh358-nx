@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_shown's proof (port/host/switch/shown2d.c): the tile set engine B is composed over must hold every DS
  * dot the one-screen pass reads of it, and never be empty while a shape reads engine B. The reference below
  * replays onescreen.h's ko_pixel source arithmetic (destination -> fx/fy, repeat wrap, mirror, the taps'

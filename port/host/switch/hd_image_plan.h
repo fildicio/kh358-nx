@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_hw_tex: how one HD replacement's entry in hd_deko3d.c's table becomes a deko3d image (pure C, no
  * deko3d: tools/tests/hd_hw_tex_test.c checks it on the host).
  *

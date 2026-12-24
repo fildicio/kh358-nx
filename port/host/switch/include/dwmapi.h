@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dwmapi.h for the Switch build (port/host/switch): the composition timing the DS's clock locks
  * itself to (runtime/core/clock.c) is the console's display -- a fixed 60 Hz -- so the timing
  * info says exactly that, from the same counter the clock reads. Only the fields the clock uses

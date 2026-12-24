@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* GPU skinning for the mod models (skin.comp, port/shaders/skin.comp.hlsl -- the kernel's data contract
  * is its header): each mesh's neutral vertices (and its triangles) uploaded once at its model's load,
  * each draw's skinning a compute dispatch of the frame's palettes and constants instead of

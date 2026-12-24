@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_half.h: a sheet at 8 times the DS's size without its full-size level gives the shader's own code (compose.h)
  * the same colour at every output pixel of every tile, the 2D at 1 to 4 times; and its summary of the clear tiles
  * never hides one that shows. HALF_SABOTAGE leaves the info word as it was: must be caught. */

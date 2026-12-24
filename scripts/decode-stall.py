@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Name the frames of present.log's stall samples (a game thread that never comes back).
 
 events.c's khdays_events_stall asks a stalled game thread for the chain of calls it is in

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Builds the offline mod_prep tool (tools/mod_prep/mod_prep.cpp) and, with --test, its proof
 # (tools/tests/mod_prep_test.cpp, which links assets/src/gltf.cpp: it needs cgltf.h and stb_image.h,
 # from KHDAYS_DEPS, default /tmp/mod_lod_deps, or a CMake build's _deps).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_cache (settings.ini, default off): a mod model file's import (import_gltf's ImportedModel) kept in a
 // binary file beside it, "<file>.kmc", with the .kbc blocks beside its pictures, so a room is read back in one
 // go instead of its glTF parsed, its base64 decoded and its hundreds of pictures opened one by one.

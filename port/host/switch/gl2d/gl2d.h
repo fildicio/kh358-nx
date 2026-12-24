@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gl2d — the native 2D backend's GL-subset wrapper (docs/SWITCHGL_MIGRATION.md, Step 0).
  *
  * The model is jak-project-nx's dkgl (ISC licence, see THIRD_PARTY_NOTICES.md), re-implemented

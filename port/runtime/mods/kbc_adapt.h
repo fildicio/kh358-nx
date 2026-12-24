@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_bc_more (settings.ini): a .kbc the material would otherwise refuse, adapted at load instead of the
  * texture falling back to RGBA8 (4 bytes a texel in the HD buffer, read uncompressed by the 3D shaders).
  * textures.c take_kbc uses it; tools/tests/kbc_adapt_test.c proves it against bc_decode.hlsli.

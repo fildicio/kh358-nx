@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* reloadq_test: the reload worker's queue (port/runtime/mods/reloadq.h: FIFO, dedupe by id, bounded, frames waited)
  * and, through the real textures.c (#included, KHDAYS_SWITCH on, its world stubbed), a freed file-backed texture read
  * again on the worker thread (never the asking one): try_resident says 0 then 1, the file is read once however often it

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # After a Switch build: the decoder the NRO links (func_02004484) must call khdays_unpack_enter and
 # khdays_unpack_leave, or the cache is dead code. It also names the usual cause of a miss: the generated
 # sources (KHDAYS_GEN, build/port/gen-nx) older than port/hal/sdk_mi.c, which scripts/build-switch.sh used to

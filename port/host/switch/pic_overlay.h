@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_overlay (settings.ini): which tiles of the picture are RECORDED (walked, their overlay stored) and which are
  * only REPLAYED (the stored overlay over this frame's ground), as onescreen_deko3d.c decides them -- plain C (and
  * C++-clean), so tools/tests/pic_overlay_test.cpp checks them on the host.

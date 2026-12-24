@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* clear_skip.h on the host: a repeat clear with nothing drawn is skipped; a draw, a different value/area/target
  * set or a reset makes it sent. -DKH_CS_SABOTAGE (draws do not disarm) must FAIL. */
 #include <stdio.h>

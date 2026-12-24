@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef STB_IMAGE_STUB_H
 #define STB_IMAGE_STUB_H
 /* A minimal stb_image over libpng: enough for the tests' generated PNG fixtures (tools/tests).

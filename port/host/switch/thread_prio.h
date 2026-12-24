@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* thread_prio.h -- render_prio's policy (pure, host-tested: tools/tests/thread_prio_test.c). Lower number = runs
  * first (Horizon: 0x00..0x3F, an application may take 0x2C..0x3B). switch_sys.c's khdays_switch_sys_pin applies it
  * to each thread right after pinning it.

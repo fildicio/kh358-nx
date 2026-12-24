@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """draw-state-check: every GPU draw state in the Switch host code is set on purpose (15 Dec 2026).
 
 Three silent traps of deko3d's defaults have blanked the picture on hardware with no error:

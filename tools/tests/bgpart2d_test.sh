@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # BGPART's host test (tools/tests/bgpart2d_test.c): the BG-pages-only compose's runs must hold every
 # changed dot of the real compose (plain build: PASS), and the -DBGPART2D_SABOTAGE build (dirty2d.c's
 # map entries ignored) must be caught by it -- FAIL, exit 1. The grep checks prove the ab-lever

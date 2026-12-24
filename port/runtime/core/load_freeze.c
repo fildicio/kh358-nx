@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* LOAD_FREEZE's read-ahead (load_freeze.h): filling a game file's head into the file cache the
  * first time a load touches it, so its later loads are RAM hits. No host calls of its own: the
  * fill is the primer's own read (ram_preload.h) and the caller's source callbacks. */

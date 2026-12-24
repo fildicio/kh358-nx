@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # pic_overlay's host tests (PICOVERLAY):
 #  (1) tools/tests/pic_overlay_test.cpp: the record walk (onescreen_ovrec.comp's `pic_ov_walk` and `pic_ov_common`
 #      regions, compiled as C++), the replay step (`pic_ov_common`) and the host's dirty/clean decision (pic_overlay.h)

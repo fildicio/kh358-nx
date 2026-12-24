@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* files.h on the Switch: the same guarantees as files_win.c -- a save file is written so that it
  * is always either the whole old one or the whole new one, whatever stops the process. The paths
  * are UTF-8 (the FAT volume's), as everywhere in the port outside Windows' wide strings.

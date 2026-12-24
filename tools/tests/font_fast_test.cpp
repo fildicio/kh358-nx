@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // A letter's first painting (runtime/mods/font_raster.cpp) against the version before it was made cheaper: random
 // artwork (white, coloured, with coloured clear texels), sizes, phases, fits, tints and clips, every byte the same;
 // then the time of each letter's first painting by both. -DFONT_FAST_SABOTAGE paints one a little aside: must FAIL.

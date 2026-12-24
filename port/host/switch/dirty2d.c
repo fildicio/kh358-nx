@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_2d_dirty's rectangle: see dirty2d.h. Every read below follows compose.h's own (the line it mirrors
  * named), so a dot outside the rectangle reads the same bytes in both composes. */
 #include "dirty2d.h"

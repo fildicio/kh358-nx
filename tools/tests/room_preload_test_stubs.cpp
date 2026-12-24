@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The game's side room_preload_test.cpp links past (models.cpp, names.cpp and the motions call into the
 // DS game, g3d, characters and the host): empty stand-ins, each returning "nothing" (0, false, null).
 // Only khdays_g3d_mod_past_sides is real (g3d_geometry.c's own body): the chunk marks read it.

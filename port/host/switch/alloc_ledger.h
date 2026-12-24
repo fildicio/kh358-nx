@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Who holds the memory: every live heap block of 64 KB or more, by the code that asked for it (alloc_ledger.c). */
 #ifndef KHDAYS_ALLOC_LEDGER_H
 #define KHDAYS_ALLOC_LEDGER_H

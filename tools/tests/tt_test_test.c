@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* tt_test.c on made-up play: the counts, the cause of each freeze, the loads left out, the turns. */
 #include "../../port/host/switch/tt_test.h"
 #include <assert.h>

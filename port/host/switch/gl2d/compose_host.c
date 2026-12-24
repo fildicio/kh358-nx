@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* compose_host.c — see compose_host.h. Line-for-line with compose2d.hlsl's PASS_EACH: every
  * accessor below mirrors the shader's own macro (the line numbers in the comments), so a
  * Gate 0 diff is a diff of the two machines, not of two readings of the algebra. */

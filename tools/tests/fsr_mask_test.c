@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* fsr_mask's CPU model (FSRMASK), two halves:
  *  (1) the picture pass's mark (port/gfx/onescreen.h with KO_MARK3D defined, as the shaders do): a picture
  *      with a 3D region (the ground's 3D, and a KOF_3D shape showing it) and a 2D HUD region (a plain

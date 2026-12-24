@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # ICONS's wiring grep-check (the pattern of tools/tests/file_cache_ab_check.sh): the parts that
 # only the Switch build links must still fit together --
 #   1. port/switch/CMakeLists.txt lists the files the shims live in (RULE: a new .c must be listed),

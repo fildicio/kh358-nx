@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D's GPU side (raster2d_deko3d.h, raster2d_draw.h): a COMPUTE pass, no graphics pipeline. khdays_r2d_build makes
  * the instances (one per 8x8 tile of a layer or a sprite, back to front), khdays_r2d_bin the per-cell lists of them in
  * draw order, and raster2d.comp.glsl runs a thread a DS dot that walks its cell's list front to back and writes its

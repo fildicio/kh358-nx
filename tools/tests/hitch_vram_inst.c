@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* One instance of runtime/core/vram.c for hitch_vram_test.c: the file named by VRAM_SRC is #included with
  * every public symbol renamed under PFX (ref_ or new_), so the reference (the code before hitch_vram) and the
  * new code run side by side with their own windows, IO bytes, store and dirty bits. Test-only. */

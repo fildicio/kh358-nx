@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* tt_test.h */
 #include "tt_test.h"
 #include <pthread.h>

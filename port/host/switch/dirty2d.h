@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_2d_dirty: the DS dots an engine's 2D compose can change between two composes.
  *
  * compose2d_deko3d.c keeps, per engine, the description it last composed (write_desc's `built`: the

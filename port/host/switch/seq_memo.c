@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* seq_memo.h's, moved out of sequence_switch.c so the 3D worker's pictures share it and the host
  * test (tools/tests/seq_memo_test.sh) drives it with vanishing and moving quads. */
 #include "seq_memo.h"

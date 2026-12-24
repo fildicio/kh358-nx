@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_sprite.c — see eval_sprite.h. kd_sprites' algebra over the drawn quads' own
  * records: the box test with its byte-wrapped row, the double-size affine's rotation (its
  * rejected outside pixels), the plain flips' dot-grid mirror, kd_sprite_texel's tile

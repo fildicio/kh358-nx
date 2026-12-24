@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # room_line.c and alloc_ledger.c, on the PC; each sabotage must FAIL.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd); out="$root/build/tests/room_line"; mkdir -p "$out"

@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Verification script for DMA hooks implementation
 
 echo "=== DMA Hooks Implementation Verification ==="

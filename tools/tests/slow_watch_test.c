@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* slow_watch.h's two gates: a model absent for `after` draws in a row says so once and says when it is back
  * (a flicker says nothing); a slow window frame says its split at most once per gap and cap times.
  * tools/tests/slow_watch_test.sh builds it plain (must PASS) and with -DSLOW_WATCH_SABOTAGE_EARLY /

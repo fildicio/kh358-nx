@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* SAVELIST's host test: the port's save list state machine (port/runtime/menus/savelist.c) driven
  * against a scripted button stream, bit for bit vs the expected event sequence -- the cursor's
  * moves (and its wrap), the game's own lists in pages (the guard's fallback: paging at the page's

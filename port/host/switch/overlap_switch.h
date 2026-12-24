@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_overlap (settings.ini): the next frame's 2D and 3D sent to the GPU while the last picture (onescreen.comp)
  * still draws, so the GPU has their work queued the moment the picture ends -- without it the window thread waits
  * for the picture on the CPU first, then spends ~4 ms on the HD sync and the two submits while the GPU sits idle.

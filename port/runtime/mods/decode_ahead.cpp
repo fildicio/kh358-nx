@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* DECODE_AHEAD (decode_ahead.h): the mod's HD replacement PNGs for one game file decoded when that
  * file's textures load into a bank, on a worker thread, instead of at each texture's first draw on
  * the game's thread (docs/ai-tasks/decode-bursts.md measured 17-52 ms bursts there). The paths go

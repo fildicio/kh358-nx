@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # khdays_textures_mend's host test, plain and with the address sanitizer; a check that never differs must FAIL, and
 # hd_deko3d.c must mend before it uploads.   tools/tests/textures_mend_test.sh
 set -u

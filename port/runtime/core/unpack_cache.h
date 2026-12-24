@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* unpack_cache (UNPACK_CACHE): the game's LZ unpacking (the streaming decoder MI_ReadUncompLZ8, port/hal/sdk_mi.c's
  * func_02004484, which Archive_LoadFile, FileLoader_LoadSync and FileLoader_ThreadMain feed one 0x200-byte sector at a
  * time) answered from RAM when the same input has been unpacked before.

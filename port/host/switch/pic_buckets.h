@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_fold and pic_buckets (settings.ini): the picture's tile buckets as onescreen_deko3d.c sorts and reports
  * them, plain C so tools/tests/pic_buckets_test.c checks them on the host.
  *

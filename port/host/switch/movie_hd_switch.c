@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The player's HD video on the Switch (movie_hd.h), decoded by FFmpeg -- the devkitPro portlibs' own
  * switch-ffmpeg: the picture H.264 on the Tegra X1's NVDEC when the console gives it (the library's
  * nvtegra hwaccel) and in software otherwise, the sound AAC through swresample into a ring the sound

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # RAM_PRELOAD's host test (tools/tests/ram_preload_test.c): the primed bytes must be the
 # on-demand bytes bit for bit and PASS their own build, and the -DRAM_PRELOAD_SABOTAGE build
 # (the bytes primed under a name no load asks for, the budget thrown away) must be caught by it

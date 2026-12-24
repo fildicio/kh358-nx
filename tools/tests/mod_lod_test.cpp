@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // mod_lod (settings.ini) proved on the host against real mod models: roxas_b_h.mdlx (a KH2 model, the
 // coat Roxas) and an HD Keyblade's .gltf are built through the same code the Switch runs at load
 // (model_load.cpp's finish_load -> model_lod.cpp's apply_mod_lod) with the setting off, 75 and 50,

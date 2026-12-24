@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_preload's proof, on the host against the staged Twilight Town (its .kbc beside every PNG:
 // scripts/stage-switch-mods.py): the world's archive served as the game reads it (the mod's own
 // files/mi/wd/wd_tt), parsed by the real names.cpp; the real preload driven through its own entry

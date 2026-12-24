@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gl2d_state.c — the shadow (docs/SWITCHGL_MIGRATION.md, Step 0). Every entry point updates
  * the shadow first, then calls the emitter hook for what changed since the last emission
  * (jak's diff-to-emit). With no emitter, only the shadow moves: host-testable, no GPU. */

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* occl_probe (settings.ini, default off): would occlusion culling of the HD models pay? Plain C, no deko3d, so the
  * host test (tools/tests/occl_probe_test.c) runs the very code the Switch build does.
  *

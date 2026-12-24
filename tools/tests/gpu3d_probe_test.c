@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu3d_probe proved on the host (port/host/switch/gpu3d_probe.c, the file the Switch builds -- no deko3d):
  *
  * 1. the groups: a mod's opaque static mesh is a room, a skinned draw skin, the game's opaque polygons DS,

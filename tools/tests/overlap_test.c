@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_overlap's proof (port/host/switch/overlap_switch.c): with the next frame's HD sync and submits run while the
  * last picture still draws, nothing the picture reads is written before it ends -- so the pixels are the ones the
  * serial order (wait the picture, then sync and submit) makes -- and the CPU waits only when it must.

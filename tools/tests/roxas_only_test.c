@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* mem_roxas_only's decision (port/host/switch/roxas_only.h): in the memories (mem_onescreen engaged,
  * engine A alternating) Sora's VBlanks are never captured, never more than max_run in a row, and
  * Roxas's are dropped only when late; anywhere else frame_skip's answer stands byte for byte.

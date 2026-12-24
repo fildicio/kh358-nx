@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hw_compress: which render targets get DkImageFlags_HwCompression (pure logic, no deko3d: the bits are
  * passed in, tools/tests/hw_compress_test.c checks it on the host).
  * deko3d rule: a compressed image must not be touched by image load/store (compute imageLoad/imageStore)

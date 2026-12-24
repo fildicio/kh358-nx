@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # native3d_lean: native3d_deko3d.c's own state_for (cut from the file, with deko3d's header) gives a KEY_SOLID draw's targets; a
 # software blender runs random lists of solid and translucent pixels through the old states and the lean ones, and
 # native3d_pack.hlsl's arithmetic must give the same picture. The sabotages must FAIL.

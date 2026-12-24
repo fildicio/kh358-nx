@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hd_load_late's host test (tools/tests/textures_late_test.c), plain and under the thread and address sanitizers; the
 # build with the setting off must FAIL.   tools/tests/textures_late_test.sh
 set -u

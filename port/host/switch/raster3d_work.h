@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* raster3d's resumed dispatch (seq_tiles): the 8x8 thread groups that cover every tile with work.
  *
  * Only the box of tiles with work is dispatched: raster3d.comp.glsl draws each thread at its

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* frame_gen (settings.ini, off by default; built only with KHDAYS_FRAME_GEN): one frame generated
  * between two real ones by the vendored lsfg-deko3d flow (third_party/lsfg-deko3d, GPL; VENDOR.md).
  *

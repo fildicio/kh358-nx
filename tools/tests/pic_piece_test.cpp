@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_piece_lean (settings.ini): an animated picture's tile that a piece reaches and that holds no shape, or one plain
  * shape, is drawn by port/switch/shaders/onescreen_piece.comp instead of the generated shader. This test runs the
  * piece pass's ground on the host, with the shader's own text:

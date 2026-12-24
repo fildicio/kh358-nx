@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Rewrites a SPIR-V module's integer divisions so that uam (deko3d's compiler) keeps them exact.
 
 The Switch's GPU has no integer divide: uam lowers a division by a variable, and a remainder by

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* picture_fast (settings.ini): the tiles of the one-screen picture a shape or a piece can reach, and the class
  * "ground only" -- plain C so tools/tests/picture_fast_test.c checks it on the host.
  *

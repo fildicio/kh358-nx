@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # mem_onescreen's host tests (MEMONESC): the story's memories (the 3D on both screens, the DS's
 # capture/swap) with the secondary screen dropped.
 #  (1) tools/tests/mem_onescreen_test.c built with the real port/ui/situation.c, situation_decide.c and

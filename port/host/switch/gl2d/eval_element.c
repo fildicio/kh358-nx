@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_element.c — see eval_element.h. kd_element_texel's own algebra over the record
  * (the float box test, the u/v mapping, the picture early-out, the direct and indexed
  * forms), then kd_element_layer's fold (the through-weighted accumulation of the direct

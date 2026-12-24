@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_element — the offline model of the element program's fragment + the fold (Step 3's
  * gates). The fold that places the elements in the DS's composition -- kd_element_layer's
  * through-weighted accumulation over the layer's own colour, kd_element_sprites' slot rule

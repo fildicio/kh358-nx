@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # PARTIALFIX's grep-check: the ab lesson's proofs for the three bisect settings (no build
 # needed, only grep and awk).
 #  1. each gpu2d_partial_* = ab must advance: its `== 2` sits in the ++lever_turn gate in

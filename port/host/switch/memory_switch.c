@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The DS's ARM9 address space in the game's memory window (window.h), on the Switch: one flat
  * mapping, every region at the window's start plus its DS address, instead of the PC's 64 KB
  * VirtualAlloc placeholders. The Switch has no partial commits and no userland page faults to

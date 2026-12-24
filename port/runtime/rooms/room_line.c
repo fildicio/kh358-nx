@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A room entered while a message is still on the screen (room_line.h). */
 #include "room_line.h"
 

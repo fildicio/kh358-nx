@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hitch_io (host/switch settings.ini): the save's file writes taken off the game's thread.
  *
  * The game's save is the in-memory backup (arm7.c); the SD card's file is its copy. Written at the

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # reuse_verdict's host test (tools/tests/reuse_verdict_test.c): engine_same's decision must PASS its own
 # build, and the -DREUSE_VERDICT_SABOTAGE build (the early returns removed, the tail left as it was: a
 # page-only change reads "reused whole", a stale 2D picture) must be caught by it -- FAIL, exit 1.

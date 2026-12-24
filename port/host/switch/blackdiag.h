@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* blackdiag (15 Dec, the Darkside / Heartless cutscenes drawn black): what the 3D list is when a picture goes black.
  * The two logs (run83, run84) both showed one signature in cutdiag: the list held ONLY the mods' polygons (3860 of
  * the arena's world + 12 skinned) and none of the game's own (DS 0, shadows 0, first-vertex colour 0): the game

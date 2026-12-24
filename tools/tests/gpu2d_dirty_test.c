@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_dirty's rectangle (port/host/switch/gpu2d_dirty.c, gpu2d_dirty.h): the dots a compose must
  * write again when only some elements' HD pictures changed. Checked here against the place test
  * itself (kd_element_texel: dot x shows it when x + 1 > ex and x < ex + ew): every changed element's

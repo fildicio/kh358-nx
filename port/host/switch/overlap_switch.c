@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_overlap's rule: what the picture in flight reads, and the waits before writing it (overlap_switch.h). */
 #include "overlap_switch.h"
 

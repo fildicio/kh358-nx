@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The present on the Switch (host/render's place, on deko3d): both DS screens, fully composed by
  * the game's thread (runtime/display/display.c's reference draw), drawn as two textured quads at
  * the display's resolution -- 720p handheld, 1080p docked, whichever the console's window gives

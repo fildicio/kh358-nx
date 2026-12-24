@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* frameskip's decisions on the host (frameskip.h): the off lever keeps the old behaviour (only a
  * late step's picture merges), on drops the picture while the frame before is still in flight,
  * frame_skip_max caps the drops so the screen always updates, ab turns every 300 frames, and the

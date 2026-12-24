@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # clear_skip's host test (tools/tests/clear_skip_test.c): the decision must PASS its own build,
 # and the -DKH_CS_SABOTAGE build (a draw that does not disarm: a repeat clear over drawn pixels
 # passes) must be caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

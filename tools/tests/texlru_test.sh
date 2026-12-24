@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # texlru_test: hd_tex_ram_mb's cap/LRU logic and reload-after-evict (plain must PASS, the sabotage must FAIL), and the
 # wiring: the setting in all four places of profile_switch.c, the cap set and the texels read under the lock.
 #     tools/tests/texlru_test.sh

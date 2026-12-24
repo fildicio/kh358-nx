@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # mods_index_test.cpp, and rom.cpp still using it.
 set -eu
 root=$(cd "$(dirname "$0")/../.." && pwd); mkdir -p "$root/build/tests"

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // cull_frustum (settings.ini) proved on the host against real room models: each mesh is built through the
 // code the Switch runs at load (model_load.cpp's load -> box_meshes), its cells made by build_cells (what
 // box_meshes does with the flag on), then looked at from random cameras under a room transform, and the

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // gpu_skin_chunks (settings.ini) proved on the host against real room models: each mesh is built through
 // the code the Switch runs at load (model_load.cpp's load -> box_meshes, which makes Mesh::chunks), then
 // looked at from random cameras, and models.cpp's mark_chunks is checked against the exact per-vertex

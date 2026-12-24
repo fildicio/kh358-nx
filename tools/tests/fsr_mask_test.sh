@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # fsr_mask's host tests (FSRMASK):
 #  (1) tools/tests/fsr_mask_test.c: the CPU model -- the picture pass's mark (gfx/onescreen.h with KO_MARK3D)
 #      on a picture with a 3D region and a 2D HUD region, and the present's masked grow: EASU + the light

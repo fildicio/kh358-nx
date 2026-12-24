@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The 3D textures' stale-replacement bug (runtime/mods/textures.c): a polygon's texture is looked up once
  * per (VRAM slot, palette) and re-resolved only after the slot's bank changes (khdays_textures_shown). A
  * re-resolution updates the Seen entry in place (nseen unchanged), so the answer memo khdays_textures_mark

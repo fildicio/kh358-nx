@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D (gpu2d_raster, settings.ini off|on|ab): the 2D's DS text BG layers drawn as GPU quads -- one
  * full-screen textured quad a layer, the map/chars tile lookup in the fragment (raster2d.frag.glsl) --
  * instead of the compute compose's per-dot walk of them, so a FULL 2D redraw is cheap and no skip logic

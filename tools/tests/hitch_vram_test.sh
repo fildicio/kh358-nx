@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hitch_vram's host test (tools/tests/hitch_vram_test.c): runtime/core/vram.c as it was before the lever
 # (the base commit's file) and as it is now (hitch_vram on) run the same random VRAMCNT + game-write
 # sequences; every window byte, store byte, page table and dirty bit must match after each step (PASS).

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hd_pool_smart's tests: (1) the rule (hd_pool_test.c; both sabotages must FAIL), (2) the wiring (the setting
 # appended after raster2d in the struct, initializer, parse, ini template, settings log; hd_deko3d.c uses the
 # rule and places the drawn pictures first; the log line; nothing else of the picture touched).

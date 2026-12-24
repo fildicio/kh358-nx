@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* cpu_split_test's stubs: what core/split.c calls outside itself (switch_sys's pin/raise, waits.h's
  * spans, compose2d_deko3d.c's cpu_trim turn, host/switch's log_present) -- each recorded, none real. */
 #include <stdarg.h>

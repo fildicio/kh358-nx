@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_bench (settings.ini): every test in one run. Each test is a row of bench_switch.c's steps; it runs as pairs of
  * slices, a slice SLICE frames with the test's switches, one with its base's ("old" unless said), so the two show the
  * same scene; a pair whose scene counts (BENCH_* markers) differ is left out. The log gets a line a step and a table

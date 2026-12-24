@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* instance.h on the Switch: one player, one copy, its folder the package's. The PC's further
  * copies (a second player with its own save and settings) have no folder structure here, and
  * the multiplayer the names serve is not on the Switch yet (net_stub.c). */

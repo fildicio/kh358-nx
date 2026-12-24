@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # alpha_kind.h: the same answer as the texel by texel look; the sabotages must FAIL.   tools/tests/alpha_kind_test.sh [.kbc ...]
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)

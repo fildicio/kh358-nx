@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # PICRASTER's host test (tools/tests/pic_raster_test.c): the quad path's CPU model must PASS against
 # port/gfx/onescreen.h's walk, and the -DPIC_RASTER_SABOTAGE build (onescreen_raster.h's two hooks:
 # the records forwards instead of backwards, an invisible texel drawn instead of the discard) must be

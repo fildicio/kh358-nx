@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #pragma once
 /* The Switch's mods' index kept between starts (rom.cpp's walk_mods): listing every mod folder on the SD took 14 s with
  * the card to itself and 26 s against the first world's own reads (22 Dec: 4330 folders, 34431 names), for names that

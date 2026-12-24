@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # tools/tests/text_rows_test.c: build_hd's pictures against commit a0e65b95's: every channel within one level (the icons'
 # smoothing adds in another order), and all but a few in a million the same; the sabotage must FAIL.
 set -u

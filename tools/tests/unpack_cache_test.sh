@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # unpack_cache's host test (tools/tests/unpack_cache_test.c): the decoder and its cache wrapper are cut out of
 # port/hal/sdk_mi.c as they are (from the MI_ReadUncompLZ8 comment to the end of the file) and built with the real
 # port/runtime/core/unpack_cache.c; random and crafted LZ10/LZ11 streams through the reference decoder alone and through

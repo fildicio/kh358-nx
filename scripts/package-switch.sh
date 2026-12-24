@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Package the Switch NRO for the SD card (jak-project-nx's layout):
 #   sdmc:/switch/khdays/khdays.nro
 # The player's own game data goes in the same folder as on the PC:

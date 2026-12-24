@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_raster (port/gfx/onescreen_raster.h, settings.ini pic_raster): the quad path's bit-exactness host
  * test (PLAN step 2, the GHOST lesson). The picture pass's per-texel walk (port/gfx/onescreen.h's
  * ko_pixel_at) against the quad path's CPU model (onescreen_raster.h's ko_raster_pixel_at) on scripted and

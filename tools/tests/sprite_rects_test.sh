@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # SPRITES2D's host test: plain build PASS, -DSPRITE_RECTS_SABOTAGE (old boxes dropped) must FAIL, and the
 # ab-lever wiring greps (gate, ab line, trigger mask).
 set -u

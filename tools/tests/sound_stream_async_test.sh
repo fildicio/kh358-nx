@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # sound_stream_async_test.c: a stream file that stalls 40 ms on some reads must not lengthen the sound thread's
 # khdays_streams_sample beyond ~2 ms (the feeder's thread takes the reads); the -DSABOTAGE build (streams on demand
 # in the sound thread, as before) must FAIL. Also checks sound_bridge.c has the feeder thread started and no

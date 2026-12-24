@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* blackdiag.h: the 15 Dec black signature (a list of only the mods' polygons, or a dark game's list) opens one
  * episode after BLACKDIAG_ENTER pictures, repeats at most BLACKDIAG_REPEATS times, ends once, and is capped for
  * the run; a normal list never speaks; the entry line's "before the black" is the last good picture's.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* room_line.c with the game's functions stood in for: a room under a message opens at once and its line follows once. */
 #include <stdio.h>
 

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # raster3d.comp's boxes (port/host/switch/raster3d_work.h): the test passes, plain and under the sanitizers, and
 # both sabotages (a box a column short; a box a row too tall) are caught.
 set -u

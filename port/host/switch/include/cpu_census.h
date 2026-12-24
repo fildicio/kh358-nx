@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #ifndef KHDAYS_CPU_CENSUS_H
 #define KHDAYS_CPU_CENSUS_H
 #include <stdint.h>

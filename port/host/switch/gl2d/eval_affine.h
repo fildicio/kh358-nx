@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_affine — the offline model of the affine program's fragment shader (Step 1's
  * half-step: the affine, affine-ext, bitmap-256, bitmap-direct and large-bitmap layers,
  * kd_affine's own paths). As eval_text: it reads ONLY what the renderer bound, so a gate

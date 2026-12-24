@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Turns the PC's compute shaders (and the native 3D's vertex and fragment stages)
 into GLSL that uam (deko3d's compiler) builds for the Switch.
 

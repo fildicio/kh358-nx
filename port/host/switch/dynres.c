@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dyn_res's controller and its size and mapping sums (dynres.h). */
 #include "dynres.h"
 

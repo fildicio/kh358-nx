@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* mods_index.h: what is written is read back; a file cut short anywhere, of other mods, of another version or with a
  * line changed is refused (the card is then listed as before). c++ -std=c++20 -I. tools/tests/mods_index_test.cpp */
 #include "../../port/runtime/core/mods_index.h"

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # The see-through triangles' empty solid draw: the test passes; leaving out a mixed triangle's too is caught.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)

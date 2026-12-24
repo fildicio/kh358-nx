@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* reloadq: the queue of replacement ids whose freed CPU texels (hd_tex_ram_mb) the reload worker reads again.
  * Pure bookkeeping, no locks and no thread (textures.c holds its queue lock around every call): a bounded ring,
  * deduped by id (an id queued or being reloaded is not queued twice), and per id the frame it was first asked for,

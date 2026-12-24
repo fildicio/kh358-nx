@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // hitch_text: the KH2 HUD art the portraits and the reticles load (their first use read the SD card on
 // the game thread) is decoded ahead on one background thread; their load_sequence_asset calls then take
 // it (kh2_sequence_asset.cpp's cache), and still read synchronously whatever was not ready.

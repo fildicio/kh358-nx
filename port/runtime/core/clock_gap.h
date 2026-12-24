@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The DS's clock against a console that was put to sleep (fix-standby): the counter goes on while
  * the whole process is suspended, so the first reading after the wake is minutes ahead of the
  * last one -- and the game's VBlanks (events.c catches up one by one, thousands of them, ~4 ms

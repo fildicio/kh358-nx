@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2DPROBE (STUDY-2D-RASTER's step 1): the slim tile shader's GPU micro-benchmark --
  * the measurement of what the single-target raster design proposes to draw: once every 300
  * compose frames, about 2M fragments of instanced 8x8 tile quads (the map entry decoded in the

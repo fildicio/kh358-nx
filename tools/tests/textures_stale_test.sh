@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # textures_stale's host test (tools/tests/textures_stale_test.c): a mod texture must not stay attached to a
 # VRAM slot after the game overwrites it -- shown() re-resolves the slot in place (nseen unchanged) and mark()'s
 # answer memo must drop its stale answers then. The -DTEXTURES_STALE_SABOTAGE build (the memo kept across a

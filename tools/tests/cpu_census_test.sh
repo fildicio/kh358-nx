@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # CPU2's host test (tools/tests/cpu_census_test.c): the census math must PASS its own build,
 # and the -DCPU_CENSUS_SABOTAGE build (the frame count + 1, the frame 33.0 ms: every per-frame
 # number in the census would be wrong) must be caught by it -- FAIL, exit 1.

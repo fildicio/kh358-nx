@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gl2d_switch — the gl2d backend's deko3d emitter and frame driver (docs/SWITCHGL_MIGRATION.md, Step 5's
  * wiring): what turns the shadow's frame into deko3d commands, recorded into the compose's OWN command
  * buffer mid-list (the same queue, so the ordering with the 3D and the present stands).

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The game's own sounds as plain PCM, read straight from the sound archive (snd/sound_data.sdat) or a mod's
 // menu_sounds/*.wav: the settings menu's volume samples and the menus' cues (settings_sample.cpp plays them on
 // SDL streams, the Switch's menu_cue_switch.cpp mixes them into its sound thread). No SDL: both builds share it.

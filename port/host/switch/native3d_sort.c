@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* native3d_sort.h's helpers (the header says what each is). Plain C, no deko3d: the host's
  * tools/tests/native3d_sort_test.c compiles this file too, so the sort it proves is the sort the
  * Switch runs. */

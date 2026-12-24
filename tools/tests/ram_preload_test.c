@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RAM_PRELOAD's host test (ram_preload_test.sh): the primed bytes must be the on-demand bytes
  * bit for bit, a load inside the primed head must stop touching the source (the primed RAM is
  * what answers), a load past the head (and past the cap) must fall back to on-demand reads with

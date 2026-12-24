@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_2d_dirty with hd_2d_reuse (compose2d_deko3d.c's wiring, khdays_dirty2d_step's plan): a CPU model of
  * one engine's `pre` (each DS dot's verdict, 3D bits, kept bit and first place's colour) and `out` (its
  * scale x scale places) through the compose's passes as the Switch dispatches them:

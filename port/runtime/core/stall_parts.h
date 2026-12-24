@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* STALLPARTS (13 Dec): what the game's thread spent its long runs without a wait on (a room's load): the
  * pieces timed where they run, summed until the next wait; a stall's log line names each piece's ms. Plain
  * types: the host's files include it too. */

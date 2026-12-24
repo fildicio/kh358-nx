@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2DPROBE's host tests (STUDY-2D-RASTER's steps 0 and 1), the census half:
  * khdays_raster2d_census (port/host/switch/raster2d.c) on synthetic DS register states. Each
  * counter must fire for its own feature and NOTHING ELSE -- one feature added to a clean base

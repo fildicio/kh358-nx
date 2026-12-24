@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* devices.h on the Switch: the pad is the only device, its buttons reach the game through the
  * host snapshot (window_switch.c), and no PC bindings exist here. But the ported screens read
  * the profile the way the PC's window.c does (movie_pause's and modern_pause's language,

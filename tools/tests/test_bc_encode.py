@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """tests scripts/bc_encode.py (the .kbc writer stage-switch-mods.py runs): the same input always
 gives the same blocks, the pure Python encoder and the numpy one agree block for block, and what the
 blocks decode back to matches the PNG (PSNR > 38 dB for opaque textures, the bar the HD textures set;

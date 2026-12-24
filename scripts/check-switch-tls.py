@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """The Switch build's thread-local codegen check.
 
 scripts/build-switch.sh runs this on the linked ELF inside the devkitA64 image, after the build and

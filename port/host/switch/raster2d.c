@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D's step-1 gate (raster2d.h): which of engine B's text BG layers draw as quads this frame.
  * PLAN2's correction applied: the replaced tiles are IN (the fragment samples the HD sheet exactly
  * as compose.h's kd_hd), so hd is no longer a refusal and its census count stays 0 as the proof;

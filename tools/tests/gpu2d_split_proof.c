@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_split's offline proof (Phase 2 step 4): the merged elements' fold (compose.h's
  * KD_GPU2D_SPLIT) composes every placed output pixel bit-identically to today's five walks.
  *

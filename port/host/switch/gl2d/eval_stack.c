@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_stack.c — see eval_stack.h. The assembly is compose.h's own code, instantiated
  * against the emitted stack state (KD_DESC the bound desc words, KD_3D the bound 3D image
  * through the compose's read-once, KD_VRAM16 the bound bank); the per-thing samples come

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D's GPU side (raster2d_draw.h): one engine frame drawn into the picture's image as instanced tile quads. */
 #ifndef KHDAYS_RASTER2D_DEKO3D_H
 #define KHDAYS_RASTER2D_DEKO3D_H

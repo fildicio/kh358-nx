@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // kh2-plain-room <map file> <pictures folder> <settings> <out.gltf>: a KINGDOM HEARTS II map of the player's own copy
 // made into a room's model, its shapes and pictures alone (khdays/assets/kh2_plain.h), its pictures beside it as PNG.
 // `<pictures folder>` holds the map's remastered pictures (-N.dds). Nothing is written when an effect is left in it.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* khdays_textures_mend (runtime/mods/textures.c): a compressed picture written over in memory is the file's again before
  * it is uploaded, a whole one is left as it is, and a file gone since leaves what there is. */
 #define _GNU_SOURCE

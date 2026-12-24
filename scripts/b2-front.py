@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Read the front desc words (KD_ELEMENTS etc.) from the B2 desc dumps."""
 import struct, sys
 

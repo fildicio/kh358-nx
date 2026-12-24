@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # tools/tests/font_fast_test.cpp: the letters' painting against commit a0e65b95's; the sabotage must FAIL.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd); out="$root/build/tests/font_fast"; mkdir -p "$out"

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The sequence programs' partial redraws' memory (seq_memo.c), pure C so both the worker's 2D and
  * its 3D pictures use it and tools/tests/seq_memo_test.sh can drive it on the host: each output's
  * last drawing, its program and its inputs' versions. A texel depends only on the quads whose box

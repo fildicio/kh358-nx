@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # gpu2d_empty's offline proof (gpu2d_empty_proof.c): every captured frame, both engines, the capture and
 # synthetic trials, composed with and without compose.h's KD_EMPTY_MAP -- the pixels the pixels pass writes
 # must be byte-identical. Then both sabotages must make it FAIL.

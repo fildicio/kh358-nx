@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* native3d_solid_test.sh */
 #include <deko3d.h>
 #include <math.h>

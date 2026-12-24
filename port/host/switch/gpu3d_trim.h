@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu3d_trim (CUT3D): the exact-equality guard behind the gpu3d_trim lever. A frame whose 3D
  * inputs (or picture inputs) are byte for byte the kept frame's would draw (or make) the same
  * pixels again, so its pass is skipped and the last pixels kept. Every byte the passes read is in

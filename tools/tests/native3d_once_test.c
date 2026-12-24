@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_3d_once_skin's gate (port/host/switch/native3d_once.h) proved on the host against the port's own pixel
  * algebra -- no deko3d, no game data, no GPU. The model plays, per pixel, exactly what the draws compute:
  *

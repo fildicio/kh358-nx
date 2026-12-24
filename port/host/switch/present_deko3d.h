@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The present on the Switch, on deko3d: the interface window_switch.c drives. One thread only. */
 #ifndef KHDAYS_PRESENT_DEKO3D_H
 #define KHDAYS_PRESENT_DEKO3D_H

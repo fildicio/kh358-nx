@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The see-through triangles' kinds (gfx/g3d.h khdays_g3d_translucent_kind) and the draw they leave out
  * (native3d_once.h khdays_native3d_faint_skin), against the shader's own step: a pixel's alpha is
  * (int)(31 x its corners' alpha there + 0.5) (g3d_polygon.hlsli polygon_alpha), its opaque draw takes 31 alone and a

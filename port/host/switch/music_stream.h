@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The theater's music's streams on the Switch (music_stream.c): the SDL audio streams
  * theater_music.c plays its tracks on (the SDL3 shim's own, SDL3/SDL.h), over the sound thread's
  * mix. Each stream's feed callback decodes its track on a thread of its own into a ring, made

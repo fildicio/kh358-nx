@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* GCC standing in for MSVC's __declspec: the three forms the port's portable sources and the
  * decompilation's rewritten sources use (checked over both). Force-included by the Switch build
  * (port/switch/CMakeLists.txt), so MSVC's own builds never see it.

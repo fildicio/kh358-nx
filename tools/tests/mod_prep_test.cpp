@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // mod_prep's proof: every .gltf of a mods tree and its tools/mod_prep copy, both imported by the port's own loader
 // (assets/src/gltf.cpp's import_gltf, with room_preload's deferred PNGs), must draw the same triangles: per mesh the
 // multiset of triangles, each corner's position, normal, texture coordinates (texels, so through the texture's

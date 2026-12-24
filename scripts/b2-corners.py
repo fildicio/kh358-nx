@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """B2 echo readout: the four 16x16 corner squares of every kept out BMP (both orientations).
 
 Square s (0..3, left to right) = the compose's own bands.Load at slot s's head-rect centre,

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* movie_hd.h without an HD video backend: the Switch plays the game's own movies (MobiClip,
  * khdays-mobiclip), as the PC does with [video] movies = ds. Every open fails, and movie_hd.c
  * falls back to the DS's own pictures on its own -- the flag khdays_host_graphics_flags asks

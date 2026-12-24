@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu_skin_needed: when a skinned triangle can be drawn at all (skin_lean.comp.glsl's rule, mirrored here for
  * skin_deko3d.c's validate and tools/tests/skin_needed_test.c). A triangle whose three corners are in front of
  * the camera (w > 0) and all past the same side of the drawn view (x < -kx*w, x > kx*w, y < -ky*w or

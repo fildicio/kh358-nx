@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # hd_3d_once_skin's gate (port/host/switch/native3d_once.h): the host test passes, and each sabotage
 # (trust all, in-between-alpha texture drawn once, translucent mesh drawn once) is caught.
 #     tools/tests/native3d_once_test.sh

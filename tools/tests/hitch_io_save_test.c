@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* HITCH_IO's save queue (port/runtime/core/savequeue.c), on the host: random sequences of commits of
  * three paths, each with a growing sequence number, written by the real writer thread through a slow
  * mock of khdays_host_write_file_atomic. Checked: a path's file is never written with an older number

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # DECODE_AHEAD's grep-check: the ab lesson's proofs (no build needed, only grep and awk).
 #  1. decode_ahead = ab must advance: its `== 2` sits in the ++lever_turn gate in
 #     compose2d_deko3d.c (outside it the lever would stay on one mode forever -- the lesson

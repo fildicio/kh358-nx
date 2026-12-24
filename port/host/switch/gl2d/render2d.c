@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* render2d.c — see render2d.h. The frame's layers as gl2d draws: the renderer's own
  * encoding of the DS's registers into textures and one uniform page a quad, the lookup
  * itself in the fragment (eval_text.c / eval_affine.c model them offline; the .dksh pair

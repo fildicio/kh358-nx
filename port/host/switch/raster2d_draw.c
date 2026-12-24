@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* RASTER2D: the single-target 2D raster's gate and draw list (raster2d_draw.h). Plain C, no GPU: the Switch's
  * compose2d_deko3d.c builds an engine's quads with it, and tools/tests/raster2d_test.c rasterizes the same list on
  * the CPU (khdays_r2d_shade, the fragment's twin) against compose_host.c's kd_pixel to prove the picture. */

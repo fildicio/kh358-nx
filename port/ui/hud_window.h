@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* cpu_trim's HUD cut (settings.ini's cpu_trim, CPU_TRIM): what hud_probe may skip comparing when
  * it holds a part's replay. A piece's emit reads only the window of map entries the layer's scroll
  * puts under it -- hud.c's place(), shown() and cell() call khdays_bg_map_entry for

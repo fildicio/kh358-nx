@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* mem_onescreen's host test (MEMONESC): the story's memories (the 3D on both screens, the DS's
  * capture/swap of the two fights) with the secondary screen dropped. tools/tests/mem_onescreen_test.sh
  * builds this with port/ui/situation.c, situation_decide.c and composition.c, then the sabotages that

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gl2d_switch.c — see gl2d_switch.h. The emitter's model is DEFERRED: the hooks only record (the
  * shadow's state holds the bindings, bind_program copies its page out), and frame_end replays the
  * frame into the compose's command buffer in the order the hardware wants:

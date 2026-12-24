@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # picture_fast's host tests: (1) pic_tilebox.h's tile boxes / ground-only class over random layouts
 # (tools/tests/picture_fast_test.c; the -DPIC_TILEBOX_SABOTAGE build must FAIL), (2) the _na shaders are the
 # plain ones with exactly the one attribute-read line changed (regenerate with the sed below if a base shader

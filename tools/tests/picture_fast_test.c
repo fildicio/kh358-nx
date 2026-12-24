@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* picture_fast's host test: pic_tilebox.h's tile boxes and "ground only" class (the one truth
  * onescreen_deko3d.c's bin_tiles and split_tiles use). Over random shape and piece layouts it checks that
  * no tile any shape or piece reaches -- a texel centre inside the shape's destination rectangle (any column

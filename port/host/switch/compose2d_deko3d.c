@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The two engines' 2D on the Switch's GPU (Phase 3, step 2): the PC's own compose2d.hlsl (made GLSL for
  * uam by scripts/gen-switch-compute.py) composes each engine's screen in the split form the one-screen
  * pass reads (compose_cpu.c's khdays_gfx_compose_cpu_split: K in bits 0-23, 1 + F x 254 in 24-31), the

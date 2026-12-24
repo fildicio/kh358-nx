@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # sound_stream_late_test.c; the channel that lets its stream go at the first miss (as before 21 Dec) must FAIL.
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)

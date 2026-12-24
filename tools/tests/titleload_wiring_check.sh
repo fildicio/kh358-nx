@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # TITLELOAD's grep-check: the wiring the host test cannot execute (present_deko3d.cpp is the
 # Switch's present, never built here), proven by grep alone.  tools/tests/titleload_wiring_check.sh
 #  1. khdays_present_frame_side runs the overlay pass over the two screens' present behind the

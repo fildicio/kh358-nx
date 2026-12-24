@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* FULL_EVERY (gpu2d_full_every) proof: khdays_dirty2d_step's true whole compose comes exactly
  * khdays_dirty2d_full_every composes apart in a kept-pixel run -- the interval that bounds how long
  * a wrongly kept pixel can stand. The default (8) must match KHDAYS_DIRTY2D_FULL_EVERY's behaviour,

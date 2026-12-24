@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* pic_raster's quad records (settings.ini pic_raster, docs/ai-tasks/pic-raster-design.md): the picture pass
  * drawn as rasterised quads -- record 0's quad is the ground over the whole picture, each later record one
  * plain shape's quad -- instead of the per-texel shape-list walk (onescreen.h's ko_pixel_at). Plain C, only

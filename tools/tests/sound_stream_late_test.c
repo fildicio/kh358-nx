@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A music stream whose reader is late (21 Dec, 1221q: the title's music). The channel must play its own ring's samples
  * until the reader is there, and then the stream's: one miss used to let the stream go until the song's end, so the game
  * played its old ring, filled by its own small reads of the SD (the crackle), and never the mod's file. A stream another

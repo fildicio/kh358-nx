@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # HITCH_IO's host test (tools/tests/hitch_io_save_test.c): the save queue's ordering, coalescing and flush
 # (plain build: PASS); the -DSAVEQUEUE_SABOTAGE build (a newer write put before an older) must be caught
 # (FAIL, exit 1). The grep checks prove the ab-lever lesson's wiring for hitch_io == 2. Needs only cc.

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* SPRITES2D (gpu2d_sprites): the DS dots a sprites-only change can touch, as pure C.
  *
  * Between two composes of one engine, when every description word outside the 128 sprites' own words

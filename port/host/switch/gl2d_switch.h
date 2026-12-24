@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gl2d_switch — the Switch side of the gl2d backend: what compose2d_deko3d.c calls to compose one
  * engine's 2D by the raster path (docs/SWITCHGL_MIGRATION.md, Step 5's wiring, the lever hd_2d_gl).
  * deko3d types live here and in gl2d_switch.c only -- never in a gl2d/ header. */

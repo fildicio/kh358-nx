@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dyn_res_fsr = sharp proved on the host (port/host/switch/dynres.c's khdays_dynres_sharp, the same sums as
  * port/switch/shaders/native3d_pack_dyn_sharp.comp.glsl -- no deko3d, no GPU):
  *

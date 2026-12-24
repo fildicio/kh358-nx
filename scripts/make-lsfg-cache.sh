@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Builds and runs the lsfg cache maker (third_party/lsfg-deko3d/tools/make_lsfg_cache.cpp,
 # GPL-3.0-or-later, kept in that tree): Lossless.dll -> the compiled shader cache frame_gen loads
 # (Cache/manifest.bin + NN.dksh, frame_gen_switch.h). The compiler stack (uam, g++) is the

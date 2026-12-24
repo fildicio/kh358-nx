@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_load_late (runtime/mods/textures.c): a mod's texture shown for the first time is read by a worker. The real
  * shown()/mark() over the stale test's faked world, the file's read held at a gate:
  *   the list never waits for the read, and draws the game's own (-1) until it is done, then the replacement;

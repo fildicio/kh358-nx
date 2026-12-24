@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Normalize prepare.py's generated tree for the GCC family (the Switch build).
 
 MSVC lets a cast stand on the left of an assignment (C4213); the C standard -- and GCC, as an

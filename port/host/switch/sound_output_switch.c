@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The sound output on the Switch (sound_output.h): the sound thread runs the sound bridge up to
  * the DS clock every millisecond (as the PC's does), and what it makes goes to the audio output
  * service (audout: PCM16 stereo at 48000). The DS's mixer makes 32728 Hz, so a linear resample

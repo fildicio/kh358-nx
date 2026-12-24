@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The switch between execution contexts on the Switch (context_switch.c): the registers the
 // aarch64 PCS keeps across a call -- x19-x28, x29 (fp), x30 (lr), sp, and d8-d15 -- on the
 // context's own stack, the stack pointer kept in the context. There is no per-thread stack

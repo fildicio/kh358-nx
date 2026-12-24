@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The two engines' 2D on the Switch's GPU (compose2d_deko3d.c): compose2d.hlsl through deko3d, in
  * place of compose_cpu.c's khdays_gfx_compose_cpu_split for the one-screen pass's sources. */
 #ifndef KHDAYS_COMPOSE2D_DEKO3D_H

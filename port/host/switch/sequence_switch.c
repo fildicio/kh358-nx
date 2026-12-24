@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The KH2 HUD's native sequence images on the CPU: port/shaders/kh2_sequence.hlsl and
  * kh2_sequence_sample.hlsli line for line, each texel of an output picture from the program's ordered quads
  * (affine, source-alpha/add/subtract), its text face and the radar's mask. The PC draws them on its GPU

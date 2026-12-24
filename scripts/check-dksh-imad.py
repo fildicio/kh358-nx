@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """An integer multiply-add (IMAD) or multiply (IMUL) takes a varying time on Maxwell: the instruction must raise a write barrier (its result)
 that a reader waits for. uam leaves the one it makes for a non-constant integer division without any (21 Dec: raster2d.comp's pixel places).
     scripts/check-dksh-imad.py <dir or .dksh ...>      lists the shaders with such an instruction; exit 1 when a file of MUST_BE_CLEAN has one"""

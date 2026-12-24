@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # thread_prio's host test (tools/tests/thread_prio_test.c): the decision must PASS its own build,
 # and the -DKH_PRIO_SABOTAGE build (the helpers raised to the render priority: a helper that
 # outranks the present) must be caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

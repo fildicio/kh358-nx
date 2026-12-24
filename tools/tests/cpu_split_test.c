@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* core/split.c's cpu_trim cut on the host: the yield-spin the caller waits on a helper with becomes
  * a condvar wait behind cpu_trim -- same pieces, same results, only how the caller sleeps until the
  * helper's chunk. The test builds split.c for real (-DKHDAYS_SWITCH) with tools/tests/

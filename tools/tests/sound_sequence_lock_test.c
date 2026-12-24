@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* A new sequence's file lookup (sound_mods.c entry_find: a directory read on the SD, ~80 ms) must run on the
  * game's thread OUTSIDE the bridge's lock: the sound thread's advance (every ms, same lock) then never waits more
  * than ~2 ms. -DLOCK_SABOTAGE runs the lookup inside the lock (as 1221b did: the music stopped) and must FAIL. */

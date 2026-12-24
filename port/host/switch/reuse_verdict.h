@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* reuse_verdict: engine_same's decision (compose2d_deko3d.c) as pure C -- the tests' failed ones, in
  * the order engine_same ran them, become the verdict: not reusable if ANY test failed (the early
  * returns' behaviour, kept honest by this test), `why` the FIRST failure (the order is the returns'

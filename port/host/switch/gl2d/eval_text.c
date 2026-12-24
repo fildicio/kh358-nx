@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_text.c — see eval_text.h. The fragment's algebra written against the draw's own
  * contract (render2d.h): everything the sample needs comes in through `t', nothing is read
  * from the frame description -- a gate diff can only be this code or the renderer's. */

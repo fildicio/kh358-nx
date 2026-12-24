@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Installs the pre-push hook that runs scripts/check-no-game-data.sh on every push.
 set -euo pipefail
 root="$(git rev-parse --show-toplevel)"

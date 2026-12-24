@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # Package build-switch/khdays.elf as an installable NSP whose main.npdm grants all 4 CPU cores.
 #
 #   scripts/package-nsp.sh [path/to/khdays.elf] [out.nsp]

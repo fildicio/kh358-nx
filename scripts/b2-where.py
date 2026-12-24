@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Locate the nonzero pixels in an out BMP: bounding box + per-region counts."""
 import struct, sys
 

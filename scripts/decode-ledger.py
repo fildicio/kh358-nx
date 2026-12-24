@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Name the callers in a stderr log's "ledger:" lines (port/host/switch/alloc_ledger.c): who holds the memory.
 
 Usage: scripts/decode-ledger.py <stderr.log> <khdays.elf of the same build>

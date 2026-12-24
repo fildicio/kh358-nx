@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* compose_host — the current emulator on the host (docs/SWITCHGL_MIGRATION.md, Step 0).
  *
  * compose.h is shared C/HLSL; this instantiates it exactly as the Switch's compose2d.hlsl

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The port's overlay screens on the Switch, drawn natively on deko3d. The PC's window.c draws them
  * over the game's picture, each screen an SDL_Renderer client (camp_screen.c, overhaul_camp_screen.c,
  * save/shop/day/cine/room/select/mod_screen.c, movie_pause.cpp); here the same screens, compiled

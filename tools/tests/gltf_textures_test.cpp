@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The model-texture path, offline against a staged mod: every material of every .gltf a mod
 // model_load.cpp takes (its mesh's texture_name and its texture_frames' pictures, tagged by the
 // material's alpha treatment as add_meshes tags them) is given to the real khdays_textures_add_kbc

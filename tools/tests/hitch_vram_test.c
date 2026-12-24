@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hitch_vram (lazy VRAM) host test: runtime/core/vram.c eager (ref_, the file before the lever) and lazy (new_,
  * hitch_vram on, flipped on/off at random like the ab turns) are driven by the same random VRAMCNT writes, game
  * writes (ONLY into windows the reference has mapped) and renderer reads. After every step every byte a

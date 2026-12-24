@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_scroll (settings.ini): when an engine's only change against its last compose is the BG scroll
  * registers, the last composed image is moved by that delta (a copy engine shift) and only the newly
  * exposed edge strips are composed -- not the whole screen. Pure C, no GPU: tools/tests/gpu2d_scroll_test.c

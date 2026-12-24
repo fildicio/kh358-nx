@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # TAIL2D's gpu2d_slice grep-check (the ab lesson's proofs, no build needed -- only grep and awk).
 #  1. gpu2d_slice = ab must advance: its `== 2` sits in the ++lever_turn gate in
 #     compose2d_deko3d.c (outside it the lever would stay in one mode forever -- the lesson

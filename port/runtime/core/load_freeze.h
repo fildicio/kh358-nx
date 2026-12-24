@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* LOAD_FREEZE's read-ahead (load_freeze.c): a game load's bytes kept in the file cache's kept
  * ranges (file_cache.h) BEFORE the load asks for the rest of them, so a file the game loads
  * again and again (the UI's small archives, the fonts, a save's files) is read off the SD once

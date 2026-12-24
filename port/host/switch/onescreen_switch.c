@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The one-screen picture on the Switch (host/render/onescreen.c's and gpu_present.c's stage, run on
  * the CPU): for each frame package the window thread composes both screens from the package's own
  * records (gfx/compose_cpu.c -- the same code the PC's GPU runs as compose2d), rasterizes engine

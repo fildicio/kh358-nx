@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* cutblack2: a replacement texture that is plainly blank where the game's own texture is not is refused at
  * resolution (the polygon then draws the DS texture), whatever made the pack's file or the slot's name wrong
  * (a stale name, a palette that is a placeholder, a bad export): no texture pack can turn a lit world into solid

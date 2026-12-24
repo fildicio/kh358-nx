@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 """Block-compressed copies (BC) of a mod's model textures, for the Switch's hd_bc (switch_sys.h):
 a PNG's texels encoded BC1 (opaque) or BC3 (with alpha) with their smaller copies (gfx/mips.h's walk),
 written beside the PNG as <name>.kbc. The runtime keeps the blocks compressed in the HD buffer and the

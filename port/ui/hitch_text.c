@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 #include "hitch_text.h"
 #include <stdio.h>
 #include <stdlib.h>

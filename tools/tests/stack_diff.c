@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Step 4 of the SwitchGL migration (docs/SWITCHGL_MIGRATION.md): the DS effects as render
  * state, gated offline whole-frame. For every captured frame's every engine: render the
  * frame through the new backend (the per-thing draws of Steps 1-3 + the stack pass's

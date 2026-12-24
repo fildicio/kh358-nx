@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* arm7_fast's decisions on the host (arm7_fast.h): the off lever queues the sound command lists
  * as ever (byte for byte: no list rerouted), on runs each accepted list at once in the driver's
  * message-2 run and never reroutes the wake word 0 or the small FIFO words, ab turns every 300

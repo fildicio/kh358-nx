@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* ICONS's host test for the Switch's button icons (port/host/switch/devices_switch.c): the family
  * `button_icons` resolves to -- automatic follows the console's own pad, a Nintendo one, so the
  * prompts draw the Switch pad's icons by default, and every explicit value picks its family -- the

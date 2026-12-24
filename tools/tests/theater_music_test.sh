@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # the theater's music over an HD video (port/tests/theater_music_test.c): the cues at the video's
 # clock must PASS its own build, and the -DMUSIC_SABOTAGE build (the frame the resample keeps
 # between puts dropped: one frame short at every cut) must be caught by it -- FAIL, exit 1.

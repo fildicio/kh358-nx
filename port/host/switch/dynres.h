@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* dyn_res (settings.ini, default off): the 3D's hardware draws (native3d_deko3d.c) at fewer pixels while the GPU's
  * frame runs long, back at the full hd_scale where it is calm. Only the native draws shrink: native3d_pack_dyn
  * grows them back into raster3d's full-size targets, so the rest of the 3D (raster3d's resume, finish3d) and

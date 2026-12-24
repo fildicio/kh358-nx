@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # pic_full_fast's host tests (PICFULL):
 #  (1) tools/tests/pic_full_fast_test.c: pic_fast.h's li-class routing over every flag word (the -DPIC_FULL_FAST_SABOTAGE
 #      build must FAIL),

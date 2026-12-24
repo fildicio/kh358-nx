@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // The menus' cues on the Switch (settings_sample.h's khdays_menu_cue): the PC's settings_sample.cpp plays them on
 // SDL streams; here the same sounds (menu_cue_load.h) are resampled once to the device's 48 kHz stereo and handed
 // to the sound thread's cue voices (menu_cue_mix.h). Runs on the window's thread.

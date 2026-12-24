@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # slow2d_compare's check (no build needed): the analysis tool's parsed totals must equal
 # what plain grep/awk count in the same logs, and its sabotage mode must be caught.
 # SLOW2D_SABOTAGE=1 makes tools/analysis/slow2d_compare.py drop every 10th `2d spikes`

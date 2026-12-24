@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Step 0 of the SwitchGL migration (docs/SWITCHGL_MIGRATION.md): the offline frame-diff
  * harness, the gate every later step must pass. It loads a captured frame -- the dump
  * format compose2d_deko3d.c writes: desc (with its palettes, elements and parts), params,

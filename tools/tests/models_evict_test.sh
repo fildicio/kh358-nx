@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # models_evict's tests: (1) the rule (models_evict_test.c; both sabotages must FAIL), (2) the wiring (the setting
 # appended LAST in the struct, initializer, parse, ini template, settings log; models.cpp uses the rule, forgets
 # the GPU registrations and the pointers to the model, and logs the batch).

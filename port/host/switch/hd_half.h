@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* hd_half: a mod's tile sheet at 8 times the DS's size, kept on the card without its full-size level.
  * kd_hd_colour (gfx/compose.h) reads a sheet's smaller copy while two of its texels or more come under a pixel:
  * with the 2D at 4 times the DS's size or less, a sheet at 8 times is never read at its full size (but for a sprite

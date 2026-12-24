@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Work the game's thread splits with a helper thread (split.h). */
 #include "split.h"
 #include "waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */

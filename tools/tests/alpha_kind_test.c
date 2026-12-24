@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* alpha_kind.h against the texel by texel look it replaced (opaque_replacement's, with the shaders' own decode), on
  * made-up pictures and, given paths, on real .kbc files; the two timed on those. */
 #include "../../port/host/switch/alpha_kind.h"

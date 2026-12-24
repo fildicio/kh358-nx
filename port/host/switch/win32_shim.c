@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* The implementation behind port/host/switch/include/windows.h. */
 #include <errno.h>
 #include <limits.h>

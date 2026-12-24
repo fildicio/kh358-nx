@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_scroll's decisions on the host (gpu2d_scroll.h): the finer census' classes, the shift's rule
  * (what may show while the image moves), and the exposed strips the compose runs. No game data, no GPU.
  *

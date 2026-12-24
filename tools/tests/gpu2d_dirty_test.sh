@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # gpu2d_dirty's host test (tools/tests/gpu2d_dirty_test.c): the rectangle must PASS its own build,
 # and the -DGPU2D_DIRTY_SABOTAGE build (the old place of a changed element left out: ghosts) must be
 # caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

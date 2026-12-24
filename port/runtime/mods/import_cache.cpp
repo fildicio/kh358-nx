@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 // room_cache: a mod model file's import kept beside it (import_cache.h).
 #include "import_cache.h"
 

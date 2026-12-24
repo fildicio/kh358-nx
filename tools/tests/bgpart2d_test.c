@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* BGPART's proof (port/host/switch/dirty2d.c's khdays_dirty2d_bg_runs, gpu2d_bgpart): a compose whose
  * only change is the BG pages may rewrite only the runs of 8-dot groups the finder gives -- so every
  * dot whose composed colour changed between the two frames must lie inside one of the runs, checked

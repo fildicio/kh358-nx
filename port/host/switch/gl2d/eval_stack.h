@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* eval_stack — the offline model of the whole-frame stack (Step 4's gates): kd_pixel's own
  * assembly, replayed over the per-thing draws' own samples with the frame's effect words.
  *

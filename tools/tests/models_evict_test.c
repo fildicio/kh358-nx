@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* models_evict.h's rule. tools/tests/models_evict_test.sh builds it plain (must PASS) and with
  * -DMODELS_EVICT_SABOTAGE_EARLY / -DMODELS_EVICT_SABOTAGE_NOFLOOR (each must FAIL). */
 #include <stdio.h>

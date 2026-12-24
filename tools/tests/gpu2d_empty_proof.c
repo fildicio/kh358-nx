@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* gpu2d_empty's offline proof: compose.h's KD_EMPTY_MAP (compose2d_split_empty.hlsl) changes which dots
  * the dots pass calls PRE_EACH, never a pixel the pixels pass writes.
  *

@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # The 15 Dec diagnostics' tests: (1) the two gates (slow_watch_test.c; four sabotages must FAIL), (2) the wiring
 # (models.cpp's absent_note on the Roxas models, onescreen_switch.c's slow frame line, no setting or game C touched).
 #     tools/tests/slow_watch_test.sh

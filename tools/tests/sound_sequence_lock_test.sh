@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # sound_sequence_lock_test.c: an 80 ms file lookup on the game's thread must not block the sound thread's advance
 # over 2 ms; the -DLOCK_SABOTAGE build (lookup inside the lock) must FAIL. Also checks the real sources: the
 # lookups run before the lock is taken for the sequence, the room and the stream, and every bridge lock holder

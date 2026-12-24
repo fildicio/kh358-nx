@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 fildicio and contributors
 # FULL_EVERY's host test (tools/tests/full_every_test.c): the true whole compose's interval must PASS
 # its own build, and the -DFULL_EVERY_SABOTAGE build (the setting ignored: the constant's interval
 # wins) must be caught by it -- FAIL, exit 1. Expects nothing of the environment but cc.

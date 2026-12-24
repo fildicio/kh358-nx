@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* raster3d's resumed dispatch (raster3d_work.h) proved on the host: raster3d.comp.glsl draws each thread at
  * its gl_GlobalInvocationID plus the box's first pixel (gx0 * 8, gy0 * 8), so every pixel of every tile with
  * work must be a thread of the box. The lock-on reticle (9 Dec): a box drawn from pixel 0 cut it at DS row 48.

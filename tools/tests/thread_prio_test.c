@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* thread_prio.h on the host: the window thread comes first, helpers sink to 0x3B, the exempt threads stay.
  * -DKH_PRIO_SABOTAGE (helpers raised to the render priority) must FAIL. */
 #include <stdio.h>

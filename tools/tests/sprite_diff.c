@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* Step 2 of the SwitchGL migration (docs/SWITCHGL_MIGRATION.md): the sprites as instanced
  * quads, gated offline. For every captured frame's every engine: render the shown sprites
  * through the new backend (gl2d/render2d.c's quad stream -- the per-sprite records the

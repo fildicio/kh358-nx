@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* g3d_ledger.h: a swap's note keeps the live counters and clears them; a third-swap drop marks the OLDEST closed list
  * (not the newest), a VBlank marks the one shown; the text names them; the ring forgets old swaps; the flashing line
  * is rate limited. -DG3D_LEDGER_SABOTAGE_NODROP (the drop never marked) must FAIL. */

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 fildicio and contributors */
 /* arm7_fast (settings.ini arm7_fast_reply): the game's sound command lists take up to 5.21 ms to
  * reach its result -- a list (a FIFO word of 0x02000000 or more, its address) is queued and runs
  * in the driver's next periodic tick (snd7_driver.c's alarm, every 0xaa8 = 2728 ticks, message 1),

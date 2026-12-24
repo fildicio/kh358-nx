@@ -17,6 +17,8 @@
 #include "ui_text.h"
 #include "mod_faces.h"
 #include "../../runtime/menus/camp.h"
+#include "../../runtime/mods/installed.h"
+#include "../../ui/situation.h"
 #include "../../runtime/menus/enemy_viewer.h"
 #include "../../runtime/menus/savelist.h"
 #include "../../runtime/menus/saveworld.h"

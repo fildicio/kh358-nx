@@ -2302,6 +2302,9 @@ void khdays_display_vblank(u32 frame)
     khdays_ui_kh2_party_frame(frame);
     khdays_ui_kh2_labels_frame(frame);
     khdays_ui_kh2_preload_poll(frame);
+#ifdef KHDAYS_SWITCH
+    khdays_heart_ahead();
+#endif
     khdays_hitch_text_frame();
     khdays_ui_kh2_portrait_frame(frame);
     khdays_ui_autosave_notice_frame(frame);

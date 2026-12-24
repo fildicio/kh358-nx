@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 namespace {
 namespace seq = khdays::assets::kh2;
@@ -21,6 +22,8 @@ bool final_tick = false;
 bool native_chain = false;
 unsigned frame = 10;
 int loads = 0;
+bool ahead_only = false;
+const std::thread::id game = std::this_thread::get_id();
 void expect(bool value, const char *why)
 {
     if (!value)
@@ -65,6 +68,7 @@ namespace khdays::render::kh2 {
 SequenceAsset load_sequence_asset(const std::filesystem::path &, const std::string &, const std::filesystem::path &)
 {
     ++loads;
+    expect((std::this_thread::get_id() != game) == ahead_only, "the counter's files read on the wrong thread");
     if (missing)
         throw std::runtime_error("missing synthetic counter");
     SequenceAsset a;
@@ -172,7 +176,13 @@ int main(int argc, char **argv)
                                  : R"({"heart_points":{"enabled":true}})");
         }
         put(0xd60, 123);
+        if (argc > 2 && std::string(argv[2]) == "--ahead") { /* the files read on their own thread: the same counter */
+            ahead_only = true;
+            khdays_heart_ahead();
+            khdays_heart_ahead();
+        }
         begin();
+        expect(loads <= 1, "read again although it was read ahead");
         if (missing || disabled) {
             expect(!khdays_heart_node(memory.data() + 0xe8), "fallback hid native heart");
             khdays_heart_end();

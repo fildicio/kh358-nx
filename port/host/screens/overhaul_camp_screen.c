@@ -4683,6 +4683,43 @@ static void draw_switch(SDL_Renderer *renderer, KhdaysLayoutFrame *fr, const Khd
 static int to_shop;         /* 1 the menu hands the window over this picture, 2 handed over */
 static int16_t shop_master; /* the game's fade at the last picture of the menu */
 
+#ifdef KHDAYS_SWITCH
+/* The title makes the camp's, the Files' and the save page's textures ahead of CONTINUE (24 Dec: 0.45 s held there, some
+ * 100 MB of pictures sent at once): the pictures are decoded already (khdays_camp_preload), go up 4 MB a pass, and at the
+ * staging's full rate once the page wants them. Once a run; CONTINUE pressed first, the page loads as before. */
+int khdays_onescreen_scene(void);  /* host/render/onescreen.c */
+void log_present(const char *format, ...);
+int khdays_screens_ahead(int on);  /* host/switch/screens_deko3d.cpp */
+static int ahead_done;
+int khdays_overhaul_camp_ahead_due(void)
+{
+    return khdays_onescreen_scene() == KHDAYS_SIT_TITLE && khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) &&
+           khdays_camp_preloaded() && (!ahead_done || khdays_screens_ahead(-1));
+}
+static void load_ahead(SDL_Renderer *renderer)
+{
+    const int language = khdays_settings_game_language();
+    if (ahead_done || !khdays_overhaul_camp_ahead_due()) {
+        return;
+    }
+    ahead_done = 1;
+    if (renderer != s.layout.renderer || language != s.tried) {
+        const unsigned long long at = SDL_GetTicks();
+        khdays_screens_ahead(1);
+        s.tried = language;
+        s.ok = load(renderer, language);
+        khdays_screens_ahead(0);
+        log_present("save list: the pages' textures made at the title in %llu ms (%s)",
+                    (unsigned long long)(SDL_GetTicks() - at), s.ok && save_ready() ? "ok" : "incomplete");
+    }
+}
+#else
+int khdays_overhaul_camp_ahead_due(void)
+{
+    return 0;
+}
+#endif
+
 int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
 {
     KhdaysCampView v;
@@ -4735,6 +4772,11 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
             const int over = khdays_savelist_title_load_cover(drew);
             return over == 1 ? load_cover_draw(renderer) : over == 2;
         }
+#ifdef KHDAYS_SWITCH
+        if (!got) {
+            load_ahead(renderer);
+        }
+#endif
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
             /* the save screen without the port's list: the game's own (and its pieces) */
             khdays_camp_set_page_drawn(0);

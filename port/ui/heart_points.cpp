@@ -21,6 +21,12 @@ int khdays_settings_game_language(void);
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); // switch_sys.c
+#endif
 
 namespace {
 namespace seq = khdays::assets::kh2;
@@ -69,29 +75,25 @@ std::filesystem::path path(std::string_view s)
 {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
 }
-void load()
+// All of the counter's loading but the texture's hand-over: any thread.
+struct Prepared {
+    std::string found, error;
+    ui::HeartPointsConfig config;
+    std::unique_ptr<render::SequenceAsset> asset;
+    std::vector<std::uint32_t> pixels;
+};
+Prepared prepare(const std::string &found)
 {
-    if (tried)
-        return;
-    tried = true;
-    struct Timed {
-        unsigned long long at = khdays_stall_part_now();
-        ~Timed() { khdays_stall_part_add(KHDAYS_STALL_HEART, at); }
-    } timed;
+    Prepared p;
+    p.found = found;
     try {
-        char name[128], found[2048];
-        const auto *language = khdays_language_code(khdays_settings_game_language());
-        std::snprintf(name, sizeof(name), "layouts/gauge/%s/gauge.json", language && *language ? language : "en");
-        if (!khdays_mods_find(name, found, sizeof(found)) &&
-            !khdays_mods_find("layouts/gauge/en/gauge.json", found, sizeof(found)))
-            return;
-        config = ui::load_heart_points_config(path(found));
-        if (!config.enabled)
-            return;
+        p.config = ui::load_heart_points_config(path(found));
+        if (!p.config.enabled)
+            return p;
         const auto folder = path(found).parent_path();
-        auto loaded = std::make_unique<render::SequenceAsset>(
-            render::load_sequence_asset(folder / path(config.archive), config.entry, folder / path(config.texture)));
-        for (const auto clip : config.animations) {
+        auto loaded = std::make_unique<render::SequenceAsset>(render::load_sequence_asset(
+            folder / path(p.config.archive), p.config.entry, folder / path(p.config.texture)));
+        for (const auto clip : p.config.animations) {
             if (clip < 0)
                 continue;
             const int frames = seq::sequence_frame_count(loaded->sequence, std::size_t(clip));
@@ -107,17 +109,61 @@ void load()
                             throw std::runtime_error("heart counter clip exceeds 4096 layout units");
             }
         }
-        pixels.resize(loaded->texture.rgba.size() / 4);
-        std::memcpy(pixels.data(), loaded->texture.rgba.data(), loaded->texture.rgba.size());
-        atlas = khdays_textures_add_info("sequence:heart:atlas", loaded->texture.width, loaded->texture.height,
+        p.pixels.resize(loaded->texture.rgba.size() / 4);
+        std::memcpy(p.pixels.data(), loaded->texture.rgba.data(), loaded->texture.rgba.size());
+        p.asset = std::move(loaded);
+    } catch (const std::exception &e) {
+        p.error = e.what();
+    }
+    return p;
+}
+// The thread's: `made` written by it, read once it is joined. Never freed: the program may end with no heart shown.
+struct Ahead {
+    std::string file;
+    Prepared made;
+    std::thread thread;
+};
+Ahead *ahead = nullptr;
+bool find_config(std::string &out)
+{
+    char name[128], found[2048];
+    const auto *language = khdays_language_code(khdays_settings_game_language());
+    std::snprintf(name, sizeof(name), "layouts/gauge/%s/gauge.json", language && *language ? language : "en");
+    if (!khdays_mods_find(name, found, sizeof(found)) &&
+        !khdays_mods_find("layouts/gauge/en/gauge.json", found, sizeof(found)))
+        return false;
+    out = found;
+    return true;
+}
+void load()
+{
+    if (tried)
+        return;
+    tried = true;
+    struct Timed {
+        unsigned long long at = khdays_stall_part_now();
+        ~Timed() { khdays_stall_part_add(KHDAYS_STALL_HEART, at); }
+    } timed;
+    std::string found;
+    if (ahead != nullptr)
+        ahead->thread.join(); // through long ago but for a heart in the first seconds
+    if (!find_config(found))
+        return;
+    Prepared made = ahead != nullptr && ahead->file == found ? std::move(ahead->made) : prepare(found);
+    config = std::move(made.config);
+    if (made.error.empty() && made.asset) {
+        pixels = std::move(made.pixels);
+        atlas = khdays_textures_add_info("sequence:heart:atlas", made.asset->texture.width, made.asset->texture.height,
                                          pixels.data(), KHDAYS_REPLACEMENT_NO_MIPS);
         if (atlas < 0)
-            throw std::runtime_error("could not allocate heart counter atlas");
-        asset = std::move(loaded);
-        khdays_log("heart counter: %s", found);
-    } catch (const std::exception &e) {
-        khdays_log("heart counter: %s; keeping the Days counter", e.what());
+            made.error = "could not allocate heart counter atlas";
+        else {
+            asset = std::move(made.asset);
+            khdays_log("heart counter: %s", found.c_str());
+        }
     }
+    if (!made.error.empty())
+        khdays_log("heart counter: %s; keeping the Days counter", made.error.c_str());
 }
 void select(Track &t, int index)
 {
@@ -264,6 +310,31 @@ void submit()
     }
 }
 } // namespace
+
+extern "C" void khdays_heart_ahead(void)
+{
+    static unsigned asked;
+    // the mods' list is walked on a thread of its own: asked again, twice a second, until it knows the file
+    if (tried || ahead != nullptr || asked >= 1800 || asked++ % 30 != 0)
+        return;
+    std::string found;
+    if (!find_config(found))
+        return;
+    auto *const a = new Ahead;
+    a->file = found;
+    try {
+        a->thread = std::thread([a] {
+#ifdef KHDAYS_SWITCH
+            khdays_switch_sys_pin_spare(2, "the heart counter's files");
+#endif
+            a->made = prepare(a->file);
+        });
+        ahead = a;
+    } catch (const std::system_error &) {
+        delete a;
+        asked = 1800; // no thread to have: read at the first heart, as before
+    }
+}
 
 extern "C" void khdays_heart_begin(const void *owner)
 {

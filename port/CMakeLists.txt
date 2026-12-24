@@ -408,6 +408,7 @@ add_executable(khdays-heart-points-test tests/heart_points_test.cpp ui/heart_poi
 target_link_libraries(khdays-heart-points-test PRIVATE khdays-kh2-gauge)
 target_compile_options(khdays-heart-points-test PRIVATE /W4 /std:c++20 /EHsc)
 add_test(NAME khdays-heart-points COMMAND khdays-heart-points-test)
+add_test(NAME khdays-heart-points-ahead COMMAND khdays-heart-points-test --plain --ahead)
 add_test(NAME khdays-heart-points-missing COMMAND khdays-heart-points-test --missing)
 add_test(NAME khdays-heart-points-disabled COMMAND khdays-heart-points-test --disabled)
 add_test(NAME khdays-heart-points-pickup-loop COMMAND khdays-heart-points-test --pickup-loop)

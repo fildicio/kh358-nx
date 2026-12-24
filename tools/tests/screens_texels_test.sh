@@ -17,4 +17,9 @@ grep -q 't->kind = texel_kind(format);' "$s" || fail "SDL_CreateTexture drops th
 grep -q 'khdays_texels_rgba(rgba, (const uint8_t \*)pixels' "$s" || fail "SDL_UpdateTexture does not turn the words round"
 [ "$(grep -c 'texture->waiting) {' "$s")" -ge 3 ] || fail "a draw takes a picture that is not whole"
 grep -q 'if (khdays_screens_pictures_waiting())' "$root/port/host/screens/overhaul_camp_screen.c" || fail "the save page does not wait for its pictures"
+# the title makes the save page's textures ahead (0.45 s held at CONTINUE before)
+camp="$root/port/host/screens/overhaul_camp_screen.c"
+grep -q 'load_ahead(renderer);' "$camp" || fail "the title no longer makes the pages' textures ahead"
+grep -q 'khdays_camp_preloaded() &&' "$camp" || fail "the title would decode the pictures itself"
+[ "$(grep -c 'backend.hurry = 1;' "$s")" -eq 4 ] || fail "a picture wanted now goes up at the slow rate"
 echo "screens_texels_test.sh: PASS"

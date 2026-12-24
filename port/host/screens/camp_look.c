@@ -14,6 +14,12 @@
 #include <strings.h>
 #endif
 
+static int preloaded; /* khdays_camp_preload is through: the window's thread finds the pictures decoded */
+int khdays_camp_preloaded(void)
+{
+    return __atomic_load_n(&preloaded, __ATOMIC_ACQUIRE);
+}
+
 #ifdef __SWITCH__
 static void preload_file(const char *relative)
 {
@@ -69,6 +75,7 @@ void khdays_camp_preload(int language)
     preload_file("layouts/campstory/kh2_camp.png");
     preload_folder_of("layouts/campsave/campsave.txt");
     preload_folder_of("layouts/files/files.txt");
+    __atomic_store_n(&preloaded, 1, __ATOMIC_RELEASE);
 #else
     (void)language;
 #endif

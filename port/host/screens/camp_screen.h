@@ -66,6 +66,7 @@ void khdays_camp_screen_renderer_gone(void);
 int khdays_overhaul_camp_model(KhdaysCampModel *out);
 void khdays_overhaul_camp_applied(int yes);
 int khdays_overhaul_camp_draw(SDL_Renderer *renderer);
+int khdays_overhaul_camp_ahead_due(void); /* the Switch: the title is to make the pages' textures ahead, or still is */
 void khdays_overhaul_camp_renderer_gone(void);
 
 #endif

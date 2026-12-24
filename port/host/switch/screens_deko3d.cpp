@@ -196,7 +196,9 @@ struct PendingUpload {
     uint8_t *pixels; /* the texture's whole picture: `pitch` bytes a row, the texture's height of rows */
     int pitch;
     uint32_t rows_at; /* the rows already copied, from the top */
+    int ahead;        /* made before it shows (khdays_screens_ahead): kAheadBytes a pass, until something wants it */
 };
+constexpr uint32_t kAheadBytes = 4u << 20;
 
 /* The whole backend's state, the window thread's alone. */
 struct Backend {
@@ -213,6 +215,8 @@ struct Backend {
     unsigned passes, drew, draws, quads;
     uint32_t arena_peak, upload_kept; /* the arena's most; the KB of pictures kept for later passes */
     int blocked_said, upload_blocked_said;
+    int ahead; /* the textures made now are for later (khdays_screens_ahead) */
+    int hurry; /* a picture still on its way is wanted now: the ones ahead at the staging's full rate */
 };
 
 Backend backend;
@@ -422,14 +426,15 @@ bool copy_rows(SDL_Texture *t, const uint8_t *pixels, int pitch, uint32_t row0, 
 /* The rows of the texture's picture, from `row0`, that the pass's staging still has room for (none
  * past the texture's height, none once the staging is full -- also when the last copy's alignment
  * took it a little past the end). */
-uint32_t rows_that_fit(const SDL_Texture *t, uint32_t row0)
+uint32_t rows_that_fit(const SDL_Texture *t, uint32_t row0, uint32_t most = kStagingBytes)
 {
     const uint32_t row_bytes = (uint32_t)t->w * 4u;
     uint32_t n;
     if (row_bytes == 0u || r.upload_at >= kStagingBytes || row0 >= (uint32_t)t->h) {
         return 0;
     }
-    n = (kStagingBytes - r.upload_at) / row_bytes;
+    n = kStagingBytes - r.upload_at;
+    n = (n < most ? n : most) / row_bytes;
     if (n > (uint32_t)t->h - row0) {
         n = (uint32_t)t->h - row0;
     }
@@ -466,7 +471,7 @@ bool defer_upload(SDL_Texture *t, const uint8_t *pixels, int pitch, uint32_t row
         return false;
     }
     memcpy(copy, pixels, bytes);
-    backend.pending.push_back(PendingUpload{t, copy, pitch, rows_at});
+    backend.pending.push_back(PendingUpload{t, copy, pitch, rows_at, 0});
     t->waiting = !t->filled;
     return true;
 }
@@ -498,11 +503,20 @@ bool upload_texture(SDL_Texture *t, const void *pixels, int pitch)
  * staging has room; what does not fit waits for the pass after. A finished picture is freed. */
 void drain_pending(void)
 {
-    while (!backend.pending.empty()) {
-        PendingUpload &p = backend.pending.front();
-        const uint32_t now = rows_that_fit(p.texture, p.rows_at);
+    uint32_t ahead = kAheadBytes; /* what the pictures made ahead may still take of this pass */
+    for (size_t k = 0; k < backend.pending.size();) {
+        PendingUpload &p = backend.pending[k];
+        const int slow = p.ahead && !backend.hurry;
+        const uint32_t now = rows_that_fit(p.texture, p.rows_at, slow ? ahead : kStagingBytes);
         if (now == 0u) {
+            if (slow && r.upload_at < kStagingBytes) {
+                ++k; /* its turn is over, not the staging's */
+                continue;
+            }
             break;
+        }
+        if (slow) {
+            ahead -= now * (uint32_t)p.texture->w * 4u;
         }
         copy_rows(p.texture, p.pixels, p.pitch, p.rows_at, now);
         p.rows_at += now;
@@ -510,8 +524,11 @@ void drain_pending(void)
             p.texture->filled = 1;
             p.texture->waiting = 0;
             free(p.pixels);
-            backend.pending.erase(backend.pending.begin());
+            backend.pending.erase(backend.pending.begin() + (long)k);
         }
+    }
+    if (backend.pending.empty()) {
+        backend.hurry = 0;
     }
 }
 
@@ -1087,11 +1104,34 @@ int SDL_UpdateTexture(SDL_Texture *texture, const void *rect, const void *pixels
     return upload_texture(texture, pixels, pitch) ? 0 : -1;
 }
 
+/* On: the pictures given to khdays_screens_ahead_take are kept and go up a little a pass (the title's, for the pages
+ * after it). Returns whether any is still to go up. */
+int khdays_screens_ahead(int on)
+{
+    if (on >= 0) {
+        backend.ahead = on;
+    }
+    return !backend.pending.empty();
+}
+
+/* `pixels` (malloc's, RGBA, w * 4 a row) are the texture's from now on: 1, or 0 when nothing is made ahead now. */
+int khdays_screens_ahead_take(SDL_Texture *texture, uint8_t *pixels)
+{
+    if (!backend.ahead || texture == NULL || texture->kind != KHDAYS_TEXELS_RGBA || texture->filled) {
+        return 0;
+    }
+    forget_pending(texture);
+    backend.pending.push_back(PendingUpload{texture, pixels, texture->w * 4, 0u, 1});
+    texture->waiting = 1;
+    return 1;
+}
+
 /* Whether a texture's first picture is still on its way (more than a pass's staging): a page that would draw it holds. */
 int khdays_screens_pictures_waiting(void)
 {
     for (const PendingUpload &p : backend.pending) {
         if (p.texture->waiting) {
+            backend.hurry = 1;
             return 1;
         }
     }
@@ -1439,6 +1479,7 @@ SDL_bool SDL_RenderTexture(SDL_Renderer *renderer, SDL_Texture *texture, const S
         return SDL_FALSE;
     }
     if (texture->waiting) {
+        backend.hurry = 1;
         return SDL_TRUE; /* not whole yet: nothing, never the memory's old content */
     }
     if (srcrect != NULL) {
@@ -1470,6 +1511,7 @@ SDL_bool SDL_RenderTextureRotated(SDL_Renderer *renderer, SDL_Texture *texture,
         }
     }
     if (texture != NULL && texture->waiting) {
+        backend.hurry = 1;
         return SDL_TRUE; /* as SDL_RenderTexture's */
     }
     float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
@@ -1519,6 +1561,7 @@ SDL_bool SDL_RenderGeometry(SDL_Renderer *renderer, SDL_Texture *texture,
         return SDL_FALSE; /* every caller passes indices (the ovals' fans, the glyphs' quads) */
     }
     if (texture->waiting) {
+        backend.hurry = 1;
         return SDL_TRUE; /* as SDL_RenderTexture's */
     }
     /* the indices expanded into triangles on the CPU, the vertices' colours kept whole */

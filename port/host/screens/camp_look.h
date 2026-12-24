@@ -72,5 +72,6 @@ void khdays_camp_screen_line(char *line, const char *folder, void *ctx);
  * ahead of the first Start (khdays_png_preload), so the menu's first opening does not decode them on the
  * window's thread. The Switch only (the PC decodes them fast enough); `language` 1..5. */
 void khdays_camp_preload(int language);
+int khdays_camp_preloaded(void); /* it has run (any thread) */
 
 #endif

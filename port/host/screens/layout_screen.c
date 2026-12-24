@@ -121,6 +121,9 @@ void khdays_layout_utf8(const char *in, unsigned short *out, int room)
     out[n] = 0;
 }
 
+#ifdef KHDAYS_SWITCH
+int khdays_screens_ahead_take(SDL_Texture *texture, uint8_t *pixels); /* host/switch/screens_deko3d.cpp */
+#endif
 SDL_Texture *khdays_layout_texture(KhdaysLayout *l, const char *path, int grey_as_alpha, int *w, int *h)
 {
     const char *error = NULL;
@@ -138,9 +141,14 @@ SDL_Texture *khdays_layout_texture(KhdaysLayout *l, const char *path, int grey_a
     }
     t = SDL_CreateTexture(l->renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, *w, *h);
     if (t != NULL) {
-        SDL_UpdateTexture(t, NULL, px, *w * 4);
         SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
         SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+#ifdef KHDAYS_SWITCH
+        if (khdays_screens_ahead_take(t, px)) { /* made ahead at the title: it goes up a little a pass */
+            return t;
+        }
+#endif
+        SDL_UpdateTexture(t, NULL, px, *w * 4);
     }
     khdays_png_free(px);
     return t;

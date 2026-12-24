@@ -21,13 +21,14 @@ cat > "$out/names_stubs.cpp" <<'C'
 #include <cstdint>
 extern "C" void khdays_textures_decode(uint32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t, const uint8_t *, uint32_t, uint8_t *) {}
 C
+# a broken copy may loop for ever in its damaged table: a minute, then it counts as caught
 src="$root/port/runtime/mods/names.cpp"
 build names_threads "$src" && "$out/names_threads"
 build names_threads_t "$src" -g -fsanitize=thread && "$out/names_threads_t"
 sed -e 's|"\.\./core/|"runtime/core/|; s|"\.\./sound/|"runtime/sound/|; s|"\.\./\.\./|"|; s/if (reading.insert(file).second)/reading.insert(file);/' "$src" > "$out/names_twice.cpp"
-build names_twice "$out/names_twice.cpp" 
-if "$out/names_twice" > /dev/null 2>&1; then echo "FAIL: a file read twice was not caught"; exit 1; fi
+build names_twice "$out/names_twice.cpp"
+if perl -e 'alarm 60; exec @ARGV' "$out/names_twice" > /dev/null 2>&1; then echo "FAIL: a file read twice was not caught"; exit 1; fi
 sed -e 's|"\.\./core/|"runtime/core/|; s|"\.\./sound/|"runtime/sound/|; s|"\.\./\.\./|"|; s/    hold.lock();/    ;/' "$src" > "$out/names_nolock.cpp"
 build names_nolock "$out/names_nolock.cpp" -g -fsanitize=thread
-if "$out/names_nolock" > /dev/null 2>&1; then echo "FAIL: the table without its lock was not caught"; exit 1; fi
+if perl -e 'alarm 60; exec @ARGV' "$out/names_nolock" > /dev/null 2>&1; then echo "FAIL: the table without its lock was not caught"; exit 1; fi
 echo "names_threads_test.sh: PASS (plain and thread sanitizer; 2 sabotages caught)"

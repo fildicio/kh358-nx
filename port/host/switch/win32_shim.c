@@ -28,6 +28,7 @@ HANDLE khdays_switch_event_create(int manual_reset)
     }
     ueventCreate((UEvent *)e->event, !manual_reset);
     e->auto_reset = !manual_reset;
+    e->refs = 1;
     return (HANDLE)e;
 }
 
@@ -47,7 +48,7 @@ BOOL khdays_switch_event_reset(HANDLE event)
     if (e == NULL) {
         return FALSE;
     }
-    /* nothing pending after a reset (auto-clear events clear on wait anyway) */
+    ueventClear((UEvent *)e->event);
     return TRUE;
 }
 
@@ -58,13 +59,19 @@ DWORD khdays_switch_wait_one(HANDLE event, DWORD ms)
     if (e == NULL) {
         return WAIT_FAILED;
     }
-    waitSingle(waiterForUEvent((UEvent *)e->event), timeout);
-    return WAIT_OBJECT_0;
+    /* a time out is not a wake: every wait used to say WAIT_OBJECT_0 */
+    return R_SUCCEEDED(waitSingle(waiterForUEvent((UEvent *)e->event), timeout)) ? WAIT_OBJECT_0 : WAIT_TIMEOUT;
 }
 
+/* An event's or a thread's handle. A thread's is shared with the thread itself: the last of the two frees it. */
 void khdays_switch_event_close(HANDLE event)
 {
-    free(event);
+    KhdaysSwitchEvent *e = (KhdaysSwitchEvent *)event;
+    if (e == NULL || __atomic_sub_fetch(&e->refs, 1, __ATOMIC_ACQ_REL) != 0) {
+        return;
+    }
+    free(e->event);
+    free(e);
 }
 
 /* --- The clock --- */
@@ -149,8 +156,14 @@ int khdays_switch_multibyte_to_wide(int code_page, int flags, const char *text, 
         int i = 0;
         while (text_bytes < 0 ? text[i] != 0 : i < text_bytes) {
             unsigned char c = (unsigned char)text[i];
-            i += c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-            ++words;
+            const int bytes = c < 0xc0 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+            ++i;
+            /* a broken character ends where its bytes do: never past the text's end */
+            for (int k = 1; k < bytes && (text_bytes < 0 || i < text_bytes) && ((unsigned char)text[i] & 0xc0) == 0x80;
+                 ++k) {
+                ++i;
+            }
+            words += bytes == 4 ? 2 : 1; /* a pair past U+FFFF, as the conversion below writes */
         }
         return words + 1; /* with the terminator */
     }
@@ -180,11 +193,13 @@ int khdays_switch_multibyte_to_wide(int code_page, int flags, const char *text, 
                 extra = 0;
             }
             for (int k = 0; k < extra; ++k) {
-                const unsigned char cc = (unsigned char)text[i + 1 + k];
+                const unsigned char cc = text_bytes >= 0 && i + 1 + k >= text_bytes ? 0 : (unsigned char)text[i + 1 + k];
                 if ((cc & 0xc0) != 0x80) {
                     if (flags & MB_ERR_INVALID_CHARS) {
                         return 0;
                     }
+                    cp = 0xfffd;
+                    extra = k; /* the next character starts here, not past the text's end */
                     break;
                 }
                 cp = (cp << 6) | (cc & 0x3f);
@@ -513,8 +528,9 @@ static BOOL find_matches(struct KhdaysSwitchFind *find, WIN32_FIND_DATAA *out)
         if (find->prefix != NULL && strncmp(entry->d_name, find->prefix, strlen(find->prefix)) != 0) {
             continue;
         }
-        if (find->suffix != NULL && strlen(entry->d_name) >= strlen(find->suffix) &&
-            strcmp(entry->d_name + strlen(entry->d_name) - strlen(find->suffix), find->suffix) != 0) {
+        if (find->suffix != NULL &&
+            (strlen(entry->d_name) < strlen(find->suffix) ||
+             strcmp(entry->d_name + strlen(entry->d_name) - strlen(find->suffix), find->suffix) != 0)) {
             continue;
         }
         find_fill(out, entry, find->folder);
@@ -533,10 +549,16 @@ HANDLE khdays_switch_find_first(const char *pattern, WIN32_FIND_DATAA *out)
                            ? last_slash
                            : last_back;
     const char *part;
-    if (split == NULL || split == pattern) {
+    if (split == NULL || split == pattern || (size_t)(split - pattern) >= sizeof(folder)) {
         return INVALID_HANDLE_VALUE;
     }
-    snprintf(folder, (size_t)(split - pattern) + 1, "%s", pattern);
+    memcpy(folder, pattern, (size_t)(split - pattern));
+    folder[split - pattern] = '\0';
+    for (char *c = folder; *c != '\0'; ++c) { /* the sound mods ask with Windows' separators: the card knows only '/' */
+        if (*c == '\\') {
+            *c = '/';
+        }
+    }
     part = split + 1;
     find = calloc(1, sizeof(*find));
     if (find == NULL) {
@@ -552,7 +574,7 @@ HANDLE khdays_switch_find_first(const char *pattern, WIN32_FIND_DATAA *out)
         const char *star = strchr(part, '*');
         if (star != NULL) {
             find->prefix = calloc(1, (size_t)(star - part) + 1);
-            if (star > part) {
+            if (find->prefix != NULL && star > part) {
                 memcpy(find->prefix, part, (size_t)(star - part));
             }
             if (star[1] != '\0') {
@@ -587,6 +609,7 @@ BOOL khdays_switch_find_close(HANDLE find)
 
 /* --- Threads the Windows way --- */
 struct KhdaysSwitchThread {
+    KhdaysSwitchEvent done; /* first: a thread's handle is waited and closed as an event's, set when it ends */
     pthread_t thread;
     LPTHREAD_START_ROUTINE entry;
     PVOID parameter;
@@ -598,6 +621,8 @@ static void *thread_run(void *data)
     void khdays_switch_sys_thread_watch(const char *who); /* switch_sys.c: CPU2's census row */
     khdays_switch_sys_thread_watch("a game thread (win32)");
     thread->entry(thread->parameter);
+    ueventSignal((UEvent *)thread->done.event);
+    khdays_switch_event_close(thread);
     return NULL;
 }
 
@@ -607,12 +632,21 @@ HANDLE khdays_switch_create_thread(LPTHREAD_START_ROUTINE entry, PVOID parameter
     if (thread == NULL) {
         return NULL;
     }
-    thread->entry = entry;
-    thread->parameter = parameter;
-    if (pthread_create(&thread->thread, NULL, thread_run, thread) != 0) {
+    thread->done.event = calloc(1, sizeof(UEvent));
+    if (thread->done.event == NULL) {
         free(thread);
         return NULL;
     }
+    ueventCreate((UEvent *)thread->done.event, false); /* stays set: any wait after the end returns at once */
+    thread->done.refs = 2;                             /* the caller's handle and the thread's own */
+    thread->entry = entry;
+    thread->parameter = parameter;
+    if (pthread_create(&thread->thread, NULL, thread_run, thread) != 0) {
+        free(thread->done.event);
+        free(thread);
+        return NULL;
+    }
+    /* thread->thread is written by pthread_create, maybe after a short thread has ended: this handle keeps it */
     pthread_detach(thread->thread);
     return thread;
 }

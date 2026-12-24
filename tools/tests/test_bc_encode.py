@@ -15,6 +15,7 @@ import random
 import struct
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,6 +25,8 @@ sys.modules["bc_encode"] = bc
 spec.loader.exec_module(bc)
 
 if bc.np is None:
+    if __name__ != "__main__":  # `unittest discover` imports it: skipped there, not an error (GitHub's machines have no numpy)
+        raise unittest.SkipTest("numpy not found (pip install numpy)")
     sys.exit("test_bc_encode: numpy not found (pip install numpy)")
 
 fails = 0

@@ -117,6 +117,7 @@ static unsigned probe_turn;
 /* hd_2d_fast / hd_2d_texcache = ab: 300-frame turns, fast on in odd ones, texcache in turns 2-3 of each 4 */
 static unsigned lever_turn;
 extern volatile int khdays_hitch_vram_on; /* HITCHVRAM: runtime/core/vram.c's */
+void khdays_vram_upload_stats(unsigned long long out[2], int reset);  /* the same */
 void khdays_vram_remap_stats(unsigned long long out[13], int reset); /* runtime/core/vram.c's (its header pulls hal.h) */
 
 static int fast_on(void)

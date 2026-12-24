@@ -17,7 +17,7 @@ deps="$work/deps"
 gen="$work/gen"
 obj="$work/obj-input"
 imgui="$deps/imgui-1.92.9b"
-mkdir -p "$gen" "$obj" "$work/saves"
+mkdir -p "$deps" "$gen" "$obj" "$work/saves"
 
 # the two libraries the PC build FetchContent-s: ImGui (its pinned tag) and stb's two headers
 if [ ! -d "$imgui" ]; then

@@ -149,6 +149,7 @@ extern "C" {
 typedef struct KhdaysSwitchEvent {
     void *event; /* a libnx UEvent, made by the implementation */
     int auto_reset;
+    int refs; /* handles to it: a thread's is the caller's and the thread's own */
 } KhdaysSwitchEvent;
 
 HANDLE khdays_switch_event_create(int manual_reset);

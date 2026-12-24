@@ -309,7 +309,7 @@ MIT: see [`LICENSE`](LICENSE).
 - **The original port:** Copyright (c) 2026 Yokimitsuro and contributors.
 - **The Switch port:** Copyright (c) 2026 fildicio and contributors. This covers everything written for it: the new
   2D engine (`raster2d*`), `port/host/switch/`, `port/switch/` with its shaders, and the scripts, tools and tests
-  added here.
+  added here. Each file says so in its first lines, or is listed in [`REUSE.toml`](REUSE.toml).
 
 You may use, change and share this code, also in other projects, as long as you keep the copyright and licence text.
 

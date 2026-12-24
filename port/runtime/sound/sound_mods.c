@@ -64,9 +64,16 @@ static CONDITION_VARIABLE queue_filled = CONDITION_VARIABLE_INIT;
 static Entry **queue; /* the decoder's, the first next (grows) */
 static int queued, queue_room;
 
+#ifdef KHDAYS_SWITCH
+int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c */
+#endif
+
 static DWORD WINAPI decoder(LPVOID unused)
 {
     (void)unused;
+#ifdef KHDAYS_SWITCH
+    khdays_switch_sys_pin_spare(2, "the sound mods' decoder"); /* else it starts on core 0, the game's own */
+#endif
     for (;;) {
         Entry *e;
         char why[160];
@@ -218,7 +225,7 @@ static int has_music_file(const char *folder, const char *name)
     for (size_t i = 0; i < sizeof(extensions) / sizeof(extensions[0]); ++i) {
         char path[600];
         DWORD attributes;
-        snprintf(path, sizeof(path), "%s\\%s%s", folder, name, extensions[i]);
+        snprintf(path, sizeof(path), "%s/%s%s", folder, name, extensions[i]);
         attributes = GetFileAttributesA(path);
         if (attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
             return 1;
@@ -244,7 +251,7 @@ static int added_room_music(void)
         if (path == NULL) {
             continue;
         }
-        snprintf(pattern, sizeof(pattern), "%s\\rooms\\*", path);
+        snprintf(pattern, sizeof(pattern), "%s/rooms/*", path);
         worlds = FindFirstFileA(pattern, &world);
         if (worlds == INVALID_HANDLE_VALUE) {
             continue;
@@ -255,7 +262,7 @@ static int added_room_music(void)
             if (!(world.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || world.cFileName[0] == '.') {
                 continue;
             }
-            snprintf(pattern, sizeof(pattern), "%s\\rooms\\%s\\*", path, world.cFileName);
+            snprintf(pattern, sizeof(pattern), "%s/rooms/%s/*", path, world.cFileName);
             rooms = FindFirstFileA(pattern, &room);
             if (rooms == INVALID_HANDLE_VALUE) {
                 continue;
@@ -265,7 +272,7 @@ static int added_room_music(void)
                 if (!(room.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || room.cFileName[0] == '.') {
                     continue;
                 }
-                snprintf(folder, sizeof(folder), "%s\\rooms\\%s\\%s", path, world.cFileName, room.cFileName);
+                snprintf(folder, sizeof(folder), "%s/rooms/%s/%s", path, world.cFileName, room.cFileName);
                 found = has_music_file(folder, "music") || has_music_file(folder, "music_battle");
             } while (!found && FindNextFileA(rooms, &room));
             FindClose(rooms);
@@ -347,7 +354,9 @@ static int switch_of(const char *path, const char *relative, const char *identif
         static struct {
             char *file, *text; /* text NULL: none */
         } read[16];
+        static SRWLOCK read_lock = SRWLOCK_INIT; /* the game's and the sound's threads both look files up */
         int k = 0;
+        AcquireSRWLockExclusive(&read_lock);
         while (k < 16 && read[k].file != NULL && strcmp(read[k].file, file) != 0)
             ++k;
         if (k < 16 && read[k].file != NULL) {
@@ -367,6 +376,7 @@ static int switch_of(const char *path, const char *relative, const char *identif
         } else if (k >= 16 || read[k].text != text) {
             free(text); /* not kept */
         }
+        ReleaseSRWLockExclusive(&read_lock);
     }
     if (setting >= 0) {
         khdays_log("sound: %s heard while %s is on (%s)", identifier, khdays_hud_setting_keys[setting], file);
@@ -489,7 +499,7 @@ static void decode_archive_ahead(const char *mod_path, const char *archive)
     char pattern[600];
     WIN32_FIND_DATAA file;
     HANDLE found;
-    snprintf(pattern, sizeof(pattern), "%s\\sounds\\seqarc\\%s\\*", mod_path, archive);
+    snprintf(pattern, sizeof(pattern), "%s/sounds/seqarc/%s/*", mod_path, archive);
     found = FindFirstFileA(pattern, &file);
     if (found == INVALID_HANDLE_VALUE) {
         return;
@@ -564,7 +574,7 @@ static void decode_entries_ahead(const KhdaysSoundArchive *sdat)
         if (path == NULL) {
             continue;
         }
-        snprintf(pattern, sizeof(pattern), "%s\\sounds\\seqarc\\*", path);
+        snprintf(pattern, sizeof(pattern), "%s/sounds/seqarc/*", path);
         archives = FindFirstFileA(pattern, &archive);
         if (archives == INVALID_HANDLE_VALUE) {
             continue;

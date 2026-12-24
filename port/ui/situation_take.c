@@ -182,6 +182,26 @@ static void trace_change(const char *name, uint64_t was, uint64_t now, uint32_t 
 /* The last take's tutorial/movie answer (the getter below): kept here so the fill can record it. */
 static int tutorial_or_movie;
 
+void khdays_situation_peek(KhdaysSituationInputs *in)
+{
+    int story = 0;
+    memset(in, 0, sizeof(*in));
+    in->scene = (int32_t)u32_at(KHDAYS_DS_gSceneCtl + SCENE_CUR);
+    for (int n = 0; n < 64; ++n) {
+        if (khdays_overlay_loaded(n)) {
+            in->overlays |= 1ull << n;
+        }
+    }
+    in->pause_mode = u8_at(KHDAYS_DS_gPauseMode);
+    if (khdays_overlay_loaded(OV_FIELD)) {
+        in->tutorial = u32_at(KHDAYS_DS_data_ov002_0207f9fc);
+    }
+    in->movie = (uint8_t)khdays_movie_game_playing();
+    in->camp_screen = (int8_t)khdays_camp_screen(&story);
+    in->camp_story = (uint8_t)story;
+    in->camp_running = (uint8_t)khdays_camp_running();
+}
+
 void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
 {
     memset(in, 0, sizeof(*in));

@@ -22,9 +22,16 @@ enum {
     MISSING_ANTIALIAS = 1u << 0,
 };
 
+/* Each thread's own (a capture is drawn on the game's thread or on its own while the window's draws the picture) */
+#if defined(_MSC_VER)
+#define G3_THREAD __declspec(thread)
+#else
+#define G3_THREAD _Thread_local
+#endif
+
 static void missing(unsigned what, const char *text)
 {
-    static unsigned said;
+    static G3_THREAD unsigned said;
     if (!(said & what)) {
         said |= what;
         fprintf(stderr, "gpu3d: %s\n", text);
@@ -49,11 +56,6 @@ typedef KhdaysG3dPolygon Polygon;
  * 256 the DS's, wider in widescreen. */
 /* Each thread's own (the game's thread draws its captures while the window's draws the picture):
  * the target being drawn and what it is drawn from. */
-#if defined(_MSC_VER)
-#define G3_THREAD __declspec(thread)
-#else
-#define G3_THREAD _Thread_local
-#endif
 static G3_THREAD int W;
 
 typedef struct Pixel {
@@ -74,6 +76,7 @@ struct KhdaysGpu3d {
     int width;
     Pixel *fb;
     uint8_t *marked;
+    void (*breathe)(void);
 };
 
 KhdaysGpu3d *khdays_gpu3d_open(int width)
@@ -102,6 +105,13 @@ void khdays_gpu3d_close(KhdaysGpu3d *gpu)
         free(gpu->marked);
         free(gpu->fb);
         free(gpu);
+    }
+}
+
+void khdays_gpu3d_breathe(KhdaysGpu3d *gpu, void (*breathe)(void))
+{
+    if (gpu != NULL) {
+        gpu->breathe = breathe;
     }
 }
 
@@ -563,6 +573,9 @@ void khdays_gpu3d_draw(KhdaysGpu3d *gpu, const KhdaysG3dList *list, const uint8_
     rear_plane(disp3dcnt);
     int marker_started = 0;
     for (int i = 0; i < list->npolys; ++i) {
+        if (gpu->breathe != NULL && (i & 15) == 15) {
+            gpu->breathe();
+        }
         if (list->polys[i].flags & (KHDAYS_G3D_BEYOND_DS | KHDAYS_G3D_MOD)) {
             continue; /* the DS's RAM would not have held it, or a mod's model drew it */
         }

@@ -20,9 +20,16 @@ enum {
     MISSING_WINDOW_X1_AFTER_X2 = 1u << 4,
 };
 
+/* Each thread its own: a capture may be drawn beside the game (runtime/display/capture_copy.c) */
+#if defined(_MSC_VER)
+#define G2_THREAD __declspec(thread)
+#else
+#define G2_THREAD _Thread_local
+#endif
+
 static void missing(unsigned what, const char *text)
 {
-    static unsigned said;
+    static G2_THREAD unsigned said;
     if (!(said & what)) {
         said |= what;
         fprintf(stderr, "gpu2d: not modelled: %s\n", text);
@@ -1046,9 +1053,9 @@ static void frame(const KhdaysGpuInput *in, KhdaysGpu2dState *state, int engine,
             missing(MISSING_MAIN_MEMORY_DISPLAY, "the main memory display mode (drawn black)");
             memset(color, 0, sizeof(color));
         } else {
-            static uint16_t bg[4][KHDAYS_SCREEN_W];
-            static ObjLine obj;
-            static uint8_t alpha3d[KHDAYS_SCREEN_W];
+            uint16_t bg[4][KHDAYS_SCREEN_W]; /* on the stack: two threads may draw at once */
+            ObjLine obj;
+            uint8_t alpha3d[KHDAYS_SCREEN_W];
             const int is3d = engine == 0 && (e.dispcnt & 0x08);
             int bg_on[4];
             memset(bg, 0, sizeof(bg));

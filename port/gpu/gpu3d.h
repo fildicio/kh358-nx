@@ -20,6 +20,10 @@ typedef struct KhdaysGpu3d KhdaysGpu3d;
 KhdaysGpu3d *khdays_gpu3d_open(int width);
 void khdays_gpu3d_close(KhdaysGpu3d *gpu);
 
+/* `breathe` called every few polygons of `gpu`'s drawings (NULL, as opened: never): a background thread's turn to
+ * let its equals run. */
+void khdays_gpu3d_breathe(KhdaysGpu3d *gpu, void (*breathe)(void));
+
 /* `list` (in drawing order) into `out` (`gpu`'s width x 192: RGB 6 bits each in
  * bits 0-5/8-13/16-21, alpha 0-31 in 24-28) -- what the DS draws of it, without
  * the polygons its RAM would not have held -- with the rendering registers from

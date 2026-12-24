@@ -644,6 +644,8 @@ typedef struct {
     int room_floor_decals; /* room_floor_decals (runtime/mods/models.cpp, model_load.cpp's flat_decal): 0 (default) a mod room's flat blended layers on its floors left out (they z-fought the floor: the Back Alley's flashing); 1 drawn */
     int gpu_skin_runs; /* [graphics] gpu_skin_runs (runtime/mods/models.cpp): 1 (default) a GPU-skinned opaque mesh's triangles sent as runs, one record a run of one attr (a KH2 room's pieces: thousands of records fewer each frame); 0 one record a triangle as before */
     int room_keep; /* room_keep (runtime/mods/models.cpp evict_unused): 1 (default) models_evict never frees a room (a world its mod replaces, or a room a mod adds) while the rooms' meshes stay under 256 MB (22 Dec: Twilight Town's preloaded rooms freed 2 min after the preload, every later door a 200-955 ms room_wait with the game's time and its music held); 0 rooms freed after 2 min undrawn as before */
+    int dual_upper_skip; /* dual_upper_skip (runtime/display/dual_copy.h): 1 (default) in the memories the copy of the upper screen's picture, which one picture never shows, is not drawn (kept to be drawn if it is needed); 0 every one, as before */
+    int dual_copy_thread; /* dual_copy_thread (runtime/display/capture_copy.c): 1 (default) in the memories the lower screen's copy is drawn on core 3 beside the game; 0 on the game's thread, as before */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -31,7 +31,7 @@ typedef struct KhR2dCells {
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
                                 const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes,
                                 const uint8_t *obj, size_t obj_bytes, const uint32_t *hd, const DkImage *image, uint32_t scale,
-                                KhR2dCells *cells);
+                                KhR2dCells *cells, DkGpuAddr step); /* step: 16 bytes for a report, written when it is done */
 
 /* The window's counters (the 300-frame line): engine frames drawn, and those that fell back, per reason. Reset by reading. */
 void khdays_raster2d_counts(uint32_t *drawn, uint32_t fell[KHR2D_FB_KINDS]);

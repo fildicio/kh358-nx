@@ -94,7 +94,8 @@ static int make(DkDevice device)
 
 int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, const uint32_t *desc, DkBufExtents block,
                                 const KhR2dAreas *areas, DkBufExtents hd_ext, const uint8_t *bg, size_t bg_bytes, const uint8_t *obj, size_t obj_bytes,
-                                const uint32_t *hd, const DkImage *image, uint32_t scale, KhR2dCells *cells)
+                                const uint32_t *hd, const DkImage *image, uint32_t scale, KhR2dCells *cells,
+                                DkGpuAddr step)
 {
     uint32_t page[KHR2D_PAGE_WORDS];
     uint8_t *base;
@@ -183,6 +184,7 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     }
     page[24] = scale;
     page[25] = BIN_AT / 4u;
+    page[26] = BIN_AT / 4u + bin_words; /* list_word's bound: the records' and lists' words, never 0 */
     left[0] = KHR2D_CELLS - marked;
     left[1] = marked;
     if (cells != NULL) {
@@ -270,6 +272,8 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     }
     /* the picture's texels written and visible to what reads the image next (the quads' fix, the one-screen pass) */
     dkCmdBufBarrier(cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    /* the fault map: this engine's raster got to its end (compose2d_deko3d.c's queue_died reads it) */
+    dkCmdBufReportCounter(cmdbuf, DkCounter_Timestamp, step);
     return 1;
 }
 

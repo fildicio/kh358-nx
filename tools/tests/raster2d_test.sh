@@ -86,6 +86,10 @@ grep -vE '^ *(/?\*|//)' "$sh/raster2d.comp.glsl" "$g" | grep -qE '[^*] (/|%) sca
 grep -q 'raster2d.comp raster2d_gather.comp' "$root/port/switch/CMakeLists.txt" || fail "the gather's shader is not built"
 [ "$(grep -c 'fixed_words\._m0\[' "$g")" = 1 ] && [ "$(grep -c 'hd\._m0\[' "$g")" = 1 ] ||
     fail "the gather reads the fixed block or hd outside area_word / hd_word"
+for s in "$sh/raster2d.comp.glsl" "$g"; do # the records and lists too (24 Dec): one read, bounded, by the words the CPU wrote
+    [ "$(grep -c 'lists\._m0\[' "$s")" = 1 ] && grep -q 'return lists._m0\[min(i, R.d.z - 1u)\];' "$s" || fail "$s reads the lists outside list_word"
+done
+grep -q 'page\[26\] = BIN_AT / 4u + bin_words;' "$sw/raster2d_deko3d.c" || fail "the lists' bound is not written"
 [ "$(grep -c 'gather_dot(' "$g")" = 2 ] && [ "$(grep -c 'split_word(' "$g")" = 2 ] && [ "$(grep -c 'hd_tile_colour(' "$g")" = 2 ] &&
     [ "$(grep -c 'compose_two(' "$g")" = 2 ] || fail "a heavy function of the gather has more than one call site"
 

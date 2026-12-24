@@ -42,7 +42,7 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none; bit 25: a blend frame,
                   * blend_tail runs for the first thing that shows -- bit 24 then says KDF_FINE too);
                   * y, z: the description's and the HD buffer's words the reads stay under; w: the BLEND word (the 3D's marker, blend_tail) */
-    uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer */
+    uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer, z: that buffer's words */
     uvec4 e[3];  /* the areas in the block: [k] the word offset, [6 + k] the word size, k = description, layers, sprites,
                   * layers' ext. palettes, sprites' ext. palettes, the 3D layer's words (raster2d_draw.h's KhR2dAreas) */
 } R;
@@ -79,6 +79,13 @@ uint win_y(uint window, int row)
 {
     const uint i = window * 6u + (uint(row) >> 5);
     return (R.wy[i >> 2][i & 3u] >> (uint(row) & 31u)) & 1u;
+}
+
+/* word i of the records and lists, the last word of them when i is past them: the only read of that buffer. uam drops the SSBO bounds
+ * check, and a read past a buffer is a page fault: this was the one buffer whose index had no bound (24 Dec) */
+uint list_word(uint i)
+{
+    return lists._m0[min(i, R.d.z - 1u)];
 }
 
 /* word i of area k, the last word of it when i is past it (0 for an empty area): the only read of the block */
@@ -327,12 +334,12 @@ bool shade_record()
 bool eval_record(uint idx, ivec2 dot, bool raw)
 {
     const uint b = idx * 4u;
-    const ivec2 o = ivec2(int(lists._m0[b]) - 8, int(lists._m0[b + 1u]) - 8);
+    const ivec2 o = ivec2(int(list_word(b)) - 8, int(list_word(b + 1u)) - 8);
     const ivec2 rel = dot - o;
     if (rel.x < 0 || rel.x > 7 || rel.y < 0 || rel.y > 7) {
         return false;
     }
-    tile = uvec2(lists._m0[b + 2u], lists._m0[b + 3u]);
+    tile = uvec2(list_word(b + 2u), list_word(b + 3u));
     origin = o;
     loc = rel;
     raw_mode = raw;
@@ -343,7 +350,7 @@ bool eval_record(uint idx, ivec2 dot, bool raw)
 
 uint layer_of(uint idx)
 {
-    return (lists._m0[idx * 4u + 3u] >> 6u) & 7u;
+    return (list_word(idx * 4u + 3u) >> 6u) & 7u;
 }
 
 uvec3 lift8(uvec3 c, uint fxw)
@@ -359,7 +366,7 @@ uvec3 res_rgb;
 uint res_a8;
 void fold_resolve(ivec2 dot, uint lbase, uint kk)
 {
-    const uint layer = layer_of(lists._m0[lbase + kk]);
+    const uint layer = layer_of(list_word(lbase + kk));
     const uint fxl = fold_fx;
     uint t = fold_t;
     float r = 0.0, g = 0.0, bl = 0.0, through = 1.0;
@@ -383,7 +390,7 @@ void fold_resolve(ivec2 dot, uint lbase, uint kk)
         }
         while (k > 0u) {
             --k;
-            const uint idx = lists._m0[lbase + k];
+            const uint idx = list_word(lbase + k);
             if (layer_of(idx) != layer) {
                 continue;
             }
@@ -428,7 +435,7 @@ void fold_resolve(ivec2 dot, uint lbase, uint kk)
     k = kk;
     while (k > 0u) {
         --k;
-        const uint idx = lists._m0[lbase + k];
+        const uint idx = list_word(lbase + k);
         if (layer_of(idx) == layer) {
             continue;
         }
@@ -484,7 +491,7 @@ void resolve_3d(ivec2 dot, uint lbase, uint kk)
     uint k = kk;
     while (k > 0u) {
         --k;
-        const uint idx = lists._m0[lbase + k];
+        const uint idx = list_word(lbase + k);
         if (eval_record(idx, dot, true)) {
             found = true;
             l1 = layer_of(idx);
@@ -562,13 +569,13 @@ uint div255(uint v)
  * blend that leaves the 3D whole. raster2d_draw.c's blend_tail line for line. */
 vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
 {
-    const uint first_idx = lists._m0[lbase + kk];
+    const uint first_idx = list_word(lbase + kk);
     const uint layer0 = layer_of(first_idx);
     const uint mask = g_mask, blendw = R.c.w, effect = (blendw >> 16u) & 3u;
     if ((mask & 32u) == 0u) {
         return plain;
     }
-    if (!record_is_semi(lists._m0[first_idx * 4u + 3u]) && !(effect == 1u && ((blendw >> layer0) & 1u) != 0u)) {
+    if (!record_is_semi(list_word(first_idx * 4u + 3u)) && !(effect == 1u && ((blendw >> layer0) & 1u) != 0u)) {
         return plain;
     }
     bool found = false, under3d = false;
@@ -576,7 +583,7 @@ vec4 blend_tail(ivec2 dot, uint lbase, uint kk, vec4 plain)
     uvec3 c1 = uvec3(0u);
     while (k > 0u) {
         --k;
-        const uint idx = lists._m0[lbase + k];
+        const uint idx = list_word(lbase + k);
         if (layer_of(idx) == layer0) {
             continue;
         }
@@ -626,13 +633,13 @@ vec4 walk_dot(ivec2 dot, uint first, uint count)
     raw_mode = false;
     /* the front-most record first: the first that shows a texel is what the last quad drawn would have left */
     for (uint k = count; k > 0u; --k) {
-        const uint b = lists._m0[R.d.y + first + k - 1u] * 4u;
-        const ivec2 o = ivec2(int(lists._m0[b]) - 8, int(lists._m0[b + 1u]) - 8);
+        const uint b = list_word(R.d.y + first + k - 1u) * 4u;
+        const ivec2 o = ivec2(int(list_word(b)) - 8, int(list_word(b + 1u)) - 8);
         const ivec2 rel = dot - o;
         if (rel.x < 0 || rel.x > 7 || rel.y < 0 || rel.y > 7) {
             continue;
         }
-        tile = uvec2(lists._m0[b + 2u], lists._m0[b + 3u]);
+        tile = uvec2(list_word(b + 2u), list_word(b + 3u));
         origin = o;
         loc = rel;
         fold_t = 0u;
@@ -660,8 +667,8 @@ void main()
 {
     const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
     const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
-    const uint first = lists._m0[R.d.y + cell * 2u];
-    const uint count = lists._m0[R.d.y + cell * 2u + 1u];
+    const uint first = list_word(R.d.y + cell * 2u);
+    const uint count = list_word(R.d.y + cell * 2u + 1u);
     if (count >= 0x80000000u) {
         return; /* the gather's cell (raster2d_gather.comp.glsl, KHR2D_CELL_GATHER) */
     }

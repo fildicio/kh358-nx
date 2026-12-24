@@ -34,7 +34,7 @@ layout(binding = 0, std140) uniform type_R2d
     uvec4 c;     /* x: the brightness effect (first targets, effect 2/3 << 8, EVY << 16, 8-bit arithmetic bit 24; 0 none; bit 25: a blend frame,
                   * blend_tail runs for the first thing that shows -- bit 24 then says KDF_FINE too);
                   * y, z: the description's and the HD buffer's words the reads stay under; w: the BLEND word (the 3D's marker, blend_tail) */
-    uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer */
+    uvec4 d;     /* x: the picture's scale (1..4), y: the word where the cell lists start in the records' buffer, z: that buffer's words */
     uvec4 e[3];  /* the areas in the block: [k] the word offset, [6 + k] the word size, k = description, layers, sprites,
                   * layers' ext. palettes, sprites' ext. palettes, the 3D layer's words (raster2d_draw.h's KhR2dAreas) */
 } R;
@@ -68,6 +68,13 @@ uint win_y(uint window, int row)
 {
     const uint i = window * 6u + (uint(row) >> 5);
     return (R.wy[i >> 2][i & 3u] >> (uint(row) & 31u)) & 1u;
+}
+
+/* word i of the records and lists, the last word of them when i is past them: the only read of that buffer. uam drops the SSBO bounds
+ * check, and a read past a buffer is a page fault: this was the one buffer whose index had no bound (24 Dec) */
+uint list_word(uint i)
+{
+    return lists._m0[min(i, R.d.z - 1u)];
 }
 
 /* word i of area k, the last word of it when i is past it (0 for an empty area): the only read of the block */
@@ -578,10 +585,10 @@ uint gather_dot(ivec2 dot, uint first, uint count)
         uint l = 5u, at = 0u, flags = 0u;
         ivec2 loc = ivec2(0);
         if (k > 1u) {
-            const uint b = lists._m0[R.d.y + first + k - 2u] * 4u;
-            loc = dot - ivec2(int(lists._m0[b]) - 8, int(lists._m0[b + 1u]) - 8);
-            at = lists._m0[b + 2u];
-            flags = lists._m0[b + 3u];
+            const uint b = list_word(R.d.y + first + k - 2u) * 4u;
+            loc = dot - ivec2(int(list_word(b)) - 8, int(list_word(b + 1u)) - 8);
+            at = list_word(b + 2u);
+            flags = list_word(b + 3u);
             l = (flags >> 6u) & 7u;
         }
         const bool element = ((flags >> 4u) & 3u) == 3u;
@@ -710,8 +717,8 @@ void main()
 {
     const ivec2 dot = ivec2(gl_GlobalInvocationID.xy);
     const uint cell = (uint(dot.y) >> 3) * 32u + (uint(dot.x) >> 3);
-    const uint first = lists._m0[R.d.y + cell * 2u];
-    const uint word_ = lists._m0[R.d.y + cell * 2u + 1u];
+    const uint first = list_word(R.d.y + cell * 2u);
+    const uint word_ = list_word(R.d.y + cell * 2u + 1u);
     if (word_ < 0x80000000u) {
         return; /* raster2d.comp.glsl's cell */
     }

@@ -901,6 +901,24 @@ static struct {
     int text_n[2], text_next, text_broken;
 } nx;
 
+/* The fault map's steps: four reports ({value, timestamp}) past the frame's own in nx.screens, written as the GPU gets there. The CPU
+ * clears them before each submit (nothing is in flight then), so after a fault the ones still 0 are the steps never reached. */
+enum { STEP_BEGAN, STEP_RASTER_A, STEP_RASTER_B, STEP_ENDED, STEPS };
+#define STEPS_AT 192u /* past the 176 bytes of reports, on a cache line of their own */
+static DkGpuAddr step_gpu(uint32_t step)
+{
+    return dkMemBlockGetGpuAddr(nx.screens) + 2u * SCREEN_BYTES + STEPS_AT + step * 16u;
+}
+static uint64_t *steps_cpu(void)
+{
+    return (uint64_t *)((uint8_t *)dkMemBlockGetCpuAddr(nx.screens) + 2u * SCREEN_BYTES + STEPS_AT);
+}
+static void steps_clear(void)
+{
+    memset(steps_cpu(), 0, STEPS * 16u);
+    armDCacheFlush(steps_cpu(), STEPS * 16u);
+}
+
 /* gl2d's canary debugging (gl2d_switch.c's clear_targets): the PROVEN quads2d vertex, for the
  * draw that splits gl2d's own shader content from the draw setup entirely. */
 const DkShader *khdays_compose2d_quad_shader(int frag)
@@ -1239,7 +1257,7 @@ static int open_nx(void)
         khdays_nx_make_block(nx.device, nx.fixed_bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     /* 48 bytes of the frame's three timestamp reports, then gpu2d_dirty's eight (a report is 16 bytes:
      * {value, timestamp}) */
-    nx.screens = khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES + 176u,
+    nx.screens = khdays_nx_make_block(nx.device, 2 * SCREEN_BYTES + STEPS_AT + STEPS * 16u,
                                       DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (nx.queue == NULL || nx.cmdbuf == NULL || nx.code == NULL || nx.fixed == NULL || nx.screens == NULL) {
         return 0;
@@ -3589,6 +3607,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, step_gpu(STEP_BEGAN));
         /* hd_2d_gl: an engine whose frame the raster path can take is composed by it instead -- the
          * per-pixel emulation's frame becomes quads and one lean stack pass. Its inputs are the
          * compose's OWN uploads (the CPU mirrors in `fixed' and the same GPU addresses), so nothing
@@ -3721,7 +3740,8 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
                                                     khdays_hd_nx_block() != NULL
                                                         ? (const uint32_t *)dkMemBlockGetCpuAddr(khdays_hd_nx_block())
                                                         : NULL,
-                                                    &nx.out[e], (uint32_t)scale, tell || keep ? &r2_cells : NULL)) {
+                                                    &nx.out[e], (uint32_t)scale, tell || keep ? &r2_cells : NULL,
+                                                    step_gpu(e == 0 ? STEP_RASTER_A : STEP_RASTER_B))) {
                         r2_done[e] = 1;
                         gl_done[e] = 1;
                         pre_stale[e] = 1;
@@ -4627,6 +4647,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp,
                               dkMemBlockGetGpuAddr(nx.screens) + 2 * SCREEN_BYTES + 16u);
+        dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, step_gpu(STEP_ENDED));
     }
     {
         /* gpu_overlap: the last picture, still drawing, reads the images this writes -- the GPU waits it */
@@ -4635,6 +4656,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
             dkQueueWaitFence(nx.queue, picture);
         }
     }
+    steps_clear();
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);
@@ -5016,6 +5038,14 @@ static void queue_died(void)
                     last_gl == 3u ? "e0 and e1" : last_gl == 1u ? "e0" : last_gl == 2u ? "e1" : "no engine",
                     r2d_mask_last, (unsigned)r2d_drawn_submit,
                     (unsigned)last_elements[0], (unsigned)last_elements[1], what);
+    }
+    {
+        /* where the list stopped: the steps the GPU got past (the raster's only when it drew that engine) */
+        const uint64_t *const at = steps_cpu();
+        armDCacheFlush((void *)at, STEPS * 16u);
+        log_present("gpu2d: the faulted compose got past: its start %d, the raster's engine A %d, engine B %d, its end %d (the raster drew mask %u)",
+                    at[2 * STEP_BEGAN + 1] != 0u, at[2 * STEP_RASTER_A + 1] != 0u, at[2 * STEP_RASTER_B + 1] != 0u,
+                    at[2 * STEP_ENDED + 1] != 0u, r2d_mask_last);
     }
     {
         /* the fault map's image half: a texture read faults at its descriptor's address (Maxwell's TIC: word 1 the

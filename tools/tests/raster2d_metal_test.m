@@ -64,6 +64,7 @@ static int gpu_frame(Frame *f, uint32_t scale, const char *what, int index)
         }
         page[24] = scale;
         page[25] = bin_at / 4u;
+        page[26] = bin_at / 4u + words;
         words = khdays_r2d_bin(inst, n, bins);
         const uint32_t marked = khdays_r2d_mark_cells(inst, n, f->desc, page, bins);
         g_cells += marked;

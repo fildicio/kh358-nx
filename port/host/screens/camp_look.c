@@ -14,6 +14,10 @@
 #include <strings.h>
 #endif
 
+#ifdef __SWITCH__
+#include "../switch/turns.h"
+#endif
+
 static int preloaded; /* khdays_camp_preload is through: the window's thread finds the pictures decoded */
 int khdays_camp_preloaded(void)
 {
@@ -52,6 +56,25 @@ static void preload_folder_of(const char *relative)
     }
     closedir(dir);
 }
+/* The picture a layout's "atlas" line names, beside it. */
+static void preload_atlas_of(const char *relative)
+{
+    char path[1024], line[512], name[256], file[1300], *slash;
+    FILE *f;
+    if (!khdays_mods_find(relative, path, (int)sizeof(path)) || (slash = strrchr(path, '/')) == NULL ||
+        (f = fopen(path, "r")) == NULL) {
+        return;
+    }
+    slash[1] = '\0';
+    while (fgets(line, sizeof(line), f) != NULL) {
+        if (sscanf(line, "atlas %255[^\r\n]", name) == 1) {
+            snprintf(file, sizeof(file), "%s%s", path, name);
+            khdays_png_preload(file);
+            break;
+        }
+    }
+    fclose(f);
+}
 #endif
 
 void khdays_camp_preload(int language)
@@ -63,6 +86,8 @@ void khdays_camp_preload(int language)
     }
     snprintf(relative, sizeof(relative), "layouts/camp/%s/camp.txt", CODES[language]);
     preload_folder_of(relative);
+    /* button_icons.c's own copy: it cuts its icons from the first layout there is (0.17 s at the first letters) */
+    preload_atlas_of("layouts/camp/en/camp.txt");
     preload_folder_of("layouts/campstory/campstory.txt");
     snprintf(relative, sizeof(relative), "layouts/campstory/%s/panels.png", CODES[language]);
     preload_folder_of(relative);
@@ -106,6 +131,9 @@ int khdays_camp_each_line(const char *path, void (*line)(char *text, const char 
             *next++ = '\0';
         }
         line(l, folder, ctx);
+#ifdef __SWITCH__
+        khdays_turns_yield();
+#endif
     }
     SDL_free(text);
     return 1;

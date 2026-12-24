@@ -4657,6 +4657,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         }
     }
     steps_clear();
+    khdays_ww_step("2D recorded"); /* what follows is the hand-over alone (24 Dec: 299 ms in the two together) */
     dkQueueSubmitCommands(nx.queue, dkCmdBufFinishList(nx.cmdbuf));
     dkQueueSignalFence(nx.queue, &nx.fence, true);
     dkQueueFlush(nx.queue);

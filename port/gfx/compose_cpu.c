@@ -116,6 +116,23 @@ static uint kd_left_out_obj(uint i)
 #define KD_ASFLOAT(u) kd_asfloat((u))
 #define KD_LEFT_OUT_CELL(c) kd_left_out_cell((c))
 #define KD_LEFT_OUT_OBJ(i) kd_left_out_obj((i))
+/* The sprites that can show in the few pixels being composed (near_line, near_span): a bit a sprite, in OAM order. The
+ * walk over all 128, and over every element, at each pixel was most of a picture's time (24 Dec: the results' two
+ * screens 85 ms each time on the Switch). */
+static KD_THREAD uint32_t kd_near[4];
+#define KD_SPRITE_ROW(row, k) kd_near[(k)]
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+static uint kd_lowest_bit(uint bits)
+{
+    unsigned long at;
+    _BitScanForward(&at, bits);
+    return (uint)at;
+}
+#define KD_LOWEST_BIT(bits) kd_lowest_bit((bits))
+#else
+#define KD_LOWEST_BIT(bits) ((uint)__builtin_ctz((bits)))
+#endif
 uint32_t kd_hd_none;
 
 #include "compose.h"
@@ -376,6 +393,92 @@ void khdays_gfx_describe_wide(uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxM
     desc[KD_WIDE] = (uint32_t)(columns - 256) / 2;
 }
 
+/* A picture composed a few pixels at a time: only the sprites and the elements that can show in them are walked, in
+ * their own order, so every pixel is the one the whole walk gives (tools/tests/compose_near_test.c). */
+enum { NEAR_SPAN = 8, NEAR_ELEMENTS = 64 };
+typedef struct Near {
+    uint32_t desc[KHDAYS_DESC_WORDS];
+    KhdaysGfxMemory memory;
+    const KhdaysGfxMemory *whole;
+    uint32_t sprites[4];                                   /* the line's */
+    uint32_t line_elements[NEAR_ELEMENTS * KE_WORDS];      /* the line's, then the span's */
+    uint32_t span_elements[NEAR_ELEMENTS * KE_WORDS];
+    uint32_t on_line; /* how many; past NEAR_ELEMENTS (all_elements) every pixel walks them all */
+    int all_elements;
+} Near;
+static KD_THREAD Near near_now;
+
+static uint32_t near_elements(const uint32_t *from, uint32_t count, int x0, int x1, int line, uint32_t *to)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t *r = from + i * KE_WORDS;
+        const float ex = kd_asfloat(r[KE_X]), ey = kd_asfloat(r[KE_Y]);
+        const float ew = kd_asfloat(r[KE_W]), eh = kd_asfloat(r[KE_H]);
+        /* kd_element_texel's own test, of the pixels x0..x1 - 1 together */
+        if ((float)x1 <= ex || (float)line + 1.0f <= ey || (float)x0 >= ex + ew || (float)line >= ey + eh) {
+            continue;
+        }
+        if (n == NEAR_ELEMENTS) {
+            return NEAR_ELEMENTS + 1u;
+        }
+        memcpy(to + n * KE_WORDS, r, KE_WORDS * 4u);
+        ++n;
+    }
+    return n;
+}
+
+static void near_begin(const uint32_t *desc, const KhdaysGfxMemory *memory)
+{
+    Near *const n = &near_now;
+    memcpy(n->desc, desc, sizeof(n->desc));
+    n->memory = *memory;
+    n->whole = memory;
+    use(n->desc, &n->memory);
+}
+
+static void near_line(const uint32_t *desc, int line)
+{
+    Near *const n = &near_now;
+    memset(n->sprites, 0, sizeof(n->sprites));
+    for (uint32_t i = 0; i < 128; ++i) {
+        const uint32_t *s = desc + KD_SPRITES + i * KD_SPRITE_WORDS;
+        const uint32_t box = s[KDS_BOX];
+        if ((s[KDS_SIZE] & KDS_SHOWN) != 0u && (((uint32_t)line - (box & 0xffu)) & 0xffu) < ((box >> 16) & 0xffu)) {
+            n->sprites[i >> 5] |= 1u << (i & 31u);
+        }
+    }
+    n->all_elements = 0;
+    n->on_line = 0;
+    if (desc[KD_ELEMENTS] != 0u && n->whole->elements != NULL) {
+        n->on_line = near_elements(n->whole->elements, desc[KD_ELEMENTS], 0, 256, line, n->line_elements);
+        n->all_elements = n->on_line > NEAR_ELEMENTS;
+    }
+    n->memory.elements = n->all_elements ? n->whole->elements : n->span_elements;
+    n->desc[KD_ELEMENTS] = n->all_elements ? desc[KD_ELEMENTS] : 0u;
+}
+
+static void near_span(const uint32_t *desc, int x0, int x1, int line)
+{
+    Near *const n = &near_now;
+    for (uint32_t k = 0; k < 4; ++k) {
+        uint32_t bits = n->sprites[k];
+        kd_near[k] = 0;
+        while (bits != 0u) {
+            const uint32_t low = KD_LOWEST_BIT(bits);
+            const uint32_t *s = desc + KD_SPRITES + (k * 32u + low) * KD_SPRITE_WORDS;
+            const int at = (int)s[KDS_X], width = (int)((s[KDS_BOX] >> 8) & 0xffu);
+            bits &= bits - 1u;
+            if (at < x1 && at + width > x0) {
+                kd_near[k] |= 1u << low;
+            }
+        }
+    }
+    if (!n->all_elements && n->on_line != 0u) {
+        n->desc[KD_ELEMENTS] = near_elements(n->line_elements, n->on_line, x0, x1, line, n->span_elements);
+    }
+}
+
 void khdays_gfx_compose_cpu(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory, uint32_t *out)
 {
     khdays_gfx_compose_cpu_rect(desc, memory, out, 0, 0, 256, 192);
@@ -388,19 +491,13 @@ void khdays_gfx_compose_cpu(const uint32_t desc[KHDAYS_DESC_WORDS], const Khdays
 void khdays_gfx_compose_cpu_split(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory,
                                   uint32_t *out)
 {
-    static KD_THREAD uint32_t line_desc[KHDAYS_DESC_WORDS];
-    memcpy(line_desc, desc, sizeof(line_desc));
-    use(line_desc, memory);
+    near_begin(desc, memory);
     for (int line = 0; line < 192; ++line) {
-        /* only the sprites on this line: the same pixels, fewer to look at */
-        for (int i = 0; i < 128; ++i) {
-            const uint32_t *s = desc + KD_SPRITES + i * KD_SPRITE_WORDS;
-            const uint32_t box = s[KDS_BOX];
-            const uint32_t dy = ((uint32_t)line - (box & 0xff)) & 0xff;
-            line_desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE] =
-                dy < ((box >> 16) & 0xff) ? s[KDS_SIZE] : s[KDS_SIZE] & ~KDS_SHOWN;
-        }
+        near_line(desc, line);
         for (int x = 0; x < 256; ++x) {
+            if (x % NEAR_SPAN == 0) {
+                near_span(desc, x, x + NEAR_SPAN, line);
+            }
             out[line * 256 + x] = kd_pixel(x, line);
         }
     }
@@ -409,23 +506,17 @@ void khdays_gfx_compose_cpu_split(const uint32_t desc[KHDAYS_DESC_WORDS], const 
 void khdays_gfx_compose_cpu_rect(const uint32_t desc[KHDAYS_DESC_WORDS], const KhdaysGfxMemory *memory, uint32_t *out,
                                  int x0, int y0, int x1, int y1)
 {
-    static KD_THREAD uint32_t line_desc[KHDAYS_DESC_WORDS];
     x0 = x0 < 0 ? 0 : x0;
     y0 = y0 < 0 ? 0 : y0;
     x1 = x1 > 256 ? 256 : x1;
     y1 = y1 > 192 ? 192 : y1;
-    memcpy(line_desc, desc, sizeof(line_desc));
-    use(line_desc, memory);
+    near_begin(desc, memory);
     for (int line = y0; line < y1; ++line) {
-        /* only the sprites on this line: the same pixels, fewer to look at */
-        for (int i = 0; i < 128; ++i) {
-            const uint32_t *s = desc + KD_SPRITES + i * KD_SPRITE_WORDS;
-            const uint32_t box = s[KDS_BOX];
-            const uint32_t dy = ((uint32_t)line - (box & 0xff)) & 0xff;
-            line_desc[KD_SPRITES + i * KD_SPRITE_WORDS + KDS_SIZE] =
-                dy < ((box >> 16) & 0xff) ? s[KDS_SIZE] : s[KDS_SIZE] & ~KDS_SHOWN;
-        }
+        near_line(desc, line);
         for (int x = x0; x < x1; ++x) {
+            if (x == x0 || x % NEAR_SPAN == 0) {
+                near_span(desc, x, (x / NEAR_SPAN + 1) * NEAR_SPAN, line);
+            }
             out[line * 256 + x] = to_rgb888(kd_pixel(x, line));
         }
     }
@@ -437,5 +528,6 @@ uint32_t khdays_gfx_pixel_cpu(const uint32_t desc[KHDAYS_DESC_WORDS], const Khda
         return 0;
     }
     use(desc, memory);
+    memset(kd_near, 0xff, sizeof(kd_near)); /* every sprite, every element */
     return kd_pixel(x, y);
 }

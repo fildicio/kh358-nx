@@ -63,6 +63,17 @@ int khdays_names_file_sheets(const char *file, void (*each)(void *, const char *
     }
     return 2;
 }
+static int listed_results;
+int khdays_names_archive_sheets(const char *archive, void (*each)(void *, const char *), void *ctx)
+{
+    char name[200];
+    pthread_mutex_lock(&m);
+    ++listed_results;
+    pthread_mutex_unlock(&m);
+    snprintf(name, sizeof(name), "%s#1/chr/0", archive);
+    each(ctx, name);
+    return 1;
+}
 int khdays_mods_find(const char *relative, char *path, int size)
 {
     if (strstr(relative, "none") != NULL) {
@@ -204,22 +215,24 @@ int main(void)
     CHECK(!khdays_sheets_ahead_picture("UI/broken/chr/0", &p) && p.path[0] != '\0' && strcmp(p.error, "bad file") == 0);
     CHECK(value(&reads_worker) == 5); /* slow/chr/1 was the frame's: not read again */
 
-    /* the field's HUD brings its pause screen, once */
+    /* the field's HUD brings its pause screen and the results' sheets, once */
     khdays_sheets_ahead_loaded("UI/btl/main.p2@200");
     khdays_sheets_ahead_loaded("UI/btl/main.p2@400");
-    until(&reads_worker, 11);
+    until(&reads_worker, 13);
     usleep(20000);
-    CHECK(value(&listed_pause) == 1 && value(&reads_worker) == 11);
+    CHECK(value(&listed_pause) == 1 && value(&listed_results) == 2 && value(&reads_worker) == 13);
     same("pause/pausebg_en.pbg.z/chr/0", 0);
+    same("UI/srslt/res.p2#1/chr/0", 0); /* the results', of the game's own files and of the language's */
+    same("UI/srslt/res_en.p2#1/chr/0", 0);
     CHECK(value(&reads_mine) == 2);
 
     /* the bytes kept: 2 MB pictures (5 MB allowed here, a little held already) stop being read, the frame reads them */
     khdays_sheets_ahead_loaded("UI/big1");
     khdays_sheets_ahead_loaded("UI/big2");
-    for (int i = 0; i < 100 && value(&reads_worker) < 15; ++i) {
+    for (int i = 0; i < 100 && value(&reads_worker) < 17; ++i) {
         usleep(20000);
     }
-    CHECK(value(&reads_worker) == 14);
+    CHECK(value(&reads_worker) == 16);
     same("UI/big2/chr/1", 0);
     CHECK(value(&reads_mine) == 3);
 

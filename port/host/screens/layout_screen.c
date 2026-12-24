@@ -123,21 +123,28 @@ void khdays_layout_utf8(const char *in, unsigned short *out, int room)
 
 #ifdef KHDAYS_SWITCH
 int khdays_screens_ahead_take(SDL_Texture *texture, uint8_t *pixels); /* host/switch/screens_deko3d.cpp */
+#include "../switch/turns.h"
+#else
+#define khdays_turns_out() ((void)0)
+#define khdays_turns_in() ((void)0)
 #endif
 SDL_Texture *khdays_layout_texture(KhdaysLayout *l, const char *path, int grey_as_alpha, int *w, int *h)
 {
     const char *error = NULL;
-    uint8_t *px = khdays_png_read(path, w, h, &error);
+    uint8_t *px;
     SDL_Texture *t;
-    if (px == NULL) {
-        SDL_Log("%s: %s: %s", l->who, path, error != NULL ? error : "not read");
-        return NULL;
-    }
-    if (grey_as_alpha) {
+    khdays_turns_out(); /* the title's pages made ahead: the window goes on while a picture is decoded */
+    px = khdays_png_read(path, w, h, &error);
+    if (px != NULL && grey_as_alpha) {
         for (int i = 0; i < *w * *h; ++i) {
             px[4 * i + 3] = px[4 * i];
             px[4 * i] = px[4 * i + 1] = px[4 * i + 2] = 255;
         }
+    }
+    khdays_turns_in();
+    if (px == NULL) {
+        SDL_Log("%s: %s: %s", l->who, path, error != NULL ? error : "not read");
+        return NULL;
     }
     t = SDL_CreateTexture(l->renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, *w, *h);
     if (t != NULL) {

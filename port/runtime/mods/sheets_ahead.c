@@ -159,7 +159,11 @@ static void *worker_main(void *arg)
         }
         memcpy(file, files[files_out++ % FILES], sizeof(file));
         pthread_mutex_unlock(&lock);
-        khdays_names_file_sheets(file, sheet_ahead, NULL);
+        if (file[0] == '*') {
+            khdays_names_archive_sheets(file + 1, sheet_ahead, NULL);
+        } else {
+            khdays_names_file_sheets(file, sheet_ahead, NULL);
+        }
         pthread_mutex_lock(&lock);
     }
     pthread_mutex_unlock(&lock);
@@ -205,6 +209,10 @@ void khdays_sheets_ahead_loaded(const char *file)
                 char pause[NAME];
                 asked = 1;
                 snprintf(pause, sizeof(pause), "pause/pausebg_%s.pbg.z", language);
+                file_came(pause);
+                /* and the mission's results: loaded 45 ms before they show, 0.3 s of pictures (24 Dec) */
+                file_came("*UI/srslt/res.p2");
+                snprintf(pause, sizeof(pause), "*UI/srslt/res_%s.p2", language);
                 file_came(pause);
             }
         }

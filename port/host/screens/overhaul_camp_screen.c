@@ -4692,11 +4692,42 @@ static int16_t shop_master; /* the game's fade at the last picture of the menu *
 int khdays_onescreen_scene(void);  /* host/render/onescreen.c */
 void log_present(const char *format, ...);
 int khdays_screens_ahead(int on);  /* host/switch/screens_deko3d.cpp */
+#include "../switch/turns.h"
 static int ahead_done;
+static struct {
+    SDL_Renderer *renderer;
+    int language;
+    unsigned long long at;
+} ahead;
 int khdays_overhaul_camp_ahead_due(void)
 {
     return khdays_onescreen_scene() == KHDAYS_SIT_TITLE && khdays_mod_installed(KHDAYS_MOD_MENU_OVERHAUL) &&
-           khdays_camp_preloaded() && (!ahead_done || khdays_screens_ahead(-1));
+           khdays_camp_preloaded() && (!ahead_done || khdays_turns_running() || khdays_screens_ahead(-1));
+}
+static void ahead_job(void *unused)
+{
+    (void)unused;
+    s.ok = load(ahead.renderer, ahead.language);
+}
+/* The load goes on: a turn, or (`whole`: something wants the pages) all that is left of it. */
+static void load_ahead_on(int whole)
+{
+    int over = 1, turns;
+    double longest;
+    khdays_screens_ahead(1);
+    if (whole) {
+        khdays_turns_finish();
+    } else {
+        over = khdays_turns_give();
+    }
+    khdays_screens_ahead(0);
+    if (over) {
+        s.tried = ahead.language;
+        khdays_turns_said(&turns, &longest);
+        log_present("save list: the pages' textures made at the title in %llu ms, %d turns, the longest %.1f ms (%s%s)",
+                    (unsigned long long)(SDL_GetTicks() - ahead.at), turns, longest,
+                    s.ok && save_ready() ? "ok" : "incomplete", whole ? ", wanted before its end" : "");
+    }
 }
 static void load_ahead(SDL_Renderer *renderer)
 {
@@ -4706,13 +4737,10 @@ static void load_ahead(SDL_Renderer *renderer)
     }
     ahead_done = 1;
     if (renderer != s.layout.renderer || language != s.tried) {
-        const unsigned long long at = SDL_GetTicks();
-        khdays_screens_ahead(1);
-        s.tried = language;
-        s.ok = load(renderer, language);
-        khdays_screens_ahead(0);
-        log_present("save list: the pages' textures made at the title in %llu ms (%s)",
-                    (unsigned long long)(SDL_GetTicks() - at), s.ok && save_ready() ? "ok" : "incomplete");
+        ahead.renderer = renderer;
+        ahead.language = language;
+        ahead.at = SDL_GetTicks();
+        (void)khdays_turns_start(ahead_job, NULL); /* no thread: the page loads when it is wanted, as before */
     }
 }
 #else
@@ -4729,6 +4757,11 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
     const double now = seconds_now();
     const int got = camp_view_now(&v, &drawn_lists);
     const int handing = khdays_shop_screen_handing();
+#ifdef KHDAYS_SWITCH
+    if (khdays_turns_running() && (got != 0 || khdays_savelist_title_load_in_picture())) {
+        load_ahead_on(1); /* the page is wanted before its load is through */
+    }
+#endif
     khdays_camp_set_panels_drawn(0);  /* (the story's menu says it again below when it draws its panels) */
     khdays_camp_set_preview_drawn(0); /* (and the Panels page, its status card showing the panel held's changes) */
     khdays_camp_set_files_drawn(0);   /* (and the Files page) */
@@ -4776,7 +4809,11 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
         }
 #ifdef KHDAYS_SWITCH
         if (!got) {
-            load_ahead(renderer);
+            if (khdays_turns_running()) {
+                load_ahead_on(0);
+            } else {
+                load_ahead(renderer);
+            }
         }
 #endif
         if (got && v.save && !list_seen && sw.phase == SW_NONE) {
@@ -4926,6 +4963,9 @@ int khdays_overhaul_camp_draw(SDL_Renderer *renderer)
 
 void khdays_overhaul_camp_renderer_gone(void)
 {
+#ifdef KHDAYS_SWITCH
+    khdays_turns_finish(); /* the title's load, if one is under way: it uses the renderer */
+#endif
     forget();
     switch_off();
     s.tried = 0;

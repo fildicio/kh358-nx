@@ -895,6 +895,28 @@ extern "C" int khdays_names_model(const char *file, u32 offset, char *out, int s
     return 0;
 }
 
+extern "C" int khdays_names_archive_sheets(const char *archive, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    u32 top = 0, size = 0;
+    if (archive == nullptr || each == nullptr || !khdays_rom_find(archive, &top, &size) || size < 0x10)
+        return 0;
+    // the P2 header, as khdays_names_world_models reads it
+    std::vector<u8> head = read_rom(top, size < 0x2000 ? size : 0x2000);
+    if (head.size() < 0x10 || head[0] != 'P' || head[1] != '2')
+        return 0;
+    const u32 count = le16(head, 2) & 0x1ff;
+    const u32 base = le32(head, 0xc);
+    int found = 0;
+    for (u32 entry = 0; entry < count && 0x12 + 2 * entry <= head.size(); ++entry) {
+        char file[160];
+        const u32 within = base + (le16(head, 0x10 + 2 * entry) << 9);
+        // the name origin.c gives the member when the game loads it: a part at the start has the archive's own
+        std::snprintf(file, sizeof(file), within != 0 ? "%s@%x" : "%s", archive, within);
+        found += khdays_names_file_sheets(file, each, ctx);
+    }
+    return found;
+}
+
 extern "C" int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file,
                                                                         u32 offset), void *ctx)
 {

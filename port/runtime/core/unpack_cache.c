@@ -223,11 +223,18 @@ static Node *find(unsigned long long key, unsigned long long parent, int count, 
     return NULL;
 }
 
+#ifdef KHDAYS_SWITCH
+#include "stall_parts.h"
+static unsigned long long part_at; /* STALLPARTS: the call's start (the decoder is the game's host thread's alone) */
+#endif
 int khdays_unpack_enter(const void *context, unsigned char *dest, const unsigned char *data, unsigned int len,
                         int dest_count, unsigned int flags, unsigned int flag_index, int length,
                         unsigned int length_flg, unsigned int ex_format)
 {
     const double ta = now_ms();
+#ifdef KHDAYS_SWITCH
+    part_at = khdays_stall_part_now();
+#endif
     Slot *s;
     Node *n = NULL;
     unsigned long long parent, since, key;
@@ -280,6 +287,9 @@ int khdays_unpack_enter(const void *context, unsigned char *dest, const unsigned
         c_out_hit += n->out_n;
         c_ms_copy += now_ms() - ta;
         unlock();
+#ifdef KHDAYS_SWITCH
+        khdays_stall_part_add(KHDAYS_STALL_UNPACK, part_at);
+#endif
         return 1;
     }
     tb = now_ms();
@@ -314,6 +324,9 @@ void khdays_unpack_leave(const void *context, unsigned char *dest, const unsigne
                          unsigned int length_flg, int result)
 {
     const double tc = now_ms();
+#ifdef KHDAYS_SWITCH
+    khdays_stall_part_add(KHDAYS_STALL_UNPACK, part_at);
+#endif
     const int reach = t_reach;
     Slot *s;
     int written;

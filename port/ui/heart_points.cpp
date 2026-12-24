@@ -4,6 +4,7 @@
 #include "kh2_hp_config.h"
 #include "../gfx/kh2_sequence.h"
 #include "../host/render/kh2_sequence_asset.h"
+#include "../runtime/core/stall_parts.h"
 extern "C" {
 #include "../runtime/core/rom.h"
 #include "../runtime/core/session_log.h"
@@ -73,6 +74,10 @@ void load()
     if (tried)
         return;
     tried = true;
+    struct Timed {
+        unsigned long long at = khdays_stall_part_now();
+        ~Timed() { khdays_stall_part_add(KHDAYS_STALL_HEART, at); }
+    } timed;
     try {
         char name[128], found[2048];
         const auto *language = khdays_language_code(khdays_settings_game_language());

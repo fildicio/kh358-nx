@@ -316,7 +316,28 @@ static KhdaysSwitchSettings settings = {
     1,   /* room_keep: models_evict leaves the rooms (a few MB of meshes; rebuilt, each is a held room_wait) */
     1,   /* dual_upper_skip: the memories' upper screen's copy, never shown, not drawn */
     1,   /* dual_copy_thread: the memories' lower screen's copy drawn on core 3 */
+    1,   /* steady_pace: a press never moves a frame a VBlank (no 50 ms frame after it) */
+    1,   /* sheets_ahead: the mods' HD 2D sheets read when the game loads their file */
+    1,   /* room_list_ahead: a replaced world's rooms found on core 2 */
 };
+
+/* input.c's steady_pace (the runtime does not include switch_sys.h) */
+int khdays_switch_steady_pace(void)
+{
+    return settings.steady_pace;
+}
+
+/* sheets_ahead.c's sheets_ahead */
+int khdays_switch_sheets_ahead(void)
+{
+    return settings.sheets_ahead;
+}
+
+/* room_preload.cpp's room_list_ahead */
+int khdays_switch_room_list_ahead(void)
+{
+    return settings.room_list_ahead;
+}
 
 /* room_line.c's room_line (the runtime does not include switch_sys.h) */
 int khdays_switch_room_line(void)
@@ -690,6 +711,9 @@ static const char settings_default_file[] =
     "pic_overlay_images = on   # on (with pic_overlay): the picture's tiles with an HD image (text, cards, menu art) are recorded and replayed too, until an image's pixels change; off: worked out every frame\n"
     "hd_load_late = on      # on: an HD texture of the 3D shown for the first time is read from the card in the background, the game's own drawn until then (a fade waits for it); off: the frame waits for the card (stutters)\n"
     "hd_ahead = on      # on: the HD models and textures of a file are made ready as soon as the game loads it, before they are drawn; off: when they are first drawn\n"
+    "steady_pace = on  # on: every picture of play stands 2 screen refreshes, a button press read at the next one; off: a press starts a picture one refresh early and a later one stands 50 ms to give it back\n"
+    "sheets_ahead = on  # on: the mods' HD menu and HUD pictures are read as soon as the game loads their file; off: inside the frame that first shows them (stutters)\n"
+    "room_list_ahead = on  # on: a replaced world's other rooms are looked for on another core; off: inside the frame that enters the world (a 0.3-0.5 s stop)\n"
     "capture_live = on  # on: a cutscene that shows its own captured picture (the big boss scenes) is drawn live, with the HD models; off: as the DS\n"
     "seq_worker_core = 3  # 3: the HUD pictures the CPU draws are drawn on the 4th core (idle but for loads); 2: on core 2, with the sound and the 2D helper, as before\n"
     "cloth_core = 3  # 3: Roxas's cloth and hair (the game's tasks) on the 4th core, off the sound's core; 2: on core 2 as before\n"
@@ -1432,6 +1456,12 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.raster2d_keep);
         }
+    } else if (strcasecmp(key, "steady_pace") == 0) {
+        read_switch(key, value, &settings.steady_pace);
+    } else if (strcasecmp(key, "sheets_ahead") == 0) {
+        read_switch(key, value, &settings.sheets_ahead);
+    } else if (strcasecmp(key, "room_list_ahead") == 0) {
+        read_switch(key, value, &settings.room_list_ahead);
     } else if (strcasecmp(key, "hd_ahead") == 0) {
         read_switch(key, value, &settings.hd_ahead);
     } else if (strcasecmp(key, "capture_live") == 0) {
@@ -1950,6 +1980,8 @@ void khdays_switch_settings_load(void)
                     settings.room_floor_decals ? "on" : "off");
         log_present("settings: dual_upper_skip=%s dual_copy_thread=%s", settings.dual_upper_skip ? "on" : "off",
                     settings.dual_copy_thread ? "on" : "off");
+        log_present("settings: steady_pace=%s sheets_ahead=%s room_list_ahead=%s", settings.steady_pace ? "on" : "off",
+                    settings.sheets_ahead ? "on" : "off", settings.room_list_ahead ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

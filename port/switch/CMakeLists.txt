@@ -610,6 +610,7 @@ add_executable(khdays_nro
     ../runtime/mods/secondary/days_environment.cpp
     ../runtime/mods/secondary/model_link.cpp
     ../runtime/mods/tiles2d.c
+    ../runtime/mods/sheets_ahead.c
     ../runtime/mods/sheet_colours.c
     ../runtime/scripts/queue.c
     ../runtime/scripts/view.c

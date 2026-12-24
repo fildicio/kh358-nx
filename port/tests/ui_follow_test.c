@@ -2,6 +2,9 @@
  * attachment and explicit layouts, without joining unrelated widescreen groups. */
 #include "../ui/elements.c"
 
+unsigned long long khdays_stall_part_now(void) { return 0; } /* stall_parts.h: times only */
+void khdays_stall_part_add(int part, unsigned long long since) { (void)part; (void)since; }
+
 static uint8_t test_io[0x2000];
 uint8_t *khdays_io_host = test_io;
 uint8_t *khdays_window;

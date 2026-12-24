@@ -110,4 +110,10 @@ void khdays_stall_part_add(int, unsigned long long) {}
 unsigned long long khdays_stall_part_now(void) { return 0; }
 int khdays_display_dual_3d(void) { return 0; }
 void khdays_g3d_set_capture_only(int) {}
+int khdays_area_take(double *, unsigned *) { return 0; }
+unsigned khdays_display_3d_serial(void) { return 0; }
+int khdays_g3d_mod_skinned_run(int, int, unsigned, unsigned, int) { return 0; }
+void khdays_g3d_set_layer(int) {}
+int khdays_host_gpu_skin_runs(void) { return 0; }
+int khdays_host_near_clip(void) { return 0; }
 }

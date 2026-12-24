@@ -47,7 +47,10 @@ extern "C" {
 #include "names.h"
 }
 
+#include "../core/stall_parts.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
@@ -57,9 +60,13 @@ extern "C" {
 #include <mutex>
 #include <set>
 #include <string>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #ifdef KHDAYS_SWITCH
+extern "C" int khdays_switch_room_list_ahead(void);   /* profile_switch.c: settings.ini room_list_ahead */
+extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 extern "C" int khdays_switch_room_preload(void);       /* profile_switch.c: settings.ini room_preload */
 extern "C" int khdays_switch_room_preload_first(void); /* profile_switch.c: settings.ini room_preload_first */
 extern "C" int khdays_switch_room_early(void);         /* profile_switch.c: settings.ini room_early */
@@ -111,6 +118,23 @@ bool early_on()
     static int on = -1;
     if (on < 0) {
         const char *v = std::getenv("KHDAYS_ROOM_EARLY");
+        on = v != nullptr && std::strcmp(v, "1") == 0 ? 1 : 0;
+    }
+    return on != 0;
+#endif
+}
+
+// room_list_ahead: the Switch's settings.ini; the proof harness's KHDAYS_ROOM_LIST_AHEAD=1. A world's rooms are found
+// (its archive's members unpacked and named, the mods' files looked up, their sizes asked of the card) on core 2, not
+// inside the draw that entered the world: 314 to 568 ms in one go there (21-24 Dec, once a world).
+bool list_ahead_on()
+{
+#ifdef KHDAYS_SWITCH
+    return khdays_switch_room_list_ahead() != 0;
+#else
+    static int on = -1;
+    if (on < 0) {
+        const char *v = std::getenv("KHDAYS_ROOM_LIST_AHEAD");
         on = v != nullptr && std::strcmp(v, "1") == 0 ? 1 : 0;
     }
     return on != 0;
@@ -533,6 +557,66 @@ void poll_early()
     }
 }
 
+// A world's other rooms, found by a thread of their own (room_list_ahead): the thread writes `rooms` and `named`, then
+// `done`; the game's thread reads them once it sees `done`, and joins it. Nothing else crosses.
+struct Listing {
+    std::string world, name, own_key;
+    std::vector<Room> rooms;
+    int named = 0;
+    std::atomic<bool> done{false};
+    std::thread thread;
+};
+std::vector<Listing *> listings; // the game's thread's; one still running when the program ends is left as it is
+
+void list_rooms(Listing &l)
+{
+    l.rooms = replaced_rooms(l.world, l.own_key, nullptr, l.named);
+    if (first_on())
+        order_first(l.rooms, l.name);
+}
+
+// The game's thread: the world's rooms found, queued to build.
+void queue_rooms(Listing &l)
+{
+    if (first_on())
+        quiet_since = Clock::now();
+    // the ones the game has built already (or is building) are not ours to build
+    unsigned queued_now = 0;
+    for (Room &r : l.rooms) {
+        if (models.find(r.key) != models.end() || building(r.key.c_str())) {
+            continue;
+        }
+        ++queued_now;
+        mine.insert(r.key);
+        queued.push_back(std::move(r));
+    }
+    khdays_log("models: %s entered: %d models in its archive, %u other rooms replaced, built ahead (room_preload)",
+               l.world.c_str(), l.named, queued_now);
+    if (first_on() && queued_now > 0) {
+        const Room &first = queued[queued.size() - queued_now], &last = queued.back();
+        khdays_log("models: room_preload_first: %s's own rooms first, then the smallest read first: %s %.1f MB "
+                   "first, %s %.1f MB last; none starts until %lld ms after the game's own builds",
+                   place_of(l.name).c_str(), first.name.c_str(),
+                   static_cast<double>(first.bytes) / 1048576.0, last.name.c_str(),
+                   static_cast<double>(last.bytes) / 1048576.0, static_cast<long long>(settle().count()));
+    }
+}
+
+void poll_listings()
+{
+    for (std::size_t i = 0; i < listings.size();) {
+        Listing *l = listings[i];
+        if (!l->done.load(std::memory_order_acquire)) {
+            ++i;
+            continue;
+        }
+        l->thread.join();
+        queue_rooms(*l);
+        delete l;
+        listings.erase(listings.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+}
+
 } // namespace
 
 // The game's draw begins the build of a replaced world's room (models.cpp draw_begin): queue the
@@ -554,32 +638,35 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
     if (!worlds.insert(world).second) {
         return; // already queued (draw_begin asks again every redraw while its own room builds)
     }
-    int named = 0;
-    std::vector<Room> rooms = replaced_rooms(world, own_key, nullptr, named);
-    if (first_on()) {
-        order_first(rooms, name);
-        quiet_since = Clock::now();
-    }
-    // the ones the game has built already (or is building) are not ours to build
-    unsigned queued_now = 0;
-    for (Room &r : rooms) {
-        if (models.find(r.key) != models.end() || building(r.key.c_str())) {
-            continue;
+    auto *l = new Listing;
+    l->world = world;
+    l->name = name;
+    l->own_key = own_key;
+    if (list_ahead_on()) {
+        try {
+            first_on(); // its answer is read once, here: the thread below only looks at it
+            l->thread = std::thread([l] {
+#ifdef KHDAYS_SWITCH
+                khdays_switch_sys_pin(2, "the rooms' listing");
+#endif
+                try {
+                    list_rooms(*l);
+                } catch (...) { // no memory: none built ahead, the game's own draws build them
+                    l->rooms.clear();
+                }
+                l->done.store(true, std::memory_order_release);
+            });
+            listings.push_back(l); // room_preload_poll queues what it finds
+            return;
+        } catch (const std::system_error &) {
+            // no thread to have: found here, as with the setting off
         }
-        ++queued_now;
-        mine.insert(r.key);
-        queued.push_back(std::move(r));
     }
-    khdays_log("models: %s entered: %d models in its archive, %u other rooms replaced, built ahead (room_preload)",
-               world.c_str(), named, queued_now);
-    if (first_on() && queued_now > 0) {
-        const Room &first = queued[queued.size() - queued_now], &last = queued.back();
-        khdays_log("models: room_preload_first: %s's own rooms first, then the smallest read first: %s %.1f MB "
-                   "first, %s %.1f MB last; none starts until %lld ms after the game's own builds",
-                   place_of(name).c_str(), first.name.c_str(),
-                   static_cast<double>(first.bytes) / 1048576.0, last.name.c_str(),
-                   static_cast<double>(last.bytes) / 1048576.0, static_cast<long long>(settle().count()));
-    }
+    const unsigned long long at = khdays_stall_part_now();
+    list_rooms(*l);
+    khdays_stall_part_add(KHDAYS_STALL_ROOMS, at);
+    queue_rooms(*l);
+    delete l;
 }
 
 // The game thread's poll, once every model draw (models.cpp draw_begin): the room whose build finished
@@ -594,6 +681,7 @@ void room_preload_poll()
     if (!preload_on()) {
         return;
     }
+    poll_listings();
     if (!in_flight.empty()) {
         if (wanted.count(in_flight) != 0) {
             // the game asked for it while it built: its own draw takes it (draw_begin's load_ahead
@@ -688,7 +776,7 @@ int room_preload_pending()
     if (!preload_on()) {
         return 0;
     }
-return !in_flight.empty() || queued_at < queued.size();
+return !listings.empty() || !in_flight.empty() || queued_at < queued.size();
 }
 
 // The proof harness's view of the queue: the rooms in the order they start, and how many have started.

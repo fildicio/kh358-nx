@@ -8,6 +8,7 @@
 #include "../runtime/core/vram.h"
 #include "../runtime/core/window.h"
 #include "../runtime/core/phases.h"
+#include "../runtime/core/stall_parts.h"
 #include "../runtime/core/session_log.h"
 #include "../runtime/core/waits.h" /* cpu_trim's window's ms (khdays_waits_ms) */
 
@@ -927,7 +928,7 @@ void khdays_ui_collect_report(char *out, int size)
     memset(part_ticks, 0, sizeof(part_ticks));
 }
 
-void khdays_ui_collect(int wide_margin, int upper)
+static void collect(int wide_margin, int upper)
 {
     int grouped;
     static const char **ids;
@@ -1164,6 +1165,13 @@ void khdays_ui_collect(int wide_margin, int upper)
             add_record(n->e.screen, 1, n); /* (the check's list keeps the DS's place) */
         }
     }
+}
+
+void khdays_ui_collect(int wide_margin, int upper)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS: a late frame's log */
+    collect(wide_margin, upper);
+    khdays_stall_part_add(KHDAYS_STALL_COLLECT, at);
 }
 
 const uint32_t *khdays_ui_records(int screen, int list, uint32_t *count)

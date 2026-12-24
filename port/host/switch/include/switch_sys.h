@@ -646,6 +646,9 @@ typedef struct {
     int room_keep; /* room_keep (runtime/mods/models.cpp evict_unused): 1 (default) models_evict never frees a room (a world its mod replaces, or a room a mod adds) while the rooms' meshes stay under 256 MB (22 Dec: Twilight Town's preloaded rooms freed 2 min after the preload, every later door a 200-955 ms room_wait with the game's time and its music held); 0 rooms freed after 2 min undrawn as before */
     int dual_upper_skip; /* dual_upper_skip (runtime/display/dual_copy.h): 1 (default) in the memories the copy of the upper screen's picture, which one picture never shows, is not drawn (kept to be drawn if it is needed); 0 every one, as before */
     int dual_copy_thread; /* dual_copy_thread (runtime/display/capture_copy.c): 1 (default) in the memories the lower screen's copy is drawn on core 3 beside the game; 0 on the game's thread, as before */
+    int steady_pace; /* steady_pace (runtime/input/input.c): 1 (default) each picture of play stands its two VBlanks; 0 the press pace: a press starts a picture a VBlank early, a later one stands 50 ms to give it back */
+    int sheets_ahead; /* sheets_ahead (runtime/mods/sheets_ahead.c): 1 (default) the mods' HD 2D sheets read on core 2 when the game loads their file; 0 inside the frame that first shows them */
+    int room_list_ahead; /* room_list_ahead (runtime/mods/room_preload.cpp): 1 (default) a replaced world's other rooms found on core 2; 0 inside the draw that enters the world */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

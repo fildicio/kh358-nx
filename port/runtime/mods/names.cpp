@@ -6,6 +6,7 @@
 #include "fonts.h"
 
 #include "../core/rom.h"
+#include "../core/stall_parts.h"
 extern "C" {
 #include "../sound/sound_dump.h" // khdays_dump_allowed
 #include "textures.h"
@@ -18,12 +19,14 @@ extern "C" {
 #include "khdays/assets/message.h" // lz_decompress
 
 #include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -52,8 +55,44 @@ struct FileNames {
     std::vector<u8> data; // kept when it has sheets: their tiles' bytes
 };
 
+// Any thread may ask (the game's; sheets_ahead.c's and room_preload.cpp's workers): `cache` is under cache_lock, its
+// entries never change nor move once in it, and a file two threads ask for is read once (`reading`), the other waiting.
 std::map<std::string, FileNames> cache;
-KhdaysRomReader *reader;
+std::set<std::string> reading;
+std::mutex cache_lock;
+std::condition_variable cache_read;
+
+// A reader of the ROM of one's own while a file is read: a reader is one thread's at a time.
+std::vector<KhdaysRomReader *> readers; // the free ones, under cache_lock
+class Reader {
+public:
+    Reader()
+    {
+        std::lock_guard<std::mutex> hold(cache_lock);
+        if (!readers.empty()) {
+            reader = readers.back();
+            readers.pop_back();
+        }
+    }
+    ~Reader()
+    {
+        if (reader != nullptr) {
+            std::lock_guard<std::mutex> hold(cache_lock);
+            readers.push_back(reader);
+        }
+    }
+    Reader(const Reader &) = delete;
+    Reader &operator=(const Reader &) = delete;
+    void read(u32 offset, u8 *destination, u32 size)
+    {
+        if (reader == nullptr)
+            reader = khdays_rom_reader_new();
+        khdays_rom_reader_read(reader, offset, destination, size);
+    }
+
+private:
+    KhdaysRomReader *reader = nullptr;
+};
 
 u32 le16(const std::vector<u8> &d, std::size_t at)
 {
@@ -68,11 +107,9 @@ u32 le32(const std::vector<u8> &d, std::size_t at)
 std::vector<u8> read_rom(u32 offset, u32 size)
 {
     std::vector<u8> bytes(size);
-    if (reader == nullptr) {
-        reader = khdays_rom_reader_new();
-    }
     if (size != 0) {
-        khdays_rom_reader_read(reader, offset, bytes.data(), size);
+        Reader reader;
+        reader.read(offset, bytes.data(), size);
     }
     return bytes;
 }
@@ -272,11 +309,8 @@ void read_sheet(const std::vector<u8> &d, std::size_t at, FileNames &names)
     names.sheets.push_back({s, names.label + "/chr/" + std::to_string(names.sheets.size())});
 }
 
-const FileNames &names_of(const std::string &file)
+FileNames names_read(const std::string &file)
 {
-    auto it = cache.find(file);
-    if (it != cache.end())
-        return it->second;
     FileNames names;
     std::vector<u8> d = file_data(file, names.label);
     for (std::size_t at = 0; at + 0x18 <= d.size(); at += 4) {
@@ -297,9 +331,35 @@ const FileNames &names_of(const std::string &file)
     number_repeats(names.palettes);
     if (!names.sheets.empty())
         names.data = std::move(d);
+    return names;
+}
+
+const FileNames &names_of(const std::string &file)
+{
+    std::unique_lock<std::mutex> hold(cache_lock);
+    for (;;) {
+        const auto it = cache.find(file);
+        if (it != cache.end())
+            return it->second;
+        if (reading.insert(file).second)
+            break;
+        cache_read.wait(hold);
+    }
+    hold.unlock();
+    const unsigned long long at = khdays_stall_part_now();
+    FileNames names;
+    try {
+        names = names_read(file);
+    } catch (...) { // no memory: said by no names, and the one waiting goes on
+        names = FileNames{};
+    }
+    khdays_stall_part_add(KHDAYS_STALL_NAMES, at);
+    hold.lock();
     auto &kept = cache.emplace(file, std::move(names)).first->second;
     for (auto &s : kept.sheets)
         s.sheet.data = kept.data.data() + s.sheet.tiles_at;
+    reading.erase(file);
+    cache_read.notify_all();
     return kept;
 }
 
@@ -799,6 +859,14 @@ extern "C" int khdays_names_tiles(const char *file, u32 offset, char *out, int s
         return 1;
     }
     return 0;
+}
+
+extern "C" int khdays_names_file_sheets(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    const FileNames &names = names_of(file);
+    for (const auto &s : names.sheets)
+        each(ctx, s.name.c_str());
+    return static_cast<int>(names.sheets.size());
 }
 
 extern "C" int khdays_names_dump_sheet(const char *file, u32 offset, const char *directory)

@@ -2019,7 +2019,7 @@ static int vet(int id, const char *name, u32 param, u32 pltt)
     return -1;
 }
 
-void khdays_textures_shown(const KhdaysG3dList *list)
+static void textures_shown(const KhdaysG3dList *list)
 {
     /* each (texture, palette) once a list: a list's polygons come mostly of a few materials, and nothing
      * this looks at changes while the game's thread walks it (thousands of polygons, ~4 ms a frame) */
@@ -2193,6 +2193,13 @@ void khdays_textures_shown(const KhdaysG3dList *list)
             dump(name, param, pltt);
         }
     }
+}
+
+void khdays_textures_shown(const KhdaysG3dList *list)
+{
+    const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
+    textures_shown(list);
+    khdays_stall_part_add(KHDAYS_STALL_SHOWN, at);
 }
 
 static void mark(KhdaysG3dPolygon *polys, int32_t n)

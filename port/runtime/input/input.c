@@ -454,6 +454,9 @@ u16 khdays_input_delivered;
  * real play (attacks, running, steering) seldom left that quiet and ran it faster than 30. One
  * player alone (a session's machines keep the same frames), the field's 30 a second (mode 0), not over
  * the settings menu. On by default; KHDAYS_PRESS_PACE=0 keeps the game's own pace.
+ * On the Switch settings.ini's steady_pace (on) keeps the game's own pace: at 30 pictures a second the frame that gives
+ * the VBlank back stands for 50 ms (24 Dec: at least 18 of a play's 63 frames of 50 ms or more were that, their work
+ * 2 to 19 ms); a press read up to a VBlank sooner was not worth it.
  * KHDAYS_TRACE_PRESS_PACE: each early start and each VBlank given back. */
 #define PACE_QUIET 1 /* game frames with nothing new before a VBlank is given back */
 #define PACE_OWED_MOST 3
@@ -466,8 +469,17 @@ static int pace_quiet;    /* game frames since something new was read */
 static int pace_paying;   /* this frame's pace has a VBlank more */
 static u32 pace_early, pace_paid;
 
+#ifdef KHDAYS_SWITCH
+int khdays_switch_steady_pace(void); /* profile_switch.c: settings.ini steady_pace */
+#endif
+
 static int pace_active(void)
 {
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_steady_pace()) {
+        return 0;
+    }
+#endif
     if (pace_on < 0) {
         const char *v = getenv("KHDAYS_PRESS_PACE");
         pace_on = v == NULL || v[0] != '0'; /* on unless KHDAYS_PRESS_PACE=0 */

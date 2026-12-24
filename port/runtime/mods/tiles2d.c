@@ -7,7 +7,8 @@
 #include "../core/rom.h"
 #include "textures.h"
 #include "../core/vram.h"
-#include "../../host/render/png_io.h"
+#include "sheets_ahead.h"
+#include "../core/stall_parts.h"
 #ifdef __SWITCH__
 #include "../../ui/button_icons.h"
 #include "../../ui/sheet_buttons.h"
@@ -78,12 +79,11 @@ static int sheet_last_index = -1;
  * be used (said once). */
 static int sheet_met(const char *name, const char *file, u32 offset, const KhdaysTileSheet *sheet, int hd)
 {
-    char relative[200], path[260];
-    const char *error = NULL;
+    KhdaysSheetPicture picture;
+    const char *path;
     const char *dump = khdays_textures_dump_dir();
     const u32 rows = (sheet->tiles + sheet->columns - 1) / sheet->columns;
-    int width = 0, height = 0, indexed, scale, id = -1;
-    uint8_t *pixels;
+    int width, height, indexed, scale, id = -1;
     uint32_t *texels;
     Sheet *s = NULL;
     if (sheet_last_index >= 0 && sheet_last_index < nsheets && strcmp(sheet_last, name) == 0) {
@@ -120,32 +120,26 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
         return hd ? s->replacement : -1;
     }
     s->looked = 1;
-    snprintf(relative, sizeof(relative), "graphics/%s.png", name);
-    if (!khdays_mods_find(relative, path, sizeof(path))) {
+    if (!khdays_sheets_ahead_picture(name, &picture)) { /* sheets_ahead.c: read since the game loaded the file, or now */
+        if (picture.path[0] != '\0') {
+            fprintf(stderr, "tiles: %s cannot be read (%s): the game's tiles are drawn\n", picture.path, picture.error);
+        }
         return -1;
     }
-    pixels = khdays_png_read_indexed(path, &width, &height, NULL, &error);
-    indexed = pixels != NULL;
-    if (pixels == NULL && error != NULL && strcmp(error, "not indexed") == 0) {
-        pixels = khdays_png_read(path, &width, &height, &error);
-    }
-    if (pixels == NULL) {
-        fprintf(stderr, "tiles: %s cannot be read (%s): the game's tiles are drawn\n", path, error);
-        return -1;
-    }
+    path = picture.path;
+    texels = picture.texels;
+    width = picture.width;
+    height = picture.height;
+    indexed = picture.indexed;
     scale = width / (int)(sheet->columns * 8u);
     if (scale < 1 || scale > 255 || width != scale * (int)(sheet->columns * 8u) || height < scale * (int)(rows * 8u)) {
         fprintf(stderr, "tiles: %s is %dx%d, not a whole multiple of its sheet's %ux%u: the game's tiles are drawn\n",
                 path, width, height, sheet->columns * 8u, rows * 8u);
-        khdays_png_free(pixels);
+        free(texels);
         return -1;
     }
-    /* kept as long as the port runs: the renderer reads them from any thread */
-    texels = (uint32_t *)malloc((size_t)width * (size_t)height * 4u);
-    if (texels != NULL) {
-        for (size_t i = 0; i < (size_t)width * (size_t)height; ++i) {
-            texels[i] = indexed ? pixels[i] : ((const uint32_t *)pixels)[i];
-        }
+    /* `texels` are kept as long as the port runs: the renderer reads them from any thread */
+    {
 #ifdef __SWITCH__
         /* a mod's sheet with another console's buttons baked in (the "HUD" mod's PlayStation discs): the
          * Switch's own drawn over them */
@@ -165,7 +159,6 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
             free(texels); /* not taken: no room for it, or the name had its texels already */
         }
     }
-    khdays_png_free(pixels);
     s->replacement = id;
     fprintf(stderr, "tiles: %s drawn instead from %s (%dx%d, %d times, %s)\n", name, path, width, height, scale,
             indexed ? "the game's palettes" : "its own colours");
@@ -281,6 +274,7 @@ void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_ver
         const char *v = getenv("KHDAYS_TRACE_TILES");
         trace = v != NULL && *v != '\0' && *v != '0';
     }
+    const unsigned long long began = khdays_stall_part_now();
     for (size_t a = 0; a < sizeof(areas) / sizeof(areas[0]); ++a) {
         for (int k = 0; k < areas[a].pages; ++k) {
             const int n = areas[a].first + k;
@@ -328,6 +322,7 @@ void khdays_tiles2d_map(const KhdaysVramPages *pages, const uint32_t *memory_ver
             }
         }
     }
+    khdays_stall_part_add(KHDAYS_STALL_HD2D, began);
 }
 
 uint32_t khdays_tiles2d_bg_tile(int engine, uint32_t address)

@@ -20,6 +20,7 @@
  * last batch's rows would otherwise show (khdays_skin_nx_shown's cleanup, the record's stage overflow).
  * One dispatch runs every mesh of the batch (the kernel's stage table), not one a mesh. */
 
+#include "skin_keep.h"
 #include "skin_deko3d.h"
 
 #include "switch_sys.h"
@@ -169,6 +170,7 @@ static struct {
     SkinBatch batches[SKIN_BATCHES];
     SkinBatch *building;  /* the game thread's pile */
     SkinBatch *submitted; /* the window thread's, between record and collect */
+    uint32_t held;        /* the picture the window has: its rows stay (skin_keep.h) */
     int reg_overflow, request_overflow, dispatch_dropped;
     uint32_t carried_pictures, carried_requests; /* skin_carry: pictures that ran an earlier batch's requests */
     /* the window's totals (khdays_skin_nx_collect's) */
@@ -727,6 +729,13 @@ static void free_batch(SkinBatch *b)
     memset(b, 0, sizeof(*b));
 }
 
+void khdays_skin_nx_hold(uint32_t serial)
+{
+    lock();
+    skin.held = serial;
+    unlock();
+}
+
 void khdays_skin_nx_shown(void)
 {
     uint32_t i;
@@ -745,7 +754,7 @@ void khdays_skin_nx_shown(void)
     for (i = 0; i < SKIN_BATCHES; ++i) {
         SkinBatch *b = &skin.batches[i];
         if (b->serial != 0 && b != skin.submitted && b != skin.building &&
-            b->serial + 5u < khdays_display_3d_serial()) {
+            khdays_skin_batch_done(b->serial, khdays_display_3d_serial(), skin.held)) {
             uint32_t j;
             /* skin_noblank: only the requests never dispatched (their rows were never the kernel's; a dispatched
              * one's rows are its own triangles, already drawn) -- the slot's next batch claims its rows anew */

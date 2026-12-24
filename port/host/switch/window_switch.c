@@ -548,6 +548,7 @@ static void *window_thread(void *unused)
                  * is answered at once (the next pass is the next video picture's draw) */
                 if (atomic_load(&package_mailbox) & PACKAGE_FRESH) {
                     package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+                    khdays_skin_nx_hold(frame_packages[package_host]->list3d_serial); /* its rows stay */
                     atomic_store(&frame_finished_seq, package_seq_of[package_host]); /* never composed */
                 }
                 atomic_exchange(&frame_new, 0);
@@ -560,6 +561,7 @@ static void *window_thread(void *unused)
              * game, which fills it next (a package the window never got to is dropped) */
             const KhdaysFramePackage *package;
             package_host = atomic_exchange(&package_mailbox, package_host) & 3;
+            khdays_skin_nx_hold(frame_packages[package_host]->list3d_serial); /* its rows stay */
             package = frame_packages[package_host];
             package_at = seconds_now();
             {

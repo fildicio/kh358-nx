@@ -49,6 +49,8 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
 /* The list being shown is closed (display.c show_list): the requests sent so far belong to
  * khdays_display_3d_serial() from now on. */
 void khdays_skin_nx_shown(void);
+/* The window thread took the picture of list `serial`: its rows are kept until it takes another. */
+void khdays_skin_nx_hold(uint32_t serial);
 
 /* The scratch memory a warp of the kernel needs (its .dksh), 0 with gpu_skinning off: the 3D queue it runs on is
  * made with at least this much, or binding the kernel aborts. */

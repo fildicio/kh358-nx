@@ -314,6 +314,8 @@ static KhdaysSwitchSettings settings = {
     0,   /* room_floor_decals: a mod room's flat blended floor layers left out (the flashing floor) */
     1,   /* gpu_skin_runs: a GPU-skinned opaque mesh's triangles one record a run */
     1,   /* room_keep: models_evict leaves the rooms (a few MB of meshes; rebuilt, each is a held room_wait) */
+    1,   /* dual_upper_skip: the memories' upper screen's copy, never shown, not drawn */
+    1,   /* dual_copy_thread: the memories' lower screen's copy drawn on core 3 */
 };
 
 /* room_line.c's room_line (the runtime does not include switch_sys.h) */
@@ -331,6 +333,16 @@ int khdays_switch_capture_live(void)
 int khdays_switch_dual_ds_models(void)
 {
     return settings.dual_ds_models;
+}
+
+int khdays_switch_dual_upper_skip(void)
+{
+    return settings.dual_upper_skip;
+}
+
+int khdays_switch_dual_copy_thread(void)
+{
+    return settings.dual_copy_thread;
 }
 
 int khdays_switch_dual_capture_every(void)
@@ -683,6 +695,8 @@ static const char settings_default_file[] =
     "cloth_core = 3  # 3: Roxas's cloth and hair (the game's tasks) on the 4th core, off the sound's core; 2: on core 2 as before\n"
     "dual_capture_every = 6  # the memories (3D on both screens): the second screen's picture made once every N VBlanks (6: 10 a second), the main screen keeps the time; 0: every one, as the DS\n"
     "dual_ds_models = on  # on: in the memories the second screen shows the game's own models (its picture cannot draw the HD ones); off: they are left out of it\n"
+    "dual_upper_skip = on   # on: in the memories the copy of the main screen's picture, which is never shown on one screen, is not drawn; off: it is, about 50 ms each\n"
+    "dual_copy_thread = on  # on: in the memories the second screen's picture is drawn on the 4th core, the game going on meanwhile; off: the game waits for it\n"
     "gpu2d_scroll = off     # on: an engine whose only change against its last compose is its BG scroll registers (KDL_HOFS/KDL_VOFS, the affine KDL_REFX/KDL_REFY, KD_HOFS3D) has that image moved by the delta and only the newly exposed edge strips composed, not the whole screen (the same picture where every visible layer moves with the shift; sprites, windows, mosaic, elements, a parallax or an affine/bitmap layer fall back to the whole compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each counted in the log's gpu2d_scroll line; off: as before\n"
     "gpu2d_partial = off    # on (PARTIAL2D, with gpu2d_dirty): the bounded partial compose works with the over-picture quads on -- the quads' screen rectangles (this frame's and the compose before's, a moved quad ghosts otherwise) join the changed elements' places in the dirty union, each 8-dot group run its own tight rect (the union's area under 60% of the screen) instead of the quads forcing the whole screen; and engine B's one-screen mode composes only the HUD pieces' source rects (one rect a piece, rounded out to 8-dot groups), not the whole screen (lower_whole keeps the whole-frame compose); ab: on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log's gpu2d_partial line; off: as before\n"
     "gpu2d_partial_quads = off  # PARTIALFIX's bisect (gpu2d_partial the master): on holds the quads' rects part back -- any bounded compose with quads or bands refuses to the whole compose; gpu2d_partial_hud = off  # on holds the HUD pictures' rectangle-only part back (no bounded partial at a pictures' change); gpu2d_partial_b = off  # on holds engine B's one-screen pieces window back (the whole screen composes); each ab: in turn every 300 frames with the others' turn, its own log line naming the window that just ran; all three off: as before (byte-for-byte)\n"
@@ -1430,6 +1444,10 @@ static void read_setting(const char *key, char *value)
         read_number(key, value, 0, 60, &settings.dual_capture_every);
     } else if (strcasecmp(key, "dual_ds_models") == 0) {
         read_switch(key, value, &settings.dual_ds_models);
+    } else if (strcasecmp(key, "dual_upper_skip") == 0) {
+        read_switch(key, value, &settings.dual_upper_skip);
+    } else if (strcasecmp(key, "dual_copy_thread") == 0) {
+        read_switch(key, value, &settings.dual_copy_thread);
     } else if (strcasecmp(key, "hd_load_late") == 0) {
         read_switch(key, value, &settings.hd_load_late);
     } else if (strcasecmp(key, "pic_overlay_images") == 0) {
@@ -1930,6 +1948,8 @@ void khdays_switch_settings_load(void)
                     settings.dual_ds_models ? "on" : "off", settings.gpu_skin_runs ? "on" : "off",
                     settings.skin_carry ? "on" : "off", settings.skin_noblank ? "on" : "off", settings.near_clip ? "on" : "off",
                     settings.room_floor_decals ? "on" : "off");
+        log_present("settings: dual_upper_skip=%s dual_copy_thread=%s", settings.dual_upper_skip ? "on" : "off",
+                    settings.dual_copy_thread ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

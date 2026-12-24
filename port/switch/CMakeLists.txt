@@ -440,6 +440,7 @@ add_executable(khdays_nro
     ../runtime/input/sequencers.c
     ../runtime/camera/kh2_camera.c
     ../runtime/camera/kh2_camera_hooks.c
+    ../runtime/display/capture_copy.c
     ../runtime/display/character_shadows.c
     ../runtime/display/display.c
     ../runtime/display/field_wipe.c

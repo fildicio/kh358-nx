@@ -147,6 +147,9 @@ enum { KHDAYS_TITLE_HIDDEN, KHDAYS_TITLE_WHITE, KHDAYS_TITLE_SHOWN };
  * KHDAYS_TRACE_SITUATION, reports each one that changed (on stderr and in
  * the session log). */
 void khdays_situation_take(KhdaysSituationInputs *inputs, uint32_t frame);
+/* What khdays_situation_both reads, alone, as the game holds it now (engine_swaps left 0, the caller's to fill). Moves
+ * no history on, unlike a take: any VBlank, the game's thread. */
+void khdays_situation_peek(KhdaysSituationInputs *inputs);
 
 /* The last take's tutorial/movie answer (situation_take.c's): 1 while the tutorial's panel or a
  * movie is up, where the ui_fixes lever must keep today's behaviour (evidence/TASK.md). */
@@ -220,6 +223,9 @@ int khdays_situation_mem_onescreen(KhdaysSituation *s, int lever_on);
  * shows: where its 3D is the game's world, not a picture inside its 2D. From the inputs alone (any
  * thread that took them). */
 int khdays_situation_widens(const KhdaysSituationInputs *in);
+/* Whether these inputs alone give the 3D on both screens (two swaps or more, nothing over the field): what
+ * khdays_situation_decide would say from any situation before. Touches nothing: safe on the game's thread. */
+int khdays_situation_both(const KhdaysSituationInputs *in);
 
 /* Whether a frame decided again may decide otherwise (a picture standing still is then decided
  * again as its VBlanks pass): never, as the decision reads the game's state, not its pictures'

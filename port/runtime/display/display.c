@@ -3,6 +3,10 @@
  * drawn again when nothing it reads changed, or both screens stay the same single colours. */
 #include "display.h"
 #include "capture_live.h"
+#ifdef KHDAYS_SWITCH
+#include "capture_copy.h"
+#include "dual_copy.h"
+#endif
 #include "../core/phases.h"
 #include "../core/events.h"
 #include "../core/split.h"
@@ -372,7 +376,10 @@ static u32 engine_swaps; /* how many of the last 8 VBlanks engine A changed scre
 int khdays_switch_dual_capture_every(void); /* profile_switch.c: settings.ini dual_capture_every */
 int khdays_switch_dual_ds_models(void);     /* profile_switch.c: settings.ini dual_ds_models */
 static u32 vblank_now;                      /* khdays_display_vblank's frame, for the dual 3D's captures */
-static u32 dual_written[4], dual_skipped, dual_taken; /* per bank: the VBlank its last capture was written */
+int khdays_switch_dual_upper_skip(void);    /* profile_switch.c: settings.ini dual_upper_skip */
+int khdays_switch_dual_copy_thread(void);   /* profile_switch.c: settings.ini dual_copy_thread */
+int khdays_onescreen_scene(void);           /* host/render/onescreen.c: the window's situation */
+static u32 dual_written[4]; /* per bank: the VBlank its last capture was written */
 #endif
 static int drop_capture_only(KhdaysG3dList *l); /* dual_ds_models (below) */
 
@@ -1869,11 +1876,10 @@ static void live_capture_step(u32 frame)
 }
 #endif
 
-/* The capture armed for this frame, if any. `window_a`: engine A's windows at the frame's start. */
-static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *window_a)
+/* Source A's picture `source_a` written into the capture's bank as `cnt` (DISPCAPCNT) says, blended with source B. */
+static void write_capture(u32 cnt, const uint16_t *source_a)
 {
     static const int sizes[4][2] = {{128, 128}, {256, 64}, {256, 128}, {256, 192}};
-    const u32 cnt = IO32(0x64);
     const unsigned mode = (cnt >> 29) & 3; /* 0 source A, 1 source B, 2-3 both blended */
     const unsigned eva = (cnt & 31) > 16 ? 16 : cnt & 31, evb = ((cnt >> 8) & 31) > 16 ? 16 : (cnt >> 8) & 31;
     const int w = sizes[(cnt >> 20) & 3][0], h = sizes[(cnt >> 20) & 3][1];
@@ -1882,6 +1888,261 @@ static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *wi
     const u8 *source_b = khdays_vram_bank((int)((IO32(0x000) >> 18) & 3)); /* engine A's VRAM block */
     const int from_memory = (cnt & (1u << 25)) != 0;
     u8 *to = khdays_vram_bank_written(dest);
+    if (mode != 0 && from_memory) {
+        static int said;
+        if (!said) {
+            said = 1;
+            khdays_log("display: a capture from the main memory display FIFO is not modelled (read as black)");
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const u32 n = (u32)(y * w + x) * 2u; /* both banks read and written in order */
+            const uint16_t a = source_a[y * KHDAYS_SCREEN_W + x];
+            const uint16_t b = from_memory ? 0 : *(const uint16_t *)(source_b + ((read_at + n) & 0x1ffffu));
+            *(uint16_t *)(to + ((write_at + n) & 0x1ffffu)) = mode == 0   ? a
+                                                              : mode == 1 ? b
+                                                                          : capture_blend(a, b, eva, evb);
+        }
+    }
+    ++bank_captures[dest];
+    if (mode == 0 || (mode != 1 && evb == 0)) {
+        bank_plain[dest] = bank_captures[dest]; /* engine A's picture alone */
+    }
+    bank_sum_at[dest] = write_at;
+    bank_sum_bytes[dest] = (u32)(w * h * 2);
+    bank_sums[dest] = bank_sum(dest);
+    if (!bank_shown(dest) && last_drawn.valid) {
+        /* nothing shows the bank: the next frame shows the same as this one */
+        memcpy(last_drawn.vram + khdays_vram_bank_offset[dest], to, khdays_vram_bank_size[dest]);
+    }
+}
+
+#ifdef KHDAYS_SWITCH
+/* --- The captures of the 3D on both screens (dual_copy.h) --- */
+
+typedef struct DualTimes {
+    u32 n;
+    double sum, most;
+} DualTimes;
+/* A sequence's counts, per screen (0 the lower, 1 the upper): drawn on the game's thread, on the copy's own, the
+ * snapshots taken on the game's, the captures left out. */
+static struct {
+    DualTimes game, thread, snapshot;
+    u32 captures, left_out, dropped;
+    u32 bytes;
+} dual_stats[2];
+static u32 dual_since, dual_last; /* the sequence's first and latest capture; 0 none */
+static KhdaysDualLower dual_lower;
+
+/* The upper screen's copy left out: what it is drawn from, and what the bank held then. */
+static struct {
+    KhdaysCaptureCopy copy;
+    int stale, bank;
+    u32 sum;
+} dual_upper;
+
+static double dual_ms(void)
+{
+    static LARGE_INTEGER hz;
+    LARGE_INTEGER now;
+    if (hz.QuadPart == 0) {
+        QueryPerformanceFrequency(&hz);
+    }
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000.0 / (double)hz.QuadPart;
+}
+
+static void dual_drawn(DualTimes *t, double ms)
+{
+    ++t->n;
+    t->sum += ms;
+    if (ms > t->most) {
+        t->most = ms;
+    }
+}
+
+static double dual_mean(const DualTimes *t)
+{
+    return t->n != 0 ? t->sum / t->n : 0.0;
+}
+
+/* One line a screen when a sequence is over (`over`) or has lasted another 1200 VBlanks. */
+static void dual_log(int over)
+{
+    static unsigned lines;
+    for (int upper = 1; upper >= 0 && lines < 60; --upper) {
+        const DualTimes *g = &dual_stats[upper].game, *c = &dual_stats[upper].thread, *s = &dual_stats[upper].snapshot;
+        if (dual_stats[upper].captures == 0) {
+            continue;
+        }
+        ++lines;
+        log_present("dual_copy: %s, VBlanks %u-%u, the %s screen: %u captures, %u left out; game's thread drew %u "
+                    "(mean %.1f, longest %.1f ms), core 3 drew %u (mean %.1f, longest %.1f ms; %u thrown away), "
+                    "%u snapshots (mean %.2f, longest %.2f ms, %u KB)",
+                    over ? "a sequence over" : "so far", (unsigned)dual_since, (unsigned)dual_last,
+                    upper ? "upper" : "lower", (unsigned)dual_stats[upper].captures,
+                    (unsigned)dual_stats[upper].left_out, (unsigned)g->n, dual_mean(g), g->most, (unsigned)c->n,
+                    dual_mean(c), c->most, (unsigned)dual_stats[upper].dropped, (unsigned)s->n, dual_mean(s), s->most,
+                    (unsigned)(dual_stats[upper].bytes / 1024u));
+    }
+    memset(dual_stats, 0, sizeof(dual_stats));
+    dual_since = 0;
+}
+
+static u32 dual_sum(int bank, u32 cnt)
+{
+    const u8 *bytes = khdays_vram_bank(bank);
+    const u32 from = ((cnt >> 18) & 3) * 0x8000u;
+    u32 sum = 2166136261u;
+    for (u32 n = 0; n < PIXELS * 2u; n += 4) {
+        u32 word;
+        memcpy(&word, bytes + ((from + n) & 0x1ffffu), 4);
+        sum = (sum ^ word) * 16777619u;
+    }
+    return sum;
+}
+
+static int dual_snapshot(KhdaysCaptureCopy *copy, int upper, u32 cnt, const KhdaysGpuInput *in,
+                         const KhdaysGpu2dState *window_a)
+{
+    const double at = dual_ms();
+    KhdaysGpuInput with = *in;
+    with.left_out_cells = khdays_ui_captured_cell_bits(0);
+    if (!khdays_capture_copy_take(copy, cnt, &with, khdays_g3d_shown(), window_a)) {
+        return 0;
+    }
+    dual_drawn(&dual_stats[upper].snapshot, dual_ms() - at);
+    dual_stats[upper].bytes = copy->bytes;
+    return 1;
+}
+
+static KhdaysDualCopy dual_now(void)
+{
+    KhdaysDualCopy d;
+    memset(&d, 0, sizeof(d));
+    d.skip_on = khdays_switch_dual_upper_skip();
+    d.thread_on = khdays_switch_dual_copy_thread();
+    d.one_screen = (khdays_host_graphics_flags() & KHDAYS_HOST_ONE_SCREEN) != 0;
+    d.swaps = engine_swaps;
+    d.upper = (IO16(0x304) & 0x8000) != 0;
+    d.dispcnt = IO32(0x000);
+    d.cnt = IO32(0x64);
+    d.soft = software_3d_off || layer3d_list != list3d_serial;
+    if (engine_swaps >= KHDAYS_DUAL_SWAPS && (d.upper || dual_upper.stale)) {
+        static KhdaysSituationInputs now;
+        khdays_situation_peek(&now); /* not a take: that moves the layout's history on */
+        now.engine_swaps = engine_swaps;
+        d.told_both = khdays_onescreen_scene() == KHDAYS_SIT_FIELD_3D_BOTH;
+        d.still_both = khdays_situation_both(&now);
+    }
+    return d;
+}
+
+/* At a VBlank, before anything of it is drawn: the upper screen's copy left out is drawn now if this picture, or the
+ * capture armed, may read its bank; and a sequence over is told. */
+static void dual_step(void)
+{
+    if (dual_upper.stale) {
+        const KhdaysDualCopy d = dual_now();
+        if (khdays_dual_settle(&d, dual_upper.copy.cnt)) {
+            dual_upper.stale = 0;
+            if (dual_sum(dual_upper.bank, dual_upper.copy.cnt) == dual_upper.sum) { /* nothing else written there since */
+                const double at = dual_ms();
+                khdays_capture_copy_draw(&dual_upper.copy, gpu3d_ref(), capture_layer, capture_a);
+                write_capture(dual_upper.copy.cnt, capture_a);
+                khdays_vram_mark_all_dirty(); /* the bank may be mapped: engine B's page of it is read again */
+                dual_drawn(&dual_stats[1].game, dual_ms() - at);
+            }
+        }
+    }
+    if (dual_since != 0 && (vblank_now - dual_last > KHDAYS_DUAL_GAP || vblank_now - dual_since >= 1200u)) {
+        dual_log(vblank_now - dual_last > KHDAYS_DUAL_GAP);
+    }
+}
+
+/* The capture of a sequence: 1 when it is done with (left out, or the thread's), 0 to be drawn now. */
+static int dual_capture(u32 cnt, const KhdaysGpuInput *in, const KhdaysGpu2dState *window_a)
+{
+    const KhdaysDualCopy d = dual_now();
+    const int dest = (int)((cnt >> 16) & 3), upper = d.upper != 0;
+    int what = khdays_dual_decide(&d);
+    if (engine_swaps < KHDAYS_DUAL_SWAPS) {
+        return 0;
+    }
+    if (dual_since == 0) {
+        dual_since = vblank_now != 0 ? vblank_now : 1u;
+    }
+    dual_last = vblank_now;
+    ++dual_stats[upper].captures;
+    if (what == KHDAYS_DUAL_SKIP) {
+        if (dual_upper.stale && dual_upper.bank != dest) {
+            return 0; /* another bank's is still owed: this one drawn */
+        }
+        if (dual_snapshot(&dual_upper.copy, 1, cnt, in, window_a)) {
+            dual_upper.sum = dual_sum(dest, cnt);
+            dual_upper.bank = dest;
+            dual_upper.stale = 1;
+            ++dual_stats[1].left_out;
+            return 1;
+        }
+        what = KHDAYS_DUAL_DIRECT; /* no memory for it: drawn */
+    }
+    if (dual_upper.stale && dual_upper.bank == dest) {
+        dual_upper.stale = 0; /* the bank written anew now */
+    }
+    if (what == KHDAYS_DUAL_THREAD && khdays_copy_thread_ready()) {
+        const int every = khdays_switch_dual_capture_every(), job = khdays_copy_thread_state();
+        u32 job_cnt = 0, job_sequence = 0;
+        double ms = 0.0;
+        const uint16_t *made =
+            job == KHDAYS_COPY_DONE ? khdays_copy_thread_result(&job_cnt, &job_sequence, &ms) : NULL;
+        const unsigned act = khdays_dual_lower_step(&dual_lower, vblank_now, (u32)(every > 0 ? every : 0), job, cnt,
+                                                    job_cnt, job_sequence);
+        if (act & KHDAYS_LOWER_DELIVER) {
+            write_capture(cnt, made);
+        }
+        if (act & (KHDAYS_LOWER_DELIVER | KHDAYS_LOWER_DROP)) {
+            dual_drawn(&dual_stats[0].thread, ms);
+            dual_stats[0].dropped += (act & KHDAYS_LOWER_DROP) != 0;
+            khdays_copy_thread_done_with();
+        }
+        if (act & KHDAYS_LOWER_DIRECT) {
+            dual_written[dest] = vblank_now;
+            return 0;
+        }
+        if (act & KHDAYS_LOWER_START) {
+            if (!dual_snapshot(khdays_copy_thread_job(), 0, cnt, in, window_a)) {
+                return 0; /* no memory for it: drawn now */
+            }
+            khdays_copy_thread_begin(dual_lower.sequence);
+        } else {
+            ++dual_stats[0].left_out;
+        }
+        return 1;
+    }
+    {
+        /* dual_capture_every on the game's thread: the lower screen's capture written at most once every N VBlanks;
+         * between, the bank keeps the last one (the second screen shows it a little older) */
+        const int every = khdays_switch_dual_capture_every();
+        if (every > 0 && ((IO32(0x000) >> 16) & 3u) != 2u && !upper) {
+            if (vblank_now - dual_written[dest] < (u32)every) {
+                ++dual_stats[0].left_out;
+                return 1; /* the bank as it is: its last capture */
+            }
+            dual_written[dest] = vblank_now;
+        }
+    }
+    return 0;
+}
+#endif
+
+/* The capture armed for this frame, if any. `window_a`: engine A's windows at the frame's start. */
+static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *window_a)
+{
+    const u32 cnt = IO32(0x64);
+    const unsigned mode = (cnt >> 29) & 3; /* 0 source A, 1 source B, 2-3 both blended */
+    const int dest = (int)((cnt >> 16) & 3);
     if (!(cnt & 0x80000000u)) {
         return;
     }
@@ -1910,59 +2171,23 @@ static void display_capture(const KhdaysGpuInput *in, const KhdaysGpu2dState *wi
         return;
     }
     khdays_capture_live_written(&capture_live, dest);
-    {
-        /* dual_capture_every: engine A swapping screens (the memories' 3D on both screens, 2+ swaps in the last 8
-         * VBlanks), not showing a bank itself, and on the lower screen (the right one; the upper is the main
-         * screen, never slowed): this capture is the lower screen's picture, drawn by the software
-         * 3D (~50 ms). Written at most once every N VBlanks; between, the bank keeps the last one (the second
-         * screen shows it a little older), and the game's thread keeps its time for the main screen. */
-        const int every = khdays_switch_dual_capture_every();
-        if (every > 0 && engine_swaps >= 2u && ((IO32(0x000) >> 16) & 3u) != 2u && !(IO16(0x304) & 0x8000)) {
-            if (vblank_now - dual_written[dest] < (u32)every) {
-                ++dual_skipped;
-                return; /* the bank as it is: its last capture */
-            }
-            dual_written[dest] = vblank_now;
-            if (dual_taken++ == 0u || dual_taken % 600u == 0u) {
-                khdays_log("dual_capture: capture %08x into bank %c written at VBlank %u (one every %d VBlanks): %u "
-                           "written, %u left out",
-                           (unsigned)cnt, 'A' + dest, (unsigned)vblank_now, every, (unsigned)dual_taken,
-                           (unsigned)dual_skipped);
-            }
-        }
+    const int soft = software_3d_off || layer3d_list != list3d_serial;
+    if (dual_capture(cnt, in, window_a)) {
+        return;
     }
 #endif
     if (mode != 1) {
+#ifdef KHDAYS_SWITCH
+        const double at = dual_ms();
         capture_source_a(cnt, in, window_a);
-    }
-    if (mode != 0 && from_memory) {
-        static int said;
-        if (!said) {
-            said = 1;
-            khdays_log("display: a capture from the main memory display FIFO is not modelled (read as black)");
+        if (soft && engine_swaps >= KHDAYS_DUAL_SWAPS) {
+            dual_drawn(&dual_stats[(IO16(0x304) & 0x8000) != 0].game, dual_ms() - at);
         }
+#else
+        capture_source_a(cnt, in, window_a);
+#endif
     }
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const u32 n = (u32)(y * w + x) * 2u; /* both banks read and written in order */
-            const uint16_t a = capture_a[y * KHDAYS_SCREEN_W + x];
-            const uint16_t b = from_memory ? 0 : *(const uint16_t *)(source_b + ((read_at + n) & 0x1ffffu));
-            *(uint16_t *)(to + ((write_at + n) & 0x1ffffu)) = mode == 0   ? a
-                                                              : mode == 1 ? b
-                                                                          : capture_blend(a, b, eva, evb);
-        }
-    }
-    ++bank_captures[dest];
-    if (mode == 0 || (mode != 1 && evb == 0)) {
-        bank_plain[dest] = bank_captures[dest]; /* engine A's picture alone */
-    }
-    bank_sum_at[dest] = write_at;
-    bank_sum_bytes[dest] = (u32)(w * h * 2);
-    bank_sums[dest] = bank_sum(dest);
-    if (!bank_shown(dest) && last_drawn.valid) {
-        /* nothing shows the bank: the next frame shows the same as this one */
-        memcpy(last_drawn.vram + khdays_vram_bank_offset[dest], to, khdays_vram_bank_size[dest]);
-    }
+    write_capture(cnt, capture_a);
 }
 
 /* The 3D on both screens: the game swaps engine A's screen (POWCNT1 bit 15) every VBlank, skipping one
@@ -2042,6 +2267,7 @@ void khdays_display_vblank(u32 frame)
     khdays_display_note_swap();
 #ifdef KHDAYS_SWITCH
     vblank_now = frame;
+    dual_step();
     live_capture_step(frame);
 #endif
     if (InterlockedExchange(&mark_requests, 0) != 0 && mark_frame == ~0u) {

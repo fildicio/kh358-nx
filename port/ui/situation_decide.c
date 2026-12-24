@@ -205,6 +205,13 @@ int khdays_situation_widens(const KhdaysSituationInputs *in)
     return in->scene == SCENE_FIELD || in->scene == SCENE_TITLE;
 }
 
+int khdays_situation_both(const KhdaysSituationInputs *in)
+{
+    return !in->movie && !camp_open(in) && !loaded(in, OV_CREDITS) && in->scene == SCENE_FIELD &&
+           !loaded(in, OV_GAME_OVER) && !loaded(in, OV_SHOP) && in->pause_mode == 0 && in->tutorial == 0 &&
+           in->engine_swaps >= 2u;
+}
+
 static uint32_t states_of(const KhdaysSituationInputs *in, int scene)
 {
     uint32_t s = 0;

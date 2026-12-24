@@ -776,6 +776,7 @@ add_executable(khdays-native
     runtime/mods/secondary/days_environment.cpp # ... the game's rooms, read
     runtime/mods/secondary/model_link.cpp       # ... on models.cpp's draws
     runtime/mods/tiles2d.c
+    runtime/mods/sheets_ahead.c         # sheets_ahead: the mods' HD 2D sheets read when the game loads their file
     runtime/mods/sheet_colours.c        # the colours each 2D sheet is drawn with, for the studio
     runtime/core/files.c
     runtime/core/session_log.c

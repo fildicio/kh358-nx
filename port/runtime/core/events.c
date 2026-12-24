@@ -657,6 +657,12 @@ void khdays_runtime_wait_or(int (*stop)(void))
 /* STALLPARTS: the pieces' cycles since the game's thread last waited (any thread's: a load's PNG may decode on
  * another), said with a stall and zeroed at each wait */
 static u64 stall_parts[KHDAYS_STALL_PARTS];
+#ifdef KHDAYS_SWITCH
+static u64 late_parts[KHDAYS_STALL_PARTS]; /* the game's thread's own, since its last frame (late_frame) */
+static unsigned late_runs[KHDAYS_STALL_PARTS];
+static pthread_t late_thread; /* the game's thread, once it has waited */
+static int late_thread_known;
+#endif
 unsigned long long khdays_stall_part_now(void)
 {
     return khdays_clock_cycles();
@@ -664,7 +670,14 @@ unsigned long long khdays_stall_part_now(void)
 void khdays_stall_part_add(int part, unsigned long long since)
 {
     if (part >= 0 && part < KHDAYS_STALL_PARTS) {
-        __atomic_fetch_add(&stall_parts[part], (u64)(khdays_clock_cycles() - since), __ATOMIC_RELAXED);
+        const u64 took = khdays_clock_cycles() - since;
+        __atomic_fetch_add(&stall_parts[part], took, __ATOMIC_RELAXED);
+#ifdef KHDAYS_SWITCH
+        if (__atomic_load_n(&late_thread_known, __ATOMIC_ACQUIRE) && pthread_equal(pthread_self(), late_thread)) {
+            late_parts[part] += took;
+            ++late_runs[part];
+        }
+#endif
     }
 }
 static double stall_part_ms(int part)
@@ -673,6 +686,30 @@ static double stall_part_ms(int part)
 }
 
 #ifdef KHDAYS_SWITCH
+/* The pieces of the game's frame just ended that took a millisecond or more, longest first, and the count starts again. */
+static void late_parts_line(char *line, int size)
+{
+    static const char *const names[KHDAYS_STALL_PARTS] = {
+        "PNG decode", "mod textures", "DS textures", "names", "mod folders", "rooms listed", "file reads", "unpacking",
+        "HD 2D sheets", "text and HUD", "3D textures", "HD models", "heart counter",
+    };
+    int at = 0;
+    for (int n = 0; line != NULL && n < KHDAYS_STALL_PARTS; ++n) {
+        int most = 0;
+        for (int p = 1; p < KHDAYS_STALL_PARTS; ++p) {
+            most = late_parts[p] > late_parts[most] ? p : most;
+        }
+        if (late_parts[most] < KHDAYS_CLOCK_HZ / 1000 || at >= size - 48) {
+            break;
+        }
+        at += snprintf(line + at, (size_t)(size - at), "%s%s %.1f (%u)", at ? ", " : "", names[most],
+                       (double)late_parts[most] * 1000.0 / KHDAYS_CLOCK_HZ, late_runs[most]);
+        late_parts[most] = 0;
+    }
+    memset(late_parts, 0, sizeof(late_parts));
+    memset(late_runs, 0, sizeof(late_runs));
+}
+
 static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
 
 /* The late frames of play, one `late:' line each (1500 a run): a frame of the game's (a pad sample to the next) that took 45 to 400 ms where
@@ -686,6 +723,10 @@ static void late_frame(u64 now, u64 ran)
     static double before[KHDAYS_WAITS_COUNT];
     static u64 began, sum, most;
     static u32 frame, runs, said, vblanks, merges;
+    if (!late_thread_known) {
+        late_thread = pthread_self();
+        __atomic_store_n(&late_thread_known, 1, __ATOMIC_RELEASE);
+    }
     const u32 game = khdays_input_game_frames();
     sum += ran;
     most = ran > most ? ran : most;
@@ -712,7 +753,17 @@ static void late_frame(u64 now, u64 ran)
                     *(const volatile u32 *)KHDAYS_W(0x0204bdb0), ms, game - frame, (double)sum * 1000.0 / KHDAYS_CLOCK_HZ, runs,
                     (double)most * 1000.0 / KHDAYS_CLOCK_HZ, (unsigned)(vblank_count - vblanks),
                     (unsigned)(timing_merged - merges), waits_line);
-        log_present("late: %u's phases (ms): %s", game, phases);
+        if (phases[0] != '\0') {
+            log_present("late: %u's phases (ms): %s", game, phases);
+        }
+    }
+    {
+        char parts[176]; /* a log line holds 240 bytes */
+        parts[0] = '\0';
+        late_parts_line(late && ms >= 50.0 ? parts : NULL, (int)sizeof(parts));
+        if (parts[0] != '\0') {
+            log_present("late: %u's parts, ms (times), one may hold another: %s", game, parts);
+        }
     }
     frame = game;
     vblanks = (u32)vblank_count;

@@ -42,6 +42,10 @@ typedef struct KhdaysTileSheet {
  * none does. */
 int khdays_names_tiles(const char *file, u32 offset, char *out, int size, KhdaysTileSheet *sheet);
 
+/* Every tile sheet `file` holds, as khdays_names_tiles names it (any thread; the file read if it was not yet). How many
+ * were given to `each`. */
+int khdays_names_file_sheets(const char *file, void (*each)(void *ctx, const char *name), void *ctx);
+
 /* That sheet written out as the dump writes it, under `directory`; 0 if
  * none or it could not be written. */
 int khdays_names_dump_sheet(const char *file, u32 offset, const char *directory);

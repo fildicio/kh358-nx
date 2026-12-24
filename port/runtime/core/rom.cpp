@@ -3,6 +3,7 @@
 // the end, the FAT patched); gaps read 0xff; the three ranges the extraction drops stop the process.
 #include "rom.h"
 #include "enemy_overlays.h"
+#include "stall_parts.h"
 #include "file_cache.h" // FILECACHE: kept file bytes behind settings.ini's file_cache
 #include "ram_preload.h" // RAM_PRELOAD: the hot loads' bytes primed before the game asks
 #include "mods_index.h"  // the mods' index kept between starts
@@ -1056,7 +1057,9 @@ void read_rom(KhdaysRomReader &reader, u32 offset, u8 *destination, u32 size)
 extern "C" void khdays_rom_read(u32 offset, u8 *destination, u32 size)
 {
     khdays_saveworld_card_read(offset); /* the mission worlds' archives read: the save list's world */
+    const unsigned long long at = khdays_stall_part_now();
     read_rom(card_reader, offset, destination, size);
+    khdays_stall_part_add(KHDAYS_STALL_READS, at);
 }
 
 #ifdef KHDAYS_SWITCH
@@ -1461,7 +1464,9 @@ std::string switch_mods_find(const char *relative)
             }
         }
         if (!have) {
+            const unsigned long long at = khdays_stall_part_now();
             auto names = list_folder(candidate.parent_path(), nullptr); /* outside the lock */
+            khdays_stall_part_add(KHDAYS_STALL_LISTS, at);
             found = names.count(leaf) != 0;
             std::lock_guard<std::mutex> lock(mods_lock);
             mods_folders.emplace(key, std::move(names));

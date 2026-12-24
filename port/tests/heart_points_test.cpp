@@ -133,6 +133,8 @@ int khdays_g3d_build_slot(void)
 {
     return 0;
 }
+unsigned long long khdays_stall_part_now(void) { return 0; } /* stall_parts.h: times only */
+void khdays_stall_part_add(int, unsigned long long) {}
 int khdays_textures_add_info(const char *, int, int, const unsigned *, unsigned)
 {
     return 0;

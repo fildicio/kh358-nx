@@ -82,6 +82,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -108,12 +109,32 @@ using khdays::model_parts::Mesh;
 
 static fs::path archive_on_disk; // the mod's files/mi/wd/wd_tt: the archive the game reads with the mod on
 static std::FILE *archive_file = nullptr;
+static std::mutex archive_lock; // the rooms' listing (KHDAYS_ROOM_LIST_AHEAD=1) reads beside the game's thread
+
+// room_list_ahead: the game's draws go on until the listing's rooms are in the queue (at once without the flag)
+static void listed()
+{
+    const char *ahead = std::getenv("KHDAYS_ROOM_LIST_AHEAD");
+    if (ahead == nullptr || std::strcmp(ahead, "1") != 0) {
+        return;
+    }
+    const auto from = std::chrono::steady_clock::now();
+    while (khdays::model_parts::room_preload_queue().empty() &&
+           std::chrono::steady_clock::now() - from < std::chrono::seconds(60)) {
+        khdays::model_parts::room_preload_poll();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::printf("room_list_ahead: %zu rooms queued %.1f ms after the world's entry, by the poll\n",
+                khdays::model_parts::room_preload_queue().size(),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+}
 
 extern "C" int khdays_rom_find(const char *path, u32 *offset, u32 *size)
 {
     if (std::strcmp(path, "mi/wd/wd_tt") != 0 || archive_file == nullptr) {
         return 0;
     }
+    std::lock_guard<std::mutex> hold(archive_lock);
     std::fseek(archive_file, 0, SEEK_END);
     const long bytes = std::ftell(archive_file);
     std::fseek(archive_file, 0, SEEK_SET);
@@ -124,6 +145,7 @@ extern "C" int khdays_rom_find(const char *path, u32 *offset, u32 *size)
 
 static void archive_read(u32 at, u8 *out, u32 bytes)
 {
+    std::lock_guard<std::mutex> hold(archive_lock);
     if (archive_file != nullptr) {
         std::fseek(archive_file, static_cast<long>(at), SEEK_SET);
         std::fread(out, 1, bytes, archive_file);
@@ -664,6 +686,7 @@ static void early_phase(const std::string &phase, const Room &intro, const Room 
         } else {
             std::printf("learn: %s holds both triggers -> %s\n", map.c_str(), intro.name.c_str());
         }
+        listed(); // the listing's thread collected before the process ends, as the game's next draw does
     } else if (phase == "scene") {
         khdays_room_early_scene("EV_S#9");
         if (mp::building(nullptr)) {
@@ -691,6 +714,7 @@ static void early_phase(const std::string &phase, const Room &intro, const Room 
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - hinted).count());
         // the game's ask after the video: draw_begin's find hits (0 ms waited), and the world is entered from it
         mp::room_preload_found(intro.key, *found->second);
+        listed();
         const std::vector<std::string> queue = mp::room_preload_queue();
         if (mp::room_preload_pending() == 0 || queue.empty()) {
             failed(intro.name, "room_early: the early room found, but its world's other rooms were never queued");
@@ -818,12 +842,16 @@ int main(int argc, char **argv)
         }
     }
     const auto entered_at = std::chrono::steady_clock::now();
+    const auto asked_at = std::chrono::steady_clock::now();
     khdays::model_parts::room_preload_begin(first.name, first.path.c_str(), first.key);
+    std::printf("room_preload_begin held the draw %.1f ms\n",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - asked_at).count());
+    // the skin arena nearly full: nothing may be built ahead, the queue only waits
+    skin_room_left = 1u << 20;
+    listed();
     if (khdays::model_parts::room_preload_pending() == 0) {
         failed(first.name, "nothing was queued (the flag off?)");
     }
-    // the skin arena nearly full: nothing may be built ahead, the queue only waits
-    skin_room_left = 1u << 20;
     const int waiting = khdays::model_parts::room_preload_pending();
     for (int i = 0; i < 50; ++i) {
         khdays::model_parts::room_preload_poll();

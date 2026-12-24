@@ -9,6 +9,7 @@
 #include "runtime.h"
 #include "session_log.h"
 #include "../mods/textures.h"
+#include "../mods/sheets_ahead.h"
 #include "vram.h"
 
 #include <stdio.h>
@@ -287,6 +288,7 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
         snprintf(name, sizeof(name), "%s", path);
     }
     note_loaded(path, name, within, bottom - top);
+    khdays_sheets_ahead_loaded(name); /* sheets_ahead.c: its HD 2D sheets read from now on */
     if (size > room)
         size = room;
 #ifdef KHDAYS_SWITCH

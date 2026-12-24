@@ -644,6 +644,9 @@ typedef struct {
     int room_floor_decals; /* room_floor_decals (runtime/mods/models.cpp, model_load.cpp's flat_decal): 0 (default) a mod room's flat blended layers on its floors left out (they z-fought the floor: the Back Alley's flashing); 1 drawn */
     int gpu_skin_runs; /* [graphics] gpu_skin_runs (runtime/mods/models.cpp): 1 (default) a GPU-skinned opaque mesh's triangles sent as runs, one record a run of one attr (a KH2 room's pieces: thousands of records fewer each frame); 0 one record a triangle as before */
     int room_keep; /* room_keep (runtime/mods/models.cpp evict_unused): 1 (default) models_evict never frees a room (a world its mod replaces, or a room a mod adds) while the rooms' meshes stay under 256 MB (22 Dec: Twilight Town's preloaded rooms freed 2 min after the preload, every later door a 200-955 ms room_wait with the game's time and its music held); 0 rooms freed after 2 min undrawn as before */
+    int steady_pace; /* steady_pace (runtime/input/input.c): 1 (default) each picture of play stands its two VBlanks; 0 the press pace: a press starts a picture a VBlank early, a later one stands 50 ms to give it back */
+    int sheets_ahead; /* sheets_ahead (runtime/mods/sheets_ahead.c): 1 (default) the mods' HD 2D sheets read on core 2 when the game loads their file; 0 inside the frame that first shows them */
+    int room_list_ahead; /* room_list_ahead (runtime/mods/room_preload.cpp): 1 (default) a replaced world's other rooms found on core 2; 0 inside the draw that enters the world */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

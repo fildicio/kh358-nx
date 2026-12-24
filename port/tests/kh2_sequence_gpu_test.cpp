@@ -1328,6 +1328,8 @@ unsigned khdays_link_scene(unsigned *)
 {
     return 2;
 }
+unsigned long long khdays_stall_part_now(void) { return 0; } /* stall_parts.h: times only */
+void khdays_stall_part_add(int, unsigned long long) {}
 unsigned khdays_link_frame(void)
 {
     return heart_frame;

@@ -5,6 +5,7 @@
 // animation (room_animation.cpp) by the game's frames, stopped while the game is paused.
 
 #include "model_parts.h"
+#include "../core/stall_parts.h"
 #include "models_evict.h"
 #include "../core/phases.h"
 #include "../core/split.h"
@@ -2471,6 +2472,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
     }
     if (it == models.end()) {
         char name[160], relative[200], path[260];
+        const unsigned long long began_at = khdays_stall_part_now(); /* STALLPARTS */
         std::unique_ptr<Model> loaded;
         bool importing = false; // its file still read on a worker: the game's drawn till it is (no hitch)
         const bool named = khdays_names_model(file, offset, name, sizeof(name)) != 0;
@@ -2547,6 +2549,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             it = models.emplace(key, std::move(loaded)).first;
             khdays_models_log_maps("model");
         }
+        khdays_stall_part_add(KHDAYS_STALL_MODEL, began_at);
     }
     active = it != models.end() ? it->second.get() : nullptr;
     if (active != nullptr) { /* braces: 1222k crashed on the title (the lines below ran for a model with no mod) */

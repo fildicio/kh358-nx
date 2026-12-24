@@ -88,6 +88,9 @@ int khdays_host_other_copies(void) { return 0; }
 int khdays_host_player_slot_taken(int slot) { (void)slot; return 0; }
 const char *khdays_host_user_folder(void) { return "saves"; }
 void khdays_host_automatic_name(char *out, size_t size) { if (size) { strncpy(out, "player", size); out[size - 1] = 0; } }
+/* png_io.c's timing of a picture's read (runtime/core/events.c's stall report): not measured here */
+unsigned long long khdays_stall_part_now(void) { return 0; }
+void khdays_stall_part_add(int part, unsigned long long since) { (void)part; (void)since; }
 EOF
 $cc -std=c11 -O1 -c $sdlinc -o "$obj/host_stub.o" "$work/host_stub.c" || fail=1
 for f in "$imgui"/imgui.cpp "$imgui"/imgui_draw.cpp "$imgui"/imgui_tables.cpp "$imgui"/imgui_widgets.cpp \

@@ -274,6 +274,21 @@ extern "C" void log_present(const char *format, ...)
     pthread_mutex_unlock(&log_lock);
 }
 
+/* A step of the start-up, on the card before the step runs: a start that stops at a black screen (25 Dec) names where.
+ * The lines before the committer's thread are written but not committed, so a frozen start lost its last ones. */
+extern "C" void khdays_boot_step(const char *step)
+{
+    static uint64_t began, last;
+    const uint64_t now = armGetSystemTick();
+    if (began == 0) {
+        began = last = now;
+    }
+    log_present("boot: %s (%.2f s in, the step before took %.2f s)", step, armTicksToNs(now - began) / 1e9,
+                armTicksToNs(now - last) / 1e9);
+    khdays_present_log_commit(1);
+    last = armGetSystemTick();
+}
+
 /* The committer's thread is up (window_switch.c): from now a line waits for it. */
 extern "C" void khdays_present_log_async(int on)
 {

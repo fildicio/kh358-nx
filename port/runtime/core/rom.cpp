@@ -35,6 +35,7 @@ extern "C" {
 
 #include <algorithm>
 #include <cstdio>
+#include <exception>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -807,8 +808,33 @@ void start_preload()
 } // namespace
 #endif
 
+#ifdef KHDAYS_SWITCH
+extern "C" void khdays_boot_step(const char *step); // host/switch/present_deko3d.cpp
+#define BOOT_STEP(step) khdays_boot_step(step)
+#else
+#define BOOT_STEP(step) ((void)0)
+#endif
+
 extern "C" int khdays_rom_init(void)
 {
+    BOOT_STEP("the mods' folders");
+#ifdef KHDAYS_SWITCH
+    std::set_terminate([] { // an exception nothing catches: named, not a silent black screen
+        const char *what = "not a std::exception";
+        std::string kept;
+        try {
+            if (std::current_exception())
+                std::rethrow_exception(std::current_exception());
+        } catch (const std::exception &e) {
+            kept = e.what();
+            what = kept.c_str();
+        } catch (...) {
+        }
+        khdays_boot_step("STOPPED by an exception, named on the next line");
+        khdays_boot_step(what);
+        std::abort();
+    });
+#endif
     khdays_days_unpack_all("mods");                      // the .days mods' files copied out where the VFS reads them
     khdays_mods_scan("mods", khdays_host_user_folder()); // the VFS's mods root, beside the game
     khdays_mods_start();
@@ -820,6 +846,7 @@ extern "C" int khdays_rom_init(void)
         khdays_host_tell_no_data(utf8(ec ? fs::path("data/extracted") : searched).c_str(), nullptr);
         return 0;
     }
+    BOOT_STEP("the game's files");
     khdays_days_check_originals(utf8(khdays::vfs::data_root() / "nitrofs").c_str());
     const fs::path system = khdays::vfs::data_root() / "system";
     header = read_whole(system / "header.bin");
@@ -867,6 +894,7 @@ extern "C" int khdays_rom_init(void)
         regions.push_back({banner, banner + 0x840, UNEXTRACTED, 0});
     }
 
+    BOOT_STEP("the game's file list, with the mods' in it");
     // Files, by FAT id, through the VFS.
     std::map<u32, std::string> names;
     walk_fnt(blobs[3].bytes, 0xf000, "", names);
@@ -925,6 +953,7 @@ extern "C" int khdays_rom_init(void)
     std::sort(regions.begin(), regions.end(), [](const Region &a, const Region &b) { return a.start < b.start; });
     image_end = rom_end;
 #ifdef KHDAYS_SWITCH
+    BOOT_STEP("the preload's start (the sound bank)");
     start_preload();
 #endif
     return 1;

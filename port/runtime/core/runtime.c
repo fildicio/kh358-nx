@@ -40,6 +40,13 @@ void khdays_abi_gap(const char *what)
     exit(10);
 }
 
+#ifdef KHDAYS_SWITCH
+void khdays_boot_step(const char *step); /* host/switch/present_deko3d.cpp */
+#define BOOT_STEP(step) khdays_boot_step(step)
+#else
+#define BOOT_STEP(step) ((void)0)
+#endif
+
 int khdays_runtime_init(int argc, char **argv)
 {
     (void)argc;
@@ -47,8 +54,10 @@ int khdays_runtime_init(int argc, char **argv)
     if (!khdays_rom_init()) {
         return 0;
     }
+    BOOT_STEP("the mods' missions and characters");
     khdays_missions_start();   /* the mods' new missions: their files in the ROM before anything reads it */
     khdays_characters_start(); /* the mods' characters: their folders in the ROM too */
+    BOOT_STEP("the input and the display");
     khdays_input_init();
     khdays_display_init();
     if (!khdays_host_start()) {

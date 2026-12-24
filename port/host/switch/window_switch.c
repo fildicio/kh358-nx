@@ -638,9 +638,12 @@ int khdays_host_start(void)
     khdays_devices_switch_init(); /* the static profile (devices_switch.c) the ported screens
      * read: the language and the one-screen present, no bindings. Here, complete before the
      * game thread (reaction_command) or the window thread (the screens) first asks */
+    khdays_boot_step("the graphics");
     if (!khdays_present_init()) {
+        khdays_boot_step("the graphics did not start");
         return 0;
     }
+    khdays_boot_step("the frame packages and the threads");
     if (khdays_switch_settings()->fast_clocks) {
         khdays_switch_sys_fast_clocks();
     }
@@ -687,6 +690,7 @@ int khdays_host_start(void)
     pthread_detach(thread);
     if (pthread_create(&thread, NULL, log_committer, NULL) == 0) {
         pthread_detach(thread);
+        khdays_boot_step("the host is up");
         khdays_present_log_async(1); /* from now a line waits for that thread, not the card */
     } else {
         log_present("host: no thread to put present.log on the card: a freeze loses its lines");
@@ -701,6 +705,8 @@ void khdays_host_tell_no_data(const char *where, const char *broken)
      * and the reason goes to the log and the session log */
     fprintf(stderr, "khdays-native: the game's data cannot be used: %s%s%s\n", where,
             broken != NULL ? ": " : "", broken != NULL ? broken : "");
+    log_present("no data: the game's files cannot be used: %s%s%s", where, broken != NULL ? ": " : "", broken != NULL ? broken : "");
+    khdays_present_log_commit(1); /* the game ends here with nothing on the screen */
     khdays_log("no data: %s%s%s", where, broken != NULL ? ": " : "", broken != NULL ? broken : "");
     khdays_log_close();
 }

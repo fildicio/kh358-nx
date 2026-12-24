@@ -67,6 +67,9 @@ void khdays_present_stop(void);
  * 1 when the card was told. */
 int khdays_present_log_commit(int force);
 
+/* A line of the start-up's, on the card (committed) before its step runs. */
+void khdays_boot_step(const char *step);
+
 /* The committer's thread is up (window_switch.c's log_committer): from this on a line of
  * log_present only waits in a ring, and that thread writes it and tells the card -- no thread
  * that runs the game or the screen waits on the card for a line. Before it, and if it never

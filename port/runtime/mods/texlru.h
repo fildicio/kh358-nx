@@ -106,6 +106,19 @@ static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
     return best;
 }
 
+/* The bytes read for a first draw still to come: in memory, not on the GPU yet, and not so old that they go first. */
+static inline uint64_t khdays_texlru_unseen(const KhdaysTexLru *l)
+{
+    uint64_t bytes = 0;
+    for (uint32_t id = 0; id < l->room; ++id) {
+        const KhdaysTexLruSlot *e = &l->s[id];
+        if (e->known && e->resident && !e->cand && l->tick - e->last < KHDAYS_TEXLRU_FRESH) {
+            bytes += e->bytes;
+        }
+    }
+    return bytes;
+}
+
 /* `id`'s texels were freed / read again (or could not be: forget it, `lost`). */
 static inline void khdays_texlru_evicted(KhdaysTexLru *l, uint32_t id)
 {

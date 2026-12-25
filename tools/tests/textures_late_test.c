@@ -5,6 +5,7 @@
  *   the list never waits for the read, and draws the game's own (-1) until it is done, then the replacement;
  *   a slot rewritten while its first texture is being read never takes that texture;
  *   a texture no mod has settles at -1; a black screen's lists never wait, the first list after it has them all.
+ *   with the texels kept at their cap, a loaded file's are still read ahead, and no more than a quarter of it.
  * -DTEXTURES_LATE_SABOTAGE turns the setting off: the list then waits at the gate and the test must FAIL. */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -18,7 +19,7 @@
 
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
-static int is_open, reads;
+static int is_open, reads, big;
 static pthread_t list_thread, last_reader;
 
 unsigned char *khdays_png_read(const char *path, int *width, int *height, const char **error)
@@ -31,7 +32,14 @@ unsigned char *khdays_png_read(const char *path, int *width, int *height, const 
     until.tv_sec += 1; /* a list that waits here is caught by the clock, not hung */
     while (!is_open && pthread_cond_timedwait(&opened, &gate, &until) == 0) {
     }
+    const int large = big;
     pthread_mutex_unlock(&gate);
+    if (large) {
+        *width = 512;
+        *height = 256;
+        *error = NULL;
+        return calloc(512 * 256, 4);
+    }
     return stale_png_read(path, width, height, error);
 }
 static void set_gate(int open)
@@ -40,6 +48,13 @@ static void set_gate(int open)
     is_open = open;
     pthread_cond_broadcast(&opened);
     pthread_mutex_unlock(&gate);
+}
+static int reads_now(void)
+{
+    pthread_mutex_lock(&gate);
+    const int n = reads;
+    pthread_mutex_unlock(&gate);
+    return n;
 }
 static double now_ms(void)
 {
@@ -80,7 +95,7 @@ int main(void)
     set_gate(1);
     const int a = settle();
     CHECK(a >= 0);
-    CHECK(reads == 1);
+    CHECK(reads_now() == 1);
     CHECK(!pthread_equal(last_reader, list_thread));
     CHECK(show() == a); /* and stays */
 
@@ -103,7 +118,7 @@ int main(void)
     ++g_changes;
     const int xa = show();
     CHECK(xa >= 0 && xa != a);
-    CHECK(reads == 2);
+    CHECK(reads_now() == 2);
 
     /* 3: the screen unseen: its lists do not wait; the first one seen has every texture asked for meanwhile, the
      * worker's and those this thread takes beside it */
@@ -120,13 +135,13 @@ int main(void)
     set_gate(1);
     khdays_textures_screen_unseen(0);
     CHECK(show() >= 0);
-    CHECK(reads == 5);
+    CHECK(reads_now() == 5);
     for (int k = 0; k < 3; ++k) {
         g_file = unseen[k];
         ++g_changes;
         CHECK(show() >= 0);
     }
-    CHECK(reads == 5);
+    CHECK(reads_now() == 5);
 
     /* 4: a crowd: more names than the worker's places, each in the end its own */
     static char names[600][16];
@@ -148,7 +163,7 @@ int main(void)
     /* 5: hd_ahead: a loaded file's pairs read before any draw, at once at the first list; a list's own ask goes first */
 #ifndef TEXTURES_LATE_SABOTAGE
     {
-        const int before = reads;
+        const int before = reads_now();
         set_gate(0);
         khdays_textures_ahead("f1/A/tex/t\nf1/A/tex/s\n", "q\np\n");
         khdays_textures_ahead("none/B/tex/t\n", "p\n");
@@ -160,17 +175,46 @@ int main(void)
         CHECK(show() == -1);
         set_gate(1);
         CHECK(settle() >= 0);
-        for (int k = 0; k < 400 && reads < before + 4; ++k)
+        for (int k = 0; k < 400 && reads_now() < before + 4; ++k)
             usleep(5000);
         usleep(50000);
-        CHECK(reads == before + 4); /* the three and the list's one, "none" never */
+        CHECK(reads_now() == before + 4); /* the three and the list's one, "none" never */
         static const char *const ready[3] = {"f1/A", "f2/A", "f3/A"};
         for (int k = 0; k < 3; ++k) {
             g_file = ready[k];
             ++g_changes;
             CHECK(show() >= 0); /* the first list has it */
         }
-        CHECK(reads == before + 4);
+        CHECK(reads_now() == before + 4);
+    }
+    /* 6: the texels at their cap (4 MB), all of them drawn: the next file's are read all the same, 1 MB or so of them */
+    {
+        static char full[12][16];
+        pthread_mutex_lock(&gate);
+        big = 1;
+        pthread_mutex_unlock(&gate);
+        khdays_textures_set_cpu_cap_mb(4);
+        for (int k = 0; k < 12; ++k) {
+            snprintf(full[k], sizeof(full[k]), "full%d/A", k);
+            g_file = full[k];
+            ++g_changes;
+            khdays_textures_gpu_has(settle());
+        }
+        unsigned long long n, bytes, again, kept;
+        khdays_textures_lru_stats(&n, &bytes, &again, &kept);
+        CHECK(kept > 3u * 1048576u && kept <= 4u * 1048576u);
+        const int before = reads_now();
+        char name[32];
+        for (int k = 0; k < 12; ++k) {
+            snprintf(name, sizeof(name), "next%d/A/tex/t\n", k);
+            khdays_textures_ahead(name, "p\n");
+        }
+        for (int k = 0; k < 400 && reads_now() < before + 2; ++k)
+            usleep(5000);
+        usleep(50000);
+        CHECK(reads_now() == before + 2 || reads_now() == before + 3); /* (the small ones above count too) */
+        khdays_textures_lru_stats(&n, &bytes, &again, &kept);
+        CHECK(kept <= 4u * 1048576u + 512u * 1024u);
     }
 #endif
     khdays_textures_reload_stop(); /* the worker ends, a later ask reads here */

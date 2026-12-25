@@ -564,7 +564,8 @@ static uint32_t *kbc_copy(const uint8_t *kbc, size_t size, int *width, int *heig
  * it is freed only after the GPU has it (khdays_textures_gpu_has) and while no reader holds its lock. */
 static SRWLOCK lru_lock = SRWLOCK_INIT; /* guards `lru`; taken before an entry's lock only with TryAcquire */
 static KhdaysTexLru lru;
-static volatile uint64_t cpu_cap_bytes; /* 0: no cap */
+static uint64_t cpu_cap_bytes; /* 0: no cap; the render thread sets it, the readers' threads look: __atomic only */
+#define CPU_CAP() __atomic_load_n(&cpu_cap_bytes, __ATOMIC_RELAXED)
 
 /* take_kbc's treatment of the blocks read (kbc_adapt.h): `words` as they are, or the adapted copy (the originals
  * freed); NULL (words freed, `why` said) when the material would not draw the same. Also the reload's, so a
@@ -782,7 +783,7 @@ static int evict_locked(uint32_t id)
 /* Frees the least recently needed texels the GPU holds until the bytes kept are under the cap. */
 static void trim(void)
 {
-    const uint64_t cap = cpu_cap_bytes;
+    const uint64_t cap = CPU_CAP();
     int busy = 0;
     if (cap == 0u) {
         return;
@@ -810,8 +811,8 @@ void khdays_textures_memory_free(unsigned long long bytes)
 void khdays_textures_set_cpu_cap_mb(unsigned mb)
 {
     const uint64_t cap = ((uint64_t)mb * 1048576ull) >> (memory_low != 0 ? 1 : 0);
-    if (cap != cpu_cap_bytes) {
-        cpu_cap_bytes = cap;
+    if (cap != CPU_CAP()) {
+        __atomic_store_n(&cpu_cap_bytes, cap, __ATOMIC_RELAXED);
         trim();
     }
 }
@@ -1271,12 +1272,15 @@ static int ahead_step(Ahead *a)
         find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0)) >= 0) {
         return 1;
     }
-    if (cpu_cap_bytes != 0u) { /* never at the price of what is drawn now */
-        unsigned long long kept;
+    if (CPU_CAP() != 0u) {
+        /* A quarter of the cap for what no draw has asked for yet; the room is made of what the card has already. (Until
+         * 26 Dec: nothing with three quarters of the cap in use, so nothing at all once a session had filled it, some
+         * three rooms: 184 to 281 ms at each fade's end.) */
+        unsigned long long unseen;
         AcquireSRWLockExclusive(&lru_lock);
-        kept = lru.resident_bytes;
+        unseen = khdays_texlru_unseen(&lru);
         ReleaseSRWLockExclusive(&lru_lock);
-        if (kept > cpu_cap_bytes / 4u * 3u) {
+        if (unseen > CPU_CAP() / 4u) {
             return 0;
         }
     }

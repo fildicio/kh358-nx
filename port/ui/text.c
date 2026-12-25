@@ -1744,8 +1744,9 @@ static void invalidate_draws(Canvas *c, int x, int y, int w, int h)
 }
 
 /* invalidate_draws for every pixel marked in `marks` (a bit each, `stride` bytes a row, `rows` rows) in one look at
- * each letter: a pixel at a time cost 31 ms for a page (25 Dec). */
-static void invalidate_marked(Canvas *c, const uint8_t *marks, int stride, int rows)
+ * each letter: a pixel at a time cost 31 ms for a page (25 Dec). `runs`: as invalidate_draws of each line's runs of
+ * them, where a letter of no width goes when it stands inside one. */
+static void invalidate_marked(Canvas *c, const uint8_t *marks, int stride, int rows, int runs)
 {
     int kept = 0;
     for (int i = 0; i < c->op_count; ++i) {
@@ -1754,6 +1755,11 @@ static void invalidate_marked(Canvas *c, const uint8_t *marks, int stride, int r
         const int r = op->source_x + op->source_w < stride * 8 ? op->source_x + op->source_w : stride * 8;
         const int b = op->source_y + op->source_h < rows ? op->source_y + op->source_h : rows;
         int hit = 0;
+        if (runs && op->source_w == 0 && op->source_x > 0 && op->source_x < stride * 8)
+            for (int y = t, x = op->source_x; y < b && !hit; ++y) {
+                const uint8_t *line = marks + (size_t)y * (size_t)stride;
+                hit = (line[(x - 1) >> 3] >> ((x - 1) & 7)) & (line[x >> 3] >> (x & 7)) & 1;
+            }
         for (int y = t; y < b && !hit; ++y)
             for (int x = l; x < r && !hit; ++x) {
                 const uint8_t bits = marks[(size_t)y * (size_t)stride + (size_t)(x >> 3)];
@@ -1794,26 +1800,52 @@ static void put_pixel(const Canvas *c, uint8_t *data, int x, int y, unsigned val
 }
 
 /* Reconcile unhooked writes as storage changes, never as font-ink tests.
-   Runs limit clipping work when a menu replaces an entire buffer directly. */
+   The pixels changed are marked first, for one look at each letter when a menu replaces an entire buffer. */
 static void observe_source(Canvas *c)
 {
+    static uint8_t *marks; /* the pixels changed, a bit each */
+    static size_t marks_room;
     const uint8_t *now = (const uint8_t *)KHDAYS_W(c->buffer);
+    const uint32_t tile_bytes = 8u * c->bpp;
+    const size_t marks_size = (size_t)c->area_w * (size_t)c->area_h * 8;
     if (!memcmp(c->source, now, c->bytes))
         return;
-    for (int y = 0; y < c->area_h * 8; ++y) {
-        int run = -1;
-        for (int x = 0; x <= c->area_w * 8; ++x) {
-            const int changed = x < c->area_w * 8 && pixel(c, now, x, y) != pixel(c, c->source, x, y);
-            if (changed) {
-                put_pixel(c, c->base, x, y, pixel(c, now, x, y));
-                if (run < 0)
-                    run = x;
-            } else if (run >= 0) {
-                invalidate_draws(c, run, y, x - run, 1);
-                run = -1;
+    if (marks_size > marks_room) {
+        uint8_t *grown = (uint8_t *)realloc(marks, marks_size);
+        if (grown) {
+            marks = grown;
+            marks_room = marks_size;
+        }
+    }
+    const int marking = marks_size <= marks_room; /* else no memory: the letters at each pixel */
+    int any = 0;
+    if (marking)
+        memset(marks, 0, marks_size);
+    for (int row = 0; row < c->area_h; ++row) {
+        for (int col = 0; col < c->area_w; ++col) {
+            const uint32_t at = pixel_offset(c, col * 8, row * 8);
+            if (at + tile_bytes <= c->bytes && !memcmp(c->source + at, now + at, tile_bytes))
+                continue;
+            for (int y = row * 8; y < row * 8 + 8; ++y) {
+                unsigned bits = 0;
+                for (int x = col * 8; x < col * 8 + 8; ++x) {
+                    const unsigned value = pixel(c, now, x, y);
+                    if (value == pixel(c, c->source, x, y))
+                        continue;
+                    put_pixel(c, c->base, x, y, value);
+                    bits |= 1u << (x & 7);
+                    if (!marking)
+                        invalidate_draws(c, x, y, 1, 1);
+                }
+                if (bits && marking) {
+                    marks[(size_t)y * (size_t)c->area_w + (size_t)col] = (uint8_t)bits;
+                    any = 1;
+                }
             }
         }
     }
+    if (any) /* (a page the game wipes: every line of every letter, each a look at all of them) */
+        invalidate_marked(c, marks, c->area_w, c->area_h * 8, 1);
     memcpy(c->source, now, c->bytes);
 }
 
@@ -2584,7 +2616,7 @@ static void observe_vram(Canvas *c)
         changed = 1;
     }
     if (marking > 0)
-        invalidate_marked(&display, marks, c->area_w, marks_rows);
+        invalidate_marked(&display, marks, c->area_w, marks_rows, 0);
     c->display_ops = display.ops;
     c->display_count = display.op_count;
     c->display_room = display.op_room;

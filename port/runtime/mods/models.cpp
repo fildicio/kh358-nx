@@ -1530,7 +1530,28 @@ void draw(Model &m)
     for (const auto &[j, by] : m.mesh_scales)
         if (j < skin.size())
             skin[j] = mul(skin[j], by);
-    const Mat unskinned = scaled_root; // a mesh with no skin: placed with the model's first node
+    Mat unskinned = scaled_root; // a mesh with no skin: placed with the model's first node
+    const bool event_shot = m.room && khdays_situation_event_now() != 0; // hide_shot.h: a cutscene's own pieces
+    // the camera in the space a piece's own corners are in
+    const auto shot_eye = [&](const Mesh &mesh) {
+        return khdays::room::camera_in_model(mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned, proj.data());
+    };
+    float room_risen = 0.0F;
+    if (event_shot) {
+        const std::optional<float> placed = drawn_base_kind != 0 ? std::optional<float>(drawn_base[13]) : std::nullopt;
+        float &by = room_risen;
+        for (const Mesh &mesh : m.meshes)
+            if (mesh.room_rise)
+                by += khdays::room::risen(*mesh.room_rise, placed, shot_eye(mesh));
+        if (by != 0.0F) {
+            Mat up = kIdentity;
+            up[13] = by;
+            const Mat raised = mul(mul(scaled_root, up), inverse(scaled_root));
+            for (Mat &s : skin)
+                s = mul(raised, s);
+            unskinned = mul(raised, unskinned);
+        }
+    }
 
     // `clip_world`: the coat's closed volume, not drawn; the room inside it is left out, this model's own
     // polygons drawn there (docs/RENDERING.md)
@@ -1584,7 +1605,6 @@ void draw(Model &m)
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
         gpu_gate_draw(); // the tally's clock: its two lines every 300 model draws
-    const bool event_shot = m.room && khdays_situation_event_now() != 0; // hide_shot: a cutscene may leave pieces out
     for (const Mesh &mesh : m.meshes) {
         const unsigned long long head_at = khdays_phase_start();
         if (mesh.shadow_sprite && khdays_shadow_has_sprite()) {
@@ -1599,9 +1619,14 @@ void draw(Model &m)
         // room_layers: this mesh's polygons drawn as a layer over the floor it lies on (off again after the loop)
         khdays_g3d_set_layer(m.room && mesh.lies_on && khdays_switch_room_layers() != 0);
 #endif
-        if (event_shot && mesh.hide_shot) { // the camera in the space the piece's own corners are in
-            const auto eye = khdays::room::camera_in_model(
-                mesh.box_joint < skin.size() ? skin[mesh.box_joint] : unskinned, proj.data());
+        if (mesh.room_rise || (mesh.cutscene_only && !event_shot)) {
+            ++skipped_hidden;
+            continue;
+        }
+        if (event_shot && mesh.hide_shot) {
+            auto eye = shot_eye(mesh);
+            if (eye)
+                (*eye)[1] += room_risen; // (the box is the room's as it stands, not as it is raised)
             if (eye && khdays::room::in_shot(*mesh.hide_shot, *eye)) {
                 ++skipped_hidden;
                 continue;

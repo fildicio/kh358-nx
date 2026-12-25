@@ -12,5 +12,7 @@ c++ -std=c++20 -O1 -w -DHIDE_SHOT_SABOTAGE -o "$out/sab" "$root/tools/tests/hide
 "$out/test" || fail "the plain build FAILED"
 "$out/sab" >/dev/null 2>&1 && fail "the sabotage build PASSED"
 grep -q 'hide_shot_of(in.material_name)' "$root/port/runtime/mods/model_load.cpp" || fail "the loader does not read it"
+grep -q 'mesh.cutscene_only && !event_shot' "$root/port/runtime/mods/models.cpp" || fail "a cutscene's piece is always drawn"
+grep -q 'risen(\*mesh.room_rise' "$root/port/runtime/mods/models.cpp" || fail "the room is never raised"
 grep -q 'in_shot(\*mesh.hide_shot' "$root/port/runtime/mods/models.cpp" || fail "the draw does not ask it"
 echo "hide_shot_test.sh: PASS (plain passes, sabotage caught)"

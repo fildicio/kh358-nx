@@ -1204,6 +1204,8 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         out.scroll = in.scroll;
         out.sky = in.sky ? 1 : 0;
         out.hide_shot = khdays::room::hide_shot_of(in.material_name);
+        out.cutscene_only = khdays::room::cutscene_only(in.material_name);
+        out.room_rise = khdays::room::room_rise_of(in.material_name);
         if (out.translucent && out.sky == 0 && !out.vertices.empty()) {
             float low[3] = {out.vertices[0].position[0], out.vertices[0].position[1], out.vertices[0].position[2]};
             float high[3] = {low[0], low[1], low[2]};

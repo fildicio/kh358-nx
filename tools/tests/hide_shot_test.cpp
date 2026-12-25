@@ -36,6 +36,14 @@ int main()
     const M flat{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     CHECK(!camera_in_model(flat, flat.data())); // no perspective: no camera
     CHECK(in_shot(*box, {0, 3, 30.8f}) && !in_shot(*box, {0, 3, 20}) && !in_shot(*box, {2, 3, 25}));
+    CHECK(cutscene_only("cutscene_only #3") && !cutscene_only("map_t2") && !hide_shot_of("cutscene_only #3"));
+    const auto s = room_rise_of("room_rise scene 1.081 -1.631 #1"), t = room_rise_of("room_rise shot z 10 -5 -39 21 8 -20 -2.5 0 #2");
+    CHECK(s && t && !room_rise_of("room_rise shot w 1 2 3 4 5 6 7 8") && !room_rise_of("map_t2") && !room_rise_of("room_rise shot z 1 2"));
+    if (s && t) {
+        const std::array<float, 3> mid{15, 0, -29.5f}, out{15, 0, -10};
+        CHECK(risen(*s, 1.0812f, mid) == -1.631f && risen(*s, 0.0f, mid) == 0 && risen(*s, std::nullopt, mid) == 0);
+        CHECK(std::fabs(risen(*t, 0.0f, mid) + 1.25f) < 1e-4f && risen(*t, 0.0f, out) == 0 && risen(*t, 0.0f, std::nullopt) == 0);
+    }
     if (!bad) std::printf("hide_shot_test: PASS\n");
     return bad != 0;
 }

@@ -203,6 +203,8 @@ struct Mesh {
     bool flat_decal = false;
     // left out while an event's camera is in this box of the model's space (hide_shot.h)
     std::optional<khdays::room::ShotBox> hide_shot;
+    bool cutscene_only = false;                    // drawn while an event runs alone (hide_shot.h)
+    std::optional<khdays::room::RoomRise> room_rise; // never drawn: how much higher a cutscene has the room
     // room_layers: a solid mesh with floor triangles lying on an earlier mesh's (the Back Alley's map_t12 and
     // map_t120 on map_t4, within 0.05): drawn as a layer (KHDAYS_G3D_LAYER, hd_layer_bias's nudge), so it wins
     // the depth test every frame instead of flashing with the floor under it

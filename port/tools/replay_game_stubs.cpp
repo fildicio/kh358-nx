@@ -224,6 +224,17 @@ KhdaysRef khdays_reference(const void *)
     return 0; // never the game's RAM (khdays_game_ram is false for it)
 }
 
+unsigned long long khdays_events_memory_free(void)
+{
+    return ~0ull;
+}
+void khdays_textures_memory_free(unsigned long long)
+{
+}
+int khdays_situation_event_now(void)
+{
+    return 0;
+}
 u32 khdays_events_vblank_count(void)
 {
     return vblanks;

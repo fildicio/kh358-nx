@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct Icon {
     char name[64]; /* "xbox:east", "key:40" (a layout's), "kenney:xbox_dpad_none" */
@@ -150,7 +151,12 @@ static void read_layouts(void)
         return;
     }
     while (atomic_load(&ahead_state) == 1) {
-        SDL_Delay(1); /* what is left of it */
+        /* what is left of it */
+#ifdef KHDAYS_SWITCH
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL); /* (no SDL_Delay there) */
+#else
+        SDL_Delay(1);
+#endif
     }
     for (int i = 0; i < ahead.count; ++i) {
         const Icon *icon = &ahead.at[i];

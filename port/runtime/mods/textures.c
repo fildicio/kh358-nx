@@ -440,14 +440,68 @@ static Replacement *new_entry(int n, const char *name)
     return e->name != NULL ? e : NULL;
 }
 
-/* The index of the replacement named `name`, or -1. */
-static int find_entry(const char *name, int n)
+static unsigned name_hash(const char *name)
 {
-    for (int i = 0; i < n; ++i) {
-        if (strcmp(entry(i)->name, name) == 0)
-            return i;
+    unsigned h = 2166136261u;
+    while (*name != '\0')
+        h = (h ^ (unsigned char)*name++) * 16777619u;
+    return h;
+}
+
+/* The replacements by name: open addressing, each slot an id + 1 (0 empty), doubled before half full. `indexed` of
+ * them are in it: those added since are put in as one is looked for (names are never taken back). */
+static int *by_name;
+static unsigned by_name_size;
+static int indexed;
+static SRWLOCK by_name_lock = SRWLOCK_INIT;
+
+static void index_entry(int id)
+{
+    unsigned i = name_hash(entry(id)->name) & (by_name_size - 1);
+    while (by_name[i] != 0)
+        i = (i + 1) & (by_name_size - 1);
+    by_name[i] = id + 1;
+}
+
+/* (`by_name_lock` held) */
+static int find_indexed(const char *name, int n)
+{
+    if (2u * (unsigned)n >= by_name_size) {
+        unsigned size = by_name_size ? by_name_size : 1024u;
+        int *grown;
+        while (2u * (unsigned)n >= size)
+            size *= 2u;
+        grown = (int *)calloc(size, sizeof(int));
+        if (grown == NULL) { /* (no memory: one by one) */
+            for (int i = 0; i < n; ++i) {
+                if (strcmp(entry(i)->name, name) == 0)
+                    return i;
+            }
+            return -1;
+        }
+        free(by_name);
+        by_name = grown;
+        by_name_size = size;
+        indexed = 0;
+    }
+    while (indexed < n)
+        index_entry(indexed++);
+    for (unsigned i = name_hash(name) & (by_name_size - 1); by_name[i] != 0; i = (i + 1) & (by_name_size - 1)) {
+        const int id = by_name[i] - 1; /* one name's ids stand in the order they were added */
+        if (strcmp(entry(id)->name, name) == 0)
+            return id < n ? id : -1; /* (another thread may have indexed past this one's count) */
     }
     return -1;
+}
+
+/* The index of the first replacement named `name` of the `n` there are, or -1. */
+static int find_entry(const char *name, int n)
+{
+    int id;
+    AcquireSRWLockExclusive(&by_name_lock);
+    id = find_indexed(name, n);
+    ReleaseSRWLockExclusive(&by_name_lock);
+    return id;
 }
 
 int khdays_textures_replacements(void)

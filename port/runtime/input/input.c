@@ -21,6 +21,7 @@
 #include "../plugins/plugins.h"
 #include "../scripts/scripts.h"
 #include "../core/runtime.h"
+#include "../core/threads.h"
 #include "../core/events.h"
 #include "sequencers.h"
 #include "../core/window.h"
@@ -553,6 +554,9 @@ int khdays_press_pace_wait(unsigned (*count)(void), unsigned target)
     for (;;) {
         if (count() != start) {
             return 1; /* the VBlank came */
+        }
+        if (khdays_thread_waits_turn()) {
+            return 0; /* the game's own wait, a sleep: its file loader runs in no other */
         }
         if (pace_new_press()) {
             const int skipped = (int)(target - count());

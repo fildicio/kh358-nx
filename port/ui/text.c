@@ -99,6 +99,7 @@ static int binding_count, binding_room;
 #define EXTRA_COLS 33
 #define EXTRA_ROWS 25
 #define EXTRA_CELLS (EXTRA_COLS * EXTRA_ROWS)
+#define UNPLACED_KEPT 8 /* frames a canvas off the screen keeps its mapped image */
 typedef struct MappedImage {
     int image, hd_image, scale, hide_ds, invalid;
     int source[EXTRA_CELLS];
@@ -151,6 +152,8 @@ typedef struct Canvas {
     int command_cache;   /* Names cached by Ov002_DrawPanelRowText. */
     int editing_display; /* temporary command-list views can dirty published images */
     MappedImage *extra;
+    int unplaced; /* frames in a row off the screen: the mapped image kept a while (the 3D on both screens shows a text
+                   * layer every other frame) */
     uint32_t button_signature; /* khdays_button_icons_signature its button icons were drawn with */
     int information, display_information;
     int notification, display_notification;
@@ -4090,6 +4093,8 @@ static int canvas_probe_holds(Canvas *c)
      * screen at once, so the rest held probe_valid = 0 permanently and defeated the probe on
      * every frame, for ever -- measured 'invalid 45-51' of 60 calls, 'quiet' never firing.
      * A canvas that *did* emit has probe_placed = 1 and is checked in full below. */
+    if (c->unplaced > 0 && c->extra != NULL)
+        return 0; /* its mapped image goes once UNPLACED_KEPT frames are counted, and only emit counts them */
     if (!c->probe_placed)
         return 1;
     if (!c->probe_valid) {
@@ -4451,7 +4456,8 @@ static void emit(void)
         if (profile)
             elapsed[1] += clock() - stamp;
         if (!placed) {
-            release_extra(c);
+            if (++c->unplaced > UNPLACED_KEPT)
+                release_extra(c);
             if (tracing() && c->said_shown != 2) {
                 say("canvas %08x (engine %c's BG%d, BG memory +%u) not on the screen", c->cc, c->engine ? 'B' : 'A',
                     c->bg, c->vram);
@@ -4459,6 +4465,7 @@ static void emit(void)
             }
             continue;
         }
+        c->unplaced = 0;
         khdays_steps_step(&steps, "place");
         observe_graphics(c);
         khdays_steps_step(&steps, "graphics");

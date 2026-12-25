@@ -147,10 +147,11 @@ std::vector<u8> file_data(const std::string &file, std::string &label)
     const u32 base = le32(header, 0xc);
     const u32 sizes = 0x10 + ((count + 1) / 2) * 4;
     for (u32 entry = 0; entry < count; ++entry) {
-        if (base + (le16(header, 0x10 + 2 * entry) << 9) != within) {
+        const u32 raw = le32(header, sizes + 4 * entry);
+        // (an empty entry starts where the next one does: it is not the one there)
+        if (base + (le16(header, 0x10 + 2 * entry) << 9) != within || (raw & 0x7fffffff) == 0) {
             continue;
         }
-        const u32 raw = le32(header, sizes + 4 * entry);
         char text[16];
         std::snprintf(text, sizeof(text), "#%u", entry);
         label = path + text;

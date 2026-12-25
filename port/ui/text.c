@@ -1726,8 +1726,42 @@ static void invalidate_draws(Canvas *c, int x, int y, int w, int h)
             op->source_y + op->source_h > y) {
             if (c->editing_display)
                 dirty_rect(c, op->clip_l, op->clip_t, op->clip_r, op->clip_b);
-        } else
-            c->ops[kept++] = *op;
+        } else {
+            if (kept != i) /* (650 bytes each: not onto itself) */
+                c->ops[kept] = *op;
+            ++kept;
+        }
+    }
+    c->op_count = kept;
+}
+
+/* invalidate_draws for every pixel marked in `marks` (a bit each, `stride` bytes a row, `rows` rows) in one look at
+ * each letter: a pixel at a time cost 31 ms for a page (25 Dec). */
+static void invalidate_marked(Canvas *c, const uint8_t *marks, int stride, int rows)
+{
+    int kept = 0;
+    for (int i = 0; i < c->op_count; ++i) {
+        const GlyphOp *op = &c->ops[i];
+        const int l = op->source_x > 0 ? op->source_x : 0, t = op->source_y > 0 ? op->source_y : 0;
+        const int r = op->source_x + op->source_w < stride * 8 ? op->source_x + op->source_w : stride * 8;
+        const int b = op->source_y + op->source_h < rows ? op->source_y + op->source_h : rows;
+        int hit = 0;
+        for (int y = t; y < b && !hit; ++y)
+            for (int x = l; x < r && !hit; ++x) {
+                const uint8_t bits = marks[(size_t)y * (size_t)stride + (size_t)(x >> 3)];
+                if (!bits)
+                    x |= 7; /* none in these eight */
+                else
+                    hit = bits >> (x & 7) & 1;
+            }
+        if (hit) {
+            if (c->editing_display)
+                dirty_rect(c, op->clip_l, op->clip_t, op->clip_r, op->clip_b);
+        } else {
+            if (kept != i)
+                c->ops[kept] = *op;
+            ++kept;
+        }
     }
     c->op_count = kept;
 }
@@ -2481,6 +2515,11 @@ static void observe_vram(Canvas *c)
     display.op_room = c->display_room;
     display.ops_disabled = 0;
     int changed = 0;
+    static uint8_t *marks; /* the pixels written, a bit each */
+    static size_t marks_room;
+    const int marks_rows = (int)((c->bytes / (8u * c->bpp) + c->param - 1) / c->param) * 8;
+    const size_t marks_size = (size_t)marks_rows * (size_t)c->area_w;
+    int marking = 0; /* 1: marked, the letters looked at below; -1: no memory, at each pixel */
     for (uint32_t at = 0; at < c->bytes; ++at) {
         if (!at || !((c->vram + at) % KHDAYS_VRAM_PAGE)) {
             uint32_t n = KHDAYS_VRAM_PAGE - (c->vram + at) % KHDAYS_VRAM_PAGE;
@@ -2503,7 +2542,22 @@ static void observe_vram(Canvas *c)
             const unsigned mask = c->bpp == 4 ? 15u : 255u;
             const unsigned value = (*now >> (n * c->bpp)) & mask;
             if (value != ((c->seen[at] >> (n * c->bpp)) & mask) && x + n < c->area_w * 8) {
-                invalidate_draws(&display, x + n, y, 1, 1);
+                if (!marking) {
+                    if (marks_size > marks_room) {
+                        uint8_t *grown = (uint8_t *)realloc(marks, marks_size);
+                        if (grown) {
+                            marks = grown;
+                            marks_room = marks_size;
+                        }
+                    }
+                    marking = marks_size <= marks_room ? 1 : -1;
+                    if (marking > 0)
+                        memset(marks, 0, marks_size);
+                }
+                if (marking > 0 && y < marks_rows)
+                    marks[(size_t)y * (size_t)c->area_w + (size_t)((x + n) >> 3)] |= (uint8_t)(1u << ((x + n) & 7));
+                else
+                    invalidate_draws(&display, x + n, y, 1, 1);
                 put_pixel(c, c->display_base, x + n, y, value);
                 dirty_rect(c, x + n, y, x + n + 1, y + 1);
             }
@@ -2511,6 +2565,8 @@ static void observe_vram(Canvas *c)
         c->seen[at] = *now;
         changed = 1;
     }
+    if (marking > 0)
+        invalidate_marked(&display, marks, c->area_w, marks_rows);
     c->display_ops = display.ops;
     c->display_count = display.op_count;
     c->display_room = display.op_room;
@@ -2654,10 +2710,10 @@ static double painted_width(const GlyphOp *op)
    START's), as large as the glyph's cell allows, centred, within DS pixels [l, r) x [t, b). Drawn a
    pixel down and right of the same button (the game's shadow pass), its shape in the shadow's
    colour. 0 when there is no icon: the glyph itself is drawn. */
-static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, double x, double y, uint32_t *out, int width,
-                        int height, int scale, int l, int t, int r, int b)
+/* What `op`'s button is drawn with: its icon (NULL: none, the letter instead) and whether it is the shadow. */
+static const uint8_t *button_drawn(const Canvas *c, const GlyphOp *op, int *iw, int *ih, int *shadow)
 {
-    int iw = 0, ih = 0, button = op->button;
+    int button = op->button;
     /* the lock-on tutorial's R with another just below it (in every language, before "press it
        twice to leave") is the one that cycles the targets; the shadow pass's a pixel below is not */
     for (int i = 0; button == KHDAYS_BUTTON_R && op->field && i < c->display_count; ++i) {
@@ -2666,17 +2722,27 @@ static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, doubl
             o->source_y - op->source_y <= 40)
             button = KHDAYS_BUTTON_TARGET_NEXT;
     }
-    const uint8_t *icon = khdays_button_icon(button, op->field, &iw, &ih);
-    if (!icon || iw <= 0 || ih <= 0)
+    *shadow = 0;
+    const uint8_t *icon = khdays_button_icon(button, op->field, iw, ih);
+    if (!icon || *iw <= 0 || *ih <= 0)
+        return NULL;
+    for (int i = 0; op->piece <= 0 && i < c->display_count && !*shadow; ++i) {
+        const GlyphOp *o = &c->display_ops[i];
+        *shadow = o->button == op->button && o->piece == 0 && o->source_x == op->source_x - 1 &&
+                  o->source_y == op->source_y - 1;
+    }
+    return icon;
+}
+
+static int paint_button(const Canvas *c, const GlyphOp *op, uint16_t cell, double x, double y, uint32_t *out, int width,
+                        int height, int scale, int l, int t, int r, int b)
+{
+    int iw = 0, ih = 0, shadow = 0;
+    const uint8_t *icon = button_drawn(c, op, &iw, &ih, &shadow);
+    if (!icon)
         return 0;
     if (op->piece > 0)
         return 1; /* the first glyph's icon covers it */
-    int shadow = 0;
-    for (int i = 0; i < c->display_count && !shadow; ++i) {
-        const GlyphOp *o = &c->display_ops[i];
-        shadow = o->button == op->button && o->piece == 0 && o->source_x == op->source_x - 1 &&
-                 o->source_y == op->source_y - 1;
-    }
     const uint32_t ink = shadow ? glyph_colour(c, op, cell) : 0;
     double fx, fy, texel;
     khdays_button_fit(painted_width(op), op->h, iw, ih, &fx, &fy, &texel);
@@ -2874,8 +2940,8 @@ static void refresh_buttons(Canvas *c)
 }
 
 /* hitch_text: the bytes every input of one tile's glyph painting goes into (build_hd's loop below, in
- * its order). Returns 0 when the tile is not cacheable (a button icon, a native glyph, an over-long
- * list): those paint as before. */
+ * its order). Returns 0 when the tile is not cacheable (a native glyph, an over-long list): those
+ * paint as before. */
 static uint64_t resource_hash(const char *s)
 {
     uint64_t h = 1469598103934665603ull;
@@ -2939,8 +3005,19 @@ static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, int
         const int cb = op->clip_b < b ? op->clip_b : b;
         if (cl >= cr || ct >= cb)
             continue;
-        if (op->button || op->native_glyph || op->native_saved)
+        if (op->native_glyph || op->native_saved)
             return 0;
+        PUT(op->button);
+        if (op->button) { /* its icon: never freed nor changed, so its address names its picture */
+            int iw = 0, ih = 0, shadow = 0;
+            const uint8_t *icon = button_drawn(c, op, &iw, &ih, &shadow);
+            PUT(icon);
+            PUT(iw);
+            PUT(ih);
+            PUT(shadow);
+            PUT(op->piece);
+            PUT(op->paint_w);
+        }
         const uint64_t resource = resource_hash(op->resource);
         const uint32_t colour = glyph_colour(c, op, cell);
         const double factor = op->x_scale > 0 ? op->x_scale : 1;
@@ -3020,11 +3097,14 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                     return;
                 }
             }
+            int lettered = 0; /* a letter reaches it */
             if (cell != 0xffffu) {
                 for (int i = 0; text && i < count; ++i) {
                     const GlyphOp *op = &c->display_ops[row_ops[i].op];
-                    if (op->clip_l < r && op->clip_r > l && op->clip_t < b && op->clip_b > t)
+                    if (op->clip_l < r && op->clip_r > l && op->clip_t < b && op->clip_b > t) {
                         hash = (hash ^ glyph_colour(c, op, cell)) * 16777619u;
+                        lettered = 1;
+                    }
                 }
             }
             if (!(c->dirty[tile] & 1) && c->tile_hash[tile] == hash)
@@ -3041,14 +3121,15 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
             }
             if (!out)
                 return;
-            for (int y = t * scale; y < b * scale; ++y)
-                memset(out + (size_t)y * width + l * scale, 0, (size_t)8 * scale * sizeof(*out));
+            if (!lettered)
+                for (int y = t * scale; y < b * scale; ++y)
+                    memset(out + (size_t)y * width + l * scale, 0, (size_t)8 * scale * sizeof(*out));
             if (cell == 0xffffu) {
                 c->dirty[tile] &= 0xfeu;
                 c->tile_hash[tile] = hash;
                 continue;
             }
-            if (cell != 0xffffu) {
+            if (lettered) { /* (a blank one is not kept: 700 of a page's pushed the letters out) */
                 unsigned char key[2048];
                 size_t key_len = 0;
                 uint32_t *const tile_out = out + (size_t)t * scale * width + l * scale;
@@ -3062,7 +3143,10 @@ static void build_hd(Canvas *c, int scale, uint32_t palette)
                     khdays_hitch_count(cached ? KHT_TILE_HIT : KHT_TILE_MISS);
                     paint_failed = 0;
                 }
-                slow.uncached += text && !cached;
+                if (!cached)
+                    for (int y = t * scale; y < b * scale; ++y)
+                        memset(out + (size_t)y * width + l * scale, 0, (size_t)8 * scale * sizeof(*out));
+                slow.uncached += !cached;
                 for (int i = 0; !cached && text && i < count; ++i) {
                     const GlyphOp *op = &c->display_ops[row_ops[i].op];
                     const int cl = op->clip_l > l ? op->clip_l : l;

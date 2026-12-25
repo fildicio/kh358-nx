@@ -11,6 +11,7 @@
 #include "../runtime/core/rom.h"
 
 #include <SDL3/SDL.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,33 +22,39 @@ typedef struct Icon {
     int width, height;
 } Icon;
 
-static Icon *icons;
-static int icon_count, icon_room;
+typedef struct Icons {
+    Icon *at;
+    int count, room;
+} Icons;
+
+static Icons icons;            /* the game thread's */
+static Icons ahead;            /* the layouts' icons a worker reads (khdays_button_icons_ahead), then `icons`' */
+static atomic_int ahead_state; /* 0 not asked, 1 being read, 2 there, 3 the game's own thread reads or has them */
 static int layouts_read;
 
-static Icon *find_icon(const char *name)
+static Icon *find_in(const Icons *in, const char *name)
 {
-    for (int i = 0; i < icon_count; ++i) {
-        if (strcmp(icons[i].name, name) == 0) {
-            return &icons[i];
+    for (int i = 0; i < in->count; ++i) {
+        if (strcmp(in->at[i].name, name) == 0) {
+            return &in->at[i];
         }
     }
     return NULL;
 }
 
-static Icon *add_icon(const char *name, uint8_t *rgba, int width, int height)
+static Icon *add_to(Icons *in, const char *name, uint8_t *rgba, int width, int height)
 {
-    if (icon_count == icon_room) {
-        const int room = icon_room ? icon_room * 2 : 64;
-        Icon *grown = (Icon *)realloc(icons, (size_t)room * sizeof(*grown));
+    if (in->count == in->room) {
+        const int room = in->room ? in->room * 2 : 64;
+        Icon *grown = (Icon *)realloc(in->at, (size_t)room * sizeof(*grown));
         if (grown == NULL) {
             free(rgba);
             return NULL;
         }
-        icons = grown;
-        icon_room = room;
+        in->at = grown;
+        in->room = room;
     }
-    Icon *icon = &icons[icon_count++];
+    Icon *icon = &in->at[in->count++];
     snprintf(icon->name, sizeof(icon->name), "%s", name);
     icon->rgba = rgba;
     icon->width = width;
@@ -55,9 +62,14 @@ static Icon *add_icon(const char *name, uint8_t *rgba, int width, int height)
     return icon;
 }
 
+static Icon *find_icon(const char *name)
+{
+    return find_in(&icons, name);
+}
+
 /* The icons of the layout at `path` (its "icon" lines, cut from the atlas its "atlas" line names
  * before them); 0 when it has none. */
-static int read_layout(const char *path)
+static int read_layout(Icons *in, const char *path)
 {
     char *text = (char *)SDL_LoadFile(path, NULL);
     const char *slash = strrchr(path, '/'), *back = strrchr(path, '\\');
@@ -82,14 +94,14 @@ static int read_layout(const char *path)
                 atlas_path[0] = '\0'; /* read once */
             }
             uint8_t *rgba = atlas != NULL && w > 0 && h > 0 && u >= 0 && v >= 0 && u + w <= aw && v + h <= ah &&
-                                    find_icon(name) == NULL
+                                    find_in(in, name) == NULL
                                 ? (uint8_t *)malloc((size_t)w * h * 4)
                                 : NULL;
             if (rgba != NULL) {
                 for (int y = 0; y < h; ++y) {
                     memcpy(rgba + (size_t)y * w * 4, atlas + ((size_t)(v + y) * aw + u) * 4, (size_t)w * 4);
                 }
-                found += add_icon(name, rgba, w, h) != NULL;
+                found += add_to(in, name, rgba, w, h) != NULL;
             }
         }
         line = next;
@@ -100,22 +112,53 @@ static int read_layout(const char *path)
 }
 
 /* The collection's icons from the first mod layout that has them (the camp's has the keys'). */
-static void read_layouts(void)
+static void read_layouts_into(Icons *in)
 {
     static const char *const files[] = {"camp/%s/camp.txt", "title/%s/title.txt", "save/%s/save.txt",
                                         "select/%s/select.txt"};
     static const char *const languages[] = {"en", "es", "fr", "de", "it"};
-    layouts_read = 1;
     for (size_t f = 0; f < sizeof(files) / sizeof(files[0]); ++f) {
         for (size_t l = 0; l < sizeof(languages) / sizeof(languages[0]); ++l) {
             char relative[96], name[64], path[1024];
             snprintf(name, sizeof(name), files[f], languages[l]);
             snprintf(relative, sizeof(relative), "layouts/%s", name);
-            if (khdays_mods_find(relative, path, sizeof(path)) && read_layout(path)) {
+            if (khdays_mods_find(relative, path, sizeof(path)) && read_layout(in, path)) {
                 return;
             }
         }
     }
+}
+
+/* On any thread but the game's, once the mods are listed: the layouts' icons read before a text shows one (the sheet
+ * they are cut from is a PNG on the SD card, read by the frame of the first text box with a button in it). */
+void khdays_button_icons_ahead(void)
+{
+    int none = 0;
+    if (!atomic_compare_exchange_strong(&ahead_state, &none, 1)) {
+        return;
+    }
+    read_layouts_into(&ahead);
+    atomic_store(&ahead_state, 2);
+}
+
+static void read_layouts(void)
+{
+    int none = 0;
+    layouts_read = 1;
+    if (atomic_compare_exchange_strong(&ahead_state, &none, 3)) {
+        read_layouts_into(&icons);
+        return;
+    }
+    while (atomic_load(&ahead_state) == 1) {
+        SDL_Delay(1); /* what is left of it */
+    }
+    for (int i = 0; i < ahead.count; ++i) {
+        const Icon *icon = &ahead.at[i];
+        add_to(&icons, icon->name, icon->rgba, icon->width, icon->height);
+    }
+    free(ahead.at);
+    memset(&ahead, 0, sizeof(ahead));
+    atomic_store(&ahead_state, 3);
 }
 
 /* One of Kenney's icons the executable holds, by its name. */
@@ -129,7 +172,7 @@ static const Icon *kenney_icon(const char *name)
         const unsigned char *png = khdays_pad_icon_png(name, &size);
         int w = 0, h = 0;
         uint8_t *rgba = png != NULL ? khdays_png_read_memory(png, (int)size, &w, &h, NULL) : NULL;
-        icon = add_icon(key, rgba, w, h);
+        icon = add_to(&icons, key, rgba, w, h);
     }
     return icon != NULL && icon->rgba != NULL ? icon : NULL;
 }

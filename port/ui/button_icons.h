@@ -84,6 +84,10 @@ const uint8_t *khdays_button_icon(int button, int field, int *width, int *height
 /* Changes whenever the icons would: the device played, the gamepad, the button icons chosen, the bindings. */
 uint32_t khdays_button_icons_signature(void);
 
+/* The collection's icons read ahead, on a worker thread, once the mods are listed; a text that needs them before they
+ * are there waits for the rest of it. */
+void khdays_button_icons_ahead(void);
+
 /* The collection's icon named `name` ("pad:east", the HD PACK's layouts' "icon" lines), RGBA rows of `width` x
  * `height`; NULL when it has none (KhdaysCollectionIcon: the settings menu's way to them). */
 const uint8_t *khdays_collection_icon(const char *name, int *width, int *height);

@@ -7,6 +7,12 @@ extern "C" {
 #include "../runtime/core/rom.h"
 #include "../host/screens/ui_text.h"
 int khdays_settings_game_language(void);
+#include "button_icons.h"
+#ifdef KHDAYS_SWITCH
+#include "../runtime/core/thread_reap.h"
+int khdays_mods_indexed(void); /* rom.cpp: the mods' folders all listed */
+int khdays_switch_sys_pin_spare(int fallback, const char *who);
+#endif
 }
 #include "hitch_text.h"
 #include "kh2_hp_config.h"
@@ -31,6 +37,28 @@ std::filesystem::path path(const std::string &s)
 {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(s.data()), s.size()));
 }
+#ifdef KHDAYS_SWITCH
+void *icons_main(void *)
+{
+    khdays_switch_sys_pin_spare(2, "the button icons");
+    khdays_button_icons_ahead();
+    return nullptr;
+}
+
+// The icons of the texts' buttons: their sheet was read by the frame of the first text box with one.
+void icons_poll()
+{
+    static bool asked = false;
+    if (asked || !khdays_mods_indexed())
+        return;
+    asked = true;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 512 * 1024);
+    khdays_thread_run(&attr, icons_main, nullptr); // not started: read when first needed, as before
+    pthread_attr_destroy(&attr);
+}
+#endif
 bool started = false;
 unsigned attempts = 0;
 
@@ -77,6 +105,10 @@ extern "C" void khdays_ui_kh2_preload_poll(unsigned frame)
             khdays_hitch_count(KHT_ART_SYNC);
         khdays_hitch_add_us(KHT_MS_ART, (uint64_t)(s.sync_ms * 1000.0));
     }
+#ifdef KHDAYS_SWITCH
+    if (on)
+        icons_poll();
+#endif
     if (!on || started || attempts > 600)
         return;
     if (attempts++ % 30)

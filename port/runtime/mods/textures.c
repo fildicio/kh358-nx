@@ -1602,15 +1602,30 @@ static int take_kbc(const char *name, const char *path, const char *file, uint32
     return id;
 }
 
+/* `png_path` with its extension swapped for .kbc into `path` (MAX_PATH); NULL, or why it cannot be. */
+static const char *kbc_beside(const char *png_path, char *path)
+{
+    const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
+    size_t base;
+    if (dot == NULL || (slash != NULL && dot < slash)) {
+        return "no file extension to swap for .kbc";
+    }
+    base = (size_t)(dot - png_path);
+    if (base + 5 > MAX_PATH) {
+        return "path too long";
+    }
+    memcpy(path, png_path, base);
+    memcpy(path + base, ".kbc", 5);
+    return NULL;
+}
+
 int khdays_textures_add_kbc_why(const char *name, const char *png_path, int width, int height, int alpha, int least,
                                 const char **why)
 {
     char path[MAX_PATH];
     const char *error, *ignored;
-    const char *dot = strrchr(png_path, '.'), *slash = strrchr(png_path, '/');
     uint32_t info, flags, *words;
     int w, h;
-    size_t base;
     if (why == NULL) {
         why = &ignored;
     }
@@ -1618,17 +1633,11 @@ int khdays_textures_add_kbc_why(const char *name, const char *png_path, int widt
     if ((khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC) == 0) {
         return -1;
     }
-    *why = "no file extension to swap for .kbc";
-    if (dot == NULL || (slash != NULL && dot < slash)) {
+    error = kbc_beside(png_path, path);
+    if (error != NULL) {
+        *why = error;
         return -1;
     }
-    base = (size_t)(dot - png_path);
-    if (base + 5 > sizeof(path)) {
-        *why = "path too long";
-        return -1;
-    }
-    memcpy(path, png_path, base);
-    memcpy(path + base, ".kbc", 5);
     words = kbc_read(path, &w, &h, &info, &flags, &error);
     if (words == NULL) {
         *why = strcmp(error, "no file") == 0 ? "no .kbc beside it (not staged)" : error;
@@ -1642,9 +1651,10 @@ int khdays_textures_add_kbc(const char *name, const char *png_path, int width, i
     return khdays_textures_add_kbc_why(name, png_path, width, height, alpha, least, NULL);
 }
 
-int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size_t size, int width, int height,
-                                      int alpha, int least, const char **why)
+int khdays_textures_add_kbc_bytes_why(const char *name, const char *png_path, const uint8_t *kbc, size_t size,
+                                      int width, int height, int alpha, int least, const char **why)
 {
+    char path[MAX_PATH];
     const char *error, *ignored;
     uint32_t info, flags, *words;
     int w, h;
@@ -1660,13 +1670,16 @@ int khdays_textures_add_kbc_bytes_why(const char *name, const uint8_t *kbc, size
         *why = error;
         return -1;
     }
-    return take_kbc(name, name, NULL, words, w, h, info, flags, width, height, alpha, least, why);
+    /* its own file named, so its texels can be freed once the GPU has them (hd_tex_ram_mb) and read again: with no
+     * file every room walked into kept its pictures for the whole session (25 Dec: 220 MB in ten minutes) */
+    return take_kbc(name, name, png_path != NULL && kbc_beside(png_path, path) == NULL ? path : NULL, words, w, h, info,
+                    flags, width, height, alpha, least, why);
 }
 
 int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t size, int width, int height, int alpha,
                                   int least)
 {
-    return khdays_textures_add_kbc_bytes_why(name, kbc, size, width, height, alpha, least, NULL);
+    return khdays_textures_add_kbc_bytes_why(name, NULL, kbc, size, width, height, alpha, least, NULL);
 }
 
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info)

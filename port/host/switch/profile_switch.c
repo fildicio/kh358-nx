@@ -272,7 +272,7 @@ static KhdaysSwitchSettings settings = {
     0,   /* hd_pool_lru: a full HD block emptied whole, until the Switch tries evicting the least recently drawn */
     1,   /* models_evict: HD models not drawn for 30 s freed (the map was never erased: 2.4 GB in 22 minutes) */
     0,   /* hw_compress: render targets plain until the Switch measures the compression */
-    96,  /* hd_tex_ram_mb: 96 MB of HD texture texels kept on the CPU once the GPU has them (the least recently used freed, read again on demand); 0 no cap */
+    192, /* hd_tex_ram_mb: 192 MB of HD texture texels kept on the CPU once the GPU has them (the least recently used freed, read again on demand); 0 no cap */
     0,  /* shader_harden: [graphics] shader_harden: 1 every .dksh is checked (sizes inside the module, a valid shader of the stage), each shader of a code block made with room for it starts on DK_SHADER_CODE_ALIGNMENT with DK_SHADER_CODE_UNUSABLE_SIZE reserved after it, and the shader cache is invalidated once before a block's first use; 0: as before */
     0,  /* clear_skip: [graphics] clear_skip: 1 the native 3D's per-frame clears (colour targets and depth/stencil) are left out when the values, targets and drawn area equal the last clear's and nothing was drawn since (clear_skip.h); a skipped count is logged every 300 frames; 0: cleared every frame, as before */
     0,  /* render_prio: [graphics] render_prio: 1 the window thread (present and compose) runs at priority 0x2C and every other pinned helper thread (not the sound, music, video or log threads) at 0x3B or lower-priority, so the helpers on cores 1 and 2 cannot starve the present; 0: priorities as the threads were made (thread_prio.h) */
@@ -701,7 +701,7 @@ static const char settings_default_file[] =
     "models_evict = on      # off: HD models are kept for the whole session; on: one not drawn for 30 s (a room: 2 min) is freed, oldest first, while more than 32 are loaded (reloaded as on first use if needed again)\n"
     "room_keep = on         # on (with models_evict): a mod's rooms (Twilight Town's) are never freed while their meshes stay under 256 MB, so a door finds its room built (no wait, the music not cut); off: a room not drawn for 2 min is freed and built again, the game held, at its next door\n"
     "hw_compress = off      # on: the depth target and the colour targets only drawn and sampled (hd_2d_text's) use the GPU's memory compression (less memory traffic, the same picture); the load/store targets stay plain; ab: same as on (image flags are fixed when made)\n"
-    "hd_tex_ram_mb = 96    # how many MB of HD texture texels read from a file (mod PNG/.kbc) the CPU may keep once the GPU holds them, the least recently used freed and read again from the file when drawn again (0-1024; 0: no cap, as before)\n"
+    "hd_tex_ram_mb = 192   # how many MB of HD texture texels read from a file (mod PNG/.kbc) the CPU may keep once the GPU holds them, the least recently used freed and read again from the file when drawn again (0-1024; 0: no cap, as before)\n"
     "occl_probe = off      # diagnostic: on: once every 300 frames the HD model draws are queried (samples passed) and the log's occl_probe line says how many were fully hidden; needs gpu3d, hd_graphics\n"
     "screens_join = off    # on: freed HD-screen picture room is joined and reused (memory fix); off: the old way\n"
     "raster2d_skip_screens = on  # on: raster2d draws nothing while the Moogle shop (ov026) or a mission list (ov025, ov008) is open, the compose draws them; off: raster2d everywhere\n"

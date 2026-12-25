@@ -1071,7 +1071,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             const auto taking = std::chrono::steady_clock::now();
             const auto kept = loading.blocks.find(source);
             const int bc = kept != loading.blocks.end()
-                               ? khdays_textures_add_kbc_bytes_why((name + "/" + key + tag).c_str(),
+                               ? khdays_textures_add_kbc_bytes_why((name + "/" + key + tag).c_str(), source.c_str(),
                                                                    kept->second.data(), kept->second.size(),
                                                                    texture.width, texture.height, alpha,
                                                                    static_cast<int>(least), &why)

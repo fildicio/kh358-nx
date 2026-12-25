@@ -618,9 +618,14 @@ static uint64_t place_wanted(uint32_t entries)
         }
         if (missing(id, entries)) {
             const KhdaysTextureReplacement *r = khdays_textures_replacement((int)id);
+            if (is3d[id] && drawn[id] == hd.now && khdays_textures_evicted((int)id)) {
+                /* a model or room on screen: read again now (a few ms each). Left to the worker it was drawn plain
+                 * white meanwhile, up to 57 frames (25 Dec: Roxas and a Heartless), a model having no other texture */
+                khdays_textures_reload((int)id);
+            }
             if (khdays_textures_try_resident((int)id) != 1) {
-                continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 3), or lost: not placed, so not
-                           * drawn this frame (the game's own texture); asked again next frame, placed once it is read */
+                continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 3), or lost: not placed, asked
+                           * again next frame, placed once it is read */
             }
             /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
              * decoding them (bc_decode.hlsli). hd_rgb16: a picture with no palette and no bitmap that never

@@ -514,6 +514,8 @@ static void dispose_canvas(Canvas *c)
     free(c->tile_hash);
     free(c->graphics);
     free(c->owned);
+    free(c->probe_map); /* (kept until 26 Dec: each page closed left its letters' snapshot, 140 KB for 200) */
+    free(c->probe_ops);
     khdays_ui_image_put(c->hd_image);
     khdays_ui_image_put(c->image);
 }

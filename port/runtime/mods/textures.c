@@ -1538,11 +1538,28 @@ static int add(const char *name, int width, int height, const uint32_t *texels, 
 {
     return add_src(name, width, height, texels, info, changing, NULL, NULL);
 }
+static int low_taken; /* the kept ids given out; under `adding` */
+/* The first ids, kept for the pictures the 2D's words name (textures.h KHDAYS_WORD_IDS): blank entries. */
+static int keep_low_ids(void)
+{
+    for (int id = 0; id < KHDAYS_WORD_IDS_KEPT; ++id) {
+        if (new_entry(id, "") == NULL) {
+            return 0;
+        }
+    }
+    InterlockedExchange(&nreplacements, KHDAYS_WORD_IDS_KEPT);
+    return 1;
+}
 static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
                      const TexSource *src, int *taken)
 {
-    const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
-    const int known = find_entry(name, n);
+    const int kept = InterlockedCompareExchange(&nreplacements, 0, 0) != 0 || keep_low_ids();
+    const int count = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
+    const int known = find_entry(name, count);
+    const int low = kept && (info & (KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0 &&
+                    low_taken < KHDAYS_WORD_IDS_KEPT;
+    const int n = low ? low_taken : count; /* its id */
+    char *own_name = NULL;
     Replacement *e;
 #ifdef KHDAYS_SWITCH
     static int logged;
@@ -1553,14 +1570,16 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
 #endif
     if (known >= 0)
         return entry(known)->texture.rgba != NULL || entry(known)->state == 1 ? known : -1;
-    e = new_entry(n, name);
-    if (e == NULL) {
+    e = low ? entry(n) : kept ? new_entry(n, name) : NULL;
+    if (low) {
+        own_name = _strdup(name);
+    }
+    if (e == NULL || (low && own_name == NULL)) {
         fprintf(stderr, "textures: no memory for %s: it is not drawn\n", name);
         return -1;
     }
     e->texture.width = width;
     e->texture.height = height;
-    e->texture.rgba = texels;
     e->texture.info = info;
     {
         const uint64_t bytes = khdays_replacement_bytes(width, height, info);
@@ -1598,7 +1617,14 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     if (taken != NULL) {
         *taken = 1;
     }
-    InterlockedExchange(&nreplacements, n + 1);
+    /* the texels last: a kept id is already counted, and a reader takes one with none for blank */
+    InterlockedExchangePointer((void *volatile *)&e->texture.rgba, (void *)texels);
+    if (low) {
+        InterlockedExchangePointer((void *volatile *)&e->name, own_name); /* the blank name stays: one may be reading it */
+        ++low_taken;
+    } else {
+        InterlockedExchange(&nreplacements, n + 1);
+    }
     return n;
 }
 

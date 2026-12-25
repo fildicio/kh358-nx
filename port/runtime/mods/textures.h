@@ -51,6 +51,11 @@ typedef struct KhdaysTextureReplacement {
  * of `units` 32-byte units (bits 8-15) and `rows` rows (bits 16-31). The
  * units drawn instead are numbered from the bitmap's start (tiles2d.h). */
 #define KHDAYS_REPLACEMENT_BITMAP 0x4u
+/* The 2D's words (tiles2d.h) hold a picture's id + 1 in 12 bits, so a tile sheet's or a bitmap's id must be below
+ * this. A long session registers more pictures than that (25 Dec: 4352 before Aladdin's face, which was then lost), so
+ * the first KHDAYS_WORD_IDS_KEPT ids are kept for those two kinds: blank (no size, no texels) until one takes them. */
+#define KHDAYS_WORD_IDS 4095
+#define KHDAYS_WORD_IDS_KEPT 1024
 #define KHDAYS_REPLACEMENT_NO_MIPS 0x10u /* atlas regions are sampled explicitly at their logical size */
 /* A 3D texture (a mod's for the game's, a mod's model's or room's, a texture bank's): drawn only by the 3D's
  * polygons, so the graphics card holds it while the polygons drawn use it and may let it go past the most

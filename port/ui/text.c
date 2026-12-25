@@ -2662,16 +2662,21 @@ static const KhdaysTextureReplacement *graphics_sheet(uint32_t word)
                                                                                                               : NULL;
 }
 
+/* The mod's tile (tiles2d.c's word) over the canvas's tile at `col`, `row` now; 0: the game's own. */
+static uint32_t graphics_word(const Canvas *c, int col, int row)
+{
+    const uint32_t word =
+        khdays_tiles2d_bg_tile(c->engine, c->vram + (uint32_t)(row * c->param + col) * 8u * c->bpp);
+    return word == c->graphics[row * c->area_w + col] || graphics_sheet(word) ? word : 0;
+}
+
 static void observe_graphics(Canvas *c)
 {
     c->graphics_count = 0;
     for (int row = 0; row < c->area_h; ++row) {
         for (int col = 0; col < c->area_w; ++col) {
             const int tile = row * c->area_w + col;
-            const uint32_t at = c->vram + (uint32_t)(row * c->param + col) * 8u * c->bpp;
-            uint32_t word = khdays_tiles2d_bg_tile(c->engine, at);
-            if (word != c->graphics[tile] && !graphics_sheet(word))
-                word = 0;
+            const uint32_t word = graphics_word(c, col, row);
             if (word != c->graphics[tile]) {
                 c->graphics[tile] = word;
                 c->dirty[tile] |= 3;
@@ -3936,11 +3941,11 @@ static int emit_information(Canvas *c, int ox, int oy, const KhdaysBgLayer *laye
 /* KHDAYS_PROFILE: which check of a canvas defeats its replay, and how often */
 enum {
     CANVAS_WHY_VALID, CANVAS_WHY_FIELDS, CANVAS_WHY_OPS, CANVAS_WHY_LAYER, CANVAS_WHY_MAP, CANVAS_WHY_CHARS,
-    CANVAS_WHY_SCROLL, CANVAS_WHY_QUIET, CANVAS_WHY_COUNT
+    CANVAS_WHY_SCROLL, CANVAS_WHY_QUIET, CANVAS_WHY_ART, CANVAS_WHY_COUNT
 };
 static int canvas_why[CANVAS_WHY_COUNT];
 static const char *const canvas_why_name[CANVAS_WHY_COUNT] = {
-    "invalid", "fields", "ops", "layer", "map", "chars", "scroll", "quiet",
+    "invalid", "fields", "ops", "layer", "map", "chars", "scroll", "quiet", "art",
 };
 
 static int canvas_probe_holds_valid(Canvas *c)
@@ -4054,6 +4059,16 @@ static int canvas_probe_holds_valid(Canvas *c)
         }
         ++canvas_why[CANVAS_WHY_CHARS];
         return 0; /* its characters moved since it last emitted */
+    }
+    /* The mods' tiles over it. They are mapped after the frame's elements are made (display.c), so a picture loaded
+     * this frame has its words only for the next, when nothing of the DS's moves: a talk box's face stayed the DS's. */
+    for (int row = 0; c->graphics != NULL && row < c->area_h; ++row) {
+        for (int col = 0; col < c->area_w; ++col) {
+            if (graphics_word(c, col, row) != c->graphics[row * c->area_w + col]) {
+                ++canvas_why[CANVAS_WHY_ART];
+                return 0;
+            }
+        }
     }
     /* the caption canvas rides the caption scroll (display_layer takes it over) */
     if (c->display_information && !c->engine && c->bg == 1 && khdays_ui_information_wants()) {

@@ -11,6 +11,7 @@ extern "C" int khdays_switch_room_layers(void);    /* profile_switch.c: settings
 #include "import_cache.h"
 #include "khdays/assets/image.h"
 #include "../core/phases.h"
+#include "../core/thread_reap.h"
 #include "../../gfx/mips.h"
 extern "C" {
 #include "../../host/app/host.h" // GPU skinning (khdays_host_gpu_skin_mesh)
@@ -1202,6 +1203,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         out.cutoff = in.alpha_mode == AlphaMode::mask ? in.alpha_cutoff : 0.5F;
         out.scroll = in.scroll;
         out.sky = in.sky ? 1 : 0;
+        out.hide_shot = khdays::room::hide_shot_of(in.material_name);
         if (out.translucent && out.sky == 0 && !out.vertices.empty()) {
             float low[3] = {out.vertices[0].position[0], out.vertices[0].position[1], out.vertices[0].position[2]};
             float high[3] = {low[0], low[1], low[2]};
@@ -1838,12 +1840,10 @@ bool imported(const std::string &path, const std::string &name)
         it = imports.emplace(path, job).first;
 #ifdef KHDAYS_SWITCH
         pthread_attr_t attr;
-        pthread_t thread;
         auto *arg = new std::shared_ptr<Import>(job);
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 1024 * 1024); // the importers' parsers recurse
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        const bool started = pthread_create(&thread, &attr, import_main, arg) == 0;
+        const bool started = khdays_thread_run(&attr, import_main, arg) == 0;
         pthread_attr_destroy(&attr);
         if (!started) {
             delete arg;
@@ -2038,12 +2038,10 @@ bool load_ahead(const std::string &key, const std::string &name, const std::stri
         }
 #ifdef KHDAYS_SWITCH
         pthread_attr_t attr;
-        pthread_t thread;
         auto *arg = new std::shared_ptr<Build>(job);
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 2 * 1024 * 1024); // the importers' parsers recurse
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        const bool started = pthread_create(&thread, &attr, build_main, arg) == 0;
+        const bool started = khdays_thread_run(&attr, build_main, arg) == 0;
         pthread_attr_destroy(&attr);
         if (!started) {
             delete arg;

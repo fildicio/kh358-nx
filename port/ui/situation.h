@@ -143,6 +143,9 @@ typedef struct KhdaysSituationInputs {
 
 enum { KHDAYS_TITLE_HIDDEN, KHDAYS_TITLE_WHITE, KHDAYS_TITLE_SHOWN };
 
+/* Whether a cutscene's scene (ov023) is loaded and made. */
+int khdays_situation_event_now(void);
+
 /* At VBlank, on the game's thread: copies the inputs above and, with
  * KHDAYS_TRACE_SITUATION, reports each one that changed (on stderr and in
  * the session log). */

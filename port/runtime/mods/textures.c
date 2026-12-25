@@ -801,9 +801,15 @@ static void trim(void)
     ReleaseSRWLockExclusive(&lru_lock);
 }
 
+static volatile LONG memory_low; /* little memory left: the cap is halved (khdays_texlru_low) */
+void khdays_textures_memory_free(unsigned long long bytes)
+{
+    InterlockedExchange(&memory_low, khdays_texlru_low((int)memory_low, bytes)); /* taken by the next set, once a frame */
+}
+
 void khdays_textures_set_cpu_cap_mb(unsigned mb)
 {
-    const uint64_t cap = (uint64_t)mb * 1048576ull;
+    const uint64_t cap = ((uint64_t)mb * 1048576ull) >> (memory_low != 0 ? 1 : 0);
     if (cap != cpu_cap_bytes) {
         cpu_cap_bytes = cap;
         trim();

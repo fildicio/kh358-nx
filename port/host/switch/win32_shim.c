@@ -11,6 +11,7 @@
 
 #include <switch.h> /* the events, the clock's timer, the memory, the services this implements */
 
+#include "../../runtime/core/thread_reap.h"
 #include "include/dwmapi.h"
 #include "include/windows.h"
 
@@ -610,7 +611,6 @@ BOOL khdays_switch_find_close(HANDLE find)
 /* --- Threads the Windows way --- */
 struct KhdaysSwitchThread {
     KhdaysSwitchEvent done; /* first: a thread's handle is waited and closed as an event's, set when it ends */
-    pthread_t thread;
     LPTHREAD_START_ROUTINE entry;
     PVOID parameter;
 };
@@ -641,12 +641,10 @@ HANDLE khdays_switch_create_thread(LPTHREAD_START_ROUTINE entry, PVOID parameter
     thread->done.refs = 2;                             /* the caller's handle and the thread's own */
     thread->entry = entry;
     thread->parameter = parameter;
-    if (pthread_create(&thread->thread, NULL, thread_run, thread) != 0) {
+    if (khdays_thread_run(NULL, thread_run, thread) != 0) { /* freed once it ends: libnx detaches nothing */
         free(thread->done.event);
         free(thread);
         return NULL;
     }
-    /* thread->thread is written by pthread_create, maybe after a short thread has ended: this handle keeps it */
-    pthread_detach(thread->thread);
     return thread;
 }

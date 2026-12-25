@@ -202,6 +202,11 @@ void khdays_situation_peek(KhdaysSituationInputs *in)
     in->camp_running = (uint8_t)khdays_camp_running();
 }
 
+int khdays_situation_event_now(void)
+{
+    return khdays_overlay_loaded(OV_EVENT) && khdays_game_ram(u32_at(EVENT_ROOT + 4u));
+}
+
 void khdays_situation_take(KhdaysSituationInputs *in, uint32_t frame)
 {
     memset(in, 0, sizeof(*in));

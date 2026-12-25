@@ -24,6 +24,7 @@
 
 #include "../kh2_enemies/shell.h"
 extern "C" {
+int khdays_situation_event_now(void); /* ui/situation.h: a cutscene runs */
 #include "../../host/app/host.h" // [video] culling (KHDAYS_HOST_NO_CULLING)
 #include "../../gfx/character_shadow.h" // khdays_shadow_capturing (models.cpp's gpu_skin_translucent gate)
 #include "../core/clock.h"
@@ -1583,6 +1584,11 @@ void draw(Model &m)
     const bool limit = m.limit_meshes && limit_plays(m);
     if (khdays_host_gpu_skinning() != 0)
         gpu_gate_draw(); // the tally's clock: its two lines every 300 model draws
+    // hide_shot: asked once a draw, and only of a room that has such a piece, while an event runs
+    std::optional<std::array<float, 3>> shot_eye;
+    if (m.room && khdays_situation_event_now() != 0 &&
+        std::any_of(m.meshes.begin(), m.meshes.end(), [](const Mesh &mesh) { return mesh.hide_shot.has_value(); }))
+        shot_eye = khdays::room::camera_in_model(skin.empty() ? unskinned : skin[0], proj.data());
     for (const Mesh &mesh : m.meshes) {
         const unsigned long long head_at = khdays_phase_start();
         if (mesh.shadow_sprite && khdays_shadow_has_sprite()) {
@@ -1597,6 +1603,10 @@ void draw(Model &m)
         // room_layers: this mesh's polygons drawn as a layer over the floor it lies on (off again after the loop)
         khdays_g3d_set_layer(m.room && mesh.lies_on && khdays_switch_room_layers() != 0);
 #endif
+        if (shot_eye && mesh.hide_shot && khdays::room::in_shot(*mesh.hide_shot, *shot_eye)) {
+            ++skipped_hidden;
+            continue;
+        }
         if (posed_now != nullptr && mesh.kh2_part >= 0 && (posed_hidden >> mesh.kh2_part & 1u) != 0) {
             ++skipped_hidden;
             continue; // a part its script hides (1:109)
@@ -2169,6 +2179,8 @@ void evict_unused(u32 now)
     if (active != nullptr || depth != 0)
         return; /* 20 Dec: tried again at the next draw, not 600 vblanks later (the turn is not used up) */
     looked = now;
+    const unsigned long long memory_free = khdays_events_memory_free();
+    khdays_textures_memory_free(memory_free);
     unsigned never = 0;
     /* 20 Dec (hardware: 153 models, 0 freed, out of memory at 35 min): a model loaded but never drawn (a room
      * built ahead, an import never shown) kept drawn_vblank 0 = "never evicted" for the whole session. The first
@@ -2211,7 +2223,7 @@ void evict_unused(u32 now)
      * left the same rule, the oldest past their 30 s or 2 min first, goes on down to the last few. */
     unsigned floor_n = KHDAYS_MODELS_EVICT_FLOOR;
     if (held.size() > KHDAYS_MODELS_EVICT_FLOOR_LOW)
-        floor_n = khdays_models_evict_floor(khdays_events_memory_free());
+        floor_n = khdays_models_evict_floor(memory_free);
     std::vector<unsigned> victims(KHDAYS_MODELS_EVICT_BATCH);
     const unsigned n = khdays_models_evict_pick(drawn.data(), rooms.data(), static_cast<unsigned>(held.size()), now,
                                                 floor_n, victims.data(), KHDAYS_MODELS_EVICT_BATCH);

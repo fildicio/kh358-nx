@@ -11,6 +11,7 @@
 #include "decode_ahead.h"
 
 #include "names.h"
+#include "../core/thread_reap.h"
 #include "../core/rom.h" /* khdays_mods_find */
 #include "../../host/render/png_io.h"
 
@@ -218,11 +219,9 @@ extern "C" void khdays_decode_ahead_file(const char *file)
 #ifdef KHDAYS_SWITCH
     {
         pthread_attr_t attr;
-        pthread_t thread;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 512 * 1024); /* stb's decode is iterative: a small stack */
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        const bool started = pthread_create(&thread, &attr, decode_main, job.get()) == 0;
+        const bool started = khdays_thread_run(&attr, decode_main, job.get()) == 0;
         pthread_attr_destroy(&attr);
         if (!started) {
             run(*job); /* no worker: decoded at once, as before (no path lost) */

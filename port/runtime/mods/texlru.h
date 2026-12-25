@@ -11,6 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* An entry just read (first or again) waits for its place on the GPU: it is not freed before this many later uses of
+ * others. Read again and freed at once, it would be read from its file every frame and never drawn; never freed at all,
+ * a room's pictures nobody looked at would stay for the whole session. */
+#define KHDAYS_TEXLRU_FRESH 512u
+
 typedef struct KhdaysTexLruSlot {
     uint64_t bytes, last;
     uint8_t known, cand, resident;
@@ -82,9 +87,14 @@ static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
     }
     for (uint32_t id = 0; id < l->room; ++id) {
         const KhdaysTexLruSlot *e = &l->s[id];
-        if (!e->known || !e->cand || !e->resident) {
+        if (!e->known || !e->resident) {
             continue;
         }
+#ifndef TEXLRU_SABOTAGE_FRESH
+        if (!e->cand && l->tick - e->last < KHDAYS_TEXLRU_FRESH) {
+            continue;
+        }
+#endif
 #ifdef TEXLRU_SABOTAGE
         if (best < 0 || e->last > l->s[best].last) { /* the most recently used first: the test must fail */
 #else
@@ -113,10 +123,25 @@ static inline void khdays_texlru_reloaded(KhdaysTexLru *l, uint32_t id)
     KhdaysTexLruSlot *e = &l->s[id];
     if (!e->resident) {
         e->resident = 1;
+        e->cand = 0; /* until the GPU has it (again) */
         e->last = ++l->tick;
         l->resident_bytes += e->bytes;
         ++l->reloaded_n;
     }
+}
+
+/* The cap with the console's memory running out: half of it under LOW free, the whole again only over ENOUGH (a gap,
+ * so a session at the edge does not free and read the same pictures in turns). */
+#define KHDAYS_TEXLRU_LOW (400ull << 20)
+#define KHDAYS_TEXLRU_ENOUGH (600ull << 20)
+static inline int khdays_texlru_low(int was_low, unsigned long long free_bytes)
+{
+#ifdef TEXLRU_SABOTAGE_LOW
+    (void)free_bytes;
+    return was_low;
+#else
+    return free_bytes < (was_low ? KHDAYS_TEXLRU_ENOUGH : KHDAYS_TEXLRU_LOW);
+#endif
 }
 
 #endif

@@ -92,6 +92,28 @@ int main(void)
         CHECK(lru.resident_bytes == cap); /* another one went to make room */
         CHECK(buf[2] != NULL && buf[4] == NULL && buf[0] != NULL && buf[5] != NULL); /* 4: needed longest ago */
     }
+    /* one read again is not freed before it has been placed, whatever else is kept (it would be read every frame) */
+    CHECK(khdays_texlru_victim(&lru, 1u) != 2);
+    khdays_texlru_release_ok(&lru, 2);
+    khdays_texlru_release_ok(&lru, 0);
+    khdays_texlru_release_ok(&lru, 5);
+    {
+        const uint8_t *again = need(1, 1u); /* a cap smaller than one: all the others go, this one stays */
+        CHECK(again != NULL && buf[1] == again && buf[0] == NULL && buf[2] == NULL && buf[5] == NULL);
+        trim(1u);
+        CHECK(buf[1] == again);
+    }
+    /* one that is never placed goes all the same, once enough others were used since */
+    CHECK(need(3, 0) != NULL);
+    /* little memory left: low under 400 MB, and only over 600 is it past */
+    CHECK(!khdays_texlru_low(0, 500ull << 20) && khdays_texlru_low(0, 399ull << 20));
+    CHECK(khdays_texlru_low(1, 500ull << 20) && !khdays_texlru_low(1, 601ull << 20));
+    khdays_texlru_release_ok(&lru, 3);
+    for (unsigned k = 0; k < KHDAYS_TEXLRU_FRESH; ++k) {
+        khdays_texlru_touch(&lru, 3);
+    }
+    trim(1u);
+    CHECK(buf[1] == NULL);
     for (uint32_t id = 0; id < 6; ++id) {
         free(buf[id]);
     }

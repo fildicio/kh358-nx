@@ -163,6 +163,8 @@ void khdays_textures_read_end(int id);
  * entry has rgba NULL, and khdays_textures_evicted says so; every reader of such an entry's texels holds
  * read_begin/_end (it reloads and keeps them), none keeps the pointer past read_end. */
 void khdays_textures_set_cpu_cap_mb(unsigned mb);
+/* The memory the console has free (every few seconds): with little left the cap above is halved. */
+void khdays_textures_memory_free(unsigned long long bytes);
 void khdays_textures_gpu_has(int id);
 int khdays_textures_evicted(int id); /* 1: texels freed, to be read again on demand */
 /* Render-thread callers that can wait a frame (hd_deko3d.c's place_wanted, native3d's opaque scan): 1 texels in memory,

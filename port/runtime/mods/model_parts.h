@@ -34,6 +34,7 @@ void Vec3ScaleAddQ27(s32 distance, KhdaysRef direction, KhdaysRef origin, Khdays
 #include "kh2_tail.h"
 #include "names.h"
 #include "room_animation.h"
+#include "hide_shot.h"
 #include "../characters/characters.h"
 #include "secondary/model_link.h"
 
@@ -200,6 +201,8 @@ struct Mesh {
     // room_floor_decals: a blended mesh lying flat (its height under 0.5% of its width): a layer painted on a floor
     // (KH2's maps blend ground over ground); hidden with the setting off, where it z-fought the floor (Back Alley)
     bool flat_decal = false;
+    // left out while an event's camera is in this box of the model's space (hide_shot.h)
+    std::optional<khdays::room::ShotBox> hide_shot;
     // room_layers: a solid mesh with floor triangles lying on an earlier mesh's (the Back Alley's map_t12 and
     // map_t120 on map_t4, within 0.05): drawn as a layer (KHDAYS_G3D_LAYER, hd_layer_bias's nudge), so it wins
     // the depth test every frame instead of flashing with the floor under it

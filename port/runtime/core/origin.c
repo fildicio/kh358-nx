@@ -16,6 +16,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef KHDAYS_SWITCH
+int khdays_switch_hd_ahead(void); /* profile_switch.c: settings.ini hd_ahead */
+#endif
+
 #define RAM_KEY 0x02000000u
 #define RAM_SIZE 0x00400000u
 #define VRAM_KEY 0x10000000u
@@ -250,6 +254,13 @@ static void note_loaded(const char *path, const char *name, u32 within, u32 byte
             return;
         }
     }
+#ifdef KHDAYS_SWITCH
+    /* its textures now, not at the first model drawn after it: 25 Dec, those of a whole load were read inside the frame
+     * that first showed them, 249 to 441 ms */
+    if (khdays_switch_hd_ahead() != 0 && khdays_textures_hd() != 0) {
+        khdays_textures_ahead_file(name);
+    }
+#endif
     if (loaded_in - loaded_out == LOADED) {
         static int said;
         if (said++ < 8) {

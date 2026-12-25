@@ -14,6 +14,9 @@ typedef struct KhdaysReplacement {
     int looped;
     uint64_t loop_start; /* frames */
     uint64_t loop_end;   /* frames, past the loop's last */
+    /* its samples made so far while khdays_replacement_load_early still decodes (what lies past them is silent);
+     * 0: all of them */
+    volatile uint64_t decoded;
 } KhdaysReplacement;
 
 /* The original's loop, for a file that gives none: in the original's
@@ -30,6 +33,16 @@ typedef struct KhdaysOriginalLoop {
 /* Decodes `path` by its extension. 0 when it cannot, `why` saying so. */
 int khdays_replacement_load(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original,
                             char *why, int why_size);
+/* The same, but a FLAC file (a song: whole minutes, seconds of decoding on the Switch) may be played before all of it is
+ * decoded: `heard` is called on this thread when what plays from `from` seconds on (folded into the loop) is there with
+ * KHDAYS_EARLY_LEAD seconds to spare, and `replacement` may be sampled from others; the rest goes on being decoded until
+ * this returns, `heard` called again between its pieces (its time to do what is more urgent). Never called for another
+ * kind of file, or one that fails: the return says those. */
+#define KHDAYS_EARLY_LEAD 2.0
+int khdays_replacement_load_early(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original,
+                                  char *why, int why_size, double from, void (*heard)(void *), void *context);
+/* Whether what plays at `position` (khdays_replacement_sample's) is decoded. */
+int khdays_replacement_there(const KhdaysReplacement *replacement, double position);
 void khdays_replacement_free(KhdaysReplacement *replacement);
 
 /* The replacement's sample at `position` frames (fractional) of the time

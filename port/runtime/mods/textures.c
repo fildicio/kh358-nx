@@ -1127,8 +1127,9 @@ static int replacement_for_body(const char *name, u32 param)
 /* --- hd_load_late: a texture's FIRST read off the game's thread ----------------------------------------------------
  * A mod's texture shown for the first time was found, read from the card and decoded inside the frame that showed it: a
  * new room's or character's took up to 412 ms (21 Dec). Its name is given to a worker (core 3) instead, the game's own
- * texture drawn until the file is in memory; while the screen is all black or white (a fade) the frame waits as before,
- * so what a fade uncovers has its HD textures. The worker only reads and registers (replacement_for_body: the mods'
+ * texture drawn until the file is in memory; what is asked for while the screen is all black or white (a fade) is waited
+ * for by the first list after it, read by both threads, so what a fade uncovers has its HD textures (25 Dec: the black
+ * screen's own frames waited, 441 ms at worst). The worker only reads and registers (replacement_for_body: the mods'
  * lookup, the PNG reader and add_src are each safe beside the game's thread); the list walk alone touches `seen`.
  * ld_lock is a leaf: nothing is taken or read from the card while it is held. */
 static volatile int load_late, load_unseen;
@@ -1140,6 +1141,7 @@ void khdays_textures_screen_unseen(int unseen)
 {
     load_unseen = unseen != 0;
 }
+static int black_owed; /* the list walk's: a black screen's list asked for textures not read yet */
 static unsigned late_asked, late_waited, late_lists_max; /* since the last log line */
 #if defined(KHDAYS_SWITCH) || defined(TEXTURES_LATE_TEST)
 #include <pthread.h>
@@ -1155,7 +1157,7 @@ typedef struct Load {
 static Load loads[LOADS];
 static unsigned load_order;
 static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER, ld_done = PTHREAD_COND_INITIALIZER;
 static pthread_t ld_thread;
 static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
 /* hd_ahead: a loaded file's names, walked by the worker between a list's own asks. What the mods' folder for the file
@@ -1163,6 +1165,7 @@ static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never m
  * 0.5 ms each, and a list's own texture waited 176 lists behind them. */
 typedef struct Ahead {
     struct Ahead *next;
+    char file[128];            /* its textures and palettes are listed on the first step ( : given) */
     char *textures, *palettes; /* a line each */
     char *names;               /* the folder's, a line each, from the first step on */
     const char *at;            /* the one looked at next */
@@ -1225,6 +1228,15 @@ static int ahead_step(Ahead *a)
     char name[160];
     const char *file, *at, *texture, *palette;
     int n, tn, pn;
+    if (a->file[0] != '\0') {
+        Lines t = {NULL, 0, 0}, p = {NULL, 0, 0};
+        khdays_names_file_textures(a->file, lines_add, &t);
+        khdays_names_file_palettes(a->file, lines_add, &p);
+        a->textures = t.text;
+        a->palettes = p.text;
+        a->file[0] = '\0';
+        return t.text != NULL && p.text != NULL;
+    }
     if (a->names == NULL) {
         Lines l = {NULL, 0, 0};
         char folder[200];
@@ -1271,6 +1283,22 @@ static int ahead_step(Ahead *a)
     return replacement_for_body(name, 0) >= 0 ? 2 : 1;
 }
 
+/* One ask read, by the worker or a list that waits. ld_lock held, let go meanwhile. */
+static void load_read(Load *l)
+{
+    char name[160];
+    const u32 param = l->param;
+    int id;
+    l->state = LOAD_READING; /* a slot being read is nobody else's to reuse */
+    memcpy(name, l->name, sizeof(name));
+    pthread_mutex_unlock(&ld_lock);
+    id = replacement_for_body(name, param);
+    pthread_mutex_lock(&ld_lock);
+    l->id = id;
+    l->state = LOAD_DONE;
+    pthread_cond_broadcast(&ld_done);
+}
+
 static void *loads_main(void *arg)
 {
     (void)arg;
@@ -1280,9 +1308,6 @@ static void *loads_main(void *arg)
     pthread_mutex_lock(&ld_lock);
     while (ld_state == 1) {
         Load *next = NULL;
-        char name[160];
-        u32 param;
-        int id;
         for (int k = 0; k < LOADS; ++k) {
             if (loads[k].state == LOAD_QUEUED && (next == NULL || (int)(loads[k].order - next->order) < 0)) {
                 next = &loads[k];
@@ -1308,14 +1333,7 @@ static void *loads_main(void *arg)
             pthread_cond_wait(&ld_cond, &ld_lock);
             continue;
         }
-        next->state = LOAD_READING; /* a slot being read is nobody else's to reuse */
-        memcpy(name, next->name, sizeof(name));
-        param = next->param;
-        pthread_mutex_unlock(&ld_lock);
-        id = replacement_for_body(name, param);
-        pthread_mutex_lock(&ld_lock);
-        next->id = id;
-        next->state = LOAD_DONE;
+        load_read(next);
     }
     pthread_mutex_unlock(&ld_lock);
     return NULL;
@@ -1355,17 +1373,11 @@ static void loads_start(void) /* ld_lock held */
     pthread_attr_destroy(&attr);
 }
 
-void khdays_textures_ahead(const char *textures, const char *palettes)
+static void ahead_add(Ahead *a, int whole)
 {
-    Ahead *a = textures[0] != '\0' && palettes[0] != '\0' ? (Ahead *)calloc(1, sizeof(*a)) : NULL;
-    if (a == NULL) {
-        return;
-    }
-    a->textures = _strdup(textures);
-    a->palettes = _strdup(palettes);
     pthread_mutex_lock(&ld_lock);
     loads_start();
-    if (ld_state != 1 || a->textures == NULL || a->palettes == NULL) {
+    if (ld_state != 1 || !whole) {
         pthread_mutex_unlock(&ld_lock);
         ahead_free(a);
         return;
@@ -1377,6 +1389,50 @@ void khdays_textures_ahead(const char *textures, const char *palettes)
     }
     ahead_last = a;
     pthread_cond_signal(&ld_cond);
+    pthread_mutex_unlock(&ld_lock);
+}
+
+void khdays_textures_ahead(const char *textures, const char *palettes)
+{
+    Ahead *a = textures[0] != '\0' && palettes[0] != '\0' ? (Ahead *)calloc(1, sizeof(*a)) : NULL;
+    if (a != NULL) {
+        a->textures = _strdup(textures);
+        a->palettes = _strdup(palettes);
+        ahead_add(a, a->textures != NULL && a->palettes != NULL);
+    }
+}
+
+void khdays_textures_ahead_file(const char *file)
+{
+    Ahead *a = strlen(file) < sizeof(((Ahead *)0)->file) ? (Ahead *)calloc(1, sizeof(*a)) : NULL;
+    if (a != NULL) {
+        snprintf(a->file, sizeof(a->file), "%s", file);
+        ahead_add(a, 1);
+    }
+}
+
+/* What the worker still owes the lists of a black screen, read before it is uncovered: this thread takes what is
+ * queued beside the worker, and waits for the one being read. */
+static void loads_finish(void)
+{
+    pthread_mutex_lock(&ld_lock);
+    while (ld_state == 1) {
+        Load *next = NULL;
+        int reading = 0;
+        for (int k = 0; k < LOADS; ++k) {
+            reading |= loads[k].state == LOAD_READING;
+            if (loads[k].state == LOAD_QUEUED && (next == NULL || (int)(loads[k].order - next->order) < 0)) {
+                next = &loads[k];
+            }
+        }
+        if (next != NULL) {
+            load_read(next);
+        } else if (reading) {
+            pthread_cond_wait(&ld_done, &ld_lock);
+        } else {
+            break;
+        }
+    }
     pthread_mutex_unlock(&ld_lock);
 }
 
@@ -1426,6 +1482,11 @@ static int load_ask(const char *name, u32 param, int *id)
 }
 #else
 static void loads_stop(void) {}
+static void loads_finish(void) {}
+void khdays_textures_ahead_file(const char *file)
+{
+    (void)file;
+}
 void khdays_textures_ahead(const char *textures, const char *palettes)
 {
     (void)textures;
@@ -2128,8 +2189,9 @@ static void textures_shown(const KhdaysG3dList *list)
         s->replacement = -1;
         if (s->named && s->hd) {
             int id = -1;
-            const int late = load_late && !load_unseen ? load_ask(name, param, &id) : -1;
+            const int late = load_late ? load_ask(name, param, &id) : -1;
             if (late == 0) {
+                black_owed |= load_unseen;
                 s->waiting = s->waiting != 0u ? s->waiting : walk; /* the game's own texture until it is read */
             } else {
                 s->replacement = late == 1 ? id : replacement_for(name, param);
@@ -2218,6 +2280,11 @@ void khdays_textures_shown(const KhdaysG3dList *list)
 {
     const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS */
     textures_shown(list);
+    if (black_owed && !load_unseen) { /* the screen is uncovered with this list */
+        black_owed = 0;
+        loads_finish();
+        textures_shown(list); /* takes what was read */
+    }
     khdays_stall_part_add(KHDAYS_STALL_SHOWN, at);
 }
 

@@ -213,9 +213,14 @@ void khdays_clock_vblank(u64 vblank)
     }
 }
 
+static LONGLONG model_ticks, model_from; /* the time held for a model alone, and since when it is */
+
 void khdays_clock_hold(unsigned reason, int on)
 {
     AcquireSRWLockExclusive(&pause_lock);
+    if (reasons == KHDAYS_HOLD_MODEL) {
+        model_ticks += counter_now() - model_from;
+    }
     if (on) {
         if (reasons == 0) {
             paused_at = counter_now();
@@ -228,7 +233,17 @@ void khdays_clock_hold(unsigned reason, int on)
         }
     }
     paused = reasons != 0;
+    model_from = counter_now();
     ReleaseSRWLockExclusive(&pause_lock);
+}
+
+u64 khdays_clock_model_held(void)
+{
+    LONGLONG ticks;
+    AcquireSRWLockShared(&pause_lock);
+    ticks = model_ticks + (reasons == KHDAYS_HOLD_MODEL ? counter_now() - model_from : 0);
+    ReleaseSRWLockShared(&pause_lock);
+    return (u64)((double)ticks * (double)KHDAYS_CLOCK_HZ / (double)frequency.QuadPart);
 }
 
 int khdays_clock_held(unsigned reason)

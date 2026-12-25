@@ -42,6 +42,8 @@ static void until(int *of, int least)
     pthread_mutex_unlock(&m);
 }
 
+static int indexed;
+int khdays_mods_indexed(void) { return indexed; }
 int khdays_switch_sheets_ahead(void) { return on; }
 int khdays_textures_hd(void) { return hd; }
 int khdays_switch_sys_pin(int core, const char *who) { (void)who; return core; }
@@ -218,9 +220,19 @@ int main(void)
     /* the field's HUD brings its pause screen and the results' sheets, once */
     khdays_sheets_ahead_loaded("UI/btl/main.p2@200");
     khdays_sheets_ahead_loaded("UI/btl/main.p2@400");
-    until(&reads_worker, 13);
+    until(&reads_worker, 15);
     usleep(20000);
-    CHECK(value(&listed_pause) == 1 && value(&listed_results) == 2 && value(&reads_worker) == 13);
+    CHECK(value(&listed_pause) == 1 && value(&listed_results) == 2 && value(&reads_worker) == 15);
+    same("gameover/gameoverbg_en.pbg.z/chr/0", 0);
+    same("gameover/gameoverbg_en.pbg.z/chr/1", 0);
+    /* and the first menu after the mods are listed brings the HUD's own, once */
+    indexed = 1;
+    khdays_sheets_ahead_loaded("UI/btl/main.p2@400");
+    khdays_sheets_ahead_loaded("UI/btl/main.p2@400");
+    until(&reads_worker, 16);
+    usleep(20000);
+    CHECK(value(&listed_results) == 3 && value(&reads_worker) == 16);
+    same("UI/btl/main.p2#1/chr/0", 0);
     same("pause/pausebg_en.pbg.z/chr/0", 0);
     same("UI/srslt/res.p2#1/chr/0", 0); /* the results', of the game's own files and of the language's */
     same("UI/srslt/res_en.p2#1/chr/0", 0);
@@ -229,10 +241,10 @@ int main(void)
     /* the bytes kept: 2 MB pictures (5 MB allowed here, a little held already) stop being read, the frame reads them */
     khdays_sheets_ahead_loaded("UI/big1");
     khdays_sheets_ahead_loaded("UI/big2");
-    for (int i = 0; i < 100 && value(&reads_worker) < 17; ++i) {
+    for (int i = 0; i < 100 && value(&reads_worker) < 20; ++i) {
         usleep(20000);
     }
-    CHECK(value(&reads_worker) == 16);
+    CHECK(value(&reads_worker) == 19);
     same("UI/big2/chr/1", 0);
     CHECK(value(&reads_mine) == 3);
 

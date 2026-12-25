@@ -56,6 +56,9 @@ void khdays_clock_hold(unsigned reason, int on);
 
 /* Whether a reason holds the time now. */
 int khdays_clock_held(unsigned reason);
+/* The cycles the time has been held for a model alone (KHDAYS_HOLD_MODEL), this hold's so far with them: the sound goes
+ * on through those (sound_bridge.c). */
+u64 khdays_clock_model_held(void);
 
 /* Blocks until the given cycle. */
 void khdays_clock_sleep_until(u64 cycle);

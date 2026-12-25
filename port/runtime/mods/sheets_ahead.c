@@ -58,13 +58,14 @@ static int picture_read(const char *name, KhdaysSheetPicture *out)
 int khdays_switch_sheets_ahead(void); /* profile_switch.c: settings.ini sheets_ahead */
 int khdays_switch_sys_pin(int core, const char *who);
 int khdays_settings_game_language(void);
+int khdays_mods_indexed(void); /* rom.cpp: the mods' folders all listed */
 void log_present(const char *format, ...);
 
 enum { FILES = 64, NAME = 160 };
 /* Pictures read and not shown yet: no more are read past this (a sheet is 3 to 12 MB; the HUD's, the pause's and the
- * results' together are some 55). */
+ * results' together are some 55, the first HUD's own 20). */
 #ifndef SHEETS_AHEAD_BYTES
-#define SHEETS_AHEAD_BYTES (64u << 20)
+#define SHEETS_AHEAD_BYTES (96u << 20)
 #endif
 
 enum { READING, READY };
@@ -201,6 +202,14 @@ void khdays_sheets_ahead_loaded(const char *file)
     }
     if (worker_state == 1) {
         file_came(file);
+        {
+            /* the field's HUD: read from the menus before the first field on, 0.24 s of its first frames (25 Dec) */
+            static int asked;
+            if (!asked && khdays_mods_indexed()) {
+                asked = 1;
+                file_came("*UI/btl/main.p2");
+            }
+        }
         if (strncmp(file, "UI/btl/", 7) == 0) {
             /* the field's HUD: its pause screen is loaded and shown in the same moment, so it is read from here on */
             static int asked;
@@ -214,6 +223,8 @@ void khdays_sheets_ahead_loaded(const char *file)
                 file_came("*UI/srslt/res.p2");
                 snprintf(pause, sizeof(pause), "*UI/srslt/res_%s.p2", language);
                 file_came(pause);
+                snprintf(pause, sizeof(pause), "gameover/gameoverbg_%s.pbg.z", language);
+                file_came(pause); /* 90 ms at a defeat (25 Dec) */
             }
         }
         pthread_cond_signal(&files_came);

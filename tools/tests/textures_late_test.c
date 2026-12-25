@@ -4,7 +4,7 @@
  * shown()/mark() over the stale test's faked world, the file's read held at a gate:
  *   the list never waits for the read, and draws the game's own (-1) until it is done, then the replacement;
  *   a slot rewritten while its first texture is being read never takes that texture;
- *   a texture no mod has settles at -1; while the screen is unseen the list itself reads, as before.
+ *   a texture no mod has settles at -1; a black screen's lists never wait, the first list after it has them all.
  * -DTEXTURES_LATE_SABOTAGE turns the setting off: the list then waits at the gate and the test must FAIL. */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -105,13 +105,28 @@ int main(void)
     CHECK(xa >= 0 && xa != a);
     CHECK(reads == 2);
 
-    /* 3: the screen unseen: the list reads it itself, there at once */
+    /* 3: the screen unseen: its lists do not wait; the first one seen has every texture asked for meanwhile, the
+     * worker's and those this thread takes beside it */
     khdays_textures_screen_unseen(1);
-    g_file = "y/A";
-    ++g_changes;
-    CHECK(show() >= 0);
-    CHECK(reads == 3 && pthread_equal(last_reader, list_thread));
+    set_gate(0);
+    const double dark = now_ms();
+    static const char *const unseen[3] = {"y/A", "y2/A", "y3/A"};
+    for (int k = 0; k < 3; ++k) {
+        g_file = unseen[k];
+        ++g_changes;
+        CHECK(show() == -1);
+    }
+    CHECK(now_ms() - dark < 300.0);
+    set_gate(1);
     khdays_textures_screen_unseen(0);
+    CHECK(show() >= 0);
+    CHECK(reads == 5);
+    for (int k = 0; k < 3; ++k) {
+        g_file = unseen[k];
+        ++g_changes;
+        CHECK(show() >= 0);
+    }
+    CHECK(reads == 5);
 
     /* 4: a crowd: more names than the worker's places, each in the end its own */
     static char names[600][16];
@@ -138,7 +153,7 @@ int main(void)
         khdays_textures_ahead("f1/A/tex/t\nf1/A/tex/s\n", "q\np\n");
         khdays_textures_ahead("none/B/tex/t\n", "p\n");
         khdays_textures_ahead("f2/A/tex/t\n", "p\n");
-        khdays_textures_ahead("f3/A/tex/t\n", "p\n");
+        khdays_textures_ahead_file("f3/A"); /* its names listed by the worker */
         usleep(50000); /* t1 at the gate */
         g_file = "first/A";
         ++g_changes;

@@ -18,7 +18,8 @@
 /* The decoded files kept, at most (a few minutes of stereo music is tens of
  * MB): past it, the least recently used that nothing plays are let go, and
  * decoded again if they are wanted again. */
-#ifdef KHDAYS_SWITCH
+#ifdef KEPT_BYTES /* a test's */
+#elif defined(KHDAYS_SWITCH)
 /* 20 Dec hardware: the newlib heap grew to its limit (3.2 GB process) over a 31-minute session; the Switch keeps a
  * smaller share of decoded sounds (a file let go is decoded again when wanted: the decoder's queue, a moment). */
 #define KEPT_BYTES (192u * 1024 * 1024)
@@ -36,6 +37,8 @@ typedef struct Entry {
     KhdaysOriginalLoop loop;
     volatile LONG state; /* written by the decoder when it is done */
     KhdaysReplacement file;
+    volatile LONG decoding; /* the decoder still writes it, READY or not: never freed then */
+    volatile LONG wanted;   /* queued to play now, not ahead */
     int users; /* players and streams playing it */
     u64 used;  /* when it was last given to one */
     struct Entry *next;
@@ -66,7 +69,77 @@ static int queued, queue_room;
 
 #ifdef KHDAYS_SWITCH
 int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c */
+void log_present(const char *format, ...);
 #endif
+
+static double decode_from(const Entry *e);
+
+static double now_ms(void)
+{
+    LARGE_INTEGER t, frequency;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&frequency);
+    return (double)t.QuadPart * 1000.0 / (double)frequency.QuadPart;
+}
+
+/* What a decode in progress stops for, a piece at a time. */
+typedef struct Decoding {
+    Entry *entry;
+    int depth;
+    double began;
+} Decoding;
+
+static void decode(Entry *e, int depth);
+
+/* The queue's first, or NULL; `now`: only if it is to play now. queue_lock held. */
+static Entry *queue_take(int now)
+{
+    Entry *e = queued > 0 ? queue[0] : NULL;
+    if (e == NULL || (now && !e->wanted)) {
+        return NULL;
+    }
+#pragma warning(suppress : 6386) /* queued > 0 here: one fewer, never a wrap */
+    memmove(queue, queue + 1, (size_t)--queued * sizeof(queue[0]));
+    return e;
+}
+
+/* A song's first seconds are there: it is heard from now on, the rest decoded behind it. A sound (or the next song)
+ * wanted meanwhile goes first: 25 Dec, both waited for a whole song's decoding, seconds. */
+static void heard_early(void *context)
+{
+    const Decoding *d = (const Decoding *)context;
+    Entry *e;
+    if (d->entry->state != READY) {
+        InterlockedExchange(&d->entry->state, READY);
+#ifdef KHDAYS_SWITCH
+        log_present("sound: %s heard %.0f ms after its decoding began", d->entry->identifier, now_ms() - d->began);
+#endif
+    }
+    while (d->depth < 2) {
+        AcquireSRWLockExclusive(&queue_lock);
+        e = queue_take(1);
+        ReleaseSRWLockExclusive(&queue_lock);
+        if (e == NULL) {
+            return;
+        }
+        decode(e, d->depth + 1);
+    }
+}
+
+static void decode(Entry *e, int depth)
+{
+    char why[160];
+    Decoding d = {e, depth, now_ms()};
+    InterlockedExchange(&e->decoding, 1);
+    InterlockedExchange(&e->wanted, 0);
+    if (khdays_replacement_load_early(&e->file, e->path, &e->loop, why, sizeof(why), decode_from(e), heard_early, &d)) {
+        InterlockedExchange(&e->state, READY);
+    } else {
+        fprintf(stderr, "sound: %s %s; the original plays\n", e->path, why);
+        InterlockedExchange(&e->state, FAILED);
+    }
+    InterlockedExchange(&e->decoding, 0);
+}
 
 static DWORD WINAPI decoder(LPVOID unused)
 {
@@ -76,21 +149,13 @@ static DWORD WINAPI decoder(LPVOID unused)
 #endif
     for (;;) {
         Entry *e;
-        char why[160];
         AcquireSRWLockExclusive(&queue_lock);
         while (queued == 0) {
             SleepConditionVariableSRW(&queue_filled, &queue_lock, INFINITE, 0);
         }
-        e = queue[0];
-#pragma warning(suppress : 6386) /* queued > 0 here (the wait above): one fewer, never a wrap */
-        memmove(queue, queue + 1, (size_t)--queued * sizeof(queue[0]));
+        e = queue_take(0);
         ReleaseSRWLockExclusive(&queue_lock);
-        if (khdays_replacement_load(&e->file, e->path, &e->loop, why, sizeof(why))) {
-            InterlockedExchange(&e->state, READY);
-        } else {
-            fprintf(stderr, "sound: %s %s; the original plays\n", e->path, why);
-            InterlockedExchange(&e->state, FAILED);
-        }
+        decode(e, 0);
     }
 }
 
@@ -126,6 +191,9 @@ static void enqueue(Entry *e, int now)
             at = queue[i] == e ? i : -1;
         }
     }
+    if (now && at >= 0) {
+        InterlockedExchange(&e->wanted, 1);
+    }
     if (now && at > 0) {
         memmove(queue + 1, queue, (size_t)at * sizeof(queue[0]));
         queue[0] = e;
@@ -142,7 +210,7 @@ static void keep_within_budget(void)
         for (Entry *e = entries; e != NULL; e = e->next) {
             if (e->state == READY) {
                 kept += e->file.frames * (u64)e->file.channels * sizeof(int16_t);
-                if (e->users == 0 && (oldest == NULL || e->used < oldest->used)) {
+                if (e->users == 0 && !e->decoding && (oldest == NULL || e->used < oldest->used)) {
                     oldest = e;
                 }
             }
@@ -485,7 +553,7 @@ static Entry *entry_of_file(const char *path, const char *name)
 
 /* What a character's `none` plays in place of the game's sound: nothing, as long as it lasts. Never let go (it is
  * not among the entries). */
-static Entry silence = {"silence", "none", {0}, READY, {32768, 1, 0, NULL, 0, 0, 0}, 0, 0, NULL, -1};
+static Entry silence = {.identifier = "silence", .path = "none", .state = READY, .file = {.rate = 32768, .channels = 1}, .setting = -1};
 
 /* Whether a found file is a folder of its own (not "." or ".."). */
 static int is_folder(const WIN32_FIND_DATAA *found)
@@ -928,7 +996,7 @@ static int music_kind_count;
 /* What a field or battle track plays when neither its room nor a mod gives a file, while a room's may come:
  * the original, heard (never READY, so its player is not replaced), kept so that a room's file can take its
  * place later. Never let go (it is not among the entries). */
-static Entry original_heard = {"original", "", {0}, NO_FILE, {0, 0, 0, NULL, 0, 0, 0}, 0, 0, NULL, -1};
+static Entry original_heard = {.identifier = "original", .state = NO_FILE, .setting = -1};
 
 /* How long a piece of music's start waits, silent, for its file to be decoded: it begins from its first
  * note rather than as a moment of the original and then the file where the original got to (the field's
@@ -936,6 +1004,12 @@ static Entry original_heard = {"original", "", {0}, NO_FILE, {0, 0, 0, NULL, 0, 
  * is ready. */
 #define START_WAIT_SECONDS 3
 static uint32_t last_rate = 48000; /* the output rate the files last played at */
+
+/* Where a file being decoded is to be heard from, in seconds: a field's music taken up again where it was. */
+static double decode_from(const Entry *e)
+{
+    return e->place_generation == music_generation ? (double)e->place / (double)last_rate : 0.0;
+}
 
 /* Whether sequence `p`'s start waits for its file: a piece of music's (seq/, or a room's), not yet decoded. */
 static int start_waits(int p)
@@ -1383,6 +1457,10 @@ static void mix_sequences(const KhdaysSnd7Driver *driver, uint32_t rate, uint32_
             set_entry(&sequence[p].entry, NULL);
             set_entry(&sequence[p].fading, NULL);
             sequence[p].fade_left = 0;
+            continue;
+        }
+        if (!khdays_replacement_there(r, at)) { /* its decoding caught up with: held, not skipped */
+            sequence[p].played -= sequence[p].played > 0;
             continue;
         }
         out[0] += khdays_replacement_sample(r, at, 0) * g;

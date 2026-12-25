@@ -100,6 +100,16 @@ int khdays_mods_find(const char *relative, char *path, int size)
     snprintf(path, (size_t)size, "/fake/x.png");
     return 1;
 }
+int khdays_names_file_textures(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    (void)file, (void)each, (void)ctx;
+    return 0;
+}
+int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    (void)file, (void)each, (void)ctx;
+    return 0;
+}
 int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const char *name), void *ctx)
 {
     (void)relative;

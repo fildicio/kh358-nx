@@ -1054,7 +1054,35 @@ static void note_shared_work(u32 data)
 /* --- Time -------------------------------------------------------------------------- */
 
 /* Runs the driver up to `cycle` (under the lock) and passes on the output. */
-static void advance_locked(u64 cycle)
+/* The sound goes on while the game's time is held for a model or a room (clock.h's KHDAYS_HOLD_MODEL): it stopped with
+ * it (25 Dec: 0.3 to 0.9 s of silence at a room's load). From then on the driver runs that much ahead of the game's
+ * time. Not while a stream plays: the game refills it, and is not there to. */
+static u64 ahead, held_seen;
+
+static int stream_plays(void)
+{
+    for (int n = 0; n < 16; ++n) {
+        const KhdaysSoundChannel *c = &hw.channels[n];
+        if (c->playing && c->source >= 0 && !(c->source & KHDAYS_WAVE_HANDLE)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static u64 sound_time(u64 cycle)
+{
+    const u64 held = khdays_clock_model_held();
+    if (held > held_seen) {
+        if (!stream_plays()) {
+            ahead += held - held_seen;
+        }
+        held_seen = held;
+    }
+    return cycle + ahead;
+}
+
+static void advance_locked(u64 cycle) /* the sound's time */
 {
     if (cycle > driver_time) {
         const LONG64 start = profiling ? ticks_now() : 0;
@@ -1076,7 +1104,7 @@ int khdays_sound_bridge_start(void)
 {
     const char *setting = getenv("KHDAYS_SOUND");
     const char *path = getenv("KHDAYS_AUDIO_WAV");
-    const u64 now = khdays_clock_cycles();
+    const u64 now = khdays_clock_cycles() + ahead;
     if (setting != NULL && strcmp(setting, "0") == 0) {
         fprintf(stderr, "sound: off (KHDAYS_SOUND=0)\n");
         return 0;
@@ -1146,7 +1174,7 @@ void khdays_sound_bridge_stop(void)
 
 void khdays_sound_bridge_restart(void)
 {
-    const u64 now = khdays_clock_cycles();
+    const u64 now = khdays_clock_cycles() + ahead;
     lock_enter();
     if (stopped_driver != NULL) {
         khdays_sound_hw_write(&hw, 0x104, 2, 0x200);
@@ -1231,7 +1259,7 @@ int khdays_sound_bridge_word(u32 data, u32 err)
     }
     khdays_sound_mods_prepare(khdays_sound_bridge_archive()); /* once, outside the lock */
     lock_enter();
-    advance_locked(khdays_clock_cycles());
+    advance_locked(sound_time(khdays_clock_cycles()));
     note_shared_work(data);
     {
         const LONG64 start = profiling ? ticks_now() : 0;
@@ -1252,7 +1280,7 @@ void khdays_sound_bridge_advance(u64 cycle)
         return;
     }
     AcquireSRWLockExclusive(&lock);
-    advance_locked(cycle);
+    advance_locked(sound_time(cycle));
     ReleaseSRWLockExclusive(&lock);
 }
 
@@ -1264,6 +1292,7 @@ void khdays_sound_bridge_event(u64 cycle)
         return;
     }
     lock_enter();
+    cycle = sound_time(cycle);
     /* What the game reads (the shared work, the replies) changes only when
      * the driver does something: an alarm, or a word (which is taken at
      * once). So the game's thread catches the driver up only for an alarm

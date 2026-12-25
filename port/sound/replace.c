@@ -237,6 +237,11 @@ static int load_wav(KhdaysReplacement *r, const char *path, const KhdaysOriginal
 
 /* --- FLAC ---------------------------------------------------------------------------- */
 
+typedef struct FlacFile {
+    FILE *file;
+    Comments comments;
+} FlacFile;
+
 static void flac_metadata(void *user, drflac_metadata *metadata)
 {
     if (metadata->type == DRFLAC_METADATA_BLOCK_TYPE_VORBIS_COMMENT) {
@@ -246,21 +251,57 @@ static void flac_metadata(void *user, drflac_metadata *metadata)
         drflac_init_vorbis_comment_iterator(&it, metadata->data.vorbis_comment.commentCount,
                                             metadata->data.vorbis_comment.pComments);
         while ((comment = drflac_next_vorbis_comment(&it, &length)) != NULL) {
-            take_comment(user, comment, length);
+            take_comment(&((FlacFile *)user)->comments, comment, length);
         }
     }
 }
 
-static int load_flac(KhdaysReplacement *r, const char *path, const KhdaysOriginalLoop *original, char *why,
-                     int why_size)
+/* bring_down's. */
+#define TOP_RATE 48000u
+#define TOP_RATE_SLACK 1.01
+
+/* Who hears a song before all of it is decoded (khdays_replacement_load_early). */
+typedef struct Early {
+    double from; /* seconds */
+    void (*heard)(void *);
+    void *context;
+} Early;
+
+static size_t flac_read(void *user, void *out, size_t bytes)
 {
-    Comments comments = {-1, -1};
-    size_t size;
-    uint8_t *data = read_file(path, &size); /* read here: dr_flac's own opening is not UTF-8 on Windows */
-    drflac *flac = data != NULL ? drflac_open_memory_with_metadata(data, size, flac_metadata, &comments, NULL) : NULL;
+    return fread(out, 1, bytes, ((FlacFile *)user)->file);
+}
+
+static drflac_bool32 flac_seek(void *user, int offset, drflac_seek_origin origin)
+{
+    const int from = origin == DRFLAC_SEEK_SET ? SEEK_SET : origin == DRFLAC_SEEK_CUR ? SEEK_CUR : SEEK_END;
+    return fseek(((FlacFile *)user)->file, offset, from) == 0;
+}
+
+static drflac_bool32 flac_tell(void *user, drflac_int64 *at)
+{
+    *at = ftell(((FlacFile *)user)->file);
+    return *at >= 0;
+}
+
+static int load_flac(KhdaysReplacement *r, const char *path, const KhdaysOriginalLoop *original, char *why,
+                     int why_size, const Early *early)
+{
+    enum { PIECE = 16384 }; /* frames decoded between two marks of how far it is */
+    FlacFile in = {open_utf8(path, "rb"), {-1, -1}}; /* opened here: dr_flac's own opening is not UTF-8 on Windows */
+    drflac *flac;
+    uint64_t made = 0;
+    double need = 0.0; /* frames decoded before it is heard */
+    int shared, told = 0;
+    if (in.file != NULL) {
+        setvbuf(in.file, NULL, _IOFBF, 256 * 1024); /* read in pieces, not the whole song before its first note */
+    }
+    flac = in.file != NULL ? drflac_open_with_metadata(flac_read, flac_seek, flac_tell, flac_metadata, &in, NULL) : NULL;
     if (flac == NULL) {
-        say(why, why_size, data == NULL ? "cannot be read" : "is not a FLAC file dr_flac can read");
-        free(data);
+        say(why, why_size, in.file == NULL ? "cannot be read" : "is not a FLAC file dr_flac can read");
+        if (in.file != NULL) {
+            fclose(in.file);
+        }
         return 0;
     }
     r->rate = flac->sampleRate;
@@ -268,22 +309,53 @@ static int load_flac(KhdaysReplacement *r, const char *path, const KhdaysOrigina
     r->frames = flac->totalPCMFrameCount;
     if (r->channels < 1 || r->channels > 2 || r->frames == 0) {
         drflac_close(flac);
-        free(data);
+        fclose(in.file);
         say(why, why_size, "has other than 1 or 2 channels, or no length");
         return 0;
     }
     r->samples = malloc((size_t)r->frames * (size_t)r->channels * sizeof(int16_t));
     if (r->samples == NULL) {
         drflac_close(flac);
-        free(data);
+        fclose(in.file);
         say(why, why_size, "is too large");
         return 0;
     }
-    r->frames = drflac_read_pcm_frames_s16(flac, r->frames, r->samples);
+    shared = early != NULL && r->rate <= TOP_RATE * TOP_RATE_SLACK; /* above it: brought down once it is whole */
+    if (shared) {
+        set_loop(r, in.comments.start,
+                 in.comments.start >= 0 && in.comments.length > 0 ? in.comments.start + in.comments.length : -1, original);
+        need = early->from * (double)r->rate;
+        if (r->looped && need >= (double)r->loop_end) {
+            need = (double)r->loop_start + fmod(need - (double)r->loop_start, (double)(r->loop_end - r->loop_start));
+        }
+        need += KHDAYS_EARLY_LEAD * (double)r->rate;
+    }
+    while (made < r->frames) {
+        const uint64_t want = r->frames - made < PIECE ? r->frames - made : PIECE;
+        const uint64_t got = drflac_read_pcm_frames_s16(flac, want, r->samples + made * (uint64_t)r->channels);
+        if (got == 0) {
+            break;
+        }
+        made += got;
+        if (shared && made < r->frames) {
+            __atomic_store_n(&r->decoded, made, __ATOMIC_RELEASE);
+            if ((double)made >= need) {
+                told = 1;
+                early->heard(early->context);
+            }
+        }
+    }
     drflac_close(flac);
-    free(data);
-    set_loop(r, comments.start, comments.start >= 0 && comments.length > 0 ? comments.start + comments.length : -1,
-             original);
+    fclose(in.file);
+    if (told && made < r->frames) { /* a broken end, and its length already said to who hears it: silent */
+        memset(r->samples + made * (uint64_t)r->channels, 0,
+               (size_t)(r->frames - made) * (size_t)r->channels * sizeof(int16_t));
+    } else if (!told) {
+        r->frames = made;
+        set_loop(r, in.comments.start,
+                 in.comments.start >= 0 && in.comments.length > 0 ? in.comments.start + in.comments.length : -1, original);
+    }
+    __atomic_store_n(&r->decoded, 0, __ATOMIC_RELEASE);
     return 1;
 }
 
@@ -348,8 +420,6 @@ static int load_ogg(KhdaysReplacement *r, const char *path, const KhdaysOriginal
  * past half the output rate is then a few hundred hertz at 24 kHz at most, and the filter (some 30 ms a second of
  * stereo) would be spent for nothing. KH2's recordings come at such rates (48008, 47996 ...): a KH2 enemy's sounds took
  * two seconds of the field's start before. */
-#define TOP_RATE 48000u
-#define TOP_RATE_SLACK 1.01
 #define SINC_ZEROS 16
 #define SINC_PI 3.14159265358979323846
 
@@ -412,8 +482,8 @@ static int bring_down(KhdaysReplacement *r)
     return 1;
 }
 
-int khdays_replacement_load(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original,
-                            char *why, int why_size)
+static int load(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original, char *why,
+                int why_size, const Early *early)
 {
     const char *dot = strrchr(path, '.');
     int loaded;
@@ -421,7 +491,7 @@ int khdays_replacement_load(KhdaysReplacement *replacement, const char *path, co
     if (dot != NULL && strcmp(dot, ".wav") == 0) {
         loaded = load_wav(replacement, path, original, why, why_size);
     } else if (dot != NULL && strcmp(dot, ".flac") == 0) {
-        loaded = load_flac(replacement, path, original, why, why_size);
+        loaded = load_flac(replacement, path, original, why, why_size, early);
     } else if (dot != NULL && strcmp(dot, ".ogg") == 0) {
         loaded = load_ogg(replacement, path, original, why, why_size);
     } else {
@@ -434,6 +504,19 @@ int khdays_replacement_load(KhdaysReplacement *replacement, const char *path, co
         return 0;
     }
     return loaded;
+}
+
+int khdays_replacement_load(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original,
+                            char *why, int why_size)
+{
+    return load(replacement, path, original, why, why_size, NULL);
+}
+
+int khdays_replacement_load_early(KhdaysReplacement *replacement, const char *path, const KhdaysOriginalLoop *original,
+                                  char *why, int why_size, double from, void (*heard)(void *), void *context)
+{
+    const Early early = {from, heard, context};
+    return load(replacement, path, original, why, why_size, &early);
 }
 
 void khdays_replacement_free(KhdaysReplacement *replacement)
@@ -452,6 +535,12 @@ static float frame_at(const KhdaysReplacement *r, int64_t i, int channel)
         i = (int64_t)(r->loop_start + ((uint64_t)i - r->loop_start) % (r->loop_end - r->loop_start));
     } else if ((uint64_t)i >= r->frames) {
         return 0.0f;
+    }
+    {
+        const uint64_t decoded = __atomic_load_n(&r->decoded, __ATOMIC_ACQUIRE);
+        if (decoded != 0 && (uint64_t)i >= decoded) {
+            return 0.0f; /* not decoded yet */
+        }
     }
     return (float)r->samples[(uint64_t)i * (uint64_t)r->channels + (uint64_t)(channel < r->channels ? channel : 0)] /
            32768.0f;
@@ -480,6 +569,16 @@ float khdays_replacement_sample(const KhdaysReplacement *replacement, double pos
     d = frame_at(r, i + 2, channel);
     /* Catmull-Rom */
     return b + 0.5f * t * (c - a + t * (2.0f * a - 5.0f * b + 4.0f * c - d + t * (3.0f * (b - c) + d - a)));
+}
+
+int khdays_replacement_there(const KhdaysReplacement *r, double position)
+{
+    const uint64_t decoded = __atomic_load_n(&r->decoded, __ATOMIC_ACQUIRE);
+    if (r->looped && position >= (double)r->loop_end) {
+        position = (double)r->loop_start +
+                   fmod(position - (double)r->loop_start, (double)(r->loop_end - r->loop_start));
+    }
+    return decoded == 0 || position + 3.0 < (double)decoded; /* the cubic's own reach */
 }
 
 /* --- Writing ------------------------------------------------------------------------- */

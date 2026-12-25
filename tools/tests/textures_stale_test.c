@@ -97,6 +97,21 @@ int khdays_mods_folder_names(const char *relative, void (*each)(void *ctx, const
     return 4;
 }
 
+/* a file's own names: its texture and its palette (khdays_textures_ahead_file) */
+int khdays_names_file_textures(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    char name[160];
+    snprintf(name, sizeof(name), "%s/tex/t", file);
+    each(ctx, name);
+    return 1;
+}
+int khdays_names_file_palettes(const char *file, void (*each)(void *ctx, const char *name), void *ctx)
+{
+    (void)file;
+    each(ctx, "p");
+    return 1;
+}
+
 unsigned char *khdays_png_read(const char *path, int *width, int *height, const char **error)
 {
     (void)path;

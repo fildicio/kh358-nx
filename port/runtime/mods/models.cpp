@@ -2388,11 +2388,7 @@ void hd_ahead_poll()
     last = now;
     char file[128];
     if (khdays_origin_next_loaded(file, sizeof(file))) {
-        std::string textures, palettes;
-        const auto line = [](void *to, const char *name) { *static_cast<std::string *>(to) += std::string(name) + "\n"; };
-        khdays_names_file_textures(file, line, &textures);
-        khdays_names_file_palettes(file, line, &palettes);
-        khdays_textures_ahead(textures.c_str(), palettes.c_str());
+        /* its textures were begun as it loaded (origin.c's note_loaded) */
         if (std::strstr(file, "mi/wd/wd_") == nullptr)
             queue_file_models(file, false);
     }

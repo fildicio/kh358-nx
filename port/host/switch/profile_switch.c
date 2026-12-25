@@ -318,6 +318,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* dual_copy_thread: the memories' lower screen's copy drawn on core 3 */
     1,   /* steady_pace: a press never moves a frame a VBlank (no 50 ms frame after it) */
     1,   /* sheets_ahead: the mods' HD 2D sheets read when the game loads their file */
+    1,   /* hd_model_wait: the HD model waited for, never the DS's in its place */
     1,   /* room_list_ahead: a replaced world's rooms found on core 2 */
 };
 
@@ -331,6 +332,12 @@ int khdays_switch_steady_pace(void)
 int khdays_switch_sheets_ahead(void)
 {
     return settings.sheets_ahead;
+}
+
+/* models.cpp's hd_model_wait */
+int khdays_switch_hd_model_wait(void)
+{
+    return settings.hd_model_wait;
 }
 
 /* room_preload.cpp's room_list_ahead */
@@ -713,6 +720,7 @@ static const char settings_default_file[] =
     "hd_ahead = on      # on: the HD models and textures of a file are made ready as soon as the game loads it, before they are drawn; off: when they are first drawn\n"
     "steady_pace = on  # on: every picture of play stands 2 screen refreshes, a button press read at the next one; off: a press starts a picture one refresh early and a later one stands 50 ms to give it back\n"
     "sheets_ahead = on  # on: the mods' HD menu and HUD pictures are read as soon as the game loads their file; off: inside the frame that first shows them (stutters)\n"
+    "hd_model_wait = on  # on: an HD model not read yet is waited for (the game held a moment), so the DS one never shows, and Roxas's are kept ready; off: the DS model until then\n"
     "room_list_ahead = on  # on: a replaced world's other rooms are looked for on another core; off: inside the frame that enters the world (a 0.3-0.5 s stop)\n"
     "capture_live = on  # on: a cutscene that shows its own captured picture (the big boss scenes) is drawn live, with the HD models; off: as the DS\n"
     "seq_worker_core = 3  # 3: the HUD pictures the CPU draws are drawn on the 4th core (idle but for loads); 2: on core 2, with the sound and the 2D helper, as before\n"
@@ -1460,6 +1468,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.steady_pace);
     } else if (strcasecmp(key, "sheets_ahead") == 0) {
         read_switch(key, value, &settings.sheets_ahead);
+    } else if (strcasecmp(key, "hd_model_wait") == 0) {
+        read_switch(key, value, &settings.hd_model_wait);
     } else if (strcasecmp(key, "room_list_ahead") == 0) {
         read_switch(key, value, &settings.room_list_ahead);
     } else if (strcasecmp(key, "hd_ahead") == 0) {
@@ -1980,7 +1990,8 @@ void khdays_switch_settings_load(void)
                     settings.room_floor_decals ? "on" : "off");
         log_present("settings: dual_upper_skip=%s dual_copy_thread=%s", settings.dual_upper_skip ? "on" : "off",
                     settings.dual_copy_thread ? "on" : "off");
-        log_present("settings: steady_pace=%s sheets_ahead=%s room_list_ahead=%s", settings.steady_pace ? "on" : "off",
+        log_present("settings: steady_pace=%s hd_model_wait=%s sheets_ahead=%s room_list_ahead=%s", settings.steady_pace ? "on" : "off",
+                    settings.hd_model_wait ? "on" : "off",
                     settings.sheets_ahead ? "on" : "off", settings.room_list_ahead ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");

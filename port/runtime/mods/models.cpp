@@ -29,9 +29,11 @@ extern "C" {
 #include "../core/clock.h"
 }
 #ifdef KHDAYS_SWITCH
+#include <strings.h> // strcasecmp
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
 extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
+extern "C" int khdays_switch_hd_model_wait(void); /* profile_switch.c: settings.ini hd_model_wait */
 extern "C" int khdays_switch_player_ahead(void); /* profile_switch.c: settings.ini player_ahead */
 extern "C" int khdays_mods_indexed(void);        /* core/rom.cpp: the mods' folders all listed */
 extern "C" int khdays_switch_models_evict(void); /* profile_switch.c: settings.ini models_evict */
@@ -2199,7 +2201,7 @@ void evict_unused(u32 now)
     std::vector<unsigned> drawn;
     std::vector<unsigned char> rooms;
     for (auto it = models.begin(); it != models.end(); ++it)
-        if (it->second != nullptr && !(keep_rooms && it->second->room) &&
+        if (it->second != nullptr && !it->second->kept && !(keep_rooms && it->second->room) &&
             !(it->second->warm_from != 0 && now - it->second->warm_from < 36000U)) { /* player_ahead's: kept */
             held.push_back(it);
             drawn.push_back(it->second->drawn_vblank);
@@ -2278,6 +2280,31 @@ struct AheadModel {
 };
 std::vector<AheadModel> ahead_models; // the first is the next, or the one building
 
+// hd_model_wait: the files of Roxas's bodies, the field's and the cutscenes' (mi/ch), each with and without his hood.
+// Built one after another from the title on and never freed: 25 Dec, a scene showed the DS's Roxas while the HD one was
+// read again (0.5-2 s), its model freed 30 s after its last scene. The field's own first (the first world's body).
+constexpr const char *kPlayerFiles[] = {"ba/ch/ro/def_hb.p.z", "mi/ch/0C.z",          "ba/ch/ro/def.p.z",
+                                        "mi/ch/47.z",          "ba/ch/ro/def_hho.p.z", "ba/ch/r2/def.p.z",
+                                        "ba/ch/r2/def_h.p.z"};
+
+bool player_file(const char *file)
+{
+    return std::any_of(std::begin(kPlayerFiles), std::end(kPlayerFiles),
+                       [&](const char *own) { return strcasecmp(own, file) == 0; });
+}
+
+// whether a model just built is one to keep for the session
+void mark_kept(Model *model, const char *file)
+{
+#ifdef KHDAYS_SWITCH
+    if (model != nullptr && khdays_switch_hd_model_wait() != 0)
+        model->kept = player_file(file);
+#else
+    (void)model;
+    (void)file;
+#endif
+}
+
 // a file's models a mod replaces queued to build ahead (the characters' and rooms' own paths left out)
 void queue_file_models(const char *file, bool warm)
 {
@@ -2336,13 +2363,14 @@ void hd_ahead_poll()
     /* player_ahead: Roxas's own file (his body in every mission) queued once, when the mods' index is done -- the
      * title and the save list, the SD otherwise idle. 22 Dec: his HD model was built at the world's first entry
      * (1.5-2 s reading the SD, the game's DS Roxas drawn meanwhile; the first load slower than the next) */
-    static bool player_queued = false;
-    if (!player_queued && khdays_switch_player_ahead() != 0 && khdays_mods_indexed() != 0) {
-        player_queued = true;
+    static std::size_t player_queued = 0; // how many of kPlayerFiles were
+    const std::size_t player_files = khdays_switch_hd_model_wait() != 0 ? std::size(kPlayerFiles) : 1U;
+    if (player_queued < player_files && ahead_models.empty() && !building(nullptr) &&
+        khdays_switch_player_ahead() != 0 && khdays_mods_indexed() != 0) {
+        const char *own = kPlayerFiles[player_queued++];
         const std::size_t before = ahead_models.size();
-        queue_file_models("ba/ch/ro/def_hb.p.z", true);
-        khdays_log("models: player_ahead: %zu of Roxas's models queued before the world",
-                   ahead_models.size() - before);
+        queue_file_models(own, true);
+        khdays_log("models: player_ahead: %s: %zu of Roxas's models queued", own, ahead_models.size() - before);
     }
 #endif
     if (ahead_models.empty())
@@ -2364,10 +2392,39 @@ void hd_ahead_poll()
                    m.warm ? " (player_ahead: kept till then)" : "");
         if (m.warm)
             loaded->warm_from = std::max<u32>(1U, khdays_events_vblank_count());
+        mark_kept(loaded.get(), m.file.c_str());
     }
     models.emplace(m.key, std::move(loaded));
 }
 } // namespace
+
+#ifdef KHDAYS_SWITCH
+namespace {
+// hd_model_wait: a mod's model asked for before it is built is waited for, the game's time held (room_wait's way), so
+// the game's own is not drawn in its place. 4 s at most: past that the game's is drawn until it is ready, as before.
+bool wait_for_model(const char *key, const char *name, const char *path, const char *file, u32 offset,
+                    std::unique_ptr<Model> &loaded)
+{
+    constexpr double kMostMs = 4000.0;
+    const auto began = std::chrono::steady_clock::now();
+    const auto ms = [&] {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    };
+    bool ready = false;
+    khdays_clock_hold(KHDAYS_HOLD_MODEL, 1);
+    khdays_switch_load_boost_enter("hd_model_wait");
+    while (!(ready = load_ahead(key, name, path, file, offset, loaded)) && ms() < kMostMs) {
+        usleep(2000);
+        khdays_switch_load_boost_poll();
+    }
+    khdays_switch_load_boost_leave();
+    khdays_clock_hold(KHDAYS_HOLD_MODEL, 0);
+    log_present("models: hd_model_wait: %s %s after %.0f ms", name, ready ? "ready" : "NOT ready, the game's own drawn",
+                ms());
+    return ready;
+}
+} // namespace
+#endif
 
 extern "C" void khdays_models_draw_begin(const void *resource, const void *render_obj)
 {
@@ -2525,6 +2582,9 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
                                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
                                                                                  began)
                                            .count());
+                        } else if (khdays_switch_hd_model_wait() != 0 &&
+                                   wait_for_model(key, name, path, file, offset, loaded)) {
+                            // built: drawn from its first picture, the DS's model never shown
                         } else
 #endif
                         {
@@ -2546,6 +2606,7 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             }
         }
         if (!importing) {
+            mark_kept(loaded.get(), file);
             it = models.emplace(key, std::move(loaded)).first;
             khdays_models_log_maps("model");
         }

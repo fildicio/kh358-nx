@@ -446,6 +446,7 @@ struct Model {
     Spine spine;                        // `spine` (end -1: none)
     int draws = 0;                      // for the session log's diagnosis
     u32 drawn_vblank = 0;               // the vblank of its last draw_begin (0: none yet): models_evict.h's age
+    bool kept = false; // hd_model_wait: one of Roxas's own bodies, never freed (built again, the DS's shows meanwhile)
     u32 warm_from = 0;                  // player_ahead: built before the world (the vblank then), kept from eviction
                                         // till its first draw or 10 min (0: not such a model)
     bool room = false;                  // a room of a world its own mod replaces: drawn with HD graphics off too

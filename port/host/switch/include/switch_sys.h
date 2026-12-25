@@ -648,6 +648,7 @@ typedef struct {
     int dual_copy_thread; /* dual_copy_thread (runtime/display/capture_copy.c): 1 (default) in the memories the lower screen's copy is drawn on core 3 beside the game; 0 on the game's thread, as before */
     int steady_pace; /* steady_pace (runtime/input/input.c): 1 (default) each picture of play stands its two VBlanks; 0 the press pace: a press starts a picture a VBlank early, a later one stands 50 ms to give it back */
     int sheets_ahead; /* sheets_ahead (runtime/mods/sheets_ahead.c): 1 (default) the mods' HD 2D sheets read on core 2 when the game loads their file; 0 inside the frame that first shows them */
+    int hd_model_wait; /* hd_model_wait (runtime/mods/models.cpp): 1 (default) a mod's model not built yet is waited for (4 s at most), never the DS's in its place, and Roxas's are built on the title and kept; 0 as before */
     int room_list_ahead; /* room_list_ahead (runtime/mods/room_preload.cpp): 1 (default) a replaced world's other rooms found on core 2; 0 inside the draw that enters the world */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs

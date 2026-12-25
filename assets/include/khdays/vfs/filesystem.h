@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -36,6 +37,17 @@ bool mod_ignored(const std::filesystem::path& mod);
 // set_mods gave, else the root's folders in sorted order, the ignored ones
 // left out), that has it -- the order every override follows.
 std::optional<std::filesystem::path> find_in_mods(const std::filesystem::path& rel);
+
+// The mods' files/ folders and the raw NitroFS listed once, and looked up in memory from then on: the Switch's start asked
+// the card for each of 1,900 game files in each of 21 mods (69.6 s of a black screen). `list` gives a folder's entries,
+// false when it cannot be read: such a folder is asked file by file, as without the listing. A file put there later is
+// not seen. Setting the mods or a root forgets it. Returns how many files are known.
+using ListedEntry = std::function<void(const char* name, bool folder, std::uintmax_t size)>;
+using ListFolder = std::function<bool(const std::filesystem::path& folder, const ListedEntry& each)>;
+std::size_t list_files(const ListFolder& list);
+
+// A raw NitroFS file's size from the listing; nothing when `path` is not one it knows.
+std::optional<std::uintmax_t> listed_size(const std::filesystem::path& path);
 
 // Resolve a game path to an on-disk file, searching in order: mod overrides,
 // the decompressed view, then raw NitroFS. Returns

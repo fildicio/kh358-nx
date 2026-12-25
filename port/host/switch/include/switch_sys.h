@@ -80,7 +80,7 @@ void khdays_switch_sys_raise(int steps, const char *who);
 /* Lists the folder `path` (as stdio names it) with the FS service's own calls, not newlib's readdir
  * (which faulted in a thread of ours): `each` gets every name and whether it is a folder. 0 when the
  * folder can't be opened. */
-int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder), void *ctx);
+int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder, long long size), void *ctx);
 /* The port's own settings on the card (profile_switch.c): sdmc:/switch/khdays/settings.ini, the
  * Switch's stand-in for the PC's settings menu, which the Switch has none of -- the file is the
  * menu. Read once by khdays_switch_settings_load, before any thread asks; a card with none gets a

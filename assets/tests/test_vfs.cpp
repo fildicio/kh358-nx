@@ -83,6 +83,49 @@ int main() {
         khdays::vfs::set_mods_root(mods);  // the listing again
         expect(read_string(khdays::vfs::read("a/x.bin")) == "amod", "the root set again: listed again");
 
+        // list_files: the same answers, with the folders read once and no file asked for.
+        {
+            const auto four = base / "four";
+            write_file(four / "A" / "graphics" / "g.png", "g");      // no files/ at all
+            write_file(four / "B" / "files" / "Mi" / "Wd.bin", "b");
+            write_file(four / "C" / "files" / "mi" / "wd.bin", "cc");
+            write_file(four / "D" / "files" / "only.bin", "dddd");
+            write_file(root / "nitrofs" / "mi" / "wd.bin", "raw");
+            const std::vector<fs::path> order{four / "A", four / "B", four / "C", four / "D"};
+            fs::path broken;
+            const auto list = [&](const fs::path& folder, const khdays::vfs::ListedEntry& each) {
+                std::error_code ec;
+                if (!fs::is_directory(folder, ec) || folder == broken) {
+                    return false;
+                }
+                for (const auto& e : fs::directory_iterator(folder)) {
+                    each(e.path().filename().string().c_str(), e.is_directory(), e.is_directory() ? 0 : e.file_size());
+                }
+                return true;
+            };
+            khdays::vfs::set_mods(order);
+            expect(khdays::vfs::list_files(list) >= 6, "the listing: every file");
+            const auto first = khdays::vfs::resolve_original("mi/wd.bin");
+            expect(first && *first == four / "B" / "files" / "mi" / "wd.bin", "listed: the first mod, any case");
+            expect(khdays::vfs::resolve_original("only.bin") == four / "D" / "files" / "only.bin", "listed: a later mod");
+            expect(khdays::vfs::resolve_original("a/x.bin") == root / "nitrofs" / "a" / "x.bin", "listed: the game's");
+            expect(!khdays::vfs::resolve_original("missing.bin"), "listed: missing");
+            expect(khdays::vfs::find_in_mods("graphics/g.png") == four / "A" / "graphics" / "g.png", "outside files/");
+            expect(khdays::vfs::listed_size(root / "nitrofs" / "a" / "x.bin") == std::uintmax_t{5}, "listed: the size");
+            expect(!khdays::vfs::listed_size(four / "D" / "files" / "only.bin"), "a mod's size is not the game's");
+            // answered from memory: the file gone, the answer the same
+            fs::remove(four / "D" / "files" / "only.bin");
+            expect(khdays::vfs::resolve_original("only.bin") == four / "D" / "files" / "only.bin", "no question asked");
+            write_file(four / "D" / "files" / "only.bin", "dddd");
+            // a files/ that cannot be read to its end is asked file by file
+            broken = four / "D" / "files";
+            khdays::vfs::list_files(list);
+            expect(khdays::vfs::resolve_original("only.bin") == four / "D" / "files" / "only.bin", "unread: asked");
+            khdays::vfs::set_mods({four / "A"});
+            expect(khdays::vfs::resolve_original("only.bin") == root / "nitrofs" / "only.bin", "new mods: forgotten");
+            khdays::vfs::set_mods_root(mods);
+        }
+
         // Missing files and path traversal.
         expect(!khdays::vfs::exists("does/not/exist"), "missing file");
         expect(!khdays::vfs::resolve("../escape").has_value(), "traversal rejected");

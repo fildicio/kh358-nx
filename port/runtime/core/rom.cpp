@@ -894,6 +894,18 @@ extern "C" int khdays_rom_init(void)
         regions.push_back({banner, banner + 0x840, UNEXTRACTED, 0});
     }
 
+#ifdef KHDAYS_SWITCH
+    BOOT_STEP("the mods' files/ and the game's folders listed");
+    khdays::vfs::list_files([](const fs::path &folder, const khdays::vfs::ListedEntry &each) {
+        return khdays_switch_sys_list(
+                   utf8(folder).c_str(),
+                   [](void *ctx, const char *name, int is_folder, long long size) {
+                       (*static_cast<const khdays::vfs::ListedEntry *>(ctx))(name, is_folder != 0,
+                                                                            static_cast<std::uintmax_t>(size));
+                   },
+                   const_cast<khdays::vfs::ListedEntry *>(&each)) != 0;
+    });
+#endif
     BOOT_STEP("the game's file list, with the mods' in it");
     // Files, by FAT id, through the VFS.
     std::map<u32, std::string> names;
@@ -932,7 +944,8 @@ extern "C" int khdays_rom_init(void)
             if (game_path.rfind("mi/wd/wd_", 0) == 0)
                 khdays_origin_want(); // their models named from the start, drawn as the mods' (models.cpp)
         } else {
-            files[id] = {*path, static_cast<u32>(fs::file_size(*path)), {}};
+            const auto known = khdays::vfs::listed_size(*path); // no question to the card for a listed one
+            files[id] = {*path, static_cast<u32>(known ? *known : fs::file_size(*path)), {}};
         }
         const u32 size = files[id].size;
         game_paths[id] = game_path;
@@ -1317,9 +1330,6 @@ extern "C" int khdays_rom_area_at(u32 offset, char *name, int size, u32 *start, 
 }
 
 #ifdef KHDAYS_SWITCH
-extern "C" int khdays_switch_sys_list(const char *path, void (*each)(void *ctx, const char *name, int folder),
-                                      void *ctx);
-
 /* The Switch's mod lookups. find_in_mods stats the name in every mod on the SD (an IPC call, milliseconds
  * each), and the models ask theirs inside the game's frame: a frame that ran late, the game slowed. The mods
  * are set once at the start, so a thread lists all their folders once (names in lower case: the SD's FAT
@@ -1353,7 +1363,7 @@ std::unordered_set<std::string> list_folder(const fs::path &folder, std::vector<
     const auto u8 = folder.u8string();
     Listing listing{&folder, &names, subfolders};
     khdays_switch_sys_list(std::string(u8.begin(), u8.end()).c_str(),
-                           [](void *ctx, const char *name, int is_folder) {
+                           [](void *ctx, const char *name, int is_folder, long long) {
                                auto *l = static_cast<Listing *>(ctx);
                                l->names->emplace(lower(name));
                                if (l->subfolders != nullptr && is_folder)

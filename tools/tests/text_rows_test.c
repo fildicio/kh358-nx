@@ -2,7 +2,9 @@
  * Copyright (c) 2026 fildicio and contributors */
 /* text.c's build_hd on random pages (letters, fits, clips, button icons with shadows, flips, repaints), its pictures
  * written to stdout: tools/tests/text_rows_test.sh compares them with an earlier text.c's. HARNESS: hd_text_test.c with
- * the text.c to test. -DTEXT_ROWS_SABOTAGE moves one letter a pixel. */
+ * the text.c to test. -DTEXT_ROWS_SABOTAGE moves one letter a pixel. The letters keep their DS pixels, as the game's
+ * small ones do; a page drawn again unchanged must take its tiles from the kept ones (-DKEPT_ONES checks it: an
+ * earlier text.c kept none of them). */
 #define main hd_text_main
 #include HARNESS
 #undef main
@@ -26,6 +28,7 @@ static int rnd(int a, int b)
 int main(void)
 {
     double ms = 0;
+    int again = 0;
     (void)hd_text_main;
     khdays_window = ram;
     khdays_hitch_text = 1;
@@ -66,6 +69,9 @@ int main(void)
             op->clip_t = (int)op->y - rnd(0, 2);
             op->clip_r = (int)op->x + op->w + rnd(-2, 3);
             op->clip_b = (int)op->y + op->h + rnd(-2, 2);
+            op->native_saved = 4;
+            memset(op->native_pixels, rnd(0, 255), sizeof(op->native_pixels));
+            op->native_glyph = page % 10 == 9 && rnd(0, 9) == 0;
             op->source_x = (int)op->x;
             op->source_y = (int)op->y;
             snprintf(op->resource, sizeof(op->resource), "text/f%d.nftr", rnd(0, 2));
@@ -83,19 +89,30 @@ int main(void)
         if (page == 200)
             k.display_ops[0].x += 1;
 #endif
-        for (int pass = 0; pass < 3; ++pass) {
-            if (pass) { /* some tiles again, one letter gone elsewhere */
+        for (int pass = 0; pass < 4; ++pass) {
+            if (pass == 3) {
+                memset(k.dirty, 3, (size_t)n);
+            } else if (pass) { /* some tiles again, one letter gone elsewhere */
                 GlyphOp *op = &k.display_ops[rnd(0, k.display_count - 1)];
                 op->y += rnd(-3, 3);
                 op->clip_t = (int)op->y;
                 op->clip_b = op->clip_t + op->h;
+                for (int i = 0; i < 4; ++i) /* another palette on some tiles */
+                    k.cells[rnd(0, n - 1)] ^= 0x1000;
                 memset(k.dirty, pass == 1 ? 3 : 0, (size_t)n);
                 k.dirty[rnd(0, n - 1)] = 3;
             }
             struct timespec a, b;
+            if (pass == 3 && page % 10 != 9) { /* what the page drew by tiles is kept from here on */
+                build_hd(&k, scale, 77);
+                memset(k.dirty, 3, (size_t)n);
+            }
+            const int painted = paint_calls;
             clock_gettime(CLOCK_MONOTONIC, &a);
             build_hd(&k, scale, 77);
             clock_gettime(CLOCK_MONOTONIC, &b);
+            if (pass == 3 && page % 10 != 9)
+                again += paint_calls - painted;
             ms += (double)(b.tv_sec - a.tv_sec) * 1e3 + (double)(b.tv_nsec - a.tv_nsec) / 1e6;
             if (k.hd_image >= 0)
                 fwrite(test_images[k.hd_image], 4, (size_t)n * 64u * (size_t)(scale * scale), stdout);
@@ -103,6 +120,12 @@ int main(void)
         khdays_ui_image_put(k.hd_image);
         free(k.cells); free(k.dirty); free(k.tile_hash); free(k.graphics); free(k.owned); free(k.seen); free(k.display_ops);
     }
-    fprintf(stderr, "%.3f\n", ms / 1200);
+    fprintf(stderr, "%.3f\n", ms / 1600);
+#ifdef KEPT_ONES
+    if (again > 1000) { /* (a tile of thirty letters or more is not kept) */
+        fprintf(stderr, "%d letters painted again on pages that had not changed\n", again);
+        return 1;
+    }
+#endif
     return icons < 1000; /* the icons are drawn at all */
 }

@@ -307,6 +307,10 @@ static std::shared_ptr<const Cached::Tile> phased_tile(const Key &key, const Cac
                 continue;
             const auto *a0 = texel(c.tx, ty), *a1 = texel(c.tx + 1, ty);
             const auto *b0 = texel(c.tx, ty + 1), *b1 = texel(c.tx + 1, ty + 1);
+            if (source.white_mask && a0[3] == a1[3] && a0[3] == b0[3] && a0[3] == b1[3]) {
+                std::fill_n(pixels + (static_cast<std::size_t>(py) * key.w + px) * 4, 4, a0[3]);
+                continue; // inside the letter or outside it: a mean of four equal texels
+            }
             auto interpolate = [&](int channel) {
                 const double a = a0[channel] * c.rest + a1[channel] * c.f;
                 const double b = b0[channel] * c.rest + b1[channel] * c.f;
@@ -327,6 +331,75 @@ static std::shared_ptr<const Cached::Tile> phased_tile(const Key &key, const Cac
 static int div255(int value)
 {
     return (value + 127) / 255;
+}
+
+// What a white letter's sample (its colour is its alpha: 256 cases) gives under one tint: all that draw_glyph works
+// out but for the pixel already there. Made once a tint, never changed, so the painting threads share it.
+struct Tint {
+    std::uint8_t red, green, blue, alpha;
+    struct Case {
+        std::uint8_t clear[4]; // the pixel when nothing was there
+        int part[3];           // the premultiplied colour, for what is over something
+        int alpha;             // 0: nothing is painted
+    } cases[256];
+};
+
+static std::shared_ptr<const Tint> tint_of(const GlyphPaint &paint)
+{
+    static std::array<std::shared_ptr<const Tint>, 16> kept; // under cache_mutex; a page has a few tints
+    static std::size_t next;
+    const auto r = static_cast<std::uint8_t>(paint.red), g = static_cast<std::uint8_t>(paint.green),
+               b = static_cast<std::uint8_t>(paint.blue), a = static_cast<std::uint8_t>(paint.alpha);
+    std::lock_guard<std::mutex> guard(cache_mutex);
+    for (const auto &t : kept)
+        if (t && t->red == r && t->green == g && t->blue == b && t->alpha == a)
+            return t;
+    auto made = std::make_shared<Tint>();
+    made->red = r;
+    made->green = g;
+    made->blue = b;
+    made->alpha = a;
+    const int tint[3] = {r, g, b};
+    for (int s = 0; s < 256; ++s) {
+        auto &c = made->cases[s];
+        c.alpha = div255(s * a);
+        for (int i = 0; i < 3; ++i) {
+            c.part[i] = (s * tint[i] * a + 32512) / 65025;
+            c.clear[i] = c.alpha == 0 ? 0 : c.alpha == 255 || (r == 255 && g == 255 && b == 255)
+                             ? tint[i]
+                             : static_cast<std::uint8_t>(std::min(255, c.part[i] * 255 / c.alpha));
+        }
+        c.clear[3] = static_cast<std::uint8_t>(c.alpha);
+    }
+    kept[next++ % kept.size()] = made;
+    return made;
+}
+
+// draw_glyph's painting for a letter white under its alpha, its samples in place: `count` texels of a row over `p`.
+static void paint_white_row(const Tint &tint, const std::uint8_t *source, std::uint8_t *p, int count)
+{
+    for (int i = 0; i < count; ++i, source += 4, p += 4) {
+        const int s = source[3];
+        if (s == 0)
+            continue;
+        const auto &c = tint.cases[s];
+        const int sa = c.alpha, da = p[3];
+        if (sa == 0)
+            continue;
+        if (sa == 255 || da == 0) {
+            std::copy_n(c.clear, 4, p);
+            continue;
+        }
+        const int under = da * (255 - sa), oa = sa + div255(under);
+        const int channels = c.part[0] == c.part[1] && c.part[1] == c.part[2] && p[0] == p[1] && p[1] == p[2] ? 1 : 3;
+        for (int k = 0; k < channels; ++k) {
+            const int sum = c.part[k] + (p[k] * under + 32512) / 65025;
+            p[k] = static_cast<std::uint8_t>(std::min(255, oa == 255 ? sum : sum * 255 / oa));
+        }
+        if (channels == 1)
+            p[1] = p[2] = p[0];
+        p[3] = static_cast<std::uint8_t>(oa);
+    }
 }
 
 } // namespace
@@ -445,10 +518,6 @@ bool draw_glyph(const Atlas &atlas, const GlyphPaint &paint, std::uint8_t *rgba,
         return true;
     int x0 = static_cast<int>(std::floor(left)), y0 = static_cast<int>(std::floor(top));
     int x1 = static_cast<int>(std::ceil(right)), y1 = static_cast<int>(std::ceil(bottom));
-    // Cache normalized artwork independently of the pen's fractional phase.
-    const auto tile = glyph_tile(atlas, paint.glyph_index, tile_w, tile_h, paint.logical_width, paint.logical_height);
-    if (tile->left >= tile->right || tile->top >= tile->bottom)
-        return true;
     const bool aligned = x == std::floor(x) && y == std::floor(y) && w == tile_w && h == tile_h;
     const int origin_x = static_cast<int>(std::floor(x)), origin_y = static_cast<int>(std::floor(y));
     const Key phase_key{atlas.artwork ? atlas.artwork.get() : &atlas,
@@ -460,6 +529,10 @@ bool draw_glyph(const Atlas &atlas, const GlyphPaint &paint, std::uint8_t *rgba,
                         h,
                         x - origin_x,
                         y - origin_y};
+    // Cache normalized artwork independently of the pen's fractional phase.
+    const auto tile = glyph_tile(atlas, paint.glyph_index, tile_w, tile_h, paint.logical_width, paint.logical_height);
+    if (tile->left >= tile->right || tile->top >= tile->bottom)
+        return true;
     const auto phased = aligned ? std::shared_ptr<const Cached::Tile>{} : phased_tile(phase_key, *tile);
     const bool sampled = aligned || phased;
     const auto *samples = phased ? phased->pixels.data() : tile->pixels.data();
@@ -470,6 +543,13 @@ bool draw_glyph(const Atlas &atlas, const GlyphPaint &paint, std::uint8_t *rgba,
     y0 = std::max(y0, static_cast<int>(std::floor(y + (tile->top - spread) * h / tile_h)));
     x1 = std::min(x1, static_cast<int>(std::ceil(x + (tile->right + spread) * w / tile_w)));
     y1 = std::min(y1, static_cast<int>(std::ceil(y + (tile->bottom + spread) * h / tile_h)));
+    if (sampled && white_mask) {
+        const auto tint = tint_of(paint);
+        for (int py = y0; py < y1 && x0 < x1; ++py)
+            paint_white_row(*tint, samples + (static_cast<std::size_t>(py - origin_y) * sample_width + x0 - origin_x) * 4,
+                            rgba + static_cast<std::size_t>(py) * stride + static_cast<std::size_t>(x0) * 4, x1 - x0);
+        return true;
+    }
     const std::uint8_t transparent[4] = {};
     auto texel = [&](int tx, int ty) -> const std::uint8_t * {
         if (tx < 0 || ty < 0 || tx >= tile_w || ty >= tile_h)

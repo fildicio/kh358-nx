@@ -100,14 +100,20 @@ static int count, limit_entries = 4096;
 static uint32_t hash_of(const void *key, size_t len)
 {
     const unsigned char *p = key;
-    uint32_t h = 2166136261u;
+    uint64_t h = 1469598103934665603ull;
 #ifdef TILECACHE_SABOTAGE
     if (len > 8)
         len = 8; /* sabotage: the hash looks at the first eight bytes only too */
 #endif
-    for (size_t i = 0; i < len; ++i)
-        h = (h ^ p[i]) * 16777619u;
-    return h;
+    for (; len >= 8; len -= 8, p += 8) { /* a word at a time: a tile's key is some 400 bytes */
+        uint64_t word;
+        memcpy(&word, p, 8);
+        h = (h ^ word) * 0x9e3779b97f4a7c15ull;
+        h ^= h >> 32;
+    }
+    for (; len; --len, ++p)
+        h = (h ^ *p) * 1099511628211ull;
+    return (uint32_t)(h ^ h >> 32);
 }
 
 static int same_key(const Entry *e, const void *key, size_t len)

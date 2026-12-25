@@ -2990,7 +2990,7 @@ static void refresh_buttons(Canvas *c)
 }
 
 /* hitch_text: the bytes every input of one tile's glyph painting goes into (build_hd's loop below, in
- * its order). Returns 0 when the tile is not cacheable (a native glyph, an over-long list): those
+ * its order). Returns 0 when the tile is not cacheable (a glyph kept native, an over-long list): those
  * paint as before. */
 static uint64_t resource_hash(const char *s)
 {
@@ -3005,6 +3005,7 @@ static uint64_t resource_hash(const char *s)
  * where the op's paint ends, whole pixels up, worked out once. -1: no memory. */
 typedef struct RowOp {
     int op, right;
+    uint64_t resource; /* its font's name, 0 until tile_key needs it */
 } RowOp;
 static RowOp *row_ops;
 static int row_ops_room;
@@ -3024,6 +3025,7 @@ static int ops_of_row(const Canvas *c, int t)
         if (op->clip_t < t + 8 && op->clip_b > t) {
             row_ops[n].op = i;
             row_ops[n].right = (int)ceil(op->x + painted_width(op));
+            row_ops[n].resource = 0;
             ++n;
         }
     }
@@ -3055,7 +3057,7 @@ static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, int
         const int cb = op->clip_b < b ? op->clip_b : b;
         if (cl >= cr || ct >= cb)
             continue;
-        if (op->native_glyph || op->native_saved)
+        if (op->native_glyph) /* (native_saved alone: the DS pixels kept for when the font is off, not painted here) */
             return 0;
         PUT(op->button);
         if (op->button) { /* its icon: never freed nor changed, so its address names its picture */
@@ -3068,7 +3070,9 @@ static int tile_key(const Canvas *c, uint16_t cell, int l, int t, int scale, int
             PUT(op->piece);
             PUT(op->paint_w);
         }
-        const uint64_t resource = resource_hash(op->resource);
+        if (!row_ops[i].resource)
+            row_ops[i].resource = resource_hash(op->resource);
+        const uint64_t resource = row_ops[i].resource;
         const uint32_t colour = glyph_colour(c, op, cell);
         const double factor = op->x_scale > 0 ? op->x_scale : 1;
         PUT(resource);

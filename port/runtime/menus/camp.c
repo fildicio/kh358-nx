@@ -1527,6 +1527,7 @@ void khdays_camp_font_scope(uint32_t font, char *scope, int size)
         int kind, story, screen;
         u32 mode;
         char text[80];
+        size_t bytes; /* its length and its NUL */
         int valid;
     } memo;
     if (!khdays_camp_scope_memo || size < 80) {
@@ -1569,7 +1570,7 @@ void khdays_camp_font_scope(uint32_t font, char *scope, int size)
         }
     }
     if (memo.valid && memo.kind == kind && memo.story == story && memo.screen == screen && memo.mode == mode) {
-        snprintf(scope, (size_t)size, "%s", memo.text);
+        memcpy(scope, memo.text, memo.bytes); /* (thousands a frame in the shop: no formatting) */
         ++khdays_camp_scope_hits;
         return;
     }
@@ -1579,6 +1580,7 @@ void khdays_camp_font_scope(uint32_t font, char *scope, int size)
     memo.screen = screen;
     memo.mode = mode;
     snprintf(memo.text, sizeof(memo.text), "%s", scope);
+    memo.bytes = strlen(memo.text) + 1;
     memo.valid = 1;
     ++khdays_camp_scope_misses;
 }

@@ -471,13 +471,14 @@ static void waits_span_halt(u64 span_cycles, KhdaysWaitCause cause)
 }
 
 /* Which interrupt ended the halt (the wait's cause): the ones another thread raises (the sound's
- * PXI reply, a card read's completion, the GX FIFO) first -- a VBlank beside them was going to
- * come anyway -- then the movie's alarm, then the scheduled ones (the frame's VBlank and the
- * timers), which are pacing. */
+ * PXI reply, a card read's completion, the GX FIFO) first, then the movie's alarm, then the
+ * scheduled ones (the frame's VBlank and the timers), which are pacing. A PXI reply with the
+ * VBlank beside it is pacing: the sound replies all the time, and an idle frame's 30 ms were
+ * laid to it. */
 static KhdaysWaitCause halt_cause(void)
 {
     const u32 pend = IO32(0x210) & IO32(0x214);
-    if (pend & (1u << 18)) {
+    if ((pend & (1u << 18)) && !(pend & 1u)) {
         return KHDAYS_WAITS_ARM7;
     }
     if (pend & (1u << 19)) {

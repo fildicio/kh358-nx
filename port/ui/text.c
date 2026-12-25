@@ -820,6 +820,14 @@ void khdays_ui_text_field_tutorial(int step, int arg)
     khdays_ui_text_scope_pop();
 }
 
+/* snprintf's "%s" without the formatting: thousands of letters a frame ask for their font. */
+static void copy_text(char *to, size_t size, const char *from)
+{
+    const size_t n = strnlen(from, size - 1);
+    memcpy(to, from, n);
+    to[n] = '\0';
+}
+
 static const char *selected_font_path(FontBinding *binding, KhdaysRef font)
 {
     if (!binding->route_enabled)
@@ -828,7 +836,7 @@ static const char *selected_font_path(FontBinding *binding, KhdaysRef font)
     const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
     const char *operation = operation_depth && !operation_overflow ? operation_scopes[operation_depth - 1] : NULL;
     if (operation && strncmp(operation, "mission_select.", 15) != 0)
-        snprintf(scope, sizeof(scope), "%s", operation);
+        copy_text(scope, sizeof(scope), operation);
     else {
         khdays_camp_font_scope(font, scope, sizeof(scope));
         if (operation) {
@@ -842,7 +850,7 @@ static const char *selected_font_path(FontBinding *binding, KhdaysRef font)
             const int memo = khdays_hitch_text == 1;
             if (memo && last_screen == screen + (story ? 1000 : 0) && strcmp(last_operation, operation) == 0 &&
                 strcmp(last_base, scope) == 0) {
-                snprintf(scope, sizeof(scope), "%s", last_scope);
+                copy_text(scope, sizeof(scope), last_scope);
                 khdays_hitch_count(KHT_FONT_HIT);
             } else {
                 char base[80];

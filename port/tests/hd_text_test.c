@@ -1,6 +1,9 @@
 /* Synthetic operation/VRAM tests; no game assets. Includes the implementation
  * to exercise canvas lifetime and transfers with a small fake DS memory. */
 #include "../ui/text.c"
+#ifndef UNPLACED_KEPT /* (an older text.c, tools/tests/text_watch_test.sh: its image goes at once) */
+#define UNPLACED_KEPT 0
+#endif
 static int information_enabled, information_calls;
 static int information_engine, information_bg;
 static uint32_t information_ink;
@@ -1032,13 +1035,31 @@ static void command_menu_selections(int primary_row)
         emit();
         CHECK(image_ends == stable_uploads && paint_calls == stable_paints);
     }
-    /* Empty selections remove references while published HD glyphs still exist. */
+    /* Off the screen for a frame (the 3D on both screens shows a text layer every other frame): the mapped
+       image is kept, and back on the screen nothing is drawn again. */
     uint16_t saved_map[1024];
     memcpy(saved_map, map_cells, sizeof(saved_map));
+    {
+        const MappedImage *kept = c->extra;
+        const int uploads = image_ends, paints = paint_calls, requests = image_requests;
+        memset(map_cells, 0, sizeof(map_cells));
+        emit();
+        CHECK(c->extra == kept && kept != NULL);
+        memcpy(map_cells, saved_map, sizeof(saved_map));
+        emit();
+        CHECK(c->extra == kept && image_requests == requests && paint_calls == paints);
+        CHECK(image_ends - uploads <= 2); /* the primary image's own upload, not the mapped tiles' */
+    }
+    /* Empty selections remove references while published HD glyphs still exist; the mapped image goes once the
+       canvas has been off the screen UNPLACED_KEPT frames. */
     memset(map_cells, 0, sizeof(map_cells));
     submission_count = 0;
     memset(suppressed, 0, sizeof(suppressed));
     emit();
+    CHECK(submission_count == 0 && c->display_count == 24);
+    CHECK(text_probe() != 0); /* a frame replayed would never count the image out */
+    for (int k = 0; k < UNPLACED_KEPT; ++k)
+        emit();
     CHECK(submission_count == 0 && c->extra == NULL && c->display_count == 24);
     for (int i = 0; i < 1024; ++i)
         CHECK(!suppressed[i]);
@@ -1502,6 +1523,9 @@ static void fitted_duplicate_tail_tests(void)
     memset(suppressed, 0, sizeof(suppressed));
     submission_count = 0;
     emit();
+    CHECK(submission_count == 0 && !suppressed[2 * 32 + 8]);
+    for (int k = 0; k < UNPLACED_KEPT; ++k)
+        emit();
     CHECK(!c->extra && submission_count == 0 && !suppressed[2 * 32 + 8]);
     fit_widths[0] = 0;
 }

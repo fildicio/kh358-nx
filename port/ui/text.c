@@ -2520,49 +2520,59 @@ static void observe_vram(Canvas *c)
     const int marks_rows = (int)((c->bytes / (8u * c->bpp) + c->param - 1) / c->param) * 8;
     const size_t marks_size = (size_t)marks_rows * (size_t)c->area_w;
     int marking = 0; /* 1: marked, the letters looked at below; -1: no memory, at each pixel */
+    const uint8_t *page = NULL; /* the page `at` is in, less its place: page + at is the byte's */
+    const uint32_t char_bytes = 8u * c->bpp, step = 8u / c->bpp, mask = c->bpp == 4 ? 15u : 255u;
     for (uint32_t at = 0; at < c->bytes; ++at) {
         if (!at || !((c->vram + at) % KHDAYS_VRAM_PAGE)) {
             uint32_t n = KHDAYS_VRAM_PAGE - (c->vram + at) % KHDAYS_VRAM_PAGE;
             if (n > c->bytes - at)
                 n = c->bytes - at;
-            const uint8_t *page = khdays_bg_memory(c->engine, c->vram + at);
-            if (!page || !memcmp(page, c->seen + at, n)) {
+            const uint8_t *memory = khdays_bg_memory(c->engine, c->vram + at);
+            if (!memory || !memcmp(memory, c->seen + at, n)) {
                 at += n - 1;
                 continue;
             }
+            page = memory - at;
         }
-        const uint8_t *now = khdays_bg_memory(c->engine, c->vram + at);
-        if (!now || *now == c->seen[at])
+        const unsigned now = page[at], was = c->seen[at];
+        if (now == was)
             continue;
         obtained_written(c->engine, c->vram + at, 1);
-        const uint32_t tile = at / (8u * c->bpp);
-        const int x = (int)(tile % c->param) * 8 + (int)(at % c->bpp) * (8 / c->bpp);
-        const int y = (int)(tile / c->param) * 8 + (int)((at % (8u * c->bpp)) / c->bpp);
-        for (int n = 0; n < 8 / c->bpp; ++n) {
-            const unsigned mask = c->bpp == 4 ? 15u : 255u;
-            const unsigned value = (*now >> (n * c->bpp)) & mask;
-            if (value != ((c->seen[at] >> (n * c->bpp)) & mask) && x + n < c->area_w * 8) {
-                if (!marking) {
-                    if (marks_size > marks_room) {
-                        uint8_t *grown = (uint8_t *)realloc(marks, marks_size);
-                        if (grown) {
-                            marks = grown;
-                            marks_room = marks_size;
-                        }
-                    }
-                    marking = marks_size <= marks_room ? 1 : -1;
-                    if (marking > 0)
-                        memset(marks, 0, marks_size);
+        /* the byte's pixels that changed, all of them in one character and one row of it (a screen the game captures
+         * over an old text writes every byte of it: nothing here may look further than the byte) */
+        const uint32_t tile = at / char_bytes, col = tile % c->param, row = tile / c->param;
+        if (col < (uint32_t)c->area_w) {
+            const int x = (int)(col * 8u + at % c->bpp * step), y = (int)(row * 8u + at % char_bytes / c->bpp);
+            unsigned written = 0, bits = 0;
+            for (uint32_t n = 0; n < step; ++n) {
+                if (((now ^ was) >> (n * c->bpp)) & mask) {
+                    written |= mask << (n * c->bpp);
+                    bits |= 1u << n;
                 }
-                if (marking > 0 && y < marks_rows)
-                    marks[(size_t)y * (size_t)c->area_w + (size_t)((x + n) >> 3)] |= (uint8_t)(1u << ((x + n) & 7));
-                else
-                    invalidate_draws(&display, x + n, y, 1, 1);
-                put_pixel(c, c->display_base, x + n, y, value);
-                dirty_rect(c, x + n, y, x + n + 1, y + 1);
             }
+            if (!marking) {
+                if (marks_size > marks_room) {
+                    uint8_t *grown = (uint8_t *)realloc(marks, marks_size);
+                    if (grown) {
+                        marks = grown;
+                        marks_room = marks_size;
+                    }
+                }
+                marking = marks_size <= marks_room ? 1 : -1;
+                if (marking > 0)
+                    memset(marks, 0, marks_size);
+            }
+            if (marking > 0)
+                marks[(size_t)y * (size_t)c->area_w + col] |= (uint8_t)(bits << (x & 7));
+            else
+                for (int n = 0; n < (int)step; ++n)
+                    if (bits >> n & 1)
+                        invalidate_draws(&display, x + n, y, 1, 1);
+            c->display_base[at] = (uint8_t)((c->display_base[at] & ~written) | (now & written));
+            if (row < (uint32_t)c->area_h)
+                c->dirty[row * (uint32_t)c->area_w + col] |= 3;
         }
-        c->seen[at] = *now;
+        c->seen[at] = (uint8_t)now;
         changed = 1;
     }
     if (marking > 0)

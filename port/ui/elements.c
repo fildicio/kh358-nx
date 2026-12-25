@@ -928,8 +928,10 @@ void khdays_ui_collect_report(char *out, int size)
     memset(part_ticks, 0, sizeof(part_ticks));
 }
 
-static void collect(int wide_margin, int upper)
+static void collect(int wide_margin, int upper, KhdaysSteps *steps)
 {
+    static const char *const names[KHDAYS_UI_PARTS] = {
+        [KHDAYS_UI_HUD] = "HUD", [KHDAYS_UI_TEXT] = "text", [KHDAYS_UI_PAUSE] = "pause"};
     int grouped;
     static const char **ids;
     static int id_room;
@@ -950,6 +952,7 @@ static void collect(int wide_margin, int upper)
     memset(left_any_obj, 0, sizeof(left_any_obj));
     memset(captured_any, 0, sizeof(captured_any));
     memset(captured_layers, 0, sizeof(captured_layers));
+    khdays_steps_step(steps, "start");
     for (int part = 0; part < KHDAYS_UI_PARTS; ++part) {
         if (emitters[part] != NULL && khdays_ui_mode(part) != KHDAYS_UI_OFF) {
             const unsigned long long at = khdays_phase_start();
@@ -975,6 +978,7 @@ static void collect(int wide_margin, int upper)
             if (at != 0) {
                 part_ticks[part] += khdays_phase_start() - at;
             }
+            khdays_steps_step(steps, names[part] != NULL ? names[part] : "a part");
         } else if (saved[part].valid) {
             saved[part].valid = 0; /* off, or nothing emits for it: what it saved is stale */
         }
@@ -1170,7 +1174,11 @@ static void collect(int wide_margin, int upper)
 void khdays_ui_collect(int wide_margin, int upper)
 {
     const unsigned long long at = khdays_stall_part_now(); /* STALLPARTS: a late frame's log */
-    collect(wide_margin, upper);
+    static KhdaysSteps steps; /* which part, a slow one not saying it itself (the pause, the places) */
+    khdays_steps_begin(&steps);
+    collect(wide_margin, upper, &steps);
+    khdays_steps_step(&steps, "places");
+    khdays_steps_end(&steps, "text and HUD", 16.0);
     khdays_stall_part_add(KHDAYS_STALL_COLLECT, at);
 }
 

@@ -18,6 +18,7 @@ FAMILIES = ("pad:", "xbox:", "playstation:")
 FACES = ("east", "south", "north", "west")
 CODES = set(range(0x20, 0x7F)) | set(range(0xA0, 0x180)) | {0x2019, 0x2026}
 WIDTH = 1376
+MESSAGE = "text message 160 330 1.4375 left 255"  # the note, larger: it is read on the handheld
 
 
 def pack(boxes, width):
@@ -45,7 +46,7 @@ def main(source, target):
                 line[0] == "icon" and line[1].startswith(FAMILIES) and line[1].split(":")[1] in FACES):
             pieces[line[0], line[1]] = tuple(int(float(v)) for v in line[2:6])
         elif line[0] == "place" and line[1] in PLACES or line[0] == "text" and line[1] in TEXTS:
-            kept.append(" ".join(line))
+            kept.append(" ".join(line) if line[1] != "message" else MESSAGE)
         elif line[0] == "glyph" and int(line[1]) in CODES:
             glyphs[int(line[1])] = [float(v) for v in line[2:]]
     missing = set(PIECES) - {name for kind, name in pieces if kind == "piece"}

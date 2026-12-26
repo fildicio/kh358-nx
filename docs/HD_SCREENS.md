@@ -277,6 +277,13 @@ animations, the theater's program the moments). The settings key's bar opens the
 port's settings when clicked (`button`) and shows the gamepad's button for them
 (`prompt`, from the theater's button icons, `<lang dir>/font/Icon.tm2`).
 
+### The title's language list, on the Switch (`language_layout.py ROOMS OUT`)
+
+ROOMS is the room list's folder (`layouts/rooms/en`). Into `layouts/language/`: `language.txt`, `language_atlas.png`,
+`language_font.png`, the room list's pieces and its European letters alone (2.7 MB in memory, its own font 40).
+`runtime/menus/language_menu.c` shows it with `host/screens/mod_screen.c` (`over`: over the title's picture); without
+the files the list has the plain look.
+
 ### The new game's dialogs (`newgame_dialog.py DDD MARE HAND`)
 
 HAND is the pointing glove, from KINGDOM HEARTS II's title sheet

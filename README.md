@@ -94,7 +94,8 @@ menus and fonts.
 - `button_icons = auto` shows the icons of the pad in use; or `generic`, `xbox`, `playstation`, `switch`.
 - Camera: `camera_speed` (100, range 25..200), `camera_invert_x`, `camera_invert_y`,
   `camera_dead_zone` (30, range 5..90).
-- The game's language follows the console's (French, German, Italian, Spanish; English otherwise).
+- The game's language: Y on the title opens a list (English, French, German, Italian, Spanish, or the console's); the
+  game starts in it the next time. Kept in `language.txt` beside `settings.ini`. English until one is chosen.
 
 ### Saves
 

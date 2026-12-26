@@ -348,6 +348,14 @@ channel kickoff or gpfifo append retried instead of aborting the process, the se
 alpha blend factor, and a queue's fault reported on stderr). The copy and its patches
 were first made for the author's Jak port.
 
+## khdays-358-android
+
+Repository: <https://github.com/sonofskywalker3/khdays-358-android> (MIT, the same licence and copyright line as this
+repository's), sonofskywalker3's Android port.
+
+Taken from it: commit c4c783ba, "a running class with a function there answers a shared address"
+(`port/runtime/core/overlays.c`, `port/tests/overlays_dispatch_test.c`).
+
 ## KH Melon Mix (acknowledgement)
 
 KH Melon Mix (by vitor251093, justedni, Kite2810 and contributors,

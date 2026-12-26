@@ -35,6 +35,7 @@ void Vec3ScaleAddQ27(s32 distance, KhdaysRef direction, KhdaysRef origin, Khdays
 #include "names.h"
 #include "room_animation.h"
 #include "hide_shot.h"
+#include "room_half.h"
 #include "../characters/characters.h"
 #include "secondary/model_link.h"
 

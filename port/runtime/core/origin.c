@@ -41,11 +41,48 @@ typedef struct Span {
     u32 offset;     /* into the file's data, at `start` */
 } Span;
 
+/* The spans in order of their keys, with the array's free room kept at `gap' (the place of the last change), not at its
+ * end: a copy cuts and puts spans beside the last one's, and moved every span behind them each time. */
 static Span *spans;
-static int nspans, cap_spans;
+static int nspans, cap_spans, gap;
+#define SPAN(i) (&spans[(i) < gap ? (i) : (i) + (cap_spans - nspans)])
+static unsigned long long moved_spans; /* for the log's line */
+static unsigned int span_copies, file_loads;
 
-static char (*names)[128];
-static u32 nnames, cap_names;
+/* The files' names: blocks that never move, as a name handed out is kept by who asked; found by their hash. */
+#define NAME_BLOCK 256u
+static char (**name_blocks)[128];
+static u32 nnames, cap_blocks;
+static u32 *name_slots; /* an index + 1, 0 none; a power of two of them, half used at most */
+static u32 name_slots_n;
+static char *name_at(u32 i)
+{
+    return name_blocks[i / NAME_BLOCK][i % NAME_BLOCK];
+}
+#ifdef KHDAYS_SWITCH
+#include "stall_parts.h"
+#include "clock.h"
+void log_present(const char *format, ...);
+static unsigned long long map_cycles; /* the map's own time, in the copies and clears of the lines below */
+#define MAP_BEGIN() const unsigned long long map_at = khdays_stall_part_now()
+#define MAP_END() (map_cycles += khdays_stall_part_now() - map_at)
+/* What the map costs, every 512 loads (a room or two): 26 Dec, a room's first frame ran 75 to 100 ms with 5 named. */
+static void map_line(void)
+{
+    static unsigned said;
+    if (file_loads % 512u == 0u && said < 300u) {
+        ++said;
+        log_present("origin: %d spans, %u names; in 512 loads %u copies and clears, %.1f ms, %llu spans moved", nspans,
+                    nnames, span_copies, (double)map_cycles * 1000.0 / KHDAYS_CLOCK_HZ, moved_spans);
+        map_cycles = moved_spans = 0;
+        span_copies = 0;
+    }
+}
+#else
+#define MAP_BEGIN() ((void)0)
+#define MAP_END() ((void)0)
+static void map_line(void) {}
+#endif
 
 static int trace = -1;
 static int wanted; /* khdays_origin_want */
@@ -121,7 +158,7 @@ static int first_after(u32 key)
     int lo = 0, hi = nspans;
     while (lo < hi) {
         const int mid = (lo + hi) / 2;
-        if (spans[mid].end <= key)
+        if (SPAN(mid)->end <= key)
             lo = mid + 1;
         else
             hi = mid;
@@ -129,10 +166,25 @@ static int first_after(u32 key)
     return lo;
 }
 
+/* The free room moved to before span `i`. */
+static void gap_to(int i)
+{
+    const int room = cap_spans - nspans;
+    if (i < gap) {
+        memmove(&spans[i + room], &spans[i], sizeof(Span) * (size_t)(gap - i));
+        moved_spans += (unsigned)(gap - i);
+    } else if (i > gap) {
+        memmove(&spans[gap], &spans[gap + room], sizeof(Span) * (size_t)(i - gap));
+        moved_spans += (unsigned)(i - gap);
+    }
+    gap = i;
+}
+
 static int room_for(int more)
 {
     if (nspans + more > cap_spans) {
         const int n = cap_spans ? cap_spans * 2 + more : 4096 + more;
+        gap_to(nspans); /* the room is the array's end again */
         Span *grown = (Span *)realloc(spans, sizeof(Span) * (size_t)n);
         if (grown == NULL) {
             return 0;
@@ -141,6 +193,14 @@ static int room_for(int more)
         cap_spans = n;
     }
     return 1;
+}
+
+/* A span put before span `i` (there is room: room_for). */
+static Span *insert(int i)
+{
+    gap_to(i);
+    ++nspans;
+    return &spans[gap++];
 }
 
 /* Nothing known of [start, end) any more: the spans there are cut away. */
@@ -157,19 +217,17 @@ static void clear(u32 start, u32 end)
         for (u32 w = (start - base) / KHDAYS_ORIGIN_WINDOW; w <= last; ++w)
             ++window_changes[bank][w];
     }
-    while (i < nspans && spans[i].start < end) {
-        Span *s = &spans[i];
+    while (i < nspans && SPAN(i)->start < end) {
+        Span *s = SPAN(i);
         if (s->start < start && s->end > end) {
             /* the cleared range is inside: split in two */
             if (!room_for(1))
                 return;
-            s = &spans[i];
-            memmove(&spans[i + 2], &spans[i + 1], sizeof(Span) * (size_t)(nspans - i - 1));
-            spans[i + 1] = *s;
-            spans[i + 1].offset += end - s->start;
-            spans[i + 1].start = end;
-            s->end = start;
-            ++nspans;
+            Span after = *SPAN(i);
+            after.offset += end - after.start;
+            after.start = end;
+            SPAN(i)->end = start;
+            *insert(i + 1) = after;
             return;
         }
         if (s->start < start) {
@@ -180,8 +238,8 @@ static void clear(u32 start, u32 end)
             s->start = end;
             ++i;
         } else {
-            memmove(&spans[i], &spans[i + 1], sizeof(Span) * (size_t)(nspans - i - 1));
-            --nspans;
+            gap_to(i);
+            --nspans; /* the first behind the room joins it */
         }
     }
 }
@@ -193,36 +251,67 @@ static void put(u32 start, u32 end, u32 file, u32 offset)
     if (!room_for(1))
         return;
     i = first_after(start);
-    memmove(&spans[i + 1], &spans[i], sizeof(Span) * (size_t)(nspans - i));
-    spans[i].start = start;
-    spans[i].end = end;
-    spans[i].file = file;
-    spans[i].offset = offset;
-    ++nspans;
+    Span *s = insert(i);
+    s->start = start;
+    s->end = end;
+    s->file = file;
+    s->offset = offset;
+}
+
+static u32 name_hash(const char *name)
+{
+    u32 h = 2166136261u;
+    for (; *name != '\0'; ++name)
+        h = (h ^ (u8)*name) * 16777619u;
+    return h ^ h >> 15;
 }
 
 static u32 name_index(const char *name)
 {
-    for (u32 i = 0; i < nnames; ++i) {
-        if (strcmp(names[i], name) == 0)
-            return i;
+    char kept[128];
+    snprintf(kept, sizeof(kept), "%s", name);
+    u32 at = name_hash(kept);
+    if (name_slots_n != 0) {
+        for (at &= name_slots_n - 1; name_slots[at] != 0; at = (at + 1) & (name_slots_n - 1)) {
+            if (strcmp(name_at(name_slots[at] - 1), kept) == 0)
+                return name_slots[at] - 1;
+        }
     }
-    if (nnames == cap_names) {
-        const u32 n = cap_names ? cap_names * 2 : 256;
-        char(*grown)[128] = (char(*)[128])realloc(names, sizeof(names[0]) * n);
+    if ((nnames + 1) * 2 > name_slots_n) {
+        const u32 n = name_slots_n ? name_slots_n * 2 : 1024;
+        u32 *grown = (u32 *)calloc(n, sizeof(*grown));
         if (grown == NULL)
             return 0;
-        names = grown;
-        cap_names = n;
+        for (u32 i = 0; i < nnames; ++i) {
+            u32 to = name_hash(name_at(i)) & (n - 1);
+            while (grown[to] != 0)
+                to = (to + 1) & (n - 1);
+            grown[to] = i + 1;
+        }
+        free(name_slots);
+        name_slots = grown;
+        name_slots_n = n;
+        for (at = name_hash(kept) & (n - 1); grown[at] != 0; at = (at + 1) & (n - 1)) {
+        }
     }
-    snprintf(names[nnames], sizeof(names[0]), "%s", name);
+    if (nnames == cap_blocks * NAME_BLOCK) {
+        void *grown = realloc(name_blocks, sizeof(name_blocks[0]) * (cap_blocks + 1));
+        if (grown == NULL)
+            return 0;
+        name_blocks = (char(**)[128])grown;
+        if ((name_blocks[cap_blocks] = (char(*)[128])malloc(sizeof(name_blocks[0][0]) * NAME_BLOCK)) == NULL)
+            return 0;
+        ++cap_blocks;
+    }
+    memcpy(name_at(nnames), kept, sizeof(kept));
+    name_slots[at] = nnames + 1;
     return nnames++;
 }
 
 /* --- What the game does -------------------------------------------------------- */
 
 #define LOADED 512u
-static char loaded_names[LOADED][128];
+static u32 loaded_names[LOADED]; /* the files' names, by index */
 static u32 loaded_in, loaded_out;
 
 int khdays_origin_next_loaded(char *name, int size)
@@ -230,13 +319,13 @@ int khdays_origin_next_loaded(char *name, int size)
     if (loaded_out == loaded_in) {
         return 0;
     }
-    snprintf(name, (size_t)size, "%s", loaded_names[loaded_out++ % LOADED]);
+    snprintf(name, (size_t)size, "%s", name_at(loaded_names[loaded_out++ % LOADED]));
     return 1;
 }
 
 /* A load of `bytes` of the ROM of the file `path`, named `name`: noted when it is a graphics file's whole data. A
  * packed archive's header alone, read from the file's start, is not (its entries have loads of their own). */
-static void note_loaded(const char *path, const char *name, u32 within, u32 bytes)
+static void note_loaded(const char *path, u32 file, u32 within, u32 bytes)
 {
     u32 top, size;
     if (strncmp(path, "ba/", 3) != 0 && strncmp(path, "mi/", 3) != 0 && strncmp(path, "mo/", 3) != 0 &&
@@ -250,7 +339,7 @@ static void note_loaded(const char *path, const char *name, u32 within, u32 byte
         return;
     }
     for (u32 i = loaded_out; i != loaded_in; ++i) {
-        if (strcmp(loaded_names[i % LOADED], name) == 0) {
+        if (loaded_names[i % LOADED] == file) {
             return;
         }
     }
@@ -258,18 +347,18 @@ static void note_loaded(const char *path, const char *name, u32 within, u32 byte
     /* its textures now, not at the first model drawn after it: 25 Dec, those of a whole load were read inside the frame
      * that first showed them, 249 to 441 ms */
     if (khdays_switch_hd_ahead() != 0 && khdays_textures_hd() != 0) {
-        khdays_textures_ahead_file(name);
+        khdays_textures_ahead_file(name_at(file));
     }
 #endif
     if (loaded_in - loaded_out == LOADED) {
         static int said;
         if (said++ < 8) {
             khdays_log("models: hd_ahead: over %u files loaded and none drawn: %s left to its first draw", LOADED,
-                       loaded_names[loaded_out % LOADED]);
+                       name_at(loaded_names[loaded_out % LOADED]));
         }
         ++loaded_out; /* the oldest is left to its first draw */
     }
-    snprintf(loaded_names[loaded_in++ % LOADED], sizeof(loaded_names[0]), "%s", name);
+    loaded_names[loaded_in++ % LOADED] = file;
 }
 
 #ifdef KHDAYS_SWITCH
@@ -298,7 +387,10 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
     } else {
         snprintf(name, sizeof(name), "%s", path);
     }
-    note_loaded(path, name, within, bottom - top);
+    const u32 file = name_index(name);
+    ++file_loads;
+    map_line();
+    note_loaded(path, file, within, bottom - top);
     khdays_sheets_ahead_loaded(name); /* sheets_ahead.c: its HD 2D sheets read from now on */
     if (size > room)
         size = room;
@@ -308,7 +400,7 @@ void khdays_origin_loaded(u32 top, u32 bottom, const void *buffer, u32 size, int
     snprintf(khdays_beat_last_file, sizeof(khdays_beat_last_file), "%s", name);
     ++khdays_beat_last_file_serial;
 #endif
-    put(key, key + size, name_index(name), 0);
+    put(key, key + size, file, 0);
     if (trace) {
         fprintf(stderr, "origin: %s (%u bytes in the ROM%s) loaded at 0x%08x, %u bytes\n", name, bottom - top,
                 compressed ? ", decompressed" : "", KHDAYS_REF(buffer), size);
@@ -322,9 +414,9 @@ static void say_upload(u32 destination, u32 dkey, u32 n, u32 source)
     const u32 offset = (dkey - VRAM_KEY) % BANK_STRIDE;
     int i = first_after(dkey);
     khdays_diag_callers(chain, sizeof(chain), 3);
-    if (i < nspans && spans[i].start <= dkey) {
+    if (i < nspans && SPAN(i)->start <= dkey) {
         fprintf(stderr, "origin: bank %c+0x%05x (at 0x%08x) %u bytes <- %s+0x%x  [%s]\n", 'A' + bank, offset,
-                destination, n, names[spans[i].file], spans[i].offset + (dkey - spans[i].start), chain);
+                destination, n, name_at(SPAN(i)->file), SPAN(i)->offset + (dkey - SPAN(i)->start), chain);
     } else {
         /* the first 32 bytes that are not all zero, to look for in the game's files */
         char bytes[3 * 32 + 1] = "";
@@ -370,10 +462,11 @@ static void copied(u32 source, u32 destination, u32 known, u32 size)
         if (skey != 0) {
             /* the source's spans, moved to the destination */
             int i = first_after(skey);
-            while (i < nspans && spans[i].start < skey + n) {
-                const u32 a = spans[i].start > skey ? spans[i].start : skey;
-                const u32 b = spans[i].end < skey + n ? spans[i].end : skey + n;
-                const u32 file = spans[i].file, offset = spans[i].offset + (a - spans[i].start);
+            while (i < nspans && SPAN(i)->start < skey + n) {
+                const Span from = *SPAN(i);
+                const u32 a = from.start > skey ? from.start : skey;
+                const u32 b = from.end < skey + n ? from.end : skey + n;
+                const u32 file = from.file, offset = from.offset + (a - from.start);
                 put(dkey + (a - skey), dkey + (b - skey), file, offset);
                 if (b >= skey + n) {
                     break; /* the copy's end: the span may go on past it */
@@ -393,12 +486,18 @@ static void copied(u32 source, u32 destination, u32 known, u32 size)
 
 void khdays_origin_copy(u32 source, u32 destination, u32 size)
 {
+    MAP_BEGIN();
+    ++span_copies;
     copied(source, destination, 0u, size);
+    MAP_END();
 }
 
 void khdays_origin_copy_bank(u32 source, int bank, u32 offset, u32 size)
 {
+    MAP_BEGIN();
+    ++span_copies;
     copied(source, 0x06800000u + khdays_vram_bank_offset[bank] + offset, VRAM_KEY + (u32)bank * BANK_STRIDE + offset, size);
+    MAP_END();
 }
 
 void khdays_origin_clear(u32 destination, u32 size)
@@ -406,28 +505,32 @@ void khdays_origin_clear(u32 destination, u32 size)
     if (!khdays_origin_on()) {
         return;
     }
+    MAP_BEGIN();
+    ++span_copies;
     while (size != 0) {
         u32 room = 0, n;
         const u32 key = key_of(destination, &room);
         if (key == 0) {
-            return;
+            break;
         }
         n = size < room ? size : room;
         clear(key, key + n);
         destination += n;
         size -= n;
     }
+    MAP_END();
 }
 
 static int origin_of_key(u32 key, const char **file, u32 *file_offset, u32 *run)
 {
     const int i = first_after(key);
-    if (i >= nspans || spans[i].start > key) {
+    if (i >= nspans || SPAN(i)->start > key) {
         return 0;
     }
-    *file = names[spans[i].file];
-    *file_offset = spans[i].offset + (key - spans[i].start);
-    *run = spans[i].end - key;
+    const Span *s = SPAN(i);
+    *file = name_at(s->file);
+    *file_offset = s->offset + (key - s->start);
+    *run = s->end - key;
     return 1;
 }
 

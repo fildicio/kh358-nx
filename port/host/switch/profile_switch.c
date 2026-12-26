@@ -131,7 +131,7 @@ void khdays_settings_nickname(char *nickname, int size)
 
 int khdays_settings_skip_logos(void)
 {
-    return settings.skip_logos;
+    return khdays_switch_settings()->skip_logos;
 }
 
 int khdays_settings_server(char *server, int size)

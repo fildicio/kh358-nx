@@ -45,6 +45,7 @@ extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sy
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
 #endif
+extern "C" int khdays_display_dual_3d(void); // runtime/display/display.c: dual_ds_models
 extern "C" int khdays_area_take(double *ms, unsigned *vblanks); /* core/overlays.c: area_timer */
 #ifdef KHDAYS_SWITCH
 #include "../../host/switch/tt_test.h"
@@ -53,6 +54,10 @@ extern "C" void khdays_native3d_nx_probe_cycle_arm(void); /* native3d_deko3d.c: 
 
 namespace khdays::model_parts {
 
+// The rooms' models that stand for the rest of a room (room_half.h), and whether this draw is the whole in one's place.
+khdays::room::Halves room_halves;
+bool drawn_by_half = false;
+Mat half_rest_inverse = kIdentity; // the shown one's first node
 // The draw is one of Days's ovals drawn as KH2's corridor (kh2_corridors.h): its shapes left out.
 bool corridor_drawn = false;
 // The draw is a Days enemy standing in for a KH2 enemy, whose model was drawn in its place (runtime/kh2_enemies): its
@@ -2646,6 +2651,27 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
         khdays_stall_part_add(KHDAYS_STALL_MODEL, began_at);
     }
     active = it != models.end() ? it->second.get() : nullptr;
+    drawn_by_half = false;
+    if (active != nullptr && active->room && !khdays_display_dual_3d()) {
+        const std::string world(file, std::strcspn(file, "@"));
+        if (!active->meshes.empty()) {
+            room_halves.whole(world, key, khdays_link_frame());
+        } else if (active->kept_lists.empty()) {
+            const std::string *whole =
+                room_halves.half(world, key, khdays_link_frame(), khdays_situation_event_now() != 0);
+            const auto found = whole != nullptr ? models.find(*whole) : models.end();
+            if (found != models.end() && found->second != nullptr && !found->second->node_rest_inverse.empty()) {
+                static std::set<std::string> told;
+                if (told.size() < 64 && told.insert(key).second)
+                    khdays_log("models: %s shown alone by the scene: %s drawn in its place", active->name.c_str(),
+                               found->second->name.c_str());
+                active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count());
+                half_rest_inverse = active->node_rest_inverse.empty() ? kIdentity : active->node_rest_inverse[0];
+                active = found->second.get();
+                drawn_by_half = true;
+            }
+        }
+    }
     if (active != nullptr) { /* braces: 1222k crashed on the title (the lines below ran for a model with no mod) */
         active->drawn_vblank = std::max<u32>(1U, khdays_events_vblank_count()); // 0 is "never drawn": not evicted
         active->warm_from = 0; // player_ahead's model drawn: evicted as any other from now on
@@ -2959,8 +2985,6 @@ int matrices_only(const void *list, unsigned int size)
 }
 } // namespace
 
-extern "C" int khdays_display_dual_3d(void); // runtime/display/display.c: dual_ds_models
-
 static int shape_impl(const void *list, unsigned int size)
 {
     khdays_g3d_set_capture_only(0);
@@ -3033,6 +3057,13 @@ extern "C" void khdays_models_draw_end(void)
     // pictures between lists (g3d_interp.c), not among the loose ones, whose
     // number moves with every effect's
     if (active != nullptr && shapes > 0) {
+        if (drawn_by_half) { // the other model's nodes are not the whole's: all of them where its first one stands
+            const Mat root = mul(node_matrix[0], half_rest_inverse);
+            for (std::size_t g = 0; g < node_matrix.size(); ++g) {
+                node_matrix[g] = mul(root, inverse(active->node_rest_inverse[g]));
+                node_sent[g] = 1;
+            }
+        }
         draw(*active);
     } else if (active != nullptr) {
         // a draw it claimed that sent no shape lists: the game's own is hidden, so nothing of it shows (the
@@ -3053,6 +3084,7 @@ extern "C" void khdays_models_draw_end(void)
         lit = false;
     }
     active = nullptr;
+    drawn_by_half = false;
     corridor_drawn = false;
     kh2_enemy_drawn = false;
     room_hidden = false;

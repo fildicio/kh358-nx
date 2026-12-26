@@ -1218,7 +1218,8 @@ static Load loads[LOADS];
 static unsigned load_order;
 static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER, ld_done = PTHREAD_COND_INITIALIZER;
-static pthread_t ld_thread;
+static pthread_t ld_thread, ld_second; /* the second reads asks only: a file's names are the first's to walk */
+static int ld_have_second; /* ld_lock */
 static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
 /* hd_ahead: a loaded file's names, walked by the worker between a list's own asks. What the mods' folder for the file
  * holds is looked at, not every texture with every palette: 1221zc asked for thousands of names no mod has, some
@@ -1364,9 +1365,9 @@ static void load_read(Load *l)
 
 static void *loads_main(void *arg)
 {
-    (void)arg;
+    const int first = arg == NULL;
 #ifdef KHDAYS_SWITCH
-    khdays_switch_sys_pin_spare(2, "the textures' first load"); /* core 3 when the process has it */
+    khdays_switch_sys_pin_spare(2, first ? "the textures' first load" : "the textures' second reader"); /* core 3 when the process has it */
 #endif
     pthread_mutex_lock(&ld_lock);
     while (ld_state == 1) {
@@ -1376,8 +1377,8 @@ static void *loads_main(void *arg)
                 next = &loads[k];
             }
         }
-        if (next == NULL && ahead_first != NULL) {
-            Ahead *a = ahead_first; /* only this thread takes it off; others add behind it */
+        if (next == NULL && first && ahead_first != NULL) {
+            Ahead *a = ahead_first; /* only the first worker takes it off; others add behind it */
             int more;
             pthread_mutex_unlock(&ld_lock);
             more = ahead_step(a);
@@ -1402,16 +1403,34 @@ static void *loads_main(void *arg)
     return NULL;
 }
 
+/* Whether a texture is being read or waits to be (the ROM's preload leaves the card to it: rom.cpp). */
+int khdays_textures_loading(void)
+{
+    int is;
+    pthread_mutex_lock(&ld_lock);
+    is = ld_state == 1 && ahead_first != NULL;
+    for (int k = 0; k < LOADS && ld_state == 1 && !is; ++k) {
+        is = loads[k].state == LOAD_QUEUED || loads[k].state == LOAD_READING;
+    }
+    pthread_mutex_unlock(&ld_lock);
+    return is;
+}
+
 static void loads_stop(void)
 {
-    int joined;
+    int joined, second;
     pthread_mutex_lock(&ld_lock);
     joined = ld_state == 1;
+    second = ld_have_second;
+    ld_have_second = 0;
     ld_state = -1;
     pthread_cond_broadcast(&ld_cond);
     pthread_mutex_unlock(&ld_lock);
     if (joined) {
         pthread_join(ld_thread, NULL);
+    }
+    if (second) {
+        pthread_join(ld_second, NULL);
     }
     while (ahead_first != NULL) { /* the worker is gone */
         Ahead *a = ahead_first;
@@ -1432,6 +1451,8 @@ static void loads_start(void) /* ld_lock held */
     ld_state = 1;
     if (pthread_create(&ld_thread, &attr, loads_main, NULL) != 0) {
         ld_state = -1;
+    } else { /* without it the first reads them all */
+        ld_have_second = pthread_create(&ld_second, &attr, loads_main, &ld_second) == 0;
     }
     pthread_attr_destroy(&attr);
 }
@@ -1451,7 +1472,7 @@ static void ahead_add(Ahead *a, int whole)
         ahead_first = a;
     }
     ahead_last = a;
-    pthread_cond_signal(&ld_cond);
+    pthread_cond_broadcast(&ld_cond); /* the first worker's, whichever wakes */
     pthread_mutex_unlock(&ld_lock);
 }
 
@@ -1555,6 +1576,10 @@ static int load_ask(const char *name, u32 param, int *id)
 #else
 static void loads_stop(void) {}
 static void loads_finish(void) {}
+int khdays_textures_loading(void)
+{
+    return 0;
+}
 void khdays_textures_ahead_file(const char *file)
 {
     (void)file;

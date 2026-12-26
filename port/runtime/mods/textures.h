@@ -27,6 +27,7 @@ void khdays_textures_screen_unseen(int unseen);
  * every mod's texture named "<texture>@<palette>" is read on the same worker, after what a list waits for. */
 void khdays_textures_ahead(const char *textures, const char *palettes);
 void khdays_textures_ahead_file(const char *file); /* the same, the file's names listed by the worker */
+int khdays_textures_loading(void); /* one of either is being read or waits to be */
 
 /* The frame package's copy of the shown list: each polygon's `replacement`,
  * the texture drawn instead, or -1. */

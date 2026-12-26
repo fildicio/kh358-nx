@@ -573,6 +573,8 @@ static void give_vfs_the_mods()
 #ifdef KHDAYS_SWITCH
 extern "C" int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
+extern "C" int khdays_textures_loading(void); /* runtime/mods/textures.c */
+extern "C" void log_present(const char *format, ...); /* host/switch/present_deko3d.cpp */
 
 namespace {
 
@@ -657,10 +659,23 @@ void preload_files(std::vector<std::string> paths)
      * they wait on the SD, not the CPU). 22 Dec: 1876 files, 248 MB in 30-55 s one at a time -- mostly each file's
      * open (a few ms of the SD's own time each), which the others' overlap; the game's own loads before the end
      * read the SD (the World Map's first opening held 1.4 s) */
+    /* A room's HD textures have the card to themselves: the first room entered 15 to 20 s after the start, this preload
+     * (some 30 s) still running, waited 2147 and 2928 ms for them, 249 to 894 ms once it was over (26 Dec's log). Each
+     * reader steps aside 15 s in all at most; what is not kept yet the game reads off the SD as before */
+    std::atomic<unsigned> stepped{0};
+    const auto step_aside = [&stepped](unsigned &left) {
+        while (left > 0 && khdays_textures_loading() != 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            --left;
+            ++stepped;
+        }
+    };
     const auto reader = [&](bool pin) {
+        unsigned left = 15000 / 5;
         if (pin)
             khdays_switch_sys_pin_spare(2, "the ROM's preload");
         for (;;) {
+            step_aside(left);
             const u32 id = next.fetch_add(1);
             if (id >= preload_count || no_memory.load())
                 return;
@@ -678,6 +693,7 @@ void preload_files(std::vector<std::string> paths)
         if (in != nullptr) {
             std::setvbuf(in, nullptr, _IONBF, 0); // read straight into `bytes` (the 1 MB reads below)
             while (got < size) {
+                step_aside(left);
                 const std::size_t n = std::fread(bytes + got, 1, std::min<std::size_t>(size - got, 1u << 20), in);
                 if (n == 0)
                     break;
@@ -703,6 +719,9 @@ void preload_files(std::vector<std::string> paths)
         for (auto &t : more)
             t.join();
         khdays_log("rom: the preload read by %d threads", readers);
+        log_present("rom: the preload over, %.1f s; its %d readers stepped aside %u ms in all for HD textures",
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(), readers,
+                    stepped.load() * 5u);
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     MEMORYSTATUSEX memory;

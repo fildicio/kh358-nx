@@ -19,7 +19,7 @@
 
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t opened = PTHREAD_COND_INITIALIZER;
-static int is_open, reads, big;
+static int is_open, reads, big, inside, most;
 static pthread_t list_thread, last_reader;
 
 unsigned char *khdays_png_read(const char *path, int *width, int *height, const char **error)
@@ -27,12 +27,15 @@ unsigned char *khdays_png_read(const char *path, int *width, int *height, const 
     struct timespec until;
     pthread_mutex_lock(&gate);
     ++reads;
+    if (++inside > most)
+        most = inside;
     last_reader = pthread_self();
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_sec += 1; /* a list that waits here is caught by the clock, not hung */
     while (!is_open && pthread_cond_timedwait(&opened, &gate, &until) == 0) {
     }
     const int large = big;
+    --inside;
     pthread_mutex_unlock(&gate);
     if (large) {
         *width = 512;
@@ -132,6 +135,13 @@ int main(void)
         CHECK(show() == -1);
     }
     CHECK(now_ms() - dark < 300.0);
+#ifndef TEXTURES_LATE_SABOTAGE
+    usleep(100000); /* both workers at the gate, the third ask waits */
+    pthread_mutex_lock(&gate);
+    CHECK(most == 2 && inside == 2);
+    pthread_mutex_unlock(&gate);
+    CHECK(khdays_textures_loading());
+#endif
     set_gate(1);
     khdays_textures_screen_unseen(0);
     CHECK(show() >= 0);
@@ -178,6 +188,9 @@ int main(void)
         for (int k = 0; k < 400 && reads_now() < before + 4; ++k)
             usleep(5000);
         usleep(50000);
+        for (int k = 0; k < 400 && khdays_textures_loading(); ++k)
+            usleep(5000);
+        CHECK(!khdays_textures_loading()); /* nothing left: the ROM's preload goes on */
         CHECK(reads_now() == before + 4); /* the three and the list's one, "none" never */
         static const char *const ready[3] = {"f1/A", "f2/A", "f3/A"};
         for (int k = 0; k < 3; ++k) {

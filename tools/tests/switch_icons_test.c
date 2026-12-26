@@ -33,7 +33,18 @@ const KhdaysSwitchSettings *khdays_switch_settings(void)
 
 int khdays_settings_game_language(void)
 {
-    return 0;
+    return 4;
+}
+
+/* what the start does before there are threads: the port's words in the game's language, the lists' lock made */
+static int words_language, screens_made;
+void khdays_ui_set_language(int language)
+{
+    words_language = language;
+}
+void khdays_screens_init(void)
+{
+    ++screens_made;
 }
 
 SDL_GamepadType SDL_GetGamepadType(SDL_Gamepad *pad)
@@ -146,6 +157,7 @@ static void test_prompt_bindings(void)
     /* the default: the PC's KH2 preset by position, attack/confirm on the console's A */
     memset(&settings, 0, sizeof(settings));
     khdays_devices_switch_init();
+    CHECK(words_language == 4 && khdays_devices_profile()->language == 4 && screens_made > 0);
     check_icon(BASE, KHDAYS_ACT_A, "switch_button_a");
     check_icon(BASE, KHDAYS_ACT_B, "switch_button_b");
     check_icon(BASE, KHDAYS_ACT_X, "switch_button_x");

@@ -30,6 +30,7 @@
 
 #include "../../gfx/character_shadow.h"
 #include "raster3d_comp_dksh.h"
+#include "marks3d_comp_dksh.h"
 #include "finish3d_comp_dksh.h"
 #include "hd_deko3d.h"
 #include "overlap_switch.h"
@@ -40,6 +41,7 @@
 #include "bench_switch.h"
 #include "dynres.h"
 #include "dksh_check.h"
+#include "marks3d.h"
 #include "raster3d_work.h"
 #include "sequence_switch.h"
 
@@ -166,7 +168,8 @@ static struct {
     DkCmdBuf cmdbuf;
     DkMemBlock code, fixed, images, finished, lists;
     uint32_t lists_bytes;
-    DkShader raster, finish;
+    DkShader raster, finish, marks;
+    int marks_ok; /* seq_marks: marks3d.comp is loaded */
     DkImage color, attr;
     DkFence fence;
     uint32_t vram_version[VRAM_PAGES];
@@ -427,7 +430,8 @@ static int open_nx(void)
     dkCmdBufMakerDefaults(&cmdbuf, nx.device);
     nx.cmdbuf = dkCmdBufCreate(&cmdbuf);
     nx.code = khdays_nx_make_code_block(nx.device,
-                                   raster3d_comp_dksh_size + finish3d_comp_dksh_size + 2 * DK_SHADER_CODE_ALIGNMENT, 2,
+                                   raster3d_comp_dksh_size + finish3d_comp_dksh_size + marks3d_comp_dksh_size +
+                                       3 * DK_SHADER_CODE_ALIGNMENT, 3,
                                    DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     nx.fixed = khdays_nx_make_block(nx.device, FIXED_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     nx.finished = khdays_nx_make_block(nx.device, FINISHED_BYTES + STAMPS * 16u,
@@ -439,6 +443,7 @@ static int open_nx(void)
         !khdays_nx_load_shader(nx.code, finish3d_comp_dksh, finish3d_comp_dksh_size, &nx.finish, &code_at)) {
         return 0;
     }
+    nx.marks_ok = khdays_nx_load_shader(nx.code, marks3d_comp_dksh, marks3d_comp_dksh_size, &nx.marks, &code_at);
     /* the two targets, at the widest picture or the HD one (342 columns, with room): colour and attributes, a
      * word a pixel */
     target_w = MAX_COLUMNS > 344 * largest ? MAX_COLUMNS : 344 * largest;
@@ -717,6 +722,7 @@ static struct {
     uint64_t clip_frames, fresh_tiles, clip_all_tiles; /* hd_3d_clip_tiles' frames, their fresh and all tiles */
     uint64_t clip_timed, clip_ticks;                   /* those collected, their raster3d.comp ticks */
     uint64_t boxes, one_box_groups, faint_polys; /* raster3d.comp's dispatches, their groups were they one; faint_skin's */
+    uint64_t marks_frames, marks; /* seq_marks: the frames marks3d.comp drew the sequences of, and how many */
     uint64_t work_groups, all_groups; /* raster3d.comp's groups dispatched, of the whole target's */
     uint64_t seq_frames, seq_ticks, seq_worst, plain_worst; /* raster3d.comp in frames with HUD sequences / not */
     uint32_t draws;
@@ -909,6 +915,97 @@ static int marks_only(const KhdaysG3dList *list, int first, int32_t hidden)
         }
     }
     return 1;
+}
+
+/* seq_marks (marks3d.h): the frame's HUD sequence polygons, each its parameters and its boxes of tiles in one block of
+ * bytes (copied into the lists' block), and its dispatches */
+#define MARKS_BOXES 256 /* a frame's; past them a polygon's boxes are the one round them all */
+static uint8_t *marks_data;
+static uint32_t marks_room, marks_bytes;
+static struct {
+    uint32_t mark_at, mark_bytes, boxes_at;
+    int first, boxes, barrier; /* its first in marks_work; barrier: over tiles an earlier one drew on */
+} marks[KHDAYS_MARKS_MAX];
+static KhdaysRaster3dWork marks_work[MARKS_BOXES + KHDAYS_MARKS_MAX];
+
+/* Whether all that is left to raster3d.comp (the late polygons, and those from `first` on) is marks3d.comp's to draw */
+static int marks_fit(const KhdaysG3dList *list, int first, int32_t late, const KhdaysSequenceImage *programs)
+{
+    int n = 0;
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        if ((i < first && !(p->flags & late)) || left_out(list, p)) {
+            continue;
+        }
+        if ((p->flags & (KHDAYS_G3D_SEQUENCE | KHDAYS_G3D_EFFECT | KHDAYS_G3D_CLIP)) != KHDAYS_G3D_SEQUENCE ||
+            !khdays_mark_can(p, programs) || ++n > KHDAYS_MARKS_MAX) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Those polygons into marks_data, in the list's order: how many (-1: no memory, raster3d.comp draws them) */
+static int marks_pack(const KhdaysG3dList *list, int first, int32_t late, const KhdaysSequenceImage *programs,
+                      int origin, int scale, int columns, int tiles_x)
+{
+    static KhdaysMark m;
+    static uint8_t drawn[MAX_TILES]; /* the tiles drawn on since the last barrier */
+    const uint32_t groups_x = ((uint32_t)(columns * scale) + 7u) / 8u, groups_y = (H * (uint32_t)scale + 7u) / 8u;
+    const uint32_t atlases = khdays_hd_nx_entries();
+    const int tiles = tiles_x * TILES_Y;
+    int n = 0, boxes = 0;
+    marks_bytes = 0;
+    memset(drawn, 0, sizeof(drawn));
+    for (int i = 0; i < list->npolys; ++i) {
+        const KhdaysG3dPolygon *p = &list->polys[i];
+        KhdaysRaster3dWork work[KHDAYS_WORK_BOXES];
+        if ((i < first && !(p->flags & late)) || left_out(list, p) ||
+            !khdays_mark_pack(&m, count, list, p, programs, origin, scale, columns * scale, H * scale, 0, TILE, tiles_x,
+                              TILES_Y) ||
+            m.atlas >= atlases) { /* its atlas not on the GPU yet: nothing to draw it from */
+            continue;
+        }
+        int k = khdays_raster3d_boxes(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y, work);
+        if (boxes + k > MARKS_BOXES) {
+            work[0] = khdays_raster3d_work(count, tiles_x, TILES_Y, TILE, scale, groups_x, groups_y);
+            k = 1;
+        }
+        const uint32_t bytes = ALIGN(khdays_mark_bytes(&m), 0x100u), need = marks_bytes + bytes + (uint32_t)k * 0x100u;
+        if (need > marks_room) {
+            uint8_t *grown = (uint8_t *)realloc(marks_data, (size_t)need * 2u);
+            if (grown == NULL) {
+                return -1;
+            }
+            marks_data = grown;
+            marks_room = need * 2u;
+        }
+        marks[n].mark_at = marks_bytes;
+        marks[n].mark_bytes = bytes;
+        marks[n].boxes_at = marks_bytes + bytes;
+        marks[n].first = boxes;
+        marks[n].boxes = k;
+        memset(marks_data + marks_bytes, 0, need - marks_bytes);
+        memcpy(marks_data + marks_bytes, &m, khdays_mark_bytes(&m));
+        for (int b = 0; b < k; ++b) {
+            const uint32_t at[4] = {work[b].gx0 * 8u, work[b].gy0 * 8u, 0u, 0u}; /* the box's first pixel */
+            memcpy(marks_data + marks[n].boxes_at + (uint32_t)b * 0x100u, at, sizeof(at));
+            marks_work[boxes++] = work[b];
+        }
+        marks[n].barrier = 0;
+        for (int t = 0; t < tiles; ++t) {
+            marks[n].barrier |= count[t] != 0u && drawn[t];
+        }
+        if (marks[n].barrier) {
+            memset(drawn, 0, sizeof(drawn));
+        }
+        for (int t = 0; t < tiles; ++t) {
+            drawn[t] |= count[t] != 0u;
+        }
+        marks_bytes = need;
+        ++n;
+    }
+    return n;
 }
 
 /* hd_3d_once_skin this frame (ab: lever_turn's bit 0, the shared flip): skinned polygons' second draws skipped too */
@@ -1228,6 +1325,16 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     for (int i = 0; i < list->npolys && !sequences; ++i) {
         sequences = (list->polys[i].flags & KHDAYS_G3D_SEQUENCE) != 0;
     }
+    /* seq_marks: the HUD's sequences by marks3d.comp, all that is left once the native 3D drew the rest */
+    int marked = -1;
+    if (rest && native && !clipped && sequences && nx.marks_ok &&
+        (khdays_switch_settings()->seq_marks == 2 ? (cache_turn & 1u) != 0u : khdays_switch_settings()->seq_marks != 0) &&
+        marks_fit(list, drawn_natively, late_polys > 0 ? late : 0, p->sequence3d_images)) {
+        marked = marks_pack(list, drawn_natively, late_polys > 0 ? late : 0, p->sequence3d_images, origin, scale, columns,
+                            tiles_x);
+    }
+    const int has_sequences = sequences;
+    sequences = sequences && marked < 0; /* raster3d.comp's to read */
     /* seq_3d: each program's picture drawn on the CPU (sequence_switch.c), after the programs; build_tiles
      * keeps a sequence polygon only on the tiles its visible texels reach */
     const uint32_t *seq_pixels[KSI_3D_PROGRAMS] = {0};
@@ -1257,8 +1364,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     const uint32_t groups_y = (H * (uint32_t)scale + 7u) / 8u;
     KhdaysRaster3dWork work[KHDAYS_WORK_BOXES] = {{0u, 0u, groups_x, groups_y}};
     int boxes = 1;
-    uint32_t boxes_at;
-    if (rest) {
+    uint32_t boxes_at, marks_at = 0;
+    if (marked >= 0) {
+        boxes = 0;
+    } else if (rest) {
         entries = build_tiles(list, tiles_x, drawn_natively, late_polys > 0 ? late : 0, clipped);
         if (entries == 0) {
             return 0;
@@ -1296,6 +1405,10 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     }
     boxes_at = ALIGN(lists_bytes, 0x100u); /* raster3d.comp's parameters, a copy a box */
     lists_bytes = boxes_at + (uint32_t)(boxes > 0 ? boxes : 1) * 0x100u;
+    if (marked > 0) {
+        marks_at = lists_bytes;
+        lists_bytes = marks_at + marks_bytes;
+    }
     if (!lists_room(lists_bytes)) {
         return 0;
     }
@@ -1318,6 +1431,9 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
         }
     }
     memcpy(lists + tiles_at, tile_list, entries * 4u);
+    if (marked > 0) {
+        memcpy(lists + marks_at, marks_data, marks_bytes);
+    }
     if (sequences) {
         memcpy(lists + sequences_at, p->sequence3d_images, sequence_bytes);
         uint32_t *words = (uint32_t *)(lists + sequences_at), at = sequence_bytes / 4u;
@@ -1537,7 +1653,35 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
             }
         }
         dkCmdBufReportCounter(nx.cmdbuf, DkCounter_Timestamp, stamps_gpu + 16u);
-        if (rest) {
+        if (marked >= 0) {
+            const DkShader *mark[] = {&nx.marks};
+            if (marked > 0) {
+                dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, mark, 1);
+                dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, &inputs[4], 1);
+                dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
+            }
+            for (int i = 0; i < marked; ++i) {
+                if (marks[i].barrier) { /* it blends over an earlier one's pixels */
+                    dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+                }
+                for (int k = 0; k < marks[i].boxes; ++k) {
+                    const KhdaysRaster3dWork *w = &marks_work[marks[i].first + k];
+                    const DkBufExtents blocks[2] = {
+                        {lists_gpu + marks_at + marks[i].mark_at, marks[i].mark_bytes},
+                        {lists_gpu + marks_at + marks[i].boxes_at + (uint32_t)k * 0x100u, 0x100}};
+                    if (w->gx != 0u && w->gy != 0u) {
+                        dkCmdBufBindUniformBuffers(nx.cmdbuf, DkStage_Compute, 0, blocks, 2);
+                        dkCmdBufDispatchCompute(nx.cmdbuf, w->gx, w->gy, 1);
+                        timing.work_groups += (uint64_t)(w->gx * w->gy);
+                        ++timing.boxes;
+                    }
+                }
+            }
+            ++timing.marks_frames;
+            timing.marks += (uint64_t)marked;
+            timing.all_groups += (uint64_t)(groups_x * groups_y);
+            dkCmdBufBarrier(nx.cmdbuf, DkBarrier_Primitives, DkInvalidateFlags_Image);
+        } else if (rest) {
             dkCmdBufBindShaders(nx.cmdbuf, DkStageFlag_Compute, raster, 1);
             dkCmdBufBindStorageBuffers(nx.cmdbuf, DkStage_Compute, 0, inputs, 7);
             dkCmdBufBindImages(nx.cmdbuf, DkStage_Compute, 0, images, 2);
@@ -1582,7 +1726,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     inflight_tt_side = tt_side;
     inflight_clipped = clipped;
     inflight_rest = rest;
-    inflight_sequences = sequences;
+    inflight_sequences = has_sequences;
     if (after != NULL) {
         if (serial_on()) {
             dkQueueWaitFence(nx.queue, after); /* hd_serial: the GPU's 2D first, the queues not taking turns */
@@ -1889,6 +2033,10 @@ int khdays_raster3d_nx_collect(uint32_t *out)
                     timing.all_groups ? 100.0 * (double)timing.work_groups / (double)timing.all_groups : 0.0,
                     (double)timing.boxes / 300.0,
                     timing.all_groups ? 100.0 * (double)timing.one_box_groups / (double)timing.all_groups : 0.0);
+        log_present("gpu3d: seq_marks %s: marks3d.comp drew them in %llu of those frames, %.1f polygons each",
+                    khdays_switch_settings()->seq_marks == 2 ? "ab" : khdays_switch_settings()->seq_marks ? "on" : "off",
+                    (unsigned long long)timing.marks_frames,
+                    timing.marks_frames ? (double)timing.marks / (double)timing.marks_frames : 0.0);
         log_present("gpu3d: see-through polygons without their empty solid draw: %llu a frame",
                     (unsigned long long)(timing.faint_polys / 300u));
         if (khdays_switch_settings()->hd_3d_once_skin != 0) {

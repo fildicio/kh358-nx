@@ -67,6 +67,49 @@ static void native_triangle(unsigned alpha, unsigned id)
     khdays_g3d_command(0x41, NULL);
 }
 
+/* dual_ds_models: a replaced model's own polygons keep KHDAYS_G3D_CAPTURE_ONLY in the list drawn, in the one before
+ * clipping and in a list finished again from it, a clipped one and one past the DS's RAM too; the game's other polygons
+ * and the mod's never have it. */
+static void capture_only(void)
+{
+    const KhdaysG3dClipVertex v[3] = {at(-5, -5, 10), at(5, -5, 10), at(0, 5, 10)};
+    const uint32_t swap = 0;
+    const int many = 2100; /* past KHDAYS_G3D_DS_POLYS */
+    khdays_g3d_reset();
+    native_triangle(31, 1); /* the room's */
+    khdays_g3d_set_capture_only(1);
+    for (int i = 0; i < many; ++i)
+        native_triangle(31, 2);
+    khdays_g3d_set_capture_only(0);
+    khdays_g3d_mod_polygon(v, 3, BOTH_SIDES, 0, -1, 0, 0);
+    native_triangle(31, 3);
+    khdays_g3d_command(0x50, &swap);
+    khdays_g3d_vblank();
+    const KhdaysG3dList *l = khdays_g3d_shown();
+    KhdaysG3dList again = {0};
+    CHECK(khdays_g3d_finish(l, NULL, &again));
+    const KhdaysG3dList *lists[2] = {l, &again};
+    for (int k = 0; k < 2; ++k) {
+        int marked = 0, wrong = 0, beyond = 0;
+        for (int i = 0; i < lists[k]->npolys; ++i) {
+            const KhdaysG3dPolygon *p = &lists[k]->polys[i];
+            const int ds_body = (p->flags & KHDAYS_G3D_MOD) == 0 && (p->attr >> 24 & 63u) == 2u;
+            const int has = (p->flags & KHDAYS_G3D_CAPTURE_ONLY) != 0;
+            marked += has;
+            beyond += has && (p->flags & KHDAYS_G3D_BEYOND_DS) != 0;
+            wrong += has != ds_body;
+        }
+        CHECK(lists[k]->npolys == many + 3);
+        CHECK(marked == many && wrong == 0 && beyond > 0);
+    }
+    int marked = 0;
+    for (int i = 0; i < l->npre; ++i)
+        marked += (l->pre[i].flags & KHDAYS_G3D_CAPTURE_ONLY) != 0;
+    CHECK(marked == many);
+    khdays_g3d_list_free(&again);
+    khdays_g3d_reset();
+}
+
 static void marker_order(void)
 {
     khdays_g3d_reset();
@@ -851,6 +894,7 @@ int main(void)
     CHECK(khdays_g3d_finish(l, NULL, &replay));
     CHECK(replay.npolys == 1 && replay.polys[0].pltt == 19 && (replay.polys[0].flags & KHDAYS_G3D_SEQUENCE));
     khdays_g3d_list_free(&replay);
+    capture_only();
     marker_order();
     sequence_hud_bounds();
     effect_keys();

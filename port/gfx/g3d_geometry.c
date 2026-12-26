@@ -706,7 +706,10 @@ static void finish_polygon(List *out, int32_t ds[2], const Clip *v, int n, const
         return;
     }
     p = &out->polys[out->npolys++];
-    p->flags = in->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_OVER_2D | KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_REPLACED);
+    /* KHDAYS_G3D_CAPTURE_ONLY too: without it the frame package cannot tell the DS's Roxas from the rest (display.c's
+     * drop_capture_only) and draws him over the HD one all through a memory */
+    p->flags = in->flags & (KHDAYS_G3D_HUD | KHDAYS_G3D_OVER_2D | KHDAYS_G3D_MARKER | KHDAYS_G3D_SHADOW_REPLACED |
+                            KHDAYS_G3D_CAPTURE_ONLY);
     p->replacement = in->replacement;
     p->shadow = 0; /* a game's polygon is no shadow's caster or receiver */
     /* the DS keeps a polygon while its RAM has room for it, and drops the rest */

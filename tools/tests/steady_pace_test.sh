@@ -26,6 +26,8 @@ static u16 khdays_host_buttons(void) { return half >= press_at && half < let_go_
 static void khdays_host_movement(int *x, int *y) { *x = *y = 0; }
 static void khdays_runtime_wait_or(int (*stop)(void)) { if (!stop()) ++half; }
 static unsigned VBlank_GetCount(void) { return (unsigned)half / 2u; }
+static int ready; /* another of the game's threads waits for its turn */
+int khdays_thread_waits_turn(void) { return ready; }
 static void OS_WaitVBlankIntr(void) { half = (half / 2 + 1) * 2; }
 #include "pace_part.inc"
 /* the longest and shortest frame, in VBlanks, of 40 with a press at half VBlank `at`, let go `held` later */
@@ -62,6 +64,13 @@ int main(void)
                 if (steady) { long_on += most > 2; uneven_on += most != 2 || least != 2; } else long_off += most > 2;
             }
     printf("presses 232: a 50 ms frame after %d with steady_pace on, %d off\n", long_on, long_off);
+    /* a thread that is ready gets its turn: the pace hands the wait to the game's own sleep at once */
+    half = 0; steady = 0; press_at = let_go_at = 1000; ready = 1;
+    const int gave = khdays_press_pace_wait(VBlank_GetCount, 2) == 0 && half == 0;
+    ready = 0;
+    const int kept = khdays_press_pace_wait(VBlank_GetCount, 2) != 0;
+    printf("a ready thread: %s\n", gave && kept ? "given its turn" : "FAIL");
+    if (!gave || !kept) return 1;
     return !(long_on == 0 && uneven_on == 0 && long_off > 0);
 }
 C

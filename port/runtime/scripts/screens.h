@@ -54,6 +54,17 @@ void khdays_screens_forget_owner(int owner);
 void khdays_screens_add_entry(int owner, int handle, char *const labels[6]);
 int khdays_screens_entry_count(void);
 
+/* The port's own title entry (menus/language_menu.c), among the mods': its screens are shown with this owner, and
+ * their answers and the entry's go to `answered` at the press, on the game's thread, not to khdays_screens_take.
+ * `layout`: the prompt's layout file when it is the only entry, "" for the plain look. */
+#define KHDAYS_SCREENS_PORT_MENU (-2)
+void khdays_screens_port_menu(char *const labels[6], const char *layout,
+                              void (*answered)(const KhdaysScreenAnswer *answer));
+/* The screen that shows closed without an answer if it is `owner`'s. */
+void khdays_screens_close_owner(int owner);
+/* Before there are two threads: the lock made. */
+void khdays_screens_init(void);
+
 /* The game's thread, at Pad_Sample (input.c): the buttons the game gets; `title_idle` whether the
  * title's menu waits for the player (its prompt shows then). */
 uint16_t khdays_screens_buttons(uint16_t buttons, int title_idle, int language);
@@ -67,6 +78,8 @@ void khdays_screens_unlock(void);
 const KhdaysScreen *khdays_screens_current(void); /* under the lock */
 /* The prompt's label (UTF-8) while the title's prompt shows, else NULL (under the lock). */
 const char *khdays_screens_prompt(void);
+/* The prompt's layout file: NULL the HD theater's list, "" none, the plain look (under the lock). */
+const char *khdays_screens_prompt_layout(void);
 /* The game's language as the game's thread last gave it (1-5; under the lock). */
 int khdays_screens_language(void);
 

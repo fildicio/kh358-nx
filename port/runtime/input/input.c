@@ -16,6 +16,11 @@
 #include "../movies/movie_hd.h"
 #include "../menus/newgame.h"
 #include "../menus/mission_start.h"
+#ifdef KHDAYS_SWITCH
+#include "../menus/language_menu.h"
+#include "../scripts/game_link.h"
+#include "../scripts/screens.h"
+#endif
 #include "../menus/retry.h"
 #include "../menus/savelist.h"
 #include "../plugins/plugins.h"
@@ -621,6 +626,9 @@ void khdays_input_pad_sample(void)
     latched = khdays_charselect_buttons(latched);    /* the port's character select takes the directions */
     latched = khdays_camp_buttons(latched);          /* the port's Preferences page joins the game's tabs */
     latched = khdays_retry_buttons(latched);         /* the pause's Retry line in Mission Mode takes the directions */
+#ifdef KHDAYS_SWITCH
+    khdays_language_menu_frame(khdays_link_title_idle()); /* the title's language list */
+#endif
     latched = khdays_scripts_buttons(latched);       /* a mod's screen, the title's mods' prompt */
     latched = khdays_mission_start_buttons(latched); /* a mod's mission.start presses the camp's own way */
     latched = (u16)khdays_plugins_buttons(latched);  /* the native plugins read them, and may hide some */
@@ -677,6 +685,11 @@ u16 khdays_input_script_buttons(void)
 int khdays_input_touch(int *x, int *y)
 {
     ++khdays_input_touch_asks;
+#ifdef KHDAYS_SWITCH
+    if (khdays_screens_shown() != 0) {
+        return 0; /* the title behind a list or a page of the port's gets no taps */
+    }
+#endif
     if (khdays_movie_hd_running()) {
         ++khdays_input_touch_movie;
         return 0; /* the player's input is not the game's while an HD video plays (or is about to) */

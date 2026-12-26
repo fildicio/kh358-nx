@@ -24,6 +24,7 @@ static struct {
     SDL_Texture *art;
     float rows[2]; /* the first row's top, the rows apart */
     int rows_shown;
+    int over;             /* `over`: drawn over the game's picture, not on black */
     int ok;               /* the layout read */
     char path[1024];      /* the layout's file tried */
     SDL_Texture *picture; /* a page's */
@@ -41,6 +42,7 @@ static void forget_layout(void)
     khdays_layout_forget(&s.layout);
     s.ok = 0;
     s.rows_shown = 0;
+    s.over = 0;
 }
 
 static void forget_picture(void)
@@ -91,6 +93,8 @@ static int load_layout(SDL_Renderer *renderer, const char *path)
             s.rows[0] = a;
             s.rows[1] = b;
             s.rows_shown = n > 0 ? n : 1;
+        } else if (strncmp(line, "over", 4) == 0 && (unsigned char)line[4] <= ' ') {
+            s.over = 1;
         } else if (SDL_sscanf(line, "art %255s", file) == 1) {
             char full[1300];
             int w, h;
@@ -107,7 +111,8 @@ static int load_layout(SDL_Renderer *renderer, const char *path)
     return 1;
 }
 
-/* The layout for a screen: the mod's, else the HD theater's list; read again when it changes. */
+/* The layout for a screen: the mod's ("" none: the plain look), else the HD theater's list; read again when it
+ * changes. */
 static void choose_layout(SDL_Renderer *renderer, const char *mods_layout, int language)
 {
     static const char *const codes[] = {"", "en", "fr", "de", "it", "es"};
@@ -249,7 +254,11 @@ static void draw_picture(SDL_Renderer *renderer, const KhdaysLayoutFrame *fr, co
 static void draw_layout_screen(SDL_Renderer *renderer, const KhdaysScreen *scr)
 {
     KhdaysLayoutFrame fr;
-    khdays_layout_begin(renderer, &fr);
+    if (s.over) {
+        khdays_layout_begin_over(renderer, &fr);
+    } else {
+        khdays_layout_begin(renderer, &fr);
+    }
     if (s.art != NULL) {
         const SDL_FRect all = khdays_layout_to_window(&fr, 0, 0, KHDAYS_LAYOUT_W, KHDAYS_LAYOUT_H);
         SDL_RenderTexture(renderer, s.art, NULL, &all);
@@ -417,7 +426,8 @@ int khdays_mod_screen_draw(SDL_Renderer *renderer)
         khdays_screens_unlock();
         return 0;
     }
-    choose_layout(renderer, scr->kind != KHDAYS_SCREEN_NONE ? scr->layout : NULL, khdays_screens_language());
+    choose_layout(renderer, scr->kind != KHDAYS_SCREEN_NONE ? scr->layout : khdays_screens_prompt_layout(),
+                  khdays_screens_language());
     if (scr->kind != KHDAYS_SCREEN_NONE) {
         if (s.ok) {
             draw_layout_screen(renderer, scr);

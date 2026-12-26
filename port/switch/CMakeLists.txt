@@ -453,6 +453,7 @@ add_executable(khdays_nro
     ../runtime/core/thread_reap.c
     ../runtime/core/language.c
     ../runtime/menus/newgame.c
+    ../runtime/menus/language_menu.c
     ../runtime/menus/saveslots.c
     ../runtime/core/sha1.c
     ../runtime/menus/autosave.c

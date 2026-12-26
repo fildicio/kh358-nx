@@ -29,6 +29,9 @@ static int answer_count, answer_room, answer_next;
 static char *prompt;           /* the title's prompt's label while it shows ("" for several entries) */
 static uint16_t held;          /* the buttons held at the last Pad_Sample */
 static uint16_t blocked;       /* buttons the game does not get until let go (they answered a screen) */
+static const char *prompt_layout; /* its layout (khdays_screens_prompt_layout) */
+static char *port_layout;
+static void (*port_answered)(const KhdaysScreenAnswer *answer);
 static int shown_language = 1; /* the game's, for the window's thread */
 
 static char *copy(const char *s)
@@ -44,11 +47,16 @@ static char *copy(const char *s)
     return out;
 }
 
-void khdays_screens_lock(void)
+void khdays_screens_init(void)
 {
     if (lock == NULL) {
         lock = SDL_CreateMutex();
     }
+}
+
+void khdays_screens_lock(void)
+{
+    khdays_screens_init();
     SDL_LockMutex(lock);
 }
 
@@ -109,6 +117,16 @@ void khdays_screens_close(int handle)
     khdays_screens_unlock();
 }
 
+void khdays_screens_close_owner(int owner)
+{
+    if (shown.kind == KHDAYS_SCREEN_NONE || shown_owner != owner) {
+        return; /* (only this thread changes them) */
+    }
+    khdays_screens_lock();
+    clear_screen();
+    khdays_screens_unlock();
+}
+
 int khdays_screens_shown(void)
 {
     return shown.kind != KHDAYS_SCREEN_NONE ? shown_handle : 0;
@@ -163,6 +181,17 @@ void khdays_screens_add_entry(int owner, int handle, char *const labels[LANGUAGE
     khdays_screens_unlock();
 }
 
+void khdays_screens_port_menu(char *const labels[LANGUAGES], const char *layout,
+                              void (*answered)(const KhdaysScreenAnswer *answer))
+{
+    khdays_screens_lock();
+    free(port_layout);
+    port_layout = copy(layout);
+    port_answered = answered;
+    khdays_screens_unlock();
+    khdays_screens_add_entry(KHDAYS_SCREENS_PORT_MENU, 0, labels);
+}
+
 int khdays_screens_entry_count(void)
 {
     return entry_count;
@@ -183,6 +212,13 @@ static const char *label_of(const Entry *e, int language)
 
 static void answer(int kind, int owner, int handle, int index)
 {
+    if (owner == KHDAYS_SCREENS_PORT_MENU) {
+        const KhdaysScreenAnswer a = {kind, owner, handle, index};
+        if (port_answered != NULL) {
+            port_answered(&a);
+        }
+        return;
+    }
     if (answer_count == answer_room) {
         const int room = answer_room ? answer_room * 2 : 8;
         KhdaysScreenAnswer *grown = realloc(answers, (size_t)room * sizeof(*grown));
@@ -287,8 +323,13 @@ uint16_t khdays_screens_buttons(uint16_t buttons, int title_idle, int language)
     khdays_screens_lock();
     free(prompt);
     prompt = now;
+    prompt_layout = entry_count == 1 && entries[0].owner == KHDAYS_SCREENS_PORT_MENU ? port_layout : NULL;
     shown_language = language;
     khdays_screens_unlock();
+    if (shown.kind != KHDAYS_SCREEN_NONE) { /* just opened: an A pressed with the Y is not the title's */
+        blocked |= buttons;
+        return 0;
+    }
     return (uint16_t)(buttons & ~blocked);
 }
 
@@ -300,6 +341,11 @@ const KhdaysScreen *khdays_screens_current(void)
 int khdays_screens_language(void)
 {
     return shown_language;
+}
+
+const char *khdays_screens_prompt_layout(void)
+{
+    return prompt_layout;
 }
 
 const char *khdays_screens_prompt(void)

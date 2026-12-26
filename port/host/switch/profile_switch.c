@@ -2,12 +2,14 @@
  * Copyright (c) 2026 fildicio and contributors */
 /* The settings the game reads from the player's side (host.h): on the PC they are profile.c's
  * file, written by the settings menu. The Switch has no settings menu yet, so the language is
- * read the same way the PC reads it without a file: KHDAYS_LANGUAGE if it is set, else the
- * system's, else English. The multiplayer's server and nickname are empty (its session is off,
- * net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
+ * the one chosen on the title (runtime/menus/language_menu.c), KHDAYS_LANGUAGE winning over it.
+ * The multiplayer's server and nickname are empty (its session is off, net_stub.c). The port's own settings are this file's other half: settings.ini on the card, the
  * PC's settings menu stood-in for by the file itself (see switch_sys.h). */
 #include "../app/host.h"
 #include "../app/profile.h"
+#include "../app/files.h"
+#include "../screens/ui_text.h"
+#include "../../runtime/menus/language_menu.h"
 #include "switch_sys.h"
 
 #include "dirty2d.h" /* FULL_EVERY: khdays_dirty2d_set_full_every */
@@ -31,33 +33,93 @@ extern volatile int khdays_ui_blocky; /* BLOCKY: ui/elements.c's (its header pul
 
 void khdays_savelist_set_settings(int files, int autosave); /* runtime/menus/savelist.c */
 
-int khdays_settings_game_language(void)
+/* The language chosen on the title (runtime/menus/language_menu.c): a file of its own, one word -- en, fr, de, it, es,
+ * or console -- so that settings.ini, the player's own, is never written. None, or a word not understood: English, as the
+ * game always started here (the console's language was asked for but never recognised). */
+void log_present(const char *format, ...); /* present_deko3d.cpp's queue */
+#define LANGUAGE_FILE "sdmc:/switch/khdays/language.txt"
+static int language_kept = -1;
+
+int khdays_settings_language_kept(void)
+{
+    if (language_kept < 0) {
+        char word[17];
+        const long n = khdays_host_read_file(LANGUAGE_FILE, word, sizeof(word) - 1);
+        int length = 0;
+        while (length < n && word[length] >= 'a' && word[length] <= 'z') {
+            ++length;
+        }
+        word[length] = '\0';
+        language_kept = KHDAYS_LANGUAGE_ENGLISH;
+        if (strcmp(word, "console") == 0) {
+            language_kept = KHDAYS_LANGUAGE_SYSTEM;
+        } else if (length == 2 && khdays_language_from_code(word) != 0) {
+            language_kept = khdays_language_from_code(word);
+        }
+        if (n > 0) {
+            log_present("language: %s says \"%s\": %s", LANGUAGE_FILE, word,
+                        language_kept != 0 ? khdays_language_code(language_kept) : "the console's");
+        }
+    }
+    return language_kept;
+}
+
+int khdays_settings_language_keep(int language)
+{
+    char line[17];
+    const int length = snprintf(line, sizeof(line), "%s\n", language != 0 ? khdays_language_code(language) : "console");
+    if (!khdays_host_write_file_atomic(LANGUAGE_FILE, line, (size_t)length)) {
+        log_present("language: %s could not be written", LANGUAGE_FILE);
+        return 0;
+    }
+    language_kept = language;
+    log_present("language: %s kept for the next start", language != 0 ? khdays_language_code(language) : "the console's");
+    return 1;
+}
+
+int khdays_settings_language_console(void)
 {
     static const struct {
         u64 code;
         int language;
     } codes[] = {
-        {0x0000000000000065ull, 2}, /* fr-FR */
-        {0x0000000000000064ull, 3}, /* de-DE */
-        {0x0000000000000069ull, 4}, /* it-IT */
-        {0x0000000000000073ull, 5}, /* es-ES/es-MX */
+        {0x0000000000007266ull, 2}, /* "fr", fr-FR and fr-CA */
+        {0x0000000000006564ull, 3}, /* "de" */
+        {0x0000000000007469ull, 4}, /* "it" */
+        {0x0000000000007365ull, 5}, /* "es", es-ES and es-419 */
     };
-    static int cached = -1;
-    if (cached < 0) {
-        const char *set = getenv("KHDAYS_LANGUAGE");
-        cached = set != NULL ? atoi(set) : 0;
-        if (cached < 1 || cached > 5) {
-            u64 code = 0;
-            cached = 1; /* English */
-            if (R_SUCCEEDED(appletGetDesiredLanguage(&code))) {
-                for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) {
-                    if ((code & 0xffff) == codes[i].code) {
-                        cached = codes[i].language;
-                        break;
-                    }
+    static int console;
+    if (console == 0) {
+        u64 code = 0;
+        console = 1; /* English */
+        int got = 0;
+        if (R_SUCCEEDED(setInitialize())) { /* the console's own; the applet's is cut to what the package lists */
+            got = R_SUCCEEDED(setGetSystemLanguage(&code));
+            setExit();
+        }
+        if (got || R_SUCCEEDED(appletGetDesiredLanguage(&code))) {
+            for (size_t i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i) {
+                if ((code & 0xffff) == codes[i].code) {
+                    console = codes[i].language;
+                    break;
                 }
             }
         }
+        log_present("language: the console's is %.8s: %s", (const char *)&code, khdays_language_code(console));
+    }
+    return console;
+}
+
+/* The game's, for this whole run (khdays_devices_switch_init asks first, before there are threads): KHDAYS_LANGUAGE,
+ * else the one chosen on the title, else the console's. */
+int khdays_settings_game_language(void)
+{
+    static int cached;
+    if (cached == 0) {
+        const char *set = getenv("KHDAYS_LANGUAGE");
+        const int forced = set != NULL ? atoi(set) : 0;
+        const int kept = khdays_settings_language_kept();
+        cached = forced >= 1 && forced <= 5 ? forced : kept != 0 ? kept : khdays_settings_language_console();
     }
     return cached;
 }

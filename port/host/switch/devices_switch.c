@@ -18,6 +18,8 @@
 #include "../app/devices.h"
 #include "../app/host.h"
 #include "../settings/settings_ui.h"
+#include "../screens/ui_text.h"
+#include "../../runtime/scripts/screens.h"
 #include "switch_sys.h"
 
 #include <stdio.h>
@@ -40,6 +42,8 @@ void khdays_devices_switch_init(void)
     }
     profile.version = 1;
     profile.language = khdays_settings_game_language();
+    khdays_ui_set_language(profile.language); /* the port's own words, the language the game's text has */
+    khdays_screens_init(); /* the list and prompt's lock, before there are two threads */
     profile.video.one_screen = !khdays_switch_settings()->two_screens;
     /* the Switch has no volume settings: everything at full, as sound_output_switch.c plays the game
      * (the menus' cues read these: menu_cue_switch.cpp) */

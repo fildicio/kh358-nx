@@ -22,4 +22,10 @@ camp="$root/port/host/screens/overhaul_camp_screen.c"
 grep -q 'load_ahead(renderer);' "$camp" || fail "the title no longer makes the pages' textures ahead"
 grep -q 'khdays_camp_preloaded() &&' "$camp" || fail "the title would decode the pictures itself"
 [ "$(grep -c 'backend.hurry = 1;' "$s")" -eq 4 ] || fail "a picture wanted now goes up at the slow rate"
+# the white pixel every plain fill reads: the pass's staging is started once, before the backend is made (26 Dec: the language
+# list had no veil and no chosen row, the pass's next picture had taken the pixel's bytes)
+awk '/^void khdays_screens_overlay\(/{p=1} p{print} p&&/^}/{exit}' "$s" > "$out/pass.txt"
+[ "$(grep -c 'r.upload_at = 0;' "$out/pass.txt")" -eq 1 ] || fail "a pass starts its staging more than once"
+[ "$(grep -n 'r.upload_at = 0;' "$out/pass.txt" | cut -d: -f1)" -lt "$(grep -n 'if (!make_backend' "$out/pass.txt" | cut -d: -f1)" ] ||
+    fail "the white pixel's bytes are given to the pass's next picture"
 echo "screens_texels_test.sh: PASS"

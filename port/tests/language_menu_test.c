@@ -71,7 +71,12 @@ int khdays_language_from_code(const char *c)
 
 static int us_card;
 int khdays_rom_language(int l) { return us_card && l != 1 && l != 2 ? 1 : l; }
+void khdays_log(const char *format, ...) { (void)format; }
 static const char *found;
+/* LANGUAGE_MOD: a mod whose folder the kept index does not know (copied since the last start) */
+static char want_layout[1100];
+int khdays_mods_started_count(void) { return 3; }
+const char *khdays_mods_started_path(int i) { return i == 0 ? NULL : i == 1 ? "/nowhere" : getenv("LANGUAGE_MOD"); }
 int khdays_mods_find(const char *relative, char *path, int size)
 {
     CHECK(strcmp(relative, "layouts/language/language.txt") == 0);
@@ -118,6 +123,9 @@ static int SDLCALL window(void *unused)
 
 int main(void)
 {
+    if (getenv("LANGUAGE_MOD") != NULL)
+        snprintf(want_layout, sizeof(want_layout), "%s/layouts/language/language.txt", getenv("LANGUAGE_MOD"));
+
     SDL_Thread *t;
     khdays_screens_init();
     /* what the file says */
@@ -151,13 +159,13 @@ int main(void)
     CHECK(tap(Y) == Y && tap(A) == A && khdays_screens_entry_count() == 0); /* nothing off the title: the buttons are the game's */
     idle = 1; frame(0);
     CHECK(khdays_screens_entry_count() == 1 && strcmp(khdays_screens_prompt(), "Language") == 0);
-    CHECK(strcmp(khdays_screens_prompt_layout(), "") == 0); /* no layout file: plain, never the 40 MB one */
+    CHECK(strcmp(khdays_screens_prompt_layout(), want_layout) == 0); /* no layout file: plain, never the 40 MB one */
     CHECK(tap(A) == A && tap(UP) == UP && tap(DOWN) == DOWN && tap(B) == B && kind() == 0); /* the title's own menu untouched */
     /* the list opens; the game gets nothing */
     CHECK(tap(Y) == 0 && kind() == KHDAYS_SCREEN_LIST && khdays_screens_current()->row_count == 6);
     CHECK(khdays_screens_current()->cursor == 1); /* on English */
     CHECK(strcmp(khdays_screens_current()->rows[0].label, "Same as the console (Italiano)") == 0);
-    CHECK(strcmp(khdays_screens_current()->layout, "") == 0);
+    CHECK(strcmp(khdays_screens_current()->layout, want_layout) == 0);
     CHECK(tap(DOWN) == 0 && tap(UP) == 0 && tap(UP) == 0 && khdays_screens_current()->cursor == 0);
     CHECK(tap(UP) == 0 && khdays_screens_current()->cursor == 5); /* round */
     /* B: nothing kept, and B is not the title's until let go */

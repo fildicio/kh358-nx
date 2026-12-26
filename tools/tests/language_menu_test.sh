@@ -21,4 +21,6 @@ for kind in address,undefined thread; do
   clang $flags -fsanitize=$kind -fno-sanitize-recover=all port/tests/language_menu_test.c port/runtime/menus/language_menu.c \
     port/runtime/scripts/screens.c -L$sdl/lib -Wl,-rpath,$sdl/lib -lSDL3 -o "$out/t"
   echo "$kind:"; "$out/t"
+  mkdir -p "$out/mod/layouts/language"; touch "$out/mod/layouts/language/language.txt"
+  LANGUAGE_MOD="$out/mod" "$out/t" # the kept index does not know the folder
 done

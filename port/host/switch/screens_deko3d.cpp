@@ -932,6 +932,10 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
     r.cmdbuf = &cmdbuf;
     r.framebuffer = &framebuffer;
     r.staging = staging % kArenaSlots;
+    /* before make_backend: its white pixel goes up through this pass's staging, and starting it again after let
+     * the pass's next picture take the same bytes -- every plain fill (a list's veil, its chosen row, the
+     * pause's darkening) then drew that picture's first texel, clear */
+    r.upload_at = 0;
     if (!make_backend()) {
         return;
     }
@@ -967,7 +971,6 @@ void khdays_screens_overlay(dk::Device &device, dk::Queue &queue, dk::CmdBuf &cm
     bind_target();
     r.arena_at = 0;
     r.arena_full = 0;
-    r.upload_at = 0;
     /* the pictures the passes before could not stage, as much of them as this pass's staging takes */
     drain_pending();
 

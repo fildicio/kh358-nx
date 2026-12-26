@@ -4,6 +4,8 @@
 #include "language_menu.h"
 
 #include "../../host/app/host.h"
+#include "../core/session_log.h"
+#include "../mods/list.h"
 #include "../scripts/screens.h"
 
 #include <stdio.h>
@@ -122,6 +124,26 @@ static void answered(const KhdaysScreenAnswer *a)
     }
 }
 
+/* Its layout's file, looked for on the card itself: the mods' index (core/rom.cpp) is the last start's until some
+ * ten minutes in, and does not know a folder copied since. Once, some 20 looks. */
+static void find_layout(void)
+{
+    layout[0] = '\0';
+    if (khdays_mods_find("layouts/language/language.txt", layout, (int)sizeof(layout))) {
+        return;
+    }
+    for (int i = 0; i < khdays_mods_started_count(); ++i) {
+        const char *mod = khdays_mods_started_path(i);
+        FILE *file;
+        const int n = mod != NULL ? snprintf(layout, sizeof(layout), "%s/layouts/language/language.txt", mod) : -1;
+        if (n > 0 && n < (int)sizeof(layout) && (file = fopen(layout, "rb")) != NULL) {
+            fclose(file);
+            return;
+        }
+    }
+    layout[0] = '\0';
+}
+
 void khdays_language_menu_frame(int title_idle)
 {
     static int made;
@@ -135,8 +157,7 @@ void khdays_language_menu_frame(int title_idle)
     made = 1;
     /* its own small layout (tools/hd/language_layout.py), else the screens' plain look: never the HD room list's,
      * whose font alone is 40 MB */
-    if (!khdays_mods_find("layouts/language/language.txt", layout, (int)sizeof(layout))) {
-        layout[0] = '\0';
-    }
+    find_layout();
+    khdays_log("language: the title's list, its layout %s", layout[0] != '\0' ? layout : "not found (the plain look)");
     khdays_screens_port_menu(LABELS, layout, answered);
 }

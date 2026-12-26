@@ -390,6 +390,7 @@ Blocks read_blocks(const assets::ImportedModel &model)
         std::FILE *f = std::fopen((png.substr(0, dot) + ".kbc").c_str(), "rb");
         if (f == nullptr)
             continue;
+        std::setvbuf(f, nullptr, _IONBF, 0); // as read_whole's
         std::vector<std::uint8_t> bytes;
         if (std::fseek(f, 0, SEEK_END) == 0) {
             const long size = std::ftell(f);

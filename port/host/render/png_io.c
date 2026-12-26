@@ -18,8 +18,44 @@
 #endif
 
 #include <SDL3/SDL.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* A PNG from its file read in one go. stb's own reader goes through the stream's buffer, 1 KB on the Switch: a trip to
+ * the card for each. NULL as stbi_load's, `*why` saying it. */
+static uint8_t *load_file(const char *path, int *width, int *height, const char **why)
+{
+    int channels = 0;
+#ifdef _WIN32 /* a UTF-8 path is stb's to open (STBI_WINDOWS_UTF8), and the buffer there is not so small */
+    uint8_t *pixels = stbi_load(path, width, height, &channels, 4);
+    *why = pixels == NULL ? stbi_failure_reason() : NULL;
+    return pixels;
+#else
+    uint8_t *pixels = NULL, *file = NULL;
+    long size = -1;
+    FILE *f = fopen(path, "rb");
+    *why = "can't fopen";
+    if (f == NULL) {
+        return NULL;
+    }
+    setvbuf(f, NULL, _IONBF, 0);
+    if (fseek(f, 0, SEEK_END) == 0 && (size = ftell(f)) > 0 && size <= INT_MAX && fseek(f, 0, SEEK_SET) == 0) {
+        file = (uint8_t *)malloc((size_t)size);
+    }
+    if (file == NULL) {
+        *why = size > 0 && size <= INT_MAX ? "outofmem" : "unknown image type";
+    } else if (fread(file, 1, (size_t)size, f) != (size_t)size) {
+        *why = "the file could not be read";
+    } else if ((pixels = stbi_load_from_memory(file, (int)size, width, height, &channels, 4)) == NULL) {
+        *why = stbi_failure_reason();
+    }
+    fclose(f);
+    free(file);
+    return pixels;
+#endif
+}
 
 typedef struct KeptPng {
     struct KeptPng *next;
@@ -32,10 +68,11 @@ static SDL_SpinLock kept_lock;
 
 void khdays_png_preload(const char *path)
 {
-    int channels = 0, width = 0, height = 0;
+    int width = 0, height = 0;
+    const char *why;
     const size_t length = strlen(path) + 1;
     KeptPng *k;
-    uint8_t *pixels = stbi_load(path, &width, &height, &channels, 4);
+    uint8_t *pixels = load_file(path, &width, &height, &why);
     if (pixels == NULL) {
         return;
     }
@@ -62,7 +99,7 @@ uint8_t *khdays_png_read(const char *path, int *width, int *height, const char *
 }
 static uint8_t *png_read_body(const char *path, int *width, int *height, const char **error)
 {
-    int channels = 0;
+    const char *why = NULL;
     KeptPng *found = NULL;
     SDL_LockSpinlock(&kept_lock);
     for (KeptPng **at = &kept; *at != NULL; at = &(*at)->next) {
@@ -79,9 +116,9 @@ static uint8_t *png_read_body(const char *path, int *width, int *height, const c
         free(found);
         return pixels;
     }
-    uint8_t *pixels = stbi_load(path, width, height, &channels, 4);
+    uint8_t *pixels = load_file(path, width, height, &why);
     if (pixels == NULL && error != NULL) {
-        *error = stbi_failure_reason();
+        *error = why;
     }
     return pixels;
 }

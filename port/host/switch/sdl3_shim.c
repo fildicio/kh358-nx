@@ -296,6 +296,7 @@ void *SDL_LoadFile(const char *path, size_t *size)
     if (file == NULL) {
         return NULL;
     }
+    setvbuf(file, NULL, _IONBF, 0); /* in one read, not 1 KB of the stream's buffer at a time */
     fseek(file, 0, SEEK_END);
     length = ftell(file);
     fseek(file, 0, SEEK_SET);

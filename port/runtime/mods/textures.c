@@ -558,6 +558,9 @@ static uint32_t *kbc_read(const char *path, int *width, int *height, uint32_t *i
     if (f == NULL) {
         return NULL;
     }
+    /* the blocks in one read, straight to their place: through the Switch's 1 KB stream buffer a 61 KB file was sixty
+     * trips to the card, 10 to 20 ms (26 Dec: 894 ms for the 80 of a world's first room) */
+    setvbuf(f, NULL, _IONBF, 0);
     if (fread(head, 1, sizeof(head), f) != sizeof(head)) {
         fclose(f);
         *error = "not a KBC1 file";
@@ -1475,6 +1478,7 @@ void khdays_textures_ahead_file(const char *file)
  * queued beside the worker, and waits for the one being read. */
 static void loads_finish(void)
 {
+    unsigned here = 0, waits = 0;
     pthread_mutex_lock(&ld_lock);
     while (ld_state == 1) {
         Load *next = NULL;
@@ -1487,13 +1491,21 @@ static void loads_finish(void)
         }
         if (next != NULL) {
             load_read(next);
+            ++here;
         } else if (reading) {
             pthread_cond_wait(&ld_done, &ld_lock);
+            ++waits;
         } else {
             break;
         }
     }
     pthread_mutex_unlock(&ld_lock);
+#ifdef KHDAYS_SWITCH
+    if (here + waits > 4u) { /* the time is the "slow 3D list" line's after it */
+        log_present("textures: the screen uncovered with textures still to read: %u read by the game's thread, beside the "
+                    "worker's", here);
+    }
+#endif
 }
 
 /* `name`'s replacement from the worker: 1 with *id its answer (-1: no mod has one), 0 not yet, -1 no worker. */

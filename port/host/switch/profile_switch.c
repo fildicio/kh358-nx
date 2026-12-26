@@ -129,6 +129,11 @@ void khdays_settings_nickname(char *nickname, int size)
     snprintf(nickname, (size_t)size, ""); /* an automatic one (instance.h) */
 }
 
+int khdays_settings_skip_logos(void)
+{
+    return settings.skip_logos;
+}
+
 int khdays_settings_server(char *server, int size)
 {
     (void)server;
@@ -219,6 +224,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* seq_3d: the HUD's 3D sequences (the examine mark) drawn on the CPU, one texel read on the GPU */
     1,   /* seq_tiles: seq_3d's polygons computed only on the tiles their visible texels reach */
     1,   /* seq_marks: the 3D's HUD sequences (the examine mark) by a small shader of their own */
+    0,   /* skip_logos: the logos before the title play, START passes them */
     1,   /* hd_pic_split: the picture's plain tiles by a small shader of their own */
     1,   /* movies: the HD videos in the movies' places (hd_cutscenes' whole point); the ini turns it off */
     0,   /* hd_movie_hw: 0 software (tested); 1 NVDEC on the console's own block (untested on hardware) */
@@ -705,6 +711,7 @@ static const char settings_default_file[] =
     "seq_3d = on            # on: the HUD's 3D sequences (the examine triangle/\"?\") drawn once on the CPU at half resolution, the GPU reads one texel; off: every quad on the GPU (slow)\n"
     "seq_tiles = on         # on: raster3d.comp works only where the examine mark's visible pixels are (its polygon covers nearly the screen); off: its whole polygon\n"
     "seq_marks = on         # on: the marks in the 3D (the Talk/Examine triangle, lock-on, hearts, prizes) drawn by a small fast shader of their own, the same picture; ab: on and off in turn every 300 pictures, timed; off: by the slow general one\n"
+    "skip_logos = off       # off: the three logos before the title play, + or A skips them; on: straight to the title every time\n"
     "hd_pic_split = on      # on: the HD picture's plain tiles drawn by a small fast shader, the rest by the full one; ab: on and off in turn every 300 pictures, timed; off: all by the full one\n"
     "hd_pic_fast = off      # on: the HD picture's walk reads its ground (the 3D's finished texel, the backdrop) only where it needs it, not before the walk (the same picture); ab: on and off in turn every 300 pictures, timed; off: as before\n"
     "pic_fold = off         # on (with hd_pic_split): an animated picture's tiles fold into the split's buckets too -- a tile any piece can reach drawn by the generated shader's own per-tile lists (the same picture: the piece walk it draws unsplit), the piece-free tiles by their class with the flat ground; ab: on and off in turn every 300 pictures, each timed in the pic: line (keep hd_pic_split = on; never ab both); off: an animated picture unsplit, as before\n"
@@ -1119,6 +1126,8 @@ static void read_setting(const char *key, char *value)
         } else {
             read_switch(key, value, &settings.seq_marks);
         }
+    } else if (strcasecmp(key, "skip_logos") == 0) {
+        read_switch(key, value, &settings.skip_logos);
     } else if (strcasecmp(key, "hd_pic_split") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.hd_pic_split = 2;

@@ -18,6 +18,7 @@
 #include "../menus/mission_start.h"
 #ifdef KHDAYS_SWITCH
 #include "../menus/language_menu.h"
+#include "../menus/logo_skip.h"
 #include "../scripts/game_link.h"
 #include "../scripts/screens.h"
 #endif
@@ -628,6 +629,11 @@ void khdays_input_pad_sample(void)
     latched = khdays_retry_buttons(latched);         /* the pause's Retry line in Mission Mode takes the directions */
 #ifdef KHDAYS_SWITCH
     khdays_language_menu_frame(khdays_link_title_idle()); /* the title's language list */
+    {
+        volatile int32_t *counter = NULL;
+        const int logo = khdays_link_title_logo(&counter); /* the logos before it, passed at a press */
+        khdays_logo_skip_frame(logo, counter, latched);
+    }
 #endif
     latched = khdays_scripts_buttons(latched);       /* a mod's screen, the title's mods' prompt */
     latched = khdays_mission_start_buttons(latched); /* a mod's mission.start presses the camp's own way */

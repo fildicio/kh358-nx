@@ -31,6 +31,7 @@ static uint16_t held;          /* the buttons held at the last Pad_Sample */
 static uint16_t blocked;       /* buttons the game does not get until let go (they answered a screen) */
 static const char *prompt_layout; /* its layout (khdays_screens_prompt_layout) */
 static char *port_layout;
+static const char *notice, *notice_layout; /* khdays_screens_notice's */
 static void (*port_answered)(const KhdaysScreenAnswer *answer);
 static int shown_language = 1; /* the game's, for the window's thread */
 
@@ -341,6 +342,24 @@ const KhdaysScreen *khdays_screens_current(void)
 int khdays_screens_language(void)
 {
     return shown_language;
+}
+
+void khdays_screens_notice(const char *text, const char *layout)
+{
+    khdays_screens_lock();
+    notice = text;
+    notice_layout = layout;
+    khdays_screens_unlock();
+}
+
+const char *khdays_screens_notice_text(void)
+{
+    return shown.kind == KHDAYS_SCREEN_NONE && prompt == NULL ? notice : NULL;
+}
+
+const char *khdays_screens_notice_layout(void)
+{
+    return notice_layout;
 }
 
 const char *khdays_screens_prompt_layout(void)

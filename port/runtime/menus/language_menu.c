@@ -144,6 +144,16 @@ static void find_layout(void)
     layout[0] = '\0';
 }
 
+const char *khdays_language_layout(void)
+{
+    static int looked;
+    if (!looked) {
+        looked = 1;
+        find_layout();
+    }
+    return layout;
+}
+
 void khdays_language_menu_frame(int title_idle)
 {
     static int made;
@@ -157,7 +167,7 @@ void khdays_language_menu_frame(int title_idle)
     made = 1;
     /* its own small layout (tools/hd/language_layout.py), else the screens' plain look: never the HD room list's,
      * whose font alone is 40 MB */
-    find_layout();
+    khdays_language_layout();
     khdays_log("language: the title's list, its layout %s", layout[0] != '\0' ? layout : "not found (the plain look)");
     khdays_screens_port_menu(LABELS, layout, answered);
 }

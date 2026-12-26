@@ -16,6 +16,9 @@ extern "C" {
  * menu waits for the player. */
 void khdays_language_menu_frame(int title_idle);
 
+/* Its layout's file, "" without (the plain look): looked for at the first call. */
+const char *khdays_language_layout(void);
+
 /* The host's (host/switch/profile_switch.c). The one kept: 0 the console's, 1..5. */
 int khdays_settings_language_kept(void);
 /* The console's own, 1..5 (English when the game has not got it). */

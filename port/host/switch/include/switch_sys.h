@@ -170,6 +170,7 @@ typedef struct {
     int seq_3d;   /* seq_async: the HUD's 3D sequence programs drawn on the CPU, raster3d reads one texel each */
     int seq_tiles; /* seq_3d: their polygons on raster3d's tiles only where the pictures' visible texels reach */
     int seq_marks; /* the 3D's HUD sequences by marks3d.comp, a small shader of their own (marks3d.h); 2: ab */
+    int skip_logos; /* the three logos before the title: 0 they play, START passes them; 1 never lit (menus/logo_skip.c) */
     int hd_pic_split; /* the HD picture's plain tiles by onescreen_lean.comp, the rest by onescreen.comp; 2: ab */
     int movies;           /* 1: the HD videos play in the movies' places (KHDAYS_HOST_MOVIES_HD); 0: the DS's own */
     int hd_movie_hw;      /* 1: the HD video's picture decodes on NVDEC when the console has it (plan B; software only now) */

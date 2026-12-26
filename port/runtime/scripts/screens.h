@@ -80,6 +80,12 @@ const KhdaysScreen *khdays_screens_current(void); /* under the lock */
 const char *khdays_screens_prompt(void);
 /* The prompt's layout file: NULL the HD theater's list, "" none, the plain look (under the lock). */
 const char *khdays_screens_prompt_layout(void);
+/* The game's thread: a line in the prompt's place, no button of its own (menus/logo_skip.c, at the logos before the
+ * title); NULL none. Both strings stay the caller's and are never freed. */
+void khdays_screens_notice(const char *text, const char *layout);
+/* The window's thread, under the lock: the line, NULL while a screen or the title's prompt shows, and its layout. */
+const char *khdays_screens_notice_text(void);
+const char *khdays_screens_notice_layout(void);
 /* The game's language as the game's thread last gave it (1-5; under the lock). */
 int khdays_screens_language(void);
 

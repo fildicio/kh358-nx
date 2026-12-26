@@ -296,13 +296,16 @@ static void draw_layout_screen(SDL_Renderer *renderer, const KhdaysScreen *scr)
 }
 
 /* The title's prompt in its bottom right corner (the settings key is in its top right): the player's
- * input for Y, the entry's label. */
-static void draw_layout_prompt(SDL_Renderer *renderer, const char *label)
+ * input for Y, the entry's label; `key` 0 the label alone. */
+static void draw_layout_prompt(SDL_Renderer *renderer, const char *label, int key)
 {
     KhdaysLayoutFrame fr;
-    const unsigned short *line = buttons_line(KHDAYS_LAYOUT_GLYPH_Y, label, 0, NULL);
+    const unsigned short *line = key != 0 ? buttons_line((unsigned short)key, label, 0, NULL) : wide(label);
     const KhdaysLayoutText *single = khdays_layout_text(&s.layout, "single");
     const float size = single != NULL ? single->size : 1.0f, right = 1840.0f, y = 990.0f;
+    if (line == NULL) {
+        return;
+    }
     const float width = khdays_layout_line_width(&s.layout, line, size), x = right - width;
     khdays_layout_begin_over(renderer, &fr);
     khdays_layout_fill_rounded(renderer, &fr, x - 30.0f, y - 22.0f, width + 60.0f, 74.0f, 22.0f, BLACK, 0.6f);
@@ -399,13 +402,13 @@ static void draw_plain_screen(SDL_Renderer *renderer, const KhdaysScreen *scr)
     khdays_layout_end(renderer, &fr);
 }
 
-static void draw_plain_prompt(SDL_Renderer *renderer, const char *label)
+static void draw_plain_prompt(SDL_Renderer *renderer, const char *label, int key)
 {
     KhdaysLayoutFrame fr;
     char line[300];
     float width;
     khdays_ui_font_load();
-    SDL_snprintf(line, sizeof(line), "Y  %s", label);
+    SDL_snprintf(line, sizeof(line), "%s%s", key != 0 ? "Y  " : "", label);
     khdays_layout_begin_over(renderer, &fr);
     width = plain_text(renderer, &fr, line, 0, 0, PLAIN_TEXT, 0, 1);
     plain_fill(renderer, &fr, 1840.0f - width - 30.0f, 968.0f, width + 60.0f, PLAIN_TEXT + 36.0f, BLACK, 160);
@@ -418,15 +421,18 @@ static void draw_plain_prompt(SDL_Renderer *renderer, const char *label)
 int khdays_mod_screen_draw(SDL_Renderer *renderer)
 {
     const KhdaysScreen *scr;
-    const char *prompt;
+    const char *prompt, *notice;
     khdays_screens_lock();
     scr = khdays_screens_current();
     prompt = khdays_screens_prompt();
-    if (scr->kind == KHDAYS_SCREEN_NONE && prompt == NULL) {
+    notice = khdays_screens_notice_text();
+    if (scr->kind == KHDAYS_SCREEN_NONE && prompt == NULL && notice == NULL) {
         khdays_screens_unlock();
         return 0;
     }
-    choose_layout(renderer, scr->kind != KHDAYS_SCREEN_NONE ? scr->layout : khdays_screens_prompt_layout(),
+    choose_layout(renderer, scr->kind != KHDAYS_SCREEN_NONE ? scr->layout
+                  : notice != NULL                ? khdays_screens_notice_layout()
+                                                  : khdays_screens_prompt_layout(),
                   khdays_screens_language());
     if (scr->kind != KHDAYS_SCREEN_NONE) {
         if (s.ok) {
@@ -435,11 +441,12 @@ int khdays_mod_screen_draw(SDL_Renderer *renderer)
             draw_plain_screen(renderer, scr);
         }
     } else {
-        const char *label = prompt[0] != '\0' ? prompt : khdays_text(TXT_MODS);
+        const char *label = notice != NULL ? notice : prompt[0] != '\0' ? prompt : khdays_text(TXT_MODS);
+        const int key = notice != NULL ? 0 : KHDAYS_LAYOUT_GLYPH_Y;
         if (s.ok) {
-            draw_layout_prompt(renderer, label);
+            draw_layout_prompt(renderer, label, key);
         } else {
-            draw_plain_prompt(renderer, label);
+            draw_plain_prompt(renderer, label, key);
         }
     }
     khdays_screens_unlock();

@@ -32,6 +32,9 @@ extern int Ov022_ComputeStrengthDamage(KhdaysRef pActor, int nScale);
 extern void Ov002_PauseMissionScene(void);
 extern int GetLanguage(void);
 extern void Ov000_TickMenuLoop(void);
+extern void Ov000_LogoFadeState(void); /* the logos before it */
+extern void Ov000_LogoFadeState2(void);
+extern void Ov000_LogoFadeState3(void);
 extern void GameState_SetField(unsigned int field, unsigned int bits, unsigned int value);
 extern int func_ov022_020ad7b0(KhdaysRef actor);
 extern int Ov022_ComputeChipGauge(KhdaysRef block);
@@ -45,6 +48,7 @@ int khdays_overlay_loaded(int id); /* runtime/core/overlays.c */
 #define OV_BATTLE 22
 #define OV_TITLE 0
 #define OBJECT_UPDATE 0x14u /* an object's update (its next state) */
+#define OBJECT_HEAP 0x20u
 #define OV_FIELD 2
 #define OV_MISSION_CAMP 8
 #define OV_STORY_CAMP 25
@@ -426,6 +430,28 @@ int khdays_link_title_idle(void)
     const unsigned object = rd32(KHDAYS_DS_gSceneCtl); /* the scene's task */
     return khdays_link_scene(NULL) == TITLE_SCENE && khdays_overlay_loaded(OV_TITLE) && khdays_game_ram(object) &&
            khdays_function_lookup(rd32(object + OBJECT_UPDATE)) == (khdays_function_pointer)Ov000_TickMenuLoop;
+}
+
+int khdays_link_title_logo(volatile int32_t **counter)
+{
+    const unsigned object = rd32(KHDAYS_DS_gSceneCtl);
+    khdays_function_pointer update;
+    unsigned heap;
+    int logo;
+    if (khdays_link_scene(NULL) != TITLE_SCENE || !khdays_overlay_loaded(OV_TITLE) || !khdays_game_ram(object)) {
+        return 0;
+    }
+    update = khdays_function_lookup(rd32(object + OBJECT_UPDATE));
+    logo = update == (khdays_function_pointer)Ov000_LogoFadeState    ? 1
+           : update == (khdays_function_pointer)Ov000_LogoFadeState2 ? 2
+           : update == (khdays_function_pointer)Ov000_LogoFadeState3 ? 3
+                                                                     : 0;
+    heap = logo != 0 ? rd32(object + OBJECT_HEAP) : 0u; /* NNSi_FndGetCurrentRootHeap's while it runs */
+    if (heap == 0u || (heap & 3u) != 0u || !khdays_game_ram(heap)) {
+        return 0;
+    }
+    *counter = (volatile int32_t *)KHDAYS_W(heap); /* its first word */
+    return logo;
 }
 
 int khdays_link_game_over(void)

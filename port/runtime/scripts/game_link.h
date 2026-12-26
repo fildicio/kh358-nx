@@ -4,6 +4,7 @@
 #define KHDAYS_SCRIPTS_GAME_LINK_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #define KHDAYS_LINK_ITEMS 0x8d0  /* gGameState->aItemCount's entries */
 #define KHDAYS_LINK_FLAGS 0x4000 /* flags from *gGameState + 0x10 up to aItemCount at +0x810 */
@@ -109,6 +110,8 @@ int khdays_link_language(void);
 
 /* Whether the title's menu waits for the player (its scene object's update Ov000_TickMenuLoop). */
 int khdays_link_title_idle(void);
+/* Which of the three logos before the title shows (1-3) and its frame counter, in the game's memory; else 0. */
+int khdays_link_title_logo(volatile int32_t **counter);
 
 /* Whether the game over (ov027) is up. */
 int khdays_link_game_over(void);

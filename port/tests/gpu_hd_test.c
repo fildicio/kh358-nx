@@ -222,6 +222,27 @@ static void growth_keeps(void)
     forget_all();
 }
 
+/* An id kept for a tile sheet (textures.h KHDAYS_WORD_IDS_KEPT): white while blank, on the card once it has a picture,
+ * though pictures after it were already there. */
+static void kept_id_filled(void)
+{
+    KhdaysTextureReplacement sheet;
+    khdays_gpu_hd_set_most(0);
+    CHECK(khdays_gpu_hd_open(device));
+    const int kept = add(16, 16, 0);
+    sheet = pictures[kept];
+    memset(&pictures[kept], 0, sizeof(pictures[kept]));
+    add(16, 16, 0);
+    CHECK(sync_drawn(NULL, 0));
+    CHECK(check_all("a blank id") == 1);
+    CHECK(sync_drawn(NULL, 0));
+    pictures[kept] = sheet;
+    CHECK(sync_drawn(NULL, 0));
+    CHECK(check_all("the kept id's picture") == 2);
+    khdays_gpu_hd_close();
+    forget_all();
+}
+
 /* Past the most: the 3D's pictures drawn now on the card, the others let go as room is needed. */
 static void come_and_go(void)
 {
@@ -294,6 +315,7 @@ int main(void)
         return 77;
     }
     growth_keeps();
+    kept_id_filled();
     come_and_go();
     table_at_the_most();
     SDL_DestroyGPUDevice(device);

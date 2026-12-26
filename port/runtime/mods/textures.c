@@ -457,6 +457,8 @@ static SRWLOCK by_name_lock = SRWLOCK_INIT;
 
 static void index_entry(int id)
 {
+    if (*entry(id)->name == '\0')
+        return; /* an id kept for a tile sheet, blank yet: name_kept_id puts it in */
     unsigned i = name_hash(entry(id)->name) & (by_name_size - 1);
     while (by_name[i] != 0)
         i = (i + 1) & (by_name_size - 1);
@@ -1596,11 +1598,38 @@ static int add(const char *name, int width, int height, const uint32_t *texels, 
 {
     return add_src(name, width, height, texels, info, changing, NULL, NULL);
 }
+static int low_taken; /* the kept ids given out; under `adding` */
+/* The first ids, kept for the pictures the 2D's words name (textures.h KHDAYS_WORD_IDS): blank entries. */
+static int keep_low_ids(void)
+{
+    for (int id = 0; id < KHDAYS_WORD_IDS_KEPT; ++id) {
+        if (new_entry(id, "") == NULL) {
+            return 0;
+        }
+    }
+    InterlockedExchange(&nreplacements, KHDAYS_WORD_IDS_KEPT);
+    return 1;
+}
+/* Kept id `id` takes `name`, in the names' index too. (The blank name is not freed: another thread may be reading it.) */
+static void name_kept_id(int id, char *name)
+{
+    AcquireSRWLockExclusive(&by_name_lock);
+    InterlockedExchangePointer((void *volatile *)&entry(id)->name, name);
+    if (id < indexed) {
+        index_entry(id);
+    }
+    ReleaseSRWLockExclusive(&by_name_lock);
+}
 static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
                      const TexSource *src, int *taken)
 {
-    const int n = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
-    const int known = find_entry(name, n);
+    const int kept = InterlockedCompareExchange(&nreplacements, 0, 0) != 0 || keep_low_ids();
+    const int count = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
+    const int known = find_entry(name, count);
+    const int low = kept && (info & (KHDAYS_REPLACEMENT_TILES | KHDAYS_REPLACEMENT_BITMAP)) != 0 &&
+                    low_taken < KHDAYS_WORD_IDS_KEPT;
+    const int n = low ? low_taken : count; /* its id */
+    char *own_name = NULL;
     Replacement *e;
 #ifdef KHDAYS_SWITCH
     static int logged;
@@ -1611,14 +1640,16 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
 #endif
     if (known >= 0)
         return entry(known)->texture.rgba != NULL || entry(known)->state == 1 ? known : -1;
-    e = new_entry(n, name);
-    if (e == NULL) {
+    e = low ? entry(n) : kept ? new_entry(n, name) : NULL;
+    if (low) {
+        own_name = _strdup(name);
+    }
+    if (e == NULL || (low && own_name == NULL)) {
         fprintf(stderr, "textures: no memory for %s: it is not drawn\n", name);
         return -1;
     }
     e->texture.width = width;
     e->texture.height = height;
-    e->texture.rgba = texels;
     e->texture.info = info;
     {
         const uint64_t bytes = khdays_replacement_bytes(width, height, info);
@@ -1656,7 +1687,14 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     if (taken != NULL) {
         *taken = 1;
     }
-    InterlockedExchange(&nreplacements, n + 1);
+    /* the texels last: a kept id is already counted, and a reader takes one with none for blank */
+    InterlockedExchangePointer((void *volatile *)&e->texture.rgba, (void *)texels);
+    if (low) {
+        name_kept_id(n, own_name);
+        ++low_taken;
+    } else {
+        InterlockedExchange(&nreplacements, n + 1);
+    }
     return n;
 }
 

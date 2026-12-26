@@ -159,6 +159,11 @@ static int sheet_met(const char *name, const char *file, u32 offset, const Khday
             free(texels); /* not taken: no room for it, or the name had its texels already */
         }
     }
+    if (id >= KHDAYS_WORD_IDS) { /* its word would name another picture */
+        fprintf(stderr, "tiles: %s is picture %d, past the %d a word can name: the game's tiles are drawn\n", name, id,
+                KHDAYS_WORD_IDS);
+        return -1;
+    }
     s->replacement = id;
     fprintf(stderr, "tiles: %s drawn instead from %s (%dx%d, %d times, %s)\n", name, path, width, height, scale,
             indexed ? "the game's palettes" : "its own colours");

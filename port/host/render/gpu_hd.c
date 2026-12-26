@@ -535,6 +535,10 @@ static int sync(SDL_GPUCommandBuffer *cmd, const KhdaysG3dPolygon *polys, int32_
         const uint32_t out = pinned_out;
         pinned_out = 0;
         for (uint32_t id = out > 0 ? 0u : known; id < count; ++id) {
+            if (khdays_textures_replacement((int)id)->width == 0) {
+                ++pinned_out; /* an id kept for a tile sheet (KHDAYS_WORD_IDS_KEPT), none yet: looked at again next time */
+                continue;
+            }
             if (places[id] == NOWHERE && !on_demand(khdays_textures_replacement((int)id)) && !want(id)) {
                 return unwant();
             }

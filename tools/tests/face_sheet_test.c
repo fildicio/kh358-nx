@@ -176,8 +176,21 @@ int main(int argc, char **argv)
         hd += same;
         ++plain;
     }
+    /* asked for again by name, it is the same picture: at once, and once the names' index has been made larger */
+    const uint32_t sheet = KHDAYS_REPLACEMENT_TILES | 4u << 8 | 15u << 16;
+    const int id = khdays_textures_add_info("face/chr/0", SIDE, SIDE, picture, sheet);
+    int again = id >= 0 && khdays_textures_replacement(id)->rgba != picture && id < KHDAYS_WORD_IDS;
+    for (int i = 0; i < 9000; ++i) {
+        const uint8_t white[4] = {255, 255, 255, 255};
+        char name[32];
+        snprintf(name, sizeof(name), "later/%d", i);
+        khdays_textures_add(name, 1, 1, white);
+    }
+    again &= khdays_textures_add_info("face/chr/0", SIDE, SIDE, picture, sheet) == id;
+    if (!again)
+        printf("face_sheet_test: the face is not found again by its name\n");
     printf("face_sheet_test: %d pictures before it, %s first: %d tiles without the name (%d with it), %d with a word "
            "that names the face's picture, %d drawn from it; the letters asked %d times in 3 still frames\n",
            others, map_first ? "the map" : "the letters", plain, named, table, hd, asked);
-    return plain == 0 || hd != plain || table != plain || asked > 1;
+    return !again || plain == 0 || hd != plain || table != plain || asked > 1;
 }

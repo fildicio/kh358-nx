@@ -457,6 +457,8 @@ static SRWLOCK by_name_lock = SRWLOCK_INIT;
 
 static void index_entry(int id)
 {
+    if (*entry(id)->name == '\0')
+        return; /* an id kept for a tile sheet, blank yet: name_kept_id puts it in */
     unsigned i = name_hash(entry(id)->name) & (by_name_size - 1);
     while (by_name[i] != 0)
         i = (i + 1) & (by_name_size - 1);
@@ -1604,6 +1606,16 @@ static int keep_low_ids(void)
     InterlockedExchange(&nreplacements, KHDAYS_WORD_IDS_KEPT);
     return 1;
 }
+/* Kept id `id` takes `name`, in the names' index too. (The blank name is not freed: another thread may be reading it.) */
+static void name_kept_id(int id, char *name)
+{
+    AcquireSRWLockExclusive(&by_name_lock);
+    InterlockedExchangePointer((void *volatile *)&entry(id)->name, name);
+    if (id < indexed) {
+        index_entry(id);
+    }
+    ReleaseSRWLockExclusive(&by_name_lock);
+}
 static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
                      const TexSource *src, int *taken)
 {
@@ -1674,7 +1686,7 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
     /* the texels last: a kept id is already counted, and a reader takes one with none for blank */
     InterlockedExchangePointer((void *volatile *)&e->texture.rgba, (void *)texels);
     if (low) {
-        InterlockedExchangePointer((void *volatile *)&e->name, own_name); /* the blank name stays: one may be reading it */
+        name_kept_id(n, own_name);
         ++low_taken;
     } else {
         InterlockedExchange(&nreplacements, n + 1);

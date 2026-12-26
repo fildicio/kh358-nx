@@ -14,8 +14,8 @@
 #
 # What it makes (all in a temp dir outside the repo): exefs/main (NSO, elf2nso), exefs/main.npdm (npdmtool, from
 # port/switch/nsp/khdays.npdm.json), control/control.nacp (nacptool) + icon, then hacbrewpack -> .nsp.
-# Needs Docker (devkitpro/devkita64: elf2nso, npdmtool, nacptool); it waits until no other container of that image runs,
-# and runs one with --memory 4g. No romfs: the NRO has none either (build-switch.sh passes no --romfsdir).
+# Needs Docker (devkitpro/devkita64: elf2nso, npdmtool, nacptool); it waits up to a minute for other containers of
+# that image to end, then runs one with --memory 1g. No romfs: the NRO has none either (build-switch.sh passes no --romfsdir).
 #
 # Title id 0x0500004b48440000: the 0x05... range is the homebrew/unofficial one (Nintendo's own start at 0x01..),
 # "KHD" in ASCII (4b 48 44) in the middle, low 16 bits zero (an application id ends in 000; the add-on ids sit above it).
@@ -46,10 +46,11 @@ VERSION="$(tr -d '[:space:]' < "${ROOT}/VERSION")"
 ICON="${ROOT}/port/switch/resources/icon.jpg"
 [[ -f "${ICON}" ]] && cp "${ICON}" "${WORK}/icon.jpg"
 
-while [[ -n "$(docker ps --filter "ancestor=${IMAGE}" -q)" ]]; do
+for _ in 1 2; do # a minute at most: another project's builds can go on for hours, and this step is small
+  [[ -n "$(docker ps --filter "ancestor=${IMAGE}" -q)" ]] || break
   echo "[nsp] another ${IMAGE} container is running; waiting"; sleep 30
 done
-docker run --rm --memory 4g -v "${WORK}:/w" -e "T=${TITLE}" -e "A=${AUTHOR}" -e "V=${VERSION}" "${IMAGE}" bash -euc '
+docker run --rm --memory 1g -v "${WORK}:/w" -e "T=${TITLE}" -e "A=${AUTHOR}" -e "V=${VERSION}" "${IMAGE}" bash -euc '
   cd /w
   elf2nso khdays.elf exefs/main
   npdmtool khdays.npdm.json exefs/main.npdm

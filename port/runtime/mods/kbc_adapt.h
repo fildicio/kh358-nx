@@ -11,8 +11,10 @@
  *   index to 0.
  * - A cut-out material's BC3 whose alphas are not all 0 or 255: the base level's alpha blocks rewritten
  *   as 255 where the decoded alpha is >= `least`, else 0 (what model_load.cpp does to a PNG's texels
- *   before their smaller copies), so the cut-out test sees what the RGBA8 path would; the smaller levels
- *   keep their own alphas (the RGBA8 path averages the cut ones there: the same edge, a little softer). */
+ *   before their smaller copies), so the cut-out test sees what the RGBA8 path would; the smaller levels'
+ *   alphas are the averages of the cut ones, as that path's (to a seventh). They kept their own until 28 Dec:
+ *   Twilight Town's clock tower has its walls' picture at 88 of 255 under a cutoff of 32, and its walls went
+ *   see-through as soon as they were far enough for a smaller level. */
 #ifndef KHDAYS_KBC_ADAPT_H
 #define KHDAYS_KBC_ADAPT_H
 
@@ -20,7 +22,7 @@
 
 #define KHDAYS_KBC_TAKE 0       /* the blocks as they are */
 #define KHDAYS_KBC_TO_BC1 1     /* an opaque material's BC3: khdays_kbc_bc3_to_bc1 */
-#define KHDAYS_KBC_CUT_BASE 2   /* a cut-out's soft BC3: khdays_kbc_bc3_cut_base */
+#define KHDAYS_KBC_CUT_BASE 2   /* a cut-out's soft BC3: khdays_kbc_bc3_cut_base, then _cut_smaller */
 #define KHDAYS_KBC_REFUSE (-1)  /* `why` says why; the caller draws the PNG's texels */
 
 /* What take_kbc does with a .kbc (`bc1`: its format is BC1, `binary`: its flag bit 0, every base alpha
@@ -107,6 +109,51 @@ static inline void khdays_kbc_bc3_cut_base(uint32_t *bc3, uint32_t blocks, uint3
         }
         w[0] = 255u | (uint32_t)(bits & 0xFFFFu) << 16;
         w[1] = (uint32_t)(bits >> 16);
+    }
+}
+
+/* The smaller levels of a w x h BC3 picture (khdays_bc_words' layout) whose base is cut: each texel's alpha the
+ * average of the four under it (gfx/mips.c's rule), in sevenths of 255. `plane`: w * h bytes to work in. */
+static inline void khdays_kbc_bc3_cut_smaller(uint32_t *bc3, uint32_t w, uint32_t h, uint8_t *plane)
+{
+    const uint32_t across = (w + 3u) / 4u;
+    for (uint32_t y = 0; y < h; ++y) {
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t *b = bc3 + (y / 4u * across + x / 4u) * 4u;
+            plane[y * w + x] = (uint8_t)khdays_kbc_bc3_alpha(b[0], b[1], (y & 3u) * 4u + (x & 3u));
+        }
+    }
+#ifdef KHDAYS_KBC_SABOTAGE_SMALLER
+    return;
+#endif
+    bc3 += across * ((h + 3u) / 4u) * 4u;
+    while (w > 1u || h > 1u) {
+        const uint32_t nw = w > 1u ? w / 2u : 1u, nh = h > 1u ? h / 2u : 1u;
+        const uint32_t bw = (nw + 3u) / 4u, bh = (nh + 3u) / 4u;
+        /* in place: a texel is written at or before the first of the four it is made of */
+        for (uint32_t y = 0; y < nh; ++y) {
+            const uint32_t y0 = y * 2u < h ? y * 2u : h - 1u, y1 = y0 + 1u < h ? y0 + 1u : y0;
+            for (uint32_t x = 0; x < nw; ++x) {
+                const uint32_t x0 = x * 2u < w ? x * 2u : w - 1u, x1 = x0 + 1u < w ? x0 + 1u : x0;
+                plane[y * nw + x] = (uint8_t)(((uint32_t)plane[y0 * w + x0] + plane[y0 * w + x1] + plane[y1 * w + x0] +
+                                               plane[y1 * w + x1] + 2u) / 4u);
+            }
+        }
+        for (uint32_t b = 0; b < bw * bh; ++b) {
+            uint64_t bits = 0;
+            for (uint32_t k = 0; k < 16u; ++k) {
+                uint32_t x = b % bw * 4u + (k & 3u), y = b / bw * 4u + k / 4u;
+                x = x < nw ? x : nw - 1u;
+                y = y < nh ? y : nh - 1u;
+                /* index i stands for (7 - i) / 7 of 255 */
+                bits |= (uint64_t)(7u - (plane[y * nw + x] * 7u + 127u) / 255u) << (3u * k);
+            }
+            bc3[b * 4u] = 255u | (uint32_t)(bits & 0xFFFFu) << 16;
+            bc3[b * 4u + 1u] = (uint32_t)(bits >> 16);
+        }
+        bc3 += bw * bh * 4u;
+        w = nw;
+        h = nh;
     }
 }
 

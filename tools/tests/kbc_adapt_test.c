@@ -7,17 +7,22 @@
  * - khdays_kbc_bc3_to_bc1: every texel of the BC1 decodes to the BC3's colour, opaque (random blocks and
  *   the c0 > c1, c0 < c1, c0 == c1 edges);
  * - khdays_kbc_bc3_cut_base: every texel's alpha becomes 255 where the BC3's was >= least, else 0, the
- *   colour words untouched (both alpha modes, cutoffs 1..255).
+ *   colour words untouched (both alpha modes, cutoffs 1..255);
+ * - khdays_kbc_bc3_cut_smaller: every smaller level's alpha is the one the RGBA8 path makes (gfx/mips.c over the cut
+ *   texels), to a seventh and its rounding, and exactly 255 or 0 where that is; a wall kept whole is solid at every size.
  *
  *   cc -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I port -o build/kbc_adapt_test \
- *      tools/tests/kbc_adapt_test.c && build/kbc_adapt_test
- * Sabotage (each must FAIL): add -DKHDAYS_KBC_SABOTAGE_SWAP or -DKHDAYS_KBC_SABOTAGE_CUT. */
+ *      tools/tests/kbc_adapt_test.c port/gfx/mips.c && build/kbc_adapt_test   (tools/tests/kbc_adapt_test.sh)
+ * Sabotage (each must FAIL): add -DKHDAYS_KBC_SABOTAGE_SWAP, _CUT or _SMALLER. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 typedef uint32_t uint;
 #include "shaders/bc_decode.hlsli"
 #include "runtime/mods/kbc_adapt.h"
+#include "gfx/mips.h"
 
 static int fails;
 
@@ -111,6 +116,49 @@ int main(void)
                 }
         }
     }
+    static const uint32_t sizes[][2] = {{128, 256}, {64, 64}, {16, 4}, {4, 16}, {1, 8}, {8, 1}, {2, 2}, {1, 1}, {12, 20}, {5, 7}};
+    for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); ++z)
+        for (int kind = 0; kind < 3; ++kind) { /* noise; a wall at 88 all over (its clear texels in a corner); all clear */
+            const uint32_t w = sizes[z][0], h = sizes[z][1], n = khdays_bc_words(w, h, 4u);
+            uint32_t *pic = malloc(n * 4u), *was = malloc(n * 4u);
+            uint8_t *plane = malloc(w * h), *rgba = calloc(w * h, 4), *small = malloc(khdays_mips_words(w, h) * 4u + 4u);
+            for (uint32_t i = 0; i < n; ++i)
+                pic[i] = next();
+            for (uint32_t i = 0; kind != 0 && i < n; i += 4u) { /* the smaller ones too, as their file has them */
+                pic[i] = kind == 1 ? 88u | 88u << 8 : 0u;
+                pic[i + 1u] = 0u;
+            }
+            memcpy(was, pic, n * 4u);
+            khdays_kbc_bc3_cut_base(pic, (w + 3u) / 4u * ((h + 3u) / 4u), 32u);
+            for (uint32_t y = 0; y < h; ++y)
+                for (uint32_t x = 0; x < w; ++x) {
+                    const uint32_t *b = pic + (y / 4u * ((w + 3u) / 4u) + x / 4u) * 4u;
+                    rgba[(y * w + x) * 4u + 3u] = (uint8_t)bc3_alpha(b[0], b[1], x & 3u, y & 3u);
+                }
+            khdays_mips_make(rgba, w, h, small);
+            khdays_kbc_bc3_cut_smaller(pic, w, h, plane);
+            const uint8_t *s = small;
+            const uint32_t *level = pic + (w + 3u) / 4u * ((h + 3u) / 4u) * 4u;
+            uint32_t lw = w, lh = h;
+            while (lw > 1u || lh > 1u) {
+                lw = lw > 1u ? lw / 2u : 1u, lh = lh > 1u ? lh / 2u : 1u;
+                for (uint32_t y = 0; y < lh; ++y)
+                    for (uint32_t x = 0; x < lw; ++x) {
+                        const uint32_t *b = level + (y / 4u * ((lw + 3u) / 4u) + x / 4u) * 4u;
+                        const int got = (int)bc3_alpha(b[0], b[1], x & 3u, y & 3u), want = s[(y * lw + x) * 4u + 3u];
+                        check(abs(got - want) <= 19, "a smaller level's alpha is the RGBA8 path's");
+                        check((want != 255 || got == 255) && (want != 0 || got == 0), "solid stays solid, clear clear");
+                        check(kind != 1 || got == 255, "a wall at 88 is solid at every size");
+                    }
+                s += lw * lh * 4u;
+                level += (lw + 3u) / 4u * ((lh + 3u) / 4u) * 4u;
+            }
+            check(level == pic + n, "every level walked");
+            for (uint32_t i = 0; i < n; ++i)
+                check((i & 2u) == 0u || pic[i] == was[i], "the smaller levels' colours untouched");
+            free(pic), free(was), free(plane), free(rgba), free(small);
+        }
+
     printf("kbc_adapt_test: %d choices, %d BC3 blocks x %u cutoffs: %s (%d failures)\n", choices, N,
            (unsigned)(sizeof(leasts) / sizeof(leasts[0])), fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;

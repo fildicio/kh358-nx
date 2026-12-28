@@ -652,8 +652,16 @@ static uint32_t *kbc_adapt(uint32_t *words, int w, int h, uint32_t *info, uint32
         words = bc1;
         *info = KHDAYS_REPLACEMENT_BC1;
     } else if (choice == KHDAYS_KBC_CUT_BASE) {
-        /* hd_bc_more: the base level's alphas cut at the material's cutoff (kbc_adapt.h) */
+        /* hd_bc_more: the base level's alphas cut at the material's cutoff, the smaller ones' made of it (kbc_adapt.h) */
+        uint8_t *plane = (uint8_t *)malloc((size_t)w * (size_t)h);
+        if (plane == NULL) {
+            free(words);
+            *why = "no memory for the cut";
+            return NULL;
+        }
         khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
+        khdays_kbc_bc3_cut_smaller(words, (uint32_t)w, (uint32_t)h, plane);
+        free(plane);
     }
     return words;
 }

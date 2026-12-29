@@ -563,3 +563,21 @@ int khdays_dirty2d_owed(const KhdaysDirty2dRun *run)
 {
     return run->owed;
 }
+
+uint32_t khdays_dirty2d_settle = 12u; /* profile_switch.c's default: a settings.ini without the line keeps it */
+void khdays_dirty2d_set_settle(uint32_t n)
+{
+    khdays_dirty2d_settle = n < 1u ? 1u : n;
+}
+
+int khdays_dirty2d_idle(KhdaysDirty2dRun *run, int same)
+{
+    run->owed_for = run->owed ? run->owed_for + 1u : 0u;
+    run->still = !same ? 0u : run->still < UINT32_MAX ? run->still + 1u : run->still;
+#ifdef SETTLE_SABOTAGE
+    return 0; /* never repaid at a still picture: the test must fail */
+#else
+    return same && run->owed &&
+           (run->still >= khdays_dirty2d_settle || run->owed_for >= 2u * khdays_dirty2d_settle);
+#endif
+}

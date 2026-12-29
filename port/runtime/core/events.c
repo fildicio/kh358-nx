@@ -1,6 +1,7 @@
 /* Timed hardware events (events.h): VBlank, the alarm timer, the interrupts they raise, and the
  * game's waits, in which time runs forward to the next event. */
 #include "stall_parts.h"
+#include "update_times.h"
 #include "events.h"
 #include "window.h"
 #include "files.h"
@@ -711,6 +712,16 @@ static void late_parts_line(char *line, int size)
     memset(late_runs, 0, sizeof(late_runs));
 }
 
+static KhdaysUpdateTimes update_times; /* the game's thread alone */
+void khdays_updates_begin(void) /* Obj_UpdateAll begins (runtime.c) */
+{
+    khdays_update_times_begin(&update_times, khdays_clock_cycles());
+}
+void khdays_update_ended(uintptr_t fn) /* one object's update returned (diag_stub.c) */
+{
+    khdays_update_times_ended(&update_times, fn, khdays_clock_cycles());
+}
+
 static u64 game_busy_since; /* the cycles the game's thread last left a wait at; 0 while it waits */
 
 /* The late frames of play, one `late:' line each (1500 a run): a frame of the game's (a pad sample to the next) that took 45 to 400 ms where
@@ -761,9 +772,15 @@ static void late_frame(u64 now, u64 ran)
     {
         char parts[176]; /* a log line holds 240 bytes */
         parts[0] = '\0';
-        late_parts_line(late && ms >= 50.0 ? parts : NULL, (int)sizeof(parts));
+        late_parts_line(late ? parts : NULL, (int)sizeof(parts));
         if (parts[0] != '\0') {
             log_present("late: %u's parts, ms (times), one may hold another: %s", game, parts);
+        }
+        extern char _start[]; /* the program's first byte: the addresses as the ELF has them */
+        khdays_update_times_take(&update_times, late ? parts : NULL, (int)sizeof(parts), KHDAYS_CLOCK_HZ,
+                                 KHDAYS_CLOCK_HZ / 1000, (uintptr_t)_start);
+        if (late) {
+            log_present("late: %u's object updates, ms: %s", game, parts);
         }
     }
     frame = game;
@@ -782,6 +799,7 @@ static void wait_for_interrupt(int (*stop)(void))
 #ifdef KHDAYS_SWITCH
     static u64 ran_from; /* log_wait_end, and the waits another thread ended (`stop') too */
     __atomic_store_n(&game_busy_since, 0ull, __ATOMIC_RELEASE);
+    khdays_update_times_wait(&update_times, enter);
     late_frame(enter, ran_from != 0 ? enter - ran_from : 0u);
 #endif
     profile_wait(enter);
@@ -851,6 +869,7 @@ static void wait_for_interrupt(int (*stop)(void))
 #ifdef KHDAYS_SWITCH
             __atomic_store_n(&game_busy_since, log_wait_end, __ATOMIC_RELEASE);
             ran_from = log_wait_end;
+            khdays_update_times_resume(&update_times, ran_from);
 #endif
             khdays_irq_deliver();
             return;
@@ -864,6 +883,7 @@ static void wait_for_interrupt(int (*stop)(void))
             waits_span_close(); /* not `wait:' waiting: the waited above counts only the halts */
 #ifdef KHDAYS_SWITCH
             ran_from = khdays_clock_cycles();
+            khdays_update_times_resume(&update_times, ran_from);
 #endif
             return;
         }

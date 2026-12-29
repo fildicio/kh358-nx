@@ -188,6 +188,10 @@ void khdays_textures_reload_stop(void);         /* joins the worker (the host cl
 int khdays_textures_mend(int id);
 void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long *sync, unsigned long long *waits,
                                   unsigned long long *wait_sum, unsigned long long *wait_max);
+/* hd_reload_ahead: a freed one asked of the worker while the caller reads others; 1: queued now, 0: already
+ * queued or being read, -1: it will not be (not freed, no worker, or its queue is full).
+ * The caller still calls khdays_textures_reload, which waits for the worker when it is on that one. */
+int khdays_textures_reload_ask(int id);
 int khdays_textures_reload(int id);  /* texels in memory now (read again if freed)? 0: lost, it cannot be drawn */
 void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,
                                unsigned long long *reloaded_n, unsigned long long *resident_bytes);

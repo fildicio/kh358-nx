@@ -372,6 +372,9 @@ typedef struct {
     int gpu2d_full_every; /* FULL_EVERY: the kept pixels' owed true whole compose's interval (dirty2d.h's
                              khdays_dirty2d_full_every): one each N composes (8: as today); larger N spikes
                              less often but a wrongly kept pixel may stand that much longer (1..256) */
+    int gpu2d_settle; /* the frames nothing changes in before the kept pixels' owed whole compose at a still picture
+                       * (dirty2d.h khdays_dirty2d_idle); 1: at once, as it was */
+    int hd_reload_ahead; /* the 3D pictures a frame lacks, read again by core 3 too while the render thread reads them */
     int gpu2d_slice;     /* gpu2d_slice (TAIL2D): a whole 2D compose spread over 2 horizontal bands on
                             consecutive frames (the display keeps the last complete picture until the
                             second band lands; inputs changing between them abandon the slice to today's

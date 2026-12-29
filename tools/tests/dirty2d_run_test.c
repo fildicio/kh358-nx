@@ -120,6 +120,10 @@ static void pixel_pass(int x, int y)
     }
 }
 
+/* gpu2d_settle: 80 frames of a cursor blinking every BLINK frames and nothing else (the Moogle shop), then the frames
+ * above; `composes' counts the owed ones at a still picture */
+enum { BLINK = 5 };
+static int blink_scene, idle_composes;
 static int run(int sabotage, int frames, int verbose)
 {
     KhdaysDirty2dRun r;
@@ -141,7 +145,8 @@ static int run(int sabotage, int frames, int verbose)
     }
     for (int f = 0; f < frames; ++f) {
         /* 40 frames busy, then 40 still: of those, the first half the 3D moving, the rest nothing */
-        const int phase = f % 80, still = phase >= 40, only3d = still && phase < 60;
+        const int phase = f % 80, still = blink_scene ? f % BLINK != 0 : phase >= 40,
+                  only3d = !blink_scene && still && phase < 60;
         /* the 2D changes in a rectangle: some dots' first place, some only another place */
         const int x0 = (int)rn(DW / 8) * 8, y0 = (int)rn(DH / 8) * 8, wide = 8 + (int)rn(2) * 8;
         const int x1 = x0 + wide > DW ? DW : x0 + wide;
@@ -166,7 +171,9 @@ static int run(int sabotage, int frames, int verbose)
         }
         /* nothing changed: engine_same skips the compose, unless one is owed (compose2d_deko3d.c's idle) */
         const int idle = still && !only3d;
-        if (idle && (sabotage || !khdays_dirty2d_owed(&r))) {
+        const int due = khdays_dirty2d_idle(&r, idle);
+        idle_composes += due;
+        if (idle && (sabotage || !due)) {
             ++skipped;
         } else {
         const KhdaysDirty2dStep s = {1, 1, 1, 0, N, 0x40u, rn(10) == 0 ? DIRTY2D_HEAD : DIRTY2D_PART,
@@ -229,7 +236,8 @@ static int run(int sabotage, int frames, int verbose)
                sabotage == 1 ? "the first plan" : sabotage == 2 ? "e197940d's plan" : "khdays_dirty2d_step",
                frames, parts, wholes, still3d, skipped, worst, KHDAYS_DIRTY2D_FULL_EVERY);
     }
-    return worst > (int)KHDAYS_DIRTY2D_FULL_EVERY;
+    /* settle 1: as it was; else the still frames it waits more, or twice them where nothing settles */
+    return worst > (int)(KHDAYS_DIRTY2D_FULL_EVERY + (khdays_dirty2d_settle > 1u ? 2u * khdays_dirty2d_settle : 0u));
 }
 
 int main(int argc, char **argv)
@@ -239,7 +247,19 @@ int main(int argc, char **argv)
         printf("%s\n", failed ? "SABOTAGE CAUGHT" : "SABOTAGE MISSED");
         return failed ? 0 : 1;
     }
-    const int failed = run(0, 2000, 1);
+    int failed = 0;
+    int composes[2];
+    for (int k = 0; k < 2; ++k) {
+        khdays_dirty2d_set_settle(k ? 12u : 1u);
+        blink_scene = 0;
+        failed |= run(0, 4000, 1);
+        blink_scene = 1;
+        idle_composes = 0;
+        failed |= run(0, 4000, 1);
+        composes[k] = idle_composes;
+    }
+    printf("a blinking cursor, 4000 frames: %d whole composes at a still picture, %d with gpu2d_settle 12\n", composes[0], composes[1]);
+    failed |= composes[1] * 3 > composes[0];
     printf("%s\n", failed ? "FAIL" : "PASS");
     return failed;
 }

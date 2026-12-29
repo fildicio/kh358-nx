@@ -358,6 +358,10 @@ typedef struct Replacement {
     volatile LONG waiting; /* asked of the reload worker, not yet seen ready by the caller (reloadq's `since`) */
     uint64_t sum; /* a .kbc's: its blocks' hash as they were read (0: none), khdays_textures_mend's */
 } Replacement;
+/* Read without the lock while the reload worker writes it: whoever sees 0 sees the texels stored before it too (the
+ * Switch's processor may otherwise answer the two reads out of order, and a model would go a frame without). */
+#define STATE(e) __atomic_load_n(&(e)->state, __ATOMIC_ACQUIRE)
+#define STATE_SET(e, v) __atomic_store_n(&(e)->state, (v), __ATOMIC_RELEASE)
 #define SRC_PNG 1
 #define SRC_KBC 2       /* a .kbc as it is */
 #define SRC_KBC_ADAPT 3 /* a .kbc through kbc_adapt (take_kbc's choice) */
@@ -720,7 +724,7 @@ static int reload_locked(int id, Replacement *e)
     const char *error;
     uint32_t *words = read_again(e, &error);
     if (words == NULL) {
-        e->state = 2;
+        STATE_SET(e, 2);
         fprintf(stderr, "textures: %s cannot be read again (%s): it is not drawn\n", e->src, error);
 #ifdef KHDAYS_SWITCH
         log_present("textures: %s cannot be read again (%s): it is not drawn", e->src, error);
@@ -730,7 +734,7 @@ static int reload_locked(int id, Replacement *e)
     {
         const uint64_t bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
         InterlockedExchangePointer((void *volatile *)&e->texture.rgba, words);
-        e->state = 0;
+        STATE_SET(e, 0);
         InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
         InterlockedAdd64((volatile LONG64 *)&kept_on_demand, (LONG64)bytes);
         AcquireSRWLockExclusive(&lru_lock);
@@ -804,7 +808,7 @@ static int make_resident(int id, int on_worker)
 {
     Replacement *e = entry(id);
     int ok;
-    if (!e->lockable || e->state == 0) {
+    if (!e->lockable || STATE(e) == 0) {
         return e->texture.rgba != NULL;
     }
     AcquireSRWLockExclusive(&e->lock);
@@ -837,7 +841,7 @@ static int evict_locked(uint32_t id)
     }
     old = (void *)e->texture.rgba;
     InterlockedExchangePointer((void *volatile *)&e->texture.rgba, NULL);
-    e->state = 1;
+    STATE_SET(e, 1);
     free_texels(e, old);
     bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
     InterlockedAdd64((volatile LONG64 *)&kept_total, -(LONG64)bytes);
@@ -896,7 +900,7 @@ void khdays_textures_gpu_has(int id)
 
 int khdays_textures_evicted(int id)
 {
-    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && entry(id)->state == 1;
+    return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && STATE(entry(id)) == 1;
 }
 
 int khdays_textures_reload(int id)
@@ -1024,6 +1028,19 @@ void khdays_textures_reload_stats(unsigned long long *worker, unsigned long long
 }
 #endif
 
+int khdays_textures_reload_ask(int id)
+{
+    if (id < 0 || id >= (int)InterlockedCompareExchange(&nreplacements, 0, 0) || !entry(id)->lockable ||
+        STATE(entry(id)) != 1 || !reload_worker()) {
+        return -1;
+    }
+    const int asked = reload_ask(id);
+    if (asked >= 0) {
+        InterlockedExchange(&entry(id)->waiting, 1); /* seen ready by try_resident: the frames waited stay counted */
+    }
+    return asked;
+}
+
 int khdays_textures_try_resident(int id)
 {
     Replacement *e;
@@ -1031,14 +1048,14 @@ int khdays_textures_try_resident(int id)
         return -1;
     }
     e = entry(id);
-    if (e->lockable && e->state == 1) {
+    if (e->lockable && STATE(e) == 1) {
         if (!reload_worker()) {
             return make_resident(id, 0) ? 1 : -1; /* no worker (the PC, or it did not start): as before */
         }
         if (reload_ask(id) >= 0) {
             InterlockedExchange(&e->waiting, 1);
         }
-        if (e->state == 0) { /* the worker was quick */
+        if (STATE(e) == 0) { /* the worker was quick */
             InterlockedExchange(&e->waiting, 0);
             reload_seen(id);
             return 1;
@@ -1049,7 +1066,7 @@ int khdays_textures_try_resident(int id)
         InterlockedExchange(&e->waiting, 0);
         reload_seen(id);
     }
-    return e->state == 0 && e->texture.rgba != NULL ? 1 : -1;
+    return STATE(e) == 0 && e->texture.rgba != NULL ? 1 : -1;
 }
 
 void khdays_textures_lru_stats(unsigned long long *evicted_n, unsigned long long *evicted_bytes,

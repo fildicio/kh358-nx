@@ -3161,7 +3161,7 @@ int khdays_compose2d_nx_submit(const KhdaysFramePackage *p, unsigned want, unsig
         const uint32_t fail_mask = same_fail_all; /* step 0: every failed test (two_d_same's call below overwrites) */
         /* hd_2d_reuse/hd_2d_dirty kept pixels the picture going still must not keep: composed once more,
          * whole (khdays_dirty2d_owed) */
-        idle[e] = same && khdays_dirty2d_owed(&runs[e]);
+        idle[e] = khdays_dirty2d_idle(&runs[e], same); /* gpu2d_settle: once it has stayed still */
         /* PARTIAL2D step 3: a window change is composed even when the image is "the same": the dots
          * the new window brought in have no compose before (they would show whatever they held) */
         const int skip = same && khdays_switch_settings()->reuse2d && !idle[e] &&

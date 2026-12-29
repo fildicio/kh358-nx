@@ -84,6 +84,8 @@ typedef struct KhdaysDirty2dRun {
     uint32_t part_sig, part_age; /* composes in a row done in part */
     int owed;          /* a compose since the last true whole one kept pixels (reuse's flag, or in part) */
     uint32_t owed_age; /* composes since it began to be owed */
+    uint32_t still;    /* frames in a row with nothing changed (khdays_dirty2d_idle) */
+    uint32_t owed_for; /* frames it has been owed, drawn or not */
 } KhdaysDirty2dRun;
 
 typedef struct KhdaysDirty2dStep {
@@ -116,6 +118,16 @@ static inline int khdays_dirty2d_refresh_due(const KhdaysDirty2dRun *run, int id
 /* Whether the engine's image is owed a true whole compose: then a compose that would be skipped (its
  * inputs the same) runs anyway, as step's idle */
 int khdays_dirty2d_owed(const KhdaysDirty2dRun *run);
+
+/* gpu2d_settle: that owed compose at a still picture runs only once nothing has changed for this many frames in a row.
+ * 1: the first still frame (as it was). A blinking cursor made the Moogle shop's picture "go still" between its every
+ * two changes: a third of its composes were this one, whole (~30 ms each, 28 Dec's log). A picture that never settles
+ * has it at its first still frame once it has been owed for twice as long, so a wrongly kept pixel stays bounded. */
+extern uint32_t khdays_dirty2d_settle;
+void khdays_dirty2d_set_settle(uint32_t n);
+
+/* Asked once a frame, `same` whether nothing of the engine's inputs changed: whether the owed compose runs now. */
+int khdays_dirty2d_idle(KhdaysDirty2dRun *run, int same);
 
 #ifdef __cplusplus
 }

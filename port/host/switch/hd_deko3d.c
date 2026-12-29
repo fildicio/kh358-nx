@@ -17,6 +17,7 @@
 #include "hd_empty.h"
 #include "hd_half.h"
 #include "hd_pack.h"
+#include "reload_ahead.h"
 #include "overlap_switch.h"
 
 #include <switch.h>
@@ -29,6 +30,7 @@
 #include "../../gfx/mips.h"
 #include "switch_sys.h"
 #include "../../runtime/mods/textures.h"
+#include "../../runtime/mods/kept_bytes.h"
 
 DkDevice khdays_present_device(void);                                            /* present_deko3d.cpp's */
 DkMemBlock khdays_nx_make_block(DkDevice device, uint32_t size, uint32_t flags); /* raster3d_deko3d.c's */
@@ -609,9 +611,49 @@ static void recheck(uint32_t entries)
     }
 }
 
+/* hd_reload_ahead (reload_ahead.h) */
+static struct {
+    uint64_t ticks, frame_ticks, most_ticks; /* the render thread's in khdays_textures_reload: all, this frame, the longest */
+    uint64_t frame;
+    unsigned reads, asked;
+} ahead;
+static uint64_t ahead_wanted(void *ctx, uint32_t id, int *freed)
+{
+    const uint32_t entries = *(const uint32_t *)ctx;
+    const KhdaysTextureReplacement *r;
+    if (!is3d[id] || drawn[id] != hd.now || !missing(id, entries)) {
+        return 0u;
+    }
+    r = khdays_textures_replacement((int)id);
+    *freed = khdays_textures_evicted((int)id);
+    return khdays_replacement_bytes(r->width, r->height, r->info);
+}
+static int ahead_ask(void *ctx, uint32_t id)
+{
+    (void)ctx;
+    return khdays_textures_reload_ask((int)id);
+}
+static void reload_now(uint32_t id, uint32_t entries, unsigned nth)
+{
+    const uint64_t from = armGetSystemTick();
+    if (nth % 4u == 0u && khdays_switch_settings()->hd_reload_ahead) {
+        ahead.asked += khdays_reload_ahead(id, entries, ahead_wanted, ahead_ask, &entries);
+    }
+    khdays_textures_reload((int)id);
+    if (ahead.frame != hd.now) {
+        ahead.frame = hd.now;
+        ahead.frame_ticks = 0u;
+    }
+    ahead.frame_ticks += armGetSystemTick() - from;
+    ahead.ticks += armGetSystemTick() - from;
+    ahead.most_ticks = ahead.frame_ticks > ahead.most_ticks ? ahead.frame_ticks : ahead.most_ticks;
+    ++ahead.reads;
+}
+
 static uint64_t place_wanted(uint32_t entries)
 {
     uint64_t left = 0;
+    unsigned nth = 0u;
     for (uint32_t id = 0; id < entries; ++id) {
         if (place_only_drawn && drawn[id] != hd.now) {
             continue;
@@ -621,7 +663,7 @@ static uint64_t place_wanted(uint32_t entries)
             if (is3d[id] && drawn[id] == hd.now && khdays_textures_evicted((int)id)) {
                 /* a model or room on screen: read again now (a few ms each). Left to the worker it was drawn plain
                  * white meanwhile, up to 57 frames (25 Dec: Roxas and a Heartless), a model having no other texture */
-                khdays_textures_reload((int)id);
+                reload_now(id, entries, nth++);
             }
             if (khdays_textures_try_resident((int)id) != 1) {
                 continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 3), or lost: not placed, asked
@@ -1578,6 +1620,13 @@ void khdays_hd_nx_images_log(void)
                     "reloads on core 3 %llu, sync %llu; frames a picture waited for its texels: max %llu, mean %.2f (%llu)",
                     khdays_switch_settings()->hd_tex_ram_mb, (double)resident / 1048576.0, ev_n,
                     (double)ev_bytes / 1048576.0, re_n, on3, sync, wmax, wn ? (double)wsum / (double)wn : 0.0, wn);
+        if (ahead.reads != 0u) {
+            log_present("hd_reload_ahead %s, since the last line: the window's thread read %u freed 3D pictures again in %.1f ms "
+                        "(most in one frame %.1f), %u more asked of core 3",
+                        khdays_switch_settings()->hd_reload_ahead ? "on" : "off", ahead.reads,
+                        (double)armTicksToNs(ahead.ticks) / 1e6, (double)armTicksToNs(ahead.most_ticks) / 1e6, ahead.asked);
+            memset(&ahead, 0, sizeof(ahead));
+        }
     }
     hw.why_none = hw.why_white = hw.why_soft = hw.why_recopy = hw.why_back = hw.why_full = 0u;
     hw.copies = 0u;

@@ -146,4 +146,8 @@ void khdays_check_update(int fn, int next)
     khdays_shop_update_ran(native);
     khdays_field_wipe_update_ran(native);
     khdays_situation_update_ran(native);
+    {
+        extern void khdays_update_ended(uintptr_t fn); /* events.c: a late frame names its longest updates */
+        khdays_update_ended(native);
+    }
 }

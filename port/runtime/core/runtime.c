@@ -88,6 +88,10 @@ static int rom_r9, rom_r9_known;
 
 void khdays_rom_r9_unknown(void)
 {
+#ifdef KHDAYS_SWITCH
+    extern void khdays_updates_begin(void); /* events.c: the `late:' lines' object updates */
+    khdays_updates_begin();
+#endif
     rom_r9_known = 0;
 }
 

@@ -18,6 +18,7 @@
 
 #ifdef KHDAYS_SWITCH
 int khdays_switch_hd_ahead(void); /* profile_switch.c: settings.ini hd_ahead */
+int khdays_models_title_member(const char *file); /* models.cpp: a Heartless's body a mod replaces */
 #endif
 
 #define RAM_KEY 0x02000000u
@@ -328,6 +329,15 @@ int khdays_origin_next_loaded(char *name, int size)
 static void note_loaded(const char *path, u32 file, u32 within, u32 bytes)
 {
     u32 top, size;
+#ifdef KHDAYS_SWITCH
+    /* a Heartless's body with an HD model (models.cpp read that on the title): its textures from its load on, not from
+     * the frame it comes out in. The other members of an Ms file (motions, effects) have none */
+    if (strncmp(path, "Ms/", 3) == 0 && khdays_switch_hd_ahead() != 0 && khdays_textures_hd() != 0 &&
+        khdays_models_title_member(name_at(file))) {
+        khdays_textures_ahead_file(name_at(file));
+        return;
+    }
+#endif
     if (strncmp(path, "ba/", 3) != 0 && strncmp(path, "mi/", 3) != 0 && strncmp(path, "mo/", 3) != 0 &&
         strncmp(path, "ev/", 3) != 0) {
         return;

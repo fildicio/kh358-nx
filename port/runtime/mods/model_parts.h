@@ -1125,6 +1125,8 @@ bool load_ahead(const std::string &key, const std::string &name, const std::stri
 // Whether a worker build is running for `key` (any build at all when `key` is null): the game's own load's or a
 // preload's. The game's thread's alone (as load_ahead).
 bool building(const char *key);
+// How many worker builds run or wait to be taken.
+std::size_t builds_running();
 
 // model_own_skeleton.cpp
 Mat compose(const Trs &x);

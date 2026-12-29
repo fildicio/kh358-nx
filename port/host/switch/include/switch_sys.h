@@ -62,6 +62,7 @@ void khdays_switch_sys_audout_health(unsigned long long *played, unsigned *in_fl
  * `who`; the core it then runs on, or -1. */
 int khdays_switch_sys_pin(int core, const char *who);
 int khdays_switch_sys_pin_spare(int fallback, const char *who); /* core 3 when granted (the 4-core NSP), else fallback */
+int khdays_switch_sys_pin_shared(int fallback, const char *who); /* the same, and on core 2 too when that one is idle (core_share) */
 /* every 5 s (the log's thread): each pinned thread's share of its core, and each core's sum (`cpu:` lines) */
 void khdays_switch_sys_cores_report(void);
 /* cpu_census (CPU2): per-thread CPU time for every thread we create or know (docs/ai-tasks/cpu-census.md).
@@ -655,6 +656,8 @@ typedef struct {
     int sheets_ahead; /* sheets_ahead (runtime/mods/sheets_ahead.c): 1 (default) the mods' HD 2D sheets read on core 2 when the game loads their file; 0 inside the frame that first shows them */
     int hd_model_wait; /* hd_model_wait (runtime/mods/models.cpp): 1 (default) a mod's model not built yet is waited for (4 s at most), never the DS's in its place, and Roxas's are built on the title and kept; 0 as before */
     int room_list_ahead; /* room_list_ahead (runtime/mods/room_preload.cpp): 1 (default) a replaced world's other rooms found on core 2; 0 inside the draw that enters the world */
+    int core_share; /* core_share (switch_sys.c): 1 (default) the HUD's worker and the models' imports run on core 2 too when it is idle and core 3 is not; 0 on core 3 alone */
+    int models_keep; /* models_keep (runtime/mods/models.cpp): 1 (default) the small HD models (all but rooms) stay once read, 64 MB of meshes at most, and the castle's and the Heartless' are read on the title; 0 freed 30 s after their last draw */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

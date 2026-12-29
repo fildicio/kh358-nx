@@ -117,4 +117,7 @@ int khdays_g3d_mod_skinned_run(int, int, unsigned, unsigned, int) { return 0; }
 void khdays_g3d_set_layer(int) {}
 int khdays_host_gpu_skin_runs(void) { return 0; }
 int khdays_host_near_clip(void) { return 0; }
+int khdays_hd_title_animations_active(void) { return 0; }
+int khdays_hd_title_animations_texture(const char *) { return -1; }
+int khdays_situation_event_now(void) { return 0; }
 }

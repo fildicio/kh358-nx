@@ -30,7 +30,7 @@ extern "C" {
 #ifdef KHDAYS_SWITCH
 #include <pthread.h>
 extern "C" int khdays_switch_sys_pin(int core, const char *who);
-extern "C" int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
+extern "C" int khdays_switch_sys_pin_shared(int fallback, const char *who); /* switch_sys.c: core 3 when granted, or 2 */
 extern "C" void khdays_switch_sys_raise(int steps, const char *who);
 #endif
 
@@ -344,7 +344,7 @@ void *import_main(void *arg)
 {
     std::unique_ptr<std::shared_ptr<Import>> job(static_cast<std::shared_ptr<Import> *>(arg));
     // the third core's spare time: its compose helper and sound come first
-    khdays_switch_sys_pin_spare(2, "a model's import");
+    khdays_switch_sys_pin_shared(2, "a model's import");
     khdays_switch_sys_raise(-8, "a model's import");
     run_import(**job);
     return nullptr;
@@ -1979,11 +1979,14 @@ static void gpu_skin_register(const Model &model)
     }
 }
 
-// A model built on a worker (load_ahead): the game's thread reads the game's model, the worker the rest.
+// A model built on a worker (load_ahead), the game's own included.
 struct Build {
     std::string name, path;
     std::unique_ptr<Model> model;
     std::unique_ptr<Loading> loading;
+    std::string file; // the game's model's: read here too (names.cpp's reader is any thread's)
+    bool has_file = false;
+    u32 offset = 0;
     std::atomic<bool> done{false};
 };
 std::map<std::string, std::shared_ptr<Build>> builds; // the game's thread's alone
@@ -1992,6 +1995,13 @@ void run_build(Build &b)
 {
     Laps laps;
     try {
+        if (!read_game_model(b.model.get(), *b.loading, b.has_file ? b.file.c_str() : nullptr, b.offset)) {
+            b.model.reset(); /* said there: the game's is drawn */
+            b.loading.reset();
+            b.done.store(true, std::memory_order_release);
+            return;
+        }
+        laps.lap("the game's");
         import_file(b.path, b.loading->mod, b.loading->mdlx, b.loading->blocks);
         b.loading->cooked = khdays::secondary::cook_model_secondary(b.path, b.name, b.loading->mod);
         laps.lap("file");
@@ -2011,7 +2021,7 @@ void run_build(Build &b)
 void *build_main(void *arg)
 {
     std::unique_ptr<std::shared_ptr<Build>> job(static_cast<std::shared_ptr<Build> *>(arg));
-    khdays_switch_sys_pin_spare(2, "a model's import");
+    khdays_switch_sys_pin_shared(2, "a model's import");
     khdays_switch_sys_raise(-8, "a model's import");
     run_build(**job);
     return nullptr;
@@ -2031,13 +2041,9 @@ bool load_ahead(const std::string &key, const std::string &name, const std::stri
         job->model->name = name;
         job->model->path = path;
         job->loading.reset(new Loading{job->name, job->path});
-        {
-            const KhdaysPhaseScope timed(KHDAYS_PHASE_MODEL_LOAD);
-            if (!read_game_model(job->model.get(), *job->loading, file, offset)) {
-                out.reset();
-                return true;
-            }
-        }
+        job->has_file = file != nullptr;
+        job->file = file != nullptr ? file : "";
+        job->offset = offset;
 #ifdef KHDAYS_SWITCH
         pthread_attr_t attr;
         auto *arg = new std::shared_ptr<Build>(job);
@@ -2072,6 +2078,11 @@ bool building(const char *key)
     if (key == nullptr)
         return !builds.empty();
     return builds.find(key) != builds.end();
+}
+
+std::size_t builds_running()
+{
+    return builds.size();
 }
 
 std::unique_ptr<Model> load(const std::string &name, const std::string &path, const char *file, u32 offset)

@@ -918,6 +918,21 @@ extern "C" int khdays_names_archive_sheets(const char *archive, void (*each)(voi
     return found;
 }
 
+/* A packed file's member as origin.c names it when the game loads it: "<file>@<offset within it>". 0: no such member. */
+extern "C" int khdays_names_member_file(const char *file, unsigned member, char *out, int out_size)
+{
+    u32 top = 0, size = 0;
+    if (file == nullptr || !khdays_rom_find(file, &top, &size))
+        return 0;
+    const std::vector<u8> head = read_rom(top, size < 0x2000 ? size : 0x2000);
+    if (head.size() < 0x12 + 2 * static_cast<std::size_t>(member) || head[0] != 'P' || head[1] != '2' ||
+        member >= (le16(head, 2) & 0x1ffU))
+        return 0;
+    std::snprintf(out, static_cast<std::size_t>(out_size), "%s@%x", file,
+                  le32(head, 0xc) + (le16(head, 0x10 + 2 * member) << 9));
+    return 1;
+}
+
 extern "C" int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file,
                                                                         u32 offset), void *ctx)
 {

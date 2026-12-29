@@ -635,6 +635,22 @@ int khdays_switch_sys_pin_spare(int fallback, const char *who)
     return khdays_switch_sys_pin(have3 ? 3 : fallback, who);
 }
 
+/* Core 3, or core 2 whenever that one is idle and 3 is not (core_share, settings.ini): the kernel moves a thread that
+ * waits for its core to an idle one its mask names. For work in bursts nobody waits on for a frame: the HUD's drawings
+ * and the models' imports stood 0.3-1.5 s behind the cloth on core 3 with core 2 at 1% (29 Dec, the castle's hub). As
+ * khdays_switch_sys_pin_spare without core 3 or with the setting off. The cores' line counts it under core 3. */
+int khdays_switch_sys_pin_shared(int fallback, const char *who)
+{
+    const int core = khdays_switch_sys_pin_spare(fallback, who);
+    if (core == 3 && khdays_switch_settings()->core_share) {
+        const Result rc = svcSetThreadCoreMask(CUR_THREAD_HANDLE, 3, (1u << 2) | (1u << 3));
+        if (R_FAILED(rc)) { /* stays on core 3 */
+            log_present("cores: %s on cores 2 and 3: 0x%x", who, rc);
+        }
+    }
+    return core;
+}
+
 int khdays_switch_sys_pin(int core, const char *who)
 {
     const int before = (int)svcGetCurrentProcessorNumber();

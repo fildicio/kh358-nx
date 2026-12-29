@@ -481,28 +481,55 @@ void learn(const std::string &name)
     }
 }
 
-// A trigger came (the game's thread): its learned room's build starts now, on the worker as a preload's.
-void start_early(const std::string &trigger)
-{
-    read_learned();
-    // a later trigger of the same kind supersedes the earlier (two scenes in a row: the second led to the room)
-    const std::string kind = trigger.substr(0, trigger.find(' ') + 1);
-    triggers.erase(std::remove_if(triggers.begin(), triggers.end(),
-                                  [&](const Trigger &t) { return t.what.rfind(kind, 0) == 0; }),
-                   triggers.end());
-    triggers.push_back(Trigger{trigger, Clock::now()});
-    const auto it = learned.find(trigger);
-    if (it == learned.end()) {
-        khdays_log("models: room_early: %s seen, nothing learned for it yet", trigger.c_str());
-        return;
-    }
-    const std::string &name = it->second;
-    const auto hash = name.find('#');
-    if (hash == std::string::npos) {
-        return;
-    }
+// A world's other rooms, found by a thread of their own (room_list_ahead): the thread writes `rooms` and `named`, then
+// `done`; the game's thread reads them once it sees `done`, and joins it. Nothing else crosses.
+struct Listing {
+    std::string world, name, own_key;
+    std::string trigger; // room_early's: `name` alone is looked for, then built
+    std::vector<Room> rooms;
     int named = 0;
-    std::vector<Room> found = replaced_rooms(name.substr(0, hash), std::string(), name.c_str(), named);
+    std::atomic<bool> done{false};
+    std::thread thread;
+};
+std::vector<Listing *> listings; // the game's thread's; one still running when the program ends is left as it is
+
+void list_rooms(Listing &l)
+{
+    l.rooms = replaced_rooms(l.world, l.own_key, l.trigger.empty() ? nullptr : l.name.c_str(), l.named);
+    if (!l.trigger.empty())
+        return;
+    if (first_on())
+        order_first(l.rooms, l.name);
+}
+
+// The listing on a thread (room_list_ahead); false with the setting off or no thread to have: the caller's to do
+bool list_on_thread(Listing *l)
+{
+    if (!list_ahead_on())
+        return false;
+    try {
+        first_on(); // its answer is read once, here: the thread below only looks at it
+        l->thread = std::thread([l] {
+#ifdef KHDAYS_SWITCH
+            khdays_switch_sys_pin(2, "the rooms' listing");
+#endif
+            try {
+                list_rooms(*l);
+            } catch (...) { // no memory: none built ahead, the game's own draws build them
+                l->rooms.clear();
+            }
+            l->done.store(true, std::memory_order_release);
+        });
+    } catch (const std::system_error &) {
+        return false;
+    }
+    listings.push_back(l);
+    return true;
+}
+
+// A trigger's room found among its world's (`found` empty: not a replaced room now): its build starts.
+void begin_early(const std::string &trigger, const std::string &name, std::vector<Room> &found)
+{
     if (found.empty()) {
         khdays_log("models: room_early: %s's room %s is not a replaced room now", trigger.c_str(), name.c_str());
         return;
@@ -526,6 +553,45 @@ void start_early(const std::string &trigger)
     if (keep_built(r.key, std::move(built), began)) { // no worker: built at once
         drop_over_cap();
     }
+}
+
+// The learned room's file looked for among its world's: every member of the archive read, 47-73 ms on the game's thread
+// at each world's entry (29 Dec's log, "names" with 47-58 files), so on the listing's thread; poll_listings goes on.
+void look_early(const std::string &trigger, const std::string &name)
+{
+    auto l = std::make_unique<Listing>();
+    l->world = name.substr(0, name.find('#'));
+    l->name = name;
+    l->trigger = trigger;
+    if (list_on_thread(l.get())) {
+        l.release();
+        return;
+    }
+    list_rooms(*l);
+    begin_early(trigger, name, l->rooms);
+}
+
+// A trigger came (the game's thread): its learned room's build starts now, on the worker as a preload's.
+void start_early(const std::string &trigger)
+{
+    read_learned();
+    // a later trigger of the same kind supersedes the earlier (two scenes in a row: the second led to the room)
+    const std::string kind = trigger.substr(0, trigger.find(' ') + 1);
+    triggers.erase(std::remove_if(triggers.begin(), triggers.end(),
+                                  [&](const Trigger &t) { return t.what.rfind(kind, 0) == 0; }),
+                   triggers.end());
+    triggers.push_back(Trigger{trigger, Clock::now()});
+    const auto it = learned.find(trigger);
+    if (it == learned.end()) {
+        khdays_log("models: room_early: %s seen, nothing learned for it yet", trigger.c_str());
+        return;
+    }
+    const std::string &name = it->second;
+    const auto hash = name.find('#');
+    if (hash == std::string::npos) {
+        return;
+    }
+    look_early(trigger, name);
 }
 
 // The game's thread, every poll: the world read hinted meanwhile, and the early builds that finished.
@@ -555,24 +621,6 @@ void poll_early()
         }
         it = early.erase(it);
     }
-}
-
-// A world's other rooms, found by a thread of their own (room_list_ahead): the thread writes `rooms` and `named`, then
-// `done`; the game's thread reads them once it sees `done`, and joins it. Nothing else crosses.
-struct Listing {
-    std::string world, name, own_key;
-    std::vector<Room> rooms;
-    int named = 0;
-    std::atomic<bool> done{false};
-    std::thread thread;
-};
-std::vector<Listing *> listings; // the game's thread's; one still running when the program ends is left as it is
-
-void list_rooms(Listing &l)
-{
-    l.rooms = replaced_rooms(l.world, l.own_key, nullptr, l.named);
-    if (first_on())
-        order_first(l.rooms, l.name);
 }
 
 // The game's thread: the world's rooms found, queued to build.
@@ -611,7 +659,10 @@ void poll_listings()
             continue;
         }
         l->thread.join();
-        queue_rooms(*l);
+        if (l->trigger.empty())
+            queue_rooms(*l);
+        else
+            begin_early(l->trigger, l->name, l->rooms);
         delete l;
         listings.erase(listings.begin() + static_cast<std::ptrdiff_t>(i));
     }
@@ -642,26 +693,8 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
     l->world = world;
     l->name = name;
     l->own_key = own_key;
-    if (list_ahead_on()) {
-        try {
-            first_on(); // its answer is read once, here: the thread below only looks at it
-            l->thread = std::thread([l] {
-#ifdef KHDAYS_SWITCH
-                khdays_switch_sys_pin(2, "the rooms' listing");
-#endif
-                try {
-                    list_rooms(*l);
-                } catch (...) { // no memory: none built ahead, the game's own draws build them
-                    l->rooms.clear();
-                }
-                l->done.store(true, std::memory_order_release);
-            });
-            listings.push_back(l); // room_preload_poll queues what it finds
-            return;
-        } catch (const std::system_error &) {
-            // no thread to have: found here, as with the setting off
-        }
-    }
+    if (list_on_thread(l))
+        return; // room_preload_poll queues what it finds
     const unsigned long long at = khdays_stall_part_now();
     list_rooms(*l);
     khdays_stall_part_add(KHDAYS_STALL_ROOMS, at);
@@ -675,13 +708,13 @@ void room_preload_begin(const std::string &name, const char *path, const std::st
 // a next build would only compete with it for the worker).
 void room_preload_poll()
 {
+    poll_listings();
     if (early_on()) {
         poll_early();
     }
     if (!preload_on()) {
         return;
     }
-    poll_listings();
     if (!in_flight.empty()) {
         if (wanted.count(in_flight) != 0) {
             // the game asked for it while it built: its own draw takes it (draw_begin's load_ahead

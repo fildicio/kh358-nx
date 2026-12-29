@@ -19,7 +19,7 @@
 void log_present(const char *format, ...);
 int khdays_switch_sys_pin(int core, const char *who); /* switch_sys.c */
 int khdays_switch_seq_worker_core(void);            /* profile_switch.c: settings.ini seq_worker_core */
-int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c */
+int khdays_switch_sys_pin_shared(int fallback, const char *who); /* switch_sys.c */
 
 #include "../../gfx/sequence_image.h"
 #include "../../runtime/mods/textures.h"
@@ -767,7 +767,7 @@ static void *worker_main(void *unused)
     if (khdays_switch_seq_worker_core() == 2) {
         khdays_switch_sys_pin(2, "the HUD's worker");
     } else {
-        khdays_switch_sys_pin_spare(2, "the HUD's worker"); /* hbmenu's NRO has no core 3: core 2 there */
+        khdays_switch_sys_pin_shared(2, "the HUD's worker"); /* hbmenu's NRO has no core 3: core 2 there */
     }
     /* hud_first: one step up, level with the game's tasks (split.c, 0x3A) and above the loads on core 3 (the ROM's
      * preload, the textures' first load, the models' imports: 0x3B). At 0x3B a HUD picture took 300-800 ms while the

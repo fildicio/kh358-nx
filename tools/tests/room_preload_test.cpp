@@ -694,6 +694,12 @@ static void early_phase(const std::string &phase, const Room &intro, const Room 
         }
         const auto hinted = std::chrono::steady_clock::now();
         khdays_room_early_scene("EV_S#4");
+        // room_list_ahead: its place in the archive is looked for on a thread, the build started by a later poll
+        for (int k = 0; std::getenv("KHDAYS_ROOM_LIST_AHEAD") != nullptr && k < 2000 && !mp::building(intro.key.c_str()) &&
+                        mp::models.find(intro.key) == mp::models.end(); ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            mp::room_preload_poll();
+        }
         if (!mp::building(intro.key.c_str()) && mp::models.find(intro.key) == mp::models.end()) {
             failed(intro.name, "room_early: scene EV_S#4 did not start " + intro.name + "'s build at the hint");
             return;
@@ -737,6 +743,12 @@ static void early_phase(const std::string &phase, const Room &intro, const Room 
             failed(intro.name, "room_early: the world read started a build off the game's thread");
         }
         mp::room_preload_poll();
+        // room_list_ahead: its place in the archive is looked for on a thread, the build started by a later poll
+        for (int k = 0; std::getenv("KHDAYS_ROOM_LIST_AHEAD") != nullptr && k < 2000 && !mp::building(intro.key.c_str()) &&
+                        mp::models.find(intro.key) == mp::models.end(); ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            mp::room_preload_poll();
+        }
         if (!mp::building(intro.key.c_str())) {
             failed(intro.name, "room_early: the poll after world mi/wd/wd_tt's read did not start " + intro.name);
             return;
@@ -778,6 +790,41 @@ int main(int argc, char **argv)
         std::printf("FAIL: %s is not there (stage the mod: scripts/stage-switch-mods.py)\n",
                     archive_on_disk.string().c_str());
         return 1;
+    }
+    if (std::getenv("KHDAYS_BUILDS_AT_ONCE") != nullptr) { // hd_model_wait's: three builds beside each other
+        std::vector<Room> asks = world_rooms();
+        if (asks.size() > 9)
+            asks.resize(9);
+        for (const auto &e : fs::recursive_directory_iterator(root / "KH2 Organization" / "graphics" / "mi" / "ch"))
+            if (e.path().extension() == ".mdlx" && asks.size() < 24) { // bodies with cloth: no game's model here
+                Room r;
+                r.name = r.key = e.path().stem().string();
+                r.path = e.path().string();
+                asks.push_back(r);
+            }
+        std::size_t next = 0, built = 0;
+        std::vector<const Room *> running;
+        while (built + failures < asks.size()) {
+            while (running.size() < 3 && next < asks.size())
+                running.push_back(&asks[next++]);
+            for (std::size_t i = 0; i < running.size();) {
+                const Room &r = *running[i];
+                std::unique_ptr<khdays::model_parts::Model> out;
+                if (!khdays::model_parts::load_ahead(r.key, r.name, r.path, r.file.empty() ? nullptr : r.file.c_str(),
+                                                     r.offset, out)) {
+                    ++i;
+                    continue;
+                }
+                if (out == nullptr)
+                    failed(r.name, "not built beside the others");
+                else
+                    ++built;
+                running.erase(running.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::printf("%s: %zu models built, three at once\n", failures == 0 ? "PASS" : "FAIL", built);
+        return failures == 0 ? 0 : 1;
     }
     setenv("KHDAYS_ROOM_PRELOAD", "1", 1); // the flag, as the Switch's settings.ini would
     const char *early_phase_name = std::getenv("KHDAYS_ROOM_EARLY_PHASE");

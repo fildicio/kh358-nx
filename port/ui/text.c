@@ -150,6 +150,8 @@ typedef struct Canvas {
     int display_count, display_room;
     int before_glyph;
     int scrolling;       /* the explicit scroll hook owns source updates until it completes */
+    uint32_t run_frame; /* the frame (text_frames) of its last letter, and how many it has had then */
+    unsigned run_letters;
     int command_cache;   /* Names cached by Ov002_DrawPanelRowText. */
     int editing_display; /* temporary command-list views can dirty published images */
     MappedImage *extra;
@@ -1364,6 +1366,7 @@ static int record(Canvas *c, const GlyphOp *op)
 static void clear_hd_rect(Canvas *c, int x, int y, int w, int h);
 static double painted_width(const GlyphOp *op);
 static void observe_source(Canvas *c);
+static uint32_t pixel_offset(const Canvas *c, int x, int y);
 static unsigned pixel(const Canvas *c, const uint8_t *data, int x, int y);
 static void put_pixel(const Canvas *c, uint8_t *data, int x, int y, unsigned value);
 static void fallback_glyph(Canvas *c, const void *font, const void *glyph, int x, int y);
@@ -1385,15 +1388,44 @@ static void dirty_rect(Canvas *c, int l, int t, int r, int b)
             c->dirty[row * c->area_w + col] |= 3;
 }
 
+/* khdays_ui_text_glyph_before: the frames whose text was collected (a run of letters is one frame's) */
+static uint32_t text_frames = 1;
+
+/* Whether the characters the glyph's place touches are as last seen; 0 too when its size cannot be told. */
+static int place_unchanged(const Canvas *c, const void *font, int x, int y, const void *glyph)
+{
+#ifdef TEXT_RUN_SABOTAGE
+    return 1; /* the change under the letter not looked for */
+#endif
+    if (!font || !glyph)
+        return 0;
+    const uint32_t info = *(const uint32_t *)font, widths = *(const uint32_t *)glyph;
+    if (!info || !widths)
+        return 0;
+    const uint32_t table_ref = *(const uint32_t *)((const uint8_t *)KHDAYS_W(info) + 8);
+    if (!table_ref)
+        return 0;
+    const uint8_t *table = (const uint8_t *)KHDAYS_W(table_ref);
+    const int drawn = ((const uint8_t *)KHDAYS_W(widths))[1], w = table[0] > drawn ? table[0] : drawn, h = table[1];
+    const uint8_t *now = (const uint8_t *)KHDAYS_W(c->buffer);
+    const uint32_t tile_bytes = 8u * c->bpp;
+    const int l = x > 0 ? x >> 3 : 0, t = y > 0 ? y >> 3 : 0;
+    const int r = (x + w + 7) >> 3 < c->area_w ? (x + w + 7) >> 3 : c->area_w;
+    const int b = (y + h + 7) >> 3 < c->area_h ? (y + h + 7) >> 3 : c->area_h;
+    for (int row = t; row < b; ++row)
+        for (int col = l; col < r; ++col) {
+            const uint32_t at = pixel_offset(c, col * 8, row * 8);
+            if (at + tile_bytes > c->bytes || memcmp(c->source + at, now + at, tile_bytes))
+                return 0;
+        }
+    return 1;
+}
+
 void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
 {
     if (fitting_native)
         return;
-    (void)font;
-    (void)x;
-    (void)y;
     (void)cl;
-    (void)glyph;
     if (!canvas)
         return;
     Canvas *c = canvas_of(canvas, "DrawGlyphLine input");
@@ -1402,7 +1434,18 @@ void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, in
     if (operation_depth && !operation_overflow && strcmp(operation_scopes[operation_depth - 1], "field.command") == 0)
         c->command_cache = 1;
     const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
-    observe_source(c);
+    /* The whole canvas compared for each of a page's letters is most of a page's time (the shop's list: 446 letters a
+     * frame, 98 KB read for each). The first 16 of a frame are, then one in 16; the others look at their own place
+     * alone, where a change would take this letter with it. A change elsewhere is found by the next whole look, with
+     * the same letters retired: those drawn since do not lie on it, or they would have found it. */
+    const uint32_t frame = text_frames;
+    if (c->run_frame != frame) {
+        c->run_frame = frame;
+        c->run_letters = 0;
+    }
+    const unsigned letter = c->run_letters++;
+    if (letter < 16 || (letter & 15) == 0 || !place_unchanged(c, font, x, y, glyph))
+        observe_source(c);
     if (from)
         khdays_hitch_add_us(KHT_MS_LETTERS, khdays_hitch_now_us() - from);
     c->before_glyph = 1;
@@ -1551,7 +1594,10 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
     op.source_w = widths[1];
     op.source_h = table[1];
     op.cl = cl;
-    snprintf(op.resource, sizeof(op.resource), "%s", path);
+    {
+        const size_t length = strlen(path); /* (op is zeroed: the rest of it and the end) */
+        memcpy(op.resource, path, length < sizeof(op.resource) ? length : sizeof(op.resource) - 1);
+    }
     if (native || (table[0] <= 16 && table[1] <= 16 && widths[1] <= 16)) {
         unsigned char pixels[256] = {0};
         DsCanvas scratch = *(const DsCanvas *)canvas;
@@ -1685,17 +1731,20 @@ static void clear_hd_rect(Canvas *c, int x, int y, int w, int h)
 {
     const int left = x, top = y, right = x + w, bottom = y + h;
     const int old_count = c->op_count;
-    int intersects = 0;
+    int intersects = 0, first = old_count, split = 0; /* the first letter touched; whether any leaves a piece */
     size_t capacity = 0;
     for (int i = 0; i < old_count; ++i) {
         const GlyphOp *a = &c->ops[i];
         if (a->clip_l < right && a->clip_r > left && a->clip_t < bottom && a->clip_b > top) {
             intersects = 1;
+            first = i < first ? i : first;
             const int ix0 = a->clip_l > left ? a->clip_l : left;
             const int iy0 = a->clip_t > top ? a->clip_t : top;
             const int ix1 = a->clip_r < right ? a->clip_r : right;
             const int iy1 = a->clip_b < bottom ? a->clip_b : bottom;
-            capacity += (a->clip_t < iy0) + (iy1 < a->clip_b) + (a->clip_l < ix0) + (ix1 < a->clip_r);
+            const int pieces = (a->clip_t < iy0) + (iy1 < a->clip_b) + (a->clip_l < ix0) + (ix1 < a->clip_r);
+            split |= pieces;
+            capacity += (size_t)pieces;
         } else
             ++capacity;
     }
@@ -1707,6 +1756,21 @@ static void clear_hd_rect(Canvas *c, int x, int y, int w, int h)
     GlyphOp *next;
     if (!capacity) {
         c->op_count = 0;
+        return;
+    }
+    if (!split) {
+        /* the letters touched all go whole: the ones after the first close up where they are (650 bytes each, not
+         * every one of the page copied to a new list) */
+        out_count = first;
+        for (int i = first; i < old_count; ++i) {
+            const GlyphOp *a = &c->ops[i];
+            if (!(a->clip_l < right && a->clip_r > left && a->clip_t < bottom && a->clip_b > top))
+                c->ops[out_count++] = *a;
+        }
+        c->op_count = out_count;
+        memset(c->placed, 0, sizeof(c->placed));
+        for (int i = 0; i < out_count; ++i)
+            mark_placed(c, c->ops[i].source_x, c->ops[i].source_y);
         return;
     }
     next = (GlyphOp *)malloc(capacity * sizeof(*next));
@@ -2037,11 +2101,21 @@ void khdays_ui_text_clear_area(const void *canvas, int cl, int x, int y, int w, 
     const int r = (int64_t)x + w < c->area_w * 8 ? x + w : c->area_w * 8;
     const int b = (int64_t)y + h < c->area_h * 8 ? y + h : c->area_h * 8;
     clear_hd_rect(c, x, y, w, h);
-    for (int py = y > 0 ? y : 0; py < b; ++py)
-        for (int px = x > 0 ? x : 0; px < r; ++px) {
-            const unsigned value = pixel(c, now, px, py);
-            put_pixel(c, c->source, px, py, value);
-            put_pixel(c, c->base, px, py, value);
+    const uint32_t tile_bytes = 8u * c->bpp;
+    for (int ty = (y > 0 ? y : 0) & ~7; ty < b; ty += 8)
+        for (int tx = (x > 0 ? x : 0) & ~7; tx < r; tx += 8) {
+            const uint32_t at = pixel_offset(c, tx, ty);
+            if (tx >= x && ty >= y && tx + 8 <= r && ty + 8 <= b && at + tile_bytes <= c->bytes) {
+                memcpy(c->source + at, now + at, tile_bytes); /* a whole character at once */
+                memcpy(c->base + at, now + at, tile_bytes);
+                continue;
+            }
+            for (int py = ty > y ? ty : y; py < ty + 8 && py < b; ++py)
+                for (int px = tx > x ? tx : x; px < tx + 8 && px < r; ++px) {
+                    const unsigned value = pixel(c, now, px, py);
+                    put_pixel(c, c->source, px, py, value);
+                    put_pixel(c, c->base, px, py, value);
+                }
         }
     observe_source(c);
 }
@@ -4283,6 +4357,7 @@ static void text_probe_report(int *calls, int *held, int canvases, int why[8])
 
 static int text_probe(void)
 {
+    ++text_frames;
     KhdaysBgLayer l;
     int there;
     /* KHDAYS_PROFILE: which check defeats the unchanged-frame replay, and how often */
@@ -4460,6 +4535,7 @@ static void text_diag(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int x, 
 
 static void emit(void)
 {
+    ++text_frames;
     static KhdaysSteps steps;
     khdays_steps_begin(&steps);
     const int profile = profiling();

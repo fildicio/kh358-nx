@@ -29,6 +29,10 @@ int main(void)
 {
     double ms = 0;
     int again = 0;
+#ifdef MAPPED
+    int mapped_most = 0, mapped_kept = 0;
+    long mapped_off = 0, mapped_bytes = 0;
+#endif
     (void)hd_text_main;
     khdays_window = ram;
     khdays_hitch_text = 1;
@@ -117,10 +121,40 @@ int main(void)
             if (k.hd_image >= 0)
                 fwrite(test_images[k.hd_image], 4, (size_t)n * 64u * (size_t)(scale * scale), stdout);
         }
+#ifdef MAPPED
+        /* a tile shown at a second place, from the kept tiles build_hd just made and painted anew: the same picture */
+        k.param = k.area_w;
+        for (int t = 0; t < n; ++t) {
+            static uint32_t kept[24 * 24], anew[24 * 24];
+            const uint16_t cell = (uint16_t)(k.cells[t] == 0xffff ? 0x1000 : k.cells[t]);
+            const int painted = paint_calls;
+            khdays_hitch_text = 1;
+            mapped_tile(&k, t, cell, scale, 1, 1, kept);
+            const int kept_painted = paint_calls - painted;
+            khdays_hitch_text = 0;
+            mapped_tile(&k, t, cell, scale, 1, 1, anew);
+            mapped_kept += kept_painted == 0 && paint_calls != painted;
+            for (int b = 0; b < 64 * scale * scale * 4; ++b) {
+                const uint8_t *x = (uint8_t *)kept, *y = (uint8_t *)anew;
+                /* a colour as it shows: by its alpha (a nearly clear pixel's is rounding noise) */
+                const int d = (b & 3) == 3 ? abs(x[b] - y[b]) : abs(x[b] * x[b | 3] - y[b] * y[b | 3]) / 255;
+                mapped_most = d > mapped_most ? d : mapped_most;
+                mapped_off += d != 0;
+                ++mapped_bytes;
+            }
+        }
+        khdays_hitch_text = 1;
+#endif
         khdays_ui_image_put(k.hd_image);
         free(k.cells); free(k.dirty); free(k.tile_hash); free(k.graphics); free(k.owned); free(k.seen); free(k.display_ops);
     }
     fprintf(stderr, "%.3f\n", ms / 1600);
+#ifdef MAPPED
+    fprintf(stderr, "mapped: %ld bytes, %ld different, %d levels at most, %d tiles from the kept ones\n", mapped_bytes, mapped_off,
+            mapped_most, mapped_kept);
+    if (mapped_most > 2 || mapped_off * 20000 > mapped_bytes || mapped_kept < 1000)
+        return 1;
+#endif
 #ifdef KEPT_ONES
     if (again > 1000) { /* (a tile of thirty letters or more is not kept) */
         fprintf(stderr, "%d letters painted again on pages that had not changed\n", again);

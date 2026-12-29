@@ -177,6 +177,10 @@ static KhdaysG3dList *make_list(KhdaysG3dPolygon *poly, KhdaysG3dPolygon *pre)
     return &list;
 }
 
+/* hd_title_animations.cpp's: no title keeps Days's model here */
+int khdays_hd_title_animations_texture(const char *name) { (void)name; return 0; }
+int khdays_hd_title_animations_active(void) { return 1; }
+
 int main(void)
 {
     KhdaysG3dPolygon poly, pre;

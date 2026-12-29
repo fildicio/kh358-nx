@@ -12,8 +12,10 @@ extern "C" {
 /* 0 = off, 1 = on. profile_switch.c sets it (ab: compose2d's turn flips it). */
 extern volatile int khdays_hitch_text;
 
-enum { KHT_TILE_HIT, KHT_TILE_MISS, KHT_FONT_HIT, KHT_FONT_MISS, KHT_ART_PRELOADED, KHT_ART_SYNC, KHT_COUNTERS };
-enum { KHT_MS_GLYPH, KHT_MS_FONT, KHT_MS_ART, KHT_TIMERS };
+enum { KHT_TILE_HIT, KHT_TILE_MISS, KHT_FONT_HIT, KHT_FONT_MISS, KHT_ART_PRELOADED, KHT_ART_SYNC, KHT_LETTERS, KHT_SHOP, KHT_COUNTERS };
+/* LETTERS: the letters the game drew, taken for the HD text; SHOP: the Moogle Shop's list drawn again (its rows, the
+ * description under them, all of it), a run each frame it is open (runtime/menus/shop.c) */
+enum { KHT_MS_GLYPH, KHT_MS_FONT, KHT_MS_ART, KHT_MS_LETTERS, KHT_MS_SHOP_ROWS, KHT_MS_SHOP_ABOUT, KHT_MS_SHOP, KHT_TIMERS };
 
 uint64_t khdays_hitch_now_us(void);
 /* A canvas's HD image that took 8 ms or more to bring up to date: what of (the first 200 are logged). */

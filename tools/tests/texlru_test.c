@@ -118,6 +118,24 @@ int main(void)
         free(buf[id]);
     }
     free(lru.s);
+    /* the small ones stay while they hold no more than half of the cap, however long ago they were needed */
+    {
+        KhdaysTexLru l = {0};
+        const uint64_t small = KHDAYS_TEXLRU_SMALL, large = 4u * KHDAYS_TEXLRU_SMALL;
+        for (uint32_t id = 0; id < 8u; ++id) { /* 0-3 small and oldest, 4-7 big */
+            CHECK(khdays_texlru_add(&l, id, id < 4u ? small : large));
+            khdays_texlru_release_ok(&l, id);
+        }
+        CHECK(khdays_texlru_victim(&l, 8u * small) == 4);
+        CHECK(khdays_texlru_victim(&l, 7u * small) == 0); /* over half of the cap: the oldest of all */
+        khdays_texlru_touch(&l, 4);
+        CHECK(khdays_texlru_victim(&l, 8u * small) == 5);
+        for (uint32_t id = 4; id < 8u; ++id) {
+            khdays_texlru_evicted(&l, id);
+        }
+        CHECK(khdays_texlru_victim(&l, 3u * small) == 0 && khdays_texlru_victim(&l, 4u * small) < 0);
+        free(l.s);
+    }
     if (failures != 0) {
         return 1;
     }

@@ -21,6 +21,7 @@
 #include "../../host/switch/slow_watch.h" // absent_note's gate (pure C)
 
 #include "kh2_corridors.h"
+#include "hd_title_animations.h"
 
 #include "../kh2_enemies/shell.h"
 extern "C" {
@@ -63,6 +64,9 @@ bool corridor_drawn = false;
 // The draw is a Days enemy standing in for a KH2 enemy, whose model was drawn in its place (runtime/kh2_enemies): its
 // shapes left out.
 bool kh2_enemy_drawn = false;
+// The draw is a world title's model, drawn as an effect from KH1 or KH2 instead (hd_title_animations.h): its
+// shapes are left out.
+bool title_drawn = false;
 // The draw is the room's (a mission world's model, the game's or a mod's in its place) while a KH2 enemy's script hides
 // the map (Final Xemnas's laser dome, 8:6 to 8:7): its shapes left out, the room black.
 bool room_hidden = false;
@@ -2504,6 +2508,12 @@ extern "C" void khdays_models_draw_begin(const void *resource, const void *rende
             khdays_g3d_set_tint(1.0F, 1.0F, 1.0F);
         return; /* KH2's corridor drawn in its place, with or without HD graphics */
     }
+    title_drawn = khdays_hd_title_animations_begin(resource) != 0;
+    if (title_drawn) {
+        if (lit)
+            khdays_g3d_set_tint(1.0F, 1.0F, 1.0F);
+        return; /* a world's title: the effect is drawn instead */
+    }
     kh2_enemy_drawn = khdays_kh2_enemies_draw_begin(resource, render_obj) != 0;
     if (kh2_enemy_drawn) {
         return; /* a KH2 enemy drawn in its place */
@@ -2989,7 +2999,7 @@ static int shape_impl(const void *list, unsigned int size)
 {
     khdays_g3d_set_capture_only(0);
     if (active == nullptr) {
-        if ((kh2_enemy_drawn || room_hidden) && depth == 1)
+        if ((kh2_enemy_drawn || room_hidden || title_drawn) && depth == 1)
             return matrices_only(list, size);
         if (!corridor_drawn || depth != 1)
             return 0; /* the game's own (or a draw inside the oval's) */
@@ -3086,6 +3096,7 @@ extern "C" void khdays_models_draw_end(void)
     active = nullptr;
     drawn_by_half = false;
     corridor_drawn = false;
+    title_drawn = false;
     kh2_enemy_drawn = false;
     room_hidden = false;
 }

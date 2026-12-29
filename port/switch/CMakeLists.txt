@@ -589,6 +589,7 @@ add_executable(khdays_nro
     ../runtime/mods/model_stance.cpp
     ../runtime/mods/kh2_corridors.cpp
     ../runtime/mods/kh2_fx_draw.cpp
+    ../runtime/mods/hd_title_animations.cpp
     ../runtime/kh2_enemies/shell/tick.cpp
     ../runtime/kh2_enemies/shell/files.cpp
     ../runtime/kh2_enemies/shell/field.cpp

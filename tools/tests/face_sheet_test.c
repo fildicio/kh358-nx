@@ -104,6 +104,10 @@ static int load(const char *path, void *to, size_t bytes)
     return ok;
 }
 
+/* hd_title_animations.cpp's: no title keeps Days's model here */
+int khdays_hd_title_animations_texture(const char *name) { (void)name; return 0; }
+int khdays_hd_title_animations_active(void) { return 1; }
+
 int main(int argc, char **argv)
 {
     const int others = argc > 1 ? atoi(argv[1]) : 0, map_first = argc > 2 && atoi(argv[2]);

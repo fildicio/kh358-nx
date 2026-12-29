@@ -122,6 +122,40 @@ static void turn_moogle(u32 ctx)
     }
 }
 
+#ifdef KHDAYS_SWITCH
+/* The list's drawing timed for hitch_text's line (it took 28-65 ms each frame the list was open, 29 Dec): the
+ * generated code's routes (references/emit.py) go through these once the shop first runs. */
+#include "../../ui/hitch_text.h"
+#define TIMED(name, timer, arguments, call)                                \
+    extern void(*khdays_route_##name) arguments;                          \
+    extern void khdays_impl_##name arguments;                             \
+    static void timed_##name arguments                                    \
+    {                                                                      \
+        const uint64_t from = khdays_hitch_now_us();                       \
+        khdays_impl_##name call;                                           \
+        khdays_hitch_add_us(timer, khdays_hitch_now_us() - from);          \
+        if (timer == KHT_MS_SHOP)                                          \
+            khdays_hitch_count(KHT_SHOP);                                  \
+    }
+TIMED(Ov026_ShowShopRows, KHT_MS_SHOP_ROWS, (u32 rows, u32 count, int first), (rows, count, first))
+TIMED(Ov026_DrawDescriptionText, KHT_MS_SHOP_ABOUT, (u32 text, u32 icon), (text, icon))
+TIMED(Ov026_ShopRefreshSelection, KHT_MS_SHOP, (void), ())
+
+static void time_list(void)
+{
+    static int done;
+    if (done)
+        return;
+    done = 1;
+    if (khdays_route_Ov026_ShowShopRows == khdays_impl_Ov026_ShowShopRows)
+        khdays_route_Ov026_ShowShopRows = timed_Ov026_ShowShopRows;
+    if (khdays_route_Ov026_DrawDescriptionText == khdays_impl_Ov026_DrawDescriptionText)
+        khdays_route_Ov026_DrawDescriptionText = timed_Ov026_DrawDescriptionText;
+    if (khdays_route_Ov026_ShopRefreshSelection == khdays_impl_Ov026_ShopRefreshSelection)
+        khdays_route_Ov026_ShopRefreshSelection = timed_Ov026_ShopRefreshSelection;
+}
+#endif
+
 void khdays_shop_update_ran(uintptr_t update)
 {
     KhdaysShopView v;
@@ -148,6 +182,9 @@ void khdays_shop_update_ran(uintptr_t update)
         }
         return;
     }
+#ifdef KHDAYS_SWITCH
+    time_list();
+#endif
     ctx = rd32(mission ? MISSION_CONTEXT : STORY_CONTEXT);
     game = rd32(GAME_STATE);
     if (!in_ram(ctx) || !in_ram(ctx + 0xc600u)) {

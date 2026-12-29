@@ -11,6 +11,7 @@
 #include "texlru.h"
 #include "reloadq.h"
 #include "replacement_vet.h"
+#include "hd_title_animations.h"
 #include "names.h"
 #include "../core/origin.h"
 #include "../core/rom.h"
@@ -147,6 +148,8 @@ typedef struct Seen {
     u32 waiting;     /* hd_load_late: its file is being read on core 3, asked at list walk `waiting` (0: no) */
     char good_name[112]; /* and the name that found it */
     char last_name[112]; /* the name resolved last (the log's "before") */
+    int title;       /* nonzero if the texture belongs to a title that keeps Days' model (see hd_title_animations.h) */
+    int title_on;    /* whether the title setting was on when the texture was looked up */
 } Seen;
 
 /* cutblack2: a hash of the texture's palette bytes now (0: no palette or none to read). A cutscene's fade
@@ -254,7 +257,7 @@ static int stale(const Seen *s, int hd)
         if (s->banks[k] >= 0 && khdays_origin_bank_changes(s->banks[k]) != s->changes[k])
             return 1;
     }
-    return s->hd != hd;
+    return s->hd != hd || (s->title != 0 && s->title_on != khdays_hd_title_animations_active());
 }
 
 static Seen *seen;
@@ -2345,7 +2348,11 @@ static void textures_shown(const KhdaysG3dList *list)
         s->named = name_of(param, pltt, name, sizeof(name), s->banks);
         s->hd = hd;
         s->replacement = -1;
-        if (s->named && s->hd) {
+        /* a title that keeps Days's model has blank pictures in the mod, right only while the effect is drawn */
+        s->title = s->named ? khdays_hd_title_animations_texture(name) : 0;
+        s->title_on = khdays_hd_title_animations_active();
+        const int title_kept = s->title == 0 || (s->title == 1 && s->title_on);
+        if (s->named && s->hd && title_kept) {
             int id = -1;
             const int late = load_late ? load_ask(name, param, &id) : -1;
             if (late == 0) {
@@ -2382,7 +2389,7 @@ static void textures_shown(const KhdaysG3dList *list)
                 snprintf(s->good_name, sizeof(s->good_name), "%s", name);
             }
 #ifndef TEXTURES_CUTBLACK2_SABOTAGE
-            else if (s->good >= 0 && s->hd && pal_unnamed && strncmp(s->good_name, name, tex_len) == 0 &&
+            else if (s->good >= 0 && s->hd && title_kept && pal_unnamed && strncmp(s->good_name, name, tex_len) == 0 &&
                      (s->good_name[tex_len] == '@' || s->good_name[tex_len] == '\0')) {
                 s->replacement = s->good;
                 ++pal_restored;

@@ -58,13 +58,16 @@ void khdays_hitch_text_frame(void)
     if (!khdays_hitch_text || ++frames < 300)
         return;
     frames = 0;
-    char line[320];
+    char line[480];
     snprintf(line, sizeof(line),
              "hitch_text: glyph tiles hit %u miss %u | font path hit %u miss %u | kh2 art preloaded %u sync %u | "
-             "ms in these paths: glyph %.2f font %.2f art %.2f",
+             "ms in these paths: glyph %.2f font %.2f art %.2f | %u letters taken %.2f | shop list %u times: %.2f, rows %.2f, "
+             "description %.2f",
              counters[KHT_TILE_HIT], counters[KHT_TILE_MISS], counters[KHT_FONT_HIT], counters[KHT_FONT_MISS],
              counters[KHT_ART_PRELOADED], counters[KHT_ART_SYNC], timers[KHT_MS_GLYPH] / 1000.0,
-             timers[KHT_MS_FONT] / 1000.0, timers[KHT_MS_ART] / 1000.0);
+             timers[KHT_MS_FONT] / 1000.0, timers[KHT_MS_ART] / 1000.0, counters[KHT_LETTERS],
+             timers[KHT_MS_LETTERS] / 1000.0, counters[KHT_SHOP], timers[KHT_MS_SHOP] / 1000.0,
+             timers[KHT_MS_SHOP_ROWS] / 1000.0, timers[KHT_MS_SHOP_ABOUT] / 1000.0);
     memset(counters, 0, sizeof(counters));
     memset(timers, 0, sizeof(timers));
 #ifdef KHDAYS_SWITCH

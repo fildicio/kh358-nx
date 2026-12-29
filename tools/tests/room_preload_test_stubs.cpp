@@ -80,6 +80,7 @@ int khdays_g3d_param_count(void) { return 0; }
 int khdays_g3d_set_clip_owner(void) { return 0; }
 int khdays_g3d_set_tint(void) { return 0; }
 int khdays_kh2_corridors_begin(void) { return 0; }
+int khdays_hd_title_animations_begin(void) { return 0; }
 int khdays_kh2_corridors_node(void) { return 0; }
 int khdays_kh2_corridors_shape(void) { return 0; }
 int khdays_kh2_enemies_draw_begin(void) { return 0; }

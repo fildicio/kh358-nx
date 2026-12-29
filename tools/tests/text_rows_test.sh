@@ -17,7 +17,9 @@ sed "/^        PUT(colour);$/d" "$root/port/ui/text.c" | sed "s#^\#include \"\([
 sed "s#\"$root/port/ui/text.c\"#\"$out/key.c\"#" "$out/harness_new.c" > "$out/harness_key.c"
 git -C "$root" show 13d8aaa5:port/ui/text.c | sed "s#^\#include \"\([a-z0-9_]*\.h\)\"#\#include \"$root/port/ui/\1\"#; s#^\#include \"\.\./#\#include \"$root/port/#" > "$out/prev.c"
 sed "s#\"$root/port/ui/text.c\"#\"$out/prev.c\"#" "$out/harness_new.c" > "$out/harness_prev.c"
-build old old ""; build prev prev ""; build new new -DKEPT_ONES; build none old -DKEPT_ONES; build key key ""; build san new "-g -fsanitize=address,undefined"; build sab new -DTEXT_ROWS_SABOTAGE
+build old old ""; build prev prev ""; build new new -DKEPT_ONES; build none old -DKEPT_ONES; build mapped new -DMAPPED; build mapkey key -DMAPPED; build key key ""; build san new "-g -fsanitize=address,undefined"; build sab new -DTEXT_ROWS_SABOTAGE
+"$out/mapped" 2> "$out/mapped.txt" > /dev/null || { cat "$out/mapped.txt"; echo "text_rows_test.sh: FAIL (a tile at a second place)"; exit 1; }
+"$out/mapkey" > /dev/null 2>&1 && { echo "text_rows_test.sh: a second place without its colour PASSED (it must FAIL)"; exit 1; }
 "$out/old" > "$out/old.bin" 2> "$out/old.ms" || exit 1
 "$out/new" > "$out/new.bin" 2> "$out/new.ms" || { echo "text_rows_test.sh: FAIL (run)"; exit 1; }
 "$out/san" > /dev/null 2> "$out/san.log" || { head -30 "$out/san.log"; echo "text_rows_test.sh: FAIL (sanitizers)"; exit 1; }

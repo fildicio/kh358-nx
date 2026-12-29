@@ -135,6 +135,7 @@ typedef struct Canvas {
     char id[48];
     GlyphOp *ops;
     int op_count, op_room, ops_disabled;
+    uint64_t placed[64]; /* a bit for each letter's source position (mark_placed): one not set has no letter there */
     int base_hd;
     int hd_image, hd_scale;
     int hd_ready; /* Replacement masking can be ready without any primary glyphs on screen. */
@@ -1320,6 +1321,26 @@ double khdays_ui_text_extent_f(const void *font, int glyph, int left, int width,
     return khdays_hd_font_extent_f(font_path(KHDAYS_REF(font)), glyph, left, width, advance);
 }
 
+/* The bit of a letter's source position among the canvas's `placed`: set whenever a letter comes into its list, so a
+ * position whose bit is clear has none, and a new letter there need not look at every other (650 bytes each). A bit
+ * left behind by a letter gone only costs that look. */
+static unsigned placed_bit(int x, int y)
+{
+    return (((unsigned)x * 0x9e3779b1u ^ (unsigned)y * 0x85ebca6bu) * 0xc2b2ae35u) >> 20;
+}
+
+static void mark_placed(Canvas *c, int x, int y)
+{
+    const unsigned bit = placed_bit(x, y);
+    c->placed[bit >> 6] |= 1ull << (bit & 63);
+}
+
+static int maybe_placed(const Canvas *c, int x, int y)
+{
+    const unsigned bit = placed_bit(x, y);
+    return (int)(c->placed[bit >> 6] >> (bit & 63) & 1);
+}
+
 static int record(Canvas *c, const GlyphOp *op)
 {
     if (c->ops_disabled)
@@ -1336,6 +1357,7 @@ static int record(Canvas *c, const GlyphOp *op)
         c->op_room = room;
     }
     c->ops[c->op_count++] = *op;
+    mark_placed(c, op->source_x, op->source_y);
     return 1;
 }
 
@@ -1379,7 +1401,10 @@ void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, in
         return;
     if (operation_depth && !operation_overflow && strcmp(operation_scopes[operation_depth - 1], "field.command") == 0)
         c->command_cache = 1;
+    const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
     observe_source(c);
+    if (from)
+        khdays_hitch_add_us(KHT_MS_LETTERS, khdays_hitch_now_us() - from);
     c->before_glyph = 1;
 }
 
@@ -1567,7 +1592,7 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
         }
     }
     /* Reissuing at the same pen position replaces that draw, including colour. */
-    for (int i = 0; i < c->op_count;) {
+    for (int i = maybe_placed(c, op.source_x, op.source_y) ? 0 : c->op_count; i < c->op_count;) {
         if (c->ops[i].source_x == op.source_x && c->ops[i].source_y == op.source_y && c->ops[i].x == op.x &&
             c->ops[i].y == op.y) {
             memmove(&c->ops[i], &c->ops[i + 1], (size_t)(c->op_count - i - 1) * sizeof(*c->ops));
@@ -1628,9 +1653,14 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
 
 void khdays_ui_text_glyph(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
 {
+    const uint64_t from = khdays_hitch_text == 1 && !fitting_native ? khdays_hitch_now_us() : 0;
     const int observing = khdays_hd_font_observe(1);
     capture_glyph(canvas, font, x, y, cl, glyph);
     khdays_hd_font_observe(observing);
+    if (from) {
+        khdays_hitch_count(KHT_LETTERS);
+        khdays_hitch_add_us(KHT_MS_LETTERS, khdays_hitch_now_us() - from);
+    }
 }
 
 void khdays_ui_text_clear(const void *canvas, int cl)
@@ -1725,6 +1755,9 @@ static void clear_hd_rect(Canvas *c, int x, int y, int w, int h)
     c->ops = next;
     c->op_count = out_count;
     c->op_room = (int)capacity;
+    memset(c->placed, 0, sizeof(c->placed)); /* (only here: a canvas a menu redraws clears its lines first) */
+    for (int i = 0; i < out_count; ++i)
+        mark_placed(c, next[i].source_x, next[i].source_y);
 }
 
 /* Unattributed writes retire draws whose native storage was overwritten.
@@ -2055,8 +2088,10 @@ void khdays_ui_text_scroll(const void *window, int amount)
         op.clip_b -= amount;
         if (op.clip_t < 0)
             op.clip_t = 0;
-        if (op.clip_t < op.clip_b)
+        if (op.clip_t < op.clip_b) {
             c->ops[kept++] = op;
+            mark_placed(c, op.source_x, op.source_y);
+        }
     }
     c->op_count = kept;
     memcpy(c->source, now, c->bytes);
@@ -3350,7 +3385,13 @@ static int display_layer(Canvas *c, KhdaysBgLayer *l, int *ox, int *oy)
     return 0;
 }
 
-/* Paint one mapped tile in tile-local coordinates, including PNG-only artwork. */
+/* build_extra's tiles go along the canvas's rows: the letters of the last one's row, kept in row_ops while `on`. */
+static struct {
+    int on, row, count, failed; /* failed: no memory for a row's list, its letters not painted */
+} mapped_row;
+
+/* Paint one mapped tile in tile-local coordinates, including PNG-only artwork. The letters come from the tiles build_hd keeps, by the same key, and are kept for it: a page
+ * shown at a second place was painted anew, 34 ms at worst (29 Dec). */
 static void mapped_tile(const Canvas *c, int k, uint16_t cell, int scale, int hd, int hide_ds, uint32_t *out)
 {
     const int col = k % c->param, row = k / c->param;
@@ -3358,17 +3399,34 @@ static void mapped_tile(const Canvas *c, int k, uint16_t cell, int scale, int hd
     const int tile = row * c->area_w + col;
     memset(out, 0, (size_t)n * n * sizeof(uint32_t));
     if (hd) {
-        for (int i = 0; hd_enabled() && i < c->display_count; ++i) {
-            const GlyphOp *op = &c->display_ops[i];
+        unsigned char key[2048];
+        size_t key_len = 0;
+        if (!mapped_row.on || mapped_row.row != row) {
+            mapped_row.count = hd_enabled() ? ops_of_row(c, t) : 0;
+            mapped_row.failed |= mapped_row.count < 0;
+            mapped_row.row = row;
+        }
+        const int ops = mapped_row.count;
+        const int cache = khdays_hitch_text == 1 && hd_enabled() && ops > 0 && font_display_enabled() &&
+                          tile_key(c, cell, l, t, scale, ops, key, sizeof(key), &key_len);
+        const int cached = cache && khdays_tile_cache_get(key, key_len, out, n, n);
+        if (cache) {
+            khdays_hitch_count(cached ? KHT_TILE_HIT : KHT_TILE_MISS);
+            paint_failed = 0;
+        }
+        for (int i = 0; !cached && hd_enabled() && i < ops; ++i) {
+            const GlyphOp *op = &c->display_ops[row_ops[i].op];
             const int cl = op->clip_l > l ? op->clip_l - l : 0;
             const int ct = op->clip_t > t ? op->clip_t - t : 0;
             int cr = op->clip_r < l + 8 ? op->clip_r - l : 8;
-            if (cr > op->x + painted_width(op) - l)
-                cr = (int)ceil(op->x + painted_width(op) - l);
+            if (cr > row_ops[i].right - l)
+                cr = row_ops[i].right - l;
             const int cb = op->clip_b < t + 8 ? op->clip_b - t : 8;
             if (cl < cr && ct < cb)
                 paint_op(c, op, cell, op->x - l, op->y - t, out, n, n, scale, cl, ct, cr, cb);
         }
+        if (cache && !cached && !paint_failed)
+            khdays_tile_cache_put(key, key_len, out, n, n);
     } else if (!c->graphics[tile]) {
         const uint8_t *ch = (hide_ds ? c->display_base : c->seen) + (size_t)k * 8 * c->bpp;
         for (int py = 0; py < 8; ++py) {
@@ -3510,6 +3568,9 @@ static void build_extra(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int s
         tile_texels = need;
     }
     int rendered[EXTRA_CELLS], rendered_count = 0;
+    mapped_row.on = 1;
+    mapped_row.row = -1;
+    mapped_row.failed = 0;
     for (int i = 0; i < EXTRA_CELLS; ++i) {
         const int k = sources[i];
         const int dirty = k >= 0 && c->dirty[(k / c->param) * c->area_w + k % c->param];
@@ -3558,6 +3619,8 @@ static void build_extra(Canvas *c, const KhdaysBgLayer *l, int ox, int oy, int s
         m->source[i] = k;
         m->cells[i] = cells[i];
     }
+    mapped_row.on = 0;
+    complete &= !mapped_row.failed; /* tried again at the next */
     if (base)
         khdays_ui_image_end(m->image);
     if (hd)

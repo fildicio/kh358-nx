@@ -16,6 +16,10 @@
  * a room's pictures nobody looked at would stay for the whole session. */
 #define KHDAYS_TEXLRU_FRESH 512u
 
+/* Reading one again costs about 10 ms whatever its size (29 Dec: 158 of them, 88 KB each, 1659 ms, up to 1.1 s of it in
+ * one frame), so the small ones stay and the big ones go first, until the small fill half of the cap by themselves. */
+#define KHDAYS_TEXLRU_SMALL (64u << 10)
+
 typedef struct KhdaysTexLruSlot {
     uint64_t bytes, last;
     uint8_t known, cand, resident;
@@ -78,10 +82,12 @@ static inline void khdays_texlru_release_ok(KhdaysTexLru *l, uint32_t id)
 }
 
 /* The entry to free next while the kept bytes are over `cap` (0: no cap): the least recently needed one that is
- * in memory and may be freed; -1 when under the cap or none may be. */
+ * in memory and may be freed, a small one only when no big one may be or the small ones hold over half of the cap;
+ * -1 when under the cap or none may be. */
 static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
 {
-    int64_t best = -1;
+    int64_t best = -1, big = -1;
+    uint64_t small_bytes = 0;
     if (cap == 0u || l->resident_bytes <= cap) {
         return -1;
     }
@@ -90,6 +96,7 @@ static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
         if (!e->known || !e->resident) {
             continue;
         }
+        small_bytes += e->bytes <= KHDAYS_TEXLRU_SMALL ? e->bytes : 0u;
 #ifndef TEXLRU_SABOTAGE_FRESH
         if (!e->cand && l->tick - e->last < KHDAYS_TEXLRU_FRESH) {
             continue;
@@ -102,7 +109,15 @@ static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
 #endif
             best = (int64_t)id;
         }
+        if (e->bytes > KHDAYS_TEXLRU_SMALL && (big < 0 || e->last < l->s[big].last)) {
+            big = (int64_t)id;
+        }
     }
+#ifndef TEXLRU_SABOTAGE_SMALL
+    if (big >= 0 && small_bytes <= cap / 2u) {
+        return big;
+    }
+#endif
     return best;
 }
 

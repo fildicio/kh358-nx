@@ -15,8 +15,9 @@ build test ""
 build sab1 -DMODELS_EVICT_SABOTAGE_EARLY
 build sab2 -DMODELS_EVICT_SABOTAGE_NOFLOOR
 build sab3 -DMODELS_EVICT_SABOTAGE_SAMEFLOOR
+build sab4 -DMODELS_EVICT_SABOTAGE_KEEP
 "$out/test" || fail "the plain build FAILED (it must PASS)"
-for s in sab1 sab2 sab3; do
+for s in sab1 sab2 sab3 sab4; do
     "$out/$s" 2>/dev/null && fail "the $s build PASSED (the test must catch it)"
 done
 h="$root/port/host/switch/include/switch_sys.h"
@@ -31,5 +32,6 @@ awk '/"hd_pool_lru = off/{l=NR} /"models_evict = on/{m=NR} END{exit !(l && m > l
 awk '/settings: hd_pool_lru=/{l=NR} /settings: models_evict=/{m=NR} END{exit !(l && m > l)}' "$p" || fail "settings log order"
 grep -qF 'khdays_models_evict_pick(' "$m" || fail "models.cpp does not use the rule"
 grep -qF 'khdays_host_gpu_skin_forget(&mesh)' "$m" || fail "the GPU registrations are not forgotten"
+grep -qF 'khdays_models_keep_small(small_bytes, memory_free)' "$m" || fail "models_keep's rule is not used"
 grep -qF 'models: freed %u unused models' "$m" || fail "the log line is missing"
-echo "models_evict_test.sh: PASS (plain passes, three sabotages caught)"
+echo "models_evict_test.sh: PASS (plain passes, four sabotages caught)"

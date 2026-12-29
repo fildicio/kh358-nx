@@ -35,6 +35,7 @@ int khdays_situation_event_now(void); /* ui/situation.h: a cutscene runs */
 #include <unistd.h>
 extern "C" int khdays_switch_room_wait(void); /* profile_switch.c: settings.ini room_wait */
 extern "C" int khdays_switch_hd_ahead(void);     /* profile_switch.c: settings.ini hd_ahead */
+extern "C" int khdays_switch_models_keep(void); /* ... models_keep */
 extern "C" int khdays_switch_hd_model_wait(void); /* profile_switch.c: settings.ini hd_model_wait */
 extern "C" int khdays_switch_player_ahead(void); /* profile_switch.c: settings.ini player_ahead */
 extern "C" int khdays_mods_indexed(void);        /* core/rom.cpp: the mods' folders all listed */
@@ -2243,11 +2244,23 @@ void evict_unused(u32 now)
         keep_rooms = room_bytes < kRoomKeepBytes;
     }
 #endif
+    bool keep_small = false;
+#ifdef KHDAYS_SWITCH
+    if (khdays_switch_models_keep() != 0) {
+        unsigned long long small_bytes = 0;
+        for (const auto &entry : models)
+            if (entry.second != nullptr && !entry.second->room)
+                for (const Mesh &mesh : entry.second->meshes)
+                    small_bytes += mesh.vertices.size() * sizeof(mesh.vertices[0]) +
+                                   mesh.indices.size() * sizeof(mesh.indices[0]);
+        keep_small = khdays_models_keep_small(small_bytes, memory_free) != 0;
+    }
+#endif
     std::vector<std::unordered_map<std::string, std::unique_ptr<Model>>::iterator> held;
     std::vector<unsigned> drawn;
     std::vector<unsigned char> rooms;
     for (auto it = models.begin(); it != models.end(); ++it)
-        if (it->second != nullptr && !it->second->kept && !(keep_rooms && it->second->room) &&
+        if (it->second != nullptr && !it->second->kept && !(it->second->room ? keep_rooms : keep_small) &&
             !(it->second->warm_from != 0 && now - it->second->warm_from < 36000U)) { /* player_ahead's: kept */
             held.push_back(it);
             drawn.push_back(it->second->drawn_vblank);
@@ -2333,6 +2346,16 @@ constexpr const char *kPlayerFiles[] = {"ba/ch/ro/def_hb.p.z", "mi/ch/0C.z",    
                                         "mi/ch/47.z",          "ba/ch/ro/def_hho.p.z", "ba/ch/r2/def.p.z",
                                         "ba/ch/r2/def_h.p.z"};
 
+// models_keep: then the bodies the game shows without warning, read on the title: the Organization in the castle's hub
+// (29 Dec: 2 s held at its first visit) and the Heartless and Nobody (held as each kind first came out). Only those a
+// mod replaces are read, ~20 of under 1 MB.
+constexpr const char *kTitleFiles[] = {
+    "mi/ch/4F.z", "mi/ch/4A.z", "mi/ch/4B.z", "mi/ch/51.z", "mi/ch/50.z", "mi/ch/52.z", "mi/ch/4C.z", "mi/ch/4D.z",
+    "mi/ch/4E.z", "mi/ch/53.z", "mi/ch/54.z", "Ms/00.p",    "Ms/20.p",    "Ms/4B.p",    "Ms/56.p",    "Ms/2B.p",
+    "Ms/67.p",    "Ms/04.p",    "Ms/22.p",    "Ms/66.p",    "Ms/6F.p",    "Ms/0C.p",    "Ms/28.p",    "Ms/42.p"};
+
+std::vector<std::string> title_members; // the Heartless's bodies among them, by origin.c's name; the game's thread's
+
 bool player_file(const char *file)
 {
     return std::any_of(std::begin(kPlayerFiles), std::end(kPlayerFiles),
@@ -2382,6 +2405,51 @@ void queue_file_models(const char *file, bool warm)
         &ask);
 }
 
+// load_ahead for one of them; true when it is over (kept in `models`, null when it cannot be read)
+bool ahead_step(const AheadModel &m)
+{
+    std::unique_ptr<Model> loaded;
+    if (!load_ahead(m.key, m.name, m.path, m.file.c_str(), m.offset, loaded))
+        return false;
+    if (loaded) {
+        khdays_log("models: hd_ahead: %s ready before its first draw%s", m.name.c_str(),
+                   m.warm ? " (player_ahead: kept till then)" : "");
+        if (m.warm)
+            loaded->warm_from = std::max<u32>(1U, khdays_events_vblank_count());
+        mark_kept(loaded.get(), m.file.c_str());
+    }
+    models.emplace(m.key, std::move(loaded));
+    return true;
+}
+
+// the builds of theirs that are done taken, and the ones a draw took first forgotten; `asked`: a draw waits for that one
+// and takes it itself (taken here, the draw would build it again)
+void collect_ahead(const char *asked = nullptr)
+{
+    std::erase_if(ahead_models, [asked](const AheadModel &m) {
+        if (asked != nullptr && m.key == asked)
+            return false;
+        return models.count(m.key) != 0 || (building(m.key.c_str()) && ahead_step(m));
+    });
+}
+
+// the next one's build started: one a file the game has loaded asks for, before the title's (`warm`: those too)
+void begin_ahead(bool warm)
+{
+    for (const bool title : {false, true}) {
+        if (title && !warm)
+            return;
+        const auto next = std::find_if(ahead_models.begin(), ahead_models.end(), [&](const AheadModel &m) {
+            return m.warm == title && !building(m.key.c_str());
+        });
+        if (next == ahead_models.end())
+            continue;
+        if (ahead_step(*next))
+            ahead_models.erase(next);
+        return;
+    }
+}
+
 void hd_ahead_poll()
 {
 #ifdef KHDAYS_SWITCH
@@ -2414,31 +2482,32 @@ void hd_ahead_poll()
         queue_file_models(own, true);
         khdays_log("models: player_ahead: %s: %zu of Roxas's models queued", own, ahead_models.size() - before);
     }
+    static std::size_t title_queued = 0;
+    if (player_queued >= player_files && title_queued < std::size(kTitleFiles) && ahead_models.empty() &&
+        !building(nullptr) && khdays_switch_models_keep() != 0 && khdays_switch_player_ahead() != 0 &&
+        khdays_mods_indexed() != 0) {
+        const char *own = kTitleFiles[title_queued++];
+        char member[128] = "";
+        if (std::strncmp(own, "Ms/", 3) != 0)
+            queue_file_models(own, true);
+        else if (khdays_names_member_file(own, 0, member, sizeof(member)) != 0) // a Heartless's body: its first member
+            queue_file_models(member, true);
+        if (std::strncmp(own, "Ms/", 3) == 0 && !ahead_models.empty())
+            title_members.emplace_back(member); // one a mod replaces
+        if (title_queued == std::size(kTitleFiles))
+            log_present("models: models_keep: the title's bodies read by vblank %u, %zu models held", now, models.size());
+    }
 #endif
-    if (ahead_models.empty())
-        return;
-
-    const AheadModel m = ahead_models.front();
-    if (models.count(m.key) != 0) { // the game's draw took it
-        ahead_models.erase(ahead_models.begin());
-        return;
-    }
-    if (!building(m.key.c_str()) && building(nullptr))
-        return; // the game's own build first
-    std::unique_ptr<Model> loaded;
-    if (!load_ahead(m.key, m.name, m.path, m.file.c_str(), m.offset, loaded))
-        return;
-    ahead_models.erase(ahead_models.begin());
-    if (loaded) {
-        khdays_log("models: hd_ahead: %s ready before its first draw%s", m.name.c_str(),
-                   m.warm ? " (player_ahead: kept till then)" : "");
-        if (m.warm)
-            loaded->warm_from = std::max<u32>(1U, khdays_events_vblank_count());
-        mark_kept(loaded.get(), m.file.c_str());
-    }
-    models.emplace(m.key, std::move(loaded));
+    collect_ahead();
+    if (!ahead_models.empty() && !building(nullptr)) // the game's own build first
+        begin_ahead(true);
 }
 } // namespace
+
+extern "C" int khdays_models_title_member(const char *file)
+{
+    return std::find(title_members.begin(), title_members.end(), file) != title_members.end();
+}
 
 #ifdef KHDAYS_SWITCH
 namespace {
@@ -2455,7 +2524,17 @@ bool wait_for_model(const char *key, const char *name, const char *path, const c
     bool ready = false;
     khdays_clock_hold(KHDAYS_HOLD_MODEL, 1);
     khdays_switch_load_boost_enter("hd_model_wait");
+    /* the other models of the files just loaded beside it, on cores 2 and 3 (the castle's hub: five bodies, each waited
+     * for in turn) */
+    char other[128];
+    if (khdays_switch_hd_ahead() != 0)
+        while (khdays_origin_next_loaded(other, sizeof(other)))
+            if (std::strstr(other, "mi/wd/wd_") == nullptr)
+                queue_file_models(other, false);
     while (!(ready = load_ahead(key, name, path, file, offset, loaded)) && ms() < kMostMs) {
+        collect_ahead(key);
+        if (builds_running() < 3)
+            begin_ahead(false);
         usleep(2000);
         khdays_switch_load_boost_poll();
     }

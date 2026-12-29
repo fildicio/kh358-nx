@@ -56,6 +56,10 @@ int main(void)
     for (i = 0; i < 8; ++i) { drawn[i] = 1000 + i; room[i] = 0; }
     CHECK(khdays_models_evict_pick(drawn, room, 8, now, khdays_models_evict_floor(2048ull << 20), out, 40) == 0);
     CHECK(khdays_models_evict_pick(drawn, room, 8, now, khdays_models_evict_floor(100ull << 20), out, 40) == 4);
+    /* models_keep: kept under both limits only */
+    CHECK(khdays_models_keep_small(20ull << 20, 400ull << 20));
+    CHECK(!khdays_models_keep_small(20ull << 20, KHDAYS_MODELS_KEEP_FREE - 1));
+    CHECK(!khdays_models_keep_small(KHDAYS_MODELS_KEEP_BYTES, 400ull << 20));
     if (failures) {
         fprintf(stderr, "models_evict_test: %d FAILED\n", failures);
         return 1;

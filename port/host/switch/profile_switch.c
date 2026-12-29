@@ -392,6 +392,8 @@ static KhdaysSwitchSettings settings = {
     1,   /* sheets_ahead: the mods' HD 2D sheets read when the game loads their file */
     1,   /* hd_model_wait: the HD model waited for, never the DS's in its place */
     1,   /* room_list_ahead: a replaced world's rooms found on core 2 */
+    1,   /* core_share: the HUD's worker and the imports on core 2 too when it is idle */
+    1,   /* models_keep: the small HD models stay once read */
 };
 
 /* input.c's steady_pace (the runtime does not include switch_sys.h) */
@@ -410,6 +412,12 @@ int khdays_switch_sheets_ahead(void)
 int khdays_switch_hd_model_wait(void)
 {
     return settings.hd_model_wait;
+}
+
+/* models.cpp's models_keep */
+int khdays_switch_models_keep(void)
+{
+    return settings.models_keep;
 }
 
 /* room_preload.cpp's room_list_ahead */
@@ -796,6 +804,8 @@ static const char settings_default_file[] =
     "sheets_ahead = on  # on: the mods' HD menu and HUD pictures are read as soon as the game loads their file; off: inside the frame that first shows them (stutters)\n"
     "hd_model_wait = on  # on: an HD model not read yet is waited for (the game held a moment), so the DS one never shows, and Roxas's are kept ready; off: the DS model until then\n"
     "room_list_ahead = on  # on: a replaced world's other rooms are looked for on another core; off: inside the frame that enters the world (a 0.3-0.5 s stop)\n"
+    "core_share = on       # on: the HUD's drawings and the models' reading also use core 2 when it is idle; off: core 3 alone\n"
+    "models_keep = on      # on: characters' and Heartless' HD models stay in memory once read, and are read on the title; off: read again each time\n"
     "capture_live = on  # on: a cutscene that shows its own captured picture (the big boss scenes) is drawn live, with the HD models; off: as the DS\n"
     "seq_worker_core = 3  # 3: the HUD pictures the CPU draws are drawn on the 4th core (idle but for loads); 2: on core 2, with the sound and the 2D helper, as before\n"
     "cloth_core = 3  # 3: Roxas's cloth and hair (the game's tasks) on the 4th core, off the sound's core; 2: on core 2 as before\n"
@@ -1564,6 +1574,10 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.hd_model_wait);
     } else if (strcasecmp(key, "room_list_ahead") == 0) {
         read_switch(key, value, &settings.room_list_ahead);
+    } else if (strcasecmp(key, "core_share") == 0) {
+        read_switch(key, value, &settings.core_share);
+    } else if (strcasecmp(key, "models_keep") == 0) {
+        read_switch(key, value, &settings.models_keep);
     } else if (strcasecmp(key, "hd_ahead") == 0) {
         read_switch(key, value, &settings.hd_ahead);
     } else if (strcasecmp(key, "capture_live") == 0) {
@@ -2085,6 +2099,8 @@ void khdays_switch_settings_load(void)
         log_present("settings: steady_pace=%s hd_model_wait=%s sheets_ahead=%s room_list_ahead=%s", settings.steady_pace ? "on" : "off",
                     settings.hd_model_wait ? "on" : "off",
                     settings.sheets_ahead ? "on" : "off", settings.room_list_ahead ? "on" : "off");
+        log_present("settings: core_share=%s models_keep=%s", settings.core_share ? "on" : "off",
+                    settings.models_keep ? "on" : "off");
         log_present("settings: raster2d_keep=%s", settings.raster2d_keep == 2 ? "ab" : settings.raster2d_keep ? "on" : "off");
         log_present("settings: raster2d_cells=%s", settings.raster2d_cells == 2 ? "ab" : settings.raster2d_cells ? "on" : "off");
         log_present("settings: gpu2d_partial_quads=%s gpu2d_partial_hud=%s gpu2d_partial_b=%s",

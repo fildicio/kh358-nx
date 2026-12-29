@@ -71,6 +71,9 @@ int khdays_names_model(const char *file, u32 offset, char *out, int size);
 int khdays_names_world_models(const char *world, void (*each)(void *ctx, const char *room, const char *file, u32 offset),
                               void *ctx);
 
+/* The name origin.c gives a packed file's member ("Ms/00.p@200"): 0 when it has none such. Any thread. */
+int khdays_names_member_file(const char *file, unsigned member, char *out, int out_size);
+
 /* Every model `file` holds, named as khdays_names_model names it, with its data's place: how many. */
 int khdays_names_file_models(const char *file, void (*each)(void *ctx, const char *name, u32 offset), void *ctx);
 

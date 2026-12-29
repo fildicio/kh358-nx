@@ -31,6 +31,23 @@ static inline unsigned khdays_models_evict_floor(unsigned long long free_bytes)
 #endif
 }
 
+/* models_keep: whether the small models (all but rooms) stay whatever their age. 29 Dec hardware: 74 models with the
+ * rooms were 67 MB of meshes, yet each body unseen for 30 s was freed and read again with the game held: every visit to
+ * the castle's hub 0.5-2 s, every Heartless's return 24-193 ms -- and each reading took new room in the GPU's mesh
+ * buffer, whose old place is never given again. Under a limit of meshes, and not with the console nearly full. */
+#define KHDAYS_MODELS_KEEP_BYTES (48ull * 1024ull * 1024ull)
+#define KHDAYS_MODELS_KEEP_FREE (256ull * 1024ull * 1024ull)
+static inline int khdays_models_keep_small(unsigned long long small_bytes, unsigned long long free_bytes)
+{
+#ifdef MODELS_EVICT_SABOTAGE_KEEP
+    (void)small_bytes;
+    (void)free_bytes;
+    return 1; /* kept with the console full */
+#else
+    return small_bytes < KHDAYS_MODELS_KEEP_BYTES && free_bytes >= KHDAYS_MODELS_KEEP_FREE;
+#endif
+}
+
 /* Writes the victims' indices (into the arrays) to `out`, oldest first; returns how many. */
 static inline unsigned khdays_models_evict_pick(const unsigned *drawn, const unsigned char *is_room, unsigned n,
                                                 unsigned now, unsigned floor_n, unsigned *out, unsigned max_out)

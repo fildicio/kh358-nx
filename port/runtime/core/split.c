@@ -180,16 +180,57 @@ void khdays_split_stats_log(const char *label)
                 waits, spun, spin_ms, cv, cv_ms, label);
 }
 
-/* The tasks: a ring the worker takes from in order, `taken` and `done` counting up to `queued`. */
+/* The tasks: a ring taken from in order, `taken` and `queued` counting up. Ticket t is slot (t - 1) % TASKS, whose
+ * `ticket` stays its last one and `over` says whether that has run; a slot is given again only once over, so a slot
+ * holding another ticket means the one asked about is over. Two workers: with several bodies in cloth (the castle's
+ * hub: five, 21 ms a frame, 29 Dec's log) one worker held core 3 for two thirds of the time, and the HUD's drawings
+ * and the loads there waited 0.3-1.5 s; the second, on core 2, takes a task only when the first has one behind it.
+ * Two tasks at once must share nothing they write (secondary/model_link.cpp: each its actor's own state, the rig
+ * read only, the room under its lock). Everything here is under task_lock. */
 #define TASKS 32
 static pthread_mutex_t task_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t task_go = PTHREAD_COND_INITIALIZER, task_done = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t task_go = PTHREAD_COND_INITIALIZER, task_go2 = PTHREAD_COND_INITIALIZER,
+                      task_done = PTHREAD_COND_INITIALIZER;
 static struct {
     KhdaysTaskFn fn;
     void *ctx;
+    unsigned long long ticket;
+    int over;
 } tasks[TASKS];
-static unsigned long long queued, done; /* 64 bits: never wrap, a ticket never 0 */
-static int task_state; /* as `state` */
+static unsigned long long queued, taken; /* 64 bits: never wrap, a ticket never 0 */
+static int task_first_busy;              /* the first worker runs one */
+static int task_state;                   /* as `state` */
+static int task2_state;                  /* the second worker's; the poster's alone */
+static atomic_int task_on_spare;         /* the first worker has core 3: core 2 has room for a second */
+
+static void run_tasks(pthread_cond_t *wake, int first)
+{
+    for (;;) {
+        pthread_mutex_lock(&task_lock);
+        while (taken == queued) {
+            pthread_cond_wait(wake, &task_lock);
+        }
+        const unsigned slot = (unsigned)(taken++ % TASKS);
+        const KhdaysTaskFn fn = tasks[slot].fn;
+        void *const ctx = tasks[slot].ctx;
+        task_first_busy |= first;
+        pthread_mutex_unlock(&task_lock);
+        fn(ctx);
+        pthread_mutex_lock(&task_lock);
+        if (first) {
+            task_first_busy = 0;
+        }
+#ifndef TASKS_SABOTAGE
+        tasks[slot].over = 1;
+#else
+        for (int i = 0; i < TASKS; ++i) {
+            tasks[i].over = 1; /* one worker's old rule: a later ticket's end taken for the earlier ones' */
+        }
+#endif
+        pthread_cond_broadcast(&task_done);
+        pthread_mutex_unlock(&task_lock);
+    }
+}
 
 static void *task_main(void *unused)
 {
@@ -199,27 +240,35 @@ static void *task_main(void *unused)
      * loads (imports, first texture reads) and the log, so a load does not hold up a tick the game waits for. */
     if (khdays_switch_cloth_core() == 2) {
         khdays_switch_sys_pin(2, "the game's tasks");
-    } else {
-        khdays_switch_sys_pin_spare(2, "the game's tasks");
+    } else if (khdays_switch_sys_pin_spare(2, "the game's tasks") == 3) {
+        atomic_store_explicit(&task_on_spare, 1, memory_order_release);
     }
     /* above core 2's equal threads (the HUD's worker draws 40-130 ms at a time, and the kernel never switches
      * between equal priorities on its own): the game's thread waits for these (khdays_task_wait) */
     khdays_switch_sys_raise(1, "the game's tasks");
-    for (;;) {
-        pthread_mutex_lock(&task_lock);
-        while (done == queued) {
-            pthread_cond_wait(&task_go, &task_lock);
-        }
-        const KhdaysTaskFn fn = tasks[done % TASKS].fn;
-        void *const ctx = tasks[done % TASKS].ctx;
-        pthread_mutex_unlock(&task_lock);
-        fn(ctx);
-        pthread_mutex_lock(&task_lock);
-        ++done;
-        pthread_cond_broadcast(&task_done);
-        pthread_mutex_unlock(&task_lock);
-    }
+    run_tasks(&task_go, 1);
     return NULL;
+}
+
+static void *task2_main(void *unused)
+{
+    (void)unused;
+    /* not raised: the sound, the game's helper and the compose helper (all waited for) go before it on core 2 */
+    khdays_switch_sys_pin(2, "the game's second tasks");
+    run_tasks(&task_go2, 0);
+    return NULL;
+}
+
+static int task_thread(void *(*body)(void *))
+{
+    pthread_attr_t attr;
+    pthread_t thread;
+    int made;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 256 * 1024);
+    made = pthread_create(&thread, &attr, body, NULL) == 0 ? 1 : -1;
+    pthread_attr_destroy(&attr);
+    return made;
 }
 
 int khdays_tasks_later(void)
@@ -231,30 +280,42 @@ unsigned long long khdays_task_post(KhdaysTaskFn fn, void *ctx)
 {
     unsigned long long ticket = 0;
     if (task_state == 0) {
-        pthread_attr_t attr;
-        pthread_t thread;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 256 * 1024);
-        task_state = pthread_create(&thread, &attr, task_main, NULL) == 0 ? 1 : -1;
-        pthread_attr_destroy(&attr);
+        task_state = task_thread(task_main);
         if (task_state < 0) {
             fprintf(stderr, "split: the game's task worker would not start: its tasks run where posted\n");
         }
     }
     if (task_state > 0) {
+        int behind = 0;
         pthread_mutex_lock(&task_lock);
-        if (queued - done < TASKS) {
-            tasks[queued % TASKS].fn = fn;
-            tasks[queued % TASKS].ctx = ctx;
-            ticket = ++queued;
+        const unsigned slot = (unsigned)(queued % TASKS);
+        if (tasks[slot].ticket == 0 || tasks[slot].over) {
+            tasks[slot].fn = fn;
+            tasks[slot].ctx = ctx;
+            tasks[slot].over = 0;
+            ticket = tasks[slot].ticket = ++queued;
+            behind = queued - taken + (unsigned long long)task_first_busy > 1;
             pthread_cond_signal(&task_go);
+            if (behind && task2_state > 0) {
+                pthread_cond_signal(&task_go2);
+            }
         }
         pthread_mutex_unlock(&task_lock);
+        if (behind && task2_state == 0 && atomic_load_explicit(&task_on_spare, memory_order_acquire)) {
+            task2_state = task_thread(task2_main); /* it looks at the ring before it waits */
+        }
     }
     if (ticket == 0) {
         fn(ctx);
     }
     return ticket;
+}
+
+/* under task_lock */
+static int task_over(unsigned long long ticket)
+{
+    const unsigned slot = (unsigned)((ticket - 1u) % TASKS);
+    return tasks[slot].ticket != ticket || tasks[slot].over;
 }
 
 void khdays_task_wait(unsigned long long ticket)
@@ -265,7 +326,7 @@ void khdays_task_wait(unsigned long long ticket)
     }
     wait_at = khdays_waits_begin(); /* waits.h: a halt's `cloth task' piece */
     pthread_mutex_lock(&task_lock);
-    while (done < ticket) {
+    while (!task_over(ticket)) {
         pthread_cond_wait(&task_done, &task_lock);
     }
     pthread_mutex_unlock(&task_lock);
@@ -279,7 +340,7 @@ int khdays_task_done(unsigned long long ticket)
         return 1;
     }
     pthread_mutex_lock(&task_lock);
-    finished = done >= ticket;
+    finished = task_over(ticket);
     pthread_mutex_unlock(&task_lock);
     return finished;
 }

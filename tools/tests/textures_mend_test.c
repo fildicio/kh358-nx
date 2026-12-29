@@ -35,6 +35,43 @@ int main(int argc, char **argv)
     CHECK(khdays_textures_mend(id) == 0);
     ((uint32_t *)r->rgba)[n - 1] ^= 1; /* the last word counts too */
     CHECK(khdays_textures_mend(id) == 1 && memcmp(r->rgba, file + 5, n * 4) == 0);
+    /* a model built again brings the texels it read: they take the place of freed ones the GPU lost too */
+    {
+        char big_kbc[600], big_png[600];
+        const uint32_t words = khdays_bc_words(2048, 2048, 4);
+        uint32_t *big = malloc((5 + (size_t)words) * 4);
+        snprintf(big_kbc, sizeof big_kbc, "%s/big.kbc", argv[argc - 1]);
+        snprintf(big_png, sizeof big_png, "%s/big.png", argv[argc - 1]);
+        memcpy(big, "KBC1", 4);
+        big[1] = big[2] = 2048; big[3] = 3; big[4] = 0;
+        for (uint32_t i = 0; i < words; ++i) big[5 + i] = i * 2654435761u;
+        f = fopen(big_kbc, "wb");
+        CHECK(f != NULL && fwrite(big, 4, 5 + words, f) == 5 + words);
+        fclose(f);
+        khdays_textures_set_cpu_cap_mb(1);
+        const int b = khdays_textures_add_kbc("big", big_png, 2048, 2048, 0, 0);
+        CHECK(b >= 0 && !khdays_textures_evicted(b));
+        khdays_textures_gpu_has(b);
+        CHECK(khdays_textures_evicted(b));
+        CHECK(khdays_textures_add_kbc("big", big_png, 2048, 2048, 0, 0) == b);
+        CHECK(khdays_textures_evicted(b)); /* the GPU has it: not kept twice */
+        khdays_textures_gpu_lost(b);
+        CHECK(khdays_textures_add_kbc("big", big_png, 2048, 2048, 0, 0) == b);
+        CHECK(!khdays_textures_evicted(b));
+        CHECK(memcmp(khdays_textures_replacement(b)->rgba, big + 5, (size_t)words * 4) == 0);
+        khdays_textures_gpu_has(b);
+        khdays_textures_gpu_lost(b);
+        CHECK(khdays_textures_evicted(b));
+        big[5] ^= 1; /* another file under the name: never its texels */
+        f = fopen(big_kbc, "wb");
+        CHECK(f != NULL && fwrite(big, 4, 5 + words, f) == 5 + words);
+        fclose(f);
+        CHECK(khdays_textures_add_kbc("big", big_png, 2048, 2048, 0, 0) == b);
+        CHECK(khdays_textures_evicted(b));
+        khdays_textures_set_cpu_cap_mb(0);
+        remove(big_kbc);
+        free(big);
+    }
     remove(kbc);
     ((uint32_t *)r->rgba)[0] ^= 1;
     first = r->rgba;

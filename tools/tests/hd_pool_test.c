@@ -19,6 +19,11 @@ static int failures;
         }                                                                                   \
     } while (0)
 
+static int freed_odd(unsigned id)
+{
+    return (id & 1u) != 0u;
+}
+
 int main(void)
 {
     KhdaysHdPool s = {0};
@@ -80,6 +85,49 @@ int main(void)
             const unsigned s3[2] = {11, 10}, w3[2] = {100, 100};
             n = khdays_hd_lru_pick(s3, w3, 2, 11, 100, out, 6, &freed, &oldest);
             CHECK(n == 0 && freed == 0);
+        }
+    }
+    /* hd_pool_ahead: only while less than an eighth is free, holes counted */
+    {
+        KhdaysHdHoles h;
+        unsigned end = 900;
+        khdays_hd_holes_reset(&h);
+        CHECK(khdays_hd_ahead_wanted(&h, 900, 1000));
+        CHECK(!khdays_hd_ahead_wanted(&h, 875, 1000));
+        CHECK(khdays_hd_holes_release(&h, 100, 25, &end) && !khdays_hd_ahead_wanted(&h, 900, 1000));
+    }
+    /* the 3D's, placed, undrawn for 20 s; the oldest first, one still in memory as if twice as old */
+    {
+        const unsigned now = 10000;
+        /*                      freed: no     yes   no    yes   no    yes   no    yes */
+        const unsigned stamp[8] = {9500, 1000, 9000, 9000, 8000, 0, 5000, 9999};
+        const unsigned spans[8] = {10, 10, 10, 10, 10, 0, 10, 10};
+        unsigned char is3d[8] = {1, 1, 1, 1, 1, 1, 1, 1};
+        unsigned out[KHDAYS_HD_AHEAD_MOST];
+        CHECK(khdays_hd_ahead_pick(stamp, spans, is3d, freed_odd, 8, now, out) == 5);
+        CHECK(out[0] == 6 && out[1] == 1 && out[2] == 4 && out[3] == 2 && out[4] == 3); /* 10000 9000 4000 2000 1000 */
+        is3d[6] = is3d[1] = is3d[4] = 0;
+        CHECK(khdays_hd_ahead_pick(stamp, spans, is3d, freed_odd, 8, now, out) == 2 && out[0] == 2 && out[1] == 3);
+        is3d[2] = is3d[3] = 0; /* 0 and 7 are young */
+        CHECK(khdays_hd_ahead_pick(stamp, spans, is3d, freed_odd, 8, now, out) == 0);
+    }
+    /* more than it takes at once: the oldest of them */
+    {
+        static unsigned stamp[200], spans[200], out[KHDAYS_HD_AHEAD_MOST];
+        static unsigned char is3d[200];
+        for (unsigned id = 0; id < 200u; ++id) {
+            stamp[id] = (id * 73u) % 200u * 2u;
+            spans[id] = 10u;
+            is3d[id] = 1;
+        }
+        const unsigned n = khdays_hd_ahead_pick(stamp, spans, is3d, freed_odd, 200, 100000, out);
+        CHECK(n == KHDAYS_HD_AHEAD_MOST);
+        for (unsigned k = 0; k < n; ++k) { /* the even ids, by stamp: the k-th oldest */
+            unsigned older = 0;
+            for (unsigned id = 0; id < 200u; id += 2u) {
+                older += stamp[id] < stamp[out[k]];
+            }
+            CHECK((out[k] & 1u) == 0u && older == k);
         }
     }
     if (failures) {

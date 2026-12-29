@@ -294,6 +294,7 @@ static KhdaysSwitchSettings settings = {
     8,   /* gpu2d_full_every: a true whole compose each 8th (FULL_EVERY: as today; larger: less often) */
     12,  /* gpu2d_settle: the owed whole compose after 12 still frames, not between a cursor's blinks */
     1,   /* hd_reload_ahead: core 3 shares a frame's missing 3D pictures */
+    1,   /* hd_pool_ahead: room made in the HD block before it is full */
     0,   /* gpu2d_slice: a whole compose in 2 bands over 2 frames (TAIL2D), until the Switch times it */
     0,   /* file_cache: every load read off the SD as before, until the Switch times the kept bytes (FILECACHE) */
     64,  /* file_cache_mb: 64 MB of kept file bytes (the least recently used gone first) */
@@ -808,7 +809,8 @@ static const char settings_default_file[] =
     "gpu2d_raster = off     # RASTER2D: engine B's text BG layers drawn as full-screen textured quads (the map/chars tile lookup in the fragment, the HD replacements sampled as compose.h's kd_hd) instead of the compute compose's per-dot walk of them -- a full 2D redraw every frame with no skip logic; only the frames the gpu2d_raster gate takes (its line in the log every 300 composes: frames, layers taken and what refused the rest -- evaluated even with this off); ab: the quads on and off in turn every 300 frames (lever_turn's bit 0), each timed in the log; off: today's compose\n"
     "gpu2d_full_every = 8  # (FULL_EVERY) how far apart the kept pixels' owed true whole compose comes, in an engine's composes (8: as today); a bigger N makes that whole-compose spike rarer but a wrongly kept pixel may stand longer (1..256); no line: 8\n"
     "gpu2d_settle = 12     # how many frames the 2D stays unchanged before its owed whole compose (1..120); 1: at once, as before 1229a\n"
-    "hd_reload_ahead = on  # on: the 3D pictures a frame lacks are read by core 3 too, the frame waiting for them as before; off: the window thread alone\n"
+    "hd_pool_ahead = on    # on: the HD pictures not drawn for 20 s leave the graphics memory some at a time before it is full; off: it is emptied whole when full\n"
+    "hd_reload_ahead = on  # on: the 3D pictures a frame lacks are read by the reader on core 2 too, the frame waiting for them as before; off: the window thread alone\n"
     "gpu2d_slice = off    # on (TAIL2D, with gpu2d): a whole 2D compose composes the screen in 2 horizontal bands on consecutive frames (each band's rows dispatched on their own frame), the display keeping the last complete picture until the second band lands -- one whole-compose spike becomes two half ones; if the frame's inputs change between the bands the slice is abandoned and today's whole compose remakes the picture (never a half-updated one); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window in the gpu2d_slice line; off: as before\n"
     "file_cache = off      # on (FILECACHE): the bytes of the game's files kept in RAM after their first load -- a repeated load (the fonts, the UI's archives, the field's pieces) answered from memory instead of the SD, the load stalls gone (the same bytes; the game sees no change); ab: on and off in turn every 300 frames (lever_turn's bit 0), each window's mode in the log's file_cache line; off: as before, every load read off the SD\n"
     "file_cache_mb = 64    # with file_cache: how many MB of file bytes may be kept, the least recently used gone first; a big file is kept as the ranges its loads read (its header's reads), never whole\n"
@@ -1425,6 +1427,8 @@ static void read_setting(const char *key, char *value)
         khdays_dirty2d_set_settle((uint32_t)settings.gpu2d_settle);
     } else if (strcasecmp(key, "hd_reload_ahead") == 0) {
         read_switch(key, value, &settings.hd_reload_ahead);
+    } else if (strcasecmp(key, "hd_pool_ahead") == 0) {
+        read_switch(key, value, &settings.hd_pool_ahead);
     } else if (strcasecmp(key, "gpu2d_slice") == 0) {
         if (strcasecmp(value, "ab") == 0) {
             settings.gpu2d_slice = 2;
@@ -2088,7 +2092,8 @@ void khdays_switch_settings_load(void)
                     settings.gpu2d_partial_hud == 2 ? "ab" : settings.gpu2d_partial_hud ? "on" : "off",
                     settings.gpu2d_partial_b == 2 ? "ab" : settings.gpu2d_partial_b ? "on" : "off");
         log_present("settings: gpu2d_full_every=%d", settings.gpu2d_full_every);
-        log_present("settings: gpu2d_settle=%d hd_reload_ahead=%s", settings.gpu2d_settle, settings.hd_reload_ahead ? "on" : "off");
+        log_present("settings: gpu2d_settle=%d hd_reload_ahead=%s hd_pool_ahead=%s", settings.gpu2d_settle,
+                    settings.hd_reload_ahead ? "on" : "off", settings.hd_pool_ahead ? "on" : "off");
         log_present("settings: hud_map_every=%d hud_slow_every=%d gpu2d_blocky=%s gpu2d_shown=%s hitch_text=%s",
                     settings.hud_map_every, settings.hud_slow_every,
                     settings.gpu2d_blocky == 2 ? "ab" : settings.gpu2d_blocky ? "on" : "off",

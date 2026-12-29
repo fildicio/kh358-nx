@@ -3,7 +3,7 @@
 /* texlru: which replacement's CPU texels to free when the bytes the CPU keeps pass the cap (hd_tex_ram_mb).
  * Pure bookkeeping, no memory of the texels' own and no locks (textures.c holds its lock around every call):
  * per id its byte count, the tick it was last needed on the CPU, whether it may be freed (`cand`: the GPU has
- * a copy) and whether its texels are in memory now. tools/tests/texlru_test.sh. */
+ * has had a copy) and whether its texels are in memory now. tools/tests/texlru_test.sh. */
 #ifndef KHDAYS_TEXLRU_H
 #define KHDAYS_TEXLRU_H
 
@@ -23,6 +23,7 @@
 typedef struct KhdaysTexLruSlot {
     uint64_t bytes, last;
     uint8_t known, cand, resident;
+    uint8_t card; /* the GPU has a copy now: freeing the CPU's costs no read unless the GPU's goes too */
 } KhdaysTexLruSlot;
 
 typedef struct KhdaysTexLru {
@@ -61,7 +62,7 @@ static inline int khdays_texlru_add(KhdaysTexLru *l, uint32_t id, uint64_t bytes
     l->s[id].bytes = bytes;
     l->s[id].last = ++l->tick;
     l->s[id].known = l->s[id].resident = 1;
-    l->s[id].cand = 0;
+    l->s[id].cand = l->s[id].card = 0;
     l->resident_bytes += bytes;
     return 1;
 }
@@ -77,16 +78,25 @@ static inline void khdays_texlru_touch(KhdaysTexLru *l, uint32_t id)
 static inline void khdays_texlru_release_ok(KhdaysTexLru *l, uint32_t id)
 {
     if (id < l->room && l->s[id].known) {
-        l->s[id].cand = 1;
+        l->s[id].cand = l->s[id].card = 1;
+    }
+}
+
+/* The GPU's copy is gone (its room given to another): the CPU's, if there is one, is the last before the file. */
+static inline void khdays_texlru_card_lost(KhdaysTexLru *l, uint32_t id)
+{
+    if (id < l->room && l->s[id].known) {
+        l->s[id].card = 0;
     }
 }
 
 /* The entry to free next while the kept bytes are over `cap` (0: no cap): the least recently needed one that is
  * in memory and may be freed, a small one only when no big one may be or the small ones hold over half of the cap;
- * -1 when under the cap or none may be. */
+ * -1 when under the cap or none may be. Those the GPU holds go before any it does not: 29 Dec, a room walked into again
+ * read up to 140 pictures from the card, 1.8 s at worst, for its CPU copies had been freed and the GPU's were gone. */
 static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
 {
-    int64_t best = -1, big = -1;
+    int64_t best = -1, big = -1, card_best = -1, card_big = -1;
     uint64_t small_bytes = 0;
     if (cap == 0u || l->resident_bytes <= cap) {
         return -1;
@@ -112,12 +122,27 @@ static inline int64_t khdays_texlru_victim(const KhdaysTexLru *l, uint64_t cap)
         if (e->bytes > KHDAYS_TEXLRU_SMALL && (big < 0 || e->last < l->s[big].last)) {
             big = (int64_t)id;
         }
+#ifndef TEXLRU_SABOTAGE_CARD
+        if (e->card) {
+            if (card_best < 0 || e->last < l->s[card_best].last) {
+                card_best = (int64_t)id;
+            }
+            if (e->bytes > KHDAYS_TEXLRU_SMALL && (card_big < 0 || e->last < l->s[card_big].last)) {
+                card_big = (int64_t)id;
+            }
+        }
+#endif
+    }
+    if (card_best >= 0) {
+        best = card_best;
+        big = card_big;
     }
 #ifndef TEXLRU_SABOTAGE_SMALL
     if (big >= 0 && small_bytes <= cap / 2u) {
         return big;
     }
 #endif
+    (void)small_bytes;
     return best;
 }
 
@@ -159,9 +184,11 @@ static inline void khdays_texlru_reloaded(KhdaysTexLru *l, uint32_t id)
 }
 
 /* The cap with the console's memory running out: half of it under LOW free, the whole again only over ENOUGH (a gap,
- * so a session at the edge does not free and read the same pictures in turns). */
-#define KHDAYS_TEXLRU_LOW (400ull << 20)
-#define KHDAYS_TEXLRU_ENOUGH (600ull << 20)
+ * so a session at the edge does not free and read the same pictures in turns). 400 and 600 until 29 Dec: a session
+ * passed 400 after 19 minutes, half of the cap gave it 480 free and never 600, and the 96 MB were read again and again
+ * to its end. With the whole cap it would have had some 390. */
+#define KHDAYS_TEXLRU_LOW (300ull << 20)
+#define KHDAYS_TEXLRU_ENOUGH (450ull << 20)
 static inline int khdays_texlru_low(int was_low, unsigned long long free_bytes)
 {
 #ifdef TEXLRU_SABOTAGE_LOW

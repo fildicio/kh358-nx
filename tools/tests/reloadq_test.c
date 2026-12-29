@@ -140,7 +140,7 @@ unsigned char *khdays_png_read(const char *path, int *width, int *height, const 
     return g_pixels(g_seed);
 }
 void log_present(const char *format, ...) { (void)format; }
-int khdays_switch_sys_pin_spare(int fallback, const char *who) { (void)who; return fallback; }
+int khdays_switch_sys_pin(int fallback, const char *who) { (void)who; return fallback; }
 
 static int failures;
 #define CHECK(c)                                                                                                      \

@@ -145,7 +145,7 @@ typedef struct Seen {
     u32 pal_hash;    /* its palette's bytes when resolved (0: none): a fade rewrites them without a name */
     u32 tex_hash;    /* cutblack3: its texels' bytes (a sample) when it last earned a replacement (0: none) */
     int good;        /* the replacement last found by name (-1: none yet) */
-    u32 waiting;     /* hd_load_late: its file is being read on core 3, asked at list walk `waiting` (0: no) */
+    u32 waiting;     /* hd_load_late: its file is being read by a reader, asked at list walk `waiting` (0: no) */
     char good_name[112]; /* and the name that found it */
     char last_name[112]; /* the name resolved last (the log's "before") */
     int title;       /* nonzero if the texture belongs to a title that keeps Days' model (see hd_title_animations.h) */
@@ -722,6 +722,19 @@ static uint32_t *read_again(const Replacement *e, const char **why)
     return words;
 }
 
+/* Entry `id`'s texels in memory again (state 1, its lock held exclusive) */
+static void texels_back(int id, Replacement *e, const uint32_t *words)
+{
+    const uint64_t bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
+    InterlockedExchangePointer((void *volatile *)&e->texture.rgba, (void *)words);
+    STATE_SET(e, 0);
+    InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
+    InterlockedAdd64((volatile LONG64 *)&kept_on_demand, (LONG64)bytes);
+    AcquireSRWLockExclusive(&lru_lock);
+    khdays_texlru_reloaded(&lru, (uint32_t)id);
+    ReleaseSRWLockExclusive(&lru_lock);
+}
+
 static int reload_locked(int id, Replacement *e)
 {
     const char *error;
@@ -734,16 +747,7 @@ static int reload_locked(int id, Replacement *e)
 #endif
         return 0;
     }
-    {
-        const uint64_t bytes = khdays_replacement_bytes(e->texture.width, e->texture.height, e->texture.info);
-        InterlockedExchangePointer((void *volatile *)&e->texture.rgba, words);
-        STATE_SET(e, 0);
-        InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
-        InterlockedAdd64((volatile LONG64 *)&kept_on_demand, (LONG64)bytes);
-        AcquireSRWLockExclusive(&lru_lock);
-        khdays_texlru_reloaded(&lru, (uint32_t)id);
-        ReleaseSRWLockExclusive(&lru_lock);
-    }
+    texels_back(id, e, words);
     return 1;
 }
 
@@ -806,7 +810,7 @@ int khdays_textures_mend(int id)
 
 static void trim(void);
 /* Entry `id`'s texels in memory if they can be: read again when freed. Not called with `id`'s lock held. */
-static unsigned long long reloads_worker, reloads_sync; /* whole run: reads again on core 3 / on the asking thread */
+static unsigned long long reloads_worker, reloads_sync; /* whole run: reads again by the worker / on the asking thread */
 static int make_resident(int id, int on_worker)
 {
     Replacement *e = entry(id);
@@ -901,6 +905,15 @@ void khdays_textures_gpu_has(int id)
     }
 }
 
+void khdays_textures_gpu_lost(int id)
+{
+    if (id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && entry(id)->lockable) {
+        AcquireSRWLockExclusive(&lru_lock);
+        khdays_texlru_card_lost(&lru, (uint32_t)id);
+        ReleaseSRWLockExclusive(&lru_lock);
+    }
+}
+
 int khdays_textures_evicted(int id)
 {
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && STATE(entry(id)) == 1;
@@ -911,12 +924,17 @@ int khdays_textures_reload(int id)
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) && make_resident(id, 0);
 }
 
-/* --- the reload worker (core 3): freed texels read again off the render thread ---------------------------------------
+/* --- the reload worker (core 2): freed texels read again off the render thread ---------------------------------------
  * Lock order (outermost first): entry lock -> lru_lock (reload_locked, blocking); lru_lock -> entry lock only by
  * TryAcquire (evict_locked, so it never waits); rq_lock is a leaf: nothing else is taken while it is held, and the
  * worker takes it only with no entry or lru lock held (pop, then reload, then done). No cycle. */
 #ifdef KHDAYS_SWITCH
-int khdays_switch_sys_pin_spare(int fallback, const char *who); /* switch_sys.c: core 3 when granted */
+/* switch_sys.c. The readers go on core 2: beside the game's tasks and the HUD's worker (0x3a) on core 3, a reader (0x3b,
+ * the lowest an application has) had no turn while they ran and the window's thread waited for the picture it held: 29
+ * Dec, 1.8 s for some 20 pictures, 1.2 s of them the tasks'. Core 2 is 1-2 % busy in play, and what must be on time
+ * there, the sound and the two helpers, runs before a reader. */
+int khdays_switch_sys_pin(int core, const char *who);
+#define READERS_CORE 2
 static SRWLOCK rq_lock = SRWLOCK_INIT;
 static pthread_cond_t rq_cond = PTHREAD_COND_INITIALIZER;
 static KhdaysReloadQ rq;
@@ -927,7 +945,7 @@ static volatile uint64_t rq_frame; /* the render thread's frame number (khdays_t
 static void *reload_main(void *arg)
 {
     (void)arg;
-    khdays_switch_sys_pin_spare(2, "the textures' reload"); /* core 3 when the process has it */
+    khdays_switch_sys_pin(READERS_CORE, "the textures' reload");
     AcquireSRWLockExclusive(&rq_lock);
     for (;;) {
         int64_t id;
@@ -1214,7 +1232,7 @@ static int replacement_for_body(const char *name, u32 param)
 
 /* --- hd_load_late: a texture's FIRST read off the game's thread ----------------------------------------------------
  * A mod's texture shown for the first time was found, read from the card and decoded inside the frame that showed it: a
- * new room's or character's took up to 412 ms (21 Dec). Its name is given to a worker (core 3) instead, the game's own
+ * new room's or character's took up to 412 ms (21 Dec). Its name is given to a worker (core 2) instead, the game's own
  * texture drawn until the file is in memory; what is asked for while the screen is all black or white (a fade) is waited
  * for by the first list after it, read by both threads, so what a fade uncovers has its HD textures (25 Dec: the black
  * screen's own frames waited, 441 ms at worst). The worker only reads and registers (replacement_for_body: the mods'
@@ -1255,12 +1273,14 @@ static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never m
 typedef struct Ahead {
     struct Ahead *next;
     char file[128];            /* its textures and palettes are listed on the first step ( : given) */
+    int again;                 /* the entry looked at next for texels to read again, -1 all looked at */
     char *textures, *palettes; /* a line each */
     char *names;               /* the folder's, a line each, from the first step on */
     const char *at;            /* the one looked at next */
 } Ahead;
 static Ahead *ahead_first, *ahead_last; /* ld_lock */
 static unsigned ahead_read; /* ld_lock: textures read ahead since the last log line */
+static unsigned again_read; /* ld_lock: of those freed since, read again ahead */
 
 static void ahead_free(Ahead *a)
 {
@@ -1311,7 +1331,49 @@ static const char *line_named(const char *lines, const char *name, int n, int le
     return NULL;
 }
 
-/* One name of `a`'s folder: 2 its texture read, 1 not one to read, 0 `a` is done. No lock held. */
+/* Texels freed since the last time `a`'s file was loaded, its textures' and its models' ("<file>/..."), read again before
+ * they are drawn; those the GPU still has are left. 1 one read, 0 none left (or a quarter of the cap already waits for its
+ * first draw). Until 29 Dec only the names never read were looked at, so a room or a character met again was read by the
+ * window's thread, inside the frame that drew it. */
+static int again_step(Ahead *a)
+{
+    const int count = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
+    int n = (int)strcspn(a->textures, "\n");
+    const char *tex = strstr(a->textures, "/tex/");
+    if (tex == NULL || tex >= a->textures + n || CPU_CAP() == 0u) {
+        return 0;
+    }
+    n = (int)(tex - a->textures) + 1; /* the '/' too: "wd_tt#2/" is not "wd_tt#28/" */
+    for (; a->again < count; ++a->again) {
+        const int id = a->again;
+        const char *name;
+        unsigned long long unseen;
+        int card;
+        if (STATE(entry(id)) != 1) {
+            continue;
+        }
+        name = entry(id)->name;
+        if (name == NULL || strncasecmp(name, a->textures, (size_t)n) != 0) {
+            continue;
+        }
+        AcquireSRWLockExclusive(&lru_lock);
+        card = lru.s[id].card;
+        unseen = khdays_texlru_unseen(&lru);
+        ReleaseSRWLockExclusive(&lru_lock);
+        if (card) {
+            continue;
+        }
+        if (unseen > CPU_CAP() / 4u) {
+            return 0;
+        }
+        ++a->again;
+        make_resident(id, 1);
+        return 1;
+    }
+    return 0;
+}
+
+/* One name of `a`'s folder: 2 its texture read, 3 one read again, 1 not one to read, 0 `a` is done. No lock held. */
 static int ahead_step(Ahead *a)
 {
     char name[160];
@@ -1325,6 +1387,12 @@ static int ahead_step(Ahead *a)
         a->palettes = p.text;
         a->file[0] = '\0';
         return t.text != NULL && p.text != NULL;
+    }
+    if (a->again >= 0) {
+        if (again_step(a)) {
+            return 3;
+        }
+        a->again = -1;
     }
     if (a->names == NULL) {
         Lines l = {NULL, 0, 0};
@@ -1395,7 +1463,7 @@ static void *loads_main(void *arg)
 {
     const int first = arg == NULL;
 #ifdef KHDAYS_SWITCH
-    khdays_switch_sys_pin_spare(2, first ? "the textures' first load" : "the textures' second reader"); /* core 3 when the process has it */
+    khdays_switch_sys_pin(READERS_CORE, first ? "the textures' first load" : "the textures' second reader");
 #endif
     pthread_mutex_lock(&ld_lock);
     while (ld_state == 1) {
@@ -1412,6 +1480,7 @@ static void *loads_main(void *arg)
             more = ahead_step(a);
             pthread_mutex_lock(&ld_lock);
             ahead_read += more == 2;
+            again_read += more == 3;
             if (!more) {
                 ahead_first = a->next;
                 if (ahead_first == NULL) {
@@ -1685,6 +1754,29 @@ static void name_kept_id(int id, char *name)
     }
     ReleaseSRWLockExclusive(&by_name_lock);
 }
+/* The same texture read again by a model built again, its own texels freed since: they take these, or the reader would
+ * go to the card for them one by one at the first draw. 1: taken. */
+static int adopt(int id, int width, int height, const uint32_t *texels, uint32_t info, int changing, const TexSource *src)
+{
+    Replacement *e = entry(id);
+    int took = 0;
+    if (src == NULL || changing || texels == NULL || !e->lockable || STATE(e) != 1) {
+        return 0;
+    }
+    AcquireSRWLockExclusive(&e->lock);
+    if (e->state == 1 && e->src_kind == src->kind && e->src_alpha == src->alpha && e->src_least == src->least &&
+        e->sum == src->sum && strcmp(e->src, src->path) == 0 && e->texture.width == width &&
+        e->texture.height == height && e->texture.info == info) {
+        AcquireSRWLockExclusive(&lru_lock);
+        took = !lru.s[id].card; /* the GPU has it: nobody reads these */
+        ReleaseSRWLockExclusive(&lru_lock);
+    }
+    if (took) {
+        texels_back(id, e, texels);
+    }
+    ReleaseSRWLockExclusive(&e->lock);
+    return took;
+}
 static int add_alone(const char *name, int width, int height, const uint32_t *texels, uint32_t info, int changing,
                      const TexSource *src, int *taken)
 {
@@ -1703,6 +1795,12 @@ static int add_alone(const char *name, int width, int height, const uint32_t *te
         log_present("textures: entry %d '%s' (blocks0 %p)", n, name, (void *)blocks[0]);
     }
 #endif
+    if (known >= 0 && adopt(known, width, height, texels, info, changing, src)) {
+        if (taken != NULL) {
+            *taken = 1;
+        }
+        return known;
+    }
     if (known >= 0)
         return entry(known)->texture.rgba != NULL || entry(known)->state == 1 ? known : -1;
     e = low ? entry(n) : kept ? new_entry(n, name) : NULL;
@@ -2282,15 +2380,18 @@ static void textures_shown(const KhdaysG3dList *list)
                     re_resolved, pal_changed, pal_restored, vet_checked, vet_refused_dark, vet_refused_clear);
 #if defined(KHDAYS_SWITCH) || defined(TEXTURES_LATE_TEST)
         pthread_mutex_lock(&ld_lock);
-        const unsigned ahead_n = ahead_read;
-        ahead_read = 0u;
+        const unsigned ahead_n = ahead_read, again_n = again_read;
+        ahead_read = again_read = 0u;
         pthread_mutex_unlock(&ld_lock);
         if (ahead_n != 0u) {
             log_present("textures: hd_ahead: %u read as their file loaded, before a draw, in 300 lists", ahead_n);
         }
+        if (again_n != 0u) {
+            log_present("textures: hd_ahead: %u freed ones read again as their file loaded, before a draw, in 300 lists", again_n);
+        }
 #endif
         if (late_asked != 0u || late_waited != 0u) {
-            log_present("textures: hd_load_late: %u first looked for on core 3 in 300 lists, %u answered; the longest drawn "
+            log_present("textures: hd_load_late: %u first looked for by the readers in 300 lists, %u answered; the longest drawn "
                         "as the game's own meanwhile: %u lists", late_asked, late_waited, late_lists_max);
             late_asked = late_waited = late_lists_max = 0u;
         }

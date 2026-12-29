@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Copyright (c) 2026 fildicio and contributors */
-/* hd_reload_ahead: which of a frame's missing 3D pictures the reload worker (core 3) reads while the render thread reads
+/* hd_reload_ahead: which of a frame's missing 3D pictures the reload worker (core 2) reads while the render thread reads
  * the others. The render thread goes up the ids and still waits for every one, so nothing is drawn without its picture;
  * the worker is given them from the top down, and the two meet once. Pure: tools/tests/reload_ahead_test.sh. */
 #ifndef KHDAYS_RELOAD_AHEAD_H

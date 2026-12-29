@@ -200,6 +200,60 @@ static inline unsigned khdays_hd_lru_pick(const unsigned *stamp, const unsigned 
     return picked;
 }
 
+/* hd_pool_ahead (settings.ini): room made before the block is full, some pictures at a time. 29 Dec hardware: it filled
+ * after 23 minutes with pictures of rooms long left, and emptying it took 539 ms in one frame, then every picture met
+ * again was read from its file (up to 1.8 s). While less than an eighth of the block is free, every AHEAD_EVERY frames (the 2D and
+ * the picture are drawn whole again after it, so not each frame) up to AHEAD_MOST pictures of the 3D not drawn for AHEAD_OLD frames go, the oldest first; one whose texels are still in memory counts as twice as
+ * old, for it comes back without a read. */
+#define KHDAYS_HD_AHEAD_MOST 64u
+#define KHDAYS_HD_AHEAD_EVERY 60u /* frames: 2 s */
+#define KHDAYS_HD_AHEAD_OLD 600u /* frames: 20 s */
+
+static inline int khdays_hd_ahead_wanted(const KhdaysHdHoles *h, unsigned end, unsigned words)
+{
+    unsigned long long room = words - end;
+    for (unsigned i = 0; i < h->n; ++i) {
+        room += h->len[i];
+    }
+    return room < words / 8u;
+}
+
+/* `spans[id]`: its words, 0 not placed; `is3d[id]`; `freed(id)`: its texels are not in memory. Returns how many. */
+static inline unsigned khdays_hd_ahead_pick(const unsigned *stamp, const unsigned *spans, const unsigned char *is3d,
+                                            int (*freed)(unsigned id), unsigned count, unsigned now,
+                                            unsigned out[KHDAYS_HD_AHEAD_MOST])
+{
+    unsigned long long score[KHDAYS_HD_AHEAD_MOST];
+    unsigned n = 0;
+    for (unsigned id = 0; id < count; ++id) {
+        if (spans[id] == 0u || !is3d[id]) {
+            continue;
+        }
+        const unsigned age = now - stamp[id];
+        unsigned long long s = age;
+        unsigned at;
+#ifndef HD_POOL_SABOTAGE_YOUNG
+        if (age < KHDAYS_HD_AHEAD_OLD) {
+            continue;
+        }
+#endif
+        s *= freed(id) ? 1u : 2u;
+        for (at = n; at > 0u && score[at - 1u] < s; --at) {
+        }
+        if (at >= KHDAYS_HD_AHEAD_MOST) {
+            continue;
+        }
+        n += n < KHDAYS_HD_AHEAD_MOST;
+        for (unsigned k = n - 1u; k > at; --k) {
+            score[k] = score[k - 1u];
+            out[k] = out[k - 1u];
+        }
+        score[at] = s;
+        out[at] = id;
+    }
+    return n;
+}
+
 #ifdef __cplusplus
 }
 #endif

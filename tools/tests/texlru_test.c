@@ -105,9 +105,9 @@ int main(void)
     }
     /* one that is never placed goes all the same, once enough others were used since */
     CHECK(need(3, 0) != NULL);
-    /* little memory left: low under 400 MB, and only over 600 is it past */
-    CHECK(!khdays_texlru_low(0, 500ull << 20) && khdays_texlru_low(0, 399ull << 20));
-    CHECK(khdays_texlru_low(1, 500ull << 20) && !khdays_texlru_low(1, 601ull << 20));
+    /* little memory left: low under 300 MB, and only over 450 is it past */
+    CHECK(!khdays_texlru_low(0, 390ull << 20) && khdays_texlru_low(0, 299ull << 20));
+    CHECK(khdays_texlru_low(1, 400ull << 20) && !khdays_texlru_low(1, 451ull << 20));
     khdays_texlru_release_ok(&lru, 3);
     for (unsigned k = 0; k < KHDAYS_TEXLRU_FRESH; ++k) {
         khdays_texlru_touch(&lru, 3);
@@ -134,6 +134,26 @@ int main(void)
             khdays_texlru_evicted(&l, id);
         }
         CHECK(khdays_texlru_victim(&l, 3u * small) == 0 && khdays_texlru_victim(&l, 4u * small) < 0);
+        free(l.s);
+    }
+    /* what the GPU no longer holds goes last, however old; the small-ones rule holds among those it does */
+    {
+        KhdaysTexLru l = {0};
+        for (uint32_t id = 0; id < 4u; ++id) {
+            CHECK(khdays_texlru_add(&l, id, 1000u));
+            khdays_texlru_release_ok(&l, id);
+        }
+        khdays_texlru_card_lost(&l, 0);
+        khdays_texlru_card_lost(&l, 1);
+        khdays_texlru_card_lost(&l, 99); /* not known: nothing */
+        CHECK(khdays_texlru_victim(&l, 1u) == 2);
+        khdays_texlru_evicted(&l, 2);
+        CHECK(khdays_texlru_victim(&l, 1u) == 3);
+        khdays_texlru_evicted(&l, 3);
+        CHECK(khdays_texlru_victim(&l, 1u) == 0); /* the cap still holds */
+        khdays_texlru_release_ok(&l, 0);          /* back on the GPU, 1 is not */
+        khdays_texlru_touch(&l, 0);
+        CHECK(khdays_texlru_victim(&l, 1u) == 0);
         free(l.s);
     }
     if (failures != 0) {

@@ -375,6 +375,7 @@ typedef struct {
     int gpu2d_settle; /* the frames nothing changes in before the kept pixels' owed whole compose at a still picture
                        * (dirty2d.h khdays_dirty2d_idle); 1: at once, as it was */
     int hd_reload_ahead; /* the 3D pictures a frame lacks, read again by core 3 too while the render thread reads them */
+    int hd_pool_ahead; /* hd_pool.h: the oldest 3D pictures leave the HD block, some at a time, before it is full */
     int gpu2d_slice;     /* gpu2d_slice (TAIL2D): a whole 2D compose spread over 2 horizontal bands on
                             consecutive frames (the display keeps the last complete picture until the
                             second band lands; inputs changing between them abandon the slice to today's

@@ -229,6 +229,44 @@ int main(void)
         khdays_textures_lru_stats(&n, &bytes, &again, &kept);
         CHECK(kept <= 4u * 1048576u + 512u * 1024u);
     }
+    /* 7: a file loaded again: its freed texels are read before any draw, unless the GPU has them; another file's never */
+    {
+        g_file = "back/A";
+        ++g_changes;
+        const int back = settle();
+        g_file = "back2/A";
+        ++g_changes;
+        const int other = settle();
+        CHECK(back >= 0 && other >= 0);
+        khdays_textures_gpu_has(back);
+        khdays_textures_gpu_has(other);
+        khdays_textures_set_cpu_cap_mb(0);
+        for (int k = 0; k < 600 && khdays_textures_loading(); ++k)
+            usleep(5000);
+        static char more[12][16];
+        khdays_textures_set_cpu_cap_mb(4);
+        for (int k = 0; k < 12; ++k) { /* pushed out */
+            snprintf(more[k], sizeof(more[k]), "more%d/A", k);
+            g_file = more[k];
+            ++g_changes;
+            khdays_textures_gpu_has(settle());
+        }
+        CHECK(khdays_textures_evicted(back) && khdays_textures_evicted(other));
+        for (int id = 0; id < khdays_textures_replacements(); ++id)
+            khdays_textures_gpu_has(id); /* part 6's too: none waits for its first draw */
+        int before = reads_now();
+        khdays_textures_ahead("back/A/tex/t\n", "p\n");
+        usleep(100000);
+        CHECK(khdays_textures_evicted(back) && reads_now() == before); /* the GPU has it */
+        khdays_textures_gpu_lost(back);
+        khdays_textures_gpu_lost(other);
+        khdays_textures_ahead("back/A/tex/t\n", "p\n");
+        for (int k = 0; k < 400 && khdays_textures_evicted(back); ++k)
+            usleep(5000);
+        usleep(50000);
+        CHECK(!khdays_textures_evicted(back) && khdays_textures_evicted(other));
+        CHECK(reads_now() == before + 1);
+    }
 #endif
     khdays_textures_reload_stop(); /* the worker ends, a later ask reads here */
     g_file = "z/A";

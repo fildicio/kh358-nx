@@ -82,7 +82,8 @@ static uint32_t *idle_since; /* release_idle: the frame the UI had no more use f
 static KhdaysHdHoles holes;
 static int lru_on(void)
 {
-    return khdays_switch_settings()->hd_pool_lru != 0;
+    /* hd_pool_ahead too: were the room it makes not enough, only as many go as the frame's pictures need */
+    return khdays_switch_settings()->hd_pool_lru != 0 || khdays_switch_settings()->hd_pool_ahead != 0;
 }
 static uint8_t *fmts; /* per picture, at placement: 1 RGBA8 as-is, 2 packed RGB565 (hd_rgb16), 8 BC1 and
                          9 BC3 blocks (hd_bc), 3-7 why it stays RGBA8 (the log's line), 0 not placed yet */
@@ -666,7 +667,7 @@ static uint64_t place_wanted(uint32_t entries)
                 reload_now(id, entries, nth++);
             }
             if (khdays_textures_try_resident((int)id) != 1) {
-                continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 3), or lost: not placed, asked
+                continue; /* hd_tex_ram_mb: freed and asked of the reload worker (core 2), or lost: not placed, asked
                            * again next frame, placed once it is read */
             }
             /* hd_bc: a .kbc's blocks (KHDAYS_REPLACEMENT_BC1/BC3) are kept as they are, the shaders
@@ -734,6 +735,9 @@ static void forget_all(uint32_t entries)
     ++hd.changes;
     ++hd.layout;
     for (uint32_t id = 0; id < entries; ++id) {
+        if (places[id] != NOWHERE) {
+            khdays_textures_gpu_lost((int)id);
+        }
         places[id] = NOWHERE;
         spans[id] = 0u;
         evicted[id] = 0;
@@ -744,6 +748,56 @@ static void forget_all(uint32_t entries)
     table()[TABLE * 4u] = WHITE;
     if (empty_on()) {
         memset(table() + EMPTY_SUMS, 0, TABLE * 4u); /* every id's, past the replacements known too */
+    }
+}
+
+/* Picture `id` of the 3D off the card, placed anew when it is drawn again. */
+static void off_card(uint32_t id)
+{
+    const uint32_t at = places[id], len = spans[id];
+    places[id] = NOWHERE;
+    write_entry(id); /* the entry first (the overlap guard waits for a draw still reading it) */
+    spans[id] = 0u;
+    evicted[id] = 1;
+    khdays_hd_holes_release(&holes, at, len, &hd.end);
+    khdays_textures_gpu_lost((int)id);
+}
+
+/* hd_pool_ahead (hd_pool.h) */
+static int texels_freed(unsigned id)
+{
+    return khdays_textures_evicted((int)id);
+}
+static void make_room_ahead(uint32_t entries, uint32_t most)
+{
+    static uint64_t words;
+    static uint32_t n_all, n_freed, since;
+    unsigned out[KHDAYS_HD_AHEAD_MOST];
+    if (hd.now % KHDAYS_HD_AHEAD_EVERY == 0u && hd.words >= most && khdays_hd_ahead_wanted(&holes, hd.end, hd.words)) {
+        /* only the 3D's: a 2D tile sheet is read through the game's tile words, so nobody knows when it was last drawn */
+        const unsigned most_n = khdays_hd_ahead_pick(drawn, spans, is3d, texels_freed, entries, hd.now, out);
+        unsigned n = 0;
+        for (; n < most_n && khdays_hd_ahead_wanted(&holes, hd.end, hd.words); ++n) {
+            const unsigned i = n;
+            words += spans[out[i]];
+            n_freed += texels_freed(out[i]) != 0;
+            off_card(out[i]);
+        }
+        if (n != 0u) {
+            n_all += n;
+            ++hd.changes;
+            ++hd.layout;
+        }
+    }
+    if (++since >= 300u) {
+        since = 0u;
+        if (n_all != 0u) {
+            log_present("hd: hd_pool_ahead: %u pictures not drawn for 20 s off the card (%.1f MB; %u would be read again); "
+                        "%.1f MB used, %u holes",
+                        n_all, (double)words * 4.0 / 1048576.0, n_freed, (double)hd.end * 4.0 / 1048576.0, holes.n);
+        }
+        words = 0u;
+        n_all = n_freed = 0u;
     }
 }
 
@@ -771,13 +825,7 @@ static unsigned evict_lru(uint32_t entries, uint64_t need, uint64_t *words_out, 
         free(cand);
     }
     for (unsigned i = 0; i < n; ++i) {
-        const uint32_t id = ids[i];
-        const uint32_t at = places[id], len = spans[id];
-        places[id] = NOWHERE;
-        write_entry(id); /* the entry first (the overlap guard waits for a draw still reading it) */
-        spans[id] = 0u;
-        evicted[id] = 1;
-        khdays_hd_holes_release(&holes, at, len, &hd.end);
+        off_card(ids[i]);
     }
     if (n != 0u) {
         ++hd.changes;
@@ -994,13 +1042,16 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
 
     release_idle(entries);
-    left = place_wanted(entries);
     /* HDPOOL: hd_pool_mb holds the block's growth (run66: 512 MB, then the process out of memory) */
     uint32_t most = MOST_WORDS;
     if (khdays_switch_settings()->hd_pool_mb > 0) {
         const uint64_t cap = (uint64_t)khdays_switch_settings()->hd_pool_mb << 18; /* MB -> 4-byte words */
         most = cap < most ? (uint32_t)cap : most;
     }
+    if (khdays_switch_settings()->hd_pool_ahead) {
+        make_room_ahead(entries, most);
+    }
+    left = place_wanted(entries);
     while (left > 0 && hd.words < most) {
         /* a larger block, everything placed anew */
         uint64_t want = (uint64_t)hd.end + left;
@@ -1617,12 +1668,12 @@ void khdays_hd_nx_images_log(void)
         khdays_textures_lru_stats(&ev_n, &ev_bytes, &re_n, &resident);
         khdays_textures_reload_stats(&on3, &sync, &wn, &wsum, &wmax);
         log_present("hd_tex_ram: cap %d MB, CPU texels kept from files %.1f MB; evicted %llu (%.1f MB), reloaded %llu; "
-                    "reloads on core 3 %llu, sync %llu; frames a picture waited for its texels: max %llu, mean %.2f (%llu)",
+                    "reloads by the reader %llu, sync %llu; frames a picture waited for its texels: max %llu, mean %.2f (%llu)",
                     khdays_switch_settings()->hd_tex_ram_mb, (double)resident / 1048576.0, ev_n,
                     (double)ev_bytes / 1048576.0, re_n, on3, sync, wmax, wn ? (double)wsum / (double)wn : 0.0, wn);
         if (ahead.reads != 0u) {
             log_present("hd_reload_ahead %s, since the last line: the window's thread read %u freed 3D pictures again in %.1f ms "
-                        "(most in one frame %.1f), %u more asked of core 3",
+                        "(most in one frame %.1f), %u more asked of the reader",
                         khdays_switch_settings()->hd_reload_ahead ? "on" : "off", ahead.reads,
                         (double)armTicksToNs(ahead.ticks) / 1e6, (double)armTicksToNs(ahead.most_ticks) / 1e6, ahead.asked);
             memset(&ahead, 0, sizeof(ahead));

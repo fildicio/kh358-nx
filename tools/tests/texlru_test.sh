@@ -15,11 +15,14 @@ build sab -DTEXLRU_SABOTAGE
 build sab2 -DTEXLRU_SABOTAGE_FRESH
 build sab3 -DTEXLRU_SABOTAGE_LOW
 build sab4 -DTEXLRU_SABOTAGE_SMALL
+build sab5 -DTEXLRU_SABOTAGE_CARD
 "$out/test" || fail "the plain build FAILED (it must PASS)"
 "$out/sab" >/dev/null 2>&1 && fail "the sabotage build PASSED (the test must catch it)"
 perl -e 'alarm 20; exec @ARGV' "$out/sab2" >/dev/null 2>&1 && fail "a picture freed before it was placed PASSED (the test must catch it)"
 perl -e 'alarm 20; exec @ARGV' "$out/sab3" >/dev/null 2>&1 && fail "low memory not seen PASSED (the test must catch it)"
 perl -e 'alarm 20; exec @ARGV' "$out/sab4" >/dev/null 2>&1 && fail "small pictures freed first PASSED (the test must catch it)"
+perl -e 'alarm 20; exec @ARGV' "$out/sab5" >/dev/null 2>&1 && fail "the last copy of a picture freed first PASSED (the test must catch it)"
+[ "$(grep -c "khdays_textures_gpu_lost((int)id)" "$root/port/host/switch/hd_deko3d.c")" = 2 ] || fail "hd_deko3d.c does not say what left the card (forget_all, off_card)"
 ps="$root/port/host/switch/profile_switch.c"
 [ "$(grep -c 'hd_tex_ram_mb' "$ps")" -ge 5 ] || fail "profile_switch.c: initializer, ini template, parse, log line (and the setting) missing"
 grep -qF 'int hd_tex_ram_mb;' "$root/port/host/switch/include/switch_sys.h" || fail "the setting is missing"

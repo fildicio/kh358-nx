@@ -841,8 +841,12 @@ static const char *selected_font_path(FontBinding *binding, KhdaysRef font)
     if (!binding->route_enabled)
         return binding->replacement ? binding->path : NULL;
     char scope[80];
-    const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
     const char *operation = operation_depth && !operation_overflow ? operation_scopes[operation_depth - 1] : NULL;
+    /* the scope it was last asked under (some 25 times a letter): its answer stands, and no clock is read for it */
+    if (operation && strcmp(operation, binding->scope) == 0 &&
+        (operation[0] != 'm' || strncmp(operation, "mission_select.", 15) != 0))
+        return binding->scoped ? binding->selected : binding->replacement ? binding->path : NULL;
+    const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
     if (operation && strncmp(operation, "mission_select.", 15) != 0)
         copy_text(scope, sizeof(scope), operation);
     else {
@@ -1421,6 +1425,15 @@ static int place_unchanged(const Canvas *c, const void *font, int x, int y, cons
     return 1;
 }
 
+/* One of a letter's calls in 7 is timed and stands for 7: the clock, read four times a letter, was itself a good part
+ * of the text's time. (7: the looks at a whole canvas below come every 16.) */
+enum { LETTERS_TIMED = 7 };
+static uint64_t letter_clock(void)
+{
+    static unsigned calls;
+    return khdays_hitch_text == 1 && calls++ % LETTERS_TIMED == 0 ? khdays_hitch_now_us() : 0;
+}
+
 void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
 {
     if (fitting_native)
@@ -1433,7 +1446,7 @@ void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, in
         return;
     if (operation_depth && !operation_overflow && strcmp(operation_scopes[operation_depth - 1], "field.command") == 0)
         c->command_cache = 1;
-    const uint64_t from = khdays_hitch_text == 1 ? khdays_hitch_now_us() : 0;
+    const uint64_t from = letter_clock();
     /* The whole canvas compared for each of a page's letters is most of a page's time (the shop's list: 446 letters a
      * frame, 98 KB read for each). The first 16 of a frame are, then one in 16; the others look at their own place
      * alone, where a change would take this letter with it. A change elsewhere is found by the next whole look, with
@@ -1447,7 +1460,7 @@ void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, in
     if (letter < 16 || (letter & 15) == 0 || !place_unchanged(c, font, x, y, glyph))
         observe_source(c);
     if (from)
-        khdays_hitch_add_us(KHT_MS_LETTERS, khdays_hitch_now_us() - from);
+        khdays_hitch_add_us(KHT_MS_LETTERS, (khdays_hitch_now_us() - from) * LETTERS_TIMED);
     c->before_glyph = 1;
 }
 
@@ -1699,14 +1712,65 @@ static void capture_glyph(const void *canvas, const void *font, int x, int y, in
 
 void khdays_ui_text_glyph(const void *canvas, const void *font, int x, int y, int cl, const void *glyph)
 {
-    const uint64_t from = khdays_hitch_text == 1 && !fitting_native ? khdays_hitch_now_us() : 0;
+    const uint64_t from = fitting_native ? 0 : letter_clock();
     const int observing = khdays_hd_font_observe(1);
     capture_glyph(canvas, font, x, y, cl, glyph);
     khdays_hd_font_observe(observing);
-    if (from) {
+    if (khdays_hitch_text == 1 && !fitting_native)
         khdays_hitch_count(KHT_LETTERS);
-        khdays_hitch_add_us(KHT_MS_LETTERS, khdays_hitch_now_us() - from);
+    if (from)
+        khdays_hitch_add_us(KHT_MS_LETTERS, (khdays_hitch_now_us() - from) * LETTERS_TIMED);
+}
+
+/* LetterChar (NitroSystem g2d_CharCanvas.c): one 8x8 character's share of a letter painted. The game's reads each pixel
+ * through NNSi_G2dBitReaderRead, a call and two address conversions a pixel: a quarter of the shop's list, which
+ * draws 480 letters every frame (30 Dec). The same pixels here, a line's bits read in place. */
+int khdays_ui_text_letter_char(const void *info)
+{
+    typedef struct LetterInfo { /* LC_INFO */
+        uint32_t dst, src;
+        int32_t ofs_x, ofs_y, width, height, dsrc, src_bpp, dst_bpp;
+        uint32_t cl;
+    } LetterInfo;
+    LetterInfo i;
+    memcpy(&i, KHDAYS_W(info), sizeof(i));
+    if (i.src_bpp < 1 || i.src_bpp > 8 || (i.dst_bpp != 4 && i.dst_bpp != 8) || i.ofs_x + i.width < 0 ||
+        i.ofs_y + i.height < 0)
+        return 0;
+    const int x0 = i.ofs_x > 0 ? i.ofs_x : 0, x1 = i.ofs_x + i.width < 8 ? i.ofs_x + i.width : 8;
+    const int y0 = i.ofs_y > 0 ? i.ofs_y : 0, y1 = i.ofs_y + i.height < 8 ? i.ofs_y + i.height : 8;
+    uint32_t offset = (uint32_t)(i.ofs_x < 0 ? -i.ofs_x : 0) * (uint32_t)i.src_bpp +
+                      (uint32_t)(i.ofs_y < 0 ? -i.ofs_y : 0) * (uint32_t)i.dsrc;
+    const uint8_t *const src = (const uint8_t *)KHDAYS_W(i.src);
+    uint8_t *const dst = (uint8_t *)KHDAYS_W(i.dst);
+    const unsigned bpp = (unsigned)i.src_bpp, ink = 0xffu >> (8 - bpp);
+    for (int y = y0; y < y1; ++y, offset += (uint32_t)i.dsrc) {
+        uint32_t bit = offset;
+        if (i.dst_bpp == 4) {
+            uint32_t line;
+            memcpy(&line, dst + y * 4, 4);
+            for (int x = x0 * 4; x < x1 * 4; x += 4, bit += bpp) {
+                const unsigned end = (bit & 7u) + bpp;
+                const unsigned value = (end <= 8 ? src[bit >> 3] >> (8 - end)
+                                                 : (src[bit >> 3] << 8 | src[(bit >> 3) + 1]) >> (16 - end)) & ink;
+                if (value)
+                    line = (line & ~(0xfu << x)) | (i.cl + value) << x;
+            }
+            memcpy(dst + y * 4, &line, 4);
+        } else {
+            uint32_t line[2];
+            memcpy(line, dst + y * 8, 8);
+            for (int x = x0 * 8; x < x1 * 8; x += 8, bit += bpp) {
+                const unsigned end = (bit & 7u) + bpp;
+                const unsigned value = (end <= 8 ? src[bit >> 3] >> (8 - end)
+                                                 : (src[bit >> 3] << 8 | src[(bit >> 3) + 1]) >> (16 - end)) & ink;
+                if (value)
+                    line[x >> 5] = (line[x >> 5] & ~(0xffu << (x & 31))) | (i.cl + value) << (x & 31);
+            }
+            memcpy(dst + y * 8, line, 8);
+        }
     }
+    return 1;
 }
 
 void khdays_ui_text_clear(const void *canvas, int cl)

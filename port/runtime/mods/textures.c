@@ -633,6 +633,14 @@ static KhdaysTexLru lru;
 static uint64_t cpu_cap_bytes; /* 0: no cap; the render thread sets it, the readers' threads look: __atomic only */
 #define CPU_CAP() __atomic_load_n(&cpu_cap_bytes, __ATOMIC_RELAXED)
 
+/* A BC3 picture's alphas (every level's) read the same by the shaders and the texture unit: kbc_adapt.h */
+static void kbc_agree(uint32_t *words, int w, int h, uint32_t info)
+{
+    if ((info & KHDAYS_REPLACEMENT_BC1) == 0) {
+        khdays_kbc_bc3_agree(words, khdays_bc_words((uint32_t)w, (uint32_t)h, 4u) / 4u);
+    }
+}
+
 /* take_kbc's treatment of the blocks read (kbc_adapt.h): `words` as they are, or the adapted copy (the originals
  * freed); NULL (words freed, `why` said) when the material would not draw the same. Also the reload's, so a
  * reloaded texture is the one first registered. */
@@ -669,8 +677,8 @@ static uint32_t *kbc_adapt(uint32_t *words, int w, int h, uint32_t *info, uint32
         khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
         khdays_kbc_bc3_cut_smaller(words, (uint32_t)w, (uint32_t)h, plane);
         free(plane);
-    } else if ((*info & KHDAYS_REPLACEMENT_BC1) == 0) {
-        khdays_kbc_bc3_agree(words, khdays_bc_words((uint32_t)w, (uint32_t)h, 4u) / 4u); /* every level's */
+    } else {
+        kbc_agree(words, w, h, *info);
     }
     return words;
 }
@@ -712,6 +720,8 @@ static uint32_t *read_again(const Replacement *e, const char **why)
         if (words != NULL && e->src_kind == SRC_KBC_ADAPT) {
             words = kbc_adapt(words, w, h, &info, flags, e->src_alpha, e->src_least,
                               (khdays_host_graphics_flags() & KHDAYS_HOST_HD_BC_MORE) != 0, &error);
+        } else if (words != NULL) {
+            kbc_agree(words, w, h, info);
         }
     }
     if (words != NULL && (w != e->texture.width || h != e->texture.height ||
@@ -1136,6 +1146,7 @@ static int blocks_for(const char *name, u32 param)
         fprintf(stderr, "textures: %s cannot be read (%s): the PNG is tried\n", path, error);
         return -1;
     }
+    kbc_agree(words, width, height, info);
     khdays_tex_size(param, &ow, &oh);
     if (param != 0 && (width % ow != 0 || height % oh != 0 || width / ow != height / oh)) { /* 0: read ahead */
         fprintf(stderr, "textures: %s is %dx%d, not a whole multiple of the original's %dx%d: stretched\n", path,

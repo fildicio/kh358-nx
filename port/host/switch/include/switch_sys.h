@@ -660,6 +660,7 @@ typedef struct {
     int room_list_ahead; /* room_list_ahead (runtime/mods/room_preload.cpp): 1 (default) a replaced world's other rooms found on core 2; 0 inside the draw that enters the world */
     int core_share; /* core_share (switch_sys.c): 1 (default) the HUD's worker and the models' imports run on core 2 too when it is idle and core 3 is not; 0 on core 3 alone */
     int models_keep; /* models_keep (runtime/mods/models.cpp): 1 (default) the small HD models (all but rooms) stay once read, 64 MB of meshes at most, and the castle's and the Heartless' are read on the title; 0 freed 30 s after their last draw */
+    int raster2d_lists; /* raster2d_lists (raster2d_draw.h khdays_r2d_lists): 1 a test: the new 2D draws the castle's scene too (the world and mission selection), never while the Moogle shop is loaded; 0 (default, not yet proven on the Switch) the compose draws them */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

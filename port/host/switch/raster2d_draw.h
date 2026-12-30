@@ -179,6 +179,13 @@ static inline int khdays_r2d_screen_refused(int on, int (*loaded)(int))
     }
     return 0;
 }
+/* raster2d_lists (off): whether the raster may draw the castle's scene (19: the world and mission selection), refused
+ * with the lists above since 21 Dec for text left behind there. Never with the Moogle shop's overlay loaded: the raster
+ * faulted the GPU there. */
+static inline int khdays_r2d_lists(int on, uint32_t scene, int (*loaded)(int))
+{
+    return on && scene == 19u && !loaded(26);
+}
 extern const char *const khdays_r2d_reason_name[KHR2D_FB_KINDS];
 
 /* The "engine" reason's causes, one bit each (step 5's census: which of them the real frames hit). */

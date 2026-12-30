@@ -110,11 +110,12 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
     /* 21 Dec (hardware: the title's save-file list took no input with the raster on): the raster draws only the
      * field (scene 2) and the title with its save list (scene 1: the raster fixes an artifact there; the stuck list was the
      * mods lookup, not the raster); every other scene is the compose's */
-    if (khdays_switch_settings()->raster2d_skip_screens && khdays_link_scene(NULL) != 2u && khdays_link_scene(NULL) != 1u) {
+    const int lists = khdays_r2d_lists(khdays_switch_settings()->raster2d_lists, khdays_link_scene(NULL), khdays_overlay_loaded);
+    if (!lists && khdays_switch_settings()->raster2d_skip_screens && khdays_link_scene(NULL) != 2u && khdays_link_scene(NULL) != 1u) {
         ++r2d.fell[KHR2D_FB_SCREEN];
         return 0;
     }
-    if (khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens, khdays_overlay_loaded)) {
+    if (!lists && khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens, khdays_overlay_loaded)) {
         ++r2d.fell[KHR2D_FB_SCREEN]; /* the compose draws this screen: the refuse path, as any other reason */
         return 0;
     }

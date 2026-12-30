@@ -4,6 +4,7 @@
  * it is uploaded, a whole one is left as it is, and a file gone since leaves what there is. */
 #define _GNU_SOURCE
 #include "../../port/gfx/mips.h"
+#include "../../port/runtime/mods/kbc_adapt.h"
 #define main stale_main
 #define khdays_host_graphics_flags stale_flags
 #include "textures_stale_test.c"

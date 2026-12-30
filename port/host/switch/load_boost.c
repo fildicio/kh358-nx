@@ -70,6 +70,11 @@ int khdays_load_boost_step(KhdaysLoadBoost *b, uint64_t now_ms, double game_busy
     return KHDAYS_LOAD_BOOST_KEEP;
 }
 
+int khdays_load_boost_since(const KhdaysLoadBoost *b, uint64_t since_ms)
+{
+    return b->boosted || (b->count != 0u && b->boosted_at + b->last_ms + KHDAYS_LOAD_BOOST_CLOCK_MS >= since_ms);
+}
+
 int khdays_load_boost_say_on(const KhdaysLoadBoost *b)
 {
     return b->count < KHDAYS_LOAD_BOOST_LOG_ALL;

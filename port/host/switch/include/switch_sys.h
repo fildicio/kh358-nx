@@ -672,6 +672,8 @@ void khdays_switch_sys_log_clocks(void);
  * window's thread polls it each loop, the game's thread opens a scope around a blocking load */
 void khdays_switch_sys_load_boost_init(void);
 void khdays_switch_sys_load_boost_poll(void);
+/* 1 when a boost had the GPU's clock down at any moment since `since_ms` (the system tick in ms); any thread */
+int khdays_switch_sys_load_boost_since(uint64_t since_ms);
 /* HITCH_IO: the queued save's file flushed to the card when the console takes the focus (applet hook) */
 void khdays_switch_sys_save_hooks(void);
 void khdays_switch_settings_load(void); /* the one read, at khdays_host_start, before any thread */

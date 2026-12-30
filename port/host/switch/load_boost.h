@@ -19,6 +19,7 @@
 #define KHDAYS_LOAD_BOOST_SCOPE_MS 16u
 #define KHDAYS_LOAD_BOOST_STALL_MS 200.0
 #define KHDAYS_LOAD_BOOST_LIMIT_MS 5000u
+#define KHDAYS_LOAD_BOOST_CLOCK_MS 100u    /* the GPU taken as still slow this long after a boost */
 #define KHDAYS_LOAD_BOOST_LOG_ALL 40u      /* the first boosts each said; later only the long ones */
 #define KHDAYS_LOAD_BOOST_LOG_LONG_MS 500u
 #define KHDAYS_LOAD_BOOST_SUMMARY 10u      /* a summary line every this many boosts */
@@ -49,6 +50,9 @@ void khdays_load_boost_enter(KhdaysLoadBoost *b, uint64_t now_ms, const char *re
 void khdays_load_boost_leave(KhdaysLoadBoost *b);
 /* The decision at `now_ms`, the game's thread `game_busy_ms` without a wait (0 while it waits). */
 int khdays_load_boost_step(KhdaysLoadBoost *b, uint64_t now_ms, double game_busy_ms);
+/* Whether the GPU's clock was down for a boost at any moment since `since_ms` (boosted now, or until then or less than
+ * KHDAYS_LOAD_BOOST_CLOCK_MS before): a GPU time measured from then on says nothing about the scene. */
+int khdays_load_boost_since(const KhdaysLoadBoost *b, uint64_t since_ms);
 /* Whether to say the boost that just turned on (before) or ended (after, its time `ms`). */
 int khdays_load_boost_say_on(const KhdaysLoadBoost *b);
 int khdays_load_boost_say_off(const KhdaysLoadBoost *b, uint64_t ms);

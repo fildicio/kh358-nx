@@ -43,6 +43,8 @@
 #include "dksh_check.h"
 #include "marks3d.h"
 #include "raster3d_work.h"
+#include "slow3d.h"
+#include "../../runtime/menus/camp.h"
 #include "sequence_switch.h"
 
 /* CUT3D (gpu3d_trim): the frame whose 3D inputs are byte for byte the kept one's would draw the same
@@ -783,12 +785,10 @@ static struct {
     unsigned total_n, span_n;
     float total[DYN_SAMPLES], span[DYN_SAMPLES];
 } dyn_tally;
-/* the 3D at N too slow for the GPU (over 100 ms once, or over 60 three frames running): at 1 until its 1x time,
- * times N squared (the pixels; an overestimate, the polygon work does not grow), stays under RECOVER_MS for
- * quiet_needed frames running. Each trip doubles quiet_needed (up to 16x), so a scene on the edge cannot flap. */
-static int slow_at_n, slow_frames, slow_scale, quiet_frames, trips;
-#define RECOVER_MS 40.0
-#define QUIET_FRAMES 60
+/* the 3D at N too slow for the GPU: at 1x until the scene is light again (slow3d.h) */
+static KhdaysSlow3d slow3d;
+static int inflight_menu;          /* the frame in flight's 3D is a menu's */
+static uint64_t inflight_began_ms; /* and when its submit began (load_boost's clock) */
 #define GRACE_NS 2000000000ll
 
 /* descriptor `slot`: `words` 32-bit words of `block` from `offset` as a buffer texture of `format` (R32_Uint, or
@@ -1180,6 +1180,13 @@ static int cache_texels(void)
     return hd_texels(1);
 }
 
+/* A menu's 3D (slow3d.h): the camp's, whichever page, or a list as small. */
+static int menus_3d(const KhdaysG3dList *list)
+{
+    int story;
+    return khdays_slow3d_menu(khdays_camp_screen(&story) != KHDAYS_CAMP_NONE, list->npolys);
+}
+
 int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *list, int columns, int origin,
                               int scale)
 {
@@ -1202,6 +1209,7 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
                         list->npolys, KHDAYS_NX_LEVER_POLYS);
         }
     }
+    const uint64_t began_ms = armTicksToNs(armGetSystemTick()) / 1000000u;
     KhdaysNative3dNxFrame frame;
     uint8_t *fixed, *lists;
     DkGpuAddr fixed_gpu, lists_gpu, stamps_gpu;
@@ -1747,6 +1755,8 @@ int khdays_raster3d_nx_submit(const KhdaysFramePackage *p, const KhdaysG3dList *
     khdays_ww_step("3D handed to the GPU");
     inflight_columns = columns;
     inflight_scale = scale;
+    inflight_menu = menus_3d(list);
+    inflight_began_ms = began_ms;
     inflight_at = at;
     timing.polys = list->npolys;
     inflight_scene.polys = list->npolys;
@@ -1920,25 +1930,26 @@ int khdays_raster3d_nx_collect(uint32_t *out)
             timing.clip_ticks += stamp[5] - stamp[3];
         }
         timing.finish_ticks += stamp[7] - stamp[5];
-        if (inflight_scale > 1 && !slow_at_n && !khdays_switch_settings()->hd_3d_keep) {
-            slow_frames = total_ms > 60.0 ? slow_frames + 1 : 0;
-            if (total_ms > 100.0 || slow_frames >= 3) {
-                slow_at_n = 1;
-                slow_frames = 0;
-                slow_scale = inflight_scale;
-                quiet_frames = 0;
-                trips += trips < 4;
+        {
+            const int low_clock = khdays_switch_sys_load_boost_since(inflight_began_ms);
+            const int did = khdays_slow3d_step(&slow3d, total_ms, inflight_scale, inflight_menu, low_clock,
+                                               khdays_switch_settings()->hd_3d_keep);
+            if (did == SLOW3D_DROP) {
                 log_present("gpu3d: the 3D at %dx took %.1f ms on the GPU (native %.1f, compute %.1f, %d polys): "
-                            "the 3D at 1x until %d quiet frames",
-                            inflight_scale, total_ms, native_ms, compute_ms, timing.polys, QUIET_FRAMES << (trips - 1));
-            }
-        } else if (inflight_scale == 1 && slow_at_n) {
-            const double predicted_ms = total_ms * (double)(slow_scale * slow_scale);
-            quiet_frames = predicted_ms < RECOVER_MS ? quiet_frames + 1 : 0;
-            if (quiet_frames >= (QUIET_FRAMES << (trips - 1))) {
-                slow_at_n = 0;
-                log_present("gpu3d: the 3D back at %dx (1x took %.2f ms, %.1f predicted, %d quiet frames)", slow_scale,
-                            total_ms, predicted_ms, quiet_frames);
+                            "the 3D at 1x until %d quiet frames (a menu's stays at N)",
+                            inflight_scale, total_ms, native_ms, compute_ms, timing.polys,
+                            khdays_slow3d_quiet_needed(&slow3d));
+            } else if (did == SLOW3D_BACK) {
+                log_present("gpu3d: the 3D back at %dx (%dx took %.2f ms, %.1f predicted, %d quiet frames)",
+                            slow3d.scale, inflight_scale, total_ms,
+                            khdays_slow3d_predicted(&slow3d, total_ms, inflight_scale), slow3d.quiet);
+            } else if (did == SLOW3D_LOW_CLOCK) {
+                static unsigned said;
+                if (said++ < 20u) {
+                    log_present("gpu3d: the 3D at %dx took %.1f ms on the GPU (%d polys) with its clock down for "
+                                "load_boost: not counted, the 3D stays at %dx", inflight_scale, total_ms, timing.polys,
+                                inflight_scale);
+                }
             }
         }
         if (inflight_native && khdays_switch_settings()->gpu3d_probe) {
@@ -2157,9 +2168,9 @@ void khdays_raster3d_nx_fsr3d_take(double *easu_ms, unsigned counts[4])
     memset(&fsr_tally, 0, sizeof(fsr_tally));
 }
 
-int khdays_raster3d_nx_slow_at_n(void)
+int khdays_raster3d_nx_scale(const KhdaysG3dList *list, int scale)
 {
-    return slow_at_n;
+    return khdays_slow3d_scale(&slow3d, scale, menus_3d(list));
 }
 
 int khdays_raster3d_nx_given_up(void)

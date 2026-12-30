@@ -14,6 +14,8 @@
  *    next load boosts again;
  * 7. the log: each of the first 40 said, later only those of 500 ms or more; a summary every 10; the
  *    count and the total time right.
+ * 8. khdays_load_boost_since: a frame begun before, in or just after a boost had the GPU's clock down; one begun
+ *    later, or with no boost ever, had not.
  *
  * The sabotage: -DKHDAYS_LOAD_BOOST_SABOTAGE boosts any scope at once -- check 3 must FAIL.
  *
@@ -185,6 +187,21 @@ int main(void)
         CHECK("7 a summary every 10", summaries == 10);
         CHECK("7 count and total", b.count == 100 && b.total_ms == total);
     }
+
+    /* 8 */
+    khdays_load_boost_init(&b, 1);
+    CHECK("8 no boost yet", !khdays_load_boost_since(&b, 0));
+    khdays_load_boost_enter(&b, now, "fade_textures");
+    CHECK("8 a scope alone is no boost", !khdays_load_boost_since(&b, now));
+    now += 20;
+    khdays_load_boost_step(&b, now, 0.0);
+    CHECK("8 boosted now", b.boosted && khdays_load_boost_since(&b, now));
+    now += 126;
+    khdays_load_boost_leave(&b);
+    khdays_load_boost_step(&b, now, 0.0);
+    CHECK("8 begun before it, read after", !b.boosted && khdays_load_boost_since(&b, now - 150));
+    CHECK("8 begun as the clock comes back", khdays_load_boost_since(&b, now + KHDAYS_LOAD_BOOST_CLOCK_MS));
+    CHECK("8 begun later", !khdays_load_boost_since(&b, now + KHDAYS_LOAD_BOOST_CLOCK_MS + 1));
 
     if (failed) {
         printf("load_boost_test: %d FAILED\n", failed);

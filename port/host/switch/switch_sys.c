@@ -191,6 +191,18 @@ void khdays_switch_sys_load_boost_poll(void)
     mutexUnlock(&boost_lock);
 }
 
+int khdays_switch_sys_load_boost_since(uint64_t since_ms)
+{
+    int slow;
+    if (!boost_ready) {
+        return 0;
+    }
+    mutexLock(&boost_lock);
+    slow = khdays_load_boost_since(&boost, since_ms);
+    mutexUnlock(&boost_lock);
+    return slow;
+}
+
 /* models.cpp's room_wait (the runtime does not include switch_sys.h): a blocking load on the game's thread */
 void khdays_switch_load_boost_enter(const char *reason)
 {

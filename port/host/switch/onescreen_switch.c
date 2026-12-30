@@ -1479,6 +1479,7 @@ static void whole_compose(const KhdaysFramePackage *p)
 /* --- The HD picture: the GPU makes it at the display's size (onescreen_deko3d.c) ---------------- */
 
 static unsigned hd_frames, hd_fallbacks;
+static unsigned hd_ds_size; /* of the last 300, those whose 3D was drawn at the DS's size (slow3d.h) */
 static double hd_ms; /* the window thread's own time for an HD picture, waits included */
 static int hd_unsettled_2d, hd_unsettled_3d; /* the last HD picture's 2D and 3D, the GPU's waits only */
 
@@ -1966,7 +1967,7 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     KhdaysOneScreenNxPicture made;
     unsigned current = 0;
     int drawn = 0;
-    const int scale3d = khdays_switch_settings()->hd_3d && !khdays_raster3d_nx_slow_at_n() ? scale : 1;
+    const int scale3d = khdays_switch_settings()->hd_3d ? khdays_raster3d_nx_scale(&p->list3d, scale) : 1;
     /* the 2D at N (the mods' HD tiles and elements sharp) where it costs little: a menu, its 3D a few
      * polygons; the field's 2D (recomposed each frame, 16 times the dots at 4x) stays the DS's */
     const int hd_2d = khdays_switch_settings()->hd_2d;
@@ -2208,7 +2209,12 @@ static int hd_frame(const KhdaysFramePackage *p, const KhdaysOneScreenDraw *one,
     HD_SPLIT(6);
 #undef HD_SPLIT
     hd_ms += seconds_now() - at;
+    hd_ds_size += drawn && scale > 1 && scale3d == 1 && khdays_switch_settings()->hd_3d;
     if (++hd_frames % 300 == 0) {
+        if (hd_ds_size != 0) {
+            log_present("hd: the 3D in the DS's dots in %u of these 300 pictures", hd_ds_size);
+            hd_ds_size = 0;
+        }
         static uint64_t filled_said;
         const uint64_t filled_now = khdays_hd_nx_filled_bytes();
         log_present("hd: the window thread's split (ms each): GPU idle wait %.1f, sequences %.1f, HD pictures "

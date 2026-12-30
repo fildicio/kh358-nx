@@ -60,8 +60,8 @@ struct Atlas {
 // An original NFTR can be 'text/font_eu_10.nftr' or 'sf/ssfont_8.nftr'.
 std::shared_ptr<const Atlas> load(const std::string &original_resource);
 // The same for the C callers (a glyph's every metric): a few recent names per thread are remembered, since a
-// cached atlas never changes, so a hit skips the path's strings, the lock and the map.
-std::shared_ptr<const Atlas> load(const char *original_resource);
+// cached atlas never changes or leaves, so a hit skips the path's strings, the lock, the map and a shared count.
+const Atlas *find(const char *original_resource);
 // Capture keeps configured artwork identities while the display preference is off.
 bool observe(bool enabled);
 int layout_override(int mode);

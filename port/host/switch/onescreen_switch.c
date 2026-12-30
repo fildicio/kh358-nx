@@ -21,6 +21,7 @@
  * with the window's own line, for the pacing pass that follows. */
 #include "../render/onescreen.h"
 #include "wait_watch.h"
+#include "bands.h"
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
 #include "onescreen_deko3d.h"
@@ -1404,19 +1405,48 @@ static int compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDra
     return 0;
 }
 
-/* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): each on its own core ---------------- */
+/* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): eight rows at a time, by three cores -- */
+/* 30 Dec, a mission's results: a core a screen took 68 ms for one and 45 for the other, 13 pictures a second. */
 
 static uint32_t whole_screens[2][W * H];
 static const KhdaysFramePackage *whole_package;
+static KhdaysBands whole_bands = KHDAYS_BANDS_INITIALIZER;
+enum { WHOLE_ROWS = 8, WHOLE_BANDS = 2 * H / WHOLE_ROWS };
 
-static void whole_upper(void)
+static void whole_piece(int band)
 {
-    khdays_gfx_compose_cpu(whole_package->desc2d[0], &memory[0], whole_screens[0]);
+    const int screen = band / (WHOLE_BANDS / 2), row = band % (WHOLE_BANDS / 2) * WHOLE_ROWS;
+    khdays_gfx_compose_cpu_rect(whole_package->desc2d[screen], &memory[screen], whole_screens[screen], 0, row, W,
+                                row + WHOLE_ROWS);
 }
 
-static void whole_lower(void)
+static void whole_share(void)
 {
-    khdays_gfx_compose_cpu(whole_package->desc2d[1], &memory[1], whole_screens[1]);
+    khdays_bands_take(&whole_bands, 0);
+}
+
+static void *whole_main(void *unused)
+{
+    (void)unused;
+    khdays_switch_sys_pin_shared(3, "the two screens' third core");
+    khdays_bands_take(&whole_bands, 1);
+    return NULL;
+}
+
+static void whole_compose(const KhdaysFramePackage *p)
+{
+    static int third; /* asked for once; without it two cores do */
+    whole_package = p;
+    if (!third) {
+        pthread_t thread;
+        third = 1;
+        if (pthread_create(&thread, NULL, whole_main, NULL) != 0) {
+            log_present("two: the third core's thread would not start: two compose");
+        }
+    }
+    khdays_bands_begin(&whole_bands, WHOLE_BANDS, whole_piece);
+    run_both(whole_share, whole_share);
+    khdays_bands_wait(&whole_bands); /* the third's last rows */
 }
 
 /* --- The HD picture: the GPU makes it at the display's size (onescreen_deko3d.c) ---------------- */
@@ -2438,8 +2468,7 @@ static void switch_frame(const KhdaysFramePackage *p)
         const double at = seconds_now();
         double composed_at;
         package_pages(p);
-        whole_package = p;
-        run_both(whole_lower, whole_upper);
+        whole_compose(p);
         composed_at = seconds_now();
         khdays_present_frame_side(whole_screens[p->upper], whole_screens[p->upper ^ 1],
                                   composition.screens == KHDAYS_SCREENS_SIDE_BY_SIDE);

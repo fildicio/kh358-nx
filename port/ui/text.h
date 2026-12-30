@@ -38,6 +38,8 @@ void khdays_ui_text_scroll(const void *window, int amount);
 /* NitroSystem G2D BG canvas hooks (from port/tools/prepare.py). */
 void khdays_ui_text_glyph_before(const void *canvas, const void *font, int x, int y, int cl, const void *glyph);
 void khdays_ui_text_glyph(const void *canvas, const void *font, int x, int y, int cl, const void *glyph);
+/* LetterChar's work (one character of a letter's pixels); 0: left to the game's own. */
+int khdays_ui_text_letter_char(const void *info);
 void khdays_ui_text_clear(const void *canvas, int cl);
 void khdays_ui_text_clear_area(const void *canvas, int cl, int x, int y, int w, int h);
 void khdays_ui_text_font_init(const void *font, const void *file);

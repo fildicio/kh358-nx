@@ -54,7 +54,7 @@ bool map_ready(const khdays::hd_fonts::Atlas &atlas)
                                  !atlas.has_secondary && !atlas.secondary);
 }
 
-int atlas_index(std::shared_ptr<const khdays::hd_fonts::Atlas> &atlas, int original)
+int atlas_index(const khdays::hd_fonts::Atlas *&atlas, int original)
 {
     if (original < 0)
         return original;
@@ -76,14 +76,14 @@ int atlas_index(std::shared_ptr<const khdays::hd_fonts::Atlas> &atlas, int origi
     const int secondary = atlas->secondary_glyphs[original];
     if (secondary < 0)
         return -1;
-    atlas = atlas->secondary;
+    atlas = atlas->secondary.get();
     return secondary;
 }
 } // namespace
 
 extern "C" int khdays_hd_font_map_ready(const char *resource)
 {
-    auto atlas = resource ? khdays::hd_fonts::load(resource) : nullptr;
+    const auto *atlas = resource ? khdays::hd_fonts::find(resource) : nullptr;
     return !atlas || map_ready(*atlas);
 }
 
@@ -132,14 +132,14 @@ extern "C" void khdays_hd_font_bind_charmap(const char *resource, const uint32_t
 
 extern "C" int khdays_hd_font_has(const char *resource)
 {
-    return resource && khdays::hd_fonts::load(resource) != nullptr;
+    return resource && khdays::hd_fonts::find(resource) != nullptr;
 }
 
 extern "C" int khdays_hd_font_glyph_available(const char *resource, int index)
 {
     if (!resource || index < 0)
         return 0;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (atlas)
         index = atlas_index(atlas, index);
     return atlas && index >= 0 && static_cast<std::size_t>(index) < atlas->glyphs.size() ? 1 : 0;
@@ -149,7 +149,7 @@ extern "C" double khdays_hd_font_metric_f(const char *resource, int index, int f
 {
     if (!resource)
         return fallback;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (!atlas)
         return fallback;
     const bool global = index < 0;
@@ -186,18 +186,19 @@ extern "C" double khdays_hd_font_kerning_f(const char *resource, unsigned int le
 {
     if (!resource || !left || !right || left == '\n' || right == '\n')
         return 0;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (!atlas || !map_ready(*atlas))
         return 0;
-    if (atlas->original_codes.count(left) || atlas->original_codes.count(right))
+    if (!atlas->original_codes.empty() && (atlas->original_codes.count(left) || atlas->original_codes.count(right)))
         return 0;
-    const bool left_secondary = atlas->secondary_codes.count(left) != 0;
-    const bool right_secondary = atlas->secondary_codes.count(right) != 0;
+    const bool secondaries = !atlas->secondary_codes.empty();
+    const bool left_secondary = secondaries && atlas->secondary_codes.count(left) != 0;
+    const bool right_secondary = secondaries && atlas->secondary_codes.count(right) != 0;
     if (left_secondary != right_secondary)
         return 0;
     if (left_secondary)
-        atlas = atlas->secondary;
-    if (atlas->native_metrics)
+        atlas = atlas->secondary.get();
+    if (atlas->native_metrics || atlas->kerning.empty())
         return 0;
     const auto it = atlas->kerning.find((static_cast<std::uint64_t>(left) << 32) | right);
     return it == atlas->kerning.end() ? 0 : exact_units(*atlas, it->second);
@@ -212,7 +213,7 @@ extern "C" double khdays_hd_font_extent_f(const char *resource, int index, int l
 {
     if (!resource || index < 0)
         return advance;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (!atlas)
         return advance;
     const bool sized = atlas->sized;
@@ -237,7 +238,7 @@ extern "C" double khdays_hd_font_baseline_f(const char *resource, int index, int
 {
     if (!resource || index < 0)
         return 0;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (atlas)
         index = atlas_index(atlas, index);
     if (!atlas || !atlas->sized || index < 0 || static_cast<std::size_t>(index) >= atlas->glyphs.size())
@@ -255,7 +256,7 @@ extern "C" int khdays_hd_font_geometry(const char *resource, int index, int days
 {
     if (!resource || !geometry || index < 0)
         return 0;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (atlas)
         index = atlas_index(atlas, index);
     if (!atlas || index < 0 || static_cast<std::size_t>(index) >= atlas->glyphs.size())
@@ -270,7 +271,7 @@ extern "C" int khdays_hd_font_geometry(const char *resource, int index, int days
 
 extern "C" int khdays_hd_font_ink(const char *resource, int index, int w, int h, int ink, double *bounds)
 {
-    auto atlas = resource ? khdays::hd_fonts::load(resource) : nullptr;
+    const auto *atlas = resource ? khdays::hd_fonts::find(resource) : nullptr;
     if (atlas)
         index = atlas_index(atlas, index);
     return atlas && index >= 0 && bounds && khdays::hd_fonts::glyph_ink(*atlas, index, w, h, ink, bounds);
@@ -283,7 +284,7 @@ extern "C" int khdays_hd_font_paint_fitted(const char *resource, int index, doub
 {
     if (!resource || !rgba || width <= 0 || height <= 0 || scale <= 0)
         return 0;
-    auto atlas = khdays::hd_fonts::load(resource);
+    const auto *atlas = khdays::hd_fonts::find(resource);
     if (atlas)
         index = atlas_index(atlas, index);
     if (!atlas || index < 0 || static_cast<std::size_t>(index) >= atlas->glyphs.size())

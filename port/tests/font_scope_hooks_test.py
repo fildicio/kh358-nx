@@ -234,6 +234,12 @@ class ScopeHooks(unittest.TestCase):
         self.assertLess(text.index("obtained_capture(surface)"), text.index("FreeAllListNodeSubBuffers(surface)"))
         self.assertNotIn("GX_Load", text)  # Private captures never overwrite the command cache's VRAM.
 
+    def test_letter_pixels(self):
+        rel = "libs/nns/g2d/calls/LetterChar.c"
+        text = prepare.transform((prepare.DECOMP / rel).read_text(encoding="utf-8"))
+        text = prepare.ui_hook(text, rel, *prepare.UI_HOOKS[rel][0])
+        self.assertIn("if (khdays_ui_text_letter_char(i) == 0) {\n        LetterChar__khdays_game(i);", text)
+
 
 if __name__ == "__main__":
     unittest.main()

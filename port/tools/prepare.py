@@ -4035,6 +4035,7 @@ UI_HOOKS: dict[str, list[tuple[str, str, str, str]]] = {
     # NitroSystem BG text operations. These are followed, never replaced:
     # original DS text logic and canvases remain authoritative.
     "libs/nns/g2d/calls/DrawGlyphLine.c": [("DrawGlyphLine", "text", "khdays_ui_text_glyph", "around")],
+    "libs/nns/g2d/calls/LetterChar.c": [("LetterChar", "text", "khdays_ui_text_letter_char", "instead")],
     "libs/nns/g2d/calls/ClearContinuous.c": [("ClearContinuous", "text", "khdays_ui_text_clear", "follow")],
     "libs/nns/g2d/calls/ClearAreaLine.c": [("ClearAreaLine", "text", "khdays_ui_text_clear_area", "follow")],
     "src/engine/TextWindow_ScrollUp.c": [("TextWindow_ScrollUp", "text", "khdays_ui_text_scroll", "around")],
@@ -4145,6 +4146,10 @@ def ui_hook(text: str, rel: str, name: str, part: str, port: str, kind: str = "r
         port_decl = f"extern void {port}({', '.join(told) or 'void'});"
     else:
         port_decl = f"extern {head.strip()} {port}({text[d.params[0] : d.params[1]]});"
+    if kind == "instead": # the port's does the same work; it answers 0 for what it leaves to the game's
+        if not void:
+            raise SystemExit("UI instead hooks require a void function")
+        port_decl = f"extern int {port}({param_text});"
     if kind == "around":
         if not void:
             raise SystemExit("UI around hooks require a void function")
@@ -4166,6 +4171,8 @@ def ui_hook(text: str, rel: str, name: str, part: str, port: str, kind: str = "r
             f"    {name}__khdays_game({args});\n"
             "    if (khdays_mode != 0) khdays_ui_text_scope_pop();\n}"
         )
+    elif kind == "instead":
+        body = f"\n{{\n    if ({port}({args}) == 0) {{\n        {name}__khdays_game({args});\n    }}\n}}"
     elif kind == "around":
         body = (
             f"\n{{\n{mode}    if (khdays_mode != 0) {{\n        {port}_before({args});\n    }}\n"

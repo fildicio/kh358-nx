@@ -142,6 +142,8 @@ unsigned char *khdays_png_read(const char *path, int *width, int *height, const 
 void log_present(const char *format, ...) { (void)format; }
 int khdays_switch_sys_pin(int fallback, const char *who) { (void)who; return fallback; }
 int khdays_switch_sys_pin_shared(int fallback, const char *who) { (void)who; return fallback; }
+void khdays_switch_load_boost_enter(const char *reason) { (void)reason; }
+void khdays_switch_load_boost_leave(void) {}
 
 static int failures;
 #define CHECK(c)                                                                                                      \

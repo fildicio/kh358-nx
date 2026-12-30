@@ -1625,9 +1625,28 @@ void khdays_textures_ahead_file(const char *file)
 
 /* What the worker still owes the lists of a black screen, read before it is uncovered: this thread takes what is
  * queued beside the worker, and waits for the one being read. */
+#ifdef KHDAYS_SWITCH
+void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
+void khdays_switch_load_boost_leave(void);
+#define FADE_BOOST_FROM 4u /* reads still owed: fewer are over before the boost helps */
+#endif
 static void loads_finish(void)
 {
     unsigned here = 0, waits = 0;
+#ifdef KHDAYS_SWITCH
+    /* The console's own load boost while the black screen waits, as a room's or a model's wait has (30 Dec: 1.4 s of such
+     * waits in one session, up to 419 ms, none boosted: the wait is inside the VBlank's work, which game_stall does not
+     * count). The window's thread polls it; ld_lock is a leaf, so it is asked for outside it. */
+    unsigned owed = 0;
+    pthread_mutex_lock(&ld_lock);
+    for (int k = 0; k < LOADS && ld_state == 1; ++k) {
+        owed += loads[k].state == LOAD_QUEUED || loads[k].state == LOAD_READING;
+    }
+    pthread_mutex_unlock(&ld_lock);
+    if (owed >= FADE_BOOST_FROM) {
+        khdays_switch_load_boost_enter("fade_textures");
+    }
+#endif
     pthread_mutex_lock(&ld_lock);
     ld_finishing = 1;
     pthread_cond_broadcast(&ld_cond);
@@ -1653,6 +1672,9 @@ static void loads_finish(void)
     ld_finishing = 0;
     pthread_mutex_unlock(&ld_lock);
 #ifdef KHDAYS_SWITCH
+    if (owed >= FADE_BOOST_FROM) {
+        khdays_switch_load_boost_leave();
+    }
     if (here + waits > 4u) { /* the time is the "slow 3D list" line's after it */
         log_present("textures: the screen uncovered with textures still to read: %u read by the game's thread, beside the "
                     "worker's", here);

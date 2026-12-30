@@ -19,6 +19,7 @@
 #include <malloc.h> // mallinfo (khdays_models_log_maps)
 #endif
 #include "../../host/switch/slow_watch.h" // absent_note's gate (pure C)
+#include "../../host/switch/skin_list.h" // the kept triangles' rows (pure C)
 
 #include "kh2_corridors.h"
 #include "hd_title_animations.h"
@@ -46,6 +47,8 @@ extern "C" int khdays_switch_room_layers(void);       /* profile_switch.c: setti
 extern "C" void khdays_switch_load_boost_enter(const char *reason); /* switch_sys.c: settings.ini load_boost */
 extern "C" void khdays_switch_load_boost_poll(void);
 extern "C" void khdays_switch_load_boost_leave(void);
+extern "C" void khdays_switch_skin_list(const std::uint32_t *indices, const unsigned char *out, std::uint32_t kept);
+extern "C" int khdays_switch_skin_listed(void); /* skin_deko3d.c: settings.ini skin_list */
 #endif
 extern "C" int khdays_display_dual_3d(void); // runtime/display/display.c: dual_ds_models
 extern "C" int khdays_area_take(double *ms, unsigned *vblanks); /* core/overlays.c: area_timer */
@@ -1788,6 +1791,28 @@ void draw(Model &m)
                 continue;
             }
         }
+        // cull_frustum: a triangle of a cell past a plane (its corners all past it, so the CPU's path would
+        // leave it out too) takes its place in the ordinal stream and no record
+        static std::vector<unsigned char> cell_out;
+        if (celled && gpu_wants) {
+            std::uint32_t out = 0;
+            cell_out.assign(mesh.indices.size() / 3, 0);
+            for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
+                if (cell_left[c] == 0)
+                    continue;
+                const std::uint32_t *tri = mesh.cell_triangles.data() + mesh.cells[c].first;
+                for (std::uint32_t i = 0; i < mesh.cells[c].count; ++i)
+                    cell_out[tri[i]] = 1;
+                out += mesh.cells[c].count;
+            }
+#ifdef KHDAYS_SWITCH
+            if (out != 0) // skin_list: the request below skins the others alone
+                khdays_switch_skin_list(mesh.indices.data(), cell_out.data(),
+                                        static_cast<std::uint32_t>(cell_out.size()) - out);
+#else
+            (void)out;
+#endif
+        }
         std::int32_t gpu_rows = 0, sent_rows = 0;
         if (wants && !validate) {
             sent_rows = gpu_rows = send(nullptr);
@@ -1904,19 +1929,6 @@ void draw(Model &m)
                     const_cast<void *>(static_cast<const void *>(&slim)), static_cast<int>(mesh.vertices.size()),
                     256);
             }
-            // cull_frustum: a triangle of a cell past a plane (its corners all past it, so the CPU's path would
-            // leave it out too) takes its place in the ordinal stream and no record
-            static std::vector<unsigned char> cell_out;
-            if (celled) {
-                cell_out.assign(mesh.indices.size() / 3, 0);
-                for (std::size_t c = 0; c < mesh.cells.size(); ++c) {
-                    if (cell_left[c] == 0)
-                        continue;
-                    const std::uint32_t *tri = mesh.cell_triangles.data() + mesh.cells[c].first;
-                    for (std::uint32_t i = 0; i < mesh.cells[c].count; ++i)
-                        cell_out[tri[i]] = 1;
-                }
-            }
             // gpu_skin_runs: an opaque mesh's triangles (never sorted, their keys the screen's span) one record a
             // run of one attr whose rows follow one another -- the same triangles, rows, order and ordinal places
             const bool runs = !keys_needed && khdays_host_gpu_skin_runs() != 0;
@@ -1933,14 +1945,22 @@ void draw(Model &m)
                 }
                 run_tris = 0;
             };
+#ifdef KHDAYS_SWITCH
+            const int listed = khdays_switch_skin_listed(); // skin_list: the rows are the kept triangles' alone
+#else
+            const int listed = 0;
+#endif
+            std::int32_t next = 0;
             for (std::size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
                 uint32_t tri_attr;
+                const bool left = celled && cell_out[t / 3] != 0;
+                const std::int32_t row = khdays_skin_list_row(listed, left, static_cast<std::int32_t>(t / 3), &next);
                 if (!triangle_attr(mesh, t, attr, tri_attr)) {
                     if (runs)
                         run_flush(); // no record and no ordinal place: the run's rows stop following here
                     continue;
                 }
-                if (celled && cell_out[t / 3] != 0) {
+                if (left) {
                     if (runs)
                         run_flush();
                     khdays_g3d_mod_skip(tri_attr, 1);
@@ -1952,7 +1972,7 @@ void draw(Model &m)
                     if (run_tris > 0 && tri_attr != run_attr)
                         run_flush();
                     if (run_tris == 0) {
-                        run_from = static_cast<std::int32_t>(t);
+                        run_from = row;
                         run_attr = tri_attr;
                     }
                     ++run_tris;
@@ -1978,7 +1998,7 @@ void draw(Model &m)
                                                       mesh.vertices[mesh.indices[t + 1]].color[3],
                                                       mesh.vertices[mesh.indices[t + 2]].color[3])
                         : KHDAYS_G3D_TRANSLUCENT_WHOLE;
-                const int rec = khdays_g3d_mod_skinned(gpu_rows + static_cast<std::int32_t>(t), tri_attr, tex,
+                const int rec = khdays_g3d_mod_skinned(gpu_rows + row, tri_attr, tex,
                                                        picture.replacement, kind, ymin, ymax);
                 if (rec < 0)
                     break; // no room for a record: the mesh's rest is left out (the CPU's own degradation)

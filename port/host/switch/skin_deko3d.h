@@ -46,6 +46,12 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
                                int vertex_alpha_blended, const float unlit_rgb[3], const void *reference,
                                int32_t vertices, int32_t triangles, const float viewport[4], uint32_t draw_attr);
 
+/* skin_list (skin_list.h): the next request may skin only the triangles whose byte of `out` is 0, `kept` of the mesh's; the
+ * arrays are read during that request and no later. khdays_switch_skin_listed: whether the last request took it (its rows are
+ * then the kept triangles', one after another, not the mesh's). The game thread, as the request. */
+void khdays_switch_skin_list(const uint32_t *indices, const unsigned char *out, uint32_t kept);
+int khdays_switch_skin_listed(void);
+
 /* The list being shown is closed (display.c show_list): the requests sent so far belong to
  * khdays_display_3d_serial() from now on. */
 void khdays_skin_nx_shown(void);

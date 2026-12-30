@@ -51,6 +51,7 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #include "skin_needed.h"
 #include "skin_fast_comp_dksh.h"
 #include "skin_clip.h"
+#include "skin_list.h"
 
 /* ---- the kernel's byte contract (skin.comp.hlsl's header), the one source of truth ---- */
 
@@ -77,6 +78,11 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #define OUT_BYTES (96u * 1024u * 1024u)     /* the kernel's rows and cull words: the rows the native 3D draws
                                              * (64 MB: a KH2 room's pieces overflowed a batch's 4 MB slice, 709 sent back to the CPU) */
 #define SKIN_BATCHES 8                      /* frames of requests sealed and not yet well behind */
+/* skin_list: the kept triangles' indices, each batch its own slice, after the meshes' in the same block (the kernel reads
+ * both through one binding). A slice lives as long as its batch's rows. 87,381 triangles; past it a piece asks whole */
+#define LIST_SLICE (1024u * 1024u)
+#define LIST_BYTES (SKIN_BATCHES * LIST_SLICE)
+#define LIST_AT(slot) (NEUTRAL_BYTES + (uint32_t)(slot) * LIST_SLICE)
 #define SKIN_WINDOW 300                     /* the gpu_skinning: line every this many collected frames */
 
 /* The batch slots' own slices of the output arena (a batch never writes another's rows): 40 bytes a
@@ -134,6 +140,7 @@ typedef struct SkinBatch {
     int diffed, counted;
     uint32_t count, room;
     uint32_t vertices; /* the vertices skinned (the log's V) */
+    uint32_t list_at;  /* skin_list: its slice's next free byte */
     uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
@@ -179,6 +186,13 @@ static struct {
     uint32_t window_differing, window_compared; /* validate */
     uint64_t flat_launched, grid_would; /* skin_flat: the groups launched, and what the old grid would have */
     float window_worst;
+    /* skin_list: the next request's list (the game thread's: set and taken there), whether the last one took it, and the
+     * window's triangles asked, of those its meshes have */
+    const uint32_t *list_indices;
+    const unsigned char *list_out;
+    uint32_t list_kept;
+    int listed;
+    uint64_t list_asked, list_whole;
     /* the CPU skin+clip the samples timed (khdays_skin_nx_cpu_sample): its cost a vertex, times the
      * vertices the kernel skinned, is the log's "CPU saved" */
     double saved_ms;
@@ -297,7 +311,7 @@ static int open_locked(void)
     skin.code = khdays_nx_make_code_block(device, skin_comp_dksh_size + skin_lean_comp_dksh_size + skin_fast_comp_dksh_size +
                                          3u * DK_SHADER_CODE_ALIGNMENT, 3,
                                      DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
-    skin.neutral = khdays_nx_make_block(device, NEUTRAL_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    skin.neutral = khdays_nx_make_block(device, NEUTRAL_BYTES + LIST_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     skin.stage = khdays_nx_make_block(device, STAGE_BYTES, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     skin.out = khdays_nx_make_block(device, OUT_BYTES, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
     if (skin.code == NULL || skin.neutral == NULL || skin.stage == NULL || skin.out == NULL ||
@@ -583,6 +597,18 @@ static int lit_key(const uint8_t *data, int32_t joints, uint64_t *key)
 
 /* ---- requests: one mesh's skinning for this frame (the game thread, during the list's building) ---- */
 
+void khdays_switch_skin_list(const uint32_t *indices, const unsigned char *out, uint32_t kept)
+{
+    skin.list_indices = indices;
+    skin.list_out = out;
+    skin.list_kept = kept;
+}
+
+int khdays_switch_skin_listed(void)
+{
+    return skin.listed;
+}
+
 int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t joints, const void *unskinned,
                                const void *proj, const void *material, const void *lights, float side_x, float side_y,
                                float offset_x, float offset_y, float tex_w, float tex_h, int lit, int cull, int sky,
@@ -592,13 +618,21 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     const int validate = khdays_switch_settings()->gpu_skinning == 2;
     size_t ref_bytes = validate ? (size_t)vertices * SKIN_CLIP_BYTES : 0u;
     size_t bytes = SKIN_PARAMS_BYTES + (size_t)joints * SKIN_PALETTE_JOINT + ref_bytes;
-    const uint32_t rows = (uint32_t)triangles * 3u;
-    const uint32_t rows_bytes = rows * SKIN_CLIP_BYTES;
-    uint32_t clip_at, out_next, slot;
+    /* skin_list: this request's (taken whatever becomes of it: its arrays are the caller's for this call alone) */
+    const uint32_t *const list_indices = skin.list_indices;
+    const unsigned char *const list_out = skin.list_out;
+    const uint32_t list_kept = skin.list_kept;
+    uint32_t drawn = (uint32_t)triangles; /* the triangles skinned: the mesh's, or its list's */
+    int listed = 0;
+    uint32_t rows_bytes, clip_at, out_next, slot;
     SkinRequest *r;
     SkinBatch *b;
     SkinMesh *m;
     uint32_t i;
+    skin.list_indices = NULL;
+    skin.list_out = NULL;
+    skin.list_kept = 0;
+    skin.listed = 0;
     /* no joints (a room's mesh): every vertex takes `unskinned` (skin.comp mat_at), only with gpu_skin_static */
     if (vertices <= 0 || triangles <= 0 || joints < 0 || (joints == 0 && !khdays_switch_settings()->gpu_skin_static))
         return KHDAYS_HOST_SKIN_REFUSED_ARGS;
@@ -621,6 +655,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
                 /* the batch's own slot of the output arena; its row 0 is never given out (the row base
                  * a request returns is 0 only when it is not taken) */
                 skin.building->out_at = REGION_AT(i) + SKIN_CLIP_BYTES;
+                skin.building->list_at = LIST_AT(i);
                 break;
             }
         }
@@ -632,25 +667,6 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
         return KHDAYS_HOST_SKIN_REFUSED_NO_BATCH;
     }
     slot = (uint32_t)(b - skin.batches);
-    /* the rows this mesh's triangles take, now: the draw's KHDAYS_G3D_SKINNED records name them while
-     * the list is built, before the window thread dispatches */
-    clip_at = b->out_at;
-    /* the next request's rows start on a whole row: the draw names them by row (clip_at / SKIN_CLIP_BYTES),
-     * and the cull words (4 bytes a triangle) would leave the next start between two rows */
-    out_next = ROW_ALIGN(clip_at + rows_bytes + (uint32_t)triangles * SKIN_CULL_BYTES);
-    if (out_next > REGION_AT(slot) + REGION_BYTES) {
-        skin.request_overflow = 1;
-        unlock();
-        return KHDAYS_HOST_SKIN_REFUSED_ARENA;
-    }
-    b->out_at = out_next;
-    /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
-     * drawn) -- a request whose dispatch is lost must not show the last batch's rows. skin_noblank (with
-     * skin_carry): not written here -- every request a drawn picture names is dispatched (skin_carry runs a
-     * skipped picture's), and the few never run are blanked when their batch is freed (khdays_skin_nx_shown).
-     * The blank was every row written and flushed by the CPU: a KH2 room's biggest per-piece cost */
-    if (!(khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank))
-        degenerate_rows(clip_at, rows);
     if ((r = (SkinRequest *)batch_alloc(b, sizeof(SkinRequest) + bytes)) == NULL) {
         unlock();
         return KHDAYS_HOST_SKIN_REFUSED_MEMORY;
@@ -659,10 +675,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     r->indices_at = m->indices_at;
     r->vertices = vertices;
     r->joints = joints;
-    r->triangles = triangles;
     r->ref_at = validate ? (int32_t)(SKIN_PARAMS_BYTES + (size_t)joints * SKIN_PALETTE_JOINT) : 0;
-    r->clip_at = clip_at;
-    r->out_cull_at = clip_at + rows_bytes;
     r->dispatched = 0;
     pack_params(r->data, palette, joints, unskinned, proj, material, lights, side_x, side_y, offset_x, offset_y,
                 tex_w, tex_h, lit, cull, sky, vertex_alpha_blended, unlit_rgb, vertices, triangles, viewport,
@@ -699,6 +712,48 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     }
     put_u32(r->data + 552, r->lit_mode);
     put_u32(r->data + 556, r->lit_mode != LIT_NORMAL ? m->lit_at : 0u);
+    /* skin_list: the triangles in the view alone. Not a fill: it keeps every corner's light for the pictures that turn the
+     * camera (the next one, the light kept, asks for its list) */
+    if (list_indices != NULL && list_out != NULL && !validate && khdays_switch_settings()->skin_list &&
+        r->lit_mode != LIT_FILL && list_kept > 0u && list_kept < (uint32_t)triangles &&
+        list_kept <= (LIST_AT(slot) + LIST_SLICE - b->list_at) / 12u) {
+        listed = 1;
+        drawn = list_kept;
+    }
+    /* the rows this mesh's triangles take, now: the draw's KHDAYS_G3D_SKINNED records name them while
+     * the list is built, before the window thread dispatches */
+    rows_bytes = drawn * 3u * SKIN_CLIP_BYTES;
+    clip_at = b->out_at;
+    /* the next request's rows start on a whole row: the draw names them by row (clip_at / SKIN_CLIP_BYTES),
+     * and the cull words (4 bytes a triangle) would leave the next start between two rows */
+    out_next = ROW_ALIGN(clip_at + rows_bytes + drawn * SKIN_CULL_BYTES);
+    if (out_next > REGION_AT(slot) + REGION_BYTES) {
+        skin.request_overflow = 1;
+        unlock();
+        return KHDAYS_HOST_SKIN_REFUSED_ARENA;
+    }
+    b->out_at = out_next;
+    /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
+     * drawn) -- a request whose dispatch is lost must not show the last batch's rows. skin_noblank (with
+     * skin_carry): not written here -- every request a drawn picture names is dispatched (skin_carry runs a
+     * skipped picture's), and the few never run are blanked when their batch is freed (khdays_skin_nx_shown).
+     * The blank was every row written and flushed by the CPU: a KH2 room's biggest per-piece cost */
+    if (!(khdays_switch_settings()->skin_carry && khdays_switch_settings()->skin_noblank))
+        degenerate_rows(clip_at, drawn * 3u);
+    r->triangles = (int32_t)drawn;
+    r->clip_at = clip_at;
+    r->out_cull_at = clip_at + rows_bytes;
+    if (listed) {
+        const uint32_t made =
+            khdays_skin_list((uint32_t *)(void *)(skin.neutral_cpu + b->list_at), drawn, list_indices, list_out,
+                             (uint32_t)triangles);
+        r->indices_at = b->list_at;
+        b->list_at += drawn * 12u;
+        put_u32(r->data + 548, drawn);
+        if (made < drawn) { /* fewer than said: the rest corners of one point, nothing drawn */
+            memset(skin.neutral_cpu + r->indices_at + made * 12u, 0, (size_t)(drawn - made) * 12u);
+        }
+    }
     if (b->count == b->room) {
         uint32_t room = b->room ? b->room * 2u : 32u;
         SkinRequest **grown = (SkinRequest **)realloc(b->req, room * sizeof(SkinRequest *));
@@ -712,6 +767,9 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     }
     b->req[b->count++] = r;
     b->vertices += (uint32_t)vertices;
+    skin.listed = listed;
+    skin.list_asked += drawn;
+    skin.list_whole += (uint32_t)triangles;
     unlock();
     return (int32_t)(clip_at / SKIN_CLIP_BYTES);
 }
@@ -1159,7 +1217,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
         dkCmdBufBindShaders(cmd, DkStageFlag_Compute, shaders, 1);
         dkCmdBufReportCounter(cmd, DkCounter_Timestamp, stamp);
         bufs[0].addr = skin.neutral_gpu;
-        bufs[0].size = NEUTRAL_BYTES;
+        bufs[0].size = NEUTRAL_BYTES + LIST_BYTES;
         bufs[1].addr = skin.stage_gpu;
         bufs[1].size = STAGE_BYTES;
         bufs[2].addr = skin.out_gpu; /* the rows, whole arena: the entries' row bytes index it */
@@ -1333,6 +1391,10 @@ void khdays_skin_nx_collect(double gpu_ms)
                     khdays_switch_settings()->skin_flat ? "on" : "off", (unsigned long long)skin.flat_launched,
                     (unsigned long long)skin.grid_would);
         skin.flat_launched = skin.grid_would = 0;
+        log_present("skin_list: %s: %llu triangles asked of the %llu its meshes have (in this window)",
+                    khdays_switch_settings()->skin_list ? "on" : "off", (unsigned long long)skin.list_asked,
+                    (unsigned long long)skin.list_whole);
+        skin.list_asked = skin.list_whole = 0;
         if (skin.fast_ready) {
             double per[2];
             for (int i = 0; i < 2; ++i) /* ms per 10000 vertices: the pictures differ, the work a vertex does not */

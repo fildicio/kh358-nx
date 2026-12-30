@@ -24,6 +24,7 @@ out="$root/build/tests/fsr_mask"
 mkdir -p "$out"
 cc -O1 -Wall -Wno-unused-parameter -o "$out/fsr_mask_test" "$root/tools/tests/fsr_mask_test.c" -lm || { echo "fsr_mask_test.sh: build failed"; exit 1; }
 "$out/fsr_mask_test" || exit 1
+grep -q 'range.b) < 1.0 / 64.0)' "$root/port/switch/shaders/present_fsr_mask.frag.glsl" || { echo "fsr_mask_test.sh: the shader's flat test is not the model's 1/64"; exit 1; }
 
 # check_tree <root>: the structural checks and the binding audit; prints the first failure and returns 1
 check_tree() {

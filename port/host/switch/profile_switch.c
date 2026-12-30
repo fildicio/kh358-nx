@@ -793,6 +793,7 @@ static const char settings_default_file[] =
     "raster2d_skip_screens = on  # on: raster2d draws nothing while the Moogle shop (ov026) or a mission list (ov025, ov008) is open, the compose draws them; off: raster2d everywhere\n"
     "raster2d_lists = off   # on (a test, not yet seen on a Switch): the new, faster 2D also draws the castle's screens (choosing a world and a mission); never the Moogle shop. Off again if text is left behind or the game stops there\n"
     "gpu2d_follow = on     # on: when a text, a picture or a list's scroll changes on the 2D screens, only the dots it reaches are drawn again (the same picture, faster page changes); off: the whole screen each time\n"
+    "shop_text_keep = on   # on: the Moogle Shop writes its list and description again only when a word of them changed (the same picture; it was 20 fps); off: every frame, as the DS does\n"
     "raster2d_blend3d = off  # on: raster2d also draws the frames whose 2D blends on the engine with the 3D (the field's HUD); off: the compose draws those\n"
     "raster2d_gather = off   # on: raster2d also draws the frames with HD tiles or HD pictures over the 3D (needs hd_2d_bilinear off); off: the compose draws those\n"
     "raster2d_cells = on   # on: a frame raster2d drew tells pic_overlay which 8x8 cells changed; off: the whole screen; ab: turns\n"
@@ -1429,6 +1430,12 @@ static void read_setting(const char *key, char *value)
         }
         khdays_hitch_text = settings.hitch_text == 1; /* ab: compose2d's turn sets it */
         khdays_tile_cache_clear();
+    } else if (strcasecmp(key, "shop_text_keep") == 0) {
+        extern volatile int khdays_shop_text_keep; /* runtime/menus/shop.c */
+        int keep = khdays_shop_text_keep;
+        read_switch(key, value, &keep);
+        khdays_shop_text_keep = keep;
+        log_present("settings: shop_text_keep=%s", keep ? "on" : "off");
     } else if (strcasecmp(key, "hud_slow_every") == 0) { /* HUDSLOW */
         read_number(key, value, 1, 8, &settings.hud_slow_every);
         khdays_display_set_hud_slow_every(settings.hud_slow_every);

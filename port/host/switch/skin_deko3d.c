@@ -21,6 +21,7 @@
  * One dispatch runs every mesh of the batch (the kernel's stage table), not one a mesh. */
 
 #include "skin_keep.h"
+#include "skin_pages.h"
 #include "skin_deko3d.h"
 
 #include "switch_sys.h"
@@ -69,13 +70,12 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #define SKIN_PALETTE_JOINT 64u /* 16 floats a joint */
 #define SKIN_CULL_BYTES 4u     /* one cull word a triangle */
 
-#define ROW_ALIGN(v) ((((v) + SKIN_CLIP_BYTES - 1u) / SKIN_CLIP_BYTES) * SKIN_CLIP_BYTES)
 #define ALIGN256(v) (((v) + 255u) & ~255u) /* storage buffer views start 256-aligned */
 
 #define MAX_REG 4096u             /* registered meshes; past that the mesh skins on the CPU */
 #define NEUTRAL_BYTES (96u * 1024u * 1024u) /* the meshes' vertices and indices, uploaded at load */
 #define STAGE_BYTES (4u * 1024u * 1024u)    /* a dispatch's table, palettes and constants, CPU-written */
-#define OUT_BYTES (96u * 1024u * 1024u)     /* the kernel's rows and cull words: the rows the native 3D draws
+#define OUT_BYTES (144u * 1024u * 1024u)    /* the kernel's rows and cull words: the rows the native 3D draws
                                              * (64 MB: a KH2 room's pieces overflowed a batch's 4 MB slice, 709 sent back to the CPU) */
 #define SKIN_BATCHES 8                      /* frames of requests sealed and not yet well behind */
 /* skin_list: the kept triangles' indices, each batch its own slice, after the meshes' in the same block (the kernel reads
@@ -85,11 +85,9 @@ uint32_t khdays_display_3d_serial(void);    /* runtime/display/display.c's */
 #define LIST_AT(slot) (NEUTRAL_BYTES + (uint32_t)(slot) * LIST_SLICE)
 #define SKIN_WINDOW 300                     /* the gpu_skinning: line every this many collected frames */
 
-/* The batch slots' own slices of the output arena (a batch never writes another's rows): 40 bytes a
- * row, a triangle taking three rows and a cull word. Each slice's row 0 is never given out (the row
- * base a request returns is 0 only when it is not taken). */
-#define REGION_BYTES (((OUT_BYTES / SKIN_BATCHES) / SKIN_CLIP_BYTES) * SKIN_CLIP_BYTES)
-#define REGION_AT(slot) ((uint32_t)(slot) * REGION_BYTES)
+/* The output arena's room is the batches' in pages (skin_pages.h; a batch never writes another's rows): 40 bytes a row, a
+ * triangle taking three rows and a cull word. The arena's row 0 is never given out (the row base a request returns is 0 only
+ * when it is not taken). */
 
 /* the kernel's stage table (skin.comp.hlsl): mesh_count at byte 0, then an entry a mesh */
 #define TABLE_AT 0u
@@ -141,7 +139,7 @@ typedef struct SkinBatch {
     uint32_t count, room;
     uint32_t vertices; /* the vertices skinned (the log's V) */
     uint32_t list_at;  /* skin_list: its slice's next free byte */
-    uint32_t out_at;   /* the slot slice's next free byte (the rows are given out at request time) */
+    SkinRoom out;      /* its pages' next free bytes (the rows are given out at request time) */
     float place[3];    /* the one-screen placement it was dispatched with (khdays_skin_nx_place: k, dx, dy) */
     int lean;          /* dispatched by skin_lean.comp (gpu_skin_needed) */
     int fast;          /* by skin_fast.comp, the same rows (skin_fast) */
@@ -175,6 +173,8 @@ static struct {
     SkinMesh reg[MAX_REG];
     uint32_t nreg;
     SkinBatch batches[SKIN_BATCHES];
+    SkinPages pages;     /* the output arena's, by batch */
+    uint32_t most_pages; /* the window's largest batch */
     SkinBatch *building;  /* the game thread's pile */
     SkinBatch *submitted; /* the window thread's, between record and collect */
     uint32_t held;        /* the picture the window has: its rows stay (skin_keep.h) */
@@ -624,7 +624,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     const uint32_t list_kept = skin.list_kept;
     uint32_t drawn = (uint32_t)triangles; /* the triangles skinned: the mesh's, or its list's */
     int listed = 0;
-    uint32_t rows_bytes, clip_at, out_next, slot;
+    uint32_t rows_bytes, clip_at, slot;
     SkinRequest *r;
     SkinBatch *b;
     SkinMesh *m;
@@ -652,9 +652,7 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
                 skin.building->count = 0;
                 skin.building->vertices = 0;
                 skin.building->diffed = skin.building->counted = 0;
-                /* the batch's own slot of the output arena; its row 0 is never given out (the row base
-                 * a request returns is 0 only when it is not taken) */
-                skin.building->out_at = REGION_AT(i) + SKIN_CLIP_BYTES;
+                memset(&skin.building->out, 0, sizeof(skin.building->out));
                 skin.building->list_at = LIST_AT(i);
                 break;
             }
@@ -723,16 +721,15 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     /* the rows this mesh's triangles take, now: the draw's KHDAYS_G3D_SKINNED records name them while
      * the list is built, before the window thread dispatches */
     rows_bytes = drawn * 3u * SKIN_CLIP_BYTES;
-    clip_at = b->out_at;
     /* the next request's rows start on a whole row: the draw names them by row (clip_at / SKIN_CLIP_BYTES),
      * and the cull words (4 bytes a triangle) would leave the next start between two rows */
-    out_next = ROW_ALIGN(clip_at + rows_bytes + drawn * SKIN_CULL_BYTES);
-    if (out_next > REGION_AT(slot) + REGION_BYTES) {
+    clip_at = khdays_skin_pages_take(&skin.pages, &b->out, slot, rows_bytes + drawn * SKIN_CULL_BYTES);
+    if (clip_at == 0u) {
         skin.request_overflow = 1;
         unlock();
         return KHDAYS_HOST_SKIN_REFUSED_ARENA;
     }
-    b->out_at = out_next;
+    skin.most_pages = b->out.pages > skin.most_pages ? b->out.pages : skin.most_pages;
     /* the rows as nothing until the kernel writes them (three identical corners a triangle: nothing
      * drawn) -- a request whose dispatch is lost must not show the last batch's rows. skin_noblank (with
      * skin_carry): not written here -- every request a drawn picture names is dispatched (skin_carry runs a
@@ -774,11 +771,26 @@ int32_t khdays_skin_nx_request(const void *mesh, const void *palette, int32_t jo
     return (int32_t)(clip_at / SKIN_CLIP_BYTES);
 }
 
-/* the requests' rows and the requests themselves, gone (the batch's slot of the arena is free again:
+/* the rows of batch `b` written by the CPU, seen by the GPU: its pages */
+static void flush_batch(const SkinBatch *b)
+{
+    const uint8_t mine = (uint8_t)(b - skin.batches + 1);
+    uint32_t i;
+    for (i = 0; i < SKIN_PAGES; ++i) {
+        if (skin.pages.owner[i] == mine) {
+            const uint32_t from = i * SKIN_PAGE_BYTES;
+            const int last = b->out.at > from && b->out.at <= from + SKIN_PAGE_BYTES; /* the run being filled: up to there */
+            armDCacheFlush(skin.out_cpu + from, last ? b->out.at - from : SKIN_PAGE_BYTES);
+        }
+    }
+}
+
+/* the requests' rows and the requests themselves, gone (the batch's pages of the arena are free again:
  * the fence has passed, the GPU is done with them) */
 static void free_batch(SkinBatch *b)
 {
     uint32_t j;
+    khdays_skin_pages_free(&skin.pages, (uint32_t)(b - skin.batches));
     for (j = 0; j < b->nchunks; ++j) {
         free(b->chunks[j]); /* the requests were cut from these (batch_alloc) */
     }
@@ -824,9 +836,8 @@ void khdays_skin_nx_shown(void)
                 degenerate_rows(b->req[j]->clip_at, (uint32_t)b->req[j]->triangles * 3u);
                 wrote = 1;
             }
-            /* these rows were written here: up to the slice's last given-out byte (the whole slice is 8 MB) */
             if (wrote)
-                armDCacheFlush(skin.out_cpu + REGION_AT(i), b->out_at - REGION_AT(i));
+                flush_batch(b);
             free_batch(b);
         }
     }
@@ -922,7 +933,7 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
      * (each batch its own slot of the arena), so they run in this dispatch with this picture's. */
     SkinBatch *batches[SKIN_BATCHES];
     uint32_t nbatches = 0, carried = 0;
-    uint32_t i, k, at, count, max_triangles = 0, slot, flat_groups = 0;
+    uint32_t i, k, at, count, max_triangles = 0, flat_groups = 0;
     DkBufExtents bufs[5];
     /* skin_flat: each table entry's triangles, for the group map (the stage is uncached: not read back) */
     static uint32_t *entry_triangles;
@@ -1134,16 +1145,14 @@ void khdays_skin_nx_record(DkCmdBuf cmd, uint32_t serial, DkGpuAddr stamp)
     }
     if (count == 0 && dropped_blank) {
         for (k = 0; k < nbatches; ++k) {
-            slot = (uint32_t)(batches[k] - skin.batches);
-            armDCacheFlush(skin.out_cpu + REGION_AT(slot), batches[k]->out_at - REGION_AT(slot));
+            flush_batch(batches[k]);
         }
     }
     if (count > 0) {
         /* the request-time rows written on the game thread's core, made visible before the dispatch (each batch's
          * own slot) */
         for (k = 0; k < nbatches; ++k) {
-            slot = (uint32_t)(batches[k] - skin.batches);
-            armDCacheFlush(skin.out_cpu + REGION_AT(slot), batches[k]->out_at - REGION_AT(slot));
+            flush_batch(batches[k]);
             batches[k]->lean = skin.lean_ready;
             batches[k]->fast = fast;
         }
@@ -1293,8 +1302,7 @@ static int ref_culled(const float *v0, const float *v1, const float *v2, uint32_
 static void validate_batch(SkinBatch *b)
 {
     uint32_t i, t, c;
-    armDCacheFlush(skin.out_cpu + REGION_AT((uint32_t)(b - skin.batches)),
-                   b->out_at - REGION_AT((uint32_t)(b - skin.batches)));
+    flush_batch(b);
     for (i = 0; i < b->count; ++i) {
         SkinRequest *r = b->req[i];
         const float *ref;
@@ -1422,6 +1430,10 @@ void khdays_skin_nx_collect(double gpu_ms)
             log_present("gpu_skinning: %d requests dropped (the output arena or a batch slot full)",
                         skin.dispatch_dropped);
         }
+        if (skin.most_pages > SKIN_PAGES_FEW) {
+            log_present("skin_pages: a picture took %u of %u pages of 2 MB", skin.most_pages, SKIN_PAGES);
+        }
+        skin.most_pages = 0;
         skin.window_frames = skin.window_meshes = skin.window_vertices = 0;
         skin.window_lean = 0;
         skin.window_gpu_ms = 0.0;

@@ -2,6 +2,7 @@
 #include "mips.h"
 
 #include <stddef.h>
+#include <string.h>
 
 uint32_t khdays_mips_words(uint32_t w, uint32_t h)
 {
@@ -36,6 +37,23 @@ void khdays_mips_make(const uint8_t *rgba, uint32_t w, uint32_t h, uint8_t *out)
             for (uint32_t x = 0; x < nw; ++x) {
                 uint32_t c[3] = {0, 0, 0}, plain[3] = {0, 0, 0}, a = 0;
                 uint8_t *o = out + ((size_t)y * nw + x) * 4u;
+                if (w > 1 && h > 1) {
+                    /* four texels of one alpha, nearly all of a picture: the weights cancel out and each colour is the
+                     * plain mean below, with no division (30 Dec: a new sheet held its frame 40 ms) */
+                    const uint8_t *row = from + ((size_t)y * 2u * w + x * 2u) * 4u;
+                    uint32_t t[4];
+                    memcpy(t, row, 8u);
+                    memcpy(t + 2, row + (size_t)w * 4u, 8u);
+                    if ((((t[0] ^ t[1]) | (t[0] ^ t[2]) | (t[0] ^ t[3])) >> 24) == 0u) {
+                        const uint32_t m = 0x00ff00ffu;
+                        const uint32_t even = (t[0] & m) + (t[1] & m) + (t[2] & m) + (t[3] & m) + 0x00020002u;
+                        const uint32_t odd = (t[0] >> 8 & m) + (t[1] >> 8 & m) + (t[2] >> 8 & m) + (t[3] >> 8 & m) +
+                                             0x00020002u;
+                        const uint32_t texel = (even >> 2 & m) | (odd >> 2 & m) << 8;
+                        memcpy(o, &texel, 4u);
+                        continue;
+                    }
+                }
                 for (uint32_t k = 0; k < 4; ++k) {
                     const uint32_t tx = x * 2u + (k & 1u), ty = y * 2u + (k >> 1);
                     const uint32_t sx = tx < w - 1u ? tx : w - 1u, sy = ty < h - 1u ? ty : h - 1u;

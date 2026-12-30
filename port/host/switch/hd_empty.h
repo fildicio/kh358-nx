@@ -65,11 +65,19 @@ static inline void khdays_empty_build(uint32_t *out, const uint32_t *level0, con
         out[0] = (KHDAYS_EMPTY_TILES << 28) | tiles;
         for (;;) {
             for (uint32_t y = 0; y < lh; ++y) {
-                for (uint32_t x = 0; x < lw; ++x) {
-                    const uint32_t t = texels[(size_t)y * lw + x];
-                    const int shows = (info & 1u) != 0u ? (t & 0xffu) != 0u : (t >> 24) != 0u;
-                    const uint32_t col = x / side, tile = (y / side) * columns + col;
-                    if (shows && col < columns && tile < tiles) {
+                const uint32_t *row = texels + (size_t)y * lw;
+                uint32_t tile = (y / side) * columns;
+                for (uint32_t col = 0, x = 0; col < columns && x < lw && tile < tiles; ++col, ++tile) {
+                    const uint32_t end = lw - x < side ? lw : x + side;
+                    uint32_t any = 0u; /* a tile's row at once: a texel at a time took divisions (30 Dec: 40 ms a sheet) */
+                    if ((out[1u + tile / 32u] >> (tile % 32u) & 1u) != 0u) {
+                        x = end; /* known to show */
+                        continue;
+                    }
+                    for (; x < end; ++x) {
+                        any |= row[x];
+                    }
+                    if ((any & ((info & 1u) != 0u ? 0xffu : 0xff000000u)) != 0u) {
                         out[1u + tile / 32u] |= 1u << (tile % 32u);
                     }
                 }
@@ -92,8 +100,13 @@ static inline void khdays_empty_build(uint32_t *out, const uint32_t *level0, con
         const uint32_t bw = (w + 7u) / 8u, per = (bw * ((h + 7u) / 8u) + 31u) / 32u;
         out[0] = (KHDAYS_EMPTY_BLOCKS << 28) | per;
         for (uint32_t y = 0; y < h; ++y) {
-            for (uint32_t x = 0; x < w; ++x) {
-                const uint32_t t = level0[(size_t)y * w + x], bit = (y / 8u) * bw + x / 8u;
+            uint32_t bit = (y / 8u) * bw;
+            for (uint32_t x = 0; x < w; ++bit) {
+                const uint32_t end = w - x < 8u ? w : x + 8u;
+                uint32_t t = 0u; /* the block's row: any texel's bits */
+                for (; x < end; ++x) {
+                    t |= level0[(size_t)y * w + x];
+                }
                 if ((t >> 24) != 0u) {
                     out[1u + bit / 32u] |= 1u << (bit % 32u);
                 }

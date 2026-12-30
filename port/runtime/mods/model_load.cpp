@@ -22,13 +22,16 @@ extern "C" {
 #include <cmath>
 #include <unordered_map>
 #include <chrono>
+#include <exception>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <new>
 #include <thread>
 
 #ifdef KHDAYS_SWITCH
 #include <pthread.h>
+extern "C" void log_present(const char *format, ...); /* present_deko3d.cpp's: the log the SD keeps */
 extern "C" int khdays_switch_sys_pin(int core, const char *who);
 extern "C" int khdays_switch_sys_pin_shared(int fallback, const char *who); /* switch_sys.c: core 3 when granted, or 2 */
 extern "C" void khdays_switch_sys_raise(int steps, const char *who);
@@ -282,7 +285,7 @@ void import_cached(const std::string &path, bool defer, khdays::assets::Imported
 // The mod's model file read: glTF (.gltf, .glb), FBX or KH2's (.mdlx), the same neutral form; a KH2 model's file
 // itself into `mdlx`; room_cache's .kbc bytes into `blocks`. Touches nothing else, so a worker can run it. Throws
 // when it cannot be read.
-void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx,
+void import_once(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx,
                  khdays::import_cache::Blocks &blocks)
 {
     namespace assets = khdays::assets;
@@ -313,6 +316,41 @@ void import_file(const std::string &path, khdays::assets::ImportedModel &mod, st
             return;
         }
         mod = assets::import_gltf(u8(path), defer);
+    }
+}
+
+// import_once, and again (twice at most) when memory ran out in it, some of the replacements' texels the GPU holds freed
+// first: a model built with a picture missing is drawn white there until it is freed (30 Dec: the Organization's heads).
+void import_file(const std::string &path, khdays::assets::ImportedModel &mod, std::vector<std::uint8_t> &mdlx,
+                 khdays::import_cache::Blocks &blocks)
+{
+    constexpr unsigned long long kRoom = 32ULL * 1048576ULL;
+    constexpr int kAgain = 2;
+    for (int again = 0;; ++again) {
+        std::exception_ptr failed;
+        try {
+            import_once(path, mod, mdlx, blocks);
+            if (!mod.short_of_memory)
+                return;
+        } catch (const std::bad_alloc &) {
+            failed = std::current_exception();
+        }
+        unsigned long long freed = 0;
+        if (again < kAgain) {
+            freed = khdays_textures_make_room(kRoom);
+#ifdef KHDAYS_SWITCH
+            log_present("models: no memory for %s: %.1f MB of textures freed, %s", path.c_str(),
+                        static_cast<double>(freed) / 1048576.0, freed != 0 ? "read again" : "no more to free");
+#endif
+        }
+        if (freed == 0) {
+            if (failed)
+                std::rethrow_exception(failed);
+            return;
+        }
+        mod = {};
+        mdlx.clear();
+        blocks.clear();
     }
 }
 
@@ -1022,17 +1060,46 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
         int w, h;
     };
     std::vector<MipsJob> mips_jobs;
-    auto texture_for = [&](const std::string &key, AlphaMode mode, float cutoff) -> const Made * {
-        const auto t = texture_of.find(key);
-        if (t == texture_of.end()) {
-            none.insert(key);
+    // A picture that cannot be made now: the one an earlier build of this model registered under the same name (they are
+    // never taken back), else none and the mesh is white. Said either way: a white head must name its cause in the log
+    std::set<std::string> lost;
+    const auto earlier = [&](const std::string &key, const std::string &tag, AlphaMode mode,
+                             const char *why) -> const Made * {
+        if (!lost.insert(key + tag).second)
+            return nullptr; // said, and white
+        int id = khdays_textures_known((name + "/" + key + tag + "@face").c_str());
+        if (id < 0)
+            id = khdays_textures_known((name + "/" + key + tag).c_str());
+        for (const auto &[texture, reason] : mod.missing_textures)
+            if (texture == key)
+                why = reason.c_str();
+        khdays_log("models: %s: no picture %s%s (%s): %s", name.c_str(), key.c_str(), tag.c_str(), why,
+                   id >= 0 ? "the one of its last build drawn" : "drawn WHITE");
+#ifdef KHDAYS_SWITCH
+        log_present("models: %s: no picture %s%s (%s): %s", name.c_str(), key.c_str(), tag.c_str(), why,
+                    id >= 0 ? "the one of its last build drawn" : "drawn WHITE");
+#endif
+        const KhdaysTextureReplacement *was = khdays_textures_replacement(id);
+        if (was == nullptr)
             return nullptr;
-        }
+        Made m;
+        m.replacement = id;
+        m.w = was->width;
+        m.h = was->height;
+        m.translucent = mode == AlphaMode::blend;
+        return &(made[key + tag] = m);
+    };
+    auto texture_for = [&](const std::string &key, AlphaMode mode, float cutoff) -> const Made * {
         const std::string tag = mode == AlphaMode::opaque ? "@opaque"
                                 : mode == AlphaMode::mask ? "@mask" + std::to_string(cutoff)
                                                           : "";
         if (const auto m = made.find(key + tag); m != made.end())
             return &m->second;
+        const auto t = texture_of.find(key);
+        if (t == texture_of.end()) {
+            none.insert(key);
+            return key.empty() ? nullptr : earlier(key, tag, mode, "not in the file"); // (no name: made without one)
+        }
         auto &texture = *t->second;
         // room_preload: import_gltf left this PNG unread beside its .kbc, its size unknown too (gltf.cpp: the
         // .kbc's own stands where it is taken): read it only where its texels are needed -- the .kbc not
@@ -1116,7 +1183,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
                                               4U;
         auto *pixels = static_cast<std::uint8_t *>(std::malloc(bytes + smaller));
         if (pixels == nullptr)
-            return nullptr;
+            return earlier(key, tag, mode, "no memory");
         std::memcpy(pixels, texture.rgba.data(), bytes);
         bool partial = false;
         for (std::size_t i = 3; i < bytes; i += 4) {
@@ -1138,7 +1205,7 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             f.replacement = khdays_textures_add_changing((name + "/" + key + tag + "@face").c_str(), texture.width,
                                                          texture.height, 0);
             if (f.replacement < 0)
-                return nullptr;
+                return earlier(key, tag, mode, "no memory");
             std::memcpy(khdays_textures_change_begin(f.replacement), f.picture.data(), bytes);
             khdays_textures_change_end(f.replacement);
             m.replacement = f.replacement;
@@ -1148,7 +1215,13 @@ std::pair<std::size_t, std::size_t> add_meshes(Model *model, Loading &loading)
             m.replacement = khdays_textures_add_info((name + "/" + key + tag).c_str(), texture.width, texture.height,
                                                      reinterpret_cast<const std::uint32_t *>(pixels),
                                                      KHDAYS_REPLACEMENT_ON_DEMAND | KHDAYS_REPLACEMENT_SMALLER);
-            mips_jobs.push_back({pixels, texture.width, texture.height});
+            const KhdaysTextureReplacement *kept = khdays_textures_replacement(m.replacement);
+            if (kept != nullptr && reinterpret_cast<const std::uint8_t *>(kept->rgba) == pixels)
+                mips_jobs.push_back({pixels, texture.width, texture.height});
+            else
+                std::free(pixels); // registered by an earlier build of this model, whose texels are the ones drawn
+            if (m.replacement < 0)
+                return earlier(key, tag, mode, "the texture table refused it");
             ++loading.materials_png;
         }
         m.w = texture.width;

@@ -94,6 +94,9 @@ struct ImportedModel final {
     std::vector<std::pair<std::string, std::string>> missing_textures;
     // Anything else about its textures for the caller to report (HD pictures used, or left out and why).
     std::vector<std::string> notes;
+    // Some of its pictures are left out, or are the model's own and not the HD ones, for want of memory: read again
+    // once there is some, it is whole. (Not in import_cache.cpp's file: such a one is not kept.)
+    bool short_of_memory = false;
     // The file's nodes and its own animations of them (a room's moving pieces).
     std::vector<ImportedNode> nodes;
     std::vector<ImportedAnimation> animations;

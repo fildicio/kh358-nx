@@ -415,6 +415,16 @@ void khdays::kh2_enemies::held_weapon_drawn(unsigned, const float *, std::size_t
 
 // --- textures, settings and characters: HD on, every switch on, no mod characters --------------------------------
 
+unsigned long long khdays_textures_make_room(unsigned long long)
+{
+    return 0;
+}
+
+int khdays_textures_known(const char *)
+{
+    return -1;
+}
+
 int khdays_textures_hd(void)
 {
     return 1;

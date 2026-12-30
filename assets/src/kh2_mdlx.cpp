@@ -7,6 +7,7 @@
 #include <exception>
 #include <fstream>
 #include <iterator>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <system_error>
@@ -110,7 +111,7 @@ struct HdPicture final {
 
 // The picture -<number>.png, or .dds, in `folder`. None there: nullopt. One that cannot be read is noted and left out.
 std::optional<DecodedTexture> read_hd_picture(const std::filesystem::path& folder, const int number,
-                                              std::vector<std::string>& notes) {
+                                              std::vector<std::string>& notes, bool& no_memory) {
     for (const char* extension : {".png", ".dds"}) {
         const auto path = folder / ("-" + std::to_string(number) + extension);
         std::error_code absent;
@@ -122,6 +123,9 @@ std::optional<DecodedTexture> read_hd_picture(const std::filesystem::path& folde
             DecodedTexture picture = std::string(extension) == ".png" ? read_image(path) : read_dds(path);
             picture.source = path.string();
             return picture;
+        } catch (const std::bad_alloc&) {
+            no_memory = true;
+            notes.push_back(path.filename().string() + ": no memory for it, so it is left out");
         } catch (const std::exception& e) {
             notes.push_back(path.filename().string() + " cannot be read (" + e.what() +
                             "), so it is left out; save it again as a PNG or a DXT5 or plain 32-bit DDS");
@@ -311,6 +315,7 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
         std::vector<std::optional<DecodedTexture>> bigs(all);
         std::vector<std::vector<std::string>> big_notes(all);
         std::vector<std::exception_ptr> big_errors(all);
+        std::atomic<bool> no_memory{false};
         if (has_hd && all > 0) {
             const unsigned threads =
                 std::max(1U, std::min({std::thread::hardware_concurrency(), 8U, static_cast<unsigned>(all)}));
@@ -321,7 +326,11 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                         const int number =
                             t < count ? container.hd_pictures[t] : container.animations[t - count].hd_sheet;
                         if (t < count || number >= 0) {
-                            bigs[t] = read_hd_picture(hd_folder, number, big_notes[t]);
+                            bool none = false;
+                            bigs[t] = read_hd_picture(hd_folder, number, big_notes[t], none);
+                            if (none) {
+                                no_memory = true;
+                            }
                         }
                     } catch (...) {
                         big_errors[t] = std::current_exception();
@@ -337,6 +346,7 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                 th.join();
             }
         }
+        result.short_of_memory = no_memory;
         for (std::size_t t = 0; t < container.textures.size(); ++t) {
             const std::string key = "tex" + std::to_string(t);
             result.notes.insert(result.notes.end(), big_notes[t].begin(), big_notes[t].end());
@@ -355,6 +365,9 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                 DecodedTexture picture = big ? std::move(*big) : pictures.picture(t);
                 picture.name = key;
                 result.textures.emplace_back(key, std::move(picture));
+            } catch (const std::bad_alloc&) {
+                result.short_of_memory = true;
+                result.missing_textures.emplace_back(key, "no memory");
             } catch (const std::exception& e) {
                 result.missing_textures.emplace_back(key, e.what());
             }
@@ -422,6 +435,10 @@ ImportedModel import_mdlx(const std::uint8_t* data, const std::size_t size, cons
                         }
                     }
                 }
+            } catch (const std::bad_alloc&) {
+                result.short_of_memory = true;
+                result.missing_textures.emplace_back(out.texture + " (its animated part)", "no memory");
+                continue;
             } catch (const std::exception& e) {
                 result.missing_textures.emplace_back(out.texture + " (its animated part)", e.what());
                 continue;

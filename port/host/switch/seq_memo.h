@@ -14,7 +14,7 @@
 
 #include "../../gfx/sequence_image.h" /* KSI_WORDS, KSI_QUAD_WORDS, KSI_MAX_QUADS */
 
-enum { KHDAYS_SEQ_MEMOS = 8 };
+enum { KHDAYS_SEQ_MEMOS = 16 }; /* a fight's HUD has over 8 pictures: with 8 they threw each other out, drawn whole again */
 
 typedef struct KhdaysSeqMemo {
     uint32_t output; /* 0xffffffff: unused */

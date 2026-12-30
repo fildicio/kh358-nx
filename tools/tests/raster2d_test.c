@@ -1348,8 +1348,26 @@ static int empty_frame(int engine_b, int bg_on, int obj_on, uint32_t scale)
     return bad;
 }
 
+static int shop_loaded;
+static int lists_overlay(int id)
+{
+    return id == 25 || id == 8 || (id == 26 && shop_loaded);
+}
+/* raster2d_lists: the castle's scene alone, only when asked, never with the Moogle shop loaded */
+static int lists_ok(void)
+{
+    int ok = khdays_r2d_lists(1, 19, lists_overlay) && !khdays_r2d_lists(0, 19, lists_overlay) && !khdays_r2d_lists(1, 6, lists_overlay);
+    shop_loaded = 1;
+    ok = ok && !khdays_r2d_lists(1, 19, lists_overlay);
+    return ok && khdays_r2d_screen_refused(1, lists_overlay);
+}
+
 int main(void)
 {
+    if (!lists_ok()) {
+        printf("raster2d_test: raster2d_lists lets the wrong screens through\n");
+        return 1;
+    }
     Tally t;
     int bad = keep_test();
     uint32_t with_win = 0, with_obj = 0, alpha_zero = 0;

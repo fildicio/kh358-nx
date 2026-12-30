@@ -22,6 +22,7 @@
 #include "../render/onescreen.h"
 #include "wait_watch.h"
 #include "bands.h"
+#include "whole_same.h"
 #include "present_deko3d.h"
 #include "compose2d_deko3d.h"
 #include "onescreen_deko3d.h"
@@ -1405,6 +1406,8 @@ static int compose_picture(const KhdaysFramePackage *p, const KhdaysOneScreenDra
     return 0;
 }
 
+static unsigned tl_window_frame; /* switch_frame's calls */
+
 /* --- Both screens whole (the rule's SIDE_BY_SIDE, STACKED): eight rows at a time, by three cores -- */
 /* 30 Dec, a mission's results: a core a screen took 68 ms for one and 45 for the other, 13 pictures a second. */
 
@@ -1412,9 +1415,19 @@ static uint32_t whole_screens[2][W * H];
 static const KhdaysFramePackage *whole_package;
 static KhdaysBands whole_bands = KHDAYS_BANDS_INITIALIZER;
 enum { WHOLE_ROWS = 8, WHOLE_BANDS = 2 * H / WHOLE_ROWS };
+static KhdaysWholeKey whole_keys[2]; /* each screen's last drawing's inputs (whole_same.h) */
+static int whole_first; /* the first piece drawn: engine B's when A's screen is kept */
+static unsigned whole_kept[2];
+
+static uint32_t whole_version(uint32_t image, uint32_t *there)
+{
+    *there = khdays_ui_texels(image) != NULL;
+    return khdays_textures_version((int)image);
+}
 
 static void whole_piece(int band)
 {
+    band += whole_first;
     const int screen = band / (WHOLE_BANDS / 2), row = band % (WHOLE_BANDS / 2) * WHOLE_ROWS;
     khdays_gfx_compose_cpu_rect(whole_package->desc2d[screen], &memory[screen], whole_screens[screen], 0, row, W,
                                 row + WHOLE_ROWS);
@@ -1436,7 +1449,21 @@ static void *whole_main(void *unused)
 static void whole_compose(const KhdaysFramePackage *p)
 {
     static int third; /* asked for once; without it two cores do */
+    static unsigned last_frame; /* the window's: after another path's frames nothing is kept */
+    int same[2];
     whole_package = p;
+    if (last_frame + 1u != tl_window_frame) {
+        whole_keys[0].valid = whole_keys[1].valid = 0;
+    }
+    last_frame = tl_window_frame;
+    for (int e = 0; e < 2; ++e) {
+        same[e] = khdays_whole_same(&whole_keys[e], p, e, whole_version);
+        whole_kept[e] += (unsigned)same[e];
+    }
+    if (same[0] && same[1]) {
+        return; /* whole_screens as they are */
+    }
+    whole_first = same[0] ? WHOLE_BANDS / 2 : 0;
     if (!third) {
         pthread_t thread;
         third = 1;
@@ -1444,7 +1471,7 @@ static void whole_compose(const KhdaysFramePackage *p)
             log_present("two: the third core's thread would not start: two compose");
         }
     }
-    khdays_bands_begin(&whole_bands, WHOLE_BANDS, whole_piece);
+    khdays_bands_begin(&whole_bands, same[0] || same[1] ? WHOLE_BANDS / 2 : WHOLE_BANDS, whole_piece);
     run_both(whole_share, whole_share);
     khdays_bands_wait(&whole_bands); /* the third's last rows */
 }
@@ -1494,7 +1521,7 @@ static unsigned fsr_frame_n;
 static uint64_t tl_prev_pic[2]; /* the frame before's picture, against the 3D drawn after it */
 /* the window's frames (switch_frame's calls): the last picture's and the one before's, so the timeline compares only
  * pictures of back-to-back frames (a skipped or CPU-made frame between them is not GPU idle) */
-static unsigned tl_window_frame, tl_pic_frame, tl_prev_pic_frame;
+static unsigned tl_pic_frame, tl_prev_pic_frame;
 static unsigned tl_gaps;
 static int tl_gap_samples;
 static double tl_gap_all_ms, tl_gap_sorted[TALLY_GAPS];
@@ -2475,8 +2502,10 @@ static void switch_frame(const KhdaysFramePackage *p)
         whole_ms += composed_at - at;
         present_ms += seconds_now() - composed_at;
         if (++whole_frames % 120 == 0) {
-            log_present("two: %u frames of both screens whole, compose %.1f present %.1f ms each", whole_frames,
-                        whole_ms / 120.0 * 1000.0, present_ms / 120.0 * 1000.0);
+            log_present("two: %u frames of both screens whole, compose %.1f present %.1f ms each; of 120, kept as "
+                        "drawn: engine A %u, engine B %u", whole_frames, whole_ms / 120.0 * 1000.0,
+                        present_ms / 120.0 * 1000.0, whole_kept[0], whole_kept[1]);
+            whole_kept[0] = whole_kept[1] = 0;
             whole_ms = present_ms = 0.0;
         }
     }

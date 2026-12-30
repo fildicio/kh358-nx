@@ -495,6 +495,36 @@ static Canvas *find(KhdaysRef cc)
     return NULL;
 }
 
+/* A canvas's name as an element carries it: kept for good, for a canvas moves in its array and goes with its
+ * menu while the elements, the kept parts and the layout still hold the name (elements.h: static storage).
+ * There are few: one for each layer and place a text can have. */
+static const char *kept_name(const char *name)
+{
+    static struct Name {
+        struct Name *next;
+        char text[48];
+    } *names[256];
+    uint32_t h = 2166136261u;
+    struct Name *n;
+    for (const char *s = name; *s != '\0'; ++s) {
+        h = (h ^ (uint8_t)*s) * 16777619u;
+    }
+    h = (h ^ (h >> 16)) & 255u;
+    for (n = names[h]; n != NULL; n = n->next) {
+        if (strcmp(n->text, name) == 0) {
+            return n->text;
+        }
+    }
+    n = (struct Name *)malloc(sizeof(*n));
+    if (n == NULL) {
+        return "text.canvas";
+    }
+    snprintf(n->text, sizeof(n->text), "%s", name);
+    n->next = names[h];
+    names[h] = n;
+    return n->text;
+}
+
 static void release_extra(Canvas *c)
 {
     if (c->extra) {
@@ -4019,7 +4049,7 @@ static void emit_obtained(void)
     const int lw = l.wt * 8, lh = l.ht * 8;
     const int x = ((8 - l.hofs) % lw + lw) % lw;
     const int y = ((64 - l.vofs) % lh + lh) % lh;
-    KhdaysUiElement e = {c->id, 0, 1, 0, 0, 64, 16, c->image};
+    KhdaysUiElement e = {kept_name(c->id), 0, 1, 0, 0, 64, 16, c->image};
     for (int ex = x - lw; ex < KHDAYS_SCREEN_W; ex += lw)
         for (int ey = y - lh; ey < KHDAYS_SCREEN_H; ey += lh)
             if (ex + 64 > 0 && ey + 16 > 0) {
@@ -4748,7 +4778,7 @@ static void emit(void)
         khdays_steps_step(&steps, "information");
         text_diag(c, &l, ox, oy, x, y);
         khdays_steps_step(&steps, "diagnostic");
-        e.id = c->id;
+        e.id = kept_name(c->id);
         e.screen = c->engine;
         e.slot = (uint32_t)c->bg;
         e.w = (float)(c->area_w * 8);

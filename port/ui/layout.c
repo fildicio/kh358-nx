@@ -44,13 +44,33 @@ static int entry_count, entry_room;
 static int loaded;
 static char *section; /* the file's section being read: `[when <id>]` */
 
-/* Cache for entry_for() lookups: the same ids are asked every frame. */
+/* Cache for entry_for() lookups: the same ids are asked every frame. The name is copied: the asker's own
+ * may be gone by the next lookup (a text canvas closed with its menu: a crash, 30 Dec). */
 #define LAYOUT_CACHE_SIZE 64
+#define LAYOUT_CACHE_NAME 48
 static struct {
-    const char *id;
+    char id[LAYOUT_CACHE_NAME]; /* "": empty */
     const Entry *result;
 } layout_cache[LAYOUT_CACHE_SIZE];
 static int layout_cache_pos;
+static int any_section; /* a line has a `[when <id>]`: what applies depends on the frame */
+
+static void cache_forget(void)
+{
+    memset(layout_cache, 0, sizeof(layout_cache));
+    layout_cache_pos = 0;
+}
+
+static const Entry *cache_keep(const char *id, const Entry *result)
+{
+    const size_t n = strlen(id);
+    if (n != 0 && n < LAYOUT_CACHE_NAME) { /* (a longer name is looked up each time) */
+        memcpy(layout_cache[layout_cache_pos].id, id, n + 1);
+        layout_cache[layout_cache_pos].result = result;
+        layout_cache_pos = (layout_cache_pos + 1) % LAYOUT_CACHE_SIZE;
+    }
+    return result;
+}
 
 /* the ids of this frame's elements (khdays_ui_layout_frame) */
 static const char *const *present;
@@ -214,6 +234,7 @@ static void read_line(const char *file, int line_no, char *line)
     }
     if (section != NULL && (e.when = (char *)malloc(strlen(section) + 1)) != NULL) {
         strcpy(e.when, section);
+        any_section = 1;
     }
     entries[entry_count++] = e;
 }
@@ -222,6 +243,7 @@ void khdays_ui_layout_read(const char *file, const char *text)
 {
     int line_no = 0;
     const char *s = text;
+    cache_forget(); /* the entries move and grow */
     free(section); /* a file's lines apply always until its first section */
     section = NULL;
     while (*s != '\0') {
@@ -280,6 +302,9 @@ void khdays_ui_layout_frame(const char *const *ids, int count)
 {
     present = ids;
     present_count = count;
+    if (any_section) {
+        cache_forget(); /* a section may apply this frame and not the last */
+    }
 }
 
 /* Whether the entry's section applies this frame (its element is there). */
@@ -300,7 +325,7 @@ static const Entry *entry_for(const char *id)
 {
     /* Check cache first: the same ids are asked every frame. */
     for (int i = 0; i < LAYOUT_CACHE_SIZE; ++i) {
-        if (layout_cache[i].id != NULL && strcmp(layout_cache[i].id, id) == 0) {
+        if (layout_cache[i].id[0] != '\0' && strcmp(layout_cache[i].id, id) == 0) {
             return layout_cache[i].result;
         }
     }
@@ -310,11 +335,7 @@ static const Entry *entry_for(const char *id)
     for (int i = entry_count - 1; i >= 0; --i) {
         const Entry *e = &entries[i];
         if (!e->family && strcmp(e->id, id) == 0 && holds(e)) {
-            /* Cache the result. */
-            layout_cache[layout_cache_pos].id = id;
-            layout_cache[layout_cache_pos].result = e;
-            layout_cache_pos = (layout_cache_pos + 1) % LAYOUT_CACHE_SIZE;
-            return e; /* the last line that names it wins */
+            return cache_keep(id, e); /* the last line that names it wins */
         }
     }
     for (int i = entry_count - 1; i >= 0; --i) {
@@ -325,11 +346,7 @@ static const Entry *entry_for(const char *id)
             best_len = len;
         }
     }
-    /* Cache the result (may be NULL). */
-    layout_cache[layout_cache_pos].id = id;
-    layout_cache[layout_cache_pos].result = best;
-    layout_cache_pos = (layout_cache_pos + 1) % LAYOUT_CACHE_SIZE;
-    return best;
+    return cache_keep(id, best); /* (may be NULL) */
 }
 
 int khdays_ui_layout_names(const char *id)

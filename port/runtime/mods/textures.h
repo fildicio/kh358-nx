@@ -173,6 +173,11 @@ void khdays_textures_read_end(int id);
 void khdays_textures_set_cpu_cap_mb(unsigned mb);
 /* The memory the console has free (every few seconds): with little left the cap above is halved. */
 void khdays_textures_memory_free(unsigned long long bytes);
+/* Memory has run out for something that must be made now (any thread): up to `bytes` of the texels above freed, those the
+ * GPU holds first, as when the cap is passed. Returns the bytes freed. */
+unsigned long long khdays_textures_make_room(unsigned long long bytes);
+/* The replacement already registered as `name`, whose picture can still be drawn, or -1. */
+int khdays_textures_known(const char *name);
 /* The GPU's copy of `id` is gone (khdays_textures_gpu_has said it was there): the CPU's is kept before the others'. */
 void khdays_textures_gpu_lost(int id);
 void khdays_textures_gpu_has(int id);

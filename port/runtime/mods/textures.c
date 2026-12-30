@@ -523,6 +523,12 @@ const char *khdays_textures_name(int id)
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) ? entry(id)->name : NULL;
 }
 
+int khdays_textures_known(const char *name)
+{
+    const int id = find_entry(name, (int)InterlockedCompareExchange(&nreplacements, 0, 0));
+    return id >= 0 && (entry(id)->texture.rgba != NULL || entry(id)->state == 1) ? id : -1;
+}
+
 const KhdaysTextureReplacement *khdays_textures_replacement(int id)
 {
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) ? &entry(id)->texture : NULL;
@@ -870,10 +876,9 @@ static int evict_locked(uint32_t id)
     return 1;
 }
 
-/* Frees the least recently needed texels the GPU holds until the bytes kept are under the cap. */
-static void trim(void)
+/* Frees the least recently needed texels the GPU holds until the bytes kept are under `cap` (0: none). */
+static void trim_to(uint64_t cap)
 {
-    const uint64_t cap = CPU_CAP();
     int busy = 0;
     if (cap == 0u) {
         return;
@@ -890,6 +895,22 @@ static void trim(void)
         }
     }
     ReleaseSRWLockExclusive(&lru_lock);
+}
+
+static void trim(void)
+{
+    trim_to(CPU_CAP());
+}
+
+unsigned long long khdays_textures_make_room(unsigned long long bytes)
+{
+    unsigned long long before, after, n;
+    khdays_textures_lru_stats(&n, &n, &n, &before);
+    if (before != 0u) {
+        trim_to(before > bytes ? before - bytes : 1u);
+    }
+    khdays_textures_lru_stats(&n, &n, &n, &after);
+    return before > after ? before - after : 0u;
 }
 
 static volatile LONG memory_low; /* little memory left: the cap is halved (khdays_texlru_low) */
@@ -2066,8 +2087,12 @@ int khdays_textures_add_kbc_bytes(const char *name, const uint8_t *kbc, size_t s
 
 int khdays_textures_add_changing(const char *name, int width, int height, uint32_t info)
 {
-    uint32_t *texels = (uint32_t *)calloc((size_t)width * (size_t)height, sizeof(uint32_t));
-    int id;
+    uint32_t *texels;
+    int id = khdays_textures_known(name);
+    if (id >= 0) {
+        return id; /* its model built again: what add would answer, without a second picture made to be thrown away */
+    }
+    texels = (uint32_t *)calloc((size_t)width * (size_t)height, sizeof(uint32_t));
     if (texels == NULL) {
         return -1;
     }

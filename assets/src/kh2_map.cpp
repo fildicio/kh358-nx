@@ -590,21 +590,33 @@ TextureContainer read_textures(const std::uint8_t* data, const std::size_t size,
 namespace {
 
 // The GS's local memory (4 MB of 32-bit words) as a container's pictures fill
-// it (ps2_gs.h: where each pixel is), its addresses wrapped at its end.
+// it (ps2_gs.h: where each pixel is), its addresses wrapped at its end. Kept in small pieces, each made (all 0) as
+// something in it is first named: in one block it was by far the largest thing a model's import asked for,
+// and on a Switch whose memory was full and in pieces only it failed -- the coats, HD files, were drawn and the
+// heads, the model's own pictures, were white (30 Dec).
 class GsMemory final {
 public:
-    GsMemory() : bytes_(4U * 1024U * 1024U, 0) {}
-
     std::uint8_t* ct32(const unsigned x, const unsigned y, const unsigned bp, const unsigned bw) {
-        return bytes_.data() + (ps2::ct32_word(x, y, bp, bw) & 0xFFFFFU) * 4U;
+        return byte((ps2::ct32_word(x, y, bp, bw) & 0xFFFFFU) * 4U);  // a whole word: never across two pieces
     }
 
     std::uint8_t* t8(const unsigned x, const unsigned y, const unsigned bp, const unsigned bw) {
-        return bytes_.data() + (ps2::t8_byte(x, y, bp, bw) & 0x3FFFFFU);
+        return byte(ps2::t8_byte(x, y, bp, bw) & 0x3FFFFFU);
     }
 
 private:
-    std::vector<std::uint8_t> bytes_;
+    static constexpr std::size_t kPiece = 32U * 1024U;
+    using Piece = std::array<std::uint8_t, kPiece>;
+
+    std::uint8_t* byte(const std::size_t at) {
+        auto& piece = pieces_[at / kPiece];
+        if (!piece) {
+            piece = std::make_unique<Piece>();  // all 0
+        }
+        return piece->data() + at % kPiece;
+    }
+
+    std::array<std::unique_ptr<Piece>, 4U * 1024U * 1024U / kPiece> pieces_;
 };
 
 std::uint64_t field(const std::uint64_t reg, const unsigned low, const unsigned bits) {

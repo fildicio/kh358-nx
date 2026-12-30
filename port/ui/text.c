@@ -1733,7 +1733,7 @@ int khdays_ui_text_letter_char(const void *info)
         uint32_t cl;
     } LetterInfo;
     LetterInfo i;
-    memcpy(&i, KHDAYS_W(info), sizeof(i));
+    memcpy(&i, info, sizeof(i)); /* `info` is a host address, as every hook of prepare.py gets its pointers */
     if (i.src_bpp < 1 || i.src_bpp > 8 || (i.dst_bpp != 4 && i.dst_bpp != 8) || i.ofs_x + i.width < 0 ||
         i.ofs_y + i.height < 0)
         return 0;

@@ -61,7 +61,7 @@ int main(void)
         memcpy(before, memory + 64, 64);
         memcpy(want, before, 64);
         memcpy(memory + 8, &i, sizeof(i));
-        const int took = khdays_ui_text_letter_char((const void *)(uintptr_t)8);
+        const int took = khdays_ui_text_letter_char(memory + 8); /* a host address: the generated LetterChar calls it with khdays_host(i) */
         const int outside = i.ofs_x + i.width < 0 || i.ofs_y + i.height < 0; /* the game's unsigned bounds: its own */
         if (took == outside) {
             printf("letter_char: run %d taken %d\n", run, took);

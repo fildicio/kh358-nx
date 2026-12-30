@@ -781,6 +781,9 @@ add_executable(khdays_nro
 
 # What the sources include: the shims first (they stand in for <windows.h> and <SDL3/SDL.h>),
 # then the same include paths the PC build gives.
+# KHDAYS_W of an address that is already the host's cuts it to 32 bits, a crash at its first use (30 Dec: a letter's
+# hook had one, seen only as this warning)
+target_compile_options(khdays_nro PRIVATE $<$<COMPILE_LANGUAGE:C>:-Werror=pointer-to-int-cast>)
 target_include_directories(khdays_nro PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../host/switch"

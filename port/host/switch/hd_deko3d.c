@@ -873,7 +873,7 @@ static unsigned evict_lru(uint32_t entries, uint64_t need, uint64_t *words_out, 
  * ever grew, 71 MB after 7 minutes. */
 static void release_idle(uint32_t entries)
 {
-    enum { IDLE_SYNCS = 300, EVERY = 120 };
+    enum { IDLE_SYNCS = 300, EVERY = 120, LET_GO_SYNCS = 1200 };
     static uint32_t lines, count;
     uint64_t words = 0u;
     uint32_t n = 0u;
@@ -891,6 +891,9 @@ static void release_idle(uint32_t entries)
             khdays_hd_holes_release(&holes, at, len, &hd.end);
             words += len;
             ++n;
+        } else if (hd.now % EVERY == 60u && places[id] == NOWHERE && hd.now - idle_since[id] > LET_GO_SYNCS &&
+                   hd.now - drawn[id] > LET_GO_SYNCS && !is3d[id]) {
+            khdays_textures_let_go((int)id); /* 40 s: no frame made or being drawn names it, its texels may go too */
         }
     }
     if (n != 0u) {

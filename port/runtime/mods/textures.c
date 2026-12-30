@@ -345,6 +345,7 @@ static Seen *seen_add(u32 param, u32 pltt)
 #define BLOCK 256
 typedef struct Replacement {
     volatile LONG idle; /* (khdays_textures_set_idle) */
+    volatile LONG let_go; /* the renderer has not drawn it for long and has no copy (khdays_textures_let_go) */
     KhdaysTextureReplacement texture;
     char *name;
     volatile LONG version; /* for one that changes, its version; else 0 */
@@ -1942,6 +1943,9 @@ void khdays_textures_set_idle(int id, int idle)
 {
     if (id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0)) {
         InterlockedExchange(&entry(id)->idle, idle != 0);
+        if (!idle) {
+            InterlockedExchange(&entry(id)->let_go, 0);
+        }
     }
 }
 
@@ -1949,6 +1953,102 @@ int khdays_textures_idle(int id)
 {
     return id >= 0 && id < (int)InterlockedCompareExchange(&nreplacements, 0, 0) &&
            InterlockedCompareExchange(&entry(id)->idle, 0, 0) != 0;
+}
+
+/* The texels of the UI's pictures no part has a use for, given back. The UI makes a picture for each new size and keeps it
+ * for the next of that size; most never come again: 378 held 155 MB after two hours, some 40 in use (30 Dec), until the
+ * memory was full. The renderer says which it let go; this thread, the only one that takes one up again, frees them, so
+ * none is freed while it is taken up. The largest is kept: what change_begin falls back on when there is no memory. */
+static volatile LONG let_go_count; /* told since the last look */
+static void *spare;
+static size_t spare_bytes;
+static unsigned long long released_bytes;
+static unsigned released_count, remade_count;
+
+void khdays_textures_let_go(int id)
+{
+    if (khdays_textures_idle(id) && entry(id)->version != 0 &&
+        __atomic_load_n(&entry(id)->texture.rgba, __ATOMIC_RELAXED) != NULL && InterlockedExchange(&entry(id)->let_go, 1) == 0) {
+        InterlockedIncrement(&let_go_count);
+    }
+}
+
+void khdays_textures_release_idle(void)
+{
+    const int count = (int)InterlockedCompareExchange(&nreplacements, 0, 0);
+    unsigned n = 0;
+    if (InterlockedExchange(&let_go_count, 0) == 0) {
+        return;
+    }
+    for (int id = 0; id < count; ++id) {
+        Replacement *e = entry(id);
+        const size_t bytes = (size_t)e->texture.width * (size_t)e->texture.height * sizeof(uint32_t);
+        void *old;
+        if (InterlockedCompareExchange(&e->let_go, 0, 0) == 0) {
+            continue;
+        }
+        if (!khdays_textures_idle(id) || e->version == 0 || !TryAcquireSRWLockExclusive(&e->lock)) {
+            InterlockedExchange(&e->let_go, 0); /* the renderer says it again when it still is */
+            continue;
+        }
+        old = InterlockedExchangePointer((void *volatile *)&e->texture.rgba, NULL);
+        e->dirty_from = e->dirty_to = 0;
+        InterlockedExchange(&e->let_go, 0);
+        ReleaseSRWLockExclusive(&e->lock);
+        if (old == NULL) {
+            continue;
+        }
+        InterlockedAdd64((volatile LONG64 *)&kept_total, -(LONG64)bytes);
+        InterlockedAdd64((volatile LONG64 *)&kept_changing, -(LONG64)bytes);
+        released_bytes += bytes;
+        ++released_count;
+        ++n;
+        if (bytes > spare_bytes) {
+            void *smaller = spare;
+            spare = old;
+            spare_bytes = bytes;
+            old = smaller;
+        }
+        free(old);
+    }
+#ifdef KHDAYS_SWITCH
+    if (n != 0) {
+        static unsigned lines;
+        if (lines < 60u) {
+            ++lines;
+            log_present("textures: %u pictures the UI is done with freed; so far %u, %.1f MB, and %u made again", n,
+                        released_count, (double)released_bytes / 1048576.0, remade_count);
+        }
+    }
+#endif
+}
+
+unsigned khdays_textures_released(void)
+{
+    return released_count;
+}
+
+/* A freed picture's texels again, all 0, its lock held: it is about to be written. */
+static void texels_again(Replacement *e)
+{
+    const size_t bytes = (size_t)e->texture.width * (size_t)e->texture.height * sizeof(uint32_t);
+    void *texels = calloc(1, bytes);
+    if (texels == NULL && khdays_textures_make_room(32ULL * 1048576ULL) != 0u) {
+        texels = calloc(1, bytes);
+    }
+    if (texels == NULL && spare_bytes >= bytes) {
+        texels = spare;
+        spare = NULL;
+        spare_bytes = 0;
+        memset(texels, 0, bytes);
+    }
+    if (texels == NULL) {
+        return;
+    }
+    ++remade_count;
+    InterlockedAdd64((volatile LONG64 *)&kept_total, (LONG64)bytes);
+    InterlockedAdd64((volatile LONG64 *)&kept_changing, (LONG64)bytes);
+    InterlockedExchangePointer((void *volatile *)&e->texture.rgba, texels);
 }
 
 int khdays_textures_add_info(const char *name, int width, int height, const uint32_t *texels, uint32_t info)
@@ -2105,8 +2205,12 @@ int khdays_textures_add_changing(const char *name, int width, int height, uint32
 
 uint32_t *khdays_textures_change_begin(int id)
 {
-    AcquireSRWLockExclusive(&entry(id)->lock);
-    return (uint32_t *)entry(id)->texture.rgba;
+    Replacement *e = entry(id);
+    AcquireSRWLockExclusive(&e->lock);
+    if (e->texture.rgba == NULL && e->version != 0) {
+        texels_again(e); /* (khdays_textures_release_idle) */
+    }
+    return (uint32_t *)e->texture.rgba;
 }
 
 void khdays_textures_change_end(int id)

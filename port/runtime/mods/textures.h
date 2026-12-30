@@ -154,6 +154,11 @@ int khdays_textures_add_changing(const char *name, int width, int height, uint32
  * (the Switch's hd_deko3d.c). Any thread; no picture is until said so. */
 void khdays_textures_set_idle(int id, int idle);
 int khdays_textures_idle(int id);
+/* The renderer's: it has no copy of the idle picture `id` and has not drawn it for long. Its texels are then freed by the
+ * game's thread (khdays_textures_release_idle, once a frame), and made again, all 0, by khdays_textures_change_begin. */
+void khdays_textures_let_go(int id);
+void khdays_textures_release_idle(void);
+unsigned khdays_textures_released(void); /* how many so far */
 uint32_t *khdays_textures_change_begin(int id);
 void khdays_textures_change_end(int id);
 /* khdays_textures_change_end when only the rows [from, to) were written. */

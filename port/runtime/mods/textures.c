@@ -669,6 +669,8 @@ static uint32_t *kbc_adapt(uint32_t *words, int w, int h, uint32_t *info, uint32
         khdays_kbc_bc3_cut_base(words, (uint32_t)((w + 3) / 4) * (uint32_t)((h + 3) / 4), (uint32_t)least);
         khdays_kbc_bc3_cut_smaller(words, (uint32_t)w, (uint32_t)h, plane);
         free(plane);
+    } else if ((*info & KHDAYS_REPLACEMENT_BC1) == 0) {
+        khdays_kbc_bc3_agree(words, khdays_bc_words((uint32_t)w, (uint32_t)h, 4u) / 4u); /* every level's */
     }
     return words;
 }

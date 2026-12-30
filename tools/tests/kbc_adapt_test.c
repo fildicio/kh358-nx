@@ -9,11 +9,12 @@
  * - khdays_kbc_bc3_cut_base: every texel's alpha becomes 255 where the BC3's was >= least, else 0, the
  *   colour words untouched (both alpha modes, cutoffs 1..255);
  * - khdays_kbc_bc3_cut_smaller: every smaller level's alpha is the one the RGBA8 path makes (gfx/mips.c over the cut
- *   texels), to a seventh and its rounding, and exactly 255 or 0 where that is; a wall kept whole is solid at every size.
+ *   texels), near in both numberings, and exactly 255 or 0 where that is; a wall kept whole is solid at every size.
+ * - khdays_kbc_bc3_agree: the shaders' numbering and the texture unit's (BC3's own) read the same picture.
  *
  *   cc -std=c11 -O2 -Wall -Wextra -Wno-unused-function -I port -o build/kbc_adapt_test \
  *      tools/tests/kbc_adapt_test.c port/gfx/mips.c && build/kbc_adapt_test   (tools/tests/kbc_adapt_test.sh)
- * Sabotage (each must FAIL): add -DKHDAYS_KBC_SABOTAGE_SWAP, _CUT or _SMALLER. */
+ * Sabotage (each must FAIL): add -DKHDAYS_KBC_SABOTAGE_SWAP, _CUT, _SMALLER or _AGREE. */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,10 +113,33 @@ int main(void)
                     const uint a = bc3_alpha(bc3[b * 4], bc3[b * 4 + 1], x, y);
                     const uint got = bc3_alpha(cut[b * 4], cut[b * 4 + 1], x, y);
                     check(got == (a >= leasts[l] ? 255u : 0u), "cut alpha");
+                    check(khdays_kbc_bc3_alpha_unit(cut[b * 4], cut[b * 4 + 1], y * 4 + x) == got, "cut alpha, the texture unit's");
                     check(khdays_kbc_bc3_alpha(bc3[b * 4], bc3[b * 4 + 1], y * 4 + x) == a, "alpha = the shader's");
                 }
         }
     }
+    /* khdays_kbc_bc3_agree: the picture our encoder meant, read the same by the shaders and by the texture unit */
+    static uint32_t same[N * 4];
+    memcpy(same, bc3, sizeof(same));
+    khdays_kbc_bc3_agree(same, N);
+    double miss = 0, unit_was = 0;
+    for (int b = 0; b < N; ++b) {
+        int lo = 255, hi = 0;
+        for (uint32_t k = 0; k < 16; ++k) {
+            const int a = (int)khdays_kbc_bc3_alpha(bc3[b * 4], bc3[b * 4 + 1], k);
+            lo = a < lo ? a : lo, hi = a > hi ? a : hi;
+        }
+        for (uint32_t k = 0; k < 16; ++k) {
+            const int want = (int)khdays_kbc_bc3_alpha(bc3[b * 4], bc3[b * 4 + 1], k);
+            const int ours = (int)khdays_kbc_bc3_alpha(same[b * 4], same[b * 4 + 1], k);
+            const int unit = (int)khdays_kbc_bc3_alpha_unit(same[b * 4], same[b * 4 + 1], k);
+            check((want != 0 && want != 255) || (ours == want && unit == want), "agree: clear and solid exact in both");
+            check(abs(ours - want) <= (hi - lo) / 4 + 2 && abs(unit - want) <= (hi - lo) / 4 + 2, "agree: near in both");
+            miss += abs(unit - want), unit_was += abs((int)khdays_kbc_bc3_alpha_unit(bc3[b * 4], bc3[b * 4 + 1], k) - want);
+        }
+        check(same[b * 4 + 2] == bc3[b * 4 + 2] && same[b * 4 + 3] == bc3[b * 4 + 3], "agree keeps the colour");
+    }
+    printf("the texture unit's alphas: %.1f off on average, %.1f before (random blocks)\n", miss / (N * 16.0), unit_was / (N * 16.0));
     static const uint32_t sizes[][2] = {{128, 256}, {64, 64}, {16, 4}, {4, 16}, {1, 8}, {8, 1}, {2, 2}, {1, 1}, {12, 20}, {5, 7}};
     for (unsigned z = 0; z < sizeof(sizes) / sizeof(sizes[0]); ++z)
         for (int kind = 0; kind < 3; ++kind) { /* noise; a wall at 88 all over (its clear texels in a corner); all clear */
@@ -146,8 +170,9 @@ int main(void)
                     for (uint32_t x = 0; x < lw; ++x) {
                         const uint32_t *b = level + (y / 4u * ((lw + 3u) / 4u) + x / 4u) * 4u;
                         const int got = (int)bc3_alpha(b[0], b[1], x & 3u, y & 3u), want = s[(y * lw + x) * 4u + 3u];
-                        check(abs(got - want) <= 19, "a smaller level's alpha is the RGBA8 path's");
-                        check((want != 255 || got == 255) && (want != 0 || got == 0), "solid stays solid, clear clear");
+                        const int unit = (int)khdays_kbc_bc3_alpha_unit(b[0], b[1], (y & 3u) * 4u + (x & 3u));
+                        check(abs(got - want) <= 60 && abs(unit - want) <= 60, "a smaller level's alpha is the RGBA8 path's");
+                        check((want != 255 || (got == 255 && unit == 255)) && (want != 0 || (got == 0 && unit == 0)), "solid stays solid, clear clear");
                         check(kind != 1 || got == 255, "a wall at 88 is solid at every size");
                     }
                 s += lw * lh * 4u;

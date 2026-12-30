@@ -24,6 +24,7 @@ int main(int argc, char **argv)
     FILE *f = fopen(kbc, "wb");
     CHECK(f != NULL && fwrite(file, 4, 5 + n, f) == 5 + n);
     fclose(f);
+    khdays_kbc_bc3_agree(file + 5, n / 4); /* what is kept of it: its alphas for both readers (kbc_adapt.h) */
     const int id = khdays_textures_add_kbc("smog", png, 32, 32, 0, 0);
     CHECK(id >= 0);
     const KhdaysTextureReplacement *r = khdays_textures_replacement(id);
@@ -48,6 +49,7 @@ int main(int argc, char **argv)
         f = fopen(big_kbc, "wb");
         CHECK(f != NULL && fwrite(big, 4, 5 + words, f) == 5 + words);
         fclose(f);
+        khdays_kbc_bc3_agree(big + 5, words / 4);
         khdays_textures_set_cpu_cap_mb(1);
         const int b = khdays_textures_add_kbc("big", big_png, 2048, 2048, 0, 0);
         CHECK(b >= 0 && !khdays_textures_evicted(b));

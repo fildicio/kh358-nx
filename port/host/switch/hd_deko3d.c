@@ -651,6 +651,24 @@ static void reload_now(uint32_t id, uint32_t entries, unsigned nth)
     ++ahead.reads;
 }
 
+/* A frame's first copies, said when they held the window (30 Dec: 20-30 ms of its own in a few frames, whose not known) */
+static struct {
+    uint64_t ticks, worst, words;
+    unsigned pictures;
+    uint32_t id;
+} first_copies;
+static void first_copies_said(void)
+{
+    static unsigned lines;
+    const double ms = (double)armTicksToNs(first_copies.ticks) / 1e6;
+    if (ms >= 10.0 && lines < 40u) {
+        ++lines;
+        log_present("hd: first copies %.1f ms: %u pictures, %.1f MB; the longest %.1f ms: %s", ms, first_copies.pictures,
+                    (double)first_copies.words * 4.0 / 1048576.0, (double)armTicksToNs(first_copies.worst) / 1e6,
+                    khdays_textures_name((int)first_copies.id));
+    }
+    memset(&first_copies, 0, sizeof(first_copies));
+}
 static uint64_t place_wanted(uint32_t entries)
 {
     uint64_t left = 0;
@@ -718,7 +736,18 @@ static uint64_t place_wanted(uint32_t entries)
                 ++mended; /* something wrote over its blocks since they were read: the file's again (textures.c says whose) */
             }
             recheck_at[id] = fmts[id] >= 8 && n <= RECHECK_WORDS ? hd.now + RECHECK_AFTER : 0u;
-            fill(id, r);
+            {
+                const uint64_t from = armGetSystemTick();
+                fill(id, r);
+                const uint64_t took = armGetSystemTick() - from;
+                first_copies.ticks += took;
+                first_copies.words += n;
+                ++first_copies.pictures;
+                if (took >= first_copies.worst) {
+                    first_copies.worst = took;
+                    first_copies.id = id;
+                }
+            }
             write_entry(id);
             if (is3d[id]) {
                 khdays_textures_gpu_has((int)id); /* hd_tex_ram_mb: the card has it; the CPU copy may be freed */
@@ -1151,6 +1180,7 @@ int khdays_hd_nx_sync(const KhdaysFramePackage *p)
     }
 
     khdays_ww_step("HD places and first copies");
+    first_copies_said();
     /* the pictures the game's thread changed (a movie's frame), again in place */
     for (uint32_t id = 0; id < entries; ++id) {
         if (places[id] != NOWHERE) {

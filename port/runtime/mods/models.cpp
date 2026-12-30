@@ -2348,11 +2348,15 @@ constexpr const char *kPlayerFiles[] = {"ba/ch/ro/def_hb.p.z", "mi/ch/0C.z",    
 
 // models_keep: then the bodies the game shows without warning, read on the title: the Organization in the castle's hub
 // (29 Dec: 2 s held at its first visit) and the Heartless and Nobody (held as each kind first came out). Only those a
-// mod replaces are read, ~20 of under 1 MB.
+// mod replaces are read, ~20 of under 1 MB. Last the bodies of a mission's partner (30 Dec: Axel's and Xaldin's held a
+// mission's start 110 and 151 ms): which of them comes is known only as the game loads it, so all are read.
 constexpr const char *kTitleFiles[] = {
     "mi/ch/4F.z", "mi/ch/4A.z", "mi/ch/4B.z", "mi/ch/51.z", "mi/ch/50.z", "mi/ch/52.z", "mi/ch/4C.z", "mi/ch/4D.z",
     "mi/ch/4E.z", "mi/ch/53.z", "mi/ch/54.z", "Ms/00.p",    "Ms/20.p",    "Ms/4B.p",    "Ms/56.p",    "Ms/2B.p",
-    "Ms/67.p",    "Ms/04.p",    "Ms/22.p",    "Ms/66.p",    "Ms/6F.p",    "Ms/0C.p",    "Ms/28.p",    "Ms/42.p"};
+    "Ms/67.p",    "Ms/04.p",    "Ms/22.p",    "Ms/66.p",    "Ms/6F.p",    "Ms/0C.p",    "Ms/28.p",    "Ms/42.p",
+    "ba/ch/ax/def_h.p.z", "ba/ch/xa/def_h.p.z", "ba/ch/la/def_h.p.z", "ba/ch/ma/def_h.p.z", "ba/ch/xi/def_h.p.z",
+    "ba/ch/de/def_h.p.z", "ba/ch/lu/def_h.p.z", "ba/ch/ve/def_h.p.z", "ba/ch/le/def_h.p.z", "ba/ch/ze/def_h.p.z",
+    "ba/ch/sa/def_h.p.z", "ba/ch/xe/def_h.p.z", "ba/ch/ri/def_h.p.z"};
 
 std::vector<std::string> title_members; // the Heartless's bodies among them, by origin.c's name; the game's thread's
 

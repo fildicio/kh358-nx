@@ -123,23 +123,194 @@ static void turn_moogle(u32 ctx)
 }
 
 #ifdef KHDAYS_SWITCH
-/* The list's drawing timed for hitch_text's line (it took 28-65 ms each frame the list was open, 29 Dec): the
- * generated code's routes (references/emit.py) go through these once the shop first runs. */
+/* The list's drawing timed for hitch_text's line, and its words kept while they are the same (shop_text.h; setting
+ * shop_text_keep): the generated code's routes (references/emit.py) go through these once the shop first runs. */
 #include "../../ui/hitch_text.h"
-#define TIMED(name, timer, arguments, call)                                \
-    extern void(*khdays_route_##name) arguments;                          \
-    extern void khdays_impl_##name arguments;                             \
-    static void timed_##name arguments                                    \
-    {                                                                      \
-        const uint64_t from = khdays_hitch_now_us();                       \
-        khdays_impl_##name call;                                           \
-        khdays_hitch_add_us(timer, khdays_hitch_now_us() - from);          \
-        if (timer == KHT_MS_SHOP)                                          \
-            khdays_hitch_count(KHT_SHOP);                                  \
+#include "shop_text.h"
+
+extern void log_present(const char *format, ...);
+volatile int khdays_shop_text_keep = 1; /* profile_switch.c */
+
+#define SURFACE 0xc160u      /* the list's text surface in the shop's context */
+#define SURFACE_CANVAS 0x18u /* its object: the canvas is 8 bytes in */
+#define SURFACE_FONT 0x20u
+#define TEXT_MOST 512u
+
+static _Thread_local int dry; /* this thread's drawing only says what it would write */
+static _Thread_local uint64_t dry_hash;
+static ShopTextKeep rows_kept, about_kept;
+static unsigned text_kept, text_drawn;
+
+extern void (*khdays_route_Obj_InvokeInnerVtable8)(u32 surface, int x, int y, int w, int h);
+extern void khdays_impl_Obj_InvokeInnerVtable8(u32 surface, int x, int y, int w, int h);
+extern int (*khdays_route_Obj_ForwardInnerPayload)(u32 surface, int x, int y, int colour, unsigned short letter);
+extern int khdays_impl_Obj_ForwardInnerPayload(u32 surface, int x, int y, int colour, unsigned short letter);
+
+static void dry_five(u32 a, u32 b, u32 c, u32 d, u32 e)
+{
+    dry_hash = shop_text_put(shop_text_put(shop_text_put(shop_text_put(shop_text_put(dry_hash, a), b), c), d), e);
+}
+
+static void dry_font(u32 surface)
+{
+    dry_hash = shop_text_put(dry_hash, in_ram(surface + SURFACE_FONT) ? rd32(surface + SURFACE_FONT) : 0);
+}
+
+static void kept_clear(u32 surface, int x, int y, int w, int h)
+{
+    if (!dry) {
+        khdays_impl_Obj_InvokeInnerVtable8(surface, x, y, w, h);
+        return;
     }
-TIMED(Ov026_ShowShopRows, KHT_MS_SHOP_ROWS, (u32 rows, u32 count, int first), (rows, count, first))
-TIMED(Ov026_DrawDescriptionText, KHT_MS_SHOP_ABOUT, (u32 text, u32 icon), (text, icon))
-TIMED(Ov026_ShopRefreshSelection, KHT_MS_SHOP, (void), ())
+    dry_five(surface, (u32)x, (u32)y, (u32)w, (u32)h);
+}
+
+static int kept_letter(u32 surface, int x, int y, int colour, unsigned short letter)
+{
+    if (!dry)
+        return khdays_impl_Obj_ForwardInnerPayload(surface, x, y, colour, letter);
+    dry_five(surface, (u32)x, (u32)y, (u32)colour, letter);
+    dry_font(surface);
+    return 1; /* (the pen: the letters' own widths follow from the letters and the font) */
+}
+
+/* The rows' strings and prices: each overlay's own */
+#define KEPT_ROWS(ov)                                                                                                  \
+    extern void (*khdays_route_##ov##_DrawStringShadowed)(int, int, int, int, int, unsigned int);                       \
+    extern void khdays_impl_##ov##_DrawStringShadowed(int, int, int, int, int, unsigned int);                           \
+    extern void (*khdays_route_##ov##_BuildTable9AndDelegate)(int, unsigned int, int, int, int);                        \
+    extern void khdays_impl_##ov##_BuildTable9AndDelegate(int, unsigned int, int, int, int);                            \
+    static void kept_string_##ov(int surface, int text, int x, int y, int style, unsigned int flags)                    \
+    {                                                                                                                  \
+        if (!dry) {                                                                                                    \
+            khdays_impl_##ov##_DrawStringShadowed(surface, text, x, y, style, flags);                                   \
+            return;                                                                                                    \
+        }                                                                                                              \
+        dry_five((u32)surface, (u32)x, (u32)y, (u32)style, flags);                                                     \
+        dry_font((u32)surface);                                                                                        \
+        dry_hash = shop_text_string(dry_hash,                                                                          \
+                                    in_ram((u32)text) && in_ram((u32)text + TEXT_MOST * 2u)                            \
+                                        ? (const uint16_t *)KHDAYS_W((u32)text) : NULL, TEXT_MOST);                    \
+        dry_hash = shop_text_put(dry_hash, (u32)text);                                                                 \
+    }                                                                                                                  \
+    static void kept_number_##ov(int surface, unsigned int value, int x, int y, int style)                             \
+    {                                                                                                                  \
+        if (!dry) {                                                                                                    \
+            khdays_impl_##ov##_BuildTable9AndDelegate(surface, value, x, y, style);                                     \
+            return;                                                                                                    \
+        }                                                                                                              \
+        dry_five((u32)surface, value, (u32)x, (u32)y, (u32)style);                                                     \
+        dry_font((u32)surface);                                                                                        \
+    }
+KEPT_ROWS(Ov026)
+KEPT_ROWS(Ov008)
+
+/* The canvas's lines of characters from `top` to `bottom` (pixels): NNSG2dCharCanvas (ui/text.c's DsCanvas). */
+static const void *canvas_lines(u32 ctx, int top, int bottom, uint32_t *bytes)
+{
+    const u32 surface = ctx + SURFACE;
+    u32 canvas, base, from, line;
+    *bytes = 0;
+    if (!in_ram(ctx) || !in_ram(surface + SURFACE_FONT))
+        return NULL;
+    canvas = rd32(surface + SURFACE_CANVAS);
+    if (!in_ram(canvas) || !in_ram(canvas + 0x20u))
+        return NULL;
+    canvas += 8u;
+    base = rd32(canvas);
+    if (rd8(canvas + 0xcu) != 4 && rd8(canvas + 0xcu) != 8)
+        return NULL;
+    line = rd32(canvas + 0x10u) * 8u * rd8(canvas + 0xcu);
+    if (line == 0 || line > 4096u || rd32(canvas + 8u) * 8u < (u32)bottom)
+        return NULL;
+    from = base + line * (u32)(top / 8);
+    *bytes = line * (u32)((bottom - top) / 8);
+    if (!in_ram(from) || !in_ram(from + *bytes - 1u)) {
+        *bytes = 0;
+        return NULL;
+    }
+    return KHDAYS_W(from);
+}
+
+/* Before a drawing: 1 when a dry run left nothing to draw. After it: what it left (`hash`). */
+static uint64_t kept_hash(void)
+{
+    return dry_hash;
+}
+static int kept_same(ShopTextKeep *k, uint64_t hash, u32 ctx, int top, int bottom)
+{
+    uint32_t bytes;
+    const void *pixels = canvas_lines(ctx, top, bottom, &bytes);
+    if (pixels == NULL || !shop_text_same(k, hash, pixels, bytes))
+        return 0;
+    ++text_kept;
+    return 1;
+}
+static void kept_drawn(ShopTextKeep *k, uint64_t hash, u32 ctx, int top, int bottom)
+{
+    uint32_t bytes;
+    const void *pixels = canvas_lines(ctx, top, bottom, &bytes);
+    shop_text_drawn(k, hash, pixels, bytes);
+    ++text_drawn;
+}
+
+/* any other step of the shop (its fades, dialogs, tabs): the next list drawn whole */
+static void kept_forget(void)
+{
+    if (text_kept + text_drawn != 0)
+        log_present("shop_text_keep: %u of the list's drawings kept, %u drawn", text_kept, text_drawn);
+    text_kept = text_drawn = 0;
+    rows_kept.valid = about_kept.valid = 0;
+}
+
+#define TIMED(name, timer, arguments, call, keep, ctx, top, bottom)                                                    \
+    extern void(*khdays_route_##name) arguments;                                                                      \
+    extern void khdays_impl_##name arguments;                                                                         \
+    static void timed_##name arguments                                                                                \
+    {                                                                                                                  \
+        const uint64_t from = khdays_hitch_now_us();                                                                   \
+        if (khdays_shop_text_keep) {                                                                                   \
+            uint64_t hash;                                                                                             \
+            dry = 1;                                                                                                   \
+            dry_hash = 1;                                                                                              \
+            khdays_impl_##name call;                                                                                   \
+            dry = 0;                                                                                                   \
+            hash = kept_hash();                                                                                        \
+            if (!kept_same(keep, hash, rd32(ctx), top, bottom)) {                                                      \
+                khdays_impl_##name call;                                                                               \
+                kept_drawn(keep, hash, rd32(ctx), top, bottom);                                                        \
+            }                                                                                                          \
+        } else {                                                                                                       \
+            khdays_impl_##name call;                                                                                   \
+        }                                                                                                              \
+        khdays_hitch_add_us(timer, khdays_hitch_now_us() - from);                                                      \
+    }
+#define TIMED_LIST(ov, ctx)                                                                                            \
+    TIMED(ov##_ShowShopRows, KHT_MS_SHOP_ROWS, (u32 rows, u32 count, int first), (rows, count, first), &rows_kept,     \
+          ctx, 0x18, 0xa0)                                                                                             \
+    TIMED(ov##_DrawDescriptionText, KHT_MS_SHOP_ABOUT, (u32 text, u32 icon), (text, icon), &about_kept, ctx, 0xa0,     \
+          0xc0)                                                                                                        \
+    extern void (*khdays_route_##ov##_ShopRefreshSelection)(void);                                                     \
+    extern void khdays_impl_##ov##_ShopRefreshSelection(void);                                                         \
+    static void timed_##ov##_ShopRefreshSelection(void)                                                                \
+    {                                                                                                                  \
+        const uint64_t from = khdays_hitch_now_us();                                                                   \
+        khdays_impl_##ov##_ShopRefreshSelection();                                                                     \
+        khdays_hitch_add_us(KHT_MS_SHOP, khdays_hitch_now_us() - from);                                                \
+        khdays_hitch_count(KHT_SHOP);                                                                                  \
+    }
+TIMED_LIST(Ov026, STORY_CONTEXT)
+TIMED_LIST(Ov008, MISSION_CONTEXT)
+
+#define ROUTE(name, to)                                                                                                \
+    if (khdays_route_##name == khdays_impl_##name)                                                                    \
+        khdays_route_##name = to;
+#define ROUTE_LIST(ov)                                                                                                 \
+    ROUTE(ov##_DrawStringShadowed, kept_string_##ov)                                                                   \
+    ROUTE(ov##_BuildTable9AndDelegate, kept_number_##ov)                                                               \
+    ROUTE(ov##_ShowShopRows, timed_##ov##_ShowShopRows)                                                                \
+    ROUTE(ov##_DrawDescriptionText, timed_##ov##_DrawDescriptionText)                                                  \
+    ROUTE(ov##_ShopRefreshSelection, timed_##ov##_ShopRefreshSelection)
 
 static void time_list(void)
 {
@@ -147,12 +318,18 @@ static void time_list(void)
     if (done)
         return;
     done = 1;
-    if (khdays_route_Ov026_ShowShopRows == khdays_impl_Ov026_ShowShopRows)
-        khdays_route_Ov026_ShowShopRows = timed_Ov026_ShowShopRows;
-    if (khdays_route_Ov026_DrawDescriptionText == khdays_impl_Ov026_DrawDescriptionText)
-        khdays_route_Ov026_DrawDescriptionText = timed_Ov026_DrawDescriptionText;
-    if (khdays_route_Ov026_ShopRefreshSelection == khdays_impl_Ov026_ShopRefreshSelection)
-        khdays_route_Ov026_ShopRefreshSelection = timed_Ov026_ShopRefreshSelection;
+    ROUTE(Obj_InvokeInnerVtable8, kept_clear)
+    ROUTE(Obj_ForwardInnerPayload, kept_letter)
+    /* a drawing kept must have had every call of it dry: the four or none */
+    if (khdays_route_Obj_InvokeInnerVtable8 != kept_clear || khdays_route_Obj_ForwardInnerPayload != kept_letter)
+        khdays_shop_text_keep = 0;
+    ROUTE_LIST(Ov026)
+    ROUTE_LIST(Ov008)
+    if (khdays_route_Ov026_DrawStringShadowed != kept_string_Ov026 ||
+        khdays_route_Ov026_BuildTable9AndDelegate != kept_number_Ov026 ||
+        khdays_route_Ov008_DrawStringShadowed != kept_string_Ov008 ||
+        khdays_route_Ov008_BuildTable9AndDelegate != kept_number_Ov008)
+        khdays_shop_text_keep = 0;
 }
 #endif
 
@@ -184,6 +361,8 @@ void khdays_shop_update_ran(uintptr_t update)
     }
 #ifdef KHDAYS_SWITCH
     time_list();
+    if (update != (uintptr_t)Ov026_ShopListInput && update != (uintptr_t)Ov008_ShopListInput)
+        kept_forget();
 #endif
     ctx = rd32(mission ? MISSION_CONTEXT : STORY_CONTEXT);
     game = rd32(GAME_STATE);

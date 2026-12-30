@@ -76,9 +76,24 @@ void main()
     //  e f g h
     //  i j k l
     //    n o
+    vec3 f = tap(p), g = tap(p + ivec2(1, 0)), j = tap(p + ivec2(0, 1)), k = tap(p + ivec2(1, 1));
+    vec3 lo = min(min(f, g), min(j, k));
+    vec3 hi = max(max(f, g), max(j, k));
+    /* the light RCAS: toward the four source texels' centroid at their contrast's own expense (less where
+     * they differ: no halos on hard edges), clamped to their range (no ringing) */
+    vec3 centre = (f + g + j + k) * 0.25;
+    vec3 gain = 0.75 / (1.0 + 2.0 * (hi - lo));
+    vec3 range = hi - lo;
+    /* four texels within 4 levels of 255: EASU's answer is clamped between them, so theirs mixed is at most those
+     * levels away (3 measured on the console's own pictures, 30 Dec) with 4 reads in place of 12 */
+    if (max(max(range.r, range.g), range.b) < 1.0 / 64.0) {
+        vec3 flat_grown = mix(mix(f, g, pp.x), mix(j, k, pp.x), pp.y);
+        out_color = vec4(clamp(flat_grown + (flat_grown - centre) * gain, lo, hi), 1.0);
+        return;
+    }
     vec3 b = tap(p + ivec2(0, -1)), c = tap(p + ivec2(1, -1));
-    vec3 e = tap(p + ivec2(-1, 0)), f = tap(p), g = tap(p + ivec2(1, 0)), h = tap(p + ivec2(2, 0));
-    vec3 i = tap(p + ivec2(-1, 1)), j = tap(p + ivec2(0, 1)), k = tap(p + ivec2(1, 1)), l = tap(p + ivec2(2, 1));
+    vec3 e = tap(p + ivec2(-1, 0)), h = tap(p + ivec2(2, 0));
+    vec3 i = tap(p + ivec2(-1, 1)), l = tap(p + ivec2(2, 1));
     vec3 n = tap(p + ivec2(0, 2)), o = tap(p + ivec2(1, 2));
     float bl = luma(b), cl = luma(c), el = luma(e), fl = luma(f), gl = luma(g), hl = luma(h);
     float il = luma(i), jl = luma(j), kl = luma(k), ll = luma(l), nl = luma(n), ol = luma(o);
@@ -102,8 +117,6 @@ void main()
     float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
     float clp = 1.0 / lob;
 
-    vec3 lo = min(min(f, g), min(j, k));
-    vec3 hi = max(max(f, g), max(j, k));
     vec3 ac = vec3(0.0);
     float aw = 0.0;
     easu_tap(ac, aw, vec2(0.0, -1.0) - pp, dir, len2, lob, clp, b);
@@ -119,9 +132,5 @@ void main()
     easu_tap(ac, aw, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, o);
     easu_tap(ac, aw, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, n);
     vec3 grown = min(hi, max(lo, ac / aw));
-    /* the light RCAS: toward the four source texels' centroid at their contrast's own expense (less where
-     * they differ: no halos on hard edges), clamped to their range (no ringing) */
-    vec3 centre = (f + g + j + k) * 0.25;
-    vec3 gain = 0.75 / (1.0 + 2.0 * (hi - lo));
     out_color = vec4(clamp(grown + (grown - centre) * gain, lo, hi), 1.0);
 }

@@ -300,6 +300,58 @@ static void masked_grow(int mode, float u, float v, float out[3])
     easu_rcas(u, v, out);
 }
 
+/* the shader's four reads where the four source texels lie within 1/64: their mix, sharpened the same */
+static int flat_grow(float u, float v, float out[3])
+{
+    const float fx = u * (float)GW - 0.5f, fy = v * (float)GH - 0.5f;
+    const int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+    const float sx = fx - (float)x0, sy = fy - (float)y0;
+    float c[4][3];
+    for (int t = 0; t < 4; ++t)
+        tap(x0 + (t & 1), y0 + (t >> 1), c[t]);
+    for (int n = 0; n < 3; ++n) {
+        const float lo = fminf(fminf(c[0][n], c[1][n]), fminf(c[2][n], c[3][n]));
+        const float hi = fmaxf(fmaxf(c[0][n], c[1][n]), fmaxf(c[2][n], c[3][n]));
+        const float centre = (c[0][n] + c[1][n] + c[2][n] + c[3][n]) * 0.25f;
+        const float top = c[0][n] + (c[1][n] - c[0][n]) * sx, low = c[2][n] + (c[3][n] - c[2][n]) * sx;
+        const float grown = top + (low - top) * sy;
+        if (hi - lo >= 1.0f / 64.0f)
+            return 0;
+        out[n] = fminf(hi, fmaxf(lo, grown + (grown - centre) * 0.75f / (1.0f + 2.0f * (hi - lo))));
+    }
+    return 1;
+}
+
+/* never more than those 4 levels of 255 from EASU's answer, and taken on a soft picture only */
+static void flat_model(void)
+{
+    static float kept[3][GH][GW];
+    float (*const pic[3])[GW] = {pic_r, pic_g, pic_b};
+    int taken = 0;
+    float worst = 0.0f;
+    for (int n = 0; n < 3; ++n)
+        memcpy(kept[n], pic[n], sizeof(kept[n]));
+    for (int y = 0; y < GH; ++y)
+        for (int x = 0; x < GW; ++x)
+            for (int n = 0; n < 3; ++n)
+                pic[n][y][x] = 0.5f + (float)((x * 7 + y * 13 + n * 5) % 5) * 0.8f / 255.0f + (float)x * 0.4f / 255.0f;
+    for (int oy = 0; oy < GH * 3; ++oy)
+        for (int ox = 0; ox < GW * 3; ++ox) {
+            const float u = ((float)ox + 0.5f) / (float)(GW * 3), v = ((float)oy + 0.5f) / (float)(GH * 3);
+            float a[3], b[3];
+            if (!flat_grow(u, v, a))
+                continue;
+            ++taken;
+            easu_rcas(u, v, b);
+            for (int n = 0; n < 3; ++n)
+                worst = fmaxf(worst, fabsf(a[n] - b[n]));
+        }
+    check(taken > 0, "the flat grow was never taken on a soft picture");
+    check(worst <= 1.0f / 64.0f, "the flat grow is further than 1/64 from EASU's");
+    for (int n = 0; n < 3; ++n)
+        memcpy(pic[n], kept[n], sizeof(kept[n]));
+}
+
 static void grow_model(void)
 {
     int bad[3] = {0, 0, 0};
@@ -354,5 +406,6 @@ int main(void)
 {
     mark_model();
     grow_model();
+    flat_model();
     return fails != 0;
 }

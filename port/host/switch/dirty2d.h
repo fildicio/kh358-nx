@@ -46,6 +46,11 @@ typedef struct KhdaysDirty2dInput {
     const uint32_t *obj_hd_was, *obj_hd_now;
     uint32_t obj_pages_changed;
     int other_changed; /* any input not above changed: a whole compose */
+    /* gpu2d_follow: also bounded, where they asked for a whole compose: a layer scrolled, re-based, turned on or off
+     * (the dots it shows something at, before and after) and another count of elements (`was_words` the older
+     * description's own length then, 0: `words`; was_fills as many as its elements) */
+    int follow;
+    uint32_t was_words;
 } KhdaysDirty2dInput;
 
 /* DS dots, x1/y1 one past; empty when x1 <= x0 or y1 <= y0. Multiples of 8 (the dispatch's groups). */

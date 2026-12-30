@@ -53,6 +53,9 @@ uint32_t khdays_hd_nx_565(uint32_t rgba, uint32_t x, uint32_t y);
 /* How often replacement `id`'s place was filled from its CPU texels: a picture the GPU drew there
  * (sequence_switch.c) is gone when this moves. */
 uint32_t khdays_hd_nx_fills(uint32_t id);
+/* Replacement `id` as the 2D reads it: its entry (where its texels are, their size and kind) and its fills in one word;
+ * equal, its texels read the same. 0: no entry yet. Window's thread. */
+uint32_t khdays_hd_nx_sig(uint32_t id);
 /* gpu2d_empty: the word of the buffer where the pictures' summaries are named, one a picture (hd_empty.h); 0 when there are none */
 uint32_t khdays_hd_nx_empty_sums(void);
 

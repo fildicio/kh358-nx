@@ -172,8 +172,95 @@ static int sprite_reads_changed(const uint32_t *d, uint32_t i, const uint32_t *o
     return 0;
 }
 
+/* element `i` of the older records and `j` of the newer draw otherwise: a word, its image's fills, or (an indexed one in
+ * the sprites' slots) the sprites' palette */
+static int element_changed(const KhdaysDirty2dInput *in, const uint32_t *was, const uint32_t *now, uint32_t i,
+                           uint32_t j, int obj_pal_any)
+{
+    const uint32_t *rw = was + i * KE_WORDS, *rn = now + j * KE_WORDS;
+    return memcmp(rw, rn, KE_WORDS * 4u) != 0 ||
+           (in->was_fills != NULL && in->now_fills != NULL && in->was_fills[i] != in->now_fills[j]) ||
+           (obj_pal_any && (rn[KE_SLOT] & KES_SPRITES) && !(rn[KE_SLOT] & KES_DIRECT));
+}
+
+/* gpu2d_follow: every dot layer `l` of description `d` shows something at (kd_text not 0) added to the box. A cell
+ * shows nothing when it is left out, or when its tile's bytes are all 0 and no HD tile stands for them. Returns 0 for
+ * a layer that is not a text one (not followed). `left` its left-out bits (NULL: none). */
+static int layer_box(Box *b, const uint32_t *d, uint32_t l, const uint8_t *bg, const uint32_t *hd, uint32_t mask,
+                     const uint32_t *left)
+{
+    const uint32_t base = KD_LAYERS + l * KD_LAYER_WORDS, kind = d[base + KDL_KIND];
+    uint32_t shows[KE_CELLS / 32u];
+    int any = 0;
+    if (!((d[KD_FLAGS] >> (KDF_BG_ON_SHIFT + l)) & 1u) || (kind & 0xffu) == KDK_NONE) {
+        return 1;
+    }
+    const uint32_t w = d[base + KDL_WIDTH], h = d[base + KDL_HEIGHT];
+    if ((kind & 0xffu) != KDK_TEXT || w < 8u || h < 8u || w > 512u || h > 512u || (w & (w - 1u)) != 0u ||
+        (h & (h - 1u)) != 0u) {
+        return 0;
+    }
+    const uint32_t tile_bytes = (kind & KDL_256COLOURS) ? 64u : 32u;
+    memset(shows, 0, sizeof(shows));
+    for (uint32_t cy = 0; cy < h / 8u; ++cy) {
+        const uint32_t screen = d[base + KDL_MAP] + (cy >> 5) * (w > 256u ? 2u : 1u) * 0x800u + (cy & 31u) * 64u;
+        for (uint32_t cx = 0; cx < w / 8u; ++cx) {
+            const uint32_t c = cy * 64u + cx;
+            const uint32_t at = (screen + (cx >> 5) * 0x800u + (cx & 31u) * 2u) & mask & ~1u;
+            const uint32_t entry = (uint32_t)bg[at] | (uint32_t)bg[at + 1u] << 8;
+            const uint32_t tile_at = d[base + KDL_CHARS] + (entry & 0x3ffu) * tile_bytes;
+            uint32_t seen = 0;
+            if (left != NULL && bit(left, l * KE_CELLS + c)) {
+                continue;
+            }
+            for (uint32_t k = 0; k < tile_bytes && seen == 0u; ++k) {
+                seen = (uint32_t)bg[(tile_at + k) & mask] | hd[((tile_at + k) & mask) >> 5];
+            }
+            if (seen != 0u) {
+                shows[c >> 5] |= 1u << (c & 31u);
+                any = 1;
+            }
+        }
+    }
+    for (int row = 0; row < DH && any; ++row) {
+        const uint32_t y = ((uint32_t)row + d[base + KDL_VOFS]) & (h - 1u);
+        for (int x = 0; x < DW;) {
+            const uint32_t sx = ((uint32_t)x + d[base + KDL_HOFS]) & (w - 1u);
+            const int run = (int)(8u - (sx & 7u));
+            if (bit(shows, (y >> 3) * 64u + (sx >> 3))) {
+                box_add(b, x, row, x + run, row + 1);
+            }
+            x += run;
+        }
+    }
+    return 1;
+}
+
+/* two descriptions' heads and layers: 1 the same but for `*layers` (a bit per layer whose own words or on bit
+ * differ), 0 another register differs */
+static int head_followed(const uint32_t *was, const uint32_t *now, uint32_t *layers)
+{
+    const uint32_t on = 15u << KDF_BG_ON_SHIFT;
+    *layers = ((was[KD_FLAGS] ^ now[KD_FLAGS]) & on) >> KDF_BG_ON_SHIFT;
+    if (((was[KD_FLAGS] ^ now[KD_FLAGS]) & ~on) != 0u ||
+        memcmp(was + 1, now + 1, (KD_LAYERS - 1u) * 4u) != 0 ||
+        memcmp(was + KD_LAYERS + 4u * KD_LAYER_WORDS, now + KD_LAYERS + 4u * KD_LAYER_WORDS,
+               (KD_SPRITES - KD_LAYERS - 4u * KD_LAYER_WORDS) * 4u) != 0) {
+        return 0;
+    }
+    for (uint32_t l = 0; l < 4u; ++l) {
+        const uint32_t base = KD_LAYERS + l * KD_LAYER_WORDS;
+        if (memcmp(was + base, now + base, KD_LAYER_WORDS * 4u) != 0) {
+            *layers |= 1u << l;
+        }
+    }
+    return 1;
+}
+
 int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
 {
+    const uint32_t was_words = in->follow && in->was_words != 0u ? in->was_words : in->words;
+    uint32_t layers = 0;
     const uint32_t *was = in->was, *now = in->now;
     static uint32_t bg_set[0x80000u / 32u / 32u], obj_set[0x40000u / 32u / 32u];
     uint32_t pal_set[256u / 32u];
@@ -181,19 +268,19 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     Box b = {0, 0, 0, 0};
     int obj_pal_any = 0, cells_any = 0;
     rect->x0 = rect->y0 = rect->x1 = rect->y1 = 0;
-    if (in->words < KHDAYS_DESC_WORDS + PAL_WORDS) {
+    if (in->words < KHDAYS_DESC_WORDS + PAL_WORDS || was_words < KHDAYS_DESC_WORDS + PAL_WORDS) {
         return DIRTY2D_SHAPE;
     }
     if (in->other_changed) {
         return DIRTY2D_OTHER;
     }
-    if (memcmp(was, now, KD_SPRITES * 4u) != 0) {
+    if (memcmp(was, now, KD_SPRITES * 4u) != 0 && !(in->follow && head_followed(was, now, &layers))) {
         return DIRTY2D_HEAD;
     }
     if (memcmp(was + KD_WIDE, now + KD_WIDE, (KD_ELEMENTS - KD_WIDE) * 4u) != 0) {
         return DIRTY2D_TAIL;
     }
-    if (was[KD_ELEMENTS] != now[KD_ELEMENTS] || was[KD_LEFT_OUT] != now[KD_LEFT_OUT]) {
+    if ((was[KD_ELEMENTS] != now[KD_ELEMENTS] && !in->follow) || was[KD_LEFT_OUT] != now[KD_LEFT_OUT]) {
         return DIRTY2D_SHAPE;
     }
     if ((now[KD_FLAGS] & KDF_DISPLAY_MASK) != 1u) {
@@ -201,13 +288,17 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     }
     const int engine_b = (now[KD_FLAGS] & KDF_ENGINE_B) != 0u;
     const uint32_t bg_mask = engine_b ? 0x1ffffu : 0x7ffffu, obj_mask = engine_b ? 0x1ffffu : 0x3ffffu;
-    const uint32_t count = now[KD_ELEMENTS];
+    const uint32_t count = now[KD_ELEMENTS], was_count = was[KD_ELEMENTS];
     const uint32_t rec_at = KHDAYS_DESC_WORDS + PAL_WORDS;
-    const uint32_t left_at = rec_at + count * KE_WORDS;
     const int left = now[KD_LEFT_OUT] != 0u;
-    if (left_at + (left ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u) > in->words) {
+    const uint32_t left_words = left ? KE_LEFT_CELL_WORDS + KE_LEFT_OBJ_WORDS : 0u;
+    if (count > in->words / KE_WORDS || was_count > was_words / KE_WORDS ||
+        rec_at + count * KE_WORDS + left_words > in->words ||
+        rec_at + was_count * KE_WORDS + left_words > was_words) {
         return DIRTY2D_SHAPE;
     }
+    const uint32_t *const left_now = now + rec_at + count * KE_WORDS;
+    const uint32_t *const left_was = was + rec_at + was_count * KE_WORDS;
 
     /* the palettes: the layers' any entry (the backdrop, every layer and the indexed elements read them) */
     if (memcmp(was + KHDAYS_DESC_WORDS, now + KHDAYS_DESC_WORDS, PAL_WORDS / 2u * 4u) != 0) {
@@ -232,10 +323,33 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     memset(cell_set, 0, sizeof(cell_set));
     if (left) {
         for (uint32_t k = 0; k < KE_LEFT_CELL_WORDS; ++k) {
-            const uint32_t diff = was[left_at + k] ^ now[left_at + k];
+            const uint32_t diff = left_was[k] ^ left_now[k];
             if (diff != 0u) {
                 cell_set[k / (KE_CELLS / 32u)][k % (KE_CELLS / 32u)] |= diff;
                 cells_any = 1;
+            }
+        }
+    }
+
+    /* gpu2d_follow: a layer whose own words changed: all it shows, before and after; with its kind (its priority, its
+     * extended palette) or its on bit, the elements standing in its slot too (kd_element_layer reads both) */
+    for (uint32_t l = 0; l < 4u; ++l) {
+        const uint32_t kind_at = KD_LAYERS + l * KD_LAYER_WORDS + KDL_KIND;
+        if (!((layers >> l) & 1u)) {
+            continue;
+        }
+        if (!layer_box(&b, was, l, in->bg_was, in->bg_hd_was, bg_mask, left ? left_was : NULL) ||
+            !layer_box(&b, now, l, in->bg_now, in->bg_hd_now, bg_mask, left ? left_now : NULL)) {
+            return DIRTY2D_HEAD;
+        }
+        if (was[kind_at] != now[kind_at] || (((was[KD_FLAGS] ^ now[KD_FLAGS]) >> (KDF_BG_ON_SHIFT + l)) & 1u)) {
+            for (int side = 0; side < 2; ++side) {
+                const uint32_t *r = (side ? now : was) + rec_at;
+                for (uint32_t k = 0; k < (side ? count : was_count); ++k, r += KE_WORDS) {
+                    if ((r[KE_SLOT] & (KES_SPRITES | KES_NUMBER_MASK)) == l && !element_box(&b, r)) {
+                        return DIRTY2D_FLOAT;
+                    }
+                }
             }
         }
     }
@@ -245,6 +359,9 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
     for (uint32_t l = 0; l < 4u && (bg_any || cells_any); ++l) {
         const uint32_t base = KD_LAYERS + l * KD_LAYER_WORDS, kind = now[base + KDL_KIND], k = kind & 0xffu;
         int layer_cells = 0;
+        if ((layers >> l) & 1u) {
+            continue; /* followed above, whole */
+        }
         if (k == KDK_NONE || k == KDK_3D) {
             for (uint32_t c = 0; c < KE_CELLS / 32u; ++c) {
                 if (cell_set[l][c] != 0u) {
@@ -317,7 +434,7 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
             sprite_box(&b, now, i);
             continue;
         }
-        if (left && bit(was + left_at + KE_LEFT_CELL_WORDS, i) != bit(now + left_at + KE_LEFT_CELL_WORDS, i)) {
+        if (left && bit(left_was + KE_LEFT_CELL_WORDS, i) != bit(left_now + KE_LEFT_CELL_WORDS, i)) {
             changed = 1;
         }
         if (changed || ((obj_any || obj_pal_any) &&
@@ -328,15 +445,34 @@ int khdays_dirty2d_rect(const KhdaysDirty2dInput *in, KhdaysDirty2dRect *rect)
 
     /* the elements: a record whose words or image's fills changed, at both places; the sprites' slots'
      * indexed ones read the sprites' palette */
-    for (uint32_t k = 0; k < count; ++k) {
-        const uint32_t *rw = was + rec_at + k * KE_WORDS, *rn = now + rec_at + k * KE_WORDS;
-        int changed = memcmp(rw, rn, KE_WORDS * 4u) != 0 ||
-                      (in->was_fills != NULL && in->now_fills != NULL && in->was_fills[k] != in->now_fills[k]);
-        if (!changed && obj_pal_any && (rn[KE_SLOT] & KES_SPRITES) && !(rn[KE_SLOT] & KES_DIRECT)) {
-            changed = 1;
-        }
-        if (changed && (!element_box(&b, rw) || !element_box(&b, rn))) {
-            return DIRTY2D_FLOAT;
+    {
+        const uint32_t least = count < was_count ? count : was_count;
+        uint32_t head = 0, tail = 0; /* the elements the same at both ends: another count's change is between them */
+        if (count != was_count) {
+            while (head < least && !element_changed(in, was + rec_at, now + rec_at, head, head, obj_pal_any)) {
+                ++head;
+            }
+            while (tail < least - head && !element_changed(in, was + rec_at, now + rec_at, was_count - 1u - tail,
+                                                           count - 1u - tail, obj_pal_any)) {
+                ++tail;
+            }
+            for (uint32_t k = head; k < was_count - tail; ++k) {
+                if (!element_box(&b, was + rec_at + k * KE_WORDS)) {
+                    return DIRTY2D_FLOAT;
+                }
+            }
+            for (uint32_t k = head; k < count - tail; ++k) {
+                if (!element_box(&b, now + rec_at + k * KE_WORDS)) {
+                    return DIRTY2D_FLOAT;
+                }
+            }
+        } else {
+            for (uint32_t k = 0; k < count; ++k) {
+                if (element_changed(in, was + rec_at, now + rec_at, k, k, obj_pal_any) &&
+                    (!element_box(&b, was + rec_at + k * KE_WORDS) || !element_box(&b, now + rec_at + k * KE_WORDS))) {
+                    return DIRTY2D_FLOAT;
+                }
+            }
         }
     }
 

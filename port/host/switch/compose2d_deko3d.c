@@ -36,6 +36,7 @@
 #include "../../gfx/frame.h"
 #include "gl2d_switch.h" /* hd_2d_gl: the raster 2D backend's driver */
 #include "dirty2d.h"       /* hd_2d_dirty: the dots a compose can change */
+#include "pic_marks.h"
 #include "shown2d.h"
 #include "gpu2d_dirty.h"   /* gpu2d_dirty: the pictures' elements' rectangle */
 #include "gpu2d_slice.h"   /* TAIL2D's gpu2d_slice: a whole compose's rows over 2 frames' bands */
@@ -928,6 +929,7 @@ const DkShader *khdays_compose2d_quad_shader(int frag)
 
 /* What each engine's image was composed from: its description buffer, its pages' versions, the HD
  * pictures' changes (when it has elements) and engine A's layer3d -- all equal, the image is reused. */
+#define PIC_SIGS 32768u /* gpu2d_follow: hd_deko3d.c's TABLE */
 #define GPU2D_DIRTY_ELS 512u /* gpu2d_dirty: elements followed for the pictures' rectangle (past: whole) */
 static struct {
     int valid, scale;
@@ -1490,6 +1492,13 @@ static uint32_t write_desc(const KhdaysFramePackage *p, int e, int scale, int qu
         desc[KD_FLAGS] &= ~KDF_OBJ_ON;
     }
     memcpy(out, desc, sizeof(desc));
+    if ((desc[KD_FLAGS] & KDF_SPLIT) != 0u) {
+        /* the split form never reads the master brightness (compose.h's kd_pixel returns before it on every path) and
+         * the picture's pass takes the game's fade from the package (onescreen_switch.c's op.masters): left in, each
+         * step of a fade made both screens' images "changed" and composed them whole (~30 ms) to the same dots. The
+         * CPU's compose has it 0 as well. `desc' itself keeps it: quad_kind's rule stays as it was. */
+        ((uint32_t *)out)[KD_MASTER] = 0u;
+    }
     n += KHDAYS_DESC_WORDS * 4u;
     memcpy(out + n, p->palette2d + 0x400 * e, 0x400);
     n += 0x400;
@@ -1940,11 +1949,16 @@ static int engine_same(const KhdaysFramePackage *p, int e, uint32_t bytes, int l
  * follow made[e]'s page versions: a page whose version moved is copied after the rectangle is found. */
 static struct {
     int mem_ok;         /* bg/obj hold made[e]'s pages */
+    int sigs_ok;        /* and pic_marks its pictures (gpu2d_follow) */
     uint32_t entries;   /* khdays_hd_nx_entries() then: the HD tiles' words past it upload as none */
     uint8_t bg[0x80000u], obj[0x40000u];
     uint32_t bg_hd[0x80000u / 32u], obj_hd[0x40000u / 32u];
 } snap[2];
+static KhdaysPicMarks pic_marks[2]; /* gpu2d_follow: the pictures' signatures then (pic_marks.h) */
 static int dirty_why[2];
+static uint32_t follow_n, follow_saved, follow_other[4]; /* gpu2d_follow's count: rectangles found, of them the ones that
+                                                          * were whole before it; still whole: ext palettes, quads, rest */
+static uint32_t head_regs[KD_LAYERS + 2]; /* DIRTY2D_HEAD's first other register: 0-15 its own word, 16 a layer's, 17 past */
 static KhdaysDirty2dRect dirty_rect[2];
 static uint32_t dirty_frames[2], dirty_parts[2], dirty_whys[2][DIRTY2D_WHYS];
 static uint32_t refreshes[2], idles[2]; /* the true whole composes owed: in place of bit 27's, at a still picture */
@@ -2291,13 +2305,39 @@ static uint32_t gpu_dirty3d_n, gpu_dirty3d_whole, gpu_dirty3d_area; /* gpu2d_dir
 
 /* The rectangle of engine e's dots this compose can change from its last one (made[e], before it is
  * overwritten), then the memories' copies brought up to this package. `bytes` is built's length. */
+static int follow_on(void)
+{
+    return khdays_switch_settings()->gpu2d_follow != 0 && khdays_switch_settings()->hd_2d_precise != 0;
+}
+/* a compose's signatures, each picture's asked of the (uncached) table once */
+static uint32_t sig_memo[PIC_SIGS], sig_memo_at[PIC_SIGS], sig_turn;
+static uint32_t sig_of(uint32_t id)
+{
+    if (id >= PIC_SIGS) {
+        return khdays_hd_nx_sig(id);
+    }
+    if (sig_memo_at[id] != sig_turn) {
+        sig_memo_at[id] = sig_turn;
+        sig_memo[id] = khdays_hd_nx_sig(id);
+    }
+    return sig_memo[id];
+}
+
 static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
 {
+    const int follow = follow_on();
+    static uint32_t el_now[KHDAYS_PIC_ELEMENTS];
+    const uint32_t els = ((const uint32_t *)built)[KD_ELEMENTS];
+    int before_whole = 0; /* what asked for a whole compose without gpu2d_follow */
     const int bg_a = e ? BBG : ABG, obj_a = e ? BOBJ : AOBJ;
     const uint32_t hd_words = KHDAYS_FRAME_HD2D_PAGE_WORDS;
     const uint32_t entries = khdays_hd_nx_entries();
     uint32_t bg_pages = 0, obj_pages = 0;
-    int other = !made[e].valid || !snap[e].mem_ok || made[e].bytes != bytes || snap[e].entries != entries;
+    int other = !made[e].valid || !snap[e].mem_ok;
+    if (made[e].bytes != bytes || snap[e].entries != entries) {
+        before_whole = 1;
+        other |= !follow;
+    }
     for (int n = 0; n < area[bg_a].pages; ++n) {
         const int pg = area[bg_a].first + n;
         if (made[e].pages[pg] != p->mem2d_version[pg] || made[e].hd_pages[pg] != p->hd2d_version[pg]) {
@@ -2317,15 +2357,37 @@ static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
             other |= made[e].pages[area[a].first + n] != p->mem2d_version[area[a].first + n];
         }
     }
+    const int ext_changed = other;
     /* the pictures moved, as engine_same tests it: an element's image or an HD tile's may read others */
-    other |= khdays_switch_settings()->hd_2d_precise
-                 ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
-                 : made[e].hd_changes != khdays_hd_nx_changes();
-    other |= made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
-             memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0;
+    if (khdays_switch_settings()->hd_2d_precise
+            ? made[e].hd_layout != khdays_hd_nx_layout() || made[e].hd_fills != elements_fills(p, e)
+            : made[e].hd_changes != khdays_hd_nx_changes()) {
+        before_whole = 1;
+        other |= !follow;
+    }
+    const int quads_moved = made[e].quads != quads_made[e] || made[e].bands != bands_made[e] ||
+                            memcmp(made[e].band_head, built + BAND_AT * 4u, BAND_HEAD * 4u) != 0;
+    other |= quads_moved;
+    if (follow) {
+        /* each picture by its own signature: the elements' beside their records, the tiles' in the maps' copies */
+        KhdaysPicMarks *const m = &pic_marks[e];
+        ++sig_turn;
+        for (uint32_t k = 0; k < els && k < KHDAYS_PIC_ELEMENTS; ++k) {
+            el_now[k] = sig_of(((const uint32_t *)(built + DESC_BYTES))[k * KE_WORDS + KE_IMAGE]);
+        }
+        other |= els > KHDAYS_PIC_ELEMENTS || m->el_n > KHDAYS_PIC_ELEMENTS || !snap[e].sigs_ok ||
+                 m->el_n != ((const uint32_t *)made[e].desc)[KD_ELEMENTS];
+        for (int k = 0; k < 2 && !other; ++k) {
+            const int a = k ? obj_a : bg_a;
+            *(k ? &obj_pages : &bg_pages) |=
+                khdays_pic_marks_tiles(m, k ? snap[e].obj_hd : snap[e].bg_hd, p->hd2d + (size_t)area[a].first * hd_words,
+                                       (uint32_t)area[a].pages, hd_words, sig_of);
+        }
+    }
     dirty_rect[e].x0 = dirty_rect[e].y0 = dirty_rect[e].x1 = dirty_rect[e].y1 = 0;
     if (other) {
         dirty_why[e] = DIRTY2D_OTHER;
+        ++follow_other[ext_changed ? 0 : quads_moved ? 1 : 2];
     } else {
         KhdaysDirty2dInput in;
         memset(&in, 0, sizeof(in));
@@ -2342,8 +2404,34 @@ static void dirty_prepare(const KhdaysFramePackage *p, int e, uint32_t bytes)
         in.obj_hd_was = snap[e].obj_hd;
         in.obj_hd_now = p->hd2d + (size_t)area[obj_a].first * hd_words;
         in.obj_pages_changed = obj_pages;
+        if (follow) {
+            in.follow = 1;
+            in.was_words = made[e].bytes / 4u;
+            in.was_fills = pic_marks[e].el;
+            in.now_fills = el_now;
+        }
         dirty_why[e] = khdays_dirty2d_rect(&in, &dirty_rect[e]);
+        if (dirty_why[e] == DIRTY2D_PART) {
+            ++follow_n;
+            follow_saved += (uint32_t)(before_whole || memcmp(in.was, in.now, KD_SPRITES * 4u) != 0);
+        } else if (dirty_why[e] == DIRTY2D_HEAD) {
+            uint32_t w = 0;
+            while (w < KD_SPRITES && in.was[w] == in.now[w]) {
+                ++w;
+            }
+            ++head_regs[w < KD_LAYERS ? w : w < KD_WINY ? KD_LAYERS : KD_LAYERS + 1];
+        }
     }
+    if (follow) {
+        KhdaysPicMarks *const m = &pic_marks[e];
+        m->el_n = els;
+        memcpy(m->el, el_now, (els < KHDAYS_PIC_ELEMENTS ? els : KHDAYS_PIC_ELEMENTS) * 4u);
+        for (int k = 0; k < 2; ++k) {
+            const int a = k ? obj_a : bg_a;
+            khdays_pic_marks_keep(m, p->hd2d + (size_t)area[a].first * hd_words, (uint32_t)area[a].pages * hd_words, sig_of);
+        }
+    }
+    snap[e].sigs_ok = follow;
     /* the copies: every page the first time, else the moved ones */
     for (int k = 0; k < 2; ++k) {
         const int a = k ? obj_a : bg_a;
@@ -6020,6 +6108,23 @@ int khdays_compose2d_nx_wait(uint32_t *out_a, uint32_t *out_b)
                                                      : 0.0,
                                 w[DIRTY2D_SHAPE], w[DIRTY2D_HEAD], w[DIRTY2D_TAIL], w[DIRTY2D_BG_PALETTE],
                                 w[DIRTY2D_OTHER], w[DIRTY2D_BG_KIND], w[DIRTY2D_FLOAT]);
+                }
+                if (e == 1 && follow_n + follow_other[0] + follow_other[1] + follow_other[2] != 0u) {
+                    char regs[160];
+                    int at = 0;
+                    regs[0] = 0;
+                    for (uint32_t k = 0; k < KD_LAYERS + 2u && at < 130; ++k) {
+                        if (head_regs[k] != 0u) {
+                            at += snprintf(regs + at, sizeof(regs) - (size_t)at, " %u:%u", k, head_regs[k]);
+                        }
+                    }
+                    log_present("gpu2d_follow %s: %u changes bounded, %u of them composed whole without it; still whole: "
+                                "extended palettes or first %u, quads %u, pictures %u, a register%s", follow_on() ? "on" : "off",
+                                follow_n, follow_saved, follow_other[0], follow_other[1], follow_other[2],
+                                at != 0 ? regs : " 0");
+                    follow_n = follow_saved = 0;
+                    memset(follow_other, 0, sizeof(follow_other));
+                    memset(head_regs, 0, sizeof(head_regs));
                 }
                 dirty_frames[e] = dirty_parts[e] = 0;
                 dirty_dots[e] = 0;

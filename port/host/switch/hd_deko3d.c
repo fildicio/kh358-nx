@@ -1371,6 +1371,21 @@ uint32_t khdays_hd_nx_fills(uint32_t id)
     return hd.state > 0 && id < hd.known ? fills[id] : 0u;
 }
 
+uint32_t khdays_hd_nx_sig(uint32_t id)
+{
+    if (hd.state <= 0 || id >= hd.known) {
+        return 0u;
+    }
+    const uint32_t *entry = table() + id * 4u;
+    uint32_t h = 2166136261u;
+    for (int k = 0; k < 4; ++k) {
+        h = (h ^ entry[k]) * 16777619u;
+        h ^= h >> 15;
+    }
+    h = (h ^ fills[id]) * 16777619u;
+    return h != 0u ? h : 1u;
+}
+
 /* ---- hd_hw_tex: the 3D's replacements as images the texture unit reads (hd_image_plan.h) ----
  *
  * Each picture a native 3D polygon draws gets a deko3d image (RGBA8, BC1 or BC3, every level the buffer

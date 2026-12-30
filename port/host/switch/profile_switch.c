@@ -396,6 +396,7 @@ static KhdaysSwitchSettings settings = {
     1,   /* core_share: the HUD's worker and the imports on core 2 too when it is idle */
     1,   /* models_keep: the small HD models stay once read */
     0,   /* raster2d_lists: off until a Switch shows the world and mission selection right with the new 2D */
+    1,   /* gpu2d_follow: only the dots a change of the 2D reaches composed again */
 };
 
 /* input.c's steady_pace (the runtime does not include switch_sys.h) */
@@ -791,6 +792,7 @@ static const char settings_default_file[] =
     "screens_join = off    # on: freed HD-screen picture room is joined and reused (memory fix); off: the old way\n"
     "raster2d_skip_screens = on  # on: raster2d draws nothing while the Moogle shop (ov026) or a mission list (ov025, ov008) is open, the compose draws them; off: raster2d everywhere\n"
     "raster2d_lists = off   # on (a test, not yet seen on a Switch): the new, faster 2D also draws the castle's screens (choosing a world and a mission); never the Moogle shop. Off again if text is left behind or the game stops there\n"
+    "gpu2d_follow = on     # on: when a text, a picture or a list's scroll changes on the 2D screens, only the dots it reaches are drawn again (the same picture, faster page changes); off: the whole screen each time\n"
     "raster2d_blend3d = off  # on: raster2d also draws the frames whose 2D blends on the engine with the 3D (the field's HUD); off: the compose draws those\n"
     "raster2d_gather = off   # on: raster2d also draws the frames with HD tiles or HD pictures over the 3D (needs hd_2d_bilinear off); off: the compose draws those\n"
     "raster2d_cells = on   # on: a frame raster2d drew tells pic_overlay which 8x8 cells changed; off: the whole screen; ab: turns\n"
@@ -1580,6 +1582,8 @@ static void read_setting(const char *key, char *value)
         read_switch(key, value, &settings.room_list_ahead);
     } else if (strcasecmp(key, "raster2d_lists") == 0) {
         read_switch(key, value, &settings.raster2d_lists);
+    } else if (strcasecmp(key, "gpu2d_follow") == 0) {
+        read_switch(key, value, &settings.gpu2d_follow);
     } else if (strcasecmp(key, "core_share") == 0) {
         read_switch(key, value, &settings.core_share);
     } else if (strcasecmp(key, "models_keep") == 0) {
@@ -2090,6 +2094,7 @@ void khdays_switch_settings_load(void)
         log_present("settings: screens_join=%s", settings.screens_join ? "on" : "off");
         log_present("settings: raster2d_skip_screens=%s raster2d_lists=%s", settings.raster2d_skip_screens ? "on" : "off",
                     settings.raster2d_lists ? "on" : "off");
+        log_present("settings: gpu2d_follow=%s", settings.gpu2d_follow ? "on" : "off");
         log_present("settings: raster2d_blend3d=%s", settings.raster2d_blend3d ? "on" : "off");
         log_present("settings: raster2d_gather=%s", settings.raster2d_gather ? "on" : "off");
         log_present("settings: native3d_lean=%s", settings.native3d_lean == 2 ? "ab" : settings.native3d_lean ? "on" : "off");

@@ -934,6 +934,7 @@ int khdays_textures_reload(int id)
  * Dec, 1.8 s for some 20 pictures, 1.2 s of them the tasks'. Core 2 is 1-2 % busy in play, and what must be on time
  * there, the sound and the two helpers, runs before a reader. */
 int khdays_switch_sys_pin(int core, const char *who);
+int khdays_switch_sys_pin_shared(int fallback, const char *who);
 #define READERS_CORE 2
 static SRWLOCK rq_lock = SRWLOCK_INIT;
 static pthread_cond_t rq_cond = PTHREAD_COND_INITIALIZER;
@@ -1266,6 +1267,10 @@ static pthread_mutex_t ld_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t ld_cond = PTHREAD_COND_INITIALIZER, ld_done = PTHREAD_COND_INITIALIZER;
 static pthread_t ld_thread, ld_second; /* the second reads asks only: a file's names are the first's to walk */
 static int ld_have_second; /* ld_lock */
+/* A third reads asks only while the screen is black or its uncovering waits for them (30 Dec: 12 pictures left to the
+ * game's thread as a fade ended, 312 ms). In play it sleeps: the two on core 2 do. */
+static pthread_t ld_third;
+static int ld_have_third, ld_finishing; /* ld_lock */
 static int ld_state; /* ld_lock: 0 not started, 1 running, -1 stopped or never made */
 /* hd_ahead: a loaded file's names, walked by the worker between a list's own asks. What the mods' folder for the file
  * holds is looked at, not every texture with every palette: 1221zc asked for thousands of names no mod has, some
@@ -1461,13 +1466,20 @@ static void load_read(Load *l)
 
 static void *loads_main(void *arg)
 {
-    const int first = arg == NULL;
+    const int first = arg == NULL, third = arg == &ld_third;
 #ifdef KHDAYS_SWITCH
-    khdays_switch_sys_pin(READERS_CORE, first ? "the textures' first load" : "the textures' second reader");
+    if (third)
+        khdays_switch_sys_pin_shared(3, "the textures' reader for black screens");
+    else
+        khdays_switch_sys_pin(READERS_CORE, first ? "the textures' first load" : "the textures' second reader");
 #endif
     pthread_mutex_lock(&ld_lock);
     while (ld_state == 1) {
         Load *next = NULL;
+        if (third && !load_unseen && !ld_finishing) {
+            pthread_cond_wait(&ld_cond, &ld_lock);
+            continue;
+        }
         for (int k = 0; k < LOADS; ++k) {
             if (loads[k].state == LOAD_QUEUED && (next == NULL || (int)(loads[k].order - next->order) < 0)) {
                 next = &loads[k];
@@ -1515,11 +1527,13 @@ int khdays_textures_loading(void)
 
 static void loads_stop(void)
 {
-    int joined, second;
+    int joined, second, third;
     pthread_mutex_lock(&ld_lock);
     joined = ld_state == 1;
     second = ld_have_second;
     ld_have_second = 0;
+    third = ld_have_third;
+    ld_have_third = 0;
     ld_state = -1;
     pthread_cond_broadcast(&ld_cond);
     pthread_mutex_unlock(&ld_lock);
@@ -1528,6 +1542,9 @@ static void loads_stop(void)
     }
     if (second) {
         pthread_join(ld_second, NULL);
+    }
+    if (third) {
+        pthread_join(ld_third, NULL);
     }
     while (ahead_first != NULL) { /* the worker is gone */
         Ahead *a = ahead_first;
@@ -1550,6 +1567,7 @@ static void loads_start(void) /* ld_lock held */
         ld_state = -1;
     } else { /* without it the first reads them all */
         ld_have_second = pthread_create(&ld_second, &attr, loads_main, &ld_second) == 0;
+        ld_have_third = pthread_create(&ld_third, &attr, loads_main, &ld_third) == 0;
     }
     pthread_attr_destroy(&attr);
 }
@@ -1598,6 +1616,8 @@ static void loads_finish(void)
 {
     unsigned here = 0, waits = 0;
     pthread_mutex_lock(&ld_lock);
+    ld_finishing = 1;
+    pthread_cond_broadcast(&ld_cond);
     while (ld_state == 1) {
         Load *next = NULL;
         int reading = 0;
@@ -1617,6 +1637,7 @@ static void loads_finish(void)
             break;
         }
     }
+    ld_finishing = 0;
     pthread_mutex_unlock(&ld_lock);
 #ifdef KHDAYS_SWITCH
     if (here + waits > 4u) { /* the time is the "slow 3D list" line's after it */
@@ -1665,7 +1686,7 @@ static int load_ask(const char *name, u32 param, int *id)
         room->order = ++load_order;
         room->state = LOAD_QUEUED;
         ++late_asked;
-        pthread_cond_signal(&ld_cond);
+        pthread_cond_broadcast(&ld_cond); /* a signal could wake the third alone, which sleeps on in play */
     }
     pthread_mutex_unlock(&ld_lock);
     return answer;

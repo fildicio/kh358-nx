@@ -128,30 +128,33 @@ int main(void)
     khdays_textures_screen_unseen(1);
     set_gate(0);
     const double dark = now_ms();
-    static const char *const unseen[3] = {"y/A", "y2/A", "y3/A"};
-    for (int k = 0; k < 3; ++k) {
+    static const char *const unseen[4] = {"y/A", "y2/A", "y3/A", "y4/A"};
+    for (int k = 0; k < 4; ++k) {
         g_file = unseen[k];
         ++g_changes;
         CHECK(show() == -1);
     }
     CHECK(now_ms() - dark < 300.0);
 #ifndef TEXTURES_LATE_SABOTAGE
-    usleep(100000); /* both workers at the gate, the third ask waits */
+    usleep(100000); /* the two workers and the black screen's third at the gate, the fourth ask waits */
     pthread_mutex_lock(&gate);
-    CHECK(most == 2 && inside == 2);
+    CHECK(most == 3 && inside == 3);
     pthread_mutex_unlock(&gate);
     CHECK(khdays_textures_loading());
 #endif
     set_gate(1);
     khdays_textures_screen_unseen(0);
     CHECK(show() >= 0);
-    CHECK(reads_now() == 5);
-    for (int k = 0; k < 3; ++k) {
+    CHECK(reads_now() == 6);
+    for (int k = 0; k < 4; ++k) {
         g_file = unseen[k];
         ++g_changes;
         CHECK(show() >= 0);
     }
-    CHECK(reads_now() == 5);
+    CHECK(reads_now() == 6);
+    pthread_mutex_lock(&gate);
+    most = 0;
+    pthread_mutex_unlock(&gate);
 
     /* 4: a crowd: more names than the worker's places, each in the end its own */
     static char names[600][16];
@@ -170,6 +173,9 @@ int main(void)
         CHECK(id >= 0 && strncmp(khdays_textures_name(id), names[k], strlen(names[k])) == 0);
         last = id;
     }
+    pthread_mutex_lock(&gate);
+    CHECK(most <= 2); /* in play the third sleeps */
+    pthread_mutex_unlock(&gate);
     /* 5: hd_ahead: a loaded file's pairs read before any draw, at once at the first list; a list's own ask goes first */
 #ifndef TEXTURES_LATE_SABOTAGE
     {

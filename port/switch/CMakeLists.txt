@@ -841,6 +841,13 @@ target_link_libraries(khdays_nro PRIVATE
 target_link_options(khdays_nro PRIVATE "LINKER:--undefined=khdays_tls_probe")
 # the heap's functions through alloc_ledger.c: the "ledger:" lines say whose the large blocks are
 target_link_options(khdays_nro PRIVATE "LINKER:--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=memalign,--wrap=aligned_alloc,--wrap=_Znwm")
+# The code of a frame close together at the front (tools/switch/code_order.py makes the list from a play log): only
+# an order. -DKHDAYS_CODE_ORDER=OFF links in the files' own order again.
+option(KHDAYS_CODE_ORDER "Put the code that runs every frame first" ON)
+if(KHDAYS_CODE_ORDER)
+  target_link_options(khdays_nro PRIVATE "LINKER:--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/code_order.ld")
+  set_property(TARGET khdays_nro APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/code_order.ld")
+endif()
 # The record sections need nothing here: GNU ld merges each name (khdi/khfr/khrt) into one
 # contiguous run and bounds it with __start_/__stop_ symbols, which the walkers use.
 set_target_properties(khdays_nro PROPERTIES OUTPUT_NAME "khdays" SUFFIX ".elf")

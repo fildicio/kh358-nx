@@ -1353,13 +1353,21 @@ static int lists_overlay(int id)
 {
     return id == 25 || id == 8 || (id == 26 && shop_loaded);
 }
+static int camp_overlay(int id) { return id == 25; }
+static int shop_overlay(int id) { return id == 26; }
+static int camp_and_shop(int id) { return id == 25 || id == 26; }
+static int mission_mode(int id) { return id == 8; }
 /* raster2d_lists: the castle's scene alone, only when asked, never with the Moogle shop loaded */
 static int lists_ok(void)
 {
     int ok = khdays_r2d_lists(1, 19, lists_overlay) && !khdays_r2d_lists(0, 19, lists_overlay) && !khdays_r2d_lists(1, 6, lists_overlay);
     shop_loaded = 1;
     ok = ok && !khdays_r2d_lists(1, 19, lists_overlay);
-    return ok && khdays_r2d_screen_refused(1, lists_overlay);
+    ok = ok && khdays_r2d_screen_refused(1, 0, lists_overlay);
+    /* raster2d_camp: the camp's overlay alone is let through, never beside the shop's or with Mission Mode's camp */
+    ok = ok && !khdays_r2d_screen_refused(1, 1, camp_overlay) && khdays_r2d_screen_refused(1, 0, camp_overlay);
+    ok = ok && khdays_r2d_screen_refused(1, 1, camp_and_shop) && khdays_r2d_screen_refused(1, 1, shop_overlay);
+    return ok && khdays_r2d_screen_refused(1, 1, mission_mode) && !khdays_r2d_screen_refused(0, 0, camp_and_shop);
 }
 
 int main(void)

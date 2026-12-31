@@ -662,6 +662,7 @@ typedef struct {
     int models_keep; /* models_keep (runtime/mods/models.cpp): 1 (default) the small HD models (all but rooms) stay once read, 64 MB of meshes at most, and the castle's and the Heartless' are read on the title; 0 freed 30 s after their last draw */
     int raster2d_lists; /* raster2d_lists (raster2d_draw.h khdays_r2d_lists): 1 a test: the new 2D draws the castle's scene too (the world and mission selection), never while the Moogle shop is loaded; 0 (default, not yet proven on the Switch) the compose draws them */
     int gpu2d_follow; /* gpu2d_follow (dirty2d.h, pic_marks.h): 1 (default) a 2D compose follows each HD picture by itself, a layer's scroll and another count of elements, and composes only the dots they reach; 0 the whole screen for those, as before */
+    int raster2d_camp; /* raster2d_camp (raster2d_draw.h): 1 (default) the new 2D draws the story's camp menu (ov025) and its lists though raster2d_skip_screens is on, never while the Moogle shop is loaded; 0 the compose draws them */
 } KhdaysSwitchSettings;
 /* CPU 1785, GPU 384 (never raised past it; docked keeps its own 768), memory 1600 MHz while the game runs
  * (settings.ini fast_clocks), put back at exit */

@@ -153,7 +153,7 @@ enum KhR2dReason {
     KHR2D_FB_SPRITE,   /* a sprite that is not mode 0 / rotated / odd box / the sprite window */
     KHR2D_FB_HD,       /* a replaced tile under something drawn; an element's image BC-packed or past the HD buffer */
     KHR2D_FB_BOUNDS,   /* the memory, the records or the instance room is too small for what the frame names */
-    KHR2D_FB_SCREEN,   /* a screen the compose keeps (raster2d_skip_screens): the Moogle shop, the mission lists */
+    KHR2D_FB_SCREEN,   /* a screen the compose keeps (raster2d_skip_screens): the Moogle shop, Mission Mode's camp */
     KHR2D_FB_KINDS
 };
 _Static_assert(KHR2D_FB_KINDS == 8u, "the 300-frame log line prints eight reasons");
@@ -162,8 +162,12 @@ _Static_assert(KHR2D_FB_KINDS == 8u, "the 300-frame log line prints eight reason
  * mission lists). ov026 the Moogle shop; ov025 the story's camp menu with its Holo-Missions list (RUNTIME_MAP.md:2740);
  * ov008 Mission Mode's camp, whose screen 1 is the mission list (RUNTIME_MAP.md:4195). */
 #define KHR2D_SKIP_OVERLAYS {26, 25, 8}
-/* Whether the raster refuses every engine now: `on` (the setting) and one of the overlays loaded (loaded(id) != 0). */
-static inline int khdays_r2d_screen_refused(int on, int (*loaded)(int))
+#define KHR2D_CAMP_OVERLAY 25
+/* Whether the raster refuses every engine now: `on` (the setting) and one of the overlays loaded (loaded(id) != 0). `camp`
+ * (raster2d_camp): the story's camp menu is the raster's. It was refused on 21 Dec for text left behind, hours before the
+ * wrong-place pixels were found (check-dksh-imad.py); on 24 Dec it drew the camp and its lists right on the Switch (1186
+ * engine frames, none refused, 1.3-1.9 ms against the compose's 26). The shop's overlay beside it still refuses. */
+static inline int khdays_r2d_screen_refused(int on, int camp, int (*loaded)(int))
 {
     static const int ids[] = KHR2D_SKIP_OVERLAYS;
 #ifdef KH_R2S_SABOTAGE
@@ -173,7 +177,7 @@ static inline int khdays_r2d_screen_refused(int on, int (*loaded)(int))
         return 0;
     }
     for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); ++i) {
-        if (loaded(ids[i])) {
+        if (loaded(ids[i]) && !(camp && ids[i] == KHR2D_CAMP_OVERLAY)) {
             return 1;
         }
     }

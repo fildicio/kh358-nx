@@ -115,7 +115,8 @@ int khdays_raster2d_draw_engine(DkDevice device, DkCmdBuf cmdbuf, int engine, co
         ++r2d.fell[KHR2D_FB_SCREEN];
         return 0;
     }
-    if (!lists && khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens, khdays_overlay_loaded)) {
+    if (!lists && khdays_r2d_screen_refused(khdays_switch_settings()->raster2d_skip_screens,
+                                             khdays_switch_settings()->raster2d_camp, khdays_overlay_loaded)) {
         ++r2d.fell[KHR2D_FB_SCREEN]; /* the compose draws this screen: the refuse path, as any other reason */
         return 0;
     }

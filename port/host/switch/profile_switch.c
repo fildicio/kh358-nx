@@ -1915,13 +1915,14 @@ static void core3_test_thread(void *arg)
 
 static void core3_probe(void)
 {
-    extern char __start__[]; /* switch.ld: the program's first byte */
-    const unsigned long at = (unsigned long)((uintptr_t)&memcpy - (uintptr_t)__start__);
     u64 mask = 0;
     Thread thread;
 
-    /* port/switch/code_order.ld puts memcpy first: tells a log of a build with it from one without */
-    log_present("code_order: %s (memcpy at +0x%lx)", at < 0x10000ul ? "on" : "off", at);
+#ifdef KHDAYS_CODE_ORDER /* port/switch/code_order.ld */
+    log_present("code_order: on");
+#else
+    log_present("code_order: off");
+#endif
     if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || !(mask & (1ull << 3))) {
         log_present("cores: core 3 not granted (mask 0x%x)", (unsigned)mask);
         return;
